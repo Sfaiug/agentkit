@@ -16,12 +16,17 @@ def _folder():
 
 
 def ask(name):
-    """Record an asking for `name`."""
-    if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
-        raise ValueError(f"invalid asking name: {name!r}")
+    """Record an asking for `name`.  An asking is only a hint, so an unavailable path never
+    stops its caller."""
+    if (not isinstance(name, str) or not name or "\x00" in name
+            or Path(name).name != name or name in (".", "..")):
+        return
     folder = _folder()
-    folder.mkdir(parents=True, exist_ok=True)
-    os.close(os.open(folder / name, os.O_CREAT | os.O_WRONLY, 0o600))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(folder / name, os.O_CREAT | os.O_WRONLY, 0o600))
+    except OSError:
+        pass
 
 
 def take():
