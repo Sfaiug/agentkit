@@ -2101,18 +2101,26 @@ fi
 fi
 
 # --- 6h: a seat of every harness takes ak's line ---------------------------
-# Not a dry run either: the first model of each harness the suite's config offers opens a seat
-# as 6d's does, and tests/probe_seat.py proves there that ak's longest line is sent and its turn
-# reads as working, then done.  A harness whose screen changed under ak leaves ak's lines
-# unsent, and ak keeps a harness upgrade only where this suite fails nothing new: each harness
-# is a label of its own, as check 3's are.  A model's name may hold any character, so each comes
-# NUL-ended, with its seat's as `ak orch` spells it.  This seat makes a model request.
-PYTHONPATH="$REPO" python3 -c 'from agentkit import config, orch
-cfg, firsts = config.load(), {}
+# Not a dry run either: of each harness, the first model the suite's config offers whose window
+# is not spent, or its first where every one's is, opens a seat as 6d's does, and
+# tests/probe_seat.py proves there that ak's longest line is sent and its turn reads as working,
+# then done.  Every model of a harness opens the same program, so any of them proves its seat:
+# on 28 Nov 2026 Fable's spent week left Claude Code's seat unproven while Opus had room.  A
+# harness whose screen changed under ak leaves ak's lines unsent, and ak keeps a harness upgrade
+# only where this suite fails nothing new: each harness is a label of its own, as check 3's are.
+# A model's name may hold any character, so each comes NUL-ended, with its seat's as `ak orch`
+# spells it.  Each window is the seat's login's, as skip_spent reads it below.  This seat makes a
+# model request.
+SMOKE_LOGIN=seat PYTHONPATH="$REPO" python3 -c 'import sys
+from agentkit import config, orch
+from agentkit.contract import spent_until
+cfg, offered = config.load(), {}
 for name in config.offered(cfg):
-    firsts.setdefault(cfg["models"][name]["harness"], name)
-for harness, name in firsts.items():
-    print(harness, name, orch.session_name(f"smoke-{name}"), sep="\0", end="\0")' >"$WORK/6h-seats" ||
+    offered.setdefault(cfg["models"][name]["harness"], []).append(name)
+for harness, names in offered.items():
+    name = next((n for n in names if not spent_until(cfg, n, *sys.argv[1:])), names[0])
+    print(harness, name, orch.session_name(f"smoke-{name}"), sep="\0", end="\0")' \
+  "$WORK/usage-real.json" "$SMOKE_CALLER_HOME" >"$WORK/6h-seats" ||
   no "6h: the config's models could not be read"
 while IFS= read -r -d '' -u 3 HARNESS && IFS= read -r -d '' -u 3 MODEL &&
       IFS= read -r -d '' -u 3 SEAT; do
