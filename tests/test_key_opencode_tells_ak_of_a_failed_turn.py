@@ -187,6 +187,19 @@ class OpencodeTellsAkOfAFailedTurn(unittest.TestCase):
         # A subagent's own failure does not replace the seat's standing fact.
         _, after = self.emit("session.execution.failed", sid=CHILD, pane=False)
         self.assertEqual(after, fact)
+        # A bare StopFailure (no job list) keeps held work, and a subagent failure after it keeps
+        # its words rather than overwriting under `at_prompt`.
+        hook = str(ROOT / "hooks/seat-state.sh")
+        for payload in ({"hook_event_name": "StopFailure", "error": "rate_limit",
+                         "last_assistant_message": LIMIT},
+                        {"hook_event_name": "StopFailure", "error": "server_error",
+                         "agent_id": "a1", "agent_type": "Explore"}):
+            done = self.home.run("bash", hook, input=json.dumps(payload),
+                                 env=_env(self.home, "acme", None, None))
+            self.assertEqual(done.code, 0, done.err)
+        kept = json.loads((self.home.path / ".agentkit/state/hook-acme.json").read_text())
+        self.assertEqual((kept["event"], kept["text"], kept["holds"]),
+                         ("StopFailure", LIMIT, ["shell", "subagent"]))
         # Once background work ends, a subsequent StopFailure holds none of it.
         self.set_jobs()
         _, cleared = self.emit("session.execution.failed", pane=False)
