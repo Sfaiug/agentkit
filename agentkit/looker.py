@@ -140,9 +140,9 @@ def record(seat, event, kind, text):
     wrote its question down.  An event it marks `interrupt` always writes: the owner stopped a
     turn a harness with no prompt hook began under an earlier Stop's at_prompt, which that Stop
     does not say.  A nudged harness's `failed` event (`watch.stop_enforced`) also writes: its
-    Stop writes directly, so a bare StopFailure (e.g. when OpenCode's job database is unread)
-    must still replace an earlier Stop.  Where nothing can say -- no record names the harness,
-    or the asking fails, however late -- the event is written all the same."""
+    Stop writes directly, so a bare StopFailure (when its job list was unread) must still replace
+    an earlier Stop.  Where nothing can say -- no record names the harness, or the asking fails,
+    however late -- the event is written all the same."""
     from . import config
     at = config.heard_at(seat)      # before the classifier's imports, however long they take
     row = config.resolve_session(seat)
