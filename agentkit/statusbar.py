@@ -13,9 +13,9 @@ their place what the seat needs you for where its chat cannot: an expired login,
 a failed move (`whys`); its question is the chat's last message or card.  The one key is at its
 right end, `Ctrl-b m  menu`, whatever the seat's word: the bar is in the seat, where
 `x` is a letter typed.  The seat is where the owner reads and types, so the bar moves at one
-moment alone, and only its right end: when a seat's word turns `needs you`, every bar's right end
-on ak's server is lit twice, as that word's cell pulses on the `ak` screen (`retell`; the owner,
-24 Nov 2026).
+moment alone, and only its right end: when a seat's word turns `needs you`, every other bar's
+right end on ak's server is lit twice, as that word's cell pulses on the `ak` screen (`retell`;
+the owner, 24 Nov 2026).
 
 The bar sets a background on its state's chip alone, never tmux's green: the rest of it stands on
 the terminal's own, as the pane where the harness draws does, and its plain text is in the
@@ -48,8 +48,8 @@ HINT = "Ctrl-b m  menu"            # line two's right end: the one key
 TOP, WHY, KEY = "@ak_top", "@ak_why", "@ak_key"   # line one, line two, and line two's key
 NEED, FOLD = "@ak_need", "@ak_fold"   # line one's right end: how many other seats need you,
                                       # and the same short, where it would cut this seat's name
-LIT = {NEED: "@ak_need_lit", FOLD: "@ak_fold_lit"}   # ... each lit, while NEWS is set
-NEWS = "@ak_news"   # the server's: set while a seat turning `needs you` lights every right end
+LIT = {NEED: "@ak_need_lit", FOLD: "@ak_fold_lit"}   # ... each lit, while NEWS names another
+NEWS = "@ak_news"   # the server's: the name of a seat turning `needs you`, while it lights the rest
 HIT = "@ak_hit"   # the session id the right end leads to while the pointer is on it, or nothing
 TOLD, TOLD_END = "@ak_told", "@ak_told_end"   # a digest of its own options, of its right end
 # Where the pointer is: its cells counted from the client's right edge, the right end's own edge.
@@ -76,8 +76,12 @@ def _cut(option, room):
 
 
 def _end(option):
-    """That right end, lit while `NEWS` is set on the server."""
-    return "#{?#{" + NEWS + "},#{" + LIT[option] + "},#{" + option + "}}"
+    """That right end, lit while `NEWS` is set and names a session other than the bar's own, as
+    tmux reads `#{session_name}` each time it draws the bar.  Set is told by a comparison, as
+    tmux reads a seat named `0` as false."""
+    news = "#{" + NEWS + "}"
+    return ("#{?#{&&:#{!=:" + news + ",},#{!=:" + news + ",#{session_name}}},"
+            "#{" + LIT[option] + "},#{" + option + "}}")
 
 
 def _line_one():
@@ -238,32 +242,34 @@ def others(found, name):
 def retell(session, news=False):
     """That seat's word or name changed, or the seat went: every seat's bar counts it again now,
     not at the next tick, and those whose right end moves are written; with `news`, its word
-    turned `needs you`, and every bar's right end on ak's server then lights twice (`_light`).
-    Never raises."""
+    turned `needs you`, and every other bar's right end on ak's server then lights twice
+    (`_light`).  Never raises."""
     try:
         if orch.on_own_server(session):
             if _tell() and news:
-                _light()
+                _light(session["name"])
     except Exception:  # noqa: BLE001 - another seat's bar never breaks this seat's announcing
         pass
 
 
-def _light():
-    """Every bar's right end on ak's server lit for half of `motion.PULSE`, its own yellow for
-    half, lit, its own: `NEWS`, which line one reads (`_end`), set and unset server-wide.  One
-    tmux call sets it and queues the three changes on tmux's own clock (`run-shell -d`, tmux 3.2
-    and later), so no bar is written for it; a tmux that refuses the call, an older one, runs
-    none of it."""
+def _light(name):
+    """Every bar's right end on ak's server but `name`'s lit for half of `motion.PULSE`, its own
+    yellow for half, lit, its own: `NEWS`, which line one reads (`_end`), set to `name` and unset
+    server-wide.  One tmux call sets it and queues the three changes on tmux's own clock
+    (`run-shell -d`, tmux 3.2 and later), so no bar is written for it; a tmux that refuses the
+    call, an older one, runs none of it."""
     if not update.publishes():
         return
-    # Accepted: no bar is told apart, so the seat that turned lights its own right end too where
-    # it shows one (telling it apart needs its session id at the moment of the call, which races
-    # with a rename, a seat reopened under its name or a restarted server); a bar still on an
-    # older format lights from its seat's own next write; two seats turning within one pulse
-    # interleave their changes and whichever was queued last ends it unlit; a count that changes
-    # meanwhile is shown, lit or not, as it stands; a server that ends takes the flag with it.
-    lit, own = f"set-option -g {NEWS} 1", f"set-option -gu {NEWS}"
-    words = ["set-option", "-g", NEWS, "1"]
+    # Accepted, as a bar reads the name each time it is drawn: a seat opened again under the
+    # name is that name's bar and stays unlit; a seat renamed while the flag is set no longer
+    # bears the name, so its bar lights for the rest of that pulse; two seats turning within one
+    # pulse leave the last name set; a bar still on an older format lights from its seat's own
+    # next write; a count that changes meanwhile is shown, lit or not, as it stands; a server
+    # that ends takes the flag with it.  The name is one word wherever tmux reads it: run-shell
+    # expands a format, then parses what it runs.
+    lit = f"set-option -g {NEWS} {orch.tmux_format_literal(orch.tmux_word(name))}"
+    own = f"set-option -gu {NEWS}"
+    words = ["set-option", "-g", NEWS, orch.tmux_literal(name)]
     for pulses, change in ((0.5, own), (1, lit), (1.5, own)):
         words += [";", "run-shell", "-b", "-d", f"{pulses * motion.PULSE:g}", "-C", change]
     orch.tmux_out(*words, socket=orch.socket_name())

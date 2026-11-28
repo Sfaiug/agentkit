@@ -1,10 +1,11 @@
-"""A seat whose word turns `needs you` lights every bar's right end twice.
+"""A seat whose word turns `needs you` lights every other bar's right end twice.
 
 The owner, 24 Nov 2026: the count at line one's right end, `! 2 other seats need you`, rose in
 silence under the pane the owner reads.  At the one moment a seat's word turns `needs you`, one
 tmux call on ak's server sets `@ak_news` globally and queues three changes, at half, one and one
-and a half `motion.PULSE`: every bar's right end is lit -- the tone a cell turning `needs you`
-pulses to on the `ak` screen -- then its own yellow, lit, its own.  The same word told again, or
+and a half `motion.PULSE`: every other bar's right end is lit -- the tone a cell turning `needs
+you` pulses to on the `ak` screen -- then its own yellow, lit, its own; the turning seat's own is
+tests/test_key_a_turning_seat_leaves_its_own_bar_unlit.py's.  The same word told again, or
 another word, sets nothing; a session renamed while it is lit ends unlit.
 
 Black-box: the program AK_BIN names, its tmux calls logged, on a tmux server of its own with
@@ -44,7 +45,9 @@ def commands(argv):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class TheBarPulsesOnNews(unittest.TestCase):
+class Bars(unittest.TestCase):
+    """The server, its seats and what each bar notes, for each key that pulses them."""
+
     @classmethod
     def setUpClass(cls):
         cls.home = home = Home(tmux_log=True)
@@ -103,7 +106,9 @@ class TheBarPulsesOnNews(unittest.TestCase):
                 seen.append(moment)
         return seen
 
-    def test_a_a_seat_turning_lights_every_bar_twice_on_tmuxs_clock(self):
+
+class TheBarPulsesOnNews(Bars):
+    def test_a_a_seat_turning_lights_every_other_bar_twice_on_tmuxs_clock(self):
         self.turn("beta", "claude-question-pane.txt")
         (call,) = self.queued()     # one call, which tmux runs whole or refuses whole
         lit, *changes = call
@@ -116,9 +121,7 @@ class TheBarPulsesOnNews(unittest.TestCase):
         for command, pulses in zip(changes, (0.5, 1, 1.5), strict=True):
             self.assertAlmostEqual(float(command[3]), pulses * PULSE)
         self.settle()
-        for name, count in (("acme", "2 other seats need"),
-                            ("beta", "1 other seat needs"),
-                            ("gamma", "1 other seat needs")):
+        for name, count in (("acme", "2 other seats need"), ("gamma", "1 other seat needs")):
             end = f"! {count} you"
             self.assertEqual(self.noted(name), [(flag, LIT, end), ("", YELLOW, end)] * 2, name)
             said = self.home.tmux("display-message", "-p", "-t", f"={name}:", f"#{{E:{LINE}}}")

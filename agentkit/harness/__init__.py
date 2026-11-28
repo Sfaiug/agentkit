@@ -343,11 +343,16 @@ def token_family(paths, roots, metadata):
     children, found, pending = {}, {}, list(roots)
     for path in paths:
         try:
+            if not path.is_file():
+                continue
             with path.open("rb") as source:
-                session, parent = metadata(json.loads(source.readline()))
+                line = source.readline()
+            if not line.endswith(b"\n"):
+                continue
+            session, parent = metadata(json.loads(line))
             found[session] = path
             children.setdefault(parent, []).append(session)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             continue
     seen = set()
     while pending:
@@ -1074,12 +1079,14 @@ class Harness:
 
     # --- what seats and headless turns spent ---------------------------------
 
-    def seat_token_sources(self, record):
-        """Usage logs for this seat and its children, each a path, filed under the record's
-        login, or a (path, login) pair naming the login its usage was spent on; None means no
-        reader is available."""
+    def seat_token_sources(self, record, conversation=None):
+        """Usage logs for this seat and its children, or for `conversation` alone where the seat
+        left it (`notify.left`), each a path filed under the record's login; None means no reader
+        is available."""
         hook = self._hook("seat_token_sources")
-        return hook(record) if hook else None
+        if not hook:
+            return None
+        return hook(record) if conversation is None else hook(record, conversation)
 
     def seat_token_entries(self, source):
         """Each entry of that usage source for `seat_token_usage`, the source read whole each
