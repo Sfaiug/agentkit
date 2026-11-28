@@ -3714,26 +3714,29 @@ def _your_runs(cfg, session, selected, held, providers):
                 return (f"{shown} is no longer in the config" if name not in config.offered(now)
                         else f"{shown} is {matrix.OFF}" if name in matrix.off(now) else "")
 
-            def untaken():      # the row's effort, read once as a step reads it, then set as read
-                try:
-                    return "" if effort in efforts_now(cfg, name) else (
-                        f"{shown} does not take {terminal.plain(effort)}")
-                except config.Error as exc:
-                    return f"config: {exc}"
-
             drawn = copy.deepcopy(selected)     # which way: one another window made since stays
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
             marks_read(cfg, session, selected)
             marked = orch.role_texts(selected, name, "●○■□")[column] in "●■"
+            note = refused(cfg)
+            if effort and not note:     # the one read of its efforts this key judges and sets by
+                try:
+                    levels = efforts_now(cfg, name)
+                    note = "" if effort in levels else (
+                        f"{shown} does not take {terminal.plain(effort)}")
+                except config.Error as exc:
+                    note = f"config: {exc}"
             try:
                 # a row not in use: its effort set as its cell on `c` sets it where its model is
                 # marked, else put on with the mark; any other row: its mark flipped as drawn
-                note = refused(cfg) or effort and untaken() or (config_effort(
-                    cfg, name, 0, role=here[0], to=effort, seat=session and (selected, held),
-                    hold=effort_hold(selected, name, column + 3)) if effort and marked else
-                    flip_mark(cfg, session, selected, held, name, column, providers, ask,
-                              refused=refused, shown=selected if effort else drawn,
-                              effort=effort))
+                if not note:
+                    note = (config_effort(cfg, name, 0, role=here[0], to=effort,
+                                          seat=session and (selected, held), levels=levels,
+                                          hold=effort_hold(selected, name, column + 3))
+                            if effort and marked else
+                            flip_mark(cfg, session, selected, held, name, column, providers, ask,
+                                      refused=refused, shown=selected if effort else drawn,
+                                      effort=effort))
             except Changed:     # another window saved config.toml since it was read
                 cfg = holding(cfg)
                 note = refused(cfg) or CHANGED
@@ -4131,7 +4134,7 @@ def _saved(cfg, table, before, defaults=None):
 
 
 def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, seat=None,
-                  hold=()):
+                  hold=(), levels=None):
     """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
     key is unset) one step along that model's own efforts (config.efforts), never past either
     end unless `wrap` takes it round to the other, or onto effort `to` where it is one of them,
@@ -4139,12 +4142,13 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     entry; one set to an effort it does not take lands on its first, and a worker's stepped
     onto the effort itself is unset again (_follows), while the effort's own step moves no other
     key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
-    it.  The efforts are read `now` (efforts_now).  What to say under the matrix, or ""."""
+    it.  The efforts are `levels`, as the key already read them, else read `now` (efforts_now):
+    one key reads them once.  What to say under the matrix, or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
     entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
     try:
-        levels = efforts_now(cfg, name)
+        levels = efforts_now(cfg, name) if levels is None else levels
     except config.Error as exc:
         return f"config: {exc}"
     shown = config.at_efforts(cfg, held_over(cfg, *seat))["models"][name] if seat else entry
