@@ -1074,12 +1074,14 @@ class Harness:
 
     # --- what seats and headless turns spent ---------------------------------
 
-    def seat_token_sources(self, record):
-        """Usage logs for this seat and its children, each a path, filed under the record's
-        login, or a (path, login) pair naming the login its usage was spent on; None means no
-        reader is available."""
+    def seat_token_sources(self, record, conversation=None):
+        """Usage logs for this seat and its children, or for `conversation` alone where the seat
+        left it (`notify.left`), each a path filed under the record's login; None means no reader
+        is available."""
         hook = self._hook("seat_token_sources")
-        return hook(record) if hook else None
+        if not hook:
+            return None
+        return hook(record) if conversation is None else hook(record, conversation)
 
     def seat_token_entries(self, source):
         """Each entry of that usage source for `seat_token_usage`, the source read whole each

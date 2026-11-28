@@ -67,8 +67,47 @@ def read(since, until):
         db.execute("CREATE INDEX IF NOT EXISTS seat_usage_at ON seat_usage(at)")
         missing, owners, marks = [], {}, {}
         cfg, priced = orch.loaded(), history._listed_usd()
+
+        def register(paths, adapter, seat_name, repo, login, mark, owned):
+            login = login if isinstance(login, str) and login else config.DEFAULT_ACCOUNT
+            for path in paths:
+                try:
+                    if not owned and not Path(path).is_file():
+                        continue
+                    path = str(Path(path).resolve())
+                except (OSError, ValueError):
+                    if owned:
+                        missing.append(f"{seat_name} ({adapter or 'unknown harness'})")
+                    continue
+                owners[path] = seat_name
+                if mark is not None:
+                    marks[path] = mark
+                db.execute("INSERT INTO seat_sources VALUES (?, ?, ?, '{}', ?) ON CONFLICT(path) "
+                           "DO UPDATE SET repo = excluded.repo, account = excluded.account",
+                           (path, adapter, repo, login))
+
         for name, seat in seats.items():
             plugin = orch.seat_plugin(seat, cfg=cfg)
+            repo = Path(seat["repo"]).name if isinstance(seat.get("repo"), str) and seat["repo"] else ""
+            mark = orchestrating(cfg, seat)
+            # A clear or harness switch before a tick leaves the prior conversation in `left`
+            # before `seat_sources` has seen it; read each under its own harness and login, and
+            # under the seat's orchestrator only where its harness has not changed.
+            then = {key: value for key, value in seat.items()
+                    if key not in harness.LAUNCH_KEYS and key != "left"}
+            for was in seat.get("left") if isinstance(seat.get("left"), list) else ():
+                if (not isinstance(was, dict)
+                        or not isinstance(adapter := was.get("harness"), str) or not adapter
+                        or not isinstance(prior := was.get("conversation"), str) or not prior):
+                    continue
+                was_record = {**then, **was}
+                try:
+                    left_sources = harness.load(adapter).seat_token_sources(was_record, prior)
+                except OSError:
+                    continue
+                if left_sources:
+                    register(left_sources, adapter, name, repo, was_record.get("account"),
+                             mark if adapter == plugin.name else None, owned=False)
             try:
                 sources = plugin.seat_token_sources(seat)
             except OSError:
@@ -76,14 +115,7 @@ def read(since, until):
             if sources is None or (not sources and seat.get("conversation")):
                 missing.append(f"{name} ({plugin.name or 'unknown harness'})")
                 continue
-            for path in sources:
-                path, login = path if isinstance(path, tuple) else (path, seat.get("account"))
-                path = str(Path(path).resolve())
-                owners[path], marks[path] = name, orchestrating(cfg, seat)
-                db.execute("INSERT INTO seat_sources VALUES (?, ?, ?, '{}', ?) ON CONFLICT(path) "
-                           "DO UPDATE SET repo = excluded.repo, account = excluded.account",
-                           (path, plugin.name, Path(seat.get("repo") or "").name,
-                            login or config.DEFAULT_ACCOUNT))
+            register(sources, plugin.name, name, repo, seat.get("account"), mark, owned=True)
         # Keep reading known conversations after a clear, rename, harness change or seat removal.
         for source, adapter, repo, saved, account in db.execute(
                 "SELECT * FROM seat_sources").fetchall():

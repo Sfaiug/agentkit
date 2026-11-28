@@ -185,16 +185,12 @@ def turn_usage(out):
     return None, False, {launched_model(out): (fresh, 0, cached, output)}
 
 
-def seat_token_sources(record):
-    """The store of each conversation the seat had on agy, each it left (`claim`) under the login
-    it was left on and the one it owns (`owned`): every model call keeps its usage in a step of
-    its own there (`seat_token_entries`), and /clear may leave one between two readings.  An
-    entry kept without a login was left on the record's (`notify.left`)."""
-    login = record.get("account")
-    had = [(was.get("conversation"), was.get("account", login)) for was in record.get("left") or ()
-           if isinstance(was, dict) and was.get("harness") == "antigravity"]
-    return [(found, account) for conversation, account in [*had, (owned(record), login)]
-            if (found := store(conversation))]
+def seat_token_sources(record, conversation=None):
+    """The store of the conversation the seat owns (`owned`), or of `conversation` where the
+    seat left it: every model call keeps its usage in a step of its own there
+    (`seat_token_entries`)."""
+    found = store(owned(record) if conversation is None else conversation)
+    return [found] if found else []
 
 
 def seat_token_entries(path):
