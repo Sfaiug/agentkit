@@ -3613,7 +3613,8 @@ def packed(parts, gap, room):
         if lines and terminal.cells(lines[-1] + gap + part) <= room:
             lines[-1] += gap + part
         else:
-            lines += terminal.wrap(part, room) if terminal.cells(part) > room else [part]
+            lines += (terminal.wrap(part, room, spaced=True)
+                      if terminal.cells(part) > room else [part])
     return lines
 
 
@@ -3675,13 +3676,27 @@ def _your_runs(cfg, session, selected, held, providers):
                       page_places(places, first, room))
     mine, rows = team()
     keys = terminal.keys("p models", "esc back", space="mark", enter=None, move=("move",))
-    here, top, ask = rows[0], 0, asking(clock, around, title=title)
+    here, top, past, ask = rows[0], 0, 0, asking(clock, around, title=title)
     while True:
-        lines, places = page(mine, None if terminal.away() else here)
+        was = bool(past)
+        lines, places = page(mine, None if terminal.away() or was else here)
         said, room = note_lines(note), max(0, page_room((), keys))
+        fits = max(0, room - len(said))
         # a row both first and last shows the team line, as the page opens
-        top = {rows[-1]: len(lines), rows[0]: 0}.get(here, top)
-        top, fits = matrix_page(lines, places, here, top, said, keys)[0], max(0, room - len(said))
+        want = 0 if here == rows[0] else len(lines) if here == rows[-1] else top
+        base = matrix_page(lines, places, here, want, said, keys)[0]
+        end = max(0, len(lines) - fits)
+        if here == rows[-1] and own.unpriced(mine, paid):
+            if past is None:
+                # landing on the last row brings the note into view while keeping the row on screen
+                last = max((line for line, (row, _) in places.items() if row == here), default=base)
+                past = max(0, min(last, end) - base)
+            past = min(past, max(0, end - base))
+            top = base + past
+        else:
+            top, past = base, 0
+        if bool(past) != was and not terminal.away():
+            lines, places = page(mine, None if past else here)
         body = [*lines[top:top + fits], *said] if len(said) <= room else said[1:1 + room]
         spots = terminal.frame(title, body, keys, places=page_places(places, top, fits),
                                drawn=lambda: clock.drawn((), None))
@@ -3690,11 +3705,21 @@ def _your_runs(cfg, session, selected, held, providers):
             continue
         act = key.char if key.name == "char" else key.name
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
-            here, act = spot.what, "space" if act == "click" and spot.cell == own.MARK else act
+            if spot.what != here:
+                here, past = spot.what, None if spot.what == rows[-1] else 0
+            elif act == "click" and past:
+                past = 0
+            act = "space" if act == "click" and spot.cell == own.MARK else act
         elif act == "click":
             act = {"esc": "back", "␣": "space"}.get(spot.cell, spot.cell or "")
         elif step := terminal.step(key):
-            here = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
+            if (here == rows[-1] and own.unpriced(mine, paid)
+                    and (step > 0 and top < end or step < 0 and top > base)):
+                past = min(max(0, end - base), max(0, past + step * max(1, fits)))
+            else:
+                moved = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
+                if moved != here:
+                    here, past = moved, None if moved == rows[-1] else 0
         if act == "point":
             continue
         clock.settle()
@@ -3704,7 +3729,7 @@ def _your_runs(cfg, session, selected, held, providers):
         if act == "p":
             clock.forget()
             note = company_list(cfg, title)
-        if act == "space":
+        if act == "space" and not past:
             column = own.ROLES.index(here[0])       # orch.role_mark numbers them in this order
             row = mine[here[0]][here[1]]
             name, shown = row["name"], own.named(cfg, {**row, "effort": None})

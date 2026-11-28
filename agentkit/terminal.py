@@ -412,13 +412,19 @@ def prompt_lines(prompt, room):
 
 def wrap(text, room, spaced=False):
     """Word wrapping, splitting only a word that cannot fit on a line by itself; the text
-    `plain`, its own spacing kept between the words of a line where `spaced`."""
+    `plain`, its own spacing kept where `spaced` (a multi-space gap at a break carries its
+    extra spaces onto the next line, so no line keeps trailing space)."""
     room = max(1, room)
     lines, line = [], ""
     for gap, word in re.findall(r"( *)(\S+)", plain(text, spaced)):
         if line and cells(line + gap + word) > room:
             lines.append(line)
-            line = ""
+            line, gap = "", gap[1:] if spaced else ""
+        elif not line and not spaced:
+            gap = ""
+        if not line and gap:
+            keep = max(0, room - min(cells(word), room))
+            word, gap = (gap[:keep] + word, "") if keep else (word, "")
         while cells(word) > room:
             end, used = 0, 0
             for c in word:

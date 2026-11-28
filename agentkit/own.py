@@ -10,9 +10,11 @@ never move with a reviewer no longer used.  The owner, 24 Nov 2026: "I really li
 combination of models, and I would like to see why, in numbers".
 """
 
+import codecs
 from fractions import Fraction
 import math
 import re
+import sys
 
 from . import config, menu, terminal, usage
 from .ledger import HOURS, ROLES, recorded
@@ -145,8 +147,9 @@ def lines(own, cfg, room, paid, at=None):
     (`money.month`'s) says: a line on the team now (`spent` among its clauses), then a table a
     role of its rows in `own`'s order under its role's COLUMNS, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
-    several), named as every screen names it (`named`), and under the last table a muted line
-    saying what the short headings count.  The name and LEAD's columns are sized once for the
+    several), named as every screen names it (`named`), and under the last table a muted note
+    saying what the short headings count and any drawn plan without a price (`note`).  The name
+    and LEAD's columns are sized once for the
     three tables, to stand under each other, each other column for its own; where a table passes
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
     after its column's name, wrapped between two of them.  The lines, and each row's as
@@ -194,8 +197,65 @@ def lines(own, cfg, room, paid, at=None):
                 *[(1, 1, MARK)] * (line == 0), (1, room, None)])) for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
     shown += ["", *(terminal.styled(line, "muted")
-                    for line in menu.packed(NOTE, terminal.separator(), room))]
+                    for line in menu.packed(note(own, cfg, paid), terminal.separator(), room))]
     return shown, places
+
+
+def note(own, cfg, paid):
+    """`NOTE`, plus one part naming each unpriced plan drawn (`unpriced`) and where its price is
+    taken where any drawn line left an amount out for lack of a price in `paid`'s currency."""
+    missing = unpriced(own, paid)
+    if not missing:
+        return NOTE
+    plans = ", ".join(plan_name(cfg, provider, plan) for provider, plan in missing)
+    currency = menu.CURRENCY_NAMES[paid["currency"]]
+    return [*NOTE, f"no amount: no price in {currency} for {plans} (c, Money)"]
+
+
+def plan_name(cfg, provider, plan):
+    """A plan as `config · money` names its row (`menu.company_name`, then `plan`), ` · ` between
+    (` - ` without UTF-8), each side plain with its spacing kept and escaped injectively where
+    stdout cannot write it so distinct non-ASCII names stay distinct."""
+    stdout = getattr(sys.stdout, "encoding", None) or "ascii"
+    enc = ("utf-8" if terminal.utf8()
+           else "ascii" if codecs.lookup(stdout).name == "utf-8" else stdout)
+    escape = codecs.lookup(enc).name != "utf-8"
+
+    def part(ch):
+        if ch == "\\":
+            return "\\\\"
+        try:
+            if ch.encode(enc).decode(enc) == ch:
+                return ch
+        except UnicodeError:
+            pass
+        return ch.encode("ascii", "backslashreplace").decode("ascii")
+
+    def clean(text):
+        text = terminal.plain(text, spaced=True)
+        if not escape:
+            return text.encode("utf-8", "backslashreplace").decode("utf-8")
+        return "".join(part(ch) for ch in text)
+    company = clean(menu.company_name(cfg, provider))
+    if not company.strip():
+        company = clean(provider)
+    on = clean(plan)
+    sep = " · " if terminal.utf8() else " - "
+    return f"{company}{sep}{on}" if on.strip() else company
+
+
+def unpriced(own, paid):
+    """[(provider, plan)] each plan a line `lines` draws took points of that has no price in
+    `paid`, once, in the order the lines first draw on them: the team line across ROLES, then
+    each role's rows in its own role."""
+    drawn = [(own["team"], ROLES), *((row, (role,)) for role in ROLES for row in own[role])]
+    return list(dict.fromkeys(
+        (provider, plan)
+        for row, roles in drawn if row["tasks"] >= FEW and row["live"] > 0
+        for role in roles
+        for provider, plans in row["usage"][role]["points"].items()
+        for plan in plans
+        if paid["month"].get(provider, {}).get(plan) is None))
 
 
 def highlighted(line):
