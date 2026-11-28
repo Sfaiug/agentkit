@@ -3632,8 +3632,8 @@ def your_runs_screen(cfg, session, selected, held, providers):
     marks as the key comes; on a row not in use at an effort ak recorded, it sets that role's
     effort to the row's, as its cell on `c` does (config_effort) where the model is marked, else
     with the mark it puts on, in the mark's own write (flip_mark).  A model config.toml then
-    offers no more, or holds off (matrix.off), or an effort it does not take as `c` draws them
-    (effort_levels), or as the save reads it, is refused naming it, nothing applied, and one
+    offers no more, or holds off (matrix.off), or an effort it does not take as a step reads
+    them (efforts_now), or as the save reads it, is refused naming it, nothing applied, and one
     marked so since is left so.  Once taken, the page counts for the team as it now is, the
     history read once, and the highlight stays on its row, kept though no task or use holds it,
     but on a row of no effort recorded moves to its model's row in use, if any.  `p` opens the
@@ -3710,11 +3710,16 @@ def _your_runs(cfg, session, selected, held, providers):
             name, shown = row["name"], own.named(cfg, {**row, "effort": None})
             effort = None if row["in_use"] else row["effort"]       # the one to set, if any
 
-            def refused(now):       # this row's model, and effort, as config.toml `now` holds them
+            def refused(now):       # this row's model as config.toml `now` holds it
                 return (f"{shown} is no longer in the config" if name not in config.offered(now)
-                        else f"{shown} is {matrix.OFF}" if name in matrix.off(now)
-                        else f"{shown} does not take {terminal.plain(effort)}" if effort
-                        and effort not in effort_levels(now["models"][name], now) else "")
+                        else f"{shown} is {matrix.OFF}" if name in matrix.off(now) else "")
+
+            def untaken():      # the row's effort, read once as a step reads it, then set as read
+                try:
+                    return "" if effort in efforts_now(cfg, name) else (
+                        f"{shown} does not take {terminal.plain(effort)}")
+                except config.Error as exc:
+                    return f"config: {exc}"
 
             drawn = copy.deepcopy(selected)     # which way: one another window made since stays
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
@@ -3723,9 +3728,9 @@ def _your_runs(cfg, session, selected, held, providers):
             try:
                 # a row not in use: its effort set as its cell on `c` sets it where its model is
                 # marked, else put on with the mark; any other row: its mark flipped as drawn
-                note = (refused(cfg) or config_effort(
+                note = refused(cfg) or effort and untaken() or (config_effort(
                     cfg, name, 0, role=here[0], to=effort, seat=session and (selected, held),
-                    hold=effort_hold(selected, name, column + 3))) if effort and marked else (
+                    hold=effort_hold(selected, name, column + 3)) if effort and marked else
                     flip_mark(cfg, session, selected, held, name, column, providers, ask,
                               refused=refused, shown=selected if effort else drawn,
                               effort=effort))
@@ -4134,9 +4139,8 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     seats' entry; one set to an effort it does not take lands on its first, and a worker's
     stepped onto the effort itself is unset again (_follows), while the effort's own step moves
     no other key; `hold`'s keys stay at the efforts they stand at, one that followed the effort
-    keeping it.  A step reads the efforts `now`, off the catalog already in hand
-    (config.catalog_now): a listing never stands between the key and its frame.  What to say
-    under the matrix, or ""."""
+    keeping it.  A step reads the efforts `now` (efforts_now).  What to say under the matrix,
+    or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
     entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
@@ -4144,8 +4148,7 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     current = shown.get(key, shown.get("effort"))
     if to is None:
         try:
-            levels = config.efforts(entry.get("harness"), entry.get("model"),
-                                    lambda harness: config.catalog_now(harness, cfg))
+            levels = efforts_now(cfg, name)
         except config.Error as exc:
             return f"config: {exc}"
         at = levels.index(current) + step if current in levels else 0
@@ -4164,6 +4167,15 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
     before = dict(entry)
     _set_effort(entry, key, to, hold)
     return _saved(cfg, entry, before)
+
+
+def efforts_now(cfg, name):
+    """The efforts `name`'s entry takes as a key reads them (config.efforts), off the catalog
+    already in hand (config.catalog_now): a listing never stands between the key and its frame.
+    config.Error where they cannot be read."""
+    entry = cfg["models"][name]
+    return config.efforts(entry.get("harness"), entry.get("model"),
+                          lambda harness: config.catalog_now(harness, cfg))
 
 
 def effort_hold(selected, name, column):
