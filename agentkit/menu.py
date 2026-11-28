@@ -5179,8 +5179,9 @@ def config_subscriptions(cfg, keyboard, number=None):
     running one, the key line naming it.  One an act adds is asked whose it is (logins.renewed),
     then pointed at.  It comes up as `c` does as it opens, and the pointed row's lines come up
     under it as the line under the menu's highlighted row does; back from what an act or an add
-    drew, it is drawn as it is, one a reset was just spent on gliding to its new reading before
-    a light crosses its bar (meter_lit).  The act lit (`on`) is kept by what it is, so one going from under
+    drew, it is drawn as it is, each login just added coming up with the lines it opens, and one a
+    reset was just spent on gliding to its new reading before a light crosses its bar (meter_lit).
+    The act lit (`on`) is kept by what it is, so one going from under
     it lights nothing in its place, and is at rest while the pointer lights its row's own cell,
     the label, meter and share.  A meter glides to a new reading on its line as drawn here
     (`meter_moves`).
@@ -5238,7 +5239,7 @@ def _subscriptions(cfg, keyboard, whose):
         # its whole cell, a cell of its row, the pointer lights as any cell (-1, no act)
         own = [(*usage_cell(width, 0), -1)] if meters else []
         owned = terminal.pointer_spot().cell == -1      # the pointer on one, as last drawn
-        body, places, acts, moves, spots, lights = [], {}, {}, [], [], {}
+        body, places, acts, moves, spots, lights, coming = [], {}, {}, [], [], {}, set()
         for number, (sub, line) in enumerate(zip(subs, drawn), 1):
             name, _, prov, _ = sub
             if number == 1 or subs[number - 2][0] != name:
@@ -5292,6 +5293,36 @@ def _subscriptions(cfg, keyboard, whose):
                         body[spot], lambda began, spent=spent: lights.__setitem__(spent, began),
                         f" · {held}" if number == lit and held else "",
                         clock.touched.get(spent) == math.inf)))
+        # logins just added come up on their first draw back, their row and what it opens;
+        # after meter_moves/meter_lit so a glide on the row composes under the fade instead of
+        # cutting it short, and skipping any line a newer fade (`opened`) already owns
+        def came(key, line):
+            def start(clock, row, since, _):
+                if since + motion.FADE <= motion.moment() or clock.effects.get((row, 1)):
+                    return
+                prev = clock.cells.get((row, 1))
+                if not prev:
+                    motion.fading(line)(clock, row, since, None)
+                    if (row, 1) in clock.cells:
+                        coming.add(key)
+                    return
+
+                def fade(now, text):
+                    return terminal.fade(text, 1 - motion.eased((now - since) / motion.FADE))
+
+                def at(now, other=prev[0]):
+                    text = other(now)
+                    clear = text.endswith("\033[K")
+                    faded = fade(now, text.removesuffix("\033[K") if clear else text)
+                    return f"{faded}\033[K" if clear else faded
+                until = None if prev[1] is None else max(since + motion.FADE, prev[1])
+                clock.start([(row, 1)], at, until, effect=fade)
+                if clock.cells.get((row, 1)) == (at, until):
+                    coming.add(key)
+            return start
+        moves += [(line, key, True, came(key, body[line]))
+                  for line, (row, _) in places.items() if row[0] == "sub"
+                  for key in (("added", subscription(subs[row[1] - 1])),)]
         body.append("")
         places[len(body)] = (("row", "add"), [])
         add = "  + add a subscription"
@@ -5303,11 +5334,13 @@ def _subscriptions(cfg, keyboard, whose):
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
                                               clock=clock, moves=moves)
-        # a spend's light is the page back's, kept while each draw moves it, news from when any
-        # glide on its line ends: a draw leaving it unmoved, its bar off the page or nothing
-        # moving, ends it, so no later draw (a resize) starts it late
-        clock.touched = {key: lights.get(key, since) for key, since in clock.touched.items()
-                         if key[0] != "spent" or key in lights}
+        # a spend's light and an added login's rise are the page back's, kept while each draw
+        # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
+        # later draw (a resize) starts it late
+        if clock.up is not None:
+            clock.touched = {key: lights.get(key, since) for key, since in clock.touched.items()
+                             if (key[0] != "spent" or key in lights)
+                             and (key[0] != "added" or key in coming)}
         if clicked == -1:             # a subscription's own cell, lit by the pointer: no act
             clicked = None
         elif clicked is not None:
@@ -5330,8 +5363,9 @@ def _subscriptions(cfg, keyboard, whose):
                     else config_add_provider(cfg, keyboard)) or ""
             after = signed(usage_rows(cfg))
             added = [number for number, login in enumerate(after, 1) if login not in before]
-            for number in added:      # whose login it is, for its line
+            for number in added:      # whose login it is, for its line, then coming up on draw
                 logins.renewed(cfg, *after[number - 1])
+                clock.touch(("added", after[number - 1]))
             if added:
                 here = ("sub", added[0])
 
