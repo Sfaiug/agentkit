@@ -5,7 +5,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import watch  # noqa: E402
+from agentkit import config, watch  # noqa: E402
 from test_antigravity_seat_states import pane
 
 RULE = "─" * 120
@@ -41,6 +41,20 @@ class AgySeatStates(unittest.TestCase):
                 tail = watch.pane_tail("\n".join([spinner, *rows]))
                 self.assertEqual(watch.screen_state("antigravity", tail),
                                  ("working", "working.spinner", spinner))
+
+    def test_a_spinner_over_a_tall_queue_or_draft_is_read_up_the_whole_capture(self):
+        queue = [f"▸ queued note {n}" for n in range(1, 15)]
+        draft = composer("\n".join(["> tell me more", *(f"  acme row {n}" for n in range(20))]))
+        for rows in ([SPINNER, *queue, composer()], [SPINNER, draft]):
+            with self.subTest(rows=rows[1]):
+                pane = "\n".join(rows)
+                self.assertEqual(watch.screen_state("antigravity", pane),
+                                 ("working", "working.spinner", SPINNER))
+                # a caller handing over only a tail has that tail read
+                self.assertNotEqual(watch.screen_state("antigravity", watch.pane_tail(pane))[0],
+                                    "working")
+        with self.assertRaises(config.Error):
+            watch._rule({"state": "working", "whole": True}, "adapters/acme.toml")
 
     def test_idle_muted_hint_is_an_empty_prompt(self):
         hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"

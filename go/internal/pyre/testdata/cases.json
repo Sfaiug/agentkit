@@ -698,32 +698,6 @@
   },
   {
    "harness": "antigravity",
-   "key": "rule working.spinner row",
-   "pattern": "^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷] +\\S.+",
-   "flags": "",
-   "matches": [
-    {
-     "fixture": "antigravity-1.5-working-pane.txt",
-     "row": 3,
-     "span": [
-      0,
-      62
-     ],
-     "groups": {}
-    },
-    {
-     "fixture": "antigravity-working-pane.txt",
-     "row": 9,
-     "span": [
-      0,
-      16
-     ],
-     "groups": {}
-    }
-   ]
-  },
-  {
-   "harness": "antigravity",
    "key": "rule working.spinner rows",
    "pattern": "^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷] +\\S.+(?:\\n(?:└ Tip: |▸ ).+(?:\\n  .+)*)*\\n─+\\n>.*(?:\\n(?!─+$).*)*\\n─+(?:(?:\\n\\s*● \\[\\d\\d:\\d\\d:\\d\\d\\] .+)+(?:\\n\\s*↓ \\d+ more *)?\\n─+)?\\Z",
    "flags": "m",
