@@ -37,20 +37,38 @@ def days(cfg, since, until, *, meters=None):
     for nothing, as what that row ran is unknown.  Read in one transaction of the history, so a
     row written meanwhile is in all reads or none; none where it cannot answer, as one
     whose readings keep no plan, no write having migrated it since."""
+    return _days(cfg, since, until, meters=meters)
+
+
+def plans(cfg, since, until):
+    """[(provider, plan)] `days` names over `[since, until]`, once each in its order: what
+    `ak models --json` reads for `money.month`, reading only token rows with no model (the only
+    ones that can drop a step), so a page opening on a home with months of runs reads no turn
+    receipts."""
+    return list(dict.fromkeys((provider, plan) for provider, plan, _, _
+                              in _days(cfg, since, until, unnamed_only=True)))
+
+
+def _days(cfg, since, until, *, meters=None, unnamed_only=False):
+    if not history.path().exists():
+        return []
     ours = _ours(cfg)
     history._ensure_migrated()      # a meter_readings table from before plan and scope has neither
+    unnamed = " AND (typeof(model) != 'text' OR model = '')" if unnamed_only else ""
     try:
         with closing(history._connect(readonly=True)) as db:
             db.execute("BEGIN")     # one snapshot for the reads; in WAL no write waits
             active = shared_weeks(cfg, since, until, db=db) if meters is None else meters
             logins = _readings(db, active, since, until)
+            if not logins:
+                return []
             # seat_tokens creates `seat_usage` separately; absent means no seat rows yet
             seats = (db.execute("SELECT account, event, model, at, tokens FROM seat_usage "
-                                "WHERE at > ? AND at <= ?", (since, until)).fetchall()
+                                f"WHERE at > ? AND at <= ?{unnamed}", (since, until)).fetchall()
                      if db.execute("SELECT 1 FROM pragma_table_info('seat_usage')").fetchone()
                      else [])
             turns = db.execute("SELECT account, turn, model, at, input, cache_write, cache_read, "
-                               "output FROM turn_usage WHERE at > ? AND at <= ?",
+                               f"output FROM turn_usage WHERE at > ? AND at <= ?{unnamed}",
                                (since, until)).fetchall()
     except (OSError, sqlite3.Error):
         return []
