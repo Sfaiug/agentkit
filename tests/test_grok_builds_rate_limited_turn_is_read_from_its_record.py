@@ -8,7 +8,6 @@ the seat to a second login with room; a `rate_limit` completion with no `error` 
 and parks nothing.
 """
 
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -24,11 +23,9 @@ from fixtures.akseat import Seat
 REPO = Path(__file__).resolve().parents[1]
 SESSION = "01a219a3-43f3-73b2-a4f2-400124f501ba"
 PROMPT_ID = "f5bff44e-2859-4aeb-bea9-ff86765c5cd0"
-RESETS = datetime.fromtimestamp(int(time.time()) + 2 * 86400, timezone.utc).strftime(
-    "%Y-%m-%dT%H:%M:%SZ")
 RATE_LIMIT = ("API error (status 429 Too Many Requests): subscription:free-usage-exhausted: "
               "You have exhausted your free Grok Build usage. "
-              f"Usage resets at {RESETS}.")
+              "Usage resets at 2099-01-02T03:04:05Z.")
 ASK_ERROR = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import harness; "
              "plugin = harness.load('grokbuild'); "
              "print(json.dumps(plugin.error({'cwd': sys.argv[2]}, sys.argv[2], sys.argv[3])))")
