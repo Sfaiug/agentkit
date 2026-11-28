@@ -6,9 +6,16 @@ drawn and the clock it waits on are read, the fetch is a thread held until the t
 and nothing reaches a harness or a terminal.
 """
 
+import os
 from pathlib import Path
+import pty
+import select
+import signal
 import sys
+import termios
 import threading
+import tty
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -62,6 +69,132 @@ class Spins(unittest.TestCase):
         self.assertEqual({row for row, _ in clock.cells}, {2})     # the rule glides alone
         lines, clock = self.wait(lambda: body, rows=19)
         self.assertEqual(len(lines), len(body) + 2)                 # with room, it is said
+
+    def test_back_false_draws_no_key_line_drops_keys_redraws_on_resize_and_waits_past_eof(self):
+        held, drawn = threading.Event(), []
+        self.addCleanup(held.set)
+        events = iter([terminal.Key("esc"), terminal.Key("click", 1, 1), terminal.Key("char", "q"),
+                       None, terminal.Key("eof")])
+
+        def moving(clock, **_kw):
+            key = next(events)
+            if key is not None and key.name == "eof":
+                threading.Timer(0.02, held.set).start()
+            return key
+
+        def work():
+            held.wait(5)
+            return "done"
+
+        with patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "colour_depth", return_value=24), \
+                patch.object(terminal, "layout_width", return_value=60), \
+                patch.object(terminal, "height", return_value=24), \
+                patch.object(terminal, "frame",
+                             lambda title, lines, keys: drawn.append((title, lines, keys)) or {}), \
+                patch.object(menu, "moving", moving):
+            answer = menu.waited(work, "config · restarting",
+                                 doing="restarting acme-fix on 6 Astra", back=False)
+        self.assertEqual(answer, "done")
+        self.assertEqual(len(drawn), 2)          # initial draw, resize redraw, no draw after eof
+        self.assertEqual([keys for _, _, keys in drawn], ["", ""])
+
+    def test_back_false_drains_queued_keys_and_unfinished_click_and_ignores_signals(self):
+        # fast fetch finishing before the first frame still drains keys typed while it ran
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, write_fd)
+        with os.fdopen(read_fd, "r") as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "frame", return_value={}), patch.object(terminal, "over"):
+            fetch = menu.Fetch(lambda: os.write(write_fd, b"j\x1b[<0;10;5M"))
+            self.assertEqual(fetch.answer(), 11)
+            self.assertEqual(menu.waited(fetch, "config · restarting", back=False), 11)
+            os.write(write_fd, b"\x1b[<0;10;5m")
+            leaked = terminal.read_key(0)
+            self.assertEqual(leaked.name, "other")
+
+        # SIGINT and SIGQUIT arriving during a back=False wait do not abort it
+        started = threading.Event()
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def slow():
+            started.set()
+            done.wait(5)
+            return "ok"
+
+        def interrupt():
+            started.wait(5)
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGQUIT)
+            done.set()
+
+        caller = threading.Thread(target=interrupt, daemon=True)
+        caller.start()
+        with patch.object(terminal, "taken", return_value=False):
+            self.assertEqual(menu.waited(slow, "config · restarting", back=False), "ok")
+        caller.join(5)
+
+    def test_back_false_exits_promptly_under_continuing_input(self):
+        worker, release, reads = [], threading.Event(), 0
+
+        def work():
+            worker.append(threading.current_thread())
+            release.wait(5)
+            return "done"
+
+        def next_key(*_a, **_kw):
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                release.set()
+                worker[0].join(5)
+            return terminal.Key("char", "j") if reads < 100 else None
+
+        with open(os.devnull) as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "frame", return_value={}), \
+                patch.object(menu, "moving", next_key):
+            self.assertEqual(menu.waited(work, "config · restarting", back=False), "done")
+        self.assertEqual(reads, 1)
+
+    def test_drop_keys_flushes_large_pty_queue_and_no_control_clears_ixon(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        tty.setcbreak(slave)
+        attrs = termios.tcgetattr(slave)
+        attrs[0] |= termios.IXON
+        attrs[6][termios.VSTOP] = b"\x13"
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        os.set_blocking(master, False)
+        with os.fdopen(slave, "r") as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "_TAKEN", SimpleNamespace(fd=slave, again=(None,))):
+            queued = os.write(master, b"j" * 65536)
+            self.assertGreater(queued, 4096)
+            terminal.drop_keys()
+            self.assertIsNone(terminal.read_key(0))
+            with terminal.no_control():
+                os.write(master, b"\x13j")
+                self.assertTrue(select.select([slave], [], [], 2)[0])
+                os.read(slave, 100)
+                os.set_blocking(slave, False)
+                self.assertGreater(os.write(slave, b"ok"), 0)
+
+        # an unterminated escape sequence on a pipe never reads beyond the queued snapshot
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, write_fd)
+        os.write(write_fd, b"\x1b]")
+        real_select, calls = select.select, 0
+
+        def count_select(*args):
+            nonlocal calls
+            calls += 1
+            return real_select(*args)
+
+        with os.fdopen(read_fd, "r") as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(select, "select", side_effect=count_select):
+            terminal.drop_keys()
+        self.assertEqual(calls, 0)
 
 
 if __name__ == "__main__":
