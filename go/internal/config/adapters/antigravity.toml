@@ -215,14 +215,17 @@ row = '^─+$'
 newest = '^(?:(?:(?:plan|accept-edits) · )?(?:[^·?]+ · (?:low|medium|high|xhigh|max)|[\w.-]+(?: \((?:[^()]|\([^()]*\))*\))?\s+/agents(?: · \d+ task\(s\) · /tasks)?)|plan|accept-edits)$'
 
 # agy 1.5 draws no footer on a seat, so the composer itself tells a typed line: one holding
-# text, its opening rule among the rows read and its closing rule ending them (the background
-# commands' list under it allowed), is a draft and no turn.  Here its text starts on a row
-# under a bare `>`, which `prompt.composer` would read as empty.
+# text, its opening rule anywhere above (`whole`, as agy 1.5 draws a draft whole) and its
+# closing rule ending the capture (the background commands' list under it allowed), is a draft
+# and no turn.  Here its text starts on a row under a bare `>`, which `prompt.composer` would
+# read as empty; blank rows never reach a pattern (`_content_rows`), so every row under `>`
+# holds text and no row can be taken by two parts of the pattern.
 [[rule]]
 id = "draft.typed"
 state = "draft"
 lines = 15
-rows = '''^─+\n>(?:\n(?!─+$).*)*\n(?!─+$).*\S.*(?:\n(?!─+$).*)*\n─+(?:(?:\n\s*● \[\d\d:\d\d:\d\d\] .+)+(?:\n\s*↓ \d+ more *)?\n─+)?\Z'''
+whole = true
+rows = '''^─+\n>(?:\n(?!─+$).+)+\n─+(?:(?:\n\s*● \[\d\d:\d\d:\d\d\] .+)+(?:\n\s*↓ \d+ more *)?\n─+)?\Z'''
 
 # The footer with the empty composer drawn over it; the terms pages of agy's first run keep
 # the footer and draw no composer, `press ctrl+c again to exit` under them included (captured).
@@ -239,7 +242,8 @@ row = '^>$'
 id = "draft.typed"
 state = "draft"
 lines = 15
-rows = '''^─+\n>.*\S.*(?:\n(?!─+$).*)*\n─+(?:(?:\n\s*● \[\d\d:\d\d:\d\d\] .+)+(?:\n\s*↓ \d+ more *)?\n─+)?\Z'''
+whole = true
+rows = '''^─+\n>.+(?:\n(?!─+$).+)*\n─+(?:(?:\n\s*● \[\d\d:\d\d:\d\d\] .+)+(?:\n\s*↓ \d+ more *)?\n─+)?\Z'''
 
 # A failed turn is a `⚠ <message>` line over `Error ID: <id>` (captured), and the stream-json
 # result of one carries `"status":"ERROR"` beside the same message.  The quota and transient

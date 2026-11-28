@@ -1460,7 +1460,7 @@
   {
    "harness": "antigravity",
    "key": "rule draft.typed rows",
-   "pattern": "^─+\\n>(?:\\n(?!─+$).*)*\\n(?!─+$).*\\S.*(?:\\n(?!─+$).*)*\\n─+(?:(?:\\n\\s*● \\[\\d\\d:\\d\\d:\\d\\d\\] .+)+(?:\\n\\s*↓ \\d+ more *)?\\n─+)?\\Z",
+   "pattern": "^─+\\n>(?:\\n(?!─+$).+)+\\n─+(?:(?:\\n\\s*● \\[\\d\\d:\\d\\d:\\d\\d\\] .+)+(?:\\n\\s*↓ \\d+ more *)?\\n─+)?\\Z",
    "flags": "m",
    "matches": []
   },
@@ -1511,7 +1511,7 @@
   {
    "harness": "antigravity",
    "key": "rule draft.typed rows",
-   "pattern": "^─+\\n>.*\\S.*(?:\\n(?!─+$).*)*\\n─+(?:(?:\\n\\s*● \\[\\d\\d:\\d\\d:\\d\\d\\] .+)+(?:\\n\\s*↓ \\d+ more *)?\\n─+)?\\Z",
+   "pattern": "^─+\\n>.+(?:\\n(?!─+$).+)*\\n─+(?:(?:\\n\\s*● \\[\\d\\d:\\d\\d:\\d\\d\\] .+)+(?:\\n\\s*↓ \\d+ more *)?\\n─+)?\\Z",
    "flags": "m",
    "matches": []
   },

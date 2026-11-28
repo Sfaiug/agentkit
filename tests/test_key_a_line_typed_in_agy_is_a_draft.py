@@ -2,10 +2,10 @@
 
 The owner, 25 Nov 2026, on an Antigravity seat: "as soon as I start typing it goes to workign,
 even though I have not sent anything."  agy 1.5 draws no footer on a seat, so the composer
-itself, its opening rule among the rows read and its closing rule ending them, the background
+itself, its opening rule anywhere above and its closing rule ending the capture, the background
 commands' list under it allowed, tells a typed line.  A spinner over the composer is still a
 turn, an empty composer or a fresh seat's muted hint still the prompt, and a composer whose
-opening rule is above the rows read still reads nothing.  Each screen is drawn as agy 1.5.18
+opening rule is above the tail's rows still reads as a draft.  Each screen is drawn as agy 1.5.18
 drew one on a real seat, colours and all, in a seat nobody is in.  Black-box: the program
 `AK_BIN` names reads it from outside (tests/fixtures/akseat.py).
 """
@@ -37,7 +37,7 @@ def drawn(fixture, *starts):
 
 SPINNER, TIP = drawn("1.5-working", "⣷", "└ Tip:")
 TRAY = drawn("more-background-draft", "● [", "↓ ")
-DRAFT, IN_FLIGHT, IDLE = ("draft.typed", "idle"), ("none", "working"), ("prompt.composer", "idle")
+DRAFT, IDLE = ("draft.typed", "idle"), ("prompt.composer", "idle")
 SCREENS = (
     ("a fresh seat", [RULE, f"{MARK} tell me more", RULE], DRAFT),
     ("under a long reply", [ECHO, *LONG_REPLY, RULE, f"{MARK} tell me more", RULE], DRAFT),
@@ -54,7 +54,7 @@ SCREENS = (
     ("a fresh seat's muted hint", [RULE, HINT, RULE], IDLE),
     ("opening rule above the rows read",
      [ECHO, RULE, f"{MARK} tell me more", *(f"  acme row {n}" for n in range(14)), RULE],
-     IN_FLIGHT),
+     DRAFT),
 )
 
 
