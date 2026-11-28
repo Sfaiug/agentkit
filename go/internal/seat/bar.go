@@ -54,10 +54,12 @@ func barCut(option, room string) string {
 	return "#{?#{e|>:" + room + ",0},#{=/" + room + "/…:" + option + "}#[default],}"
 }
 
-// barEndFormat is that right end, lit while barNews is set on the server (statusbar._end).
+// barEndFormat is that right end, lit while barNews is set and names a session other than the
+// bar's own (statusbar._end).
 func barEndFormat(option string) string {
 	lit := map[string]string{barNeed: barNeedLit, barFold: barFoldLit}[option]
-	return "#{?#{" + barNews + "},#{" + lit + "},#{" + option + "}}"
+	news := "#{" + barNews + "}"
+	return "#{?#{&&:#{!=:" + news + ",},#{!=:" + news + ",#{session_name}}},#{" + lit + "},#{" + option + "}}"
 }
 
 // barLineOne is the widest progress line beside who else needs you that fits the client, drawn

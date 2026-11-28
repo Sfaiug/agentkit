@@ -27,7 +27,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, notify, orch, statusbar, terminal, themes, update, watch
+from agentkit import config, motion, notify, orch, statusbar, terminal, themes, update, watch
 from agentkit.guard import commands
 
 IDS = {"fix-api": "$0", "orbit-proxies": "$1", "web": "$2", "zeta": "$3"}
@@ -360,6 +360,21 @@ class OnTmux(Sandbox):
             self.assertEqual(named(), "")
             orch.start("renamed-web", self.root, ["sleep", "600"], "fable")
             self.assertIn("! 1 other seat needs you", named())
+
+    def test_j_the_light_holds_the_turning_seats_name_whatever_it_holds(self):
+        """At every change of a pulse, its queued ones among them, which run-shell expands as a
+        format before it reads them as a command: a style there is kept as written."""
+        self.assertEqual(self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "web",
+                                   "sleep 600")[0], 0)
+        self.tmux("set-hook", "-g", "after-set-option", 'set-option -agF @seen "#{@ak_news}|"')
+        names = ("beta#[bold]", "it's ##[x] #{session_name} ~;", 'q"$HOME\\#,#}')
+        with patch.object(orch, "tmux_out", side_effect=self.tmux), \
+                patch.object(update, "publishes", return_value=True):
+            for name in names:
+                statusbar._light(name)
+                self.tmux("run-shell", "-d", f"{2 * motion.PULSE:g}")   # tmux's timers in turn
+        self.assertEqual(self.tmux("show-options", "-gv", "@seen")[1],
+                         "".join(f"{name}||" * 2 for name in names))
 
 
 if __name__ == "__main__":

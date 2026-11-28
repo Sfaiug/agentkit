@@ -110,10 +110,12 @@ def transcript(record, cwd, conversation):
     return str(path) if path.exists() else None
 
 
-def seat_token_sources(record):
-    if not record.get("conversation") or not record.get("cwd"):
+def seat_token_sources(record, conversation=None):
+    conversation = record.get("conversation") if conversation is None else conversation
+    if (not isinstance(conversation, str) or not re.fullmatch(r"[\w-]+", conversation)
+            or not isinstance(record.get("cwd"), str) or not record["cwd"]):
         return []
-    path = transcript_path(record, record["conversation"])
+    path = transcript_path(record, conversation)
     return [path, *path.with_suffix("").glob("subagents/**/*.jsonl")]
 
 
