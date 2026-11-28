@@ -72,22 +72,24 @@ mac() {
   umask 077    # what it makes is the user's alone
   local keys=$HOME/.ssh/authorized_keys lacks= tailscale address=
   mkdir -p "$HOME/.ssh"
-  # KEY goes into the key file, made where missing, unless a line there is KEY; a read that fails
-  # stops it.  wc counts the last byte's newline, as a command substitution drops a NUL.
+  # KEY goes into the key file unless a line there is KEY; a read that fails stops it.  wc counts
+  # the last byte's newline, as a command substitution drops a NUL.
   local add='set -e -o pipefail
-    : >>"$2"
     found=0
     grep -qxF -- "$1" "$2" || found=$?
     case $found in 0) exit ;; 1) ;; *) exit 1 ;; esac
     ended=$(tail -c 1 "$2" | wc -l)
     [ ! -s "$2" ] || [ $ended = 1 ] || echo >>"$2"    # ends a last line unended
     echo "$1" >>"$2"'
-  # lockf holds the file meanwhile, so runs at once add KEY once.  Each Mac ak's helper runs on has
-  # lockf, as the helper locks with it; one without (macOS 12) adds KEY unheld.
+  # Meanwhile the file, opened to read and made where missing, is locked, so runs at once add KEY
+  # once: by lockf, which ak's helper locks with on a Mac, else by perl, which Macs older than
+  # lockf have.
   if type -P lockf >/dev/null; then
     lockf -k "$keys" bash -c "$add" mac "$1" "$keys"
   else
-    bash -c "$add" mac "$1" "$keys"
+    perl -MFcntl=:DEFAULT,:flock -e 'my $path = shift;
+      sysopen(F, $path, O_RDONLY | O_CREAT) && flock(F, LOCK_EX) or die "$path: $!\n";
+      exit(system(@ARGV) ? 1 : 0)' "$keys" bash -c "$add" mac "$1" "$keys"
   fi
   # can_run PATH PATH: either is a program to run, as -x alone holds for a folder too.
   can_run() { [ -f "$1" ] && [ -x "$1" ] || { [ -f "$2" ] && [ -x "$2" ]; }; }

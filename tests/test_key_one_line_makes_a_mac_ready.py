@@ -3,13 +3,13 @@ as the Mac's user: under sudo through `sudo -H -u "$SUDO_USER"`, run by the user
 puts KEY on a line of its own in the user's authorized_keys, what it makes the user's alone; says
 which of Apple's container, Apple's git and Remote Login the Mac lacks, and exits 2; else prints
 USER@ADDRESS, by the first Tailscale that gives a name, else by the Mac's Bonjour name.  Run again
-it changes nothing; where the Mac has lockf, a run at once with another adds the key once; a read
-of the key file that fails stops it.  As root with no user of its own, it changes nothing and exits
-2.
+it changes nothing.  The key file is locked meanwhile, by lockf or, on a Mac without it, by perl:
+a run at once with another adds the key once.  A read of the key file that fails stops it.  As root
+with no user of its own, it changes nothing and exits 2.
 
 Black-box: bubblewrap binds a directory of the test's over each Mac path the script may reach, and
 PATH holds stand-ins, each logging its words, beside bash, mkdir, grep, tail, wc and jq: a process
-is whoever USER says, as sudo sets it, and lockf locks as flock does.
+is whoever USER says, as sudo sets it, lockf locks as flock does, and perl is the host's.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -44,10 +44,13 @@ mac={mac} me=${{0##*/}}
 {{ printf '%s\\037' "$me" "$@"; printf '\\036'; }} >>"$mac/log"
 case $me in
   uname) echo Darwin ;;
-  id) if [ "$1" = -un ]; then echo "$USER"; elif [ "$USER" = root ]; then echo 0; else echo 501; fi ;;
+  id) if [ "$1" = -un ]; then echo "$USER"; elif [ "$USER" = root ]; then echo 0; else echo 501
+    fi ;;
   sudo) [ "$1 $2" = "-H -u" ] && USER=$3 HOME=/Users/$3 exec "${{@:4}}" ;;    # root: no password
   lockf) [ "$1" = -k ] && exec {flock} "${{@:2}}" ;;    # without -k, lockf removes the file after
-  ssh-keyscan) [ ! -e "$mac/remote-login" ] || echo "localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMac" ;;
+  perl) exec {perl} "$@" ;;
+  ssh-keyscan) [ ! -e "$mac/remote-login" ] ||
+    echo "localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMac" ;;
   scutil) [ "$*" = "--get LocalHostName" ] && echo Acme-MacBook ;;
   tailscale|Tailscale) if [ -e "$mac/$me.json" ]; then echo "$(<"$mac/$me.json")"; else
     echo "failed to connect to local Tailscale service" >&2; exit 1; fi ;;
@@ -62,23 +65,25 @@ GIT = ("Library/Developer/CommandLineTools/usr/bin/git",
        "Applications/Xcode.app/Contents/Developer/usr/bin/git")
 APP = "Applications/Tailscale.app/Contents/MacOS/Tailscale"
 SUDO = {"USER": "root", "SUDO_USER": "alice", "HOME": "/var/root"}
+LOCKS = ("lockf", "perl")    # what locks the key file: lockf, else perl, as Macs older than lockf
 BWRAP = shutil.which("bwrap")
 
 
 @unittest.skipUnless(BWRAP, "no bubblewrap here to bind the Mac's paths")
 class OneLineMakesAMacReady(unittest.TestCase):
-    def mac(self, container=CONTAINER[0], git=GIT[0], remote_login=True):
+    def mac(self, container=CONTAINER[0], git=GIT[0], remote_login=True, lock="lockf"):
         """A Mac whose user alice has an empty home, with no Tailscale: `container` and Apple's
-        git where named, and Remote Login on or off."""
+        git where named, Remote Login on or off, and lockf where `lock` names it."""
         mac = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, mac)
         for path in (*BINDS, "bin", "Users/alice"):
             (mac / path).mkdir(parents=True, exist_ok=True)
         standin = mac / "standin"
-        standin.write_text(STANDIN.format(mac=mac, flock=shutil.which("flock")))
+        standin.write_text(STANDIN.format(mac=mac, flock=shutil.which("flock"),
+                                          perl=shutil.which("perl")))
         standin.chmod(0o755)
-        for name in ("uname", "id", "sudo", "lockf", "ssh-keyscan", "scutil", "git", "xcrun",
-                     "xcode-select"):
+        for name in ("uname", "id", "sudo", "perl", "ssh-keyscan", "scutil", "git", "xcrun",
+                     "xcode-select", *("lockf",) * (lock == "lockf")):
             (mac / "bin" / name).symlink_to(standin)
         for name in ("bash", "mkdir", "grep", "tail", "wc"):
             (mac / "bin" / name).symlink_to(shutil.which(name))
@@ -111,8 +116,13 @@ class OneLineMakesAMacReady(unittest.TestCase):
              "--", "/bin/bash", "-s", "--", KEY, "tailscale"],
             input=JOIN, env={"PATH": str(mac / "bin"), **env}, umask=0o022, capture_output=True,
             text=True, timeout=60)
-        runs = [record.split("\x1f")[:-1] for record in (mac / "log").read_text().split("\x1e")]
-        return ran, runs[:-1]
+        return ran, self.runs(mac)
+
+    def runs(self, mac):
+        """The programs run on `mac` so far, each with its words."""
+        log = mac / "log"
+        return [record.split("\x1f")[:-1] for record in log.read_text().split("\x1e")[:-1]
+                ] if log.exists() else []
 
     def state(self, mac):
         """Every file of the Mac, with its mode and what it holds or where it leads."""
@@ -127,15 +137,18 @@ class OneLineMakesAMacReady(unittest.TestCase):
         return ran.stdout
 
     def test_under_sudo_it_lets_the_key_in_as_the_user_and_prints_the_bonjour_name(self):
-        mac = self.mac()
-        ran, runs = self.run_on(mac)
-        self.assertEqual(self.address(ran, runs), "alice@Acme-MacBook.local\n")
-        self.assertIn(["sudo", "-H", "-u", "alice"], [run[:4] for run in runs])
-        self.assertIn(["ssh-keyscan", "-T", "5", "localhost"], runs)
-        ssh = mac / "Users/alice/.ssh"
-        self.assertEqual((ssh / "authorized_keys").read_text(), KEY + "\n")
-        self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (
-            ssh, ssh / "authorized_keys")], ["0o700", "0o600"])
+        for lock in LOCKS:
+            with self.subTest(lock=lock):
+                mac = self.mac(lock=lock)
+                ran, runs = self.run_on(mac)
+                self.assertEqual(self.address(ran, runs), "alice@Acme-MacBook.local\n")
+                self.assertIn(["sudo", "-H", "-u", "alice"], [run[:4] for run in runs])
+                self.assertIn(lock, [run[0] for run in runs])
+                self.assertIn(["ssh-keyscan", "-T", "5", "localhost"], runs)
+                ssh = mac / "Users/alice/.ssh"
+                self.assertEqual((ssh / "authorized_keys").read_text(), KEY + "\n")
+                self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (
+                    ssh, ssh / "authorized_keys")], ["0o700", "0o600"])
 
     def test_on_a_tailnet_it_prints_the_name_of_the_first_tailscale_that_gives_one(self):
         mac = self.mac()
@@ -185,21 +198,19 @@ class OneLineMakesAMacReady(unittest.TestCase):
                     ssh, ssh / "authorized_keys")], ["0o755", "0o644"])
 
     def test_a_read_of_the_key_file_that_fails_stops_it_unchanged(self):
-        for failing in ("lockf", "grep", "tail"):
+        for failing in (*LOCKS, "grep", "tail"):
             with self.subTest(failing=failing):
-                mac = self.mac()
+                mac = self.mac(lock="perl" if failing == "perl" else "lockf")
                 keys = mac / "Users/alice/.ssh/authorized_keys"
                 keys.parent.mkdir()
                 keys.write_text(OTHER)    # its last line unended
-                if failing == "tail":     # the file unreadable once grep has read it
-                    (mac / "bin/tail").unlink()
-                    (mac / "bin/tail").write_text("#!/bin/sh\necho 'tail: Input/output error' >&2"
-                                                  "\nexit 1\n")
-                    (mac / "bin/tail").chmod(0o755)
-                else:
+                if failing in LOCKS:      # the first to open it
                     keys.chmod(0o200)
-                if failing == "grep":     # the first to read where lockf is not
-                    (mac / "bin/lockf").unlink()
+                else:                     # the file unreadable once it was opened
+                    (mac / "bin" / failing).unlink()
+                    (mac / "bin" / failing).write_text(
+                        "#!/bin/sh\necho \"$0: Input/output error\" >&2\nexit 2\n")
+                    (mac / "bin" / failing).chmod(0o755)
                 mode = keys.stat().st_mode
                 ran, runs = self.run_on(mac)
                 self.assertEqual(keys.stat().st_mode, mode)
@@ -207,28 +218,33 @@ class OneLineMakesAMacReady(unittest.TestCase):
                 self.assertNotEqual(ran.returncode, 0)
                 self.assertEqual((ran.stdout, keys.read_text()), ("", OTHER))
 
-    def test_a_mac_without_lockf_lets_the_key_in_all_the_same(self):
-        mac = self.mac()
-        (mac / "bin/lockf").unlink()    # as macOS 12, which no container runs on
-        self.assertEqual(self.address(*self.run_on(mac)), "alice@Acme-MacBook.local\n")
-        keys = mac / "Users/alice/.ssh/authorized_keys"
-        self.assertEqual((keys.read_text(), oct(keys.stat().st_mode & 0o777)),
-                         (KEY + "\n", "0o600"))
+    def test_a_key_file_it_cannot_write_that_holds_the_key_is_left_as_it_is(self):
+        for lock in LOCKS:
+            with self.subTest(lock=lock):
+                mac = self.mac(lock=lock)
+                keys = mac / "Users/alice/.ssh/authorized_keys"
+                keys.parent.mkdir()
+                keys.write_text(KEY + "\n")
+                keys.chmod(0o400)
+                self.assertEqual(self.address(*self.run_on(mac)), "alice@Acme-MacBook.local\n")
+                self.assertEqual((oct(keys.stat().st_mode & 0o777), keys.read_text()),
+                                 ("0o400", KEY + "\n"))
 
     def test_a_run_at_once_with_another_waits_for_it_and_adds_the_key_once(self):
-        mac = self.mac()
-        keys = mac / "Users/alice/.ssh/authorized_keys"
-        keys.parent.mkdir()
-        log = mac / "log"
-        with keys.open("a") as other, ThreadPoolExecutor(1) as pool:
-            fcntl.flock(other, fcntl.LOCK_EX)    # the other run, about to add the key
-            run = pool.submit(self.run_on, mac)
-            while not (log.exists() and "lockf" in log.read_text()) and not run.done():
-                time.sleep(0.01)
-            print(KEY, file=other, flush=True)
-            fcntl.flock(other, fcntl.LOCK_UN)
-            self.assertEqual(self.address(*run.result()), "alice@Acme-MacBook.local\n")
-        self.assertEqual(keys.read_text(), KEY + "\n")
+        for lock in LOCKS:
+            with self.subTest(lock=lock):
+                mac = self.mac(lock=lock)
+                keys = mac / "Users/alice/.ssh/authorized_keys"
+                keys.parent.mkdir()
+                with keys.open("a") as other, ThreadPoolExecutor(1) as pool:
+                    fcntl.flock(other, fcntl.LOCK_EX)    # the other run, about to add the key
+                    run = pool.submit(self.run_on, mac)
+                    while lock not in [one[0] for one in self.runs(mac)] and not run.done():
+                        time.sleep(0.01)
+                    print(KEY, file=other, flush=True)
+                    fcntl.flock(other, fcntl.LOCK_UN)
+                    self.assertEqual(self.address(*run.result()), "alice@Acme-MacBook.local\n")
+                self.assertEqual(keys.read_text(), KEY + "\n")
 
     def test_run_again_it_changes_nothing_and_prints_the_same_address(self):
         mac = self.mac()
@@ -243,7 +259,8 @@ class OneLineMakesAMacReady(unittest.TestCase):
                 mac = self.mac(container=None if "container" in lacking else CONTAINER[0],
                                git=None if "git" in lacking else GIT[0],
                                remote_login="remote-login" not in lacking)
-                if "container" in lacking:    # a file that cannot be run is no program, nor a folder
+                # Neither a file that cannot be run nor a folder is a program.
+                if "container" in lacking:
                     (mac / CONTAINER[0]).parent.mkdir(parents=True)
                     (mac / CONTAINER[0]).write_text("")
                     (mac / CONTAINER[1]).mkdir()
