@@ -794,9 +794,10 @@ def fade_out(clock, rows):
 
 
 def gone_alone(shown, groups):
-    """The screen rows of the one seat `shown`, the ak screen up, drew (its `words`) that
-    `groups` lacks, the others it drew being theirs in the same order; none for any other change:
-    a row fades only where nothing else in the list changes (the owner, 28 Nov 2026)."""
+    """The screen rows (from 1) of the seat `shown`, the ak screen up, drew that `groups` lacks,
+    where that one alone is gone and the rest it drew (`words`) stand in the same order, else none:
+    "the row fades only when nothing else in the list changes at that moment, otherwise it goes at
+    once" (the owner, 28 Nov 2026)."""
     drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
     for n, name in enumerate(drew):
         if drew[:n] + drew[n + 1:] == seats:

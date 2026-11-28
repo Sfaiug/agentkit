@@ -26,24 +26,28 @@ from fixtures.akterm import SERVER, Terminal
 
 LEAVES = 0.2                    # motion.LEAVES
 OPENED = 1000.0                 # the moment the clock stands at
-BACKGROUND = (0, 0, 0)          # the black theme's, a terminal that answers none
 SIZE, ENV = (100, 30), {"COLORTERM": "truecolor"}
 UPDATE = re.compile(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)
 CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
-def rgb(shown):
-    """A cell's look's text colour, as (R, G, B)."""
+def rgb(shown, ground=38):
+    """A cell's look's colour of `ground`, 38 its text's or 48 its background's, as (R, G, B)."""
     return next((tuple(map(int, part.split(";")[2:])) for part in shown
-                 if part.startswith("38;2;")), None)
+                 if part.startswith(f"{ground};2;")), None)
+
+
+def between(colour, start, end):
+    """Whether `colour` is neither `start` nor `end`, each channel between theirs."""
+    return None not in (colour, start, end) and colour not in (start, end) and all(
+        min(a, b) <= c <= max(a, b) for c, a, b in zip(colour, start, end))
 
 
 def fading(line, was):
-    """Whether `line` shows what `was` did, each of its cells' colours between the one it had and
-    the background's."""
+    """Whether `line` shows what `was` did, each cell but a blank in a colour between the one it
+    had and the background it was on."""
     return plain(line) == plain(was) and all(
-        None not in (rgb(now), rgb(then)) and rgb(now) not in (rgb(then), BACKGROUND)
-        and all(min(a, b) <= c <= max(a, b) for c, a, b in zip(rgb(now), rgb(then), BACKGROUND))
+        between(rgb(now), rgb(then), rgb(then, 48))
         for (char, now), (_, then) in zip(line, was) if char != " ")
 
 
@@ -117,6 +121,7 @@ class ASeatGoneFadesOut(unittest.TestCase):
         self.shows(term, lambda rows: rows == looks(fresh.screen(colours=True)))
 
     def test_theta_stopped_as_a_fourth_seat_begins_goes_at_once(self):
+        # a seat stopped before, for `p` to open the past screen
         Seat(self.home, "zeta", model="fable", cwd=self.home.path / "code/acme", alive=False)
         self.home.write(".agentkit/state/seat-zeta.json",
                         {"stopped_at": time.time() - 60, "closed_by_owner": True})
