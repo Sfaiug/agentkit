@@ -64,8 +64,8 @@ class AntigravitySeatStates(unittest.TestCase):
                                  ("asking", f"asking.{name}"))
 
     def test_a_dialog_s_words_typed_or_said_open_no_dialog(self):
-        # agy draws a dialog's header from the left edge, where a draft (`> `) and a reply
-        # (indented) never start
+        # agy draws dialogs, choosers and the cancel footer at the bottom of the screen, never
+        # inside a draft (which ends on its closing rule) or a reply above the composer
         said = "Requesting permission for: 4. No, cancel Question 1/1: enter Select · esc Skip"
         for name, words, reading in (
                 ("background-draft", "draft while task runs", ("draft", "draft.typed")),
@@ -73,6 +73,60 @@ class AntigravitySeatStates(unittest.TestCase):
             with self.subTest(name):
                 tail = watch.pane_tail(pane(name).replace(words, said))
                 self.assertEqual(watch.screen_state("antigravity", tail)[:2], reading)
+        markers = (
+            "esc to cancel",
+            "enter Select · tab Complete",
+            "Do you trust the contents of this project? Yes, I trust this folder. No, exit.",
+            "You are currently not signed in. Select login method and Enter Select.",
+            "\n".join([
+                "Do you trust the contents of this project?",
+                "  Antigravity CLI requires permission to read, edit, and execute files here.",
+                "  > Yes, I trust this folder",
+                "    No, exit",
+                "    ↑/↓ Navigate · enter Confirm",
+            ]),
+            "\n".join([
+                "Welcome to the Antigravity CLI. You are currently not signed in.",
+                "  Select login method:",
+                "  > 1. Google OAuth",
+                "    2. Use a Google Cloud project",
+                "    ↑/↓ Navigate · enter Select",
+            ]),
+            "\n".join([
+                "/us",
+                "  ↑/↓ Navigate · enter Select · tab Complete",
+                "esc to cancel",
+            ]),
+        )
+        draft = pane("draft")
+        rule = "─" * 100
+        for marker in markers:
+            with self.subTest(draft=marker):
+                screen = draft.replace("Please look at the failing test in the", marker)
+                self.assertEqual(watch.screen_state("antigravity", screen)[:2],
+                                 ("draft", "draft.typed"))
+                footerless = f"{rule}\n> {marker}\n{rule}"
+                self.assertEqual(watch.screen_state("antigravity", footerless)[:2],
+                                 ("draft", "draft.typed"))
+                bare_mark = f"{rule}\n>\n  {marker}\n{rule}"
+                self.assertEqual(watch.screen_state("antigravity", bare_mark)[:2],
+                                 ("draft", "draft.typed"))
+        # real trust, sign-in and chooser screens still match, clipped, footerless or cursor moved
+        trust_short = "\n".join(pane("dialog").splitlines()[:10])
+        trust_footerless = "\n".join(pane("dialog").rstrip().splitlines()[:-1])
+        trust_no = pane("dialog").replace("> Yes, I trust this folder\n  No, exit",
+                                          "  Yes, I trust this folder\n> No, exit")
+        signin_second = pane("signin").replace(" > 1. Google OAuth\n   2. Use a Google Cloud project",
+                                               "   1. Google OAuth\n > 2. Use a Google Cloud project")
+        chooser_footerless = "\n".join(pane("chooser").rstrip().splitlines()[:-1])
+        for label, screen, reading in (
+                ("trust short pane", trust_short, ("asking", "asking.trust")),
+                ("trust footerless", trust_footerless, ("asking", "asking.trust")),
+                ("trust second choice", trust_no, ("asking", "asking.trust")),
+                ("signin second choice", signin_second, ("asking", "asking.signin")),
+                ("chooser footerless", chooser_footerless, ("draft", "draft.chooser"))):
+            with self.subTest(label=label):
+                self.assertEqual(watch.screen_state("antigravity", screen)[:2], reading)
 
     def test_a_terms_page_under_the_ctrl_c_footer_is_no_prompt(self):
         self.assertEqual(read("terms-ctrl-c")[0], (None, ""))

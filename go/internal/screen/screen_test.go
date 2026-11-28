@@ -106,6 +106,40 @@ func TestAMutedHintIsAnEmptyComposer(t *testing.T) {
 	}
 }
 
+func TestAgyDraftQuotingControlsStaysADraft(t *testing.T) {
+	read := rulesOf(t, "antigravity")
+	rule := strings.Repeat("─", 80)
+	foot := "                                     agentkit (Gemini 3.8 Flash · high)  /agents"
+	for _, marker := range []string{
+		"esc to cancel",
+		"enter Select · tab Complete",
+		"Do you trust the contents of this project? Yes, I trust this folder. No, exit.",
+		"You are currently not signed in. Select login method and Enter Select.",
+	} {
+		pane := rule + "\n> " + marker + "\n" + rule + "\n" + foot
+		if got := read.Read(pane); got.State != "draft" || got.Rule != "draft.typed" {
+			t.Errorf("%q: got %+v, want draft/draft.typed", marker, got)
+		}
+	}
+	// A short pane clips the trust dialog's navigation hint while keeping both choices usable.
+	shortTrust := "Do you trust the contents of this project?\nAntigravity CLI requires permission.\n> Yes, I trust this folder\n  No, exit"
+	if got := read.Read(shortTrust); got.State != "asking" || got.Rule != "asking.trust" {
+		t.Errorf("short trust: got %+v, want asking/asking.trust", got)
+	}
+	// Whole-screen rules still read a tall draft quoting cancel and a spinner above it.
+	tallDraft := rule + "\n> tell me more\n" + strings.Repeat("  acme draft row\n", 15) + "  esc to cancel\n" + rule
+	if got := read.Read(tallDraft); got.State != "draft" || got.Rule != "draft.typed" {
+		t.Errorf("tall draft: got %+v, want draft/draft.typed", got)
+	}
+	spinner := "⣷  Running command... 2s"
+	if got := read.Read(spinner + "\n" + tallDraft); got != (Reading{"working", "working.spinner", spinner}) {
+		t.Errorf("spinner over tall draft: got %+v, want working/working.spinner", got)
+	}
+	if _, err := Compile(map[string]any{}, []map[string]any{{"state": "working", "whole": true}}); err == nil {
+		t.Error("whole = true without rows should fail to compile")
+	}
+}
+
 func TestAViewScrolledAwayReadsNothing(t *testing.T) {
 	tail := "● old words\n" + "Enter to select · ↑/↓ to navigate\nJump to bottom (ctrl+End) ↓\n" + rule80
 	if got := rulesOf(t, "claude").Read(tail); got != (Reading{}) {
