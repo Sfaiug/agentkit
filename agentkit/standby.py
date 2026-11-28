@@ -534,6 +534,16 @@ def _takers():
     return 0
 
 
+class _Regular(type(Path())):
+    """A path whose bytes are read as `config.read_regular` reads them, in one opening that waits
+    on nothing and reads only a regular file: `config._read_toml` reads a path by `read_bytes`
+    alone, and a plain read of a named pipe, which a copied link may name, would wait for a writer,
+    holding the pass and its lock up."""
+
+    def read_bytes(self):
+        return config.read_regular(self)
+
+
 def _told():
     """The word another machine's record of this one shall say: where the `home` at the top of
     config.toml, the owner's pick of the pair's home, which a pass copies here before it tells,
@@ -543,9 +553,10 @@ def _told():
     says `back` of, never to this one, which stood in for it.  No record is picked out: a machine
     is told by its ssh alias and its record here is named by its host name, and nothing ties the
     two."""
-    # a file that cannot be read, and a host name of this machine's that cannot, name none
+    # what cannot be read, a regular file's alone, and a host name of this machine's that cannot,
+    # name none
     with contextlib.suppress(config.Error, OSError):
-        named = (config._read_toml(config.HOME / config.CONFIG_NAME) or {}).get("home")
+        named = (config._read_toml(_Regular(config.HOME, config.CONFIG_NAME)) or {}).get("home")
         if isinstance(named, str) and re.fullmatch(HOST, named):
             return "back" if named == socket.gethostname() else "yes"
     return "back" if "yes" in {_record(path)[1] for path in _records()} else "yes"

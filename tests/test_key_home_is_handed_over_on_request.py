@@ -2,7 +2,8 @@
 to it while both are up: the stand-in's pass copies that line and tells the home `back`, so the
 home's firings take no turn at ak's lease while the stand-in is steady, the stand-in takes the
 lease and becomes home, and the old home, stepping down, becomes its client and is told `yes`.  A
-line naming a third host, or a value that is no host, leaves the stand-in telling `yes`.
+line naming a third host, or a value that is no host, leaves the stand-in telling `yes`, as does
+a config.toml it cannot read, such as a link to a named pipe there, which no pass waits on.
 
 Black-box: the program `AK_BIN` names runs on the machines of tests/fixtures/twohomes.py, acme-mini
 and acme-vm, walked as tests/test_key_home_goes_there_and_back.py walks them, acme-vm the home
@@ -11,6 +12,7 @@ origin's refs, and files as bytes: records and the record of a server.
 """
 
 import math
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -83,6 +85,14 @@ class AHomeIsHandedOverOnRequest(Walk, unittest.TestCase):
         for named in ('"acme-pi"', '"acme mini"', "7"):
             with self.subTest(named=named):
                 self.assertEqual(self.pair(named), {"acme-mini": f"{now(4)}\nyes\n".encode()})
+        # acme-vm's config.toml a link to its own in /tmp, which on acme-mini is a named pipe:
+        # acme-mini's pass reads no line there, without waiting for a writer
+        mini, vm = self.mini, self.vm
+        (vm.path / CONFIG).rename(vm.root / "tmp" / "config.toml")
+        (vm.path / CONFIG).symlink_to("/tmp/config.toml")
+        os.mkfifo(mini.root / "tmp" / "config.toml")
+        self.passes(mini, 7)
+        self.assertEqual(self.records(vm), {"acme-mini": f"{now(7)}\nyes\n".encode()})
 
 
 if __name__ == "__main__":
