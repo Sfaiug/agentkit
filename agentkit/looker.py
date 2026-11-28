@@ -139,8 +139,10 @@ def record(seat, event, kind, text):
     the fact standing means -- a permission notice six seconds after the PermissionRequest that
     wrote its question down.  An event it marks `interrupt` always writes: the owner stopped a
     turn a harness with no prompt hook began under an earlier Stop's at_prompt, which that Stop
-    does not say.  Where nothing can say -- no record names the harness, or the asking fails,
-    however late -- the event is written all the same."""
+    does not say.  An event it marks `failed` replaces a non-failed standing fact (an earlier
+    successful Stop does not say a later turn failed), while keeping an already-standing failure
+    so a sub-agent's failure cannot erase its refusal words.  Where nothing can say -- no record
+    names the harness, or the asking fails, however late -- the event is written all the same."""
     from . import config
     at = config.heard_at(seat)      # before the classifier's imports, however long they take
     row = config.resolve_session(seat)
@@ -155,10 +157,13 @@ def record(seat, event, kind, text):
         harness = watch.seat_model(config.load(), row)[0]
         state, named = watch.hook_state(harness, fact)[:2]
         passive = bool(harness) and named not in watch.marked_events(harness, "interrupt")
+        failed = watch.marked_events(harness, "failed") if harness else ()
 
         def kept(standing):
-            return background(standing) or passive and state in (
-                None, watch.hook_state(harness, standing)[0])
+            prev_state, prev_named = watch.hook_state(harness, standing)[:2]
+            if named in failed and prev_named not in failed:
+                return False
+            return background(standing) or passive and state in (None, prev_state)
         config.record_hook_fact(row, fact, kept)
     except Exception:       # the asking failed, before the fact standing was read or as it was
         config.record_hook_fact(row, fact, background)

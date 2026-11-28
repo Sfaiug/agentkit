@@ -1,11 +1,9 @@
 """An OpenCode seat whose turn fails tells ak `StopFailure`, and its look settles it without a tick.
 
 OpenCode's seat plugin (`hooks/opencode-seat/index.js`) maps `session.execution.failed` to
-`StopFailure` (with the session id and background work `Stop` carries), and `adapters/opencode.toml`
-marks `StopFailure` `failed`.  `watch.hook_look` settles the seat's account under a failed event at
-once rather than waiting up to three minutes for the tick (26 Nov 2026, OpenCode 2.4.2 against a
-loopback 429 FreeUsageLimitError).  Black-box, no tick run, on the seat and screen
-`tests/test_key_opencode_free_limit_waits.py` builds.
+`StopFailure` with the session id and background work `Stop` carries, and `adapters/opencode.toml`
+marks it `failed` so `watch.hook_look` settles the seat at once (26 Nov 2026, OpenCode 2.4.2).
+Black-box, no tick run, on the seat and screen `tests/test_key_opencode_free_limit_waits.py` builds.
 """
 
 import json
@@ -48,8 +46,7 @@ SUBAGENT = {"id": CHILD, "notificationID": "msg_0fa1c2d3e4ffAcmeAgent",
                          "agent": "general", "description": "Check the acme parser"},
             "status": "running"}
 # node:sqlite as Bun offers it, reading through Python's sqlite3, for a Node without its own
-SQLITE = r"""
-import { spawnSync } from "node:child_process";
+SQLITE = r"""import { spawnSync } from "node:child_process";
 const READ = `import json, sqlite3, sys
 db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True); db.row_factory = sqlite3.Row
 print(json.dumps([dict(r) for r in db.execute(sys.argv[2], json.loads(sys.argv[3]))]))`;
@@ -57,18 +54,15 @@ export class DatabaseSync {
   constructor(file, o) { if (!o?.readOnly) throw new Error("read-only"); this.file = file; }
   prepare(sql) {
     const all = (...p) => {
-      const r = spawnSync(process.env.FAKE_PYTHON, ["-c", READ, this.file, sql, JSON.stringify(p)],
-        { encoding: "utf8" });
+      const r = spawnSync(process.env.FAKE_PYTHON, ["-c", READ, this.file, sql, JSON.stringify(p)], { encoding: "utf8" });
       if (r.status !== 0) throw new Error(r.stderr);
       return JSON.parse(r.stdout);
     };
     return { all, get: (...p) => all(...p)[0] };
   }
   close() {}
-}
-"""
-DRIVER = r"""
-import { register } from "node:module";
+}"""
+DRIVER = r"""import { register } from "node:module";
 import { pathToFileURL } from "node:url";
 const [plugin, sqlite, type, sid] = process.argv.slice(1);
 if (!await import("node:sqlite").then(() => true, () => false)) {
@@ -78,15 +72,11 @@ if (!await import("node:sqlite").then(() => true, () => false)) {
 }
 const mod = await import(pathToFileURL(plugin).href);
 const event = { type, data: { sessionID: sid } };
-let done;
-const drained = new Promise((r) => { done = r; });
-const ctx = { session: { get: async () => ({}) },
-  event: { subscribe: async function* () { yield event; done(); } } };
-const stop = await mod.default.setup(ctx);
-await drained;
-stop();
-console.log(JSON.stringify(mod.seatFact(event)));
-"""
+let done; const drained = new Promise((r) => { done = r; });
+const stop = await mod.default.setup({ session: { get: async () => ({}) },
+  event: { subscribe: async function* () { yield event; done(); } } });
+await drained; stop();
+console.log(JSON.stringify(mod.seatFact(event)));"""
 
 
 @unittest.skipUnless(NODE and REAL_TMUX, "no node or no tmux installed")
@@ -187,8 +177,11 @@ class OpencodeTellsAkOfAFailedTurn(unittest.TestCase):
         # A subagent's own failure does not replace the seat's standing fact.
         _, after = self.emit("session.execution.failed", sid=CHILD, pane=False)
         self.assertEqual(after, fact)
-        # A bare StopFailure (no job list) keeps held work, and a subagent failure after it keeps
-        # its words rather than overwriting under `at_prompt`.
+        # A bare StopFailure (no job list) replaces an earlier at_prompt Stop while keeping held
+        # work, and a following subagent failure keeps its words rather than overwriting it.
+        self.set_jobs(SHELL)
+        _, prev = self.emit("session.execution.succeeded", pane=False)
+        self.assertEqual((prev["event"], prev["kind"], prev["holds"]), ("Stop", "", ["shell"]))
         hook = str(ROOT / "hooks/seat-state.sh")
         for payload in ({"hook_event_name": "StopFailure", "error": "rate_limit",
                          "last_assistant_message": LIMIT},
@@ -199,7 +192,7 @@ class OpencodeTellsAkOfAFailedTurn(unittest.TestCase):
             self.assertEqual(done.code, 0, done.err)
         kept = json.loads((self.home.path / ".agentkit/state/hook-acme.json").read_text())
         self.assertEqual((kept["event"], kept["text"], kept["holds"]),
-                         ("StopFailure", LIMIT, ["shell", "subagent"]))
+                         ("StopFailure", LIMIT, ["shell"]))
         # Once background work ends, a subsequent StopFailure holds none of it.
         self.set_jobs()
         _, cleared = self.emit("session.execution.failed", pane=False)
