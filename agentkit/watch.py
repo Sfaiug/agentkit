@@ -5816,7 +5816,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         return line, orch.harness_plugin(harness).failure(line)[0], error_said(harness, lines)
 
     line, outcome, cue = failure(pane)
-    if not moved_failed(seat_read(name).get("midturn"), line):
+    recorded = line
+    if not moved_failed(seat_read(name).get("midturn"), recorded):
         return True
     refusal = outcome in (SPENT, LIMITED)
     if (not refusal and not waiting and live.get("state") in ("at_prompt", "draft")
@@ -5898,7 +5899,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if (seat_closed_by_owner(name) or config.session_records().get(name) != record
                 or current_live.get("opened_at") != live.get("opened_at")
                 or current_live.get("usage_wait") != waiting
-                or not moved_failed(current_live.get("midturn"), line)
+                or not moved_failed(current_live.get("midturn"), recorded)
                 or not current_seat or any(current_seat.get(key) for key in orch.CLOSED)):
             return True
         if own_turn and target is not None:
