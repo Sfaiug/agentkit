@@ -8,9 +8,14 @@ and nothing reaches a harness or a terminal.
 
 import os
 from pathlib import Path
+import pty
+import select
 import signal
 import sys
+import termios
 import threading
+import tty
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -152,6 +157,44 @@ class Spins(unittest.TestCase):
                 patch.object(menu, "moving", next_key):
             self.assertEqual(menu.waited(work, "config · restarting", back=False), "done")
         self.assertEqual(reads, 1)
+
+    def test_drop_keys_flushes_large_pty_queue_and_no_control_clears_ixon(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        tty.setcbreak(slave)
+        attrs = termios.tcgetattr(slave)
+        attrs[0] |= termios.IXON
+        attrs[6][termios.VSTOP] = b"\x13"
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        os.set_blocking(master, False)
+        with os.fdopen(slave, "r") as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "_TAKEN", SimpleNamespace(fd=slave, again=(None,))):
+            queued = os.write(master, b"j" * 65536)
+            self.assertGreater(queued, 4096)
+            terminal.drop_keys()
+            self.assertIsNone(terminal.read_key(0))
+            with terminal.no_control():
+                os.write(master, b"\x13j")
+                self.assertTrue(select.select([slave], [], [], 2)[0])
+                os.read(slave, 100)
+                os.set_blocking(slave, False)
+                self.assertGreater(os.write(slave, b"ok"), 0)
+
+        # an unterminated escape sequence on a pipe never reads beyond the queued snapshot
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, write_fd)
+        os.write(write_fd, b"\x1b]")
+        real_select, calls = select.select, 0
+
+        def count_select(*args):
+            nonlocal calls
+            calls += 1
+            return real_select(*args)
+
+        with os.fdopen(read_fd, "r") as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(select, "select", side_effect=count_select):
+            terminal.drop_keys()
+        self.assertEqual(calls, 0)
 
 
 if __name__ == "__main__":

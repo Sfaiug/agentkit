@@ -1,5 +1,7 @@
 """Small terminal layouts shared by the menu, runs and subscription meters."""
 
+import array
+import fcntl
 import os
 import re
 import select
@@ -1354,9 +1356,10 @@ def read_key(timeout=None, wake=None):
 
 @contextmanager
 def no_control():
-    """Turn off terminal-generated control signals (Ctrl+C, Ctrl+\\, Ctrl+Z) while a wait that
-    cannot be left runs, so control keys are read as bytes and dropped instead of signalling the
-    foreground process group; restores the terminal attributes on exit."""
+    """Turn off terminal-generated control signals (Ctrl+C, Ctrl+\\, Ctrl+Z) and software flow
+    control (Ctrl+S/Ctrl+Q) while a wait that cannot be left runs, so control keys are read as
+    bytes and dropped instead of signalling the foreground process group or freezing output;
+    restores the terminal attributes on exit."""
     fd = _TAKEN.fd if _TAKEN is not None and getattr(_TAKEN, "fd", None) is not None else None
     if fd is None:
         yield
@@ -1364,7 +1367,8 @@ def no_control():
     try:
         saved = termios.tcgetattr(fd)
         attrs = list(saved)
-        attrs[3] &= ~termios.ISIG
+        attrs[0] &= ~termios.IXON
+        attrs[3] &= ~(termios.ISIG | termios.IEXTEN)
         termios.tcsetattr(fd, termios.TCSANOW, attrs)
     except (OSError, termios.error):
         yield
@@ -1384,19 +1388,33 @@ def drop_keys():
     without blocking or chasing a continuing stream: what was typed during a wait that cannot
     be left never reaches the screen after it."""
     global _PRESSED, _HELD, _NEXT, _KEYED
-    _PRESSED, _HELD, _NEXT = False, None, None
+    _PRESSED, _HELD, _NEXT, _KEYED = False, None, None, b""
     try:
         fd = sys.stdin.fileno()
     except (OSError, ValueError):
-        _KEYED = b""
         return
     try:
-        if select.select([fd], [], [], 0)[0]:
-            _KEYED += os.read(fd, 4096)
-    except (OSError, ValueError):
+        termios.tcflush(fd, termios.TCIFLUSH)
+        return
+    except (OSError, termios.error):
         pass
-    while _KEYED:
-        _key(fd)
+    try:
+        pending = array.array("i", [0])
+        fcntl.ioctl(fd, termios.FIONREAD, pending)
+        left = pending[0]
+    except (OSError, ValueError):
+        try:
+            left = 65536 if select.select([fd], [], [], 0)[0] else 0
+        except (OSError, ValueError):
+            return
+    while left > 0:
+        try:
+            chunk = os.read(fd, left)
+        except OSError:
+            return
+        if not chunk:
+            return
+        left -= len(chunk)
 
 
 def _point(key):
