@@ -3,12 +3,13 @@ as the Mac's user: under sudo through `sudo -H -u "$SUDO_USER"`, run by the user
 puts KEY on a line of its own in the user's authorized_keys, what it makes the user's alone; says
 which of Apple's container, Apple's git and Remote Login the Mac lacks, and exits 2; else prints
 USER@ADDRESS, by the first Tailscale that gives a name, else by the Mac's Bonjour name.  Run again
-it changes nothing; a run at once with another adds the key once; a key file the user cannot read
-stops it.  As root with no user of its own, it changes nothing and exits 2.
+it changes nothing; where the Mac has lockf, a run at once with another adds the key once; a read
+of the key file that fails stops it.  As root with no user of its own, it changes nothing and exits
+2.
 
 Black-box: bubblewrap binds a directory of the test's over each Mac path the script may reach, and
-PATH holds stand-ins, each logging its words, beside bash, mkdir, grep, tail and jq: a process is
-whoever USER says, as sudo sets it, and lockf locks as flock does.
+PATH holds stand-ins, each logging its words, beside bash, mkdir, grep, tail, wc and jq: a process
+is whoever USER says, as sudo sets it, and lockf locks as flock does.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +28,7 @@ from fixtures.akbin import REPO
 
 JOIN = (REPO / "tools/join.sh").read_text()
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcme ak@acme-home"
+OTHER = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther alice@acme-laptop"
 TAILNET_NAME = "acme-macbook.tail1a2b3.ts.net"
 LACKS = {"container": "Install Apple's container from https://github.com/apple/container/releases,"
                       " then run this line again.",
@@ -78,7 +80,7 @@ class OneLineMakesAMacReady(unittest.TestCase):
         for name in ("uname", "id", "sudo", "lockf", "ssh-keyscan", "scutil", "git", "xcrun",
                      "xcode-select"):
             (mac / "bin" / name).symlink_to(standin)
-        for name in ("bash", "mkdir", "grep", "tail"):
+        for name in ("bash", "mkdir", "grep", "tail", "wc"):
             (mac / "bin" / name).symlink_to(shutil.which(name))
         shutil.copy(shutil.which("jq"), mac / "bin/jq")    # wherever the host keeps it
         for program in (container, git):
@@ -169,29 +171,49 @@ class OneLineMakesAMacReady(unittest.TestCase):
         self.assertEqual(self.address(ran, runs), "alice@Acme-MacBook.local\n")
 
     def test_a_key_file_there_keeps_its_lines_and_modes_and_gets_the_key(self):
-        mac = self.mac()
-        other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther alice@acme-laptop"
-        ssh = mac / "Users/alice/.ssh"
-        ssh.mkdir(mode=0o755)
-        (ssh / "authorized_keys").write_text(other)    # its last line unended
-        (ssh / "authorized_keys").chmod(0o644)
-        self.address(*self.run_on(mac))
-        self.assertEqual((ssh / "authorized_keys").read_text(), f"{other}\n{KEY}\n")
-        self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (
-            ssh, ssh / "authorized_keys")], ["0o755", "0o644"])
+        for last in (OTHER.encode(), b"# acme\x00"):    # each a last line unended
+            with self.subTest(last=last):
+                mac = self.mac()
+                ssh = mac / "Users/alice/.ssh"
+                ssh.mkdir(mode=0o755)
+                (ssh / "authorized_keys").write_bytes(last)
+                (ssh / "authorized_keys").chmod(0o644)
+                self.address(*self.run_on(mac))
+                self.assertEqual((ssh / "authorized_keys").read_bytes(),
+                                 last + b"\n" + KEY.encode() + b"\n")
+                self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (
+                    ssh, ssh / "authorized_keys")], ["0o755", "0o644"])
 
-    def test_a_key_file_the_user_cannot_read_stops_it_unchanged(self):
+    def test_a_read_of_the_key_file_that_fails_stops_it_unchanged(self):
+        for failing in ("lockf", "grep", "tail"):
+            with self.subTest(failing=failing):
+                mac = self.mac()
+                keys = mac / "Users/alice/.ssh/authorized_keys"
+                keys.parent.mkdir()
+                keys.write_text(OTHER)    # its last line unended
+                if failing == "tail":     # the file unreadable once grep has read it
+                    (mac / "bin/tail").unlink()
+                    (mac / "bin/tail").write_text("#!/bin/sh\necho 'tail: Input/output error' >&2"
+                                                  "\nexit 1\n")
+                    (mac / "bin/tail").chmod(0o755)
+                else:
+                    keys.chmod(0o200)
+                if failing == "grep":     # the first to read where lockf is not
+                    (mac / "bin/lockf").unlink()
+                mode = keys.stat().st_mode
+                ran, runs = self.run_on(mac)
+                self.assertEqual(keys.stat().st_mode, mode)
+                keys.chmod(0o600)
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertEqual((ran.stdout, keys.read_text()), ("", OTHER))
+
+    def test_a_mac_without_lockf_lets_the_key_in_all_the_same(self):
         mac = self.mac()
-        other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther alice@acme-laptop"
+        (mac / "bin/lockf").unlink()    # as macOS 12, which no container runs on
+        self.assertEqual(self.address(*self.run_on(mac)), "alice@Acme-MacBook.local\n")
         keys = mac / "Users/alice/.ssh/authorized_keys"
-        keys.parent.mkdir()
-        keys.write_text(other)    # its last line unended
-        keys.chmod(0o200)
-        ran, runs = self.run_on(mac)
-        mode = keys.stat().st_mode & 0o777
-        keys.chmod(0o600)
-        self.assertNotEqual(ran.returncode, 0)
-        self.assertEqual((ran.stdout, oct(mode), keys.read_text()), ("", "0o200", other))
+        self.assertEqual((keys.read_text(), oct(keys.stat().st_mode & 0o777)),
+                         (KEY + "\n", "0o600"))
 
     def test_a_run_at_once_with_another_waits_for_it_and_adds_the_key_once(self):
         mac = self.mac()

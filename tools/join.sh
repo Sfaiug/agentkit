@@ -72,13 +72,23 @@ mac() {
   umask 077    # what it makes is the user's alone
   local keys=$HOME/.ssh/authorized_keys lacks= tailscale address=
   mkdir -p "$HOME/.ssh"
-  # lockf opens the key file to read, made where missing, and holds it while the key goes in: one
-  # the user cannot read stops it here, and runs at once add the key once.
-  lockf -k "$keys" bash -c '
-    if ! grep -qxF -- "$1" "$2"; then
-      [ -z "$(tail -c 1 "$2")" ] || echo >>"$2"    # ends a last line unended
-      echo "$1" >>"$2"
-    fi' mac "$1" "$keys"
+  # KEY goes into the key file, made where missing, unless a line there is KEY; a read that fails
+  # stops it.  wc counts the last byte's newline, as a command substitution drops a NUL.
+  local add='set -e -o pipefail
+    : >>"$2"
+    found=0
+    grep -qxF -- "$1" "$2" || found=$?
+    case $found in 0) exit ;; 1) ;; *) exit 1 ;; esac
+    ended=$(tail -c 1 "$2" | wc -l)
+    [ ! -s "$2" ] || [ $ended = 1 ] || echo >>"$2"    # ends a last line unended
+    echo "$1" >>"$2"'
+  # lockf holds the file meanwhile, so runs at once add KEY once.  Each Mac ak's helper runs on has
+  # lockf, as the helper locks with it; one without (macOS 12) adds KEY unheld.
+  if type -P lockf >/dev/null; then
+    lockf -k "$keys" bash -c "$add" mac "$1" "$keys"
+  else
+    bash -c "$add" mac "$1" "$keys"
+  fi
   # can_run PATH PATH: either is a program to run, as -x alone holds for a folder too.
   can_run() { [ -f "$1" ] && [ -x "$1" ] || { [ -f "$2" ] && [ -x "$2" ]; }; }
   if ! can_run /opt/homebrew/bin/container /usr/local/bin/container; then
