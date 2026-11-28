@@ -26,8 +26,7 @@ PROMPT = {"hook_event_name": "UserPromptSubmit", "prompt": "say hi", "cwd": "/ho
 
 
 def install_fake(home, schema):
-    home.fake("muse", MUSE.format(root=shlex.quote(str(home.root)),
-                                  python=shlex.quote(sys.executable), pane=shlex.quote(str(PANE))))
+    home.fake("muse", MUSE.format(root=shlex.quote(str(home.root)), python=shlex.quote(sys.executable), pane=shlex.quote(str(PANE))))
     (home.root / "schema.json").write_text(schema)
 
 
@@ -35,8 +34,7 @@ def install_fake(home, schema):
 class MusePromptStampsTurn(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = Home()
-        cls.addClassCleanup(cls.home.close)
+        cls.home = Home(); cls.addClassCleanup(cls.home.close)
         install_fake(cls.home, WITH_PROMPT)
         (cls.home.root / "question.txt").write_text((FIXTURES / "muse-prompt-pane.txt").read_text())
         argv = cls.home.root / "argv-acme.json"
@@ -58,16 +56,17 @@ class MusePromptStampsTurn(unittest.TestCase):
         state = self.home.path / ".agentkit/state"
         stop_file, fact_file = state / "stop-acme.json", state / "hook-acme.json"
         stop_file.unlink(missing_ok=True); fact_file.unlink(missing_ok=True)
-        why = lambda: [l for l in self.home.ak("orch", "why", "acme").out.splitlines()
-                       if not l.startswith("  since:")]
+        def why():
+            done = self.home.ak("orch", "why", "acme")
+            self.assertEqual(done.code, 0, done.err)
+            return [l for l in done.out.splitlines() if not l.startswith("  since:")]
         before_why = why()
         self.assertTrue(before_why and before_why[0].startswith("acme  "))
         hooks = [h for g in self.hooks["UserPromptSubmit"] for h in g["hooks"]]
         self.assertTrue(hooks and all("async" not in h for h in hooks))
 
         self.fire(PROMPT)
-        stamp = json.loads(stop_file.read_text())
-        first = stamp.get("turn")
+        stamp = json.loads(stop_file.read_text()); first = stamp.get("turn")
         self.assertEqual(stamp, {"session": "acme", "turn": first, "blocks": 0})
         self.assertTrue(isinstance(first, (int, float)) and not isinstance(first, bool) and first > 0)
         self.assertFalse(fact_file.exists())
@@ -90,18 +89,20 @@ class MusePromptStampsTurn(unittest.TestCase):
             with self.subTest(schema=schema), Home() as home:
                 install_fake(home, schema)
                 rules = home.write("rules.md", "rules\n")
-                line = adapter(home, "muse", "interactive", "muse-spark-1.3", "minimal",
-                               seat="beta", env={"AGENTKIT_RULEBOOK": str(rules)})
+                line = adapter(home, "muse", "interactive", "muse-spark-1.3", "minimal", seat="beta", env={"AGENTKIT_RULEBOOK": str(rules)})
                 self.assertEqual(line.code, 0, line.err)
                 launched = settings(shlex.split(line.out))
                 self.assertEqual(("UserPromptSubmit" in launched, "Stop" in launched), (has_prompt, has_stop))
-                if has_prompt:
-                    self.assertNotIn("async", launched["UserPromptSubmit"][0]["hooks"][0])
-                path = home.path / FILE; path.unlink(missing_ok=True)
-                self.assertEqual(adapter(home, "muse", "hooks", seat=None).code, 0)
-                written = json.loads(path.read_text())["hooks"] if path.exists() else {}
-                self.assertEqual(("Stop" in written, written.get("UserPromptSubmit")),
-                                 (has_stop, [ours("UserPromptSubmit")] if has_prompt else None))
+                if has_prompt: self.assertNotIn("async", launched["UserPromptSubmit"][0]["hooks"][0])
+                path = home.path / FILE
+                self.assertEqual(path.exists(), has_stop); path.unlink(missing_ok=True)
+                done = adapter(home, "muse", "hooks", seat=None); self.assertEqual(done.code, 0, done.err)
+                if has_stop:
+                    written = json.loads(path.read_text())["hooks"]
+                    self.assertEqual(("Stop" in written, written.get("UserPromptSubmit")),
+                                     (True, [ours("UserPromptSubmit")] if has_prompt else None))
+                else:
+                    self.assertFalse(path.exists())
 
 
 if __name__ == "__main__":
