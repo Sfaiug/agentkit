@@ -298,9 +298,13 @@ class MenuKeys(unittest.TestCase):
         menu = Menu(self, ["seat-a", "seat-b", "seat-c"], tick=0.2)
         menu.frame()
         menu.send(DOWN)
-        menu.frame(lambda lines: "seat-b" in menu.highlighted(lines))
+        lines = menu.frame(lambda lines: "seat-b" in menu.highlighted(lines))
+        row = next(number for number, line in enumerate(lines, 1) if "seat-a" in line)
         menu.set_seats(["seat-b", "seat-c"])       # seat-a stopped from somewhere else
-        lines = menu.frame(lambda lines: not any("seat-a" in line for line in lines))
+        # its row fades out to a blank one first (`menu.fade_out`), the rows under it unmoved
+        # until the draw after closes them up over it
+        lines = menu.frame(lambda lines: "seat-b" in lines[row - 1])
+        self.assertFalse(any("seat-a" in line for line in lines), lines)
         highlighted = menu.highlighted(lines)
         self.assertIn("seat-b", highlighted)
         self.assertRegex(highlighted, r"^› 1  seat-b")   # its number moved; the highlight did not
