@@ -79,7 +79,8 @@ def unavailable(harness, seat=False, provider=None, account=None):
                                       dict) and "apiKey" not in keys
         except (OSError, ValueError):
             pass
-    token = manifest.get("worker_token", {}).get("file")
+    # A seat never runs on the worker token, so its file is no broken login when asked about one.
+    token = None if seat else manifest.get("worker_token", {}).get("file")
     broken = (not missing or (os.path.lexists(missing[2]) and not settings)
               or (token and os.path.lexists(config.SECRETS / token)))
     return why, bool(broken)
