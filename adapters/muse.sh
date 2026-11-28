@@ -212,8 +212,10 @@ cmd=${1:-}; shift 2>/dev/null || true
 # of (`wire`), holds the launch's.  Every Muse a seat's pane starts, or one beside it, holds the
 # seat's name too, so it goes on only from the seat's own (`orch.owns_hook`), before it writes
 # anything; one naming no seat, or whose environment cannot be read, is outside ak.
+from_settings=""
 case $cmd in hook|call)
   if [ -z "${AGENTKIT_SESSION:-}" ]; then
+    from_settings=1
     while IFS= read -r -d '' var; do
       case $var in AGENTKIT_SESSION=*|TMUX=*|TMUX_PANE=*|AGENTKIT_MUSE_RECEIPT=*|XDG_DATA_HOME=*)
         export "${var?}" ;;
@@ -450,8 +452,17 @@ muse.started(sys.argv[2], json.load(sys.stdin))' "$REPO" "$AGENTKIT_MUSE_RECEIPT
   # Every reader of `plan.prompted` asks this stamp, and the owner, 26 Nov 2026, of what was
   # built for Claude Code: "I want you to also apply to every other harness. All should work
   # the same way with ak."  Write it as `looker.prompted` does first, and nothing else: no
-  # prompt event in adapters/muse.toml, no hook fact and no look.
+  # prompt event in adapters/muse.toml, no hook fact and no look; a seat launched without this
+  # hook does not pick it up from settings.json after `/new`.
   if [ "$event" = UserPromptSubmit ]; then
+    if [ -n "$from_settings" ]; then
+      prev="" hooked=""
+      while IFS= read -r -d '' arg; do
+        [ "$prev" = -c ] && case $arg in hooks.UserPromptSubmit=*) hooked=1; break ;; esac
+        prev=$arg
+      done 2>/dev/null </proc/"$PPID"/cmdline
+      [ -n "$hooked" ] || exit 0
+    fi
     [ -n "${AGENTKIT_SESSION:-}" ] && [ "${AK_RUN_ROLE:-}" != worker ] &&
       ! jq -e -f "$REPO/hooks/sub-agent.jq" <<<"$payload" >/dev/null 2>&1 && (
       umask 077
