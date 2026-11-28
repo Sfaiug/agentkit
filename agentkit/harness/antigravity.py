@@ -32,6 +32,8 @@ from . import LAUNCHER, issued
 # A question card `ask_question` put up keeps its answer in its own step (`answers`), and a
 # compaction, one more model call, its usage in its own (`seat_token_usage`).
 USER, MODEL, CARD, COMPACTION = 14, 15, 132, 23
+# how `executor_metadata` says an execution ended: completed, in an error, or cancelled
+EXECUTION_ENDED = (4, 1, 2)
 WORDS = {USER: ("user", 19, 2), MODEL: ("model", 20, 1)}
 LAUNCH_ENV = "AGENTKIT_ANTIGRAVITY_LAUNCH"
 # what a model call's `usage` counts, in the order a `turn_usage` row keeps them, less the cache
@@ -194,28 +196,47 @@ def seat_token_sources(record, conversation=None):
 
 
 def seat_token_entries(path):
-    """Each step of that store keeping a model call's usage, a compaction's as well, read whole,
-    as (its metadata, the name of each model the store numbers): a generation's `gen_metadata`
-    names its model at 1 -> 19, beside the number (1 -> 4 -> 1) a call's usage names it by
-    (`seat_token_usage`).  OSError where any of it cannot be read: a call is filed once, so
-    never without the names beside it."""
+    """That store read whole: each step keeping a model call's usage, a compaction's as well, as
+    a `call`, its metadata beside the name of each model the store numbers; then each execution
+    agy says ended, one turn, as a `turn`, the metadata of its first step and of its last
+    (`seat_turn`).  A generation's `gen_metadata` names its model at 1 -> 19, beside the number
+    (1 -> 4 -> 1) a call's usage names it by (`seat_token_usage`).  A step's metadata 12 is its
+    execution's id, an execution's steps following each other, an error step perhaps in none;
+    `executor_metadata` keeps one message per execution, its id at 9 and how it ended at 1, any
+    other value a turn still going.  OSError where any of it cannot be read: a call is filed
+    once, so never without the names beside it."""
     try:
         with contextlib.closing(sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro",
                                                 uri=True)) as db:
-            calls = db.execute("SELECT metadata FROM steps WHERE step_type IN (?, ?) ORDER BY idx",
-                               (MODEL, COMPACTION)).fetchall()
-            # after the calls, so a generation written meanwhile names its call; an older store
-            # keeps no table of them
-            kept = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'gen_metadata'").fetchone()
-            named = db.execute("SELECT data FROM gen_metadata").fetchall() if kept else ()
+            # how executions ended before their steps, so one called ended has all its steps
+            # read; the generations after, so one written meanwhile names its call
+            ends = table(db, "executor_metadata")
+            steps = db.execute("SELECT step_type, metadata FROM steps ORDER BY idx").fetchall()
+            named = table(db, "gen_metadata")
     except sqlite3.Error as exc:
         raise OSError(f"cannot read {path}: {exc}") from exc
     names = {}
-    for data, in named:
+    for data in named:
         generation = field(data, 1)
         if name := decoded(field(generation, 19)):
             names[field(field(generation, 4), 1, VARINT)] = name
-    return [(metadata, names) for metadata, in calls]
+    ended = {decoded(field(data, 9)) for data in ends
+             if field(data, 1, VARINT) in EXECUTION_ENDED} - {None}
+    first, last = {}, {}
+    for _kind, metadata in steps:
+        if (execution := decoded(field(metadata, 12))) in ended:
+            first.setdefault(execution, metadata)
+            last[execution] = metadata
+    return ([{"call": (metadata, names)} for kind, metadata in steps
+             if kind in (MODEL, COMPACTION)]
+            + [{"turn": (first[execution], metadata)} for execution, metadata in last.items()])
+
+
+def table(db, name):
+    """Each `data` of that table of a store, none where the store is older than the table."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)).fetchone():
+        return ()
+    return [data for data, in db.execute(f"SELECT data FROM {name}")]
 
 
 def seat_token_usage(entry, cursor):
@@ -225,7 +246,9 @@ def seat_token_usage(entry, cursor):
     each 0 where left out as a protocol buffer leaves a 0, under the model its number (1) names.
     agy writes no cache.  An older store's compaction keeps its counts only at metadata 28 -> 2,
     laid out as 9 less the model's number, so its model is 9's where 9 numbers one."""
-    metadata, names = entry
+    if "call" not in entry:
+        return None
+    metadata, names = entry["call"]
     usage, older = field(metadata, 9), field(field(metadata, 28), 2)
     model = names.get(field(usage, 1, VARINT))
     if older and not any(field(usage, kind, VARINT) for kind in (2, 5, 3)):
@@ -237,6 +260,18 @@ def seat_token_usage(entry, cursor):
     at = timestamp(field(metadata, 8))
     counts = [fresh, 0, cached, output]
     return (timestamp(field(metadata, 1)) if at is None else at, call, sum(counts), model, counts)
+
+
+def seat_turn(entry):
+    """An ended execution's turn, filed by its id: from its first step's metadata 1 to its last
+    step's 8, the last's and not the latest of all, as a background tool's step may finish
+    minutes after the answer.  None where either is not there or it ends before it began."""
+    if "turn" not in entry:
+        return None
+    first, last = entry["turn"]
+    began, ended = nanoseconds(field(first, 1)), nanoseconds(field(last, 8))
+    if None not in (began, ended) and ended >= began:
+        return timestamp(field(last, 8)), decoded(field(last, 12)), (ended - began) / 1e9
 
 
 def prompt(entry):
@@ -291,8 +326,18 @@ def answers(record, cwd, conversation):
 
 
 def timestamp(stamp):
-    """A Timestamp's seconds (field 1) and nanoseconds (2, omitted when 0) as seconds, or None
-    where it does not read whole: a cut-off field is no date."""
+    """A Timestamp (`nanoseconds`) as seconds, or None."""
+    at = nanoseconds(stamp)
+    if at is None:
+        return None
+    seconds, nanos = divmod(at, 1_000_000_000)
+    return seconds + nanos / 1e9
+
+
+def nanoseconds(stamp):
+    """A Timestamp's seconds (field 1) and nanoseconds (2, omitted when 0) as whole nanoseconds,
+    or None where it does not read whole: a cut-off field is no date.  Exact, as a moment in
+    seconds this far from 1970 is not to the nanosecond."""
     read, at = {}, 0
     try:
         while at < len(stamp):
@@ -303,7 +348,7 @@ def timestamp(stamp):
     except (IndexError, TypeError):
         return None
     seconds, nanos = read.get(1 << 3), read.get(2 << 3, 0)
-    return None if seconds is None or nanos >= 1_000_000_000 else seconds + nanos / 1e9
+    return None if seconds is None or nanos >= 1_000_000_000 else seconds * 1_000_000_000 + nanos
 
 
 def _full_id(model, effort):
