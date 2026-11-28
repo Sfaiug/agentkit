@@ -2163,6 +2163,12 @@ def screen_rule(harness, pane):
         # indented controls are not a reply's rows quoting them
         together = "\n".join(strip_sgr(raw).rstrip() for raw in raws)
         low = together.lower()
+        # a rule's rows are a demand, a composer rule's too; a `whole` rule's are every content
+        # row of the capture this was handed, as drawn
+        read = rule["rows"] and rule["rows"].search("\n".join(
+            strip_sgr(raw).rstrip() for raw in _content_rows(pane)) if rule["whole"] else together)
+        if rule["rows"] and not read:
+            continue
         if rule["id"] in ("prompt.draft", "prompt.suggestion"):
             if rule["none"] and any(mark in low for mark in rule["none"]):
                 continue
@@ -2237,15 +2243,10 @@ def screen_rule(harness, pane):
                      and not (chrome["scrolled"]
                               and chrome["scrolled"].search(strip_sgr(raw).rstrip()))
                      and rule["row"].search(brights[at]))]
-        # a `whole` rule's rows go on up the capture this was handed, above its tail
-        read = rule["rows"] and rule["rows"].search("\n".join(
-            strip_sgr(raw).rstrip() for raw in _content_rows(pane)[:-PANE_LINES] + raw_lines)
-            if rule["whole"] else together)
         if ((rule["all"] and not all(mark in low for mark in rule["all"]))
                 or (rule["any"] and not any(mark in low for mark in rule["any"]))
                 or (rule["none"] and any(mark in low for mark in rule["none"]))
                 or (rule["row"] and not drawn)
-                or (rule["rows"] and not read)
                 or (rule["raw_rows"] and not rule["raw_rows"].search("\n".join(raws)))
                 or (rule["newest"] and not rule["newest"].search(newest))
                 or (rule["chrome"] and not chrome_line(chrome, lines[-1]))):

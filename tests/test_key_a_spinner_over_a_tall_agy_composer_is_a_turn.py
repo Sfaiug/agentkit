@@ -27,7 +27,7 @@ SEND = " (alt+m to send immediately)"
 
 
 def queued(*rows):
-    """A queued message's rows as agy 1.5 draws them, the last naming its key."""
+    """The queue's rows as agy 1.5 draws them, its last naming the key that sends them."""
     *head, last = rows
     return [f"{MUTED}{row}{PLAIN}" for row in (*head, last + SEND)]
 
@@ -40,7 +40,7 @@ COMPOSER = [RULE, MARK, RULE]
 WORKING, IDLE = ("working.spinner", "working"), ("prompt.composer", "idle")
 SCREENS = (
     ("fourteen queued messages",
-     [SPINNER, *(row for n in range(1, 15) for row in queued(f"▸ queued note {n}")), *COMPOSER],
+     [SPINNER, *queued(*(f"▸ queued note {n}" for n in range(1, 15))), *COMPOSER],
      WORKING),
     ("one queued message of 21 rows",
      [SPINNER, *queued("▸ queued note 1", *(f"  acme row {n}" for n in range(20))), *COMPOSER],

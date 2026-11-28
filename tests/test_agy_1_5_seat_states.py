@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -55,6 +56,29 @@ class AgySeatStates(unittest.TestCase):
                                     "working")
         with self.assertRaises(config.Error):
             watch._rule({"state": "working", "whole": True}, "adapters/acme.toml")
+
+    def test_a_whole_rule_reads_every_content_row_and_binds_a_composer_rule_too(self):
+        middle = ["middle"] * 15
+        for bottom in ([">", "● tray"], ["● tray", ">"]):
+            rows = r"^start\n(?:middle\n){15}" + r"\n".join(bottom) + r"\Z"
+            manifest = {"screen": {"composer": "^>$", "tray": "● .+"}, "rule": [
+                {"id": "working.acme", "state": "working", "lines": 1, "whole": True,
+                 "rows": rows}]}
+            with self.subTest(bottom=bottom), patch.object(watch.config, "manifest",
+                                                           return_value=manifest):
+                screen = "\n".join(["start", *middle, *bottom])
+                self.assertEqual(watch.screen_state("acme", screen),
+                                 ("working", "working.acme", "start"))
+        for name, state, bottom in (
+                ("prompt.draft", "draft", "❯ draft"),
+                ("prompt.suggestion", "at_prompt", "❯ \x1b[2msuggestion\x1b[0m")):
+            manifest = {"rule": [{"id": name, "state": state, "lines": 1, "whole": True,
+                                  "rows": r"^start\n(?:middle\n){15}"}]}
+            for first, expected in (("start", state), ("different", None)):
+                with self.subTest(name=name, first=first), patch.object(
+                        watch.config, "manifest", return_value=manifest):
+                    screen = "\n".join([first, *middle, bottom])
+                    self.assertEqual(watch.screen_state("acme", screen)[0], expected)
 
     def test_idle_muted_hint_is_an_empty_prompt(self):
         hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
