@@ -976,7 +976,8 @@ class Keyboard:
         # the cursor, which `give` shows again after a `field` hid it.
         self.sequences = (TAKE, GIVE) if screen else ("", "\033[?25h")
         self.kept = {}           # the signal handlers `take` stood in for, for `give` to put back
-        self.again = None        # a pipe a resize or a return from ^Z writes to: draw again
+        self.woke = None         # ... and the wakeup descriptor (`_handle`)
+        self.again = None        # a pipe a signal or a return from ^Z writes to: draw again
         try:
             if (sys.stdin.isatty() and sys.stdout.isatty()
                     and os.environ.get("TERM", "dumb") != "dumb"):
@@ -1029,6 +1030,9 @@ class Keyboard:
         for number, handler in self.kept.items():
             signals.signal(number, handler)
         self.kept = {}
+        if self.woke is not None:
+            signals.set_wakeup_fd(self.woke)
+            self.woke = None
 
     def close(self):
         self.give()
@@ -1047,12 +1051,17 @@ class Keyboard:
             pass
 
     def _handle(self):
-        """Stand in for the signals that would leave the terminal taken; only where nobody else has."""
+        """Stand in for the signals that would leave the terminal taken; only where nobody else has.
+        Each signal handled writes its number to `again` as it lands (set_wakeup_fd), so a resize
+        is a draw asked for even where its Python handler runs late -- landing on another thread,
+        or just before a wait's select -- and that handler does nothing.  A full pipe already
+        asks for one, so a write it refuses is no error to print over the screen."""
         if threading.current_thread() is not threading.main_thread():
             return
+        self.woke = signals.set_wakeup_fd(self.again[1], warn_on_full_buffer=False)
         for name, handler in (("SIGTERM", self._end), ("SIGHUP", self._end),
                               ("SIGQUIT", self._end), ("SIGTSTP", self._stop),
-                              ("SIGWINCH", self._resize)):
+                              ("SIGWINCH", lambda *_: None)):
             number = getattr(signals, name, None)
             if number is not None and signals.getsignal(number) == signals.SIG_DFL:
                 self.kept[number] = signals.signal(number, handler)
@@ -1065,12 +1074,9 @@ class Keyboard:
         self.give()
         os.kill(os.getpid(), number)       # stopped here until `fg`
         self.take()
-        self._resize(number, frame)
-
-    def _resize(self, number, frame):
         try:
-            os.write(self.again[1], b".")
-        except (OSError, TypeError):
+            os.write(self.again[1], b".")  # drawn again, as on a resize
+        except OSError:
             pass
 
 

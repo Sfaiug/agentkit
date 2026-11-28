@@ -3,7 +3,8 @@
 and the line under it, a working seat's plan line beside them, are each written, as they open,
 a frame whose text is part way from the background, or the highlight it is on, to its colour
 before the one at rest; a key that changes nothing read half way is answered at rest, and one
-read at rest, a resize or a way back from the screen it opened draws it only at rest.  A mark
+read at rest, a resize or a way back from the screen it opened draws it only at rest: the
+resize whichever of the program's threads the system hands its SIGWINCH to.  A mark
 turned on or off on the company list is written half way before it is on or off: a dim `■` in
 the open one's ink, the owner's font rule's for the task's `▣`
 (tests/test_key_motion_every_font_carries.py).  The owner (10 Nov 2026): "make it animation
@@ -16,7 +17,9 @@ tests/test_key_c_pages_come_up.py, each update's colours read from tmux's `pipe-
 against `/bin/false`.
 """
 
+import ctypes
 import re
+import signal
 import sys
 from pathlib import Path
 import time
@@ -181,7 +184,16 @@ class EveryScreenComesUp(unittest.TestCase):
         self.term.wait("r your runs")
         self.term.keys(*["Down"] * 4, "Enter")       # the page `+ add a subscription` is on
         self.term.wait("+ add a subscription")
-        self.comes_up(["Right", "Right", "Enter"], "× Remove")   # `− remove` under the first
+        # `− remove` under the first
+        ink = self.comes_up(["Right", "Right", "Enter"], "× Remove")
+        # the card waits on no clock: the signal alone draws it again, here landing on each of
+        # the program's threads but the first, as the system may hand it to any; one ending
+        # meanwhile loses its own, and the threads that stay hear theirs
+        pid, tgkill = self.term.program(), ctypes.CDLL(None).tgkill
+        since = self.raw.stat().st_size
+        self.assertIn(0, [tgkill(pid, int(task.name), signal.SIGWINCH)
+                          for task in Path(f"/proc/{pid}/task").iterdir() if task.name != str(pid)])
+        self.assertEqual(set(self.inks("× Remove", since)), {ink})
 
     def test_a_new_seats_row_comes_up(self):
         Seat(self.home, "acme", model="mid", screen="claude-working-pane.txt", planned=True)

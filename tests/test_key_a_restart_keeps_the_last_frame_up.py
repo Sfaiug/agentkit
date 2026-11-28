@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home
 from fixtures.aklooks import colours, looks
 from fixtures.akseat import Seat
-from fixtures.akterm import KEEP, SERVER, Terminal
+from fixtures.akterm import SERVER, Terminal
 
 KEYS = "esc leave"
 NAME = "atoll-fix"
@@ -108,18 +108,6 @@ class Restart(unittest.TestCase):
         self.assertEqual([mark.group() for mark in marks[:3]], [RELEASE, HOLD, RELEASE])
         return said, enter, marks
 
-    def program(self):
-        """The program's pid, one through its restart: the child of the terminal's shell."""
-        for proc in Path("/proc").iterdir():
-            try:
-                parent = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
-                argv = (Path("/proc") / str(parent) / "cmdline").read_bytes().split(b"\0")
-            except (ValueError, OSError, IndexError):
-                continue
-            if argv[2:3] == [KEEP.encode()] and argv[3:4] == [str(self.menu.status).encode()]:
-                return int(proc.name)
-        raise AssertionError("no program in the terminal")
-
     def nameless(self, pid):
         """The files no name reaches that `pid` holds open."""
         found = []
@@ -195,7 +183,7 @@ class Restart(unittest.TestCase):
     def test_a_frame_the_terminal_was_resized_under_is_not_handed_on(self):
         # Stopped, the menu draws nothing for the new size before the install is there to see, and
         # the first thing it does on going on is start again.
-        pid = self.program()
+        pid = self.menu.program()
         os.kill(pid, signal.SIGSTOP)
         until(lambda: stopped(pid), "stopped")
         self.menu.resize(40, 15)
@@ -211,12 +199,12 @@ class Restart(unittest.TestCase):
         self.drawn = time.time()
         self.restarted()
         self.menu.wait(KEYS)
-        self.assertEqual(self.nameless(self.program()), [])
+        self.assertEqual(self.nameless(self.menu.program()), [])
         self.assertEqual(self.in_seat(), before)
 
     def test_a_later_stop_and_going_on_writes_no_old_rows(self):
         since = len(self.restarted()[0])
-        pid = self.program()
+        pid = self.menu.program()
         os.kill(pid, signal.SIGTSTP)
         # A shell with job control would hold the menu stopped until `fg`; this terminal's has
         # none, and the system lets a stop nobody could undo pass, so only going on is seen.  It is
