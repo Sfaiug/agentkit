@@ -5609,15 +5609,14 @@ def config_page(name, page, move=True):
         return [*([(left, "dim", "left")] if near(-1) is not None else []), first,
                 *([(right, "dim", "right")] if near(1) is not None else []), *rest]
     # Each row as each draw knows it again: its identity (its label, or the key of a `(shown, key)`
-    # pair where the visible label can change across draws), whether it only shows, and how many
-    # rows above share both, as a machine ak uses may share its name with one that stands in, and
-    # two harnesses the name their manifests give.
+    # pair where the visible label can change across draws or another row shows it too, as a
+    # machine ak uses may a stand-in's name), and how many rows above share it, as two harnesses
+    # the name their manifests give: not what it does, which may change under it.
     def shown(label):
         return label[0] if isinstance(label, tuple) else label
 
     def who(rows):
-        keys = [(label[1] if isinstance(label, tuple) else label, act is None)
-                for label, _, act, *_ in rows]
+        keys = [label[1] if isinstance(label, tuple) else label for label, *_ in rows]
         return [(key, keys[:number].count(key)) for number, key in enumerate(keys)]
     while True:
         was = who(rows)[here[1]] if rows else None
@@ -6319,8 +6318,7 @@ def config_machines(cfg):
 
     def stand_ins(known):
         """Each record here (standby.copies) as (machine, host, age, takes), `machine` the first
-        of `known` but the home whose last reading names its host, else None; and why the
-        records cannot be read."""
+        of `known` but the home whose last reading names its host, else None; and why not."""
         try:
             found, why = standby.copies(), ""
         except config.Error as exc:
@@ -6330,17 +6328,21 @@ def config_machines(cfg):
                 for host, age, takes in found], why
 
     def home_rows(listed, host=None):
-        """The row that makes home the stand-in a record here says takes over, the one joined to
-        machine `listed`, else, `listed` None, `host` on a row of its own, from `cfg` and the
-        record as each draw reads them (the owner, 24 Nov 2026: "my mac mini should be main
-        hub, I can pick this").  Enter writes `home = "HOST"` at the top of config.toml, which
-        moves home there (standby._told), or takes out the one naming it."""
+        """The row making home the stand-in whose record takes over, joined to machine `listed`,
+        else, `listed` None, `host` on a row of its own, from `cfg` and the record as each draw
+        and Enter read them (the owner, 24 Nov 2026: "my mac mini should be main hub, I can pick
+        this").  Enter writes `home = "HOST"` at the top of config.toml (standby._told), or takes
+        out the one naming it."""
+        def takers():
+            return [found for same, found, _, takes in stand_ins(machines.known())[0]
+                    if takes in standby.OVER and same == listed and (listed or found == host)]
+
         def row(found):
             def pick(draw):
+                if found not in takers():     # its record no longer takes over: nothing drawn
+                    return ""
                 before = copy.deepcopy(cfg)
-                if cfg.get("home") == found:
-                    del cfg["home"]
-                else:
+                if cfg.pop("home", None) != found:      # it named another, or none: now this one
                     cfg["home"] = found
                 return _saved(cfg, cfg, before)
             label, said = (("becoming the home", "once it is steady · Enter takes that back")
@@ -6348,8 +6350,7 @@ def config_machines(cfg):
                            ("make this the home",
                             "home moves here once it is steady, about half an hour"))
             return (label, "home"), [(said, "dim")], pick
-        return [row(found) for same, found, _, takes in stand_ins(machines.known())[0]
-                if takes in standby.OVER and same == listed and (listed or found == host)]
+        return [row(found) for found in takers()]
 
     # the keys of the table whose number this one's row last drew, where its field saves: a
     # tick may find this host a listed machine, or no longer one, while the field is open
@@ -6413,7 +6414,7 @@ def config_machines(cfg):
         found, why = stand_ins(known)
         joined = {same: stand_in_value(age, takes, own=False)
                   for same, _, age, takes in found if same}
-        apart = [(host, stand_in_value(age, takes),
+        apart = [((host, ("stand-in", host)), stand_in_value(age, takes),
                   stand_in_opens(host) if takes in standby.OVER else None)
                  for same, host, age, takes in found if not same]
         def row_value(machine):
@@ -6425,7 +6426,7 @@ def config_machines(cfg):
                     (on, "accent") if word in work else (off, "dim"), (f" {label}", None)]
             return [marks, (machine_value(machine, joined.get(machine.name)), None)]
         names = [machine.name for machine in known]
-        taken = {host for host, _, _ in apart}
+        taken = {host for (host, _), _, _ in apart}
         rows = [((label := machine_label(machine.name, names, taken), machine.name),
                  row_value(machine), opens(machine.name, label))
                 for machine in known] + apart

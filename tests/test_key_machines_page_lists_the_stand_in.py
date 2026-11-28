@@ -2,9 +2,10 @@
 each machine a record there says copied this one, as `ak standby --copied` keeps it: its name,
 then `stand-in · copy 3m old`, with `takes over when this one stops` where its record says so and
 `home goes back to it once it is steady` where it says `back`, or `stand-in · its record cannot
-be read`.  Enter on the row of one that does not take over does nothing, ↓ reaches it below a
-machine ak uses of its name too, and the highlight stays on whichever of the two it is on as rows
-come and go above it.  `c`'s count stays the machines ak gives work, and a home no machine copies lists none.  Records
+be read`.  Enter on the row opens its page where it takes over, else does nothing, ↓ reaches it
+below a machine ak uses of its name too, and the highlight stays on whichever of the two it is on
+as rows come and go above it and its record changes.  `c`'s
+count stays the machines ak gives work, and a home no machine copies lists none.  Records
 that cannot be listed are said to be so, on the page and by `ak standby`, which fails.
 
 Black-box: AK_BIN under a terminal in a temporary HOME, the home's clocks from AK_NOW (`wall
@@ -68,29 +69,31 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
         self.assertEqual(self.term.exit_code(), 0)
         self.assertEqual(self.home.calls("ssh"), [])
 
-    def test_one_that_takes_over_is_listed_under_the_machines_ak_uses(self):
+    def test_one_that_takes_over_is_listed_under_the_machines_ak_uses_and_enter_opens_it(self):
         self.told("yes")
+        kept = [path.read_bytes() for path in (self.config, self.home.path / RECORDS / "acme-vm")]
         shown = self.page(f"acme-vm stand-in · copy 3m old · {TAKES_OVER}")
         self.assertNotIn(GOES_BACK, shown)
         self.assertLess(shown.index("acme-mac"), shown.index("acme-vm"))
         self.assertLess(shown.index("acme-vm"), shown.index("+ add a machine"))
         self.assertIn("Machines 2 machines Limits", " ".join(self.config_screen.split()))
-        self.leave()
-
-    def test_one_that_does_not_take_over_is_listed_without_it_and_enter_does_nothing(self):
-        self.told("no")
-        kept = [path.read_bytes() for path in (self.config, self.home.path / RECORDS / "acme-vm")]
-        shown = self.page("acme-vm stand-in · copy 3m old")
-        self.assertNotIn("takes over", shown)
         self.term.keys("Down", "Down")
         row = self.term.wait("› acme-vm")
         keys = next(line for line in reversed(row.splitlines()) if line.strip())
-        self.assertNotIn("⏎", keys)
+        self.assertIn("⏎ open", keys)
         self.assertNotIn("␣", keys)
-        self.term.keys("Enter", "Down")
+        self.term.keys("Enter")
+        self.term.wait("config · machines · acme-vm")
+        self.term.keys("Escape", "Down")
         self.assertIn("config · machines", self.term.wait("› + add a machine"))
         self.assertEqual(kept, [path.read_bytes() for path in (
             self.config, self.home.path / RECORDS / "acme-vm")])
+        self.leave()
+
+    def test_one_that_does_not_take_over_is_listed_without_it(self):
+        self.told("no")
+        shown = self.page("acme-vm stand-in · copy 3m old")
+        self.assertNotIn("takes over", shown)
         self.leave()
 
     def test_home_goes_back_to_one_whose_record_says_back(self):
@@ -130,10 +133,11 @@ class TheMachinesPageListsTheStandIn(unittest.TestCase):
         self.term.wait(lambda screen: "acme-laptop" not in screen and pointed("new")(screen))
         self.term.keys("Down")
         self.term.wait(pointed("stand-in"))
-        self.told("no", "acme-aaa")
+        self.told("no")       # its row no longer opens, as one above comes
+        self.told("yes", "acme-aaa")
         self.term.keys("Space")
         self.term.wait(lambda screen: "acme-aaa" in screen and pointed("stand-in")(screen))
-        self.term.keys("Down")
+        self.term.keys("Enter", "Down")
         self.term.wait("› + add a machine")
         self.leave()
 

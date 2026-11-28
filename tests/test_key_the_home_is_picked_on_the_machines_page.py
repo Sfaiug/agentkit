@@ -1,9 +1,9 @@
 """The page of a listed machine that is a stand-in whose record here says it takes over ends with
 `make this the home`, dim `home moves here once it is steady, about half an hour`: Enter writes
 `home = "HOST"` at the top of config.toml and the row reads `becoming the home`, dim `once it is
-steady · Enter takes that back`, whose Enter takes the line out.  A machine with no record, one
-whose record says `no`, and the home's own page have no such row; a stand-in that is no listed
-machine opens a page of that row alone.
+steady · Enter takes that back`, whose Enter takes the line out; Enter on it once its record
+says `no` writes nothing.  A machine with no record, one whose record says `no`, and the home's
+own page have no such row; a stand-in that is no listed machine opens a page of that row alone.
 
 Black-box: AK_BIN under a terminal in a temporary HOME with invented machines and recorded
 readings, the home's clocks from AK_NOW (`wall seconds-since-boot boot`).  No machine is asked.
@@ -27,10 +27,8 @@ PICKED = "becoming the home once it is steady · Enter takes that back"
 
 def reading(name):
     """A machine's record: one check, answered, its reading printing host `name`."""
-    return {"checks": [[AT, True]], "said": {
-        "at": AT, "name": name, "system": "Linux", "processor": "arm64", "cores": 4,
-        "memory_mb": 8192, "free_mb": 4096, "load": 1, "disk_free_mb": 102400,
-        "battery": False, "power": 1}}
+    return {"checks": [[AT, True]], "said": {"at": AT, "name": name, "cores": 4, "battery": False,
+                                             "memory_mb": 8192, "free_mb": 4096, "load": 1}}
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -54,8 +52,7 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
 
     def opened(self, downs, title, *rows):
-        """The page `downs` rows down `config · machines` opens, its words one space apart, once
-        it shows `title` and `rows`."""
+        """The rows of the page `downs` rows down `config · machines` opens (shows)."""
         self.term = Terminal(self.home, "attach", "--overlay", size=(160, 40),
                              env={"NO_COLOR": "1", "AK_NOW": LATER})
         self.term.wait("esc leave")
@@ -70,8 +67,7 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
         return self.shows(f"config · machines · {title}", *rows)
 
     def shows(self, title, *rows):
-        """The rows of the page under `title`, each its words one space apart, once it shows
-        `rows`."""
+        """The rows under `title`, each its words one space apart, once it shows `rows`."""
         screen = self.term.wait(lambda screen: all(
             row in " ".join(screen.split()) for row in (title, *rows, "esc back")))
         lines = [" ".join(line.replace("›", "").split()) for line in screen.splitlines()]
@@ -102,15 +98,18 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
         self.term.keys("Enter")
         self.assertEqual(self.shows("acme-box", PICK)[-1], PICK)
         self.assertEqual(self.home_lines(), [])
+        self.told("acme-vm", "no")      # under the row as it was drawn
+        self.term.keys("Enter")
+        self.term.wait(lambda screen: "make this the home" not in screen)
+        self.assertEqual(self.home_lines(), [])
         self.leave()
 
     def test_no_record_no_takeover_and_the_home_have_no_such_row(self):
         self.told("acme-vm", "no")
         for downs, title in ((0, "this one"), (1, "acme-box"), (2, "acme-laptop")):
-            with self.subTest(title):
-                rows = self.opened(downs, title, "last 24 hours")
-                self.assertTrue(rows[-1].startswith("last 24 hours"), rows)
-                self.leave()
+            rows = self.opened(downs, title, "last 24 hours")
+            self.assertTrue(rows[-1].startswith("last 24 hours"), rows)
+            self.leave()
 
     def test_a_stand_in_no_listed_machine_is_opens_a_page_of_the_row_alone(self):
         self.told("acme-mini", "back")
