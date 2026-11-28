@@ -27,8 +27,7 @@ class NoLandingRunsNoSuite(unittest.TestCase):
             self.assertEqual(done.code, 0, done.out + done.err)
             self.assertIn("$ test -f retry.txt\n[exit 0]",
                           (taskfile.only_run(home) / "round-1/donewhen.log").read_text())
-            said.setblocking(False)
-            self.assertRaises(BlockingIOError, said.recv, 1)
+            self.assertRaises(BlockingIOError, said.recv, 1, socket.MSG_DONTWAIT)
 
 
 if __name__ == "__main__":

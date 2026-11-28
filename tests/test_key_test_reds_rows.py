@@ -1,7 +1,7 @@
 """Named reds and flakes outlive a suite check in history.db.
 
 Black-box: AK_BIN runs a round in a Home, with Rig, GitHub and fakeadapter.py;
-the project's runner names its failed, flaky and executed tests through their files.
+the task's own check runs the project's runner, naming failed, flaky and run tests in files.
 """
 
 import json
@@ -56,7 +56,7 @@ class SuiteRun:
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         cls.rig = Rig(cls.home, cls.repo, files={
-            "AGENTS.md": f"---\nhealth: none\ntests: {cls.suite}\n---\n# widgets\n", "suite.py": cls.runner,
+            "AGENTS.md": "---\nhealth: none\ntests: none\n---\n# widgets\n", "suite.py": cls.runner,
             ".gitignore": ".web-seen\n", **cls.tests})
         GitHub(cls.home).grant(cls.rig.slug, "WRITE")
         akconfig.write(cls.home, ["opus", "astra"])
