@@ -42,18 +42,17 @@ def days(cfg, since, until, *, meters=None):
 
 def plans(cfg, since, until):
     """[(provider, plan)] `days` names over `[since, until]`, once each in its order: what
-    `ak models --json` reads for `money.month`, reading only token rows with no model (the only
-    ones that can drop a step), so a page opening on a home with months of runs reads no turn
-    receipts."""
+    `ak models --json` reads for `money.month`, read-only (never migrating or waiting on a
+    history writer) and reading only token rows with no model (the only ones that can drop a
+    step), so a page opening on a home with months of runs stays fast."""
     return list(dict.fromkeys((provider, plan) for provider, plan, _, _
                               in _days(cfg, since, until, unnamed_only=True)))
 
 
 def _days(cfg, since, until, *, meters=None, unnamed_only=False):
-    if not history.path().exists():
-        return []
     ours = _ours(cfg)
-    history._ensure_migrated()      # a meter_readings table from before plan and scope has neither
+    if not unnamed_only:
+        history._ensure_migrated()      # a meter_readings table from before plan and scope has neither
     unnamed = " AND (typeof(model) != 'text' OR model = '')" if unnamed_only else ""
     try:
         with closing(history._connect(readonly=True)) as db:
@@ -212,7 +211,7 @@ def shared_weeks(cfg, since, until, *, db=None, newest=None):
     known = {(provider, login, meter)
              for provider, accounts in usage.week_names(cfg, held).items()
              for account, meter in accounts.items()
-             if meter is not None
+             if usage._text(meter) is not None
              and (login := account or config.DEFAULT_ACCOUNT) in configured[provider]
              and (provider, login) != (newest or ())[:2]}
     if newest and newest[0] in configured:      # a provider config.toml has since dropped has none

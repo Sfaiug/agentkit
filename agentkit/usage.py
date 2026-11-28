@@ -1803,7 +1803,7 @@ def legible(prov, now):
     """This provider's meters a number can actually be read from: a numeric used% in a window
     that has not rolled over.  A cache holds whatever was written to it, so meters that are no
     list of meters give none rather than stop the screen reading them."""
-    meters = prov.get("meters")
+    meters = prov.get("meters") if isinstance(prov, dict) else None
     return [m for m in meters if isinstance(m, dict) and _number(m.get("used")) is not None
             and not _past(m, now)] if isinstance(meters, list) else []
 
@@ -2402,9 +2402,12 @@ def _accounts(cfg, providers):
     """(label, provider, record, account) per provider, and per account of one that lists
     several: the account None for a provider with one login."""
     for name, prov in providers.items():
+        if not isinstance(prov, dict):
+            continue
         accounts = prov.get("accounts")
         if isinstance(accounts, dict) and accounts:
-            yield from ((config.account_label(cfg, name, account), name, record, account)
+            yield from ((config.account_label(cfg, name, account), name,
+                         record if isinstance(record, dict) else {}, account)
                         for account, record in accounts.items())
         else:
             yield config.account_label(cfg, name, None), name, prov, None
