@@ -178,6 +178,13 @@ def session_of(directory):
     return worker.recovered_session(directory) or None
 
 
+def ran_by(directory, entry):
+    """Whether the turn in `directory` ran on the harness and model `entry` configures:
+    `worker.call` writes both there before it starts one, and a directory that names neither
+    is nobody else's."""
+    return all(tail(directory / key).strip() in ("", entry[key]) for key in ("harness", "model"))
+
+
 def latest_turn(round_dir, name):
     """The last call, including retries a host interruption may have left unfinished."""
     dirs = attempt_dirs(round_dir, name)
@@ -214,14 +221,6 @@ def open_turn(round_dir, name):
     return "fresh", None
 
 
-def finished_answer(round_dir, name):
-    """The latest attempt's `final.md`, or None when that file was never written."""
-    dirs = attempt_dirs(round_dir, name)
-    if not dirs:
-        return None
-    return read_answer(dirs[-1] / "final.md")
-
-
 def host_ended_prompt(state):
     """The one sentence a resumed harness session is handed.
 
@@ -255,13 +254,13 @@ def latest_worker_turn(round_dir, name=""):
     return max(turns, key=lambda path: (path.stat().st_mtime_ns, path.name), default=None)
 
 
-def open_worker(lp, name=""):
+def open_worker(round_dir, name=""):
     """`(name, kind, session)` of the open executor/fixer attempt, or three Nones."""
-    latest = latest_worker_turn(lp.round_dir, name)
+    latest = latest_worker_turn(round_dir, name)
     if latest is None:
         return None, None, None
     name = role_base(latest.name.split("-retry", 1)[0])
-    kind, sid = open_turn(lp.round_dir, name)
+    kind, sid = open_turn(round_dir, name)
     return (name, kind, sid) if kind else (None, None, None)
 
 
@@ -313,10 +312,10 @@ def review_turn(round_dir, session, since=""):
 
 
 def saved_worker_answer(round_dir):
-    """The executor or fixer answer file already written for this round."""
+    """The answer file of this round's latest executor or fixer turn, None while that turn is
+    open (`open_worker`): a refusal, or a file a call still pending wrote, is no answer."""
     latest = latest_worker_turn(round_dir)
-    answer = latest / "final.md" if latest is not None else None
-    return answer if answer is not None and answer.is_file() else None
+    return None if latest is None or open_worker(round_dir)[0] else latest / "final.md"
 
 
 def read_answer(path):

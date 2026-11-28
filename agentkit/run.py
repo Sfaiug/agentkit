@@ -2687,7 +2687,7 @@ def fix_own_pr(cfg, run_dir, url, state, opts, log):
         # what it left; one the host cut off is resumed by execute on the checkout as it
         # left it, under its own name; none yet starts from the reviewed head
         turned = turns.latest_worker_turn(lp.round_dir, turn) is not None
-        name = turns.open_worker(lp, turn)[0]
+        name = turns.open_worker(lp.round_dir, turn)[0]
         if not (turned and name is None):
             if not turned and head != reviewed:
                 git(lp.wt, "reset", "--hard", reviewed)     # the line left the checkout elsewhere

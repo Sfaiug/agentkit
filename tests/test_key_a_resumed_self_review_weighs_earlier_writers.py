@@ -5,7 +5,8 @@ interrupted and resumed once other labs have usage again:
 
 - before the saved builder has answered, the replacement pair weighs the earlier builder's lab
   too, so an independent reviewer reviews an independent builder rather than a reviewer of the
-  earlier builder's lab reviewing the first builder in the draw;
+  earlier builder's lab reviewing the first builder in the draw, and that builder fixes in a
+  conversation of its own, never the saved builder's;
 - once the saved builder has answered, the builder stays and the replacement reviewer still
   avoids the earlier builder's lab, also when it answered in the round it took the work over.
 
@@ -56,11 +57,12 @@ def wait_for(marker, proc, home, timeout=120):
         time.sleep(0.1)
 
 
-def stage(case, *, answered, payg_bolt=False, handed_this_round=False):
+def stage(case, *, answered, payg_bolt=False, handed_this_round=False, begun=False):
     """Run round 1 on nova/vale (FAIL), round 2 handed from nova to vale/vale (FAIL), interrupt
     round 3 before or after vale answers, refill every provider, and resume.  With
     `handed_this_round` the interrupt comes in round 2, in the turn vale took over from nova, whose
-    refusal is that round's first answer file."""
+    refusal is that round's first answer file; with `begun` the turn cut off before it answers
+    has written its answer file by then, empty."""
     home = Home()
     case.addClassCleanup(home.close)
     home.env.update(OFFLINE)
@@ -84,8 +86,10 @@ def stage(case, *, answered, payg_bolt=False, handed_this_round=False):
     else:
         marker = home.root / "adapters" / "interrupt"
         done_when = ("true",)
+        # an `sh` reads its turn's prompt file as `$1`, and the answer file lies beside it
+        begin = ': >"$(dirname "$1")/final.md"; ' if begun else ""
         # r1 review fail -> r2 fix (WIP) -> r2 review fail -> r3 fix interrupted before answering
-        opencode = ["fail", *early, {"sh": f"touch {marker}; sleep 60"}, "pass"]
+        opencode = ["fail", *early, {"sh": f"{begin}touch {marker}; sleep 60"}, "pass"]
     fakes = fakeadapter.install(home, claude=["work", refused(3600)], codex="pass",
                                 muse=FIX, opencode=opencode)
     fakes["claude"].answer("usage", json.dumps(meters(10, "weekly")))
@@ -129,6 +133,14 @@ class UnansweredSavedSelfReview(unittest.TestCase):
         self.assertEqual(roles(self.fakes["muse"]), ["fixer"])
         self.assertEqual(roles(self.fakes["codex"]), ["reviewer"])
 
+    def test_reef_fixes_in_a_conversation_of_its_own_told_who_began_the_round(self):
+        # The adapter's sixth `run` argument is the session to resume; a new one has none.
+        (turn,) = self.fakes["muse"].runs()
+        self.assertEqual(turn["argv"][5:], [])
+        prompt = Path(turn["argv"][3]).read_text()
+        self.assertIn("vale began this round", prompt)
+        self.assertIn("fixture defect", prompt)     # the finding of the review before it
+
 
 class UnansweredPaygReviewer(UnansweredSavedSelfReview):
     @classmethod
@@ -140,6 +152,13 @@ class UnansweredInItsHandoverRound(UnansweredSavedSelfReview):
     @classmethod
     def setUpClass(cls):
         cls.fakes, cls.done, cls.state = stage(cls, answered=False, handed_this_round=True)
+
+
+class UnansweredWithItsAnswerFileBegun(UnansweredSavedSelfReview):
+    @classmethod
+    def setUpClass(cls):
+        cls.fakes, cls.done, cls.state = stage(cls, answered=False, handed_this_round=True,
+                                               begun=True)
 
 
 class AnsweredSavedSelfReview(unittest.TestCase):

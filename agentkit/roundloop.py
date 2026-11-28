@@ -232,7 +232,7 @@ def continuation(lp):
     if (lp.state.get("step") == "reviewer" or turns.open_review(rd)[1]
             or prompts.review_files(lp.run_dir, lp.rnd)):
         return "reviewer"
-    if turns.open_worker(lp)[0]:
+    if turns.open_worker(rd)[0]:
         return "worker"
     if lp.state.get("step") == "done-when" or turns.saved_worker_answer(rd) is not None:
         return "done-when"
@@ -1081,15 +1081,16 @@ def execute(lp, role, text, name):
     # refused, and only that turn hands the original prompt and the notice down.
     resume = {}
     note = None
-    if kind == "resume":
+    if kind == "resume" and turns.ran_by(previous, config.model(lp.cfg, lp.executor)):
         body = turns.host_ended_prompt(lp.state)
         lp.exec_sid = sid
         note = {"at": time.time(), "role": role, "restarted": False}
         lp.state["resume_notice"] = note
         resume = {"fresh_body": text, "resume_note": note, "previous": previous}
-    elif kind == "fresh":
-        # The host cut the turn off before a session id was recorded. A fresh
-        # conversation gets the original prompt; an older id must not be resumed.
+    elif kind:
+        # The host cut the turn off before a session id was recorded, or the turn went to
+        # another model since: a conversation is its model's alone. A fresh conversation
+        # gets the original prompt; an older id must not be resumed.
         lp.exec_sid = None
         note = {"at": time.time(), "role": role, "restarted": True}
         lp.state["resume_notice"] = note
@@ -1829,8 +1830,8 @@ def rounds(lp):
                 ok, dw_log = verify_work(lp)
                 lp.log(f"done-when after fix: {'all passed' if ok else 'still FAILING'}")
         else:
-            worker_name = turns.open_worker(lp)[0] if cut == "worker" else None
-            if worker_name and worker_name != "executor":
+            worker_name = turns.open_worker(lp.round_dir)[0] if cut == "worker" else None
+            if worker_name and not worker_name.startswith("executor"):
                 lp.log(f"--- round {lp.rnd}/{lp.rounds}: continuing {worker_name}")
                 log_path = lp.round_dir / "donewhen.log"
                 dw = log_path.read_text(errors="replace") if log_path.is_file() else ""
@@ -1840,15 +1841,18 @@ def rounds(lp):
                     worker_name)
             else:
                 lp.log(f"--- round {lp.rnd}/{lp.rounds}: executor {lp.executor}")
+                # a turn a handover left open under `executor-<model>` is the round's own, on
+                # the round's prompt: only an open `fixer` answers a failed done-when
+                name = worker_name or "executor"
                 if lp.rnd == 1:
-                    summary = execute(lp, "executor", lp.context, "executor")
+                    summary = execute(lp, "executor", lp.context, name)
                     # A change past the ceiling is refused now, before its checks and their fixer.
                     first_review_ceiling(lp, record=False)
                 else:
                     fixer_body = (f"{lp.context}\n\n{prompts.overridden_section(lp.state)}"
                                   f"## Reviewer findings to fix\n"
                                   f"{prompts.without_followups(lp.findings)}")
-                    summary = execute(lp, "fixer", fixer_body, "executor")
+                    summary = execute(lp, "fixer", fixer_body, name)
             ok, dw_log = verify_work(lp)
             lp.log(f"done-when: {'all passed' if ok else 'FAILED'}")
             if not ok:
