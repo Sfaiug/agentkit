@@ -1,9 +1,10 @@
 #!/bin/bash
-# Makes a Debian or Ubuntu machine ready for ak, as root, and prints the address the home reaches
-# it by, from the line `+ add a machine` shows on `c` (agentkit/machines.py's join_line):
+# Makes a machine ready for ak and prints the address the home reaches it by, from the line
+# `+ add a machine` shows on `c` (agentkit/machines.py's join_line):
 #   curl -fsSL <this file's raw URL> | sudo bash -s -- '<the home's public ssh key>' [tailscale]
-# Run again, it changes nothing that is already right.  The work is one function that the last
-# line calls in braces, so a download cut short anywhere runs nothing.
+# Debian and Ubuntu in join, as root; a Mac in mac, as its user.  Run again, it changes nothing
+# that is already right.  The work is a function that the last line calls in braces, so a
+# download cut short anywhere runs nothing.
 
 join() {
   set -e
@@ -53,4 +54,48 @@ join() {
   echo "ak@${address%.}"
 }
 
-{ join "$@"; }
+# mac: a Mac's own, all as its user, since a root script on a user's files goes wrong: it lets the
+# home's key in and names what else ak needs rather than download or install it.  It runs neither
+# git, xcrun nor xcode-select: on a Mac without the tools each opens an install window.  macOS
+# bash is 3.2, and its tools are BSD's.
+mac() {
+  if [ "$(id -u)" = 0 ]; then
+    if [ -z "$SUDO_USER" ] || [ "$SUDO_USER" = root ]; then
+      echo "Run this as the Mac's user, not as root." >&2
+      return 2
+    fi
+    # This file came on stdin, so the user's bash gets this function as text; -H, the user's home.
+    sudo -H -u "$SUDO_USER" bash -c "$(declare -f mac); mac \"\$@\"" mac "$@"
+    return
+  fi
+  set -e
+  umask 077    # what it makes is the user's alone
+  local keys=$HOME/.ssh/authorized_keys lacks= tailscale address=
+  mkdir -p "$HOME/.ssh"
+  if ! grep -qxF -- "$1" "$keys" 2>/dev/null; then
+    [ -z "$(tail -c 1 "$keys" 2>/dev/null)" ] || echo >>"$keys"    # ends a last line unended
+    echo "$1" >>"$keys"
+  fi
+  if [ ! -x /opt/homebrew/bin/container ] && [ ! -x /usr/local/bin/container ]; then
+    echo "Install Apple's container from https://github.com/apple/container/releases, then run this line again." >&2
+    lacks=yes
+  fi
+  if [ ! -x /Library/Developer/CommandLineTools/usr/bin/git ] &&
+    [ ! -x /Applications/Xcode.app/Contents/Developer/usr/bin/git ]; then
+    echo "Install Apple's Command Line Tools (xcode-select --install), then run this line again." >&2
+    lacks=yes
+  fi
+  if [ -z "$(ssh-keyscan -T 5 localhost 2>/dev/null)" ]; then
+    echo "Turn on Remote Login in System Settings, General, Sharing, then run this line again." >&2
+    lacks=yes
+  fi
+  [ -z "$lacks" ] || return 2
+  for tailscale in tailscale /Applications/Tailscale.app/Contents/MacOS/Tailscale; do
+    [ -n "$address" ] || address=$("$tailscale" status --json 2>/dev/null |
+      jq -r '.Self.DNSName // empty' 2>/dev/null) || :
+  done
+  [ -n "$address" ] || address=$(scutil --get LocalHostName).local    # its Bonjour name
+  echo "$(id -un)@${address%.}"
+}
+
+{ if [ "$(uname -s)" = Darwin ]; then mac "$@"; else join "$@"; fi; }

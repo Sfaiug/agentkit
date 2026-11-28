@@ -129,7 +129,7 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
         standin.chmod(0o755)
         for name in PROGRAMS + ("sshd",) * sshd:
             (root / "bin" / name).symlink_to(standin)
-        for name in ("id", "grep", "sh", "tail", "chmod"):
+        for name in ("uname", "id", "grep", "sh", "tail", "chmod"):
             (root / "bin" / name).symlink_to(shutil.which(name))
         return root
 
