@@ -5281,17 +5281,6 @@ def _subscriptions(cfg, keyboard, whose):
                 body.append(shown)
         # seen with no line too, so the pointer coming back onto a row is news
         moves.append((0, ("opened",), lit, lambda *_: None))
-        # logins just added come up on their first draw back, their row and what it opens;
-        # prepended so a newer open or meter glide on a later draw takes the row over it
-        def came(key, fade):
-            def start(clock, row, since, before):
-                fade(clock, row, since, before)
-                if (row, 1) in clock.cells:
-                    coming.add(key)
-            return start
-        moves[:0] = [(line, key, True, came(key, motion.fading(body[line])))
-                     for line, (row, _) in places.items() if row[0] == "sub"
-                     for key in (("added", subscription(subs[row[1] - 1])),)]
         if meters:      # each gliding to a new reading on its line as drawn here
             moves += meter_moves(subs, cells, spots, lambda shown: {
                 spot: lined(number, line, held if shown != cells else beside)
@@ -5304,6 +5293,36 @@ def _subscriptions(cfg, keyboard, whose):
                         body[spot], lambda began, spent=spent: lights.__setitem__(spent, began),
                         f" · {held}" if number == lit and held else "",
                         clock.touched.get(spent) == math.inf)))
+        # logins just added come up on their first draw back, their row and what it opens;
+        # after meter_moves/meter_lit so a glide on the row composes under the fade instead of
+        # cutting it short, and skipping any line a newer fade (`opened`) already owns
+        def came(key, line):
+            def start(clock, row, since, _):
+                if since + motion.FADE <= motion.moment() or clock.effects.get((row, 1)):
+                    return
+                prev = clock.cells.get((row, 1))
+                if not prev:
+                    motion.fading(line)(clock, row, since, None)
+                    if (row, 1) in clock.cells:
+                        coming.add(key)
+                    return
+
+                def fade(now, text):
+                    return terminal.fade(text, 1 - motion.eased((now - since) / motion.FADE))
+
+                def at(now, other=prev[0]):
+                    text = other(now)
+                    clear = text.endswith("\033[K")
+                    faded = fade(now, text.removesuffix("\033[K") if clear else text)
+                    return f"{faded}\033[K" if clear else faded
+                until = None if prev[1] is None else max(since + motion.FADE, prev[1])
+                clock.start([(row, 1)], at, until, effect=fade)
+                if clock.cells.get((row, 1)) == (at, until):
+                    coming.add(key)
+            return start
+        moves += [(line, key, True, came(key, body[line]))
+                  for line, (row, _) in places.items() if row[0] == "sub"
+                  for key in (("added", subscription(subs[row[1] - 1])),)]
         body.append("")
         places[len(body)] = (("row", "add"), [])
         add = "  + add a subscription"

@@ -15,9 +15,12 @@ clock held through `AK_MOTION_CLOCK`, the screen read as tmux holds it with its 
 (tests/fixtures/aklooks.py), judged only at held moments of the clock.  Fails against `/bin/false`.
 """
 
+import fcntl
 import json
+import re
 import sys
 from pathlib import Path
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,6 +34,7 @@ from test_key_new_subscription_signs_in_afresh import (
     ADD, MAIN_KEYS, PAGE, lines, row_at, title)
 
 FADE = 0.15                     # motion.FADE
+GLIDE = 0.7                     # motion.GLIDE
 OPENED = 1000.0                 # Subscriptions opened, past its own fade
 BACK = 1003.0                   # the page drawn back from an act
 INSIDE = BACK + FADE / 2        # held inside motion.FADE
@@ -107,20 +111,20 @@ class ALoginJustAddedComesUp(unittest.TestCase):
                        and row_at(screen, "Claude II", "›") is not None
                        and "− remove" in screen)
 
-    def afresh_on_second(self, opened_lines, movable=True):
+    def afresh_on_second(self, opened_lines, movable=True, since=PAST):
         """Subscriptions opened afresh on the current home, highlight settled on `Claude II`."""
         self.term.keys("Escape")
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         self.term.wait("+ add a subscription")
-        self.at(PAST + 2)
+        self.at(since + 2)
         self.term.wait(lambda screen: title(screen) == PAGE
                        and row_at(screen, "Claude I", "›") is not None, bound=10)
         self.term.keys("Down")
         self.term.wait(lambda screen: row_at(screen, "Claude II", "›") is not None
                        and "− remove" in screen)
         down = self.shown()
-        self.at(PAST + 4)
+        self.at(since + 4)
         return self.wait_changed(down, opened_lines) if movable else self.shown()
 
     def test_a_login_just_added_comes_up_and_settles_to_a_page_opened_afresh(self):
@@ -189,6 +193,59 @@ class ALoginJustAddedComesUp(unittest.TestCase):
         self.assertIsNotNone(end, page_text(at_past))
         self.assertEqual(esc_back[1:end + 1], at_past[1:end + 1])
         self.assertEqual(fail_back[1:end + 1], at_past[1:end + 1])
+
+    def test_a_meter_glide_during_fade_preserves_both_motions(self):
+        self.open_page()
+        self.sign_in_second()
+        account = akconfig.read(self.home)["providers"]["anthropic"]["accounts"][-1]
+        cache = self.home.path / ".agentkit/state/usage.json"
+
+        def write_reading(left, openai_left=None):
+            def rec(pct):
+                return {"meters": [{"name": "weekly", "used": 100 - pct, "window_secs": 604800}],
+                        "error": None, "probed_at": time.time()}
+            with cache.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                data = json.loads(cache.read_text())
+                anth = data["providers"]["anthropic"]
+                anth.setdefault("accounts", {"default": dict(anth)})[account] = rec(left)
+                if openai_left is not None:
+                    data["providers"]["openai"] = rec(openai_left)
+                part = cache.with_suffix(".new")
+                part.write_text(json.dumps(data))
+                part.replace(cache)
+
+        meter = re.compile(r"› Claude II .*?(\d+)% left")
+        self.at(INSIDE)
+        write_reading(70)
+        self.term.wait(lambda screen: (m := meter.search(screen)) and m[1] == "70", bound=10)
+        at_70 = self.shown()
+        added = self.sub_lines(at_70, "Claude II")
+        row = added[0]
+
+        # a fresh reading starts a glide on the same held instant; ChatGPT's unread->80% jump
+        # proves the redraw landed at INSIDE without leaving the held moment
+        write_reading(30, openai_left=80)
+        self.term.wait(lambda screen: "80% left" in screen, bound=10)
+        at_glide_start = self.shown()
+        self.assertEqual(at_glide_start[row], at_70[row])
+
+        # past FADE while still mid-GLIDE: fade has settled to resting colour, glide still moves
+        self.at(PAST)
+        self.term.wait(lambda screen: (m := meter.search(screen)) and 30 < int(m[1]) < 70, bound=10)
+        at_mid_glide = self.shown()
+
+        # past GLIDE: settled at 30% left, matching a page opened afresh
+        settled = INSIDE + GLIDE + 0.05
+        self.at(settled)
+        self.term.wait(lambda screen: (m := meter.search(screen)) and m[1] == "30", bound=10)
+        at_end = self.shown()
+
+        label = plain(at_end[row]).index("Claude II")
+        self.assertNotEqual(at_glide_start[row][label], at_end[row][label])
+        self.assertEqual(at_mid_glide[row][label], at_end[row][label])
+        afresh = self.afresh_on_second(added[1:], since=settled)
+        self.assertEqual(at_end[1:], afresh[1:])
 
     def test_at_eight_colours_nothing_moves(self):
         self.open_page(env={"TERM": "xterm", "COLORTERM": ""})
