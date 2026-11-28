@@ -205,9 +205,23 @@ def note(own, cfg, paid):
     missing = unpriced(own, paid)
     if not missing:
         return NOTE
-    plans = ", ".join(menu.plan_name(cfg, provider, plan) for provider, plan in missing)
+    plans = ", ".join(plan_name(cfg, provider, plan) for provider, plan in missing)
     currency = menu.CURRENCY_NAMES[paid["currency"]]
     return [*NOTE, f"no amount: no price in {currency} for {plans} (c, Money)"]
+
+
+def plan_name(cfg, provider, plan):
+    """A plan as `config · money` names its row (`menu.company_name`, then `plan`), ` · ` between
+    (` - ` without UTF-8), each side plain with its spacing kept and escaped where stdout cannot
+    write it so distinct non-ASCII names stay distinct."""
+    enc = "utf-8" if terminal.utf8() else "ascii"
+    clean = lambda text: terminal.plain(text, spaced=True).encode(enc, "backslashreplace").decode(enc)
+    company = clean(menu.company_name(cfg, provider))
+    if not company.strip():
+        company = clean(provider)
+    on = clean(plan)
+    sep = " · " if terminal.utf8() else " - "
+    return f"{company}{sep}{on}" if on.strip() else company
 
 
 def unpriced(own, paid):

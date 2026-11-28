@@ -3613,7 +3613,8 @@ def packed(parts, gap, room):
         if lines and terminal.cells(lines[-1] + gap + part) <= room:
             lines[-1] += gap + part
         else:
-            lines += terminal.wrap(part, room) if terminal.cells(part) > room else [part]
+            lines += (terminal.wrap(part, room, spaced=True)
+                      if terminal.cells(part) > room else [part])
     return lines
 
 
@@ -3677,14 +3678,15 @@ def _your_runs(cfg, session, selected, held, providers):
     keys = terminal.keys("p models", "esc back", space="mark", enter=None, move=("move",))
     here, top, past, ask = rows[0], 0, 0, asking(clock, around, title=title)
     while True:
-        lines, places = page(mine, None if terminal.away() else here)
+        was = bool(past)
+        lines, places = page(mine, None if terminal.away() or was else here)
         said, room = note_lines(note), max(0, page_room((), keys))
         fits = max(0, room - len(said))
         # a row both first and last shows the team line, as the page opens
         want = 0 if here == rows[0] else len(lines) if here == rows[-1] else top
         base = matrix_page(lines, places, here, want, said, keys)[0]
         end = max(0, len(lines) - fits)
-        if here == rows[-1]:
+        if here == rows[-1] and own.unpriced(mine, paid):
             if past is None:
                 # landing on the last row pulls the note into view while keeping the row on screen
                 last = max((line for line, (row, _) in places.items() if row == here), default=base)
@@ -3693,6 +3695,8 @@ def _your_runs(cfg, session, selected, held, providers):
             top = base + past
         else:
             top, past = base, 0
+        if bool(past) != was and not terminal.away():
+            lines, places = page(mine, None if past else here)
         body = [*lines[top:top + fits], *said] if len(said) <= room else said[1:1 + room]
         spots = terminal.frame(title, body, keys, places=page_places(places, top, fits),
                                drawn=lambda: clock.drawn((), None))
@@ -3703,11 +3707,14 @@ def _your_runs(cfg, session, selected, held, providers):
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
             if spot.what != here:
                 here, past = spot.what, None if spot.what == rows[-1] else 0
+            elif act == "click" and past:
+                past = 0
             act = "space" if act == "click" and spot.cell == own.MARK else act
         elif act == "click":
             act = {"esc": "back", "␣": "space"}.get(spot.cell, spot.cell or "")
         elif step := terminal.step(key):
-            if here == rows[-1] and (step > 0 and top < end or step < 0 and top > base):
+            if (here == rows[-1] and own.unpriced(mine, paid)
+                    and (step > 0 and top < end or step < 0 and top > base)):
                 past = min(max(0, end - base), max(0, past + step * max(1, fits)))
             else:
                 moved = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
@@ -3722,7 +3729,7 @@ def _your_runs(cfg, session, selected, held, providers):
         if act == "p":
             clock.forget()
             note = company_list(cfg, title)
-        if act == "space":
+        if act == "space" and not past:
             column = own.ROLES.index(here[0])       # orch.role_mark numbers them in this order
             row = mine[here[0]][here[1]]
             name, shown = row["name"], own.named(cfg, {**row, "effort": None})
@@ -6070,21 +6077,6 @@ def config_money(cfg):
     config_page("money", page)
 
 
-def plan_name(cfg, provider, plan):
-    """A plan as `config · money` names its row: `company_name` alone where `plan` is None, else
-    followed by `plan`, ` · ` between (` - ` without UTF-8), keeping internal spacing and making
-    each part plain and writable on its own."""
-    enc = "utf-8" if terminal.utf8() else "ascii"
-    clean = lambda text: terminal.plain(text, spaced=True).encode(enc, "replace").decode(enc)
-    company = clean(company_name(cfg, provider))
-    if not company.strip():
-        company = clean(provider)
-    if plan is None:
-        return company
-    on = clean(plan)
-    return f"{company}{' · ' if terminal.utf8() else ' - '}{on}" if on.strip() else company
-
-
 def plan_rows(cfg, counts, write):
     """One row per `(provider, plan)` in `counts`, named as `config · subscriptions` names the
     provider (company_name), then the plan, or alone, `plan not read yet`, where the plan is not
@@ -6147,7 +6139,7 @@ def plan_rows(cfg, counts, write):
                 else f"{usage.amount(code, price)} a month")
         parts = [said, *(["your price"] if yours is not None else []),
                  *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
-        rows.append((plan_name(cfg, provider, on),
+        rows.append((company_name(cfg, provider) + ("" if on is None else f" · {on}"),
                      " · ".join(parts), None if on is None else take(provider, on)))
     if rows:
         rows.append(("In all", f"{usage.amount(code, total)} a month" + (
