@@ -106,6 +106,23 @@ func TestAMutedHintIsAnEmptyComposer(t *testing.T) {
 	}
 }
 
+func TestAgyDraftQuotingControlsStaysADraft(t *testing.T) {
+	read := rulesOf(t, "antigravity")
+	rule := strings.Repeat("─", 80)
+	foot := "                                     agentkit (Gemini 3.8 Flash · high)  /agents"
+	for _, marker := range []string{
+		"esc to cancel",
+		"enter Select · tab Complete",
+		"Do you trust the contents of this project? Yes, I trust this folder. No, exit.",
+		"You are currently not signed in. Select login method and Enter Select.",
+	} {
+		pane := rule + "\n> " + marker + "\n" + rule + "\n" + foot
+		if got := read.Read(pane); got.State != "draft" || got.Rule != "draft.typed" {
+			t.Errorf("%q: got %+v, want draft/draft.typed", marker, got)
+		}
+	}
+}
+
 func TestAViewScrolledAwayReadsNothing(t *testing.T) {
 	tail := "● old words\n" + "Enter to select · ↑/↓ to navigate\nJump to bottom (ctrl+End) ↓\n" + rule80
 	if got := rulesOf(t, "claude").Read(tail); got != (Reading{}) {

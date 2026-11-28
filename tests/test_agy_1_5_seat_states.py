@@ -132,7 +132,7 @@ class AgySeatStates(unittest.TestCase):
         for name in ("draft.typed", "prompt.composer"):
             self.assertIn(name, ids[spinner + 1:])
 
-        tail = f"{SPINNER} (esc to cancel)\n{composer()}"
+        tail = f"{SPINNER}\n{composer()}\nesc to cancel"
         self.assertEqual(watch.screen_state("antigravity", tail)[:2], ("working", "working.cancel"))
 
         for name, expected in (("permission", ("asking", "asking.permission")),

@@ -137,20 +137,23 @@ lines = 2
 rows = '''^ *How's the CLI experience so far\? Help us improve:\n *\[1\] Good +\[2\] Fine +\[3\] Bad +\[0\] Skip\Z'''
 answer = "0"
 
-# The workspace trust dialog, in a folder agy has not been told to trust: its question and
-# both controls.
+# The workspace trust dialog, in a folder agy has not been told to trust: its question, both
+# controls and its confirm hint at the bottom of the screen, with no composer under it.
 [[rule]]
 id = "asking.trust"
 state = "asking"
 lines = 8
-all = ["do you trust the contents of this project?", "yes, i trust this folder", "no, exit"]
+all = ["do you trust the contents of this project?"]
+rows = '''^ *Do you trust the contents of this project\?\n(?:(?!─+$).+\n){0,3} *(?:> +)?Yes, I trust this folder\n *(?:> +)?No, exit\n *↑/↓ Navigate · enter Confirm(?:\n(?! *─+$| *>)[^\n]+)?\Z'''
 
-# Signed out, agy opens on its sign-in chooser instead of a composer.
+# Signed out, agy opens on its sign-in chooser instead of a composer: its notice, method list
+# and select hint at the bottom of the screen.
 [[rule]]
 id = "asking.signin"
 state = "asking"
 lines = 6
-all = ["you are currently not signed in", "select login method", "enter select"]
+all = ["you are currently not signed in"]
+rows = '''^ *Select login method:\n(?: *(?:> +)?\d+\. .+\n)+ *↑/↓ Navigate · enter Select\Z'''
 
 # A dialog takes the composer's place, its key hint right on an `esc to cancel` footer that is no
 # turn running; elsewhere the row on the footer is a rule, which no draft or reply is, and the
@@ -172,14 +175,15 @@ lines = 2
 all = ["enter select", "esc skip"]
 newest = '^esc to cancel\b'
 
-# The slash-command chooser a typed `/` opens: its `enter Select · tab Complete` hint over the
-# footer.  It is the owner's own line, never a turn, so it reads as a draft (captured), and stays
-# drawn over a line ak's editor puts in its place, for its Enter to pick a command (`picker`).
+# The slash-command chooser a typed `/` opens: its `enter Select · tab Complete` hint at the
+# bottom of the screen, over the `esc to cancel` footer or ending a footerless pane.  It is the
+# owner's own line, never a turn, so it reads as a draft (captured), and stays drawn over a line
+# ak's editor puts in its place, for its Enter to pick a command (`picker`).
 [[rule]]
 id = "draft.chooser"
 state = "draft"
-lines = 8
-all = ["enter select", "tab complete"]
+lines = 2
+rows = '''^ *↑/↓ Navigate · enter Select · tab Complete(?:\n *esc to cancel\b.*)?\Z'''
 picker = true
 
 # A turn in flight: the footer says `esc to cancel` under a spinner whose word changes
@@ -187,8 +191,8 @@ picker = true
 [[rule]]
 id = "working.cancel"
 state = "working"
-lines = 8
-any = ["esc to cancel"]
+lines = 1
+newest = '^esc to cancel\b'
 
 # agy 1.5.18 omits the cancel footer. Only a spinner above the live composer marks a turn, its
 # tips and queued messages unbroken between them; agy 1.5 caps neither the queue nor the composer

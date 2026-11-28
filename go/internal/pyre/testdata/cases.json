@@ -610,6 +610,20 @@
   },
   {
    "harness": "antigravity",
+   "key": "rule asking.trust rows",
+   "pattern": "^ *Do you trust the contents of this project\\?\\n(?:(?!─+$).+\\n){0,3} *(?:> +)?Yes, I trust this folder\\n *(?:> +)?No, exit\\n *↑/↓ Navigate · enter Confirm(?:\\n(?! *─+$| *>)[^\\n]+)?\\Z",
+   "flags": "m",
+   "matches": []
+  },
+  {
+   "harness": "antigravity",
+   "key": "rule asking.signin rows",
+   "pattern": "^ *Select login method:\\n(?: *(?:> +)?\\d+\\. .+\\n)+ *↑/↓ Navigate · enter Select\\Z",
+   "flags": "m",
+   "matches": []
+  },
+  {
+   "harness": "antigravity",
    "key": "rule asking.permission newest",
    "pattern": "^esc to cancel\\b",
    "flags": "",
@@ -655,6 +669,67 @@
   {
    "harness": "antigravity",
    "key": "rule asking.question newest",
+   "pattern": "^esc to cancel\\b",
+   "flags": "",
+   "matches": [
+    {
+     "fixture": "antigravity-chooser-pane.txt",
+     "row": 15,
+     "span": [
+      0,
+      13
+     ],
+     "groups": {}
+    },
+    {
+     "fixture": "antigravity-permission-pane.txt",
+     "row": 19,
+     "span": [
+      0,
+      13
+     ],
+     "groups": {}
+    },
+    {
+     "fixture": "antigravity-question-pane.txt",
+     "row": 21,
+     "span": [
+      0,
+      13
+     ],
+     "groups": {}
+    },
+    {
+     "fixture": "antigravity-working-pane.txt",
+     "row": 13,
+     "span": [
+      0,
+      13
+     ],
+     "groups": {}
+    }
+   ]
+  },
+  {
+   "harness": "antigravity",
+   "key": "rule draft.chooser rows",
+   "pattern": "^ *↑/↓ Navigate · enter Select · tab Complete(?:\\n *esc to cancel\\b.*)?\\Z",
+   "flags": "m",
+   "matches": [
+    {
+     "fixture": "antigravity-chooser-pane.txt",
+     "row": 14,
+     "span": [
+      0,
+      44
+     ],
+     "groups": {}
+    }
+   ]
+  },
+  {
+   "harness": "antigravity",
+   "key": "rule working.cancel newest",
    "pattern": "^esc to cancel\\b",
    "flags": "",
    "matches": [
