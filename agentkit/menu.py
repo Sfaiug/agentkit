@@ -130,7 +130,6 @@ import re
 import select
 import shlex
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -140,7 +139,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage, worker
-from . import carried, done_check, logins, look, machines, money, open_runs, parsed, readings, record, releases
+from . import carried, done_check, logins, look, machines, money, open_runs, parsed, record, releases
 from . import size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -5973,11 +5972,11 @@ def stand_in_value(age, takes, own=True):
                        *["home goes back to it once it is steady"] * (own and takes == "back")])
 
 
-def machine_hours(name, home=False):
-    """`name`'s last 24 hours of processors, the home's own readings where `home` (readings.hours),
-    as 24 marks (`▁`–`█`, 1 or more full, `·` with no reading) and what those 24 hours ran short
-    of, or `no readings yet` when none of the 24 has one."""
-    series = readings.hours(name, time.time(), 24, home=home)
+def machine_hours(name):
+    """`name`'s last 24 hours of processors (machines.hours) as 24 marks (`▁`–`█`, 1 or more full,
+    `·` with no reading) and what those 24 hours ran short of, or `no readings yet` when none of
+    the 24 has one."""
+    series = machines.hours(name, time.time(), 24)
     if not any(hour.processors is not None for hour in series):
         return "no readings yet"
     marks, empty = ("▁▂▃▄▅▆▇█", "·") if terminal.utf8() else ("_,-:=+*#", ".")
@@ -6103,8 +6102,7 @@ def config_machines(cfg):
         def open_page(draw):
             # the history and readings read once as the page opens, as `Limits` reads it
             config_page(f"machines · {name}",
-                        home_page(carried.value(time.time()),
-                                  machine_hours(socket.gethostname(), home=True))
+                        home_page(carried.value(time.time()), machine_hours(name))
                         if name == machines.HERE else work_page(name))
             return ""
         return open_page
