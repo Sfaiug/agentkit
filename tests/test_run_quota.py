@@ -713,6 +713,20 @@ class QuotaDry(unittest.TestCase):
         self.assertIsNone(turns.ran_dry(1, turns.harness_said(
             answer, (answer / "final.md").read_text(), "codex"), "codex"))
 
+    def test_resets_at_refusal_moment_is_parsed_as_try_again_at(self):
+        self.assertEqual(turns.try_again_at(
+            "API error (status 429 Too Many Requests): subscription:free-usage-exhausted: "
+            "You have exhausted your free Grok Build usage. Usage resets at 2026-11-30T00:00:00Z."),
+            1795996800.0)
+        self.assertEqual(turns.try_again_at(
+            "API error 429: You've hit your usage limit. "
+            "Your limit resets at 2026-11-28T21:00:00Z. (rate_limit_error)"), 1795899600.0)
+        self.assertEqual(turns.try_again_at("Usage resets at Oct 12th, 2026 11:39 PM."),
+                         time.mktime(time.strptime("2026-10-12 23:39", "%Y-%m-%d %H:%M")))
+        for unread in ("Usage reset at 2:00 PM.", "Usage resets at 2:00 PM.",
+                       "Usage reset at 2026-11-30T00:00:00Z.", "Presets at 2026-11-30T00:00:00Z."):
+            self.assertIsNone(turns.try_again_at(unread), unread)
+
     # --- (c): a reset held is never spent for a refused worker ------------------------------
 
     def test_v5i_a_refused_worker_holding_resets_is_parked_and_spends_none(self):

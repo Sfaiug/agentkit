@@ -10,6 +10,7 @@ Black-box for the seat and tick (tests/fixtures/akbin.py, akseat.py, fakeadapter
 python3 checks the plugin's `error` and `Harness.failure` contract on the same record shapes.
 """
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -26,11 +27,13 @@ REPO = Path(__file__).resolve().parents[1]
 SESSION = "01a219a3-43f3-73b2-a4f2-400124f501ba"
 PROMPT_ID = "f8dd7484-1b3f-474e-8b5e-64f076039816"
 RATE_LIMIT_PROMPT_ID = "f5bff44e-2859-4aeb-bea9-ff86765c5cd0"
+RESETS = datetime.fromtimestamp(int(time.time()) + 2 * 86400, timezone.utc).strftime(
+    "%Y-%m-%dT%H:%M:%SZ")
 REFUSAL_402 = ("API error (status 402 Payment Required): usage_limit_reached: "
-               "You have run out of credits for this week. Usage resets at 2026-11-27T00:00:00Z.")
+               f"You have run out of credits for this week. Usage resets at {RESETS}.")
 REFUSAL_FREE = ("API error (status 429 Too Many Requests): subscription:free-usage-exhausted: "
                 "You have exhausted your free Grok Build usage. "
-                "Usage resets at 2026-11-30T00:00:00Z.")
+                f"Usage resets at {RESETS}.")
 # A child python3 reading the plugin's `error` and `failure` in a Home's environment, so this key
 # keeps no import of agentkit itself (tests/test_keys_run_ak_from_outside.py).
 ASK_ERROR = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import harness; "

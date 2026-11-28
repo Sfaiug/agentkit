@@ -490,15 +490,16 @@ KILLED = {-15: "SIGTERM", -9: "SIGKILL"}   # worker exits by signal, as `subproc
 
 
 # When a refusal says to come back: Codex prints `Try again at Oct 12th, 2026 11:39 PM` in this
-# machine's own timezone, and a 429 body carries the same moment as an ISO timestamp.  A clock
-# time with no date is not read: on its own it could be minutes ago or a week off, and the
-# meters answer that better than a guess would.
-TRY_AGAIN_ISO = re.compile(r"try again (?:at|on)\s+"
+# machine's own timezone, and a 429 body carries the same moment as an ISO timestamp (after
+# `try again at` or `resets at`).  A clock time with no date is not read: on its own it could be
+# minutes ago or a week off, and the meters answer that better than a guess would.
+TRY_AGAIN_LEAD = r"\b(?:try again (?:at|on)|resets at)\s+"
+TRY_AGAIN_ISO = re.compile(TRY_AGAIN_LEAD +
                            r"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?"
                            r"(?:Z|[+-]\d\d:?\d\d)?)", re.I)
 
 
-TRY_AGAIN_NAMED = re.compile(r"try again (?:at|on)\s+([A-Za-z]{3,9})\.?\s+(\d{1,2})"
+TRY_AGAIN_NAMED = re.compile(TRY_AGAIN_LEAD + r"([A-Za-z]{3,9})\.?\s+(\d{1,2})"
                              r"(?:st|nd|rd|th)?,?\s+(\d{4})(?:\s+at)?,?\s+(\d{1,2}):(\d{2})"
                              r"(?::\d{2})?\s*([AaPp])?\.?[Mm]?\.?", re.I)
 
