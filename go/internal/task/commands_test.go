@@ -12,9 +12,14 @@ func TestARoundsCommandsAreTheTasksWithoutALanding(t *testing.T) {
 	}
 }
 
-func TestALandingRunsTheDeclaredSuiteOnceHoweverTheTaskNamesIt(t *testing.T) {
+func TestALandingRunsTheDeclaredSuiteOnce(t *testing.T) {
 	suite := "make test 2>&1 | tee log"
-	got := RoundCommands([]string{"a", "make  test", "make test 2>&1 | tee log  # once", "other  # once"}, suite, true)
+	got := RoundCommands([]string{
+		"a",
+		"make  test  2>&1  |  tee  log",
+		"make test 2>&1 | tee log  # once",
+		"other  # once",
+	}, suite, true)
 	if want := []string{"a", "other  # once", suite + "  # once"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
@@ -27,16 +32,16 @@ func TestALandingRunsTheDeclaredSuiteOnceHoweverTheTaskNamesIt(t *testing.T) {
 	}
 }
 
-func TestPlumbingInsideQuotesOrASubstitutionIsTheCommandsOwn(t *testing.T) {
-	for cmd, want := range map[string]string{
-		"make test | tee x": "make test ",
-		"run 'a|b'; next":   "run 'a|b'",
-		"run $(a | b) && c": "run $(a | b) ",
-		"plain":             "plain",
-		`say "x;y" 2>&1`:    `say "x;y" `,
+func TestAPartOfTheSuitesCommandStaysInEveryRound(t *testing.T) {
+	for suite, part := range map[string]string{
+		"git ls-files --error-unmatch tests/test_api.py | xargs python3": "git ls-files --error-unmatch tests/test_api.py",
+		"sh check.sh 2>&1 --all":                                         "sh check.sh",
+		"cd server && npm test":                                          "cd server",
+		"scripts/test.sh 2>&1 | tee LOG":                                 "scripts/test.sh",
 	} {
-		if got := firstCommand(cmd); got != want {
-			t.Errorf("%q: got %q, want %q", cmd, got, want)
+		got := RoundCommands([]string{"a", part}, suite, true)
+		if want := []string{"a", part, suite + "  # once"}; !slices.Equal(got, want) {
+			t.Errorf("%q: got %v, want %v", suite, got, want)
 		}
 	}
 }
