@@ -10,7 +10,7 @@ Every screen shares one frame, a notice's (`note`) too. The header is one line: 
 the screen's name and the job it waits on left, the clock right. Under it: one `border` rule,
 the rows, one blank line, the key line last. On main and `c`, usage sits
 under the header. The rule is ak's one progress indicator: a counted job fills it; the rainbow
-glides along it while a screen loads. Ctrl-b m's popup's border
+glides along it while a screen waits. Ctrl-b m's popup's border
 is rounded. Helpers:
 `terminal.header_line`, `terminal.rule_line`, `terminal.key_line`, `terminal.layout_width`.
 
@@ -102,16 +102,16 @@ Colour says where a thing stands, never who.
 ## Motion
 
 Something moves only while worked on, on change, or under the pointer: work breathes,
-news pulses, settles, nudges, lines and meters grow in on opening and glide, highlights glow in.
+news pulses, settles, nudges, lines and meters grow on opening and glide, highlights glow.
 Each takes one time (`motion.py`):
 
 - **Coming up:** a row's line, page, card, screens opening.
-- **Fading out:** left highlights, removed rows and cards.
+- **Fading out:** left highlights, removed rows, cards, a seat gone alone.
 - **Filling:** a mark, an effort's cell.
 - **A light passing:** a done line, an effort's top word.
 - **A light going round,** a breath: a line with no plan, a waiting rule.
 
-`motion.Clock` runs them where colour can move; a key ends each on its last frame.
+`motion.Clock` runs them where colour moves; a key ends each on its last frame.
 
 ## Other listings
 

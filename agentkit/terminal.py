@@ -1,5 +1,7 @@
 """Small terminal layouts shared by the menu, runs and subscription meters."""
 
+import array
+import fcntl
 import os
 import re
 import select
@@ -13,6 +15,7 @@ import threading
 import time
 import unicodedata
 from collections import namedtuple
+from contextlib import contextmanager
 from functools import lru_cache, wraps
 from itertools import groupby
 
@@ -976,7 +979,8 @@ class Keyboard:
         # the cursor, which `give` shows again after a `field` hid it.
         self.sequences = (TAKE, GIVE) if screen else ("", "\033[?25h")
         self.kept = {}           # the signal handlers `take` stood in for, for `give` to put back
-        self.again = None        # a pipe a resize or a return from ^Z writes to: draw again
+        self.woke = None         # ... and the wakeup descriptor (`_handle`)
+        self.again = None        # a pipe a signal or a return from ^Z writes to: draw again
         try:
             if (sys.stdin.isatty() and sys.stdout.isatty()
                     and os.environ.get("TERM", "dumb") != "dumb"):
@@ -1029,6 +1033,9 @@ class Keyboard:
         for number, handler in self.kept.items():
             signals.signal(number, handler)
         self.kept = {}
+        if self.woke is not None:
+            signals.set_wakeup_fd(self.woke)
+            self.woke = None
 
     def close(self):
         self.give()
@@ -1047,12 +1054,17 @@ class Keyboard:
             pass
 
     def _handle(self):
-        """Stand in for the signals that would leave the terminal taken; only where nobody else has."""
+        """Stand in for the signals that would leave the terminal taken; only where nobody else has.
+        Each signal handled writes its number to `again` as it lands (set_wakeup_fd), so a resize
+        is a draw asked for even where its Python handler runs late -- landing on another thread,
+        or just before a wait's select -- and that handler does nothing.  A full pipe already
+        asks for one, so a write it refuses is no error to print over the screen."""
         if threading.current_thread() is not threading.main_thread():
             return
+        self.woke = signals.set_wakeup_fd(self.again[1], warn_on_full_buffer=False)
         for name, handler in (("SIGTERM", self._end), ("SIGHUP", self._end),
                               ("SIGQUIT", self._end), ("SIGTSTP", self._stop),
-                              ("SIGWINCH", self._resize)):
+                              ("SIGWINCH", lambda *_: None)):
             number = getattr(signals, name, None)
             if number is not None and signals.getsignal(number) == signals.SIG_DFL:
                 self.kept[number] = signals.signal(number, handler)
@@ -1065,12 +1077,9 @@ class Keyboard:
         self.give()
         os.kill(os.getpid(), number)       # stopped here until `fg`
         self.take()
-        self._resize(number, frame)
-
-    def _resize(self, number, frame):
         try:
-            os.write(self.again[1], b".")
-        except (OSError, TypeError):
+            os.write(self.again[1], b".")  # drawn again, as on a resize
+        except OSError:
             pass
 
 
@@ -1343,6 +1352,69 @@ def read_key(timeout=None, wake=None):
         _ASKED = True
         return None                # the highlight back where the keys left it, and drawn
     return key
+
+
+@contextmanager
+def no_control():
+    """Turn off terminal-generated control signals (Ctrl+C, Ctrl+\\, Ctrl+Z) and software flow
+    control (Ctrl+S/Ctrl+Q) while a wait that cannot be left runs, so control keys are read as
+    bytes and dropped instead of signalling the foreground process group or freezing output;
+    restores the terminal attributes on exit."""
+    fd = _TAKEN.fd if _TAKEN is not None and getattr(_TAKEN, "fd", None) is not None else None
+    if fd is None:
+        yield
+        return
+    try:
+        saved = termios.tcgetattr(fd)
+        attrs = list(saved)
+        attrs[0] &= ~termios.IXON
+        attrs[3] &= ~(termios.ISIG | termios.IEXTEN)
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except (OSError, termios.error):
+        yield
+        return
+    try:
+        yield
+    finally:
+        if _TAKEN is not None and getattr(_TAKEN, "fd", None) == fd:
+            try:
+                termios.tcsetattr(fd, termios.TCSANOW, saved)
+            except (OSError, termios.error):
+                pass
+
+
+def drop_keys():
+    """Discard the keys already queued on a taken keyboard and any unfinished mouse press,
+    without blocking or chasing a continuing stream: what was typed during a wait that cannot
+    be left never reaches the screen after it."""
+    global _PRESSED, _HELD, _NEXT, _KEYED
+    _PRESSED, _HELD, _NEXT, _KEYED = False, None, None, b""
+    try:
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError):
+        return
+    try:
+        termios.tcflush(fd, termios.TCIFLUSH)
+        return
+    except (OSError, termios.error):
+        pass
+    try:
+        pending = array.array("i", [0])
+        fcntl.ioctl(fd, termios.FIONREAD, pending)
+        left = pending[0]
+    except (OSError, ValueError):
+        try:
+            left = 65536 if select.select([fd], [], [], 0)[0] else 0
+        except (OSError, ValueError):
+            return
+    while left > 0:
+        try:
+            chunk = os.read(fd, left)
+        except OSError:
+            return
+        if not chunk:
+            return
+        left -= len(chunk)
 
 
 def _point(key):

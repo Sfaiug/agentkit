@@ -135,11 +135,11 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage, worker
-from . import carried, done_check, logins, look, machines, money, open_runs, parsed, readings, record, releases
+from . import carried, done_check, logins, look, machines, money, open_runs, parsed, record, releases
 from . import size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -709,10 +709,10 @@ def moving(clock, wake=None, timeout=TICK, going=None, rest=True):
 
 
 def asking(clock, around, going=lambda: None, title=""):
-    """How a screen drawn on `clock` asks yes or no: `ask(question, meaning, answer, doing="")`,
-    the answer on the card terminal.confirm draws by `around(card, keys)`, which comes up on that
-    clock as a page's rows do, as touched news, `asked`, from the first frame that shows it
-    (`framed`, and `draw` on the ak screen).  Its frames are drawn while the answer is waited for
+    """How a screen drawn on `clock` asks yes or no: `ask(question, meaning, answer)`, the answer
+    on the card terminal.confirm draws by `around(card, keys)`, which comes up on that clock as
+    a page's rows do, as touched news, `asked`, from the first frame that shows it (`framed`,
+    and `draw` on the ak screen).  Its frames are drawn while the answer is waited for
     (`moving`), `going()`'s fetch looked at, and a key, not the pointer, ends them, answered as
     it is read on the card as it was drawn: one that keeps it draws it at rest, as a resize
     does, and no more of it is drawn after one that answers, nor fades where it stood
@@ -720,8 +720,7 @@ def asking(clock, around, going=lambda: None, title=""):
     waited for, as on a page that draws nothing more.  Its highlight comes up with it, and news
     that moves the card, a count landing, moves the highlight with it (`motion.Clock.hold`):
     only a key or the pointer moves it on the card.
-    When `doing` is given and `answer` is picked on a taken terminal, `terminal.doing` puts the
-    screen up again with `title` then `doing` in the header before the caller's work runs."""
+    `ask.title` holds `title` for a wait that follows an answer on that screen (`switch_waited`)."""
     def wait():
         fetching, moves = going(), clock.wait() is not None
         if fetching or moves:     # no TICK's redraw where nothing moves: it scrolls eight rows
@@ -734,17 +733,14 @@ def asking(clock, around, going=lambda: None, title=""):
             clock.settle()
         return key
 
-    def ask(question, meaning, answer, doing=""):
+    def ask(question, meaning, answer):
         clock.swept = None
         clock.touch(("asked",))
         clock.hold()
         answered = terminal.confirm(question, meaning, answer, around, wait)
         clock.lift()        # the card is gone, and what it lit by its place alone with it
-        if not answered:
-            return False
-        if doing and terminal.taken():
-            terminal.doing(" · ".join(filter(None, (title, doing))))
-        return True
+        return answered
+    ask.title = title
     return ask
 
 
@@ -796,6 +792,20 @@ def fade_out(clock, rows):
         due = max(0, step + motion.FRAME - time.monotonic())
 
 
+def gone_alone(shown, groups):
+    """The screen rows (from 1) of the seat `shown`, the ak screen up, drew that `groups` lacks,
+    where that one alone is gone and the rest it drew (`words`) stand in the same order, else none:
+    "the row fades only when nothing else in the list changes at that moment, otherwise it goes at
+    once" (the owner, 28 Nov 2026)."""
+    drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
+    if len(drew) != len(seats) + 1:
+        return []
+    for n, name in enumerate(drew):
+        if drew[:n] + drew[n + 1:] == seats:
+            return sorted(row for row, (what, *_) in shown["spots"].items() if what == name)
+    return []
+
+
 class Back(Exception):
     """Esc, the end of input or a click on `esc back`, read while a screen waited on what it
     fetches (`waited`); or Esc out of a list another list opened (`config_add`)."""
@@ -826,11 +836,33 @@ class Fetch(threading.Thread):
 LEFT = "reading what each subscription has left"     # what `usage.collect` is waited on for
 
 
-def waited(work, title, body=list, keys="esc back", keyboard=None, doing=""):
+@contextmanager
+def _uninterruptible():
+    """Hold off Ctrl+C, Ctrl+\\ and Ctrl+Z -- both as terminal control signals on the process
+    group (`terminal.no_control`) and as signals to this process -- while a non-leavable wait
+    runs, restoring them once it finishes."""
+    saved = {}
+    try:
+        for name in ("SIGINT", "SIGQUIT", "SIGTSTP"):
+            number = getattr(signal, name, None)
+            if number is not None:
+                saved[number] = signal.signal(number, lambda *_: None)
+    except ValueError:
+        pass
+    try:
+        with terminal.no_control():
+            yield
+    finally:
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+
+
+def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True):
     """What `work()` answers, asked off the drawing thread while the screen it is asked on waits
     on it: `title` over the lines `body()` lays out at the terminal's width and `keys`, as
     terminal.frame draws it, then, where the screen has room, what it waits on in words,
-    `doing`, a spinner turning beside it (motion.spinning).
+    `doing`, a spinner turning beside it (motion.spinning).  `work` may also be a `Fetch`
+    already running.
 
     A fetch that lands within a frame is simply had, and so is one with no keyboard to read, as
     it always was.  Over one that takes longer, on the keyboard a screen has -- or `keyboard`,
@@ -838,35 +870,51 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing=""):
     once the fetch is past motion.WAIT (motion.fetching), on the clock's own frames.  Esc, the
     end of input or a click on `esc back` raises Back, `work` left to finish on its own
     and its answer unused; any other key is let go, and the pointer draws it again.
+    With `back=False`, the wait cannot be left: no key line is drawn, Ctrl+C, Ctrl+\\, Esc, a
+    click and every other key are let go (including any already queued when it ends), and at
+    the end of input it draws no more and still waits for the answer.
     """
-    fetch = Fetch(work)
-    fetch.join(motion.FRAME)
-    given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
-             and keyboard.take())
-    try:
-        while fetch.is_alive() and terminal.taken():
-            lines = body()            # laid out again after a resize: no line wider than it
-            said = [*([""] if lines else []), "  " + motion.spinning(fetch.began)(
-                motion.moment()) + " " + terminal.styled(terminal.cut(
-                    doing, terminal.layout_width() - 4), "dim")] if doing else []
-            # only on a screen it fits: one that scrolls leaves the clock writing on rows moved
-            if 3 + len(lines) + len(said) + len(terminal.key_line(keys)) >= terminal.height():
-                said = []
-            lines = [*lines, *said]
-            spots = terminal.frame(title, lines, keys)
-            clock = motion.fetching(motion.Clock(), fetch.began)
-            if said:                  # under the header and its rule
-                clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
-            key = moving(clock, timeout=TICK, going=fetch.is_alive)
-            while key is not None and key.name != "point":    # the rule glides on as it was
-                if (key.name in ("esc", "eof")
-                        or key.name == "click" and terminal.under(key, spots).cell == "esc"):
-                    raise Back
-                key = moving(clock, timeout=TICK, going=fetch.is_alive)
-    finally:
-        if given:
-            keyboard.give()
-    return fetch.answer()
+    with _uninterruptible() if not back else nullcontext():
+        fetch = work if isinstance(work, Fetch) else Fetch(work)
+        fetch.join(motion.FRAME)
+        given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
+                 and keyboard.take())
+        keys = keys if back else ""
+        eof = False
+        try:
+            with terminal.no_control() if not back and given else nullcontext():
+                while fetch.is_alive() and terminal.taken() and not eof:
+                    lines = body()        # laid out again after a resize: no line wider than it
+                    said = [*([""] if lines else []), "  " + motion.spinning(fetch.began)(
+                        motion.moment()) + " " + terminal.styled(terminal.cut(
+                            doing, terminal.layout_width() - 4), "dim")] if doing else []
+                    # only on a screen it fits: one that scrolls leaves the clock on rows moved
+                    if (3 + len(lines) + len(said) + len(terminal.key_line(keys))
+                            >= terminal.height()):
+                        said = []
+                    lines = [*lines, *said]
+                    spots = terminal.frame(title, lines, keys)
+                    clock = motion.fetching(motion.Clock(), fetch.began)
+                    if said:              # under the header and its rule
+                        clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
+                    key = moving(clock, timeout=TICK, going=fetch.is_alive)
+                    while key is not None and (not back or key.name != "point"):
+                        if back and (key.name in ("esc", "eof")
+                                     or key.name == "click"
+                                     and terminal.under(key, spots).cell == "esc"):
+                            raise Back
+                        if key.name == "eof":
+                            eof = True
+                            break
+                        if not back and not fetch.is_alive():
+                            break
+                        key = moving(clock, timeout=TICK, going=fetch.is_alive)
+                return fetch.answer()
+        finally:
+            if not back and terminal.taken():
+                terminal.drop_keys()
+            if given:
+                keyboard.give()
 
 
 @terminal.clicks_its_own
@@ -3046,34 +3094,50 @@ def meter_moves(rows, cells, lines, drawing):
             enumerate(zip(rows, cells))]
 
 
-def meter_lit(line, shown, moved):
-    """A move's start (matrix_key): one light crosses the bar of `line`, a meter's of
-    `usage_lines` drawn one to a line with a bar (`barred`), from `since` (`motion.sweeping`, as
-    a seat's line just done), and the rest of `shown`, the screen's drawing of that line, as
-    drawn, `moved(began)` told when the light begins on each draw it moves.  Where a glide is
-    already running on the line (`Clock.cells`), it plays until its end and the light begins
-    there, padded to the drawn row's width before clearing any longer glide frame so the
-    pointer's light on the cell stays; with no glide, the line is as long as at rest."""
+def meter_lit(shown, moved, suffix="", fresh=False):
+    """A move's start (matrix_key): one light crosses the bar of `shown`, a meter's line of
+    `usage_lines` drawn one to a line with a bar (`barred`), optional `suffix` after its share
+    (` · <resets>`), from `since` (`motion.sweeping`, as a seat's line just done), `moved(began)`
+    told when the light begins on each draw it moves.  Where a glide is already running on the
+    line (`Clock.cells`) and the light has not begun yet (`fresh` or `since` still ahead), the
+    glide plays until its end and the light begins there; once the light is already crossing, it
+    stays on each gliding frame's bar until its sweep ends, and the glide finishes after it.  With
+    any glide, frames at rest are padded to the drawn row's width before clearing any longer
+    glide frame so the pointer's light on the cell stays; with none, the line is as long as at
+    rest."""
     def start(clock, row, since, _):
-        if since + motion.SWEEP <= motion.moment():
+        now = motion.moment()
+        if since + motion.SWEEP <= now:
             return
         glide = clock.cells.get((row, 1))
-        began = glide[1] if glide else since
-        # the bar is the run before its share, which ends the line: no label reaches there
-        plain = terminal.ANSI.sub("", line)
-        found = re.search(r"(\S+)  \d+% left$", plain)
-        written = terminal.cell_texts(shown)
-        first = len(terminal.cell_texts(plain[:found.start(1)]))
-        cells, until = motion.sweeping(written[first:first + len(found[1])], began)
-        head, tail = "".join(written[:first]), "".join(written[first + len(cells):])
+        began = glide[1] if glide and (fresh or now < since) else min(since, now)
+        swept = began + motion.SWEEP
+        until = max(glide[1], swept) if glide else swept
         screen = terminal.on_screen()
         pad = " " * max(0, (terminal.cells(screen[row - 1]) if 0 < row <= len(screen) else 0)
                         - terminal.cells(shown))
 
-        def at(now):
-            if glide and now < began:
-                return glide[0](now)
-            lit = head + "".join(cell(now) for cell in cells) + tail
+        def lit_bar(text, when):
+            clear = text.endswith("\033[K")
+            body = text.removesuffix("\033[K")
+            plain = terminal.ANSI.sub("", body)
+            plain = plain.removesuffix(suffix) if suffix else plain
+            # the bar is the run before its share, which ends the meter: no label reaches there
+            found = re.search(r"(\S+)  \d+% left$", plain)
+            if not found:
+                return text
+            written = terminal.cell_texts(body)
+            first = len(terminal.cell_texts(plain[:found.start(1)]))
+            cells, _ = motion.sweeping(written[first:first + len(found[1])], began)
+            out = ("".join(written[:first]) + "".join(cell(when) for cell in cells)
+                   + "".join(written[first + len(cells):]))
+            return f"{out}\033[K" if clear else out
+
+        def at(when):
+            if glide and when < glide[1]:
+                frame = glide[0](when)
+                return frame if when < began or when >= swept else lit_bar(frame, when)
+            lit = shown if when < began or when >= swept else lit_bar(shown, when)
             return terminal.cleared(lit + pad) if glide else lit
         clock.start([(row, 1)], at, until)
         if clock.cells.get((row, 1)) == (at, until):  # not where nothing moves, nor once crossed
@@ -4114,12 +4178,64 @@ def apply_held(cfg, seat, held, ask, providers=None):
 
 
 def restart_asked(cfg, name, model, ask, effort=None):
-    """What a seat's orchestrator move asks before restarting it: `ask` on the card, naming
-    `restarting` in the header once `Restart` is picked."""
+    """What a seat's orchestrator move asks before restarting it: `ask` on the card."""
     return ask and (lambda kept: ask(
         (RESTART_ASK if effort else MOVE_ASK).format(
             name, config.model_name(cfg, model), effort),
-        MOVE_MEANS[kept], "Restart", "restarting"))
+        MOVE_MEANS[kept], "Restart"))
+
+
+def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
+    """`orch.switch_orchestrator` run off the drawing thread so its card (`restart_asked`) and
+    its wait (`waited`) both stay on the drawing thread: hides the two-thread handoff so one
+    switch runs as before, the card is answered False if anything ends it without an answer so
+    the worker never hangs, and the wait runs with `back=False` once `Restart` is picked."""
+    card = restart_asked(cfg, name, model, ask, effort)
+    if not card:
+        return orch.switch_orchestrator(cfg, name, model, providers=providers, effort=effort)
+    ready, answered = threading.Event(), threading.Event()
+    asked, reply, started, done = [], [False], [], []
+
+    def bridge(kept):
+        asked.append(kept)
+        ready.set()
+        answered.wait()
+        return reply[0]
+
+    def run():
+        started.append(True)
+        try:
+            return orch.switch_orchestrator(cfg, name, model, providers=providers, asked=bridge,
+                                            effort=effort)
+        finally:
+            done.append(True)
+            ready.set()
+
+    fetch = None
+    try:
+        fetch = Fetch(run)
+        ready.wait()
+        if not asked:
+            return fetch.answer()
+        if not card(asked[0]):
+            answered.set()
+            return fetch.answer()
+        title = " · ".join(filter(None, (getattr(ask, "title", ""), "restarting")))
+        doing = f"restarting {name} on {config.model_name(cfg, model)}"
+        fetch.began = motion.moment()
+        with _uninterruptible():
+            reply[0] = True
+            answered.set()
+            return waited(fetch, title, doing=doing, back=False)
+    except BaseException:
+        answered.set()
+        with _uninterruptible():
+            if fetch is not None:
+                fetch.join()
+            elif started:
+                while not done:
+                    time.sleep(0.001)
+        raise
 
 
 def seat_effort(cfg, name, selected, model, effort, ask, providers=None):
@@ -4129,8 +4245,7 @@ def seat_effort(cfg, name, selected, model, effort, ask, providers=None):
     confirm. As this restarts the session."  The move alone writes the record
     (orch.switch_orchestrator), and `selected` then holds it as it is.  What to say under the
     rows, or ""; None where Restart was not picked."""
-    note = orch.switch_orchestrator(cfg, name, model, providers=providers, effort=effort,
-                                    asked=restart_asked(cfg, name, model, ask, effort))
+    note = switch_waited(cfg, name, model, providers=providers, ask=ask, effort=effort)
     try:
         selected.update(config.load_session(cfg, name, required=False) or {})
     except (config.Error, OSError) as exc:
@@ -5169,12 +5284,13 @@ def _subscriptions(cfg, keyboard, whose):
                 spot: lined(number, line, held if shown != cells else beside)
                 for number, (spot, line) in enumerate(zip(spots, meters_at(shown)), 1)})
             # lit by a reset spent on it, after its meter's moves so a running glide goes first
-            for sub, cell, spot, line in zip(subs, cells, spots, drawn):
+            for number, (sub, cell, spot) in enumerate(zip(subs, cells, spots), 1):
                 if barred(*cell[2:]):
                     spent = ("spent", subscription(sub))
                     moves.append((spot, spent, None, meter_lit(
-                        line, body[spot],
-                        lambda began, spent=spent: lights.__setitem__(spent, began))))
+                        body[spot], lambda began, spent=spent: lights.__setitem__(spent, began),
+                        f" · {held}" if number == lit and held else "",
+                        clock.touched.get(spent) == math.inf)))
         body.append("")
         places[len(body)] = (("row", "add"), [])
         add = "  + add a subscription"
@@ -5973,10 +6089,10 @@ def stand_in_value(age, takes, own=True):
 
 
 def machine_hours(name):
-    """`name`'s last 24 hours of processors as 24 marks (`▁`–`█`, 1 or more full, `·` with no
-    reading) and what those 24 hours ran short of, or `no readings yet` when none of the 24 has
-    one."""
-    series = readings.hours(name, time.time(), 24, home=False)
+    """`name`'s last 24 hours of processors (machines.hours) as 24 marks (`▁`–`█`, 1 or more full,
+    `·` with no reading) and what those 24 hours ran short of, or `no readings yet` when none of
+    the 24 has one."""
+    series = machines.hours(name, time.time(), 24)
     if not any(hour.processors is not None for hour in series):
         return "no readings yet"
     marks, empty = ("▁▂▃▄▅▆▇█", "·") if terminal.utf8() else ("_,-:=+*#", ".")
@@ -5992,9 +6108,10 @@ def machine_hours(name):
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's cap on runs at once (runs_row), the home's with
     how many sessions it carries at once under it (carried.value), another's under its work
-    marks.  Each machine that copies this one (standby.copies) is said on the row of the first
-    listed machine but the home whose last reading names its host (machine_value), one machine one
-    row, else under them on a row that opens nothing; why they cannot be read under the rows.
+    marks, then its last 24 hours (machine_hours).  Each machine that copies this one
+    (standby.copies) is said on the row of the first listed machine but the home whose last
+    reading names its host (machine_value), one machine one row, else under them on a row that
+    opens nothing; why they cannot be read under the rows.
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
     line making a new machine one it adds (machines.join_line, under its field; machines.found),
     and writes each to config.toml once it answers (machines.add), else says why not."""
@@ -6063,13 +6180,13 @@ def config_machines(cfg):
     # tick may find this host a listed machine, or no longer one, while the field is open
     here = []
 
-    def home_page(sessions):
+    def home_page(sessions, hours):
         def page():
             where, held = config.max_runs_at()
             here[:] = where
             config.load()       # as on Machines' own page
             return [runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
-                    ("sessions at once", sessions, None)], ""
+                    ("sessions at once", sessions, None), ("last 24 hours", hours, None)], ""
         return page
 
     def work_page(name):
@@ -6099,8 +6216,9 @@ def config_machines(cfg):
 
     def opens(name):
         def open_page(draw):
-            # the history read once as the page opens, as `Limits` reads it
-            config_page(f"machines · {name}", home_page(carried.value(time.time()))
+            # the history and readings read once as the page opens, as `Limits` reads it
+            config_page(f"machines · {name}",
+                        home_page(carried.value(time.time()), machine_hours(name))
                         if name == machines.HERE else work_page(name))
             return ""
         return open_page
@@ -6536,8 +6654,7 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None, refuse
     What to say under the rows, or "".
     """
     if column == 0:
-        note = orch.switch_orchestrator(cfg, name, model, providers,
-                                        asked=restart_asked(cfg, name, model, ask))
+        note = switch_waited(cfg, name, model, providers=providers, ask=ask)
         if note == "":
             selected["orchestrator"] = model
         return note or ""
@@ -7104,6 +7221,9 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             drawn = {} if keyboard.take() else None
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
+            if (framed and shown and groups and drawn is not None and not messages
+                    and not newborn and clock.up and (leaving := gone_alone(shown, groups))):
+                fade_out(clock, leaving)    # the screen up's: none laid out
             listed = (keys if drawn is None else BORN_KEYS if newborn
                       else terminal.keys(keys, enter="open"))
             page, pages = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,

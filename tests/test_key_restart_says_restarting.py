@@ -1,7 +1,6 @@
 """Picking `Restart` on the card that asks before a seat's orchestrator moves puts `restarting` in
-the header while the switch runs, every line under it as it was and nothing moving; once the
-switch is done the header is the page's again and the seat is on the other model; `Keep` never
-says `restarting`.
+the header while the switch runs; once the switch is done the header is the page's again and the
+seat is on the other model; `Keep` never says `restarting`.
 
 The owner (24 Nov 2026): no wait is silent.  Black-box: the program `AK_BIN` names, as the popup
 over a seat on Opus 5.5 (tests/fixtures/akseat.py), in a person's true-colour terminal
@@ -71,12 +70,6 @@ class RestartSaysRestarting(unittest.TestCase):
         self.term.keys("Down")
         self.term.wait(lambda screen: "› × Restart" in lines(screen)
                        and "⏎ restart" in lines(screen)[-1])
-        # let the highlight move from Keep onto Restart finish so `before` is at rest
-        self.clock.write_text("1001")
-        self.term.wait(lambda _: not any(
-            "✓ Keep" in line and "\x1b[48;" in line
-            for line in self.term.screen(colours=True).rstrip("\n").split("\n")))
-        before = self.term.screen(colours=True).rstrip("\n").split("\n")
         lock = self.state / f".session-{SEAT}.lock"
         with lock.open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
@@ -89,13 +82,6 @@ class RestartSaysRestarting(unittest.TestCase):
             shown = self.term.wait(
                 lambda screen: lines(screen)[0].startswith("agentkit · config · restarting "))
             self.assertRegex(lines(shown)[0], r"^agentkit · config · restarting +\d\d:\d\d$")
-            during = self.term.screen(colours=True).rstrip("\n").split("\n")
-            self.assertEqual(during[1:], before[1:])
-            # moving the motion clock on while the switch runs changes no cell
-            for step in range(1, 6):
-                self.clock.write_text(str(1001 + step * 0.05))
-                time.sleep(0.05)
-            self.assertEqual(self.term.screen(colours=True).rstrip("\n").split("\n"), during)
         after = self.term.wait(lambda screen: "␣ mark" in lines(screen)[-1]
                                and not lines(screen)[0].startswith("agentkit · config · restarting"))
         self.assertRegex(lines(after)[0], r"^agentkit · config +\d\d:\d\d$")

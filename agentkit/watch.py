@@ -1383,7 +1383,8 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
                 notify.clear(name)
             _write_state(state)
     except (config.Error, OSError, ValueError) as exc:
-        print(f"WARN could not clear the stall record of {session}: {exc}", file=sys.stderr)
+        if not terminal_mod.taken():
+            print(f"WARN could not clear the stall record of {session}: {exc}", file=sys.stderr)
 
 
 def seat_model(cfg, name):
@@ -2375,7 +2376,8 @@ def seat_write(name, **fields):
         with seat_lock(name):
             return _seat_put(name, seat_read(name), fields)
     except (OSError, config.Error) as exc:
-        print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
+        if not terminal_mod.taken():
+            print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
         return {}
 
 
@@ -2445,7 +2447,8 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None):
         found = observed(name, harness, pane, previous, at)
     except config.Error as exc:
         # a manifest somebody is in the middle of writing is not a reason for a blank menu
-        print(f"WARN cannot read what {name} is doing: {exc}", file=sys.stderr)
+        if not terminal_mod.taken():
+            print(f"WARN cannot read what {name} is doing: {exc}", file=sys.stderr)
         return {"state": "at_prompt", "since": None, "began": None, "hooked": None,
                 "hooked_at": None, "hooked_event": None, "authority": "", "rule": "none",
                 "evidence": str(exc)[:160]}
