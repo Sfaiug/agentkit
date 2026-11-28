@@ -102,6 +102,19 @@ class Terminal:
                 raise AssertionError(f"the terminal never showed {shown!r}; it shows:\n{screen}")
             time.sleep(0.05)
 
+    def program(self):
+        """The program's pid, one through a restart: the child of the terminal's shell that waits
+        on it."""
+        for proc in Path("/proc").iterdir():
+            try:
+                parent = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
+                argv = (Path("/proc") / str(parent) / "cmdline").read_bytes().split(b"\0")
+            except (ValueError, OSError, IndexError):
+                continue
+            if argv[2:3] == [KEEP.encode()] and argv[3:4] == [str(self.status).encode()]:
+                return int(proc.name)
+        raise AssertionError(f"no program runs in {self.pane}")
+
     def exit_code(self, bound=30):
         """The program's exit status once it has ended."""
         deadline = time.monotonic() + bound

@@ -21,7 +21,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import CONF, KEEP, SERVER, Terminal
+from fixtures.akterm import CONF, SERVER, Terminal
 
 # The alternate screen, the cursor shown, any-event pointer reports and their SGR form.
 MODES = "#{alternate_on} #{cursor_flag} #{mouse_any_flag} #{mouse_sgr_flag}"
@@ -96,24 +96,6 @@ class MenuTerminal(unittest.TestCase):
                 raise AssertionError(f"the program never wrote {until!r}; it wrote:\n{out!r}")
             time.sleep(0.05)
 
-    def program(self, term):
-        """The program's pid: the child of the terminal's shell that waits on it."""
-        parents = {}
-        for proc in Path("/proc").iterdir():
-            try:
-                parents[int(proc.name)] = int((proc / "stat").read_text().rsplit(")", 1)[1]
-                                              .split()[1])
-            except (ValueError, OSError, IndexError):
-                continue
-        for pid, parent in parents.items():
-            try:
-                argv = (Path("/proc") / str(parent) / "cmdline").read_bytes().split(b"\0")
-            except OSError:
-                continue
-            if argv[2:3] == [KEEP.encode()] and argv[3:4] == [str(term.status).encode()]:
-                return pid
-        raise AssertionError(f"no program runs in {term.pane}")
-
     def test_esc_gives_back_the_screen_modes_and_line_discipline_the_menu_found(self):
         term = self.open()
         self.assertModes(term, TAKEN)
@@ -132,7 +114,7 @@ class MenuTerminal(unittest.TestCase):
             with self.subTest(name):
                 number = getattr(signal, name)
                 term = self.open()
-                os.kill(self.program(term), number)
+                os.kill(term.program(), number)
                 # The shell reports a program a signal ended as 128 plus the signal's number.
                 self.assertEqual(term.exit_code(), 128 + number)
                 self.assertModes(term, GIVEN)
@@ -141,7 +123,7 @@ class MenuTerminal(unittest.TestCase):
     def test_a_stop_gives_the_terminal_back_and_going_on_takes_it_again_and_redraws(self):
         term = self.open()
         since = len(self.written(term, rb"esc leave"))
-        pid = self.program(term)
+        pid = term.program()
         os.kill(pid, signal.SIGTSTP)
         self.written(term, LEFT, since)
         # Giving back the screen precedes the stop: SIGCONT sent before it is lost. Python's

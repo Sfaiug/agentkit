@@ -25,9 +25,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akbin import AK, REAL_TMUX, SYSTEM, Home
+from fixtures.akbin import REAL_TMUX, SYSTEM, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures.akterm import Terminal
 
 SEAT = "acme-fix"
 BOUND = 300       # a read owed is waited out for half a minute at the least, and the menu started
@@ -60,7 +60,7 @@ class ReadsStopped(unittest.TestCase):
                                   real=shutil.which("ps", path=os.pathsep.join(SYSTEM))))
         menu = Terminal(home)
         menu.wait(row(SEAT, "Opus"), bound=60)
-        pid = program(home, menu)
+        pid = menu.program()
         marker.write_text("".join(f"{thread}\n" for thread in os.listdir(f"/proc/{pid}/task")
                                   if thread != str(pid)))    # an exec keeps only its first
         done = home.tmux("new-session", "-d", "-s", "scratch", "sleep 86400")
@@ -73,15 +73,6 @@ class ReadsStopped(unittest.TestCase):
         menu.wait(row(SEAT, "Fable"), bound=BOUND)
         log = (home.path / ".agentkit/tmp/watch.log").read_text()
         self.assertRegex(log, r"menu started over: .*watcher alive.*orch\.py:\d+")
-
-
-def program(home, menu):
-    """The program's own process under the shells its terminal's pane runs."""
-    pid = int(home.tmux("display-message", "-p", "-t", menu.pane, "#{pane_pid}",
-                        server=SERVER).out)
-    while AK not in Path(f"/proc/{pid}/cmdline").read_text().split("\0")[:2]:
-        pid = int(Path(f"/proc/{pid}/task/{pid}/children").read_text().split()[0])
-    return pid
 
 
 if __name__ == "__main__":
