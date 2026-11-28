@@ -1,0 +1,115 @@
+"""A machine just added on `c` → Machines comes up as the page does when `c` opens it; Esc or a
+refused add leaves the page as it was.  The owner, 24 Nov 2026: a new row comes up, on every list.
+
+Black-box: `AK_BIN` on the home, fake ssh and helpers of tests/test_key_a_machine_is_added_on_c.py
+in colour, its motion clock held through `AK_MOTION_CLOCK`.  A clock never moved once the field
+opens is enough: the draw that takes the field off is the page's first on its clock, where a page
+coming up has its rows in the background's ink, as the add that answers shows, and one drawn as it
+is has them at rest.  So Esc and a refused add pass on a page at rest and fail on one coming up.
+"""
+
+from pathlib import Path
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akbin import REAL_TMUX
+from fixtures.aklooks import looks, plain, settled
+from fixtures.akterm import Terminal
+import test_key_a_machine_is_added_on_c as added
+
+FADE, PAST = 0.15, 10.0         # motion.FADE, and seconds past whatever moves
+NEW, REFUSED, LIT = added.ANSWERING[0], "acme@acme-box.example", f"› {added.ADD}"
+SAID = f"{REFUSED} did not answer: {REFUSED}: Permission denied (publickey)."
+
+
+def inked(cell):
+    """A cell's ink and the background it stands on, each (R, G, B)."""
+    parts = {part[:2]: tuple(map(int, part.split(";")[2:])) for part in cell[1]
+             if part[:5] in ("38;2;", "48;2;")}
+    return parts["38"], parts["48"]
+
+
+def row_of(rows, text):
+    return next(number for number, line in enumerate(rows) if text in plain(line))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class AMachineJustAddedComesUp(unittest.TestCase):
+    add, leave = added.AMachineIsAdded.add, added.AMachineIsAdded.leave
+
+    def setUp(self):
+        # the home's own setUp, its terminal in colour (no NO_COLOR) on the key's clock, which each
+        # look at the screen moves a second on, past whatever comes up, as time would; held after
+        def coloured(home, *args, env, **kw):
+            self.at(1000.0)
+            term = Terminal(home, *args, **kw, env={"COLORTERM": "truecolor",
+                                                    "AK_MOTION_CLOCK": str(home.root / "clock")})
+            read = term.screen
+            term.screen = lambda *args, **kw: self.at(self.now + 1) or read(*args, **kw)
+            return term
+        with mock.patch.object(added, "Terminal", coloured):
+            added.AMachineIsAdded.setUp(self)
+        del self.term.screen
+        self.at(self.now + PAST)        # the highlight's move onto `+ add a machine` over
+        self.before = settled(self.term, LIT)
+
+    def at(self, seconds):
+        """ak's motion at `seconds` from now on, its clock's file swapped whole."""
+        self.now, new = seconds, self.home.root / "clock.new"
+        new.write_text(repr(seconds))
+        new.replace(self.home.root / "clock")
+
+    def when(self, test, bound=30):
+        """The screen's looks once `test` of them holds: a page coming up draws by itself."""
+        deadline = time.monotonic() + bound
+        while not test(rows := looks(self.term.screen(colours=True))):
+            self.assertLess(time.monotonic(), deadline, self.term.screen())
+            time.sleep(0.05)
+        return rows
+
+    def test_the_machine_added_comes_up_and_then_is_the_page_opened_afresh(self):
+        self.add(NEW, f"{NEW} {added.SIZE}")
+        first = settled(self.term, NEW)
+        row = row_of(first, NEW)
+        self.assertTrue(all(ink == back for ink, back in map(inked, first[row])), "drawn as it is")
+        self.at(self.now + FADE / 2)
+        mid = self.when(lambda rows: len(rows) > row and all(
+            ink != back for ink, back in map(inked, rows[row])))
+        self.at(self.now + PAST)
+        self.when(lambda rows: len(rows) > row and all(
+            cell != was for cell, was in zip(rows[row], mid[row])))
+        past = settled(self.term, LIT)
+        # its resting characters throughout, half way in an ink between rest's and the background's
+        self.assertEqual({plain(first[row]), plain(mid[row])}, {plain(past[row])})
+        for (ink, back), (rest, _) in zip(map(inked, mid[row]), map(inked, past[row])):
+            self.assertTrue(ink not in (rest, back) and all(
+                min(one) <= own <= max(one) for own, *one in zip(ink, rest, back)), (ink, rest))
+        self.term.keys("Escape")
+        self.term.wait(lambda screen: "› Machines" in screen and added.ADD not in screen)
+        self.term.keys("Enter")
+        self.term.wait(added.ADD)
+        self.term.keys("Down", "Down")  # past this one and the new machine, where the add left it
+        self.term.wait(LIT)
+        self.at(self.now + PAST)
+        self.assertEqual(settled(self.term, LIT)[1:], past[1:])     # the header holds HH:MM
+        self.leave()
+
+    def test_left_with_esc_or_refused_the_page_stands_as_it_was(self):
+        home, end = row_of(self.before, "this one"), row_of(self.before, LIT)
+        # at rest, not in the background's ink: a page coming up cannot match it
+        self.assertTrue(all(ink != back for ink, back in map(inked, self.before[home])))
+        self.term.keys("Enter")
+        self.term.wait("its ssh address")
+        self.term.keys("Escape")      # the field's page has no highlight: LIT is the page back
+        self.assertEqual(settled(self.term, LIT)[1:], self.before[1:])
+        self.add(REFUSED, SAID)
+        self.assertEqual(settled(self.term, "Permission denied")[1:end + 1],
+                         self.before[1:end + 1])
+        self.leave()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
