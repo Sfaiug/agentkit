@@ -139,7 +139,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage, worker
-from . import carried, done_check, logins, look, machines, money, open_runs, parsed, readings, record, releases
+from . import carried, done_check, logins, look, machines, money, open_runs, parsed, record, releases
 from . import size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -5973,10 +5973,10 @@ def stand_in_value(age, takes, own=True):
 
 
 def machine_hours(name):
-    """`name`'s last 24 hours of processors as 24 marks (`▁`–`█`, 1 or more full, `·` with no
-    reading) and what those 24 hours ran short of, or `no readings yet` when none of the 24 has
-    one."""
-    series = readings.hours(name, time.time(), 24, home=False)
+    """`name`'s last 24 hours of processors (machines.hours) as 24 marks (`▁`–`█`, 1 or more full,
+    `·` with no reading) and what those 24 hours ran short of, or `no readings yet` when none of
+    the 24 has one."""
+    series = machines.hours(name, time.time(), 24)
     if not any(hour.processors is not None for hour in series):
         return "no readings yet"
     marks, empty = ("▁▂▃▄▅▆▇█", "·") if terminal.utf8() else ("_,-:=+*#", ".")
@@ -5992,9 +5992,10 @@ def machine_hours(name):
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's cap on runs at once (runs_row), the home's with
     how many sessions it carries at once under it (carried.value), another's under its work
-    marks.  Each machine that copies this one (standby.copies) is said on the row of the first
-    listed machine but the home whose last reading names its host (machine_value), one machine one
-    row, else under them on a row that opens nothing; why they cannot be read under the rows.
+    marks, then its last 24 hours (machine_hours).  Each machine that copies this one
+    (standby.copies) is said on the row of the first listed machine but the home whose last
+    reading names its host (machine_value), one machine one row, else under them on a row that
+    opens nothing; why they cannot be read under the rows.
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
     line making a new machine one it adds (machines.join_line, under its field; machines.found),
     and writes each to config.toml once it answers (machines.add), else says why not."""
@@ -6063,13 +6064,13 @@ def config_machines(cfg):
     # tick may find this host a listed machine, or no longer one, while the field is open
     here = []
 
-    def home_page(sessions):
+    def home_page(sessions, hours):
         def page():
             where, held = config.max_runs_at()
             here[:] = where
             config.load()       # as on Machines' own page
             return [runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
-                    ("sessions at once", sessions, None)], ""
+                    ("sessions at once", sessions, None), ("last 24 hours", hours, None)], ""
         return page
 
     def work_page(name):
@@ -6099,8 +6100,9 @@ def config_machines(cfg):
 
     def opens(name):
         def open_page(draw):
-            # the history read once as the page opens, as `Limits` reads it
-            config_page(f"machines · {name}", home_page(carried.value(time.time()))
+            # the history and readings read once as the page opens, as `Limits` reads it
+            config_page(f"machines · {name}",
+                        home_page(carried.value(time.time()), machine_hours(name))
                         if name == machines.HERE else work_page(name))
             return ""
         return open_page
