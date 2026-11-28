@@ -57,6 +57,28 @@ class AgySeatStates(unittest.TestCase):
         with self.assertRaises(config.Error):
             watch._rule({"state": "working", "whole": True}, "adapters/acme.toml")
 
+    def test_a_tall_draft_reads_draft_not_free_with_tail_evidence(self):
+        rows = [f"  acme row {n}" for n in range(20)]
+        tail_evidence = " ".join(f"acme row {n}" for n in range(6, 20))[:160]
+        for label, screen in (
+                ("text on mark", composer("\n".join(["> tell me more", *rows]))),
+                ("bare mark", composer("\n".join([">", "  later text", *rows])))):
+            with self.subTest(label=label):
+                found = watch.classify("antigravity", screen, None, None, {}, 10000.0)
+                self.assertEqual((found["state"], found["rule"], found["evidence"]),
+                                 ("draft", "draft.typed", tail_evidence))
+                self.assertFalse(watch._free("antigravity", found))
+        # older ruled prompt (bare or marked) and 200-row captures with no closing rule
+        for label, screen, expected in (
+                ("old bare prompt",
+                 "\n".join([composer(">\n  old"), *(f"  reply {n}" for n in range(20)), composer()]),
+                 ("at_prompt", "prompt.composer")),
+                ("200-row unclosed bare mark",
+                 "\n".join([RULE, ">", *(f"  acme row {n}" for n in range(198))]),
+                 (None, ""))):
+            with self.subTest(label=label):
+                self.assertEqual(watch.screen_state("antigravity", screen)[:2], expected)
+
     def test_a_whole_rule_reads_every_content_row_and_binds_a_composer_rule_too(self):
         middle = ["middle"] * 15
         for bottom in ([">", "● tray"], ["● tray", ">"]):
