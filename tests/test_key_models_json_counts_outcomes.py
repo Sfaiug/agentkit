@@ -57,9 +57,13 @@ class ModelsJsonCountsOutcomes(WeekMeters):
              **run_usage.IDLE, "outcomes": 1, "outcomes_live": 1}])
 
     def test_same_line_under_another_session_is_a_second_outcome_and_unlinked_tasks_count_none(self):
-        # a relaunch of a failed task that merges counts as the same task and makes its outcome live
+        # a relaunch of a failed task that merges counts as the same task and makes its outcome
+        # live; a later task after the seat was renamed joins the same outcome
+        self.home.write(".agentkit/state/session-acme.json", {"renamed": "acme-renamed"})
+        self.home.write(".agentkit/state/session-acme-renamed.json", {"orchestrator": "nova"})
         self.task("write-cache", 5, **by_team.FAILED)
         self.task("finish-cache", 4, change="write-cache", plan_line=None)
+        self.task("redo-cache", 3.5, session="acme-renamed", **by_team.FAILED)
         # same line under another session: a second outcome, failed
         self.task("docs-api", 3, session="docs", **by_team.FAILED)
         # tasks naming no line or no session count in no outcome

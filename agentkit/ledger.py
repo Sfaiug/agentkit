@@ -17,7 +17,7 @@ from fractions import Fraction
 from statistics import median
 import time
 
-from . import history, record
+from . import config, history, record
 
 # A release is judged on its recent work, done under the limits in force now; an older run stays
 # in the history, outside every count here.
@@ -154,6 +154,17 @@ def _seat(name, effort):
     return (None, None) if recorded(effort) is None else (name, effort)
 
 
+def _session_now(name, seen):
+    """The seat a recorded name leads to now (`config.resolve_session`), cached per pass; the name
+    itself where its renames cannot be followed."""
+    if name not in seen:
+        try:
+            seen[name] = config.resolve_session(name)
+        except (config.Error, OSError):
+            seen[name] = name
+    return seen[name]
+
+
 def counted(usage=None, seats=None, *, until=None):
     """{"since", "until", "teams", "sizes", "own_sizes", "first_issues", "rounds", "usage",
     "seats"}: the window; per team, most tasks first, each role's {"name", "effort"} as its first
@@ -179,8 +190,9 @@ def counted(usage=None, seats=None, *, until=None):
     the same of the tasks with one; `usage` over every run (`executor`, `reviewer`) and seat
     (`orchestrator`); and `seats`, per orchestrator and effort (`sum_seats`), with the own turns,
     done checks and outcomes of each, those of no effort under `_seat`'s: an outcome is the
-    counted tasks whose first run names one plan line under one session, owned by its earliest
-    task's orchestrator and effort, live where any of its tasks went live.  `seats` is
+    counted tasks whose first run names one plan line under one session (following renames,
+    `config.resolve_session`), owned by its earliest task's orchestrator and effort, live where
+    any of its tasks went live.  `seats` is
     `week_meters.seat_usage`'s `(usage, turns, checks)`."""
     until = time.time() if until is None else until
     since = until - WINDOW
@@ -191,7 +203,7 @@ def counted(usage=None, seats=None, *, until=None):
     reviewed, first_efforts, disputes = history._reviews_read()
     # sized, by_issues, by_rounds: {team: {bucket: that team's tasks in that bucket}}
     teams, sizes, sized, own_sizes = {}, {}, {}, {}
-    first_issues, by_issues, rounds, by_rounds, by_line = {}, {}, {}, {}, {}
+    first_issues, by_issues, rounds, by_rounds, by_line, resolved = {}, {}, {}, {}, {}, {}
     for change, runs in changes.items():
         # the run a change is named for began it, whatever start a relaunch ties with; a change
         # comes whole, so a task or own change whose first run ended outside the window, or
@@ -233,6 +245,7 @@ def counted(usage=None, seats=None, *, until=None):
             team["taken_back"] += taken_back
         live = first_merged or any(map(history.merged, task[1:]))
         if (session := recorded(first.get("session"))) and (line := recorded(first.get("plan_line"))):
+            session = _session_now(session, resolved)
             started = first.get("started_at")
             at = (started if isinstance(started, (int, float)) and not isinstance(started, bool)
                   else first["finished_at"], first["finished_at"], first["run_id"])
