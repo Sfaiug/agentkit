@@ -139,7 +139,9 @@ def record(seat, event, kind, text):
     the fact standing means -- a permission notice six seconds after the PermissionRequest that
     wrote its question down.  An event it marks `interrupt` always writes: the owner stopped a
     turn a harness with no prompt hook began under an earlier Stop's at_prompt, which that Stop
-    does not say.  Where nothing can say -- no record names the harness, or the asking fails,
+    does not say.  A nudged harness's `failed` event (`watch.stop_enforced`) also writes: its
+    Stop writes directly, so a bare StopFailure (when its job list was unread) must still replace
+    an earlier Stop.  Where nothing can say -- no record names the harness, or the asking fails,
     however late -- the event is written all the same."""
     from . import config
     at = config.heard_at(seat)      # before the classifier's imports, however long they take
@@ -147,13 +149,16 @@ def record(seat, event, kind, text):
     fact = {"session": seat, "event": event, "kind": kind, "text": text, "at": at}
 
     def background(standing):
-        return ((event, kind, standing.get("event"), standing.get("kind"))
-                == ("Notification", "idle_prompt", "Stop", "background"))
+        return ((event, kind) == ("Notification", "idle_prompt")
+                and standing.get("event") in ("Stop", "StopFailure")
+                and standing.get("kind") == "background")
     try:
         from . import watch
         harness = watch.seat_model(config.load(), row)[0]
         state, named = watch.hook_state(harness, fact)[:2]
-        passive = bool(harness) and named not in watch.marked_events(harness, "interrupt")
+        passive = bool(harness) and not (
+            named in watch.marked_events(harness, "interrupt")
+            or watch.stop_enforced(harness) and named in watch.marked_events(harness, "failed"))
 
         def kept(standing):
             return background(standing) or passive and state in (

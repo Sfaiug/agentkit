@@ -50,7 +50,7 @@ print(config.heard_at(sys.argv[2]))
 }
 
 seat_state() {
-  local payload=$1 jq=$2 owner=$3 said=$4 sub=$5 seat event kind text ts dir row next hop pid=''
+  local payload=$1 jq=$2 owner=$3 said=$4 sub=$5 seat event kind text ts dir row next hop pid='' bg=false
   seat=${AGENTKIT_SESSION:-}
 
   event=$("$jq" -r '.hook_event_name // empty' <<<"$payload" 2>/dev/null) || return 0
@@ -73,12 +73,17 @@ seat_state() {
   # the next.  The owner's word answers at the moment the event is heard.  A prompt
   # (`looker.prompted`) comes with its payload, and with the hook's caller, while it lives, for
   # the seat to follow on somebody's words in a pane; what it says, its news, is the hook's.
+  if [[ $event = Stop || $event = StopFailure ]] &&
+    "$jq" -e '(.background_tasks // .backgroundTasks) | type == "array"' <<<"$payload" \
+      >/dev/null 2>&1; then
+    bg=true
+  fi
   if [[ $event = UserPromptSubmit ]]; then
     [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} && $owner = true ]] && pid=$PPID
     printf '%s\0%s\0%s' "$said" "$text" "$payload" | /usr/bin/env python3 \
       "${BASH_SOURCE[0]%/*}/../agentkit/looker.py" "$seat" "$owner" "$event" "$kind" "$pid"
     return 0
-  elif [[ $event != Stop ]]; then
+  elif [[ $event != Stop && $bg = false ]]; then
     printf '%s\0%s' "$said" "$text" | /usr/bin/env python3 \
       "${BASH_SOURCE[0]%/*}/../agentkit/looker.py" "$seat" "$owner" "$event" "$kind"
     return 0
@@ -98,19 +103,20 @@ seat_state() {
   # seat's -- is written down by hooks/orchestrator-stop.sh, which runs beside this and knows
   # whether the turn ended there.  Written here too, it would read as the turn over until that
   # one decided; that one looks at the seat once its word is down, however long it took.  A
-  # harness that is nudged instead (`watch.stop_enforced`) runs no such hook: its Stop is here.
-  if [[ $event = Stop ]] &&
-    "$jq" -e '(.background_tasks // .backgroundTasks) | type == "array"' <<<"$payload" \
-      >/dev/null 2>&1; then
+  # harness that is nudged instead (`watch.stop_enforced`) runs no such hook: its Stop and
+  # StopFailure are here.
+  if [[ $bg = true ]]; then
     /usr/bin/env python3 -c '
 import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
 from agentkit import config, lifecycle, watch
 row, seat, at = sys.argv[2:]
-if not watch.stop_enforced(watch.seat_model(config.load(), row)[0]):
+payload = json.load(sys.stdin)
+if payload.get("hook_event_name") != "StopFailure" and not watch.stop_enforced(
+        watch.seat_model(config.load(), row)[0]):
     sys.exit(1)
-config.record_hook_fact(row, lifecycle.stop_fact(seat, json.load(sys.stdin), float(at)))
+config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at)))
 ' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" <<<"$payload" && look "$seat"
     return 0
   fi

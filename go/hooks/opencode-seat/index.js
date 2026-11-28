@@ -14,9 +14,10 @@
 // harness (adapters/opencode.toml maps the names to states):
 //   session.inbox.enqueued where the item is a user message -> UserPromptSubmit, with its text
 //     and the session it went into, for the seat to follow (opencode.py `follow`)
-//   session.execution.{succeeded,failed}                   -> Stop, with the session id and
+//   session.execution.succeeded                           -> Stop, with the session id and
 //     the background work the harness records for it still running; none for a subagent's
 //     session (`recorded`)
+//   session.execution.failed                              -> StopFailure, with the same
 //   session.execution.interrupted                         -> Interrupt, with the session id
 //   permission.asked                                         -> PermissionRequest, with the
 //     action as the kind (a seat opened with --auto is never asked, but the fact is wired
@@ -143,7 +144,7 @@ function confirmed(title, id, sessionID) {
   }
 }
 
-// That Stop once the harness's own record of its session is read.  A subagent's session names
+// That Stop or StopFailure once the harness's own record of its session is read.  A subagent's session names
 // its parent there, and its end is no end of the seat's turn: sent, it would read the seat as
 // stopped while its turn goes on, dropping the work the seat holds.  Any other Stop goes with
 // the background work still running for its session, as the `background_tasks` every harness's
@@ -200,12 +201,18 @@ export function seatFact(event) {
     return { hook_event_name: "UserPromptSubmit", message: data.item.payload.text,
       session_id: data.sessionID };
   }
-  if ((event.type === "session.execution.succeeded"
-    || event.type === "session.execution.failed"
-    || event.type === "session.execution.interrupted")
-    && typeof data.sessionID === "string") {
-    return { hook_event_name: event.type === "session.execution.interrupted" ? "Interrupt" : "Stop",
-      session_id: data.sessionID };
+  // A failed execution ends the turn as StopFailure, as Claude Code and Grok Build name it, so
+  // its look settles the seat's account at once rather than waiting up to three minutes for the
+  // tick (26 Nov 2026, OpenCode 2.4.2 against a loopback 429 free-limit refusal).  The owner,
+  // 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining. This should
+  // happen as fast as possible."; 26 Nov 2026: "All should work the same way with ak."
+  const end = {
+    "session.execution.succeeded": "Stop",
+    "session.execution.failed": "StopFailure",
+    "session.execution.interrupted": "Interrupt",
+  }[event.type];
+  if (end && typeof data.sessionID === "string") {
+    return { hook_event_name: end, session_id: data.sessionID };
   }
   if (event.type === "permission.asked" && typeof data.action === "string") {
     const resources = Array.isArray(data.resources)
@@ -261,7 +268,8 @@ export default {
             // to ak's name; neither is evidence that the owner renamed the seat.
             if (event.type === "session.renamed") void syncTitle(true);
             const fact = seatFact(event);
-            const sent = fact?.hook_event_name === "Stop" ? recorded(fact) : fact;
+            const sent = fact?.hook_event_name === "Stop" || fact?.hook_event_name === "StopFailure"
+              ? recorded(fact) : fact;
             if (sent) send(sent);
           } catch {
             // One fact that cannot be shaped costs that fact, never the subscription.
