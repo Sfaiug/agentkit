@@ -25,7 +25,7 @@ SESSION = "01a219a3-43f3-73b2-a4f2-400124f501ba"
 PROMPT_ID = "f5bff44e-2859-4aeb-bea9-ff86765c5cd0"
 RATE_LIMIT = ("API error (status 429 Too Many Requests): subscription:free-usage-exhausted: "
               "You have exhausted your free Grok Build usage. "
-              "Usage resets at 2026-11-30T00:00:00Z.")
+              "Usage resets at 2099-01-02T03:04:05Z.")
 ASK_ERROR = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import harness; "
              "plugin = harness.load('grokbuild'); "
              "print(json.dumps(plugin.error({'cwd': sys.argv[2]}, sys.argv[2], sys.argv[3])))")
