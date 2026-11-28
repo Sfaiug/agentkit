@@ -221,11 +221,21 @@ def plan_name(cfg, provider, plan):
            else "ascii" if codecs.lookup(stdout).name == "utf-8" else stdout)
     escape = codecs.lookup(enc).name != "utf-8"
 
+    def part(ch):
+        if ch == "\\":
+            return "\\\\"
+        try:
+            if ch.encode(enc).decode(enc) == ch:
+                return ch
+        except UnicodeError:
+            pass
+        return ch.encode("ascii", "backslashreplace").decode("ascii")
+
     def clean(text):
         text = terminal.plain(text, spaced=True)
-        if escape:
-            text = text.replace("\\", "\\\\")
-        return text.encode(enc, "backslashreplace").decode(enc)
+        if not escape:
+            return text.encode("utf-8", "backslashreplace").decode("utf-8")
+        return "".join(part(ch) for ch in text)
     company = clean(menu.company_name(cfg, provider))
     if not company.strip():
         company = clean(provider)
