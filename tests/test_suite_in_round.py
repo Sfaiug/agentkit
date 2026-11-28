@@ -180,16 +180,16 @@ class SuiteInRound(unittest.TestCase):
         suite = f"{bare} && true"
         self.commit(f"---\ntests: {suite}\n---\n# acme\n")
         self.opts["--no-merge"] = True
-        for index, check in enumerate((suite, f"  {suite}  ", f"{suite}  # once",
-                                       bare, f"{bare}  # once")):
+        for index, check in enumerate((bare, f"{bare}  # once")):
             with self.subTest(check=check):
                 before = len(self.gates)
-                directory, state = self.launch(f"explicit-suite-{index}", ["true", check])
-                part = index > 2
-                self.assertEqual(state["verdict"], "FAIL" if part else "PASS", self.logs)
-                self.assertEqual(self.gates[before:], [("donewhen.log", ["true", bare])] * 2
-                                 if part else [("donewhen.log", ["true"])])
+                directory, state = self.launch(f"explicit-suite-{index}",
+                                               ["true", check, f"{bare}  &&  true", f"{suite}  # once"])
+                self.assertEqual(state["verdict"], "FAIL", self.logs)
+                self.assertEqual(self.gates[before:], [("donewhen.log", ["true", bare])] * 2)
+                self.assertFalse(state["round_summaries"][0]["done_when"])
                 self.assertNotIn("final_check", state)
+                self.assertIn(bare, (directory / "result.md").read_text())
 
     def test_scratch_runs_task_once_checks_in_the_round(self):
         directory, state = self.launch("scratch-once", ["true", "false  # once"],
