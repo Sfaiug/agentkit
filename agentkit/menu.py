@@ -6110,6 +6110,19 @@ def machine_hours(name):
     return f"{bars} {' · '.join(short) if short else 'never short'}"
 
 
+def machine_label(name, names):
+    """How `config · machines` names `name` among the listed `names`: the part after the last `@`,
+    cut at its first `.` where that part begins with a letter, or `name` itself where two listed
+    machines would show the same short name."""
+    def short(listed):
+        host = listed.rpartition("@")[2]
+        if not host:
+            return listed
+        return host.partition(".")[0] if host[0].isalpha() else host
+    shown = short(name)
+    return name if sum(short(other) == shown for other in dict.fromkeys(names)) > 1 else shown
+
+
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's cap on runs at once (runs_row), the home's with
     how many sessions it carries at once under it (carried.value), another's under its work
@@ -6219,10 +6232,10 @@ def config_machines(cfg):
                     ("last 24 hours", machine_hours(name), None)], ""
         return page
 
-    def opens(name):
+    def opens(name, label):
         def open_page(draw):
             # the history and readings read once as the page opens, as `Limits` reads it
-            config_page(f"machines · {name}",
+            config_page(f"machines · {label}",
                         home_page(carried.value(time.time()), machine_hours(name))
                         if name == machines.HERE else work_page(name))
             return ""
@@ -6250,7 +6263,9 @@ def config_machines(cfg):
                 marks += [("  ", None)] * bool(marks) + [
                     (on, "accent") if word in work else (off, "dim"), (f" {label}", None)]
             return [marks, (machine_value(machine, joined.get(machine.name)), None)]
-        rows = [(machine.name, row_value(machine), opens(machine.name))
+        names = [machine.name for machine in known]
+        rows = [(label := machine_label(machine.name, names), row_value(machine),
+                 opens(machine.name, label))
                 for machine in known] + apart
         # a file that will not load closes the page, saying why on `c`; read last, so one
         # breaking under the reads above does too

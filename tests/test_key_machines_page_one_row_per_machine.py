@@ -163,7 +163,7 @@ class MachinesPageShowsTwoMarks(unittest.TestCase):
         self.leave()
 
     def test_narrow_screen_with_long_name_keeps_both_marks_in_two_aligned_columns(self):
-        host = "acme@acme-mini.example"
+        host = "acme-mini-long-example"
         akconfig.write(self.home, ["fable"], extra=f'[machines."{host}"]\nwork = ["tests"]\n')
         self.term = Terminal(self.home, "attach", "--overlay", size=(40, 40),
                              env={"NO_COLOR": "1", "AK_NOW": LATER})

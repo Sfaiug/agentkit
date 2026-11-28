@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"agentkit/internal/config"
 	"agentkit/internal/machines"
@@ -52,14 +54,20 @@ func menuMachines(keyboard *terminal.Keyboard, painter *terminal.Painter) (strin
 		}}
 	var why error // the read of config.toml that failed
 	if configPage("machines", "", func() ([]menu.PageRow, bool) {
+		known := machines.Known()
+		names := make([]string, len(known))
+		for i, machine := range known {
+			names[i] = machine.Name
+		}
 		var rows []menu.PageRow
-		for _, machine := range machines.Known() {
+		for _, machine := range known {
 			var work []string
 			if work, why = machine.Work(); why != nil {
 				return nil, false
 			}
+			label := machineLabel(machine.Name, names)
 			row := menu.PageRow{
-				Label: machine.Name,
+				Label: label,
 				Marks: []menu.PageMark{
 					{Word: "runs", On: slices.Contains(work, "turns")},
 					{Word: "tests", On: slices.Contains(work, "tests")},
@@ -67,7 +75,8 @@ func menuMachines(keyboard *terminal.Keyboard, painter *terminal.Painter) (strin
 				Value: machine.Overview(),
 			}
 			if machine.Name != machines.Here {
-				row.Open = func() bool { return menuMachineWork(machine.Name, &why, keyboard, painter) }
+				name := machine.Name
+				row.Open = func() bool { return menuMachineWork(name, label, &why, keyboard, painter) }
 			}
 			rows = append(rows, row)
 		}
@@ -82,12 +91,47 @@ func menuMachines(keyboard *terminal.Keyboard, painter *terminal.Painter) (strin
 	return "", false
 }
 
-// menuMachineWork is `config · machines · <name>`: a mark for each work a machine may take,
+// machineLabel is how `config · machines` names `name` among the listed `names` (menu.machine_label):
+// the part after the last `@`, cut at its first `.` where that part begins with a letter, or `name`
+// itself where two listed machines would show the same short name.
+func machineLabel(name string, names []string) string {
+	short := func(listed string) string {
+		host := listed
+		if at := strings.LastIndexByte(listed, '@'); at >= 0 {
+			host = listed[at+1:]
+		}
+		if host == "" {
+			return listed
+		}
+		if r, _ := utf8.DecodeRuneInString(host); unicode.IsLetter(r) {
+			host, _, _ = strings.Cut(host, ".")
+		}
+		return host
+	}
+	shown := short(name)
+	seen := map[string]struct{}{}
+	count := 0
+	for _, other := range names {
+		if _, ok := seen[other]; ok {
+			continue
+		}
+		seen[other] = struct{}{}
+		if short(other) == shown {
+			count++
+			if count > 1 {
+				return name
+			}
+		}
+	}
+	return shown
+}
+
+// menuMachineWork is `config · machines · <label>`: a mark for each work a machine may take,
 // Space flipping it, saved at once, but builds and reviews on a Mac.  Each draw and each flip reads
 // the machine afresh, as a probe may land while the page is open, and one of config.toml that
 // fails closes it, `why` saying so, as on Machines' own page.
-func menuMachineWork(name string, why *error, keyboard *terminal.Keyboard, painter *terminal.Painter) bool {
-	return configPage("machines · "+name, "", func() ([]menu.PageRow, bool) {
+func menuMachineWork(name, label string, why *error, keyboard *terminal.Keyboard, painter *terminal.Painter) bool {
+	return configPage("machines · "+label, "", func() ([]menu.PageRow, bool) {
 		work, err := machines.Named(name).Work()
 		if err == nil {
 			err = config.Check() // last, as on Machines' page

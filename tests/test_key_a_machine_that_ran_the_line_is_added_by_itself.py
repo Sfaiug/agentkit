@@ -141,7 +141,7 @@ class AMachineThatRanTheLineIsAddedByItself(unittest.TestCase):
         self.status.write_text(status(NEW))
         self.let_in(NEW)                        # the line run on it
         key = LINE.search(self.open())[1]
-        self.enter(f"{address(NEW)} {SIZE}")
+        self.enter(f"{NEW[0]} {SIZE}")
         self.assertEqual(akconfig.read(self.home)["machines"], {"acme-known": {}, address(NEW): {}})
         self.assertIn(f'[machines."{address(NEW)}"]\n', self.config.read_text())
         [words] = self.probes()
