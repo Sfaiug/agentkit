@@ -802,6 +802,8 @@ def gone_alone(shown, groups):
     "the row fades only when nothing else in the list changes at that moment, otherwise it goes at
     once" (the owner, 28 Nov 2026)."""
     drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
+    if len(drew) != len(seats) + 1:
+        return []
     for n, name in enumerate(drew):
         if drew[:n] + drew[n + 1:] == seats:
             return sorted(row for row, (what, *_) in shown["spots"].items() if what == name)
@@ -7114,10 +7116,11 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 "n new", f"n new   x {'close' if word == 'done' else 'stop'}", 1)
             actions = ("n", "c") + ("p",) * past + ("x",) * (word is not None)
             drawn = {} if keyboard.take() else None
-            if framed and shown and groups and drawn is not None and not messages and not newborn:
-                fade_out(clock, gone_alone(shown, groups))    # the screen up's: none laid out
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
+            if (framed and shown and groups and drawn is not None and not messages
+                    and not newborn and clock.up and (leaving := gone_alone(shown, groups))):
+                fade_out(clock, leaving)    # the screen up's: none laid out
             listed = (keys if drawn is None else BORN_KEYS if newborn
                       else terminal.keys(keys, enter="open"))
             page, pages = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
