@@ -1351,6 +1351,30 @@ def read_key(timeout=None, wake=None):
     return key
 
 
+def drop_keys():
+    """Discard every key already queued on a taken keyboard and any unfinished mouse press,
+    without blocking: what was typed during a wait that cannot be left never reaches the screen
+    after it."""
+    global _PRESSED, _HELD, _NEXT, _KEYED
+    _PRESSED, _HELD, _NEXT = False, None, None
+    try:
+        fd = sys.stdin.fileno()
+    except (OSError, ValueError):
+        return
+    while True:
+        if not _KEYED:
+            try:
+                if not select.select([fd], [], [], 0)[0]:
+                    return
+                chunk = os.read(fd, 1)
+            except (OSError, ValueError):
+                return
+            if not chunk:
+                return
+            _KEYED = chunk
+        _key(fd)
+
+
 def _point(key):
     """The pointer at `key`, a move or a click: off every row (`_off`), it puts out the
     highlight (`away`)."""

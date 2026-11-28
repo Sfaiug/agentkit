@@ -6,7 +6,9 @@ drawn and the clock it waits on are read, the fetch is a thread held until the t
 and nothing reaches a harness or a terminal.
 """
 
+import os
 from pathlib import Path
+import signal
 import sys
 import threading
 import unittest
@@ -91,6 +93,42 @@ class Spins(unittest.TestCase):
         self.assertEqual(answer, "done")
         self.assertEqual(len(drawn), 2)          # initial draw, resize redraw, no draw after eof
         self.assertEqual([keys for _, _, keys in drawn], ["", ""])
+
+    def test_back_false_drains_queued_keys_and_unfinished_click_and_ignores_signals(self):
+        # fast fetch finishing before the first frame still drains keys typed while it ran
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, write_fd)
+        with os.fdopen(read_fd, "r") as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "frame", return_value={}), patch.object(terminal, "over"):
+            fetch = menu.Fetch(lambda: os.write(write_fd, b"j\x1b[<0;10;5M"))
+            self.assertEqual(fetch.answer(), 11)
+            self.assertEqual(menu.waited(fetch, "config · restarting", back=False), 11)
+            os.write(write_fd, b"\x1b[<0;10;5m")
+            leaked = terminal.read_key(0)
+            self.assertEqual(leaked.name, "other")
+
+        # SIGINT and SIGQUIT arriving during a back=False wait do not abort it
+        started = threading.Event()
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def slow():
+            started.set()
+            done.wait(5)
+            return "ok"
+
+        def interrupt():
+            started.wait(5)
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGQUIT)
+            done.set()
+
+        caller = threading.Thread(target=interrupt, daemon=True)
+        caller.start()
+        with patch.object(terminal, "taken", return_value=False):
+            self.assertEqual(menu.waited(slow, "config · restarting", back=False), "ok")
+        caller.join(5)
 
 
 if __name__ == "__main__":

@@ -13,10 +13,12 @@ recorded, and the switch real from its plan on: the plan, the new harness's comm
 launch faked.
 """
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 from pathlib import Path
 import sys
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -127,6 +129,37 @@ class OrchestratorMarkAsksFirst(Sandbox):
             with self.assertRaisesRegex(RuntimeError, "card ended"):
                 menu.switch_waited(self.cfg, "fix-api", "fable", providers={}, ask=broken)
         self.assertEqual(answers, [False])
+
+    def test_interrupt_before_card_opens_still_answers_false_and_joins_worker(self):
+        class InterruptedReady(threading.Event):
+            def wait(self, timeout=None):
+                assert super().wait(2)
+                raise KeyboardInterrupt
+
+        events = iter([InterruptedReady(), threading.Event()])
+        replies, workers = [], []
+
+        def switch(_cfg, _name, _model, asked=None, **_kw):
+            workers.append(threading.current_thread())
+            replies.append(asked(False))
+            return None
+
+        with patch.object(menu, "threading", SimpleNamespace(Event=lambda: next(events))), \
+                patch.object(orch, "switch_orchestrator", side_effect=switch):
+            with self.assertRaises(KeyboardInterrupt):
+                menu.switch_waited(self.cfg, "fix-api", "fable", providers={}, ask=lambda *_: True)
+        self.assertEqual(replies, [False])
+        self.assertFalse(workers[0].is_alive())
+
+    def test_worker_writes_nothing_to_taken_terminal_stderr(self):
+        from agentkit import watch
+        err = io.StringIO()
+        with patch.object(watch, "_write_state", side_effect=OSError("disk full")), \
+                patch.object(watch, "_seat_put", side_effect=OSError("disk full")), \
+                redirect_stderr(err):
+            watch.seat_write("fix-api", usage_wait=None)
+            watch.forget("fix-api", acknowledge=False)
+        self.assertEqual(err.getvalue(), "")
 
 
 if __name__ == "__main__":

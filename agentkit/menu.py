@@ -135,7 +135,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage, worker
@@ -822,6 +822,25 @@ class Fetch(threading.Thread):
 LEFT = "reading what each subscription has left"     # what `usage.collect` is waited on for
 
 
+@contextmanager
+def _uninterruptible():
+    """Hold off Ctrl+C (SIGINT) and Ctrl+\\ (SIGQUIT) on the main thread while a non-leavable
+    wait runs, restoring the previous handlers once it finishes."""
+    saved = {}
+    try:
+        for name in ("SIGINT", "SIGQUIT"):
+            number = getattr(signal, name, None)
+            if number is not None:
+                saved[number] = signal.signal(number, lambda *_: None)
+    except ValueError:
+        pass
+    try:
+        yield
+    finally:
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+
+
 def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True):
     """What `work()` answers, asked off the drawing thread while the screen it is asked on waits
     on it: `title` over the lines `body()` lays out at the terminal's width and `keys`, as
@@ -835,45 +854,46 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
     once the fetch is past motion.WAIT (motion.fetching), on the clock's own frames.  Esc, the
     end of input or a click on `esc back` raises Back, `work` left to finish on its own
     and its answer unused; any other key is let go, and the pointer draws it again.
-    With `back=False`, the wait cannot be left: no key line is drawn, Esc, a click and every
-    other key are let go, and at the end of input it draws no more and still waits for the
-    answer.
+    With `back=False`, the wait cannot be left: no key line is drawn, Ctrl+C, Ctrl+\\, Esc, a
+    click and every other key are let go (including any already queued when it ends), and at
+    the end of input it draws no more and still waits for the answer.
     """
-    fetch = work if isinstance(work, Fetch) else Fetch(work)
-    fetch.join(motion.FRAME)
-    given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
-             and keyboard.take())
-    keys = keys if back else ""
-    eof = False
-    try:
-        while fetch.is_alive() and terminal.taken() and not eof:
-            lines = body()            # laid out again after a resize: no line wider than it
-            said = [*([""] if lines else []), "  " + motion.spinning(fetch.began)(
-                motion.moment()) + " " + terminal.styled(terminal.cut(
-                    doing, terminal.layout_width() - 4), "dim")] if doing else []
-            # only on a screen it fits: one that scrolls leaves the clock writing on rows moved
-            if 3 + len(lines) + len(said) + len(terminal.key_line(keys)) >= terminal.height():
-                said = []
-            lines = [*lines, *said]
-            spots = terminal.frame(title, lines, keys)
-            clock = motion.fetching(motion.Clock(), fetch.began)
-            if said:                  # under the header and its rule
-                clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
-            key = moving(clock, timeout=TICK, going=fetch.is_alive)
-            while key is not None and (not back or key.name != "point"):    # the rule glides on
-                if back and (key.name in ("esc", "eof")
-                             or key.name == "click" and terminal.under(key, spots).cell == "esc"):
-                    raise Back
-                if key.name == "eof":
-                    eof = True
-                    break
-                if not fetch.is_alive():
-                    break
+    with _uninterruptible() if not back else nullcontext():
+        fetch = work if isinstance(work, Fetch) else Fetch(work)
+        fetch.join(motion.FRAME)
+        given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
+                 and keyboard.take())
+        keys = keys if back else ""
+        eof = False
+        try:
+            while fetch.is_alive() and terminal.taken() and not eof:
+                lines = body()            # laid out again after a resize: no line wider than it
+                said = [*([""] if lines else []), "  " + motion.spinning(fetch.began)(
+                    motion.moment()) + " " + terminal.styled(terminal.cut(
+                        doing, terminal.layout_width() - 4), "dim")] if doing else []
+                # only on a screen it fits: one that scrolls leaves the clock writing on rows moved
+                if 3 + len(lines) + len(said) + len(terminal.key_line(keys)) >= terminal.height():
+                    said = []
+                lines = [*lines, *said]
+                spots = terminal.frame(title, lines, keys)
+                clock = motion.fetching(motion.Clock(), fetch.began)
+                if said:                  # under the header and its rule
+                    clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
                 key = moving(clock, timeout=TICK, going=fetch.is_alive)
-    finally:
-        if given:
-            keyboard.give()
-    return fetch.answer()
+                while key is not None and (not back or key.name != "point"):    # the rule glides on
+                    if back and (key.name in ("esc", "eof")
+                                 or key.name == "click" and terminal.under(key, spots).cell == "esc"):
+                        raise Back
+                    if key.name == "eof":
+                        eof = True
+                        break
+                    key = moving(clock, timeout=TICK, going=fetch.is_alive)
+            return fetch.answer()
+        finally:
+            if not back and terminal.taken():
+                terminal.drop_keys()
+            if given:
+                keyboard.give()
 
 
 @terminal.clicks_its_own
@@ -4152,23 +4172,25 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
             ready.set()
 
     fetch = Fetch(run)
-    ready.wait()
-    if not asked:
-        return fetch.answer()
     try:
-        if card(asked[0]):
-            fetch.began = motion.moment()
+        ready.wait()
+        if not asked:
+            return fetch.answer()
+        if not card(asked[0]):
+            answered.set()
+            return fetch.answer()
+        title = " · ".join(filter(None, (getattr(ask, "title", ""), "restarting")))
+        doing = f"restarting {name} on {config.model_name(cfg, model)}"
+        fetch.began = motion.moment()
+        with _uninterruptible():
             reply[0] = True
+            answered.set()
+            return waited(fetch, title, doing=doing, back=False)
     except BaseException:
         answered.set()
-        fetch.join()
+        with _uninterruptible():
+            fetch.join()
         raise
-    answered.set()
-    if not reply[0]:
-        return fetch.answer()
-    title = " · ".join(filter(None, (getattr(ask, "title", ""), "restarting")))
-    doing = f"restarting {name} on {config.model_name(cfg, model)}"
-    return waited(fetch, title, doing=doing, back=False)
 
 
 def seat_effort(cfg, name, selected, model, effort, ask, providers=None):
