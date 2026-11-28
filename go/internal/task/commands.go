@@ -37,27 +37,24 @@ func Group(cmds []string) (every, once []string) {
 	return every, once
 }
 
-// RoundCommands is the done-when as a round runs it, Python's round_commands: a run that does not
-// land runs each line every round, its mark stripped; one that lands has the declared suite, ""
-// for none, as its one `# once` line.
+// RoundCommands is the done-when as a round runs it, Python's with_suite: the lines less the
+// declared suite's, "" for none; a run that lands has the suite as its one `# once` line, one that
+// does not runs it nowhere and every other line each round, its mark stripped.
 func RoundCommands(cmds []string, suite string, landing bool) []string {
 	var kept []string
-	if !landing {
-		for _, cmd := range cmds {
-			bare, _ := SplitOnce(cmd)
-			kept = append(kept, bare)
-		}
-		return kept
-	}
-	if suite == "" {
-		return cmds
-	}
 	target := collapsed(suite)
 	for _, cmd := range cmds {
 		bare, marked := SplitOnce(cmd)
-		if marked && bare != suite || !marked && collapsed(bare) != target {
-			kept = append(kept, cmd)
+		if suite != "" && (marked && bare == suite || !marked && collapsed(bare) == target) {
+			continue
 		}
+		if !landing {
+			cmd = bare
+		}
+		kept = append(kept, cmd)
+	}
+	if suite == "" || !landing {
+		return kept
 	}
 	return append(kept, suite+"  # once")
 }

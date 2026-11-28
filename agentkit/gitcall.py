@@ -451,36 +451,31 @@ def is_suite(cmd, suite):
 
 
 def with_suite(cmds, wt, target=None, *, landing=True, ref=None):
-    """Task checks, plus the declared `tests:` suite as a `# once` line when landing.
+    """Task checks without the declared `tests:` suite's line, the suite as the one `# once`
+    line when landing.
 
     A repository names its full suite once, in AGENTS.md, rather than every task writing it
-    into every round: it runs once at landing on the commit to be merged.  A task line that is
-    the declared command, whitespace aside, is that line, so it runs once, not twice.  A line
-    already marked `# once` keeps today's meaning: only one identical to the suite is that
-    line. Without landing, keep every task check as an ordinary round check, without adding
-    the declared suite.
+    into every round: it runs once at landing on the commit to be merged, never in a round
+    before a review.  A task line that is the declared command, whitespace aside, is that line,
+    so it runs once, not twice; a line already marked `# once` is that line only when identical
+    to it.  Without landing the suite runs nowhere -- the branch's landing, another run's, runs
+    it -- and every other line runs each round, its mark stripped.  The owner, 28 Nov 2026, on
+    a `--no-merge` run keeping the suite's line as a round check: "Remove the special rule".
     """
-    if not landing:
-        return [taskfile.split_once(cmd)[0] for cmd in cmds]
     suite = declared_suite(wt, target, ref=ref)
-    if not suite:
-        return cmds
     kept = []
     for cmd in cmds:
         bare, once = taskfile.split_once(cmd)
-        if once:
-            if bare != suite:
-                kept.append(cmd)
-        elif not is_suite(bare, suite):
-            kept.append(cmd)
-    return kept + [f"{suite}  # once"]
+        if not (bare == suite if once else is_suite(bare, suite)):
+            kept.append(cmd if landing else bare)
+    return kept + [f"{suite}  # once"] if suite and landing else kept
 
 
 def round_commands(cmds, wt, target, *, scratch, landing):
     """The done-when as a round runs it, in one reading for preflight, which counts its checks
     (`task.checks_refusal`), and the loop, which runs them: a scratch task's lines with their
-    `# once` marks stripped; else the task's lines with the target's suite as the one `# once`
-    line when landing, and every line each round without a landing
+    `# once` marks stripped; else the task's lines less the target's suite line, that suite
+    the one `# once` line when landing, every line each round without a landing
     (`with_suite`, which reads `origin/<target>`'s `tests:` line, else the checkout's)."""
     if scratch:
         return [taskfile.split_once(cmd)[0] for cmd in cmds]

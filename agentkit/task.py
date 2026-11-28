@@ -167,7 +167,8 @@ def done_when_groups(body, path):
     `done_when` itself is unchanged -- the flat list, markers intact, for callers that
     want every command plus the once ones.  The every-commands run per round; the
     once-commands run once at landing on the commit to be merged, or per round
-    for scratch and `--no-merge` runs.
+    for scratch and `--no-merge` runs, the declared suite's line aside
+    (`gitcall.with_suite`).
     """
     return group_commands(done_when(body, path))
 
@@ -214,8 +215,8 @@ def launch_refusal(meta, cmds, budget):
 
 def checks_refusal(every):
     """One sentence when more than `MAX_CHECKS` checks would run each round, else None:
-    `every` as the loop settles it (`run.round_commands`), the target's suite line, which
-    runs once at landing, never among them, a `# once` line among them where the run has no
+    `every` as the loop settles it (`run.round_commands`), the target's suite line never
+    among them, landing or not, another `# once` line among them where the run has no
     landing."""
     if len(every) > MAX_CHECKS:
         return (f"{len(every)} done-when checks: a task has at most {MAX_CHECKS}, one behaviour a "

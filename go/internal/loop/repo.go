@@ -260,10 +260,7 @@ func (r *repoPlace) rules() string {
 }
 
 func (r *repoPlace) landing() (bool, string) {
-	if r.noMerge {
-		return false, ""
-	}
-	return true, run.DeclaredSuite(r.wt, r.target)
+	return !r.noMerge, run.DeclaredSuite(r.wt, r.target)
 }
 
 func (r *repoPlace) role(word string) string { return word }

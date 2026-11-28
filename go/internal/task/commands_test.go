@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-func TestARoundsCommandsAreTheTasksWithoutALanding(t *testing.T) {
-	got := RoundCommands([]string{"a", "b  # once"}, "suite", false)
+func TestARunWithoutALandingRunsItsLinesEachRoundAndTheSuiteNowhere(t *testing.T) {
+	got := RoundCommands([]string{"a", "b  # once", "the  suite", "the suite  # once"}, "the suite", false)
 	if want := []string{"a", "b"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v", got)
 	}
