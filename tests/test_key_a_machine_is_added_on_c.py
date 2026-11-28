@@ -113,7 +113,7 @@ class AMachineIsAdded(unittest.TestCase):
         self.leave()
 
     def test_one_toml_cannot_hold_bare_is_written_quoted_and_reads_back_the_same(self):
-        self.add("acme@acme-mini.example", f"acme@acme-mini.example {SIZE}")
+        self.add("acme@acme-mini.example", f"acme-mini {SIZE}")
         self.assertIn('[machines."acme@acme-mini.example"]\n', self.config.read_text())
         self.assertEqual(akconfig.read(self.home)["machines"], {"acme@acme-mini.example": {}})
         self.leave()

@@ -5501,11 +5501,16 @@ def config_page(name, page, move=True):
         first, *rest = [(value, None)] if isinstance(value, str) else value
         return [*([(left, "dim", "left")] if near(-1) is not None else []), first,
                 *([(right, "dim", "right")] if near(1) is not None else []), *rest]
-    # Each row as each draw knows it again: its label, whether it only shows, and how many rows
-    # above share both, as a machine ak uses may share its name with one that stands in, whose
+    # Each row as each draw knows it again: its identity (its label, or the key of a `(shown, key)`
+    # pair where the visible label can change across draws), whether it only shows, and how many
+    # rows above share both, as a machine ak uses may share its name with one that stands in, whose
     # row only shows, and two harnesses the name their manifests give.
+    def shown(label):
+        return label[0] if isinstance(label, tuple) else label
+
     def who(rows):
-        keys = [(label, act is None) for label, _, act, *_ in rows]
+        keys = [(label[1] if isinstance(label, tuple) else label, act is None)
+                for label, _, act, *_ in rows]
         return [(key, keys[:number].count(key)) for number, key in enumerate(keys)]
     while True:
         was = who(rows)[here[1]] if rows else None
@@ -5513,7 +5518,7 @@ def config_page(name, page, move=True):
         if not opened:                # a pick removed the last row: the highlight on the new last
             here = ("row", next((number for number, row in enumerate(who(rows)) if row == was),
                                  min(here[1], len(rows) - 1)))
-        drawn = [(("row", number), label,
+        drawn = [(("row", number), shown(label),
                   stepping(value, act[1]) if kind(act) == "step" and here == ("row", number)
                   and not terminal.away() else value)
                  for number, (label, value, act, *_) in enumerate(rows)]
@@ -5590,7 +5595,7 @@ def config_page(name, page, move=True):
             def draw(lines):          # the page of matrix_key's height that holds the lines
                 rows, note = page()
                 at = who(rows).index(field_row)
-                body, places = page_body([(("row", number), label, value)
+                body, places = page_body([(("row", number), shown(label), value)
                                           for number, (label, value, *_) in enumerate(rows)])
                 # under the row's last line, a value that wrapped included
                 end = 1 + max(line for line, (row, _) in places.items() if row == ("row", at))
@@ -6110,6 +6115,21 @@ def machine_hours(name):
     return f"{bars} {' · '.join(short) if short else 'never short'}"
 
 
+def machine_label(name, names, taken=()):
+    """How `config · machines` names `name` among the listed `names`: the part after the last `@`,
+    cut at its first `.` where that part begins with a letter, or `name` itself where another row
+    (another of `names`, or a separate row already showing `taken`) would show the same name."""
+    def short(listed):
+        host = listed.rpartition("@")[2]
+        if not host:
+            return listed
+        return host.partition(".")[0] if host[0].isalpha() else host
+    shown = short(name)
+    if shown in taken or sum(short(other) == shown for other in dict.fromkeys(names)) > 1:
+        return name
+    return shown
+
+
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's cap on runs at once (runs_row), the home's with
     how many sessions it carries at once under it (carried.value), another's under its work
@@ -6219,10 +6239,10 @@ def config_machines(cfg):
                     ("last 24 hours", machine_hours(name), None)], ""
         return page
 
-    def opens(name):
+    def opens(name, label):
         def open_page(draw):
             # the history and readings read once as the page opens, as `Limits` reads it
-            config_page(f"machines · {name}",
+            config_page(f"machines · {label}",
                         home_page(carried.value(time.time()), machine_hours(name))
                         if name == machines.HERE else work_page(name))
             return ""
@@ -6250,7 +6270,10 @@ def config_machines(cfg):
                 marks += [("  ", None)] * bool(marks) + [
                     (on, "accent") if word in work else (off, "dim"), (f" {label}", None)]
             return [marks, (machine_value(machine, joined.get(machine.name)), None)]
-        rows = [(machine.name, row_value(machine), opens(machine.name))
+        names = [machine.name for machine in known]
+        taken = {host for host, _, _ in apart}
+        rows = [((label := machine_label(machine.name, names, taken), machine.name),
+                 row_value(machine), opens(machine.name, label))
                 for machine in known] + apart
         # a file that will not load closes the page, saying why on `c`; read last, so one
         # breaking under the reads above does too
