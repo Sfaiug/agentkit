@@ -67,6 +67,7 @@ func menuMachines(keyboard *terminal.Keyboard, painter *terminal.Painter) (strin
 			}
 			label := machineLabel(machine.Name, names)
 			row := menu.PageRow{
+				Key:   machine.Name,
 				Label: label,
 				Marks: []menu.PageMark{
 					{Word: "runs", On: slices.Contains(work, "turns")},

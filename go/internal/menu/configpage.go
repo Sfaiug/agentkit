@@ -23,6 +23,7 @@ type PageMark struct {
 // its word, dim.  A choice no key acts on is a line saying why the list holds none, dim.  The lit
 // row's value that steps is drawn between the arrows that move it, dim.
 type PageRow struct {
+	Key                 string // stable identity across draws when Label can change; empty uses Label
 	Label, Value, Aside string
 	Marks               []PageMark
 	On                  bool

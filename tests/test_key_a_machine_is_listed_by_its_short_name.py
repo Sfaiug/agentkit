@@ -44,9 +44,9 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
             "this one": self.reading(),
             **{name: self.reading() for name in names}})
 
-    def open_page(self, width=140):
+    def open_page(self, width=140, env=None):
         self.term = Terminal(self.home, "attach", "--overlay", size=(width, 40),
-                             env={"NO_COLOR": "1"})
+                             env={"NO_COLOR": "1", **(env or {})})
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(lambda screen: "agentkit · config " in screen
@@ -110,6 +110,40 @@ class AMachineIsListedByItsShortName(unittest.TestCase):
         self.term.wait(f"› {first}")
         self.term.keys("Enter")
         self.term.wait(lambda s: f"config · machines · {first}" in s
+                       and "builds and reviews" in s and "esc back" in s)
+        self.leave(4)
+
+    def test_adding_a_colliding_machine_keeps_the_highlight_on_the_same_row(self):
+        address = "ak@acme-box.example.ts.net"
+        self.write_machines(address)
+        self.open_page()
+        self.term.keys("Down")
+        self.term.wait("› acme-box")
+        self.term.keys("Enter")
+        self.term.wait(lambda s: "config · machines · acme-box" in s
+                       and "builds and reviews" in s and "esc back" in s)
+        self.write_machines(address, "acme-box")
+        self.term.keys("Escape")
+        screen = self.term.wait(lambda s: "config · machines" in s
+                                and "+ add a machine" in s and address in s)
+        self.assertTrue(self.row_of(screen, address).lstrip().startswith(f"› {address} "), screen)
+        self.leave()
+
+    def test_an_unjoined_stand_in_keeps_its_name_and_the_listed_machine_shows_its_address(self):
+        address = "ak@acme-box.example.ts.net"
+        self.write_machines(address)
+        self.home.env["AK_NOW"] = "1789000000 50000 acme-boot-1"
+        began = self.home.ak("standby", "--began")
+        self.assertEqual(began.code, 0, began.out + began.err)
+        copied = self.home.ak("standby", "--copied", "acme-box", *began.out.split(), "yes")
+        self.assertEqual(copied.code, 0, copied.out + copied.err)
+        screen = self.open_page(env={"AK_NOW": "1789000180 50180 acme-boot-1"})
+        self.assertIn("● runs ● tests new", " ".join(self.row_of(screen, address).split()))
+        self.assertIn("stand-in · copy 3m old", " ".join(self.row_of(screen, "acme-box").split()))
+        self.term.keys("Down")
+        self.term.wait(f"› {address}")
+        self.term.keys("Enter")
+        self.term.wait(lambda s: f"config · machines · {address}" in s
                        and "builds and reviews" in s and "esc back" in s)
         self.leave(4)
 

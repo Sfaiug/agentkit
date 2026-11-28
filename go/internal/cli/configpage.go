@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -34,15 +35,15 @@ func configPage(name, note string, page func() ([]menu.PageRow, bool), keyboard 
 	defer painter.Forget()
 	pointed := 0 // the row the last draw had the highlight on
 	for {
-		label := ""
+		was := ""
 		if view.At < len(view.Rows) {
-			label = view.Rows[view.At].Label
+			was = cmp.Or(view.Rows[view.At].Key, view.Rows[view.At].Label)
 		}
 		rows, known := page()
 		if !known {
 			return false
 		}
-		if at := slices.IndexFunc(rows, func(row menu.PageRow) bool { return row.Label == label }); at >= 0 {
+		if at := slices.IndexFunc(rows, func(row menu.PageRow) bool { return cmp.Or(row.Key, row.Label) == was }); at >= 0 {
 			view.At = at
 		} else {
 			view.Typed = nil // a field goes with its row
