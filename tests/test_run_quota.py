@@ -723,8 +723,10 @@ class QuotaDry(unittest.TestCase):
             "Your limit resets at 2026-11-28T21:00:00Z. (rate_limit_error)"), 1795899600.0)
         self.assertEqual(turns.try_again_at("Usage resets at Oct 12th, 2026 11:39 PM."),
                          time.mktime(time.strptime("2026-10-12 23:39", "%Y-%m-%d %H:%M")))
-        self.assertEqual(turns.try_again_at("\x1b[1mTry again at 2026-11-30T00:00:00Z\x1b[0m"),
-                         1795996800.0)
+        for styled in ("\x1b[1mTry again at 2026-11-30T00:00:00Z\x1b[0m",
+                       " [1mTry again at 2026-11-30T00:00:00Z [0m",
+                       "\x1b[1mResets at 2026-11-30T00:00:00Z\x1b[0m"):
+            self.assertEqual(turns.try_again_at(styled), 1795996800.0, styled)
         for unread in ("Usage reset at 2:00 PM.", "Usage resets at 2:00 PM.",
                        "Usage reset at 2026-11-30T00:00:00Z.", "Presets at 2026-11-30T00:00:00Z."):
             self.assertIsNone(turns.try_again_at(unread), unread)

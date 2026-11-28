@@ -493,7 +493,7 @@ KILLED = {-15: "SIGTERM", -9: "SIGKILL"}   # worker exits by signal, as `subproc
 # machine's own timezone, and a 429 body carries the same moment as an ISO timestamp (after
 # `try again at` or `resets at`).  A clock time with no date is not read: on its own it could be
 # minutes ago or a week off, and the meters answer that better than a guess would.
-TRY_AGAIN_LEAD = r"\b(?:try again (?:at|on)|resets at)\s+"
+TRY_AGAIN_LEAD = r"(?:try again (?:at|on)|\bresets at)\s+"
 TRY_AGAIN_ISO = re.compile(TRY_AGAIN_LEAD +
                            r"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?"
                            r"(?:Z|[+-]\d\d:?\d\d)?)", re.I)
