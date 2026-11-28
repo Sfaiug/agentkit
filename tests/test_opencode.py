@@ -990,7 +990,7 @@ console.log(JSON.stringify(facts));
         self.assertEqual(facts, [
             {"hook_event_name": "UserPromptSubmit", "message": "do the thing"},
             {"hook_event_name": "Stop", "session_id": "ses_plug"},
-            {"hook_event_name": "Stop", "session_id": "ses_plug"},
+            {"hook_event_name": "StopFailure", "session_id": "ses_plug"},
             {"hook_event_name": "Interrupt", "session_id": "ses_plug"},
             {"hook_event_name": "PermissionRequest", "tool_name": "bash", "message": "bash ls"},
         ])

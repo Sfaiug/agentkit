@@ -137,23 +137,26 @@ def record(seat, event, kind, text):
     until that work's notification begins a turn; a question going up still replaces it.  A
     notice the seat's own manifest gives no state writes nothing, and nor does one meaning what
     the fact standing means -- a permission notice six seconds after the PermissionRequest that
-    wrote its question down.  An event it marks `interrupt` always writes: the owner stopped a
-    turn a harness with no prompt hook began under an earlier Stop's at_prompt, which that Stop
-    does not say.  Where nothing can say -- no record names the harness, or the asking fails,
-    however late -- the event is written all the same."""
+    wrote its question down.  An event it marks `interrupt` or `failed` always writes: the owner
+    stopped a turn a harness with no prompt hook began under an earlier Stop's at_prompt, or a
+    turn ended on a failure under one, which that Stop does not say.  Where nothing can say -- no
+    record names the harness, or the asking fails, however late -- the event is written all the
+    same."""
     from . import config
     at = config.heard_at(seat)      # before the classifier's imports, however long they take
     row = config.resolve_session(seat)
     fact = {"session": seat, "event": event, "kind": kind, "text": text, "at": at}
 
     def background(standing):
-        return ((event, kind, standing.get("event"), standing.get("kind"))
-                == ("Notification", "idle_prompt", "Stop", "background"))
+        return ((event, kind) == ("Notification", "idle_prompt")
+                and standing.get("event") in ("Stop", "StopFailure")
+                and standing.get("kind") == "background")
     try:
         from . import watch
         harness = watch.seat_model(config.load(), row)[0]
         state, named = watch.hook_state(harness, fact)[:2]
-        passive = bool(harness) and named not in watch.marked_events(harness, "interrupt")
+        passive = bool(harness) and not any(
+            named in watch.marked_events(harness, mark) for mark in ("interrupt", "failed"))
 
         def kept(standing):
             return background(standing) or passive and state in (

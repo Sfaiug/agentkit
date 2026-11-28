@@ -51,14 +51,16 @@ def waits_on(payload):
 
 
 def stop_fact(session, payload, at, held=False):
-    """The Stop of a payload handing over background work, heard `at`, as its one writer puts
-    it down: hooks/orchestrator-stop.sh where the harness runs it, hooks/seat-state.sh on a
-    harness that is nudged instead (`watch.stop_enforced`).  Its kind is `held` for a stop sent
-    back and `background` for one waiting on work in flight; beside it, where there are any,
+    """The Stop or StopFailure of a payload handing over background work, heard `at`, as its one
+    writer puts it down: hooks/orchestrator-stop.sh where the harness runs it, hooks/seat-state.sh
+    on a harness that is nudged instead (`watch.stop_enforced`).  Its kind is `held` for a stop
+    sent back and `background` for one waiting on work in flight; beside it, where there are any,
     `holds`: the type of each task still in flight, shells and monitors too (`held_work`)."""
     holds = [str(task.get("type") or "task") for task in handed_over(payload) or ()
              if isinstance(task, dict)]
-    return {"session": session, "event": "Stop",
+    event = payload.get("hook_event_name")
+    return {"session": session,
+            "event": event if isinstance(event, str) and event else "Stop",
             "kind": "held" if held else "background" if waits_on(payload) else "",
             "text": "", "at": at, **({"holds": holds} if holds else {})}
 
@@ -72,11 +74,12 @@ def held_work(fact):
 
 
 def carried(standing, fact):
-    """`fact`, holding the background work the fact `standing` names unless it is the next Stop,
-    which lists that work again: a prompt or a compaction ends none of it.  A new harness's
-    first fact finds none standing (`orch.resume` moves the last one aside)."""
+    """`fact`, holding the background work the fact `standing` names unless it is the next Stop or
+    StopFailure, which lists that work again: a prompt or a compaction ends none of it.  A new
+    harness's first fact finds none standing (`orch.resume` moves the last one aside)."""
     work = held_work(standing)
-    return {**fact, "holds": work} if work and fact.get("event") != "Stop" else fact
+    return ({**fact, "holds": work}
+            if work and fact.get("event") not in ("Stop", "StopFailure") else fact)
 
 
 def state(harness, fact):

@@ -84,17 +84,19 @@ asking = "hooks"
 at_prompt = "hooks"
 
 # The names the seat plugin sends, translated from OpenCode 2.0.13's own event stream:
-# session.inbox.enqueued arrives as UserPromptSubmit, session.execution.{succeeded,failed}
-# as Stop, session.execution.interrupted as Interrupt, and permission.asked as PermissionRequest.
+# session.inbox.enqueued arrives as UserPromptSubmit, session.execution.succeeded as Stop,
+# session.execution.failed as StopFailure, session.execution.interrupted as Interrupt, and
+# permission.asked as PermissionRequest.
 # The plugin translates them so hooks/seat-state.sh keeps its one protocol for every harness.
 [[hooks.event]]
 name = "UserPromptSubmit"
 state = "working"
 
-# hooks/seat-state.sh writes down a Stop handing over background work as claude.toml says
-# (`lifecycle.stop_fact`): one of kind `background` is the turn going on, as OpenCode 2.1.1 wakes
-# the session when a background subagent's job ends (hooks/opencode-seat `recorded`).  First match
-# wins.  `background` marks the wait whose composer stays open, so unsent text there is the owner's.
+# hooks/seat-state.sh writes down a Stop or StopFailure handing over background work as
+# claude.toml says (`lifecycle.stop_fact`): one of kind `background` is the turn going on, as
+# OpenCode 2.1.1 wakes the session when a background subagent's job ends (hooks/opencode-seat
+# `recorded`).  First match wins.  `background` marks the wait whose composer stays open, so
+# unsent text there is the owner's.
 [[hooks.event]]
 name = "Stop"
 state = "working"
@@ -104,6 +106,24 @@ background = true
 [[hooks.event]]
 name = "Stop"
 state = "at_prompt"
+
+# A failed execution ends the turn as StopFailure, marked `failed` as Claude Code and Grok Build
+# mark theirs, so the look it starts settles the seat's account at once rather than waiting up
+# to three minutes for the tick (26 Nov 2026, OpenCode 2.4.2 against a loopback 429
+# FreeUsageLimitError).  The owner, 19 Nov 2026: "Obvisouly the account should switch if another
+# has usage remaining. This should happen as fast as possible."; 26 Nov 2026: "All should work
+# the same way with ak."
+[[hooks.event]]
+name = "StopFailure"
+state = "working"
+kinds = ["background"]
+background = true
+failed = true
+
+[[hooks.event]]
+name = "StopFailure"
+state = "at_prompt"
+failed = true
 
 [[hooks.event]]
 name = "Interrupt"
