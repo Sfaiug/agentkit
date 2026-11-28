@@ -31,7 +31,8 @@ class SeatEffortSteps(Sandbox):
 
     def stepped(self, role):    # Opus's `role` effort on its lowest, held on the page alone
         held, before = {}, self.held()
-        note = menu.config_effort(self.cfg, "opus", 0, role=role, to=0, seat=(self.selected, held))
+        note = menu.config_effort(self.cfg, "opus", 0, role=role, to="low",
+                                  seat=(self.selected, held))
         self.assertEqual((note, self.held()), ("", before))
         return held
 
