@@ -350,6 +350,39 @@ class ResumeMidturn(unittest.TestCase):
         self.assertTrue((directory / "round-1" / "executor-attempt2" / "final.md").is_file())
         self.assertFalse(record.read_state(directory)["resume_notice"]["restarted"])
 
+    def test_only_the_model_that_ran_a_turn_resumes_it(self):
+        # a model is its harness, provider and model id: one sharing all three with the turn's
+        # is that model, under whatever name, and one on another provider or harness is another
+        for differs, resumed in ((None, "sess-other"), ("provider", ""), ("harness", "")):
+            with self.subTest(differs=differs):
+                directory = self.receipt(f"20260922-1316-ran-on-another-{differs}")
+                out = directory / "round-1" / "executor"
+                out.mkdir(parents=True)
+                (out / "session_id").write_text("sess-other")
+                lp = self.loop(directory.name)
+                opus = config.model(lp.cfg, "opus")
+                for key in ("harness", "provider", "model"):
+                    (out / key).write_text("acme" if key == differs else opus[key])
+                (self.root / "calls.jsonl").unlink(missing_ok=True)
+                run.execute(lp, "executor", "original task text", "executor")
+                (call,) = self.calls()
+                self.assertEqual(call["sid"], resumed)
+                self.assertEqual("original task text" in call["prompt"], not resumed)
+                # and the attempt it went on in says what ran that one
+                self.assertEqual((directory / "round-1" / call["out"] / "provider").read_text(),
+                                 opus["provider"])
+
+    def test_a_worker_named_as_a_retry_is_named_keeps_its_own_folder(self):
+        directory = self.receipt("20260922-1317-named-retry")
+        rd = directory / "round-1"
+        for name in ("executor-acme-retry1", "reviewer-acme-retry1"):
+            (rd / name).mkdir(parents=True)
+            (rd / name / "session_id").write_text(name)
+        self.assertEqual(turns.open_worker(self.loop(directory.name)),
+                         ("executor-acme-retry1", "resume", "executor-acme-retry1"))
+        self.assertEqual(turns.open_review(rd),
+                         ("reviewer-acme-retry1", "resume", "reviewer-acme-retry1"))
+
     def test_a_resume_that_exits_with_no_output_starts_a_fresh_conversation(self):
         os.environ["RESUME_DIE"] = "dead-sid"
         directory = self.receipt("20260922-1305-dead-session", exec_session="dead-sid")

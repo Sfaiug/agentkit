@@ -150,6 +150,15 @@ def role_base(dirname):
     return match.group(1) if match else dirname
 
 
+def retried(path):
+    """The attempt directory the call in `path` retried, or None.  `call_retrying` writes each
+    retry beside its attempt as `<attempt>-retry<n>`, so a directory named that way with no
+    such attempt beside it is none: a worker's own name, in `<turn>-<name>`, may end the same."""
+    match = re.fullmatch(r"(.+)-retry\d+", path.name)
+    attempt = path.with_name(match.group(1)) if match else None
+    return attempt if attempt is not None and attempt.is_dir() else None
+
+
 def attempt_dirs(round_dir, name):
     """Out dirs for one role, the first attempt first."""
     found = []
@@ -179,10 +188,11 @@ def session_of(directory):
 
 
 def ran_by(directory, entry):
-    """Whether the turn in `directory` ran on the harness and model `entry` configures:
-    `worker.call` writes both there before it starts one, and a directory that names neither
-    is nobody else's."""
-    return all(tail(directory / key).strip() in ("", entry[key]) for key in ("harness", "model"))
+    """Whether the turn in `directory` ran as `entry` configures a model: on its harness, its
+    provider and its model id, which `worker.call` writes there before it starts one.  A
+    directory that names none of them is nobody else's."""
+    return all(tail(directory / key).strip() in ("", entry[key])
+               for key in ("harness", "provider", "model"))
 
 
 def latest_turn(round_dir, name):
@@ -241,26 +251,28 @@ def host_ended_prompt(state):
             "do not start over.")
 
 
-def latest_worker_turn(round_dir, name=""):
+def latest_worker_turn(round_dir, name="", answered=False):
     """The latest executor/fixer attempt supersedes earlier attempts, even when it closed;
-    `name` keeps one turn's attempts and handovers alone (`own_pr_fix`)."""
+    `name` keeps one turn's attempts and handovers alone (`own_pr_fix`), `answered` only the
+    turns that are over (`open_turn`)."""
     rd = Path(round_dir)
     if not rd.is_dir():
         return None
     turns = [latest_turn(rd, role_base(path.name)) for path in rd.iterdir()
-             if path.is_dir() and "-retry" not in path.name and path.name.startswith(name)
+             if path.is_dir() and not retried(path) and path.name.startswith(name)
              and not path.name.startswith("reviewer")
-             and re.match(r"(?:executor|(?:.+-)?fixer)(?:-|$)", path.name)]
+             and re.match(r"(?:executor|(?:.+-)?fixer)(?:-|$)", path.name)
+             and not (answered and open_turn(rd, role_base(path.name))[0])]
     return max(turns, key=lambda path: (path.stat().st_mtime_ns, path.name), default=None)
 
 
-def open_worker(round_dir, name=""):
+def open_worker(lp, name=""):
     """`(name, kind, session)` of the open executor/fixer attempt, or three Nones."""
-    latest = latest_worker_turn(round_dir, name)
+    latest = latest_worker_turn(lp.round_dir, name)
     if latest is None:
         return None, None, None
-    name = role_base(latest.name.split("-retry", 1)[0])
-    kind, sid = open_turn(round_dir, name)
+    name = role_base((retried(latest) or latest).name)
+    kind, sid = open_turn(lp.round_dir, name)
     return (name, kind, sid) if kind else (None, None, None)
 
 
@@ -278,7 +290,7 @@ def open_review(round_dir):
         return None, None, None
     best = None
     for path in rd.glob("reviewer*"):
-        if not path.is_dir() or "-retry" in path.name:
+        if not path.is_dir() or retried(path):
             continue
         base = role_base(path.name)
         latest = latest_turn(rd, base)
@@ -312,10 +324,11 @@ def review_turn(round_dir, session, since=""):
 
 
 def saved_worker_answer(round_dir):
-    """The answer file of this round's latest executor or fixer turn, None while that turn is
-    open (`open_worker`): a refusal, or a file a call still pending wrote, is no answer."""
-    latest = latest_worker_turn(round_dir)
-    return None if latest is None or open_worker(round_dir)[0] else latest / "final.md"
+    """The answer file of this round's latest executor or fixer turn that is over: a refusal, or
+    a file a call still pending wrote, is no answer, and an executor's stands while the fixer
+    after it is open."""
+    latest = latest_worker_turn(round_dir, answered=True)
+    return latest / "final.md" if latest is not None else None
 
 
 def read_answer(path):
@@ -506,9 +519,9 @@ MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", 
 
 
 # The files in a worker's out dir that are not the harness talking.  prompt.md is what it was
-# told, and session_id and the receipts of its harness, login and model are bookkeeping; none is
-# ever evidence of anything the harness said, even a login named `402`.
-NOT_HARNESS = ("prompt.md", "session_id", "harness", "account", "model", hand_in.FILE,
+# told, and session_id and the receipts of its harness, provider, login and model are
+# bookkeeping; none is ever evidence of anything the harness said, even a login named `402`.
+NOT_HARNESS = ("prompt.md", "session_id", "harness", "provider", "account", "model", hand_in.FILE,
                hand_in.REPORT, hand_in.FINDINGS_FILE)
 
 

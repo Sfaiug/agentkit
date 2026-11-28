@@ -232,7 +232,7 @@ def continuation(lp):
     if (lp.state.get("step") == "reviewer" or turns.open_review(rd)[1]
             or prompts.review_files(lp.run_dir, lp.rnd)):
         return "reviewer"
-    if turns.open_worker(rd)[0]:
+    if turns.open_worker(lp)[0]:
         return "worker"
     if lp.state.get("step") == "done-when" or turns.saved_worker_answer(rd) is not None:
         return "done-when"
@@ -1830,7 +1830,7 @@ def rounds(lp):
                 ok, dw_log = verify_work(lp)
                 lp.log(f"done-when after fix: {'all passed' if ok else 'still FAILING'}")
         else:
-            worker_name = turns.open_worker(lp.round_dir)[0] if cut == "worker" else None
+            worker_name = turns.open_worker(lp)[0] if cut == "worker" else None
             if worker_name and not worker_name.startswith("executor"):
                 lp.log(f"--- round {lp.rnd}/{lp.rounds}: continuing {worker_name}")
                 log_path = lp.round_dir / "donewhen.log"

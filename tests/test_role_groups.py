@@ -4,6 +4,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 import os
+import shutil
 import unittest
 from unittest.mock import patch
 
@@ -520,7 +521,7 @@ class RoleGroups(unittest.TestCase):
                 "--no-merge": True, "--no-worktree": True, "--bg": False}
 
         def resumed(answered, *, payg_beta=False, failed=(),
-                    workers=("beta", "delta", "extra", "alpha"), folder="executor", pending=False):
+                    workers=("beta", "delta", "extra", "alpha"), folder="executor", pending=None):
             if payg_beta:
                 self.cfg["models"]["beta"]["mode"] = "payg"
             else:
@@ -529,14 +530,14 @@ class RoleGroups(unittest.TestCase):
             lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
                             reviewers=["seat", "beta", "extra"],
                             executor_history=[{"from": "alpha", "to": "extra", "reason": "dry"}])
-            attempt = lp.round_dir / folder
-            for earlier in lp.round_dir.glob("executor*/final.md"):
-                earlier.unlink()
+            for earlier in lp.round_dir.iterdir():
+                shutil.rmtree(earlier)      # each case reads a round of its own
             if answered:
-                attempt.mkdir(exist_ok=True)
-                (attempt / "final.md").write_text("Built.\n")
+                (lp.round_dir / folder).mkdir()
+                (lp.round_dir / folder / "final.md").write_text("Built.\n")
             if pending:
-                (attempt / "pending").touch()
+                (lp.round_dir / pending).mkdir(exist_ok=True)
+                (lp.round_dir / pending / "pending").touch()
             if failed:
                 lp.state["review_pending"] = {"round": 1, "summary": "Built.",
                                               "failed": list(failed)}
@@ -560,10 +561,15 @@ class RoleGroups(unittest.TestCase):
         self.assertEqual(resumed(True), ("extra", "beta"))
         self.assertEqual(resumed(True, payg_beta=True), ("extra", "beta"))
         self.assertEqual(resumed(True, failed=["beta"]), ("extra", "seat"))
-        # an answer in the folder of the builder that took the round over is the round's answer
-        self.assertEqual(resumed(True, folder="executor-extra"), ("extra", "beta"))
+        # an answer in the folder of the builder that took the round over is the round's answer,
+        # whatever its name: one ending as a retry's folder does has no attempt beside it
+        for folder in ("executor-extra", "executor-extra-retry", "executor-acme-retry1"):
+            self.assertEqual(resumed(True, folder=folder), ("extra", "beta"))
         # a file its call wrote there while still pending is none
-        self.assertEqual(resumed(True, folder="executor-extra", pending=True), ("delta", "beta"))
+        self.assertEqual(resumed(True, folder="executor-extra", pending="executor-extra"),
+                         ("delta", "beta"))
+        # and the executor's answer stands while the done-when fixer after it is open
+        self.assertEqual(resumed(True, pending="fixer"), ("extra", "beta"))
 
     def test_resume_self_review_fallback_keeps_builder_when_only_writer_is_another_lab(self):
         entries = {"mist": "default", "reef": "acme/reef-1", "nova": "beta/nova-1"}

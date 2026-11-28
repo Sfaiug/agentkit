@@ -820,6 +820,9 @@ def call(cfg, model_name, body, workspace, out_dir, role="executor", session=Non
     # Authentication can refuse before launch; only a started call needs a pending record.
     (out_dir / "pending").touch()
     (out_dir / "harness").write_text(entry["harness"])
+    # with the harness and the model id, whose conversation this is: a turn the host cuts off
+    # is resumed by that model alone (`turns.ran_by`)
+    (out_dir / "provider").write_text(entry["provider"])
     # the login history keeps its tokens under, and the model they were spent on for a harness
     # whose events name none; read by nothing that reads the turn's words
     (out_dir / "account").write_text(turn_env.get(config.ACCOUNT_ENV) or config.DEFAULT_ACCOUNT)
