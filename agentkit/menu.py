@@ -793,6 +793,17 @@ def fade_out(clock, rows):
         due = max(0, step + motion.FRAME - time.monotonic())
 
 
+def gone_alone(shown, groups):
+    """The screen rows of the one seat `shown`, the ak screen up, drew (its `words`) that
+    `groups` lacks, the others it drew being theirs in the same order; none for any other change:
+    a row fades only where nothing else in the list changes (the owner, 28 Nov 2026)."""
+    drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
+    for n, name in enumerate(drew):
+        if drew[:n] + drew[n + 1:] == seats:
+            return sorted(row for row, (what, *_) in shown["spots"].items() if what == name)
+    return []
+
+
 class Back(Exception):
     """Esc, the end of input or a click on `esc back`, read while a screen waited on what it
     fetches (`waited`); or Esc out of a list another list opened (`config_add`)."""
@@ -6995,6 +7006,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 "n new", f"n new   x {'close' if word == 'done' else 'stop'}", 1)
             actions = ("n", "c") + ("p",) * past + ("x",) * (word is not None)
             drawn = {} if keyboard.take() else None
+            if framed and shown and groups and drawn is not None and not messages and not newborn:
+                fade_out(clock, gone_alone(shown, groups))    # the screen up's: none laid out
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
             listed = (keys if drawn is None else BORN_KEYS if newborn

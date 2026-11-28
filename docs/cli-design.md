@@ -106,7 +106,7 @@ news pulses, settles, nudges, lines and meters grow in on opening and glide, hig
 Each takes one time (`motion.py`):
 
 - **Coming up:** a row's line, page, card, screens opening.
-- **Fading out:** left highlights, removed rows and cards.
+- **Fading out:** left highlights, removed rows and cards, a seat gone alone.
 - **Filling:** a mark, an effort's cell.
 - **A light passing:** a done line, an effort's top word.
 - **A light going round,** a breath: a line with no plan, a waiting rule.
