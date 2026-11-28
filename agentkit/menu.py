@@ -5550,6 +5550,10 @@ def page_body(rows, at=None, moves=None):
     return lines, places
 
 
+class Anew(str):
+    """A `config_page` act's return whose page comes up again as it opens (motion.Clock)."""
+
+
 @terminal.clicks_its_own
 def config_page(name, page, move=True):
     """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each,
@@ -5559,7 +5563,8 @@ def config_page(name, page, move=True):
     read with `c`'s keys until Esc, the key line saying what the arrows `move` (terminal.keys).
     It comes up as `c` does as it opens, its name writing itself out in the header
     (motion.Clock), and a mark leading a value fills or empties as it flips (motion.toggled);
-    one gone back to from a list or a field is drawn as it is.
+    one gone back to from a list or a field is drawn as it is, unless its act returns `Anew`,
+    which draws it anew on a fresh clock.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
     flipping it, optionally a third item, a field Enter opens; a step, ("step", near, take), ←
@@ -5702,7 +5707,10 @@ def config_page(name, page, move=True):
                 terminal.frame(title, [*body[first:first + room], *said], keys)
                 return 3 + end - first
             field = rows[at][2][2] if space else rows[at][2]
-            said = field(draw) or ""
+            said = field(draw)
+            if isinstance(said, Anew):
+                clock = motion.Clock(page=True)
+            said = said or ""
 
 
 # What `Models`, `Discord`, `Weekly audit` and `Done check` say under their rows.
@@ -6237,7 +6245,8 @@ def config_machines(cfg):
     opens nothing; why they cannot be read under the rows.
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
     line making a new machine one it adds (machines.join_line, under its field; machines.found),
-    and writes each to config.toml once it answers (machines.add), else says why not."""
+    and writes each to config.toml once it answers (machines.add), else says why not; a save
+    that held brings the page up anew (Anew)."""
     on, off = ("●", "○") if terminal.utf8() else ("*", ".")
 
     def add_field(draw):
@@ -6268,7 +6277,7 @@ def config_machines(cfg):
             return why
         before = copy.deepcopy(cfg)
         cfg.setdefault("machines", {}).update({name: {} for name in names})
-        return _saved(cfg, cfg, before)
+        return _saved(cfg, cfg, before) or Anew()
 
     def runs_row(where, held, *said):
         """`runs at once` (the owner, 25 Nov 2026: "one number per machine"), `max_runs` in the
