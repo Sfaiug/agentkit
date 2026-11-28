@@ -3688,7 +3688,7 @@ def _your_runs(cfg, session, selected, held, providers):
         end = max(0, len(lines) - fits)
         if here == rows[-1] and own.unpriced(mine, paid):
             if past is None:
-                # landing on the last row pulls the note into view while keeping the row on screen
+                # landing on the last row brings the note into view while keeping the row on screen
                 last = max((line for line, (row, _) in places.items() if row == here), default=base)
                 past = max(0, min(last, end) - base)
             past = min(past, max(0, end - base))
