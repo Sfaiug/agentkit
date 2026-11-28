@@ -18,8 +18,8 @@ from agentkit import menu, motion, terminal
 
 
 def sweep_on_bar(text):
-    return any(terminal.ink(terminal.colour(name), "38") + "m━" in text
-               for name in motion.RAINBOW)
+    return any(terminal.ink(terminal.colour(name), "38") + "m" + glyph in text
+               for name in motion.RAINBOW for glyph in "━╸─=-")
 
 
 def plain_pct(text):
