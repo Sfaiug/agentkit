@@ -4134,29 +4134,26 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
                   hold=()):
     """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
     key is unset) one step along that model's own efforts (config.efforts), never past either
-    end unless `wrap` takes it round to the other, or onto `to`, one of them as its caller read
-    them, and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new
-    seats' entry; one set to an effort it does not take lands on its first, and a worker's
-    stepped onto the effort itself is unset again (_follows), while the effort's own step moves
-    no other key; `hold`'s keys stay at the efforts they stand at, one that followed the effort
-    keeping it.  A step reads the efforts `now` (efforts_now).  What to say under the matrix,
-    or ""."""
+    end unless `wrap` takes it round to the other, or onto effort `to` where it is one of them,
+    and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new seats'
+    entry; one set to an effort it does not take lands on its first, and a worker's stepped
+    onto the effort itself is unset again (_follows), while the effort's own step moves no other
+    key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
+    it.  The efforts are read `now` (efforts_now).  What to say under the matrix, or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
     entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
+    try:
+        levels = efforts_now(cfg, name)
+    except config.Error as exc:
+        return f"config: {exc}"
     shown = config.at_efforts(cfg, held_over(cfg, *seat))["models"][name] if seat else entry
     current = shown.get(key, shown.get("effort"))
     if to is None:
-        try:
-            levels = efforts_now(cfg, name)
-        except config.Error as exc:
-            return f"config: {exc}"
         at = levels.index(current) + step if current in levels else 0
         at = at % len(levels) if wrap else at
-        if not 0 <= at < len(levels):
-            return ""
-        to = levels[at]
-    if to == current:
+        to = levels[at] if 0 <= at < len(levels) else current
+    if to not in levels or to == current:
         return ""
     if seat:
         held = seat[1]
