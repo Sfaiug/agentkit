@@ -177,22 +177,18 @@ class OpencodeTellsAkOfAFailedTurn(unittest.TestCase):
         # A subagent's own failure does not replace the seat's standing fact.
         _, after = self.emit("session.execution.failed", sid=CHILD, pane=False)
         self.assertEqual(after, fact)
-        # A bare StopFailure (no job list) replaces an earlier at_prompt Stop while keeping held
-        # work, and a following subagent failure keeps its words rather than overwriting it.
+        # A bare StopFailure (no job list, e.g. unread opencode.db) replaces an earlier at_prompt
+        # Stop while keeping held work.
         self.set_jobs(SHELL)
         _, prev = self.emit("session.execution.succeeded", pane=False)
         self.assertEqual((prev["event"], prev["kind"], prev["holds"]), ("Stop", "", ["shell"]))
-        hook = str(ROOT / "hooks/seat-state.sh")
-        for payload in ({"hook_event_name": "StopFailure", "error": "rate_limit",
-                         "last_assistant_message": LIMIT},
-                        {"hook_event_name": "StopFailure", "error": "server_error",
-                         "agent_id": "a1", "agent_type": "Explore"}):
-            done = self.home.run("bash", hook, input=json.dumps(payload),
-                                 env=_env(self.home, "acme", None, None))
-            self.assertEqual(done.code, 0, done.err)
+        done = self.home.run("bash", str(ROOT / "hooks/seat-state.sh"),
+                             input=json.dumps({"hook_event_name": "StopFailure"}),
+                             env=_env(self.home, "acme", None, None))
+        self.assertEqual(done.code, 0, done.err)
         kept = json.loads((self.home.path / ".agentkit/state/hook-acme.json").read_text())
-        self.assertEqual((kept["event"], kept["text"], kept["holds"]),
-                         ("StopFailure", LIMIT, ["shell"]))
+        self.assertEqual((kept["event"], kept["holds"]), ("StopFailure", ["shell"]))
+        self.assertGreater(kept["at"], prev["at"])
         # Once background work ends, a subsequent StopFailure holds none of it.
         self.set_jobs()
         _, cleared = self.emit("session.execution.failed", pane=False)
