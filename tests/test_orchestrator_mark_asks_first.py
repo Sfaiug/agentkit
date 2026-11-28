@@ -113,6 +113,21 @@ class OrchestratorMarkAsksFirst(Sandbox):
         self.assertEqual(config.load_session(self.cfg, "fix-api")["workers"],
                          ["opus", "astra", "fable"])
 
+    def test_card_failure_answers_false_so_the_switch_thread_ends(self):
+        answers = []
+
+        def switch(_cfg, _name, _model, asked=None, **_kw):
+            answers.append(asked(False))
+            return None
+
+        def broken(*_card):
+            raise RuntimeError("card ended")
+
+        with patch.object(orch, "switch_orchestrator", side_effect=switch):
+            with self.assertRaisesRegex(RuntimeError, "card ended"):
+                menu.switch_waited(self.cfg, "fix-api", "fable", providers={}, ask=broken)
+        self.assertEqual(answers, [False])
+
 
 if __name__ == "__main__":
     unittest.main()

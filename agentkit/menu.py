@@ -709,10 +709,10 @@ def moving(clock, wake=None, timeout=TICK, going=None, rest=True):
 
 
 def asking(clock, around, going=lambda: None, title=""):
-    """How a screen drawn on `clock` asks yes or no: `ask(question, meaning, answer, doing="")`,
-    the answer on the card terminal.confirm draws by `around(card, keys)`, which comes up on that
-    clock as a page's rows do, as touched news, `asked`, from the first frame that shows it
-    (`framed`, and `draw` on the ak screen).  Its frames are drawn while the answer is waited for
+    """How a screen drawn on `clock` asks yes or no: `ask(question, meaning, answer)`, the answer
+    on the card terminal.confirm draws by `around(card, keys)`, which comes up on that clock as
+    a page's rows do, as touched news, `asked`, from the first frame that shows it (`framed`,
+    and `draw` on the ak screen).  Its frames are drawn while the answer is waited for
     (`moving`), `going()`'s fetch looked at, and a key, not the pointer, ends them, answered as
     it is read on the card as it was drawn: one that keeps it draws it at rest, as a resize
     does, and no more of it is drawn after one that answers, nor fades where it stood
@@ -720,8 +720,7 @@ def asking(clock, around, going=lambda: None, title=""):
     waited for, as on a page that draws nothing more.  Its highlight comes up with it, and news
     that moves the card, a count landing, moves the highlight with it (`motion.Clock.hold`):
     only a key or the pointer moves it on the card.
-    When `doing` is given and `answer` is picked on a taken terminal, `terminal.doing` puts the
-    screen up again with `title` then `doing` in the header before the caller's work runs."""
+    `ask.title` holds `title` for a wait that follows an answer on that screen (`switch_waited`)."""
     def wait():
         fetching, moves = going(), clock.wait() is not None
         if fetching or moves:     # no TICK's redraw where nothing moves: it scrolls eight rows
@@ -734,17 +733,14 @@ def asking(clock, around, going=lambda: None, title=""):
             clock.settle()
         return key
 
-    def ask(question, meaning, answer, doing=""):
+    def ask(question, meaning, answer):
         clock.swept = None
         clock.touch(("asked",))
         clock.hold()
         answered = terminal.confirm(question, meaning, answer, around, wait)
         clock.lift()        # the card is gone, and what it lit by its place alone with it
-        if not answered:
-            return False
-        if doing and terminal.taken():
-            terminal.doing(" · ".join(filter(None, (title, doing))))
-        return True
+        return answered
+    ask.title = title
     return ask
 
 
@@ -826,11 +822,12 @@ class Fetch(threading.Thread):
 LEFT = "reading what each subscription has left"     # what `usage.collect` is waited on for
 
 
-def waited(work, title, body=list, keys="esc back", keyboard=None, doing=""):
+def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True):
     """What `work()` answers, asked off the drawing thread while the screen it is asked on waits
     on it: `title` over the lines `body()` lays out at the terminal's width and `keys`, as
     terminal.frame draws it, then, where the screen has room, what it waits on in words,
-    `doing`, a spinner turning beside it (motion.spinning).
+    `doing`, a spinner turning beside it (motion.spinning).  `work` may also be a `Fetch`
+    already running.
 
     A fetch that lands within a frame is simply had, and so is one with no keyboard to read, as
     it always was.  Over one that takes longer, on the keyboard a screen has -- or `keyboard`,
@@ -838,13 +835,18 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing=""):
     once the fetch is past motion.WAIT (motion.fetching), on the clock's own frames.  Esc, the
     end of input or a click on `esc back` raises Back, `work` left to finish on its own
     and its answer unused; any other key is let go, and the pointer draws it again.
+    With `back=False`, the wait cannot be left: no key line is drawn, Esc, a click and every
+    other key are let go, and at the end of input it draws no more and still waits for the
+    answer.
     """
-    fetch = Fetch(work)
+    fetch = work if isinstance(work, Fetch) else Fetch(work)
     fetch.join(motion.FRAME)
     given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
              and keyboard.take())
+    keys = keys if back else ""
+    eof = False
     try:
-        while fetch.is_alive() and terminal.taken():
+        while fetch.is_alive() and terminal.taken() and not eof:
             lines = body()            # laid out again after a resize: no line wider than it
             said = [*([""] if lines else []), "  " + motion.spinning(fetch.began)(
                 motion.moment()) + " " + terminal.styled(terminal.cut(
@@ -858,10 +860,15 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing=""):
             if said:                  # under the header and its rule
                 clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
             key = moving(clock, timeout=TICK, going=fetch.is_alive)
-            while key is not None and key.name != "point":    # the rule glides on as it was
-                if (key.name in ("esc", "eof")
-                        or key.name == "click" and terminal.under(key, spots).cell == "esc"):
+            while key is not None and (not back or key.name != "point"):    # the rule glides on
+                if back and (key.name in ("esc", "eof")
+                             or key.name == "click" and terminal.under(key, spots).cell == "esc"):
                     raise Back
+                if key.name == "eof":
+                    eof = True
+                    break
+                if not fetch.is_alive():
+                    break
                 key = moving(clock, timeout=TICK, going=fetch.is_alive)
     finally:
         if given:
@@ -4114,12 +4121,54 @@ def apply_held(cfg, seat, held, ask, providers=None):
 
 
 def restart_asked(cfg, name, model, ask, effort=None):
-    """What a seat's orchestrator move asks before restarting it: `ask` on the card, naming
-    `restarting` in the header once `Restart` is picked."""
+    """What a seat's orchestrator move asks before restarting it: `ask` on the card."""
     return ask and (lambda kept: ask(
         (RESTART_ASK if effort else MOVE_ASK).format(
             name, config.model_name(cfg, model), effort),
-        MOVE_MEANS[kept], "Restart", "restarting"))
+        MOVE_MEANS[kept], "Restart"))
+
+
+def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
+    """`orch.switch_orchestrator` run off the drawing thread so its card (`restart_asked`) and
+    its wait (`waited`) both stay on the drawing thread: hides the two-thread handoff so one
+    switch runs as before, the card is answered False if anything ends it without an answer so
+    the worker never hangs, and the wait runs with `back=False` once `Restart` is picked."""
+    card = restart_asked(cfg, name, model, ask, effort)
+    if not card:
+        return orch.switch_orchestrator(cfg, name, model, providers=providers, effort=effort)
+    ready, answered, asked, reply = threading.Event(), threading.Event(), [], [False]
+
+    def bridge(kept):
+        asked.append(kept)
+        ready.set()
+        answered.wait()
+        return reply[0]
+
+    def run():
+        try:
+            return orch.switch_orchestrator(cfg, name, model, providers=providers, asked=bridge,
+                                            effort=effort)
+        finally:
+            ready.set()
+
+    fetch = Fetch(run)
+    ready.wait()
+    if not asked:
+        return fetch.answer()
+    try:
+        if card(asked[0]):
+            fetch.began = motion.moment()
+            reply[0] = True
+    except BaseException:
+        answered.set()
+        fetch.join()
+        raise
+    answered.set()
+    if not reply[0]:
+        return fetch.answer()
+    title = " · ".join(filter(None, (getattr(ask, "title", ""), "restarting")))
+    doing = f"restarting {name} on {config.model_name(cfg, model)}"
+    return waited(fetch, title, doing=doing, back=False)
 
 
 def seat_effort(cfg, name, selected, model, effort, ask, providers=None):
@@ -4129,8 +4178,7 @@ def seat_effort(cfg, name, selected, model, effort, ask, providers=None):
     confirm. As this restarts the session."  The move alone writes the record
     (orch.switch_orchestrator), and `selected` then holds it as it is.  What to say under the
     rows, or ""; None where Restart was not picked."""
-    note = orch.switch_orchestrator(cfg, name, model, providers=providers, effort=effort,
-                                    asked=restart_asked(cfg, name, model, ask, effort))
+    note = switch_waited(cfg, name, model, providers=providers, ask=ask, effort=effort)
     try:
         selected.update(config.load_session(cfg, name, required=False) or {})
     except (config.Error, OSError) as exc:
@@ -6538,8 +6586,7 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None, refuse
     What to say under the rows, or "".
     """
     if column == 0:
-        note = orch.switch_orchestrator(cfg, name, model, providers,
-                                        asked=restart_asked(cfg, name, model, ask))
+        note = switch_waited(cfg, name, model, providers=providers, ask=ask)
         if note == "":
             selected["orchestrator"] = model
         return note or ""

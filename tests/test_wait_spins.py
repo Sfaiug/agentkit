@@ -63,6 +63,35 @@ class Spins(unittest.TestCase):
         lines, clock = self.wait(lambda: body, rows=19)
         self.assertEqual(len(lines), len(body) + 2)                 # with room, it is said
 
+    def test_back_false_draws_no_key_line_drops_keys_redraws_on_resize_and_waits_past_eof(self):
+        held, drawn = threading.Event(), []
+        self.addCleanup(held.set)
+        events = iter([terminal.Key("esc"), terminal.Key("click", 1, 1), terminal.Key("char", "q"),
+                       None, terminal.Key("eof")])
+
+        def moving(clock, **_kw):
+            key = next(events)
+            if key is not None and key.name == "eof":
+                threading.Timer(0.02, held.set).start()
+            return key
+
+        def work():
+            held.wait(5)
+            return "done"
+
+        with patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "colour_depth", return_value=24), \
+                patch.object(terminal, "layout_width", return_value=60), \
+                patch.object(terminal, "height", return_value=24), \
+                patch.object(terminal, "frame",
+                             lambda title, lines, keys: drawn.append((title, lines, keys)) or {}), \
+                patch.object(menu, "moving", moving):
+            answer = menu.waited(work, "config · restarting",
+                                 doing="restarting acme-fix on 6 Astra", back=False)
+        self.assertEqual(answer, "done")
+        self.assertEqual(len(drawn), 2)          # initial draw, resize redraw, no draw after eof
+        self.assertEqual([keys for _, _, keys in drawn], ["", ""])
+
 
 if __name__ == "__main__":
     unittest.main()
