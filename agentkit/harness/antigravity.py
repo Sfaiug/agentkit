@@ -269,9 +269,9 @@ def seat_turn(entry):
     if "turn" not in entry:
         return None
     first, last = entry["turn"]
-    began, ended = timestamp(field(first, 1)), timestamp(field(last, 8))
+    began, ended = nanoseconds(field(first, 1)), nanoseconds(field(last, 8))
     if None not in (began, ended) and ended >= began:
-        return ended, decoded(field(last, 12)), ended - began
+        return timestamp(field(last, 8)), decoded(field(last, 12)), (ended - began) / 1e9
 
 
 def prompt(entry):
@@ -326,8 +326,18 @@ def answers(record, cwd, conversation):
 
 
 def timestamp(stamp):
-    """A Timestamp's seconds (field 1) and nanoseconds (2, omitted when 0) as seconds, or None
-    where it does not read whole: a cut-off field is no date."""
+    """A Timestamp (`nanoseconds`) as seconds, or None."""
+    at = nanoseconds(stamp)
+    if at is None:
+        return None
+    seconds, nanos = divmod(at, 1_000_000_000)
+    return seconds + nanos / 1e9
+
+
+def nanoseconds(stamp):
+    """A Timestamp's seconds (field 1) and nanoseconds (2, omitted when 0) as whole nanoseconds,
+    or None where it does not read whole: a cut-off field is no date.  Exact, as a moment in
+    seconds this far from 1970 is not to the nanosecond."""
     read, at = {}, 0
     try:
         while at < len(stamp):
@@ -338,7 +348,7 @@ def timestamp(stamp):
     except (IndexError, TypeError):
         return None
     seconds, nanos = read.get(1 << 3), read.get(2 << 3, 0)
-    return None if seconds is None or nanos >= 1_000_000_000 else seconds + nanos / 1e9
+    return None if seconds is None or nanos >= 1_000_000_000 else seconds * 1_000_000_000 + nanos
 
 
 def _full_id(model, effort):
