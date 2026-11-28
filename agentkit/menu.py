@@ -715,10 +715,11 @@ def asking(clock, around, going=lambda: None, title=""):
     (`framed`, and `draw` on the ak screen).  Its frames are drawn while the answer is waited for
     (`moving`), `going()`'s fetch looked at, and a key, not the pointer, ends them, answered as
     it is read on the card as it was drawn: one that keeps it draws it at rest, as a resize
-    does, and no more of it is drawn after one that answers.  With nothing to draw, a key, a
-    resize or the fetch landing alone is waited for, as on a page that draws nothing more.  Its
-    highlight comes up with it, and news that moves the card, a count landing, moves the
-    highlight with it (`motion.Clock.hold`): only a key or the pointer moves it on the card.
+    does, and no more of it is drawn after one that answers, nor fades where it stood
+    (`motion.Clock.lift`).  With nothing to draw, a key, a resize or the fetch landing alone is
+    waited for, as on a page that draws nothing more.  Its highlight comes up with it, and news
+    that moves the card, a count landing, moves the highlight with it (`motion.Clock.hold`):
+    only a key or the pointer moves it on the card.
     When `doing` is given and `answer` is picked on a taken terminal, `terminal.doing` puts the
     screen up again with `title` then `doing` in the header before the caller's work runs."""
     def wait():
@@ -737,7 +738,9 @@ def asking(clock, around, going=lambda: None, title=""):
         clock.swept = None
         clock.touch(("asked",))
         clock.hold()
-        if not terminal.confirm(question, meaning, answer, around, wait):
+        answered = terminal.confirm(question, meaning, answer, around, wait)
+        clock.lift()        # the card is gone, and what it lit by its place alone with it
+        if not answered:
             return False
         if doing and terminal.taken():
             terminal.doing(" · ".join(filter(None, (title, doing))))
@@ -3059,21 +3062,34 @@ def meter_lit(line, shown, moved):
     """A move's start (matrix_key): one light crosses the bar of `line`, a meter's of
     `usage_lines` drawn one to a line with a bar (`barred`), from `since` (`motion.sweeping`, as
     a seat's line just done), and the rest of `shown`, the screen's drawing of that line, as
-    drawn, `moved()` told of each draw it moves.  The line is one cell, its first, so a glide's
-    start there takes it (Clock.start)."""
+    drawn, `moved(began)` told when the light begins on each draw it moves.  Where a glide is
+    already running on the line (`Clock.cells`), it plays until its end and the light begins
+    there, padded to the drawn row's width before clearing any longer glide frame so the
+    pointer's light on the cell stays; with no glide, the line is as long as at rest."""
     def start(clock, row, since, _):
+        if since + motion.SWEEP <= motion.moment():
+            return
+        glide = clock.cells.get((row, 1))
+        began = glide[1] if glide else since
         # the bar is the run before its share, which ends the line: no label reaches there
         plain = terminal.ANSI.sub("", line)
         found = re.search(r"(\S+)  \d+% left$", plain)
         written = terminal.cell_texts(shown)
         first = len(terminal.cell_texts(plain[:found.start(1)]))
-        cells, until = motion.sweeping(written[first:first + len(found[1])], since)
+        cells, until = motion.sweeping(written[first:first + len(found[1])], began)
         head, tail = "".join(written[:first]), "".join(written[first + len(cells):])
-        # as long as the line at rest, so no clear past it takes the pointer's light off its cell
-        clock.start([(row, 1)], lambda now: head + "".join(cell(now) for cell in cells) + tail,
-                    until)
-        if (row, 1) in clock.cells:     # not where nothing moves, nor once it has crossed
-            moved()
+        screen = terminal.on_screen()
+        pad = " " * max(0, (terminal.cells(screen[row - 1]) if 0 < row <= len(screen) else 0)
+                        - terminal.cells(shown))
+
+        def at(now):
+            if glide and now < began:
+                return glide[0](now)
+            lit = head + "".join(cell(now) for cell in cells) + tail
+            return terminal.cleared(lit + pad) if glide else lit
+        clock.start([(row, 1)], at, until)
+        if clock.cells.get((row, 1)) == (at, until):  # not where nothing moves, nor once crossed
+            moved(began)
     return start
 
 
@@ -3506,6 +3522,17 @@ def roles_saved(cfg, name, selected, change, steps=()):
     return ""
 
 
+def marks_read(cfg, session, selected):
+    """`selected` as `c` reads it before each draw: seat `session`'s record over `cfg`
+    (seat_read), else new seats' [defaults], which a page or a save that took a model out moved,
+    a role they dropped going."""
+    if session:
+        seat_read(cfg, session, selected)
+    else:
+        selected.clear()
+        selected.update(copy.deepcopy(cfg["defaults"]))
+
+
 def seat_read(cfg, name, selected):
     """`selected` as seat `name`'s record reads over `cfg` now, as `c` reads it each tick; kept
     as it was where the record will not read, until it reads again."""
@@ -3539,48 +3566,78 @@ def packed(parts, gap, room):
 
 
 @terminal.clicks_its_own
-def your_runs_screen(cfg, session, selected):
+def your_runs_screen(cfg, session, selected, held, providers):
     """`r your runs` on `c`, `config · your runs · <seat>` or `· new seats`: the lines
-    `ak models` prints for `selected`'s team now (own.lines), read as `config · limits` reads
-    history (matrix.counted) and asking no board.  ↑/↓, k/j and the wheel move the highlight
-    through the models' rows, from the first, and a click or the pointer onto one, the pointer
-    off them putting it out; the page follows it no further than it must (matrix_page), but to
-    the team line on the first row and the note on the last, at any size, and one too short for
-    any of their lines keeps its header, as `p`'s note keeps its start.  Before any run no row is
-    one to move to, and the page reads as it did with no highlight.  `p` opens the company list;
-    Esc goes back."""
+    `ak models` prints for the team now as `c` draws `selected`, `held` over it (held_over;
+    own.lines), read as `config · limits` reads history (matrix.counted) and asking no board.
+    ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and a
+    click or the pointer onto one, the pointer off them putting it out; the page follows it no
+    further than it must (matrix_page), but to the team line on the first row and the note on
+    the last, at any size, and one too short for any of their lines keeps its header, as `p`'s
+    note keeps its start.  Space, or a click on its mark, on a builder's or a reviewer's row
+    does what Space does on its model's mark for that role on `c` (flip_mark), `providers`
+    being `c`'s, the way the page's mark says, over config.toml and the marks as the key comes:
+    a model config.toml then offers no more, or holds off (matrix.off), or as the save reads it,
+    is refused naming it, nothing applied, and one marked so since is left so.  Once
+    taken, the page counts for the team as it now is, the history read once, and the highlight
+    stays on the model: on its row in use where it runs at another effort, else on its row,
+    kept though no task or use holds it.  `p` opens the company list; Esc goes back.  Its config is held as `c` holds its
+    own (holding), and what was held before is held again after."""
+    global _held
+    outer, _held = _held, (cfg, NOT_READ)
+    try:
+        _your_runs(holding(cfg), session, selected, held, providers)
+    finally:
+        _held = outer
+
+
+def _your_runs(cfg, session, selected, held, providers):
+    """your_runs_screen's page over `cfg`, read until Esc."""
     from . import own     # here, not at the top: own imports menu
+    marks_read(cfg, session, selected)      # as `c` reads them before a draw: one saved since in
     if terminal.taken():      # seconds on a home with months of runs, no key read meanwhile
         terminal.doing("config · your runs · reading what your runs did")
     runs, _, paid = matrix.counted(cfg)
-    mine = own.by_role(runs["teams"], matrix.team_now(cfg, selected), runs["seats"])
     title, note, clock = f"config · your runs · {session or NEW_SEATS}", "", motion.Clock(page=True)
 
-    def page(at):
-        """The lines with row `at` highlighted, and where each row is once a run has been."""
-        lines, places = own.lines(mine, cfg, terminal.layout_width(), paid, at)
-        return lines, places if runs["teams"] else {}
-    rows = list(dict.fromkeys(row for row, _ in page(None)[1].values()))
-    keys = terminal.keys("p models", "esc back", enter=None, move=("move",) if rows else False)
-    here, top = next(iter(rows), None), 0
+    def page(mine, at):
+        """`mine`'s lines with row `at` highlighted, and where each row is."""
+        return own.lines(mine, cfg, terminal.layout_width(), paid, at)
+
+    def team(kept=None):
+        """The tables of the team now, row `kept` (by_role's) among them, and the rows the
+        highlight moves through."""
+        mine = own.by_role(runs["teams"], matrix.team_now(cfg, held_over(cfg, selected, held)),
+                           runs["seats"], kept)
+        return mine, list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
+
+    def around(card, keys):     # the page at this draw's size, the question under it
+        lines, places = page(mine, None if terminal.away() else here)
+        first, room = matrix_page(lines, places, here, top, card, keys)
+        shown = lines[first:first + room]
+        return framed(clock, title, [*shown, *card], len(shown), card, keys,
+                      page_places(places, first, room))
+    mine, rows = team()
+    keys = terminal.keys("p models", "esc back", space="mark", enter=None, move=("move",))
+    here, top, ask = rows[0], 0, asking(clock, around, title=title)
     while True:
-        lines, places = page(None if terminal.away() else here)
+        lines, places = page(mine, None if terminal.away() else here)
         said, room = note_lines(note), max(0, page_room((), keys))
-        if rows:      # a row both first and last shows the team line, as the page opens
-            top = {rows[-1]: len(lines), rows[0]: 0}.get(here, top)
-        top, held = matrix_page(lines, places, here, top, said, keys)[0], max(0, room - len(said))
-        body = [*lines[top:top + held], *said] if len(said) <= room else said[1:1 + room]
-        spots = terminal.frame(title, body, keys, places=page_places(places, top, held),
+        # a row both first and last shows the team line, as the page opens
+        top = {rows[-1]: len(lines), rows[0]: 0}.get(here, top)
+        top, fits = matrix_page(lines, places, here, top, said, keys)[0], max(0, room - len(said))
+        body = [*lines[top:top + fits], *said] if len(said) <= room else said[1:1 + room]
+        spots = terminal.frame(title, body, keys, places=page_places(places, top, fits),
                                drawn=lambda: clock.drawn((), None))
         key = terminal.read_key() if clock.wait() is None else moving(clock, timeout=TICK)
         if key is None:
             continue
         act = key.char if key.name == "char" else key.name
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
-            here = spot.what
+            here, act = spot.what, "space" if act == "click" and spot.cell == own.MARK else act
         elif act == "click":
-            act = {"esc": "back"}.get(spot.cell, spot.cell or "")
-        elif (step := terminal.step(key)) and rows:
+            act = {"esc": "back", "␣": "space"}.get(spot.cell, spot.cell or "")
+        elif step := terminal.step(key):
             here = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
         if act == "point":
             continue
@@ -3591,6 +3648,32 @@ def your_runs_screen(cfg, session, selected):
         if act == "p":
             clock.forget()
             note = company_list(cfg, title)
+        # orch.role_mark numbers the roles in own.ROLES' order; an orchestrator's mark, which
+        # moves the seat, is not built here
+        if act == "space" and (column := own.ROLES.index(here[0])):
+            row = mine[here[0]][here[1]]
+            name, shown = row["name"], own.named(cfg, {**row, "effort": None})
+
+            def refused(now):       # this row's model as config.toml `now` holds it
+                return (f"{shown} is no longer in the config" if name not in config.offered(now)
+                        else f"{shown} is {matrix.OFF}" if name in matrix.off(now) else "")
+
+            drawn = copy.deepcopy(selected)     # which way: one another window made since stays
+            cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
+            marks_read(cfg, session, selected)
+            try:
+                note = flip_mark(cfg, session, selected, held, name, column, providers, ask,
+                                 refused=refused, shown=drawn)
+            except Changed:     # another window saved config.toml since it was read
+                cfg = holding(cfg)
+                note = refused(cfg) or CHANGED
+            cfg = holding(cfg)      # as saved, or as another window left them, as `c` reads them
+            marks_read(cfg, session, selected)
+            mine, rows = team({here[0]: [row]})
+            # on the model it was on: its row in use, else this one, kept
+            here = (here[0], min((not other["in_use"], other["effort"] != row["effort"],
+                                  number) for number, other in enumerate(mine[here[0]])
+                                 if other["name"] == name)[2])
 
 
 ADD_COMPANY = ("row", "add")      # the company list's `+ add a company`, which a click opens
@@ -4294,7 +4377,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     the page it was on, and says so under the rows (CHANGED); a page that cannot read the file,
     `Machines` reading it itself, brings them back saying why.
     Its role marks are that seat's models: Space or a
-    click flips one (session_mark), the orchestrator moving the seat once asked, the roles saved
+    click flips one (flip_mark), the orchestrator moving the seat once asked, the roles saved
     to the record for the runs it launches next, the mark filling or emptying over two frames
     and one refused shaking (motion.toggled).  With no `session` the marks are new seats',
     [defaults], what the next `n` starts from (defaults_mark), no open seat changing till a
@@ -4339,11 +4422,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     while True:
         if not born:        # a file that will not load is tried each pass (holding)
             cfg = holding(cfg)
-        if session and selected is not None:
-            seat_read(cfg, session, selected)
-        if not session and not born and selected is not None:   # a page or a save that took a
-            selected.clear()                                     # model out moved them, and a
-            selected.update(copy.deepcopy(cfg["defaults"]))      # role they dropped goes
+        if not born and selected is not None:
+            marks_read(cfg, session, selected)
         drawn, subs = subs, usage_rows(cfg)
         if here and here[0] == "usage":
             here = followed(here, drawn, subs)
@@ -4401,7 +4481,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                 continue
             if act == "r" and advice:     # a record that will not read has nobody to take it
                 clock.forget()            # another screen: the matrix back from it replays nothing
-                your_runs_screen(cfg, session, selected)
+                your_runs_screen(cfg, session, selected, held, providers)
                 continue
             if act == "enter" and opens:
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -4432,16 +4512,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                 at = columns.index(column) + (1 if act == "right" else -1)
                 column = columns[min(max(at, 0), len(columns) - 1)]
             elif act == "space" and column < 3:
-                # a pick applies what the page holds first, as closing does, what that could not
-                # do refusing it; it flips the marks as drawn, and the orchestrator's own picks none
-                # A mark is made at once and never held for the close: holding one failed review
-                # four times over a config, login or record changing under the page, and the
-                # owner, 21 Nov 2026, asked whether to drop it: "Keep marks instant".
-                note = (held and (column or here[1] != selected["orchestrator"])
-                        and apply_held(cfg, seat, held, ask, providers)) or (
-                    session_mark(cfg, session, as_drawn, here[1], column, providers, ask)
-                    if session else born_mark(cfg, selected, here[1], column, providers) if born
-                    else defaults_mark(cfg, selected, here[1], column))
+                note = flip_mark(cfg, session, selected, held, here[1], column, providers, ask,
+                                 born)
                 if note:
                     clock.touch(("mark", here[1], column))    # refused: the mark shakes
             elif act == "space" or isinstance(act, int):     # a role's effort
@@ -5003,8 +5075,8 @@ def config_subscriptions(cfg, keyboard, number=None):
     running one, the key line naming it.  One an act adds is asked whose it is (logins.renewed),
     then pointed at.  It comes up as `c` does as it opens, and the pointed row's lines come up
     under it as the line under the menu's highlighted row does; back from what an act or an add
-    drew, it is drawn as it is, a light crossing the meter of one a reset was just spent on
-    (meter_lit).  The act lit (`on`) is kept by what it is, so one going from under
+    drew, it is drawn as it is, one a reset was just spent on gliding to its new reading before
+    a light crosses its bar (meter_lit).  The act lit (`on`) is kept by what it is, so one going from under
     it lights nothing in its place, and is at rest while the pointer lights its row's own cell,
     the label, meter and share.  A meter glides to a new reading on its line as drawn here
     (`meter_moves`).
@@ -5029,7 +5101,7 @@ def _subscriptions(cfg, keyboard, whose):
     """config_subscriptions' page over `cfg`, read until Esc."""
     here = ("sub", next((number for number, sub in enumerate(usage_rows(cfg), 1)
                          if subscription(sub) == whose), 1))
-    opened, on, top, said = None, None, 0, ""
+    opened, on, top, said, seen = None, None, 0, "", None
     clock = motion.Clock(page=True)
     while True:
         subs, width = usage_rows(cfg), terminal.layout_width()
@@ -5062,7 +5134,7 @@ def _subscriptions(cfg, keyboard, whose):
         # its whole cell, a cell of its row, the pointer lights as any cell (-1, no act)
         own = [(*usage_cell(width, 0), -1)] if meters else []
         owned = terminal.pointer_spot().cell == -1      # the pointer on one, as last drawn
-        body, places, acts, moves, spots, lights = [], {}, {}, [], [], set()
+        body, places, acts, moves, spots, lights = [], {}, {}, [], [], {}
         for number, (sub, line) in enumerate(zip(subs, drawn), 1):
             name, _, prov, _ = sub
             if number == 1 or subs[number - 2][0] != name:
@@ -5073,11 +5145,6 @@ def _subscriptions(cfg, keyboard, whose):
             places[len(body)] = (("sub", number), [*own, *row])
             spots.append(len(body))
             body.append(lined(number, line))
-            # lit by a reset spent on it, before its meter's moves: a glide on its line takes it
-            spent = ("spent", subscription(sub))
-            if meters and barred(*cells[number - 1][2:]):
-                moves.append((len(body) - 1, spent, None,
-                              meter_lit(line, body[-1], lambda spent=spent: lights.add(spent))))
             if number != lit:
                 continue
             # its limits but the resets in hand, its row's to say, or with no room its login's line
@@ -5091,8 +5158,12 @@ def _subscriptions(cfg, keyboard, whose):
                 body.append(shown)
             # its acts, email and plan from the one read of the logins its meter was drawn by
             ends, email, plan = ending[number - 1]
-            acts = dict(subscription_acts(cfg, keyboard, sub, ends,
-                                          lambda spent=spent: clock.touch(spent)))
+
+            def on_spent(login=subscription(sub)):
+                clock.touch(("spent", login))
+                if (was := (seen or {}).get(("usage", login))) is not None:
+                    clock.seen = {("usage", login): (was[0], None, None)}
+            acts = dict(subscription_acts(cfg, keyboard, sub, ends, on_spent))
             on = on if on in acts else None
             plan = harness_plugin(logins.harness(cfg, name)).plan_name(plan)
             kind = "amber" if ends else "dim"
@@ -5109,6 +5180,13 @@ def _subscriptions(cfg, keyboard, whose):
             moves += meter_moves(subs, cells, spots, lambda shown: {
                 spot: lined(number, line, held if shown != cells else beside)
                 for number, (spot, line) in enumerate(zip(spots, meters_at(shown)), 1)})
+            # lit by a reset spent on it, after its meter's moves so a running glide goes first
+            for sub, cell, spot, line in zip(subs, cells, spots, drawn):
+                if barred(*cell[2:]):
+                    spent = ("spent", subscription(sub))
+                    moves.append((spot, spent, None, meter_lit(
+                        line, body[spot],
+                        lambda began, spent=spent: lights.__setitem__(spent, began))))
         body.append("")
         places[len(body)] = (("row", "add"), [])
         add = "  + add a subscription"
@@ -5120,10 +5198,10 @@ def _subscriptions(cfg, keyboard, whose):
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
                                               clock=clock, moves=moves)
-        # a spend's light is the page back's, kept while each draw moves it: a draw leaving it
-        # unmoved, its bar off the page or nothing moving, ends it, so no later draw (a resize)
-        # starts it, nor over a glide
-        clock.touched = {key: since for key, since in clock.touched.items()
+        # a spend's light is the page back's, kept while each draw moves it, news from when any
+        # glide on its line ends: a draw leaving it unmoved, its bar off the page or nothing
+        # moving, ends it, so no later draw (a resize) starts it late
+        clock.touched = {key: lights.get(key, since) for key, since in clock.touched.items()
                          if key[0] != "spent" or key in lights}
         if clicked == -1:             # a subscription's own cell, lit by the pointer: no act
             clicked = None
@@ -5141,7 +5219,7 @@ def _subscriptions(cfg, keyboard, whose):
         elif (act == "enter" or clicked is not None) and (on in acts or here[0] == "row"):
             def signed(rows):     # a provider's only login is its usual one, listed or not
                 return [(name, account or config.DEFAULT_ACCOUNT) for name, _, _, account in rows]
-            before = signed(subs)
+            before, seen = signed(subs), clock.seen
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
             said = (acts[on]() if here[0] == "sub"
                     else config_add_provider(cfg, keyboard)) or ""
@@ -6277,12 +6355,39 @@ def for_selected(cfg, scope):
             else (NEW_SEATS, copy.deepcopy(cfg["defaults"]), ""))
 
 
-def defaults_mark(cfg, selected, model, column):
-    """Act on one of new seats' marks, `selected` being [defaults]: saved at once
-    (defaults_saved) and into `cfg` and `selected`, no open seat changing.  What to
-    say under the rows, or ""."""
+def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False,
+              refused=lambda cfg: "", shown=None):
+    """Space on `model`'s mark `column` (orch.role_mark's) on `c` and on `your runs` alike, the
+    one place deciding whose marks it flips: seat `session`'s (session_mark), the born row's
+    (born_mark) or new seats' (defaults_mark).  What `refused` says of `cfg` refuses it before
+    anything is applied, and of the config a seat's save reads again.  A pick applies what the
+    seat's page holds, `held`, first, as closing does, asking on `ask` (apply_held), what that
+    could not do refusing it, and flips the marks as drawn (held_over), `shown` where the page
+    drew others than `selected`: a model they use is taken out, one they do not put in, either
+    left as it is if so already; the orchestrator's own picks none.  What to say under the
+    rows, or ""."""
+    # A mark is made at once and never held for the close: holding one failed review four times
+    # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
+    # whether to drop it: "Keep marks instant".
+    if note := refused(cfg):
+        return note
+    drawn = held_over(cfg, shown or selected, held)
+    if held and (column or model != selected["orchestrator"]) and (
+            note := apply_held(cfg, (session, selected), held, ask, providers)):
+        return note
+    if session:
+        return session_mark(cfg, session, drawn, model, column, providers, ask, refused)
+    if born:
+        return born_mark(cfg, selected, model, column, providers)
+    return defaults_mark(cfg, selected, model, column, shown)
+
+
+def defaults_mark(cfg, selected, model, column, shown=None):
+    """Act on one of new seats' marks, `selected` being [defaults], flipped as `shown` draws
+    them (orch.role_mark): saved at once (defaults_saved) and into `cfg` and `selected`, no
+    open seat changing.  What to say under the rows, or ""."""
     # a new seat's crew is read as it is made (orch.default_crew), so no meter refuses one now
-    changed, note = orch.role_mark(cfg, selected, model, column, {})
+    changed, note = orch.role_mark(cfg, selected, model, column, {}, shown=shown)
     if note or changed == selected:
         return note
     return defaults_saved(cfg, selected, changed, copy.deepcopy(cfg))
@@ -6423,7 +6528,7 @@ def born_mark(cfg, selected, model, column, providers):
     return note
 
 
-def session_mark(cfg, name, selected, model, column, providers, ask=None):
+def session_mark(cfg, name, selected, model, column, providers, ask=None, refused=lambda cfg: ""):
     """Act on one of a session's marks, saving it to the session's record at once.
 
     `column` is 0 for the orchestrator and 1 for executes and 2 for reviews, as
@@ -6437,9 +6542,10 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
     screen; a spent model is not (orch._switch_plan). An executor or reviewer mark flips
     on the record as it stands (roles_saved): the role gains the model `selected` shows
     unmarked, or loses it. Either role may be left empty, and a flip leaving no
-    allowed pair is refused. A run launched afterwards reads the record as left
-    here; one already going keeps the groups its receipt saved. A refusal or a save that
-    fails leaves the record, and `selected`, alone. What to say under the rows, or "".
+    allowed pair is refused, and so is one `refused` refuses of the config as it then stands. A
+    run launched afterwards reads the record as left here; one already going keeps the groups
+    its receipt saved. A refusal or a save that fails leaves the record, and `selected`, alone.
+    What to say under the rows, or "".
     """
     if column == 0:
         note = orch.switch_orchestrator(cfg, name, model, providers,
@@ -6447,8 +6553,9 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None):
         if note == "":
             selected["orchestrator"] = model
         return note or ""
-    return roles_saved(cfg, name, selected, lambda record, now: orch.role_mark(
-        now, record, model, column, providers, shown=selected))
+    return roles_saved(cfg, name, selected, lambda record, now: (
+        (record, note) if (note := refused(now)) else orch.role_mark(
+            now, record, model, column, providers, shown=selected)))
 
 
 # A production project's feature switches are live data in the project, reached through the one
