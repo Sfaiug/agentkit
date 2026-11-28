@@ -35,9 +35,9 @@ func TestALandingRunsTheDeclaredSuiteOnce(t *testing.T) {
 func TestAPartOfTheSuitesCommandStaysInEveryRound(t *testing.T) {
 	for suite, part := range map[string]string{
 		"git ls-files --error-unmatch tests/test_api.py | xargs python3": "git ls-files --error-unmatch tests/test_api.py",
-		"sh check.sh 2>&1 --all":                                         "sh check.sh",
-		"cd server && npm test":                                          "cd server",
-		"scripts/test.sh 2>&1 | tee LOG":                                 "scripts/test.sh",
+		"sh check.sh 2>&1 --all":         "sh check.sh",
+		"cd server && npm test":          "cd server",
+		"scripts/test.sh 2>&1 | tee LOG": "scripts/test.sh",
 	} {
 		got := RoundCommands([]string{"a", part}, suite, true)
 		if want := []string{"a", part, suite + "  # once"}; !slices.Equal(got, want) {
