@@ -8,6 +8,9 @@ spent with the week unused, the page back at `BACK`:
 - at `BACK + GLIDE + SWEEP / 2`: its line says `100% left` and differs from the same line once
   the clock is past `BACK + GLIDE + SWEEP`, in its colours alone and inside its bar alone;
 - past that, the line is the one a page opened afresh on that home shows.
+If a fresh reading lands on login I at `BACK + GLIDE + SWEEP / 2` while the light is crossing,
+that draw keeps the light on the bar as the new glide begins, the line is still gliding without
+the light once `BACK + GLIDE + SWEEP` passes, and no second light crosses after the glide ends.
 
 Each moment is judged in a draw made with the clock held there (a reading of login II landing
 then), never a frame between.  Black-box on tests/test_key_a_spent_reset_lights_its_meter.py's
@@ -57,6 +60,30 @@ class SpentResetFillsItsMeter(unittest.TestCase):
         self.assertTrue(moved)
         self.assertLessEqual(moved, set(lights.bar(rest)))
         self.assertEqual(rest, self.afresh(home, term))
+
+    def test_a_fresh_reading_mid_sweep_keeps_the_light_crossing_and_finishes_the_glide(self):
+        home, term = self.spend(WEEK_REFILLED, "Claude I · 100% left", one=20)
+        mid_sweep = BACK + GLIDE + SWEEP / 2
+        lit = self.held(home, term, mid_sweep, 71, one=80)
+        after_sweep = self.held(home, term, BACK + GLIDE + SWEEP + 0.05, 72, one=80)
+        settled = self.held(home, term, mid_sweep + GLIDE + SWEEP / 2, 73, one=80)
+
+        self.assertIn("100% left", glides.CSI.sub("", lit))
+        still_100 = self.line(self.opened(self.home(100, 71)), "Claude I", colours=True)
+        cells, still = lights.drawn(lit), lights.drawn(still_100)
+        self.assertEqual([char for char, _ in cells], [char for char, _ in still])
+        moved = {n for n, (one, other) in enumerate(zip(cells, still)) if one != other}
+        self.assertTrue(moved)
+        self.assertLessEqual(moved, set(lights.bar(still_100)))
+
+        found = glides.FIRST.search(glides.CSI.sub("", after_sweep))
+        self.assertIsNotNone(found, after_sweep)
+        shown = int(found[2])
+        self.assertGreater(shown, 80)
+        self.assertLess(shown, 100)
+        self.assertEqual(after_sweep, self.line(self.opened(self.home(shown, 72)),
+                                                "Claude I", colours=True))
+        self.assertEqual(settled, self.afresh(home, term))
 
 
 if __name__ == "__main__":
