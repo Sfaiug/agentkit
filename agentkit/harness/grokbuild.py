@@ -304,6 +304,22 @@ def error(record, cwd, conversation):
     return result if isinstance(result, str) else ""
 
 
+def error_words(record, cwd, conversation):
+    """What Grok Build's StopFailure hook hands as `last_assistant_message` for `error`:
+    `Turn failed: ` before the recorded message (1.0.92), or `""` / `None` where `error` returns
+    those.
+
+    Shaped in the plugin rather than reading `error_details` in `hooks/seat-state.sh`: Claude
+    Code's StopFailure also defines an optional `error_details` apart from the
+    `last_assistant_message` its transcript records, and keeping each harness's hook form in its
+    own plugin leaves the shared hook and Go's copy harness-agnostic.
+    """
+    said = error(record, cwd, conversation)
+    if not said:
+        return said
+    return f"Turn failed: {said}".strip() if said.strip() else ""
+
+
 def opened(cwd, conversation):
     """Has Grok written that conversation down yet, where it keeps them?
 

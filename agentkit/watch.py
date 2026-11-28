@@ -1740,7 +1740,7 @@ def progress_output(harness, pane):
 def recorded_error(harness, name, words=False):
     """The error that seat's harness recorded as its conversation's last event, "" where it
     recorded none there, or None where it keeps no record to read, and only then is its screen.
-    With `words`, only the text it showed, without a kind it typed apart from it.
+    With `words`, what its failed-turn hook says of that error (`Harness.error_words`).
 
     A screen's last rows cannot tell a model's answer quoting an error from the harness's own
     notice, nor a wrapped error from two rows; the record the harness writes down can, since a

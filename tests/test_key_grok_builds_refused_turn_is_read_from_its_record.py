@@ -36,6 +36,9 @@ REFUSAL_FREE = ("API error (status 429 Too Many Requests): subscription:free-usa
 ASK_ERROR = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import harness; "
              "plugin = harness.load('grokbuild'); "
              "print(json.dumps(plugin.error({'cwd': sys.argv[2]}, sys.argv[2], sys.argv[3])))")
+ASK_ERROR_WORDS = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import harness; "
+                   "plugin = harness.load('grokbuild'); "
+                   "print(json.dumps(plugin.error_words({'cwd': sys.argv[2]}, sys.argv[2], sys.argv[3])))")
 ASK_FAILURE = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import harness; "
                "print(json.dumps(list(harness.load('grokbuild').failure(sys.argv[2]))))")
 
@@ -98,6 +101,11 @@ class GrokBuildsRefusedTurnIsReadFromItsRecord(unittest.TestCase):
 
     def plugin_error(self, cwd, session=SESSION):
         done = self.home.run(sys.executable, "-c", ASK_ERROR, str(REPO), str(cwd), session)
+        self.assertEqual(done.code, 0, done.err)
+        return json.loads(done.out)
+
+    def plugin_error_words(self, cwd, session=SESSION):
+        done = self.home.run(sys.executable, "-c", ASK_ERROR_WORDS, str(REPO), str(cwd), session)
         self.assertEqual(done.code, 0, done.err)
         return json.loads(done.out)
 
@@ -165,6 +173,26 @@ class GrokBuildsRefusedTurnIsReadFromItsRecord(unittest.TestCase):
                      "sessionUpdate": "turn_completed", "stop_reason": "end_turn"}}}
         write_updates(self.home, cwd, SESSION, [*refused_rows(), ended])
         self.assertEqual(self.plugin_error(cwd), "")
+
+    def test_plugin_error_words_matches_the_hooks_message(self):
+        cwd = self.home.path / "code" / "acme"
+        cwd.mkdir(parents=True)
+        # No updates.jsonl -> None.
+        self.assertIsNone(self.plugin_error_words(cwd))
+        # Refused and rate-limited turns carry the `Turn failed: ` prefix StopFailure sends.
+        write_updates(self.home, cwd, SESSION, refused_rows())
+        self.assertEqual(self.plugin_error_words(cwd), f"Turn failed: {REFUSAL_402}")
+        write_updates(self.home, cwd, SESSION, rate_limited_rows())
+        self.assertEqual(self.plugin_error_words(cwd), f"Turn failed: {REFUSAL_FREE}")
+        # Trailing whitespace is stripped to match the hook's words; whitespace-only is "".
+        verbatim = "API error (status 400 Bad Request): malformed request  \n"
+        write_updates(self.home, cwd, SESSION, refused_rows(verbatim, http_status=400))
+        self.assertEqual(self.plugin_error_words(cwd), f"Turn failed: {verbatim.rstrip()}")
+        write_updates(self.home, cwd, SESSION, refused_rows("   \n", http_status=400))
+        self.assertEqual(self.plugin_error_words(cwd), "")
+        # Cleared by a newer prompt -> "".
+        write_updates(self.home, cwd, SESSION, [*refused_rows(), user_row("try again")])
+        self.assertEqual(self.plugin_error_words(cwd), "")
 
     def test_manifest_reads_both_refusals_as_spent(self):
         self.assertEqual(self.plugin_failure("API error (status 402 Payment Required): declined"),

@@ -943,8 +943,9 @@ class Harness:
         return hook(record, cwd, conversation) if hook else None
 
     def error_words(self, record, cwd, conversation):
-        """`error`'s text alone, without a kind it typed apart from it: all of `error` where it
-        types none apart."""
+        """What the harness's failed-turn hook says of `error` -- `error`'s text alone without a
+        kind typed apart from it, or with the prefix its hook puts on it -- so `watch.hook_look`
+        can compare the record against the hook fact's text.  All of `error` by default."""
         hook = self._hook("error_words")
         return hook(record, cwd, conversation) if hook else self.error(record, cwd, conversation)
 
