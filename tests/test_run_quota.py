@@ -726,7 +726,7 @@ class QuotaDry(unittest.TestCase):
         self.assertEqual(turns.try_again_at("\x1b[1mTry again at 2026-11-30T00:00:00Z\x1b[0m"),
                          1795996800.0)
         for unread in ("Usage reset at 2:00 PM.", "Usage resets at 2:00 PM.",
-                       "Usage reset at 2026-11-30T00:00:00Z."):
+                       "Usage reset at 2026-11-30T00:00:00Z.", "Presets at 2026-11-30T00:00:00Z."):
             self.assertIsNone(turns.try_again_at(unread), unread)
 
     # --- (c): a reset held is never spent for a refused worker ------------------------------

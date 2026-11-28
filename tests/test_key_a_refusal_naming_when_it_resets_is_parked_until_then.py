@@ -47,20 +47,20 @@ class ARefusalNamingWhenItResetsIsParkedUntilThen(unittest.TestCase):
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
+        self.now = int(time.time())
+        self.reset = self.now + 2 * 86400
 
-    def after_tick(self, message, now):
+    def after_tick(self, message):
         akconfig.write(self.home, ["grok"])
         fakeadapter.install(self.home, grokbuild="pass")
         self.home.write(".agentkit/state/usage.json", {
-            "fetched_at": now, "reset_checked_at": now,
+            "fetched_at": self.now, "reset_checked_at": self.now,
             "providers": {"xai": {"provider": "xai", "meters": [], "none": True,
                                   "none_reason": "no meter", "resets": 0}}})
         seat = Seat(self.home, "acme", model="grok", screen="grok-prompt-pane.txt",
-                    record={"conversation": SESSION, "launched": now - 600})
-        path = (self.home.path / ".grok/sessions" / quote(str(seat.cwd), safe="")
-                / SESSION / "updates.jsonl")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps(r) + "\n" for r in rate_limited_rows(message)), "utf-8")
+                    record={"conversation": SESSION, "launched": self.now - 600})
+        self.home.write(f".grok/sessions/{quote(str(seat.cwd), safe='')}/{SESSION}/updates.jsonl",
+                        "".join(json.dumps(r) + "\n" for r in rate_limited_rows(message)))
         tick = self.home.tick()
         self.assertEqual(tick.code, 0, tick.out + tick.err)
         shown = self.home.ak("usage", "--json")
@@ -68,20 +68,16 @@ class ARefusalNamingWhenItResetsIsParkedUntilThen(unittest.TestCase):
         return json.loads(shown.out)["providers"]["xai"]
 
     def test_refusal_naming_reset_moment_parks_login_until_that_moment(self):
-        now = int(time.time())
-        reset = now + 2 * 86400
-        iso = datetime.fromtimestamp(reset, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        xai = self.after_tick(f"{REFUSAL} Usage resets at {iso}.", now)
+        iso = datetime.fromtimestamp(self.reset, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        xai = self.after_tick(f"{REFUSAL} Usage resets at {iso}.")
         self.assertIs(xai["exhausted"], True, xai)
-        self.assertEqual(xai.get("exhausted_until"), reset, xai)
+        self.assertEqual(xai.get("exhausted_until"), self.reset, xai)
 
     def test_refusal_without_reset_moment_parks_login_not_until_that_moment(self):
-        now = int(time.time())
-        reset = now + 2 * 86400
-        xai = self.after_tick(REFUSAL, now)
+        xai = self.after_tick(REFUSAL)
         self.assertIs(xai["exhausted"], True, xai)
         self.assertIsNotNone(xai.get("exhausted_until"), xai)
-        self.assertLess(xai["exhausted_until"], reset, xai)
+        self.assertLess(xai["exhausted_until"], self.reset, xai)
 
 
 if __name__ == "__main__":
