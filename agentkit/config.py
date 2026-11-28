@@ -1505,9 +1505,10 @@ def efforts_of(entry):
 
 def _worded(efforts):
     """A seat record's `efforts` without a build or review effort that is no word (a hand-edited
-    null), as it is read (_validate_session) and as its efforts are changed (change_efforts): that
-    role follows the effort, as one never set does.  Any other shape is handed back as it is, an
-    effort that is no word too, for _validate_session to refuse: every writer reads the effort."""
+    null), as it is read (_validate_session) and as its efforts are changed (change_efforts,
+    update_session's `change`): that role follows the effort, as one never set does.  Any other
+    shape is handed back as it is, an effort that is no word too, for _validate_session to
+    refuse: every writer reads the effort."""
     if not isinstance(efforts, dict):
         return efforts
     return {model: {key: word for key, word in held.items() if isinstance(word, str)
@@ -2064,7 +2065,9 @@ def update_session(name, change=None, /, **fields):
         data = _read_json(path)
         if not isinstance(data, dict) or "renamed" in data:
             return None
-        fields = change(data) if change else fields
+        if change:      # of its efforts as a read takes them, as change_efforts changes them
+            fields = change(data | {"efforts": _worded(data["efforts"])} if "efforts" in data
+                            else data)
         if all(data.get(key) == value and (key != "repo" or key in data)
                for key, value in fields.items()):
             return data

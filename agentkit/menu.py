@@ -3626,15 +3626,16 @@ def your_runs_screen(cfg, session, selected, held, providers):
     click or the pointer onto one, the pointer off them putting it out; the page follows it no
     further than it must (matrix_page), but to the team line on the first row and the note on
     the last, at any size, and one too short for any of their lines keeps its header, as `p`'s
-    note keeps its start.  Space, or a click on its mark, on a builder's or a reviewer's row
-    does what Space does on its model's mark for that role on `c` (flip_mark), `providers`
-    being `c`'s, the way the page's mark says, over config.toml and the marks as the key comes:
-    a model config.toml then offers no more, or holds off (matrix.off), or as the save reads it,
-    is refused naming it, nothing applied, and one marked so since is left so.  Once
-    taken, the page counts for the team as it now is, the history read once, and the highlight
-    stays on the model: on its row in use where it runs at another effort, else on its row,
-    kept though no task or use holds it.  `p` opens the company list; Esc goes back.  Its config is held as `c` holds its
-    own (holding), and what was held before is held again after."""
+    note keeps its start.  Space, or a click on its mark, on a row of any role does what Space
+    does on its model's mark for that role on `c` (flip_mark), a seat's move asked under the
+    tables, `providers` being `c`'s, the way the page's mark says, over config.toml and the
+    marks as the key comes: a model config.toml then offers no more, or holds off (matrix.off),
+    or as the save reads it, is refused naming it, nothing applied, and one marked so since is
+    left so.  Once taken, the page counts for the team as it now is, the history read once,
+    and the highlight stays on the model: on its row in use where it runs at another effort,
+    else on its row, kept though no task or use holds it.  `p` opens the company list; Esc goes
+    back.  Its config is held as `c` holds its own (holding), and what was held before is held
+    again after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3700,9 +3701,8 @@ def _your_runs(cfg, session, selected, held, providers):
         if act == "p":
             clock.forget()
             note = company_list(cfg, title)
-        # orch.role_mark numbers the roles in own.ROLES' order; an orchestrator's mark, which
-        # moves the seat, is not built here
-        if act == "space" and (column := own.ROLES.index(here[0])):
+        if act == "space":
+            column = own.ROLES.index(here[0])       # orch.role_mark numbers them in this order
             row = mine[here[0]][here[1]]
             name, shown = row["name"], own.named(cfg, {**row, "effort": None})
 
@@ -4185,14 +4185,15 @@ def restart_asked(cfg, name, model, ask, effort=None):
         MOVE_MEANS[kept], "Restart"))
 
 
-def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
+def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, refused=None):
     """`orch.switch_orchestrator` run off the drawing thread so its card (`restart_asked`) and
     its wait (`waited`) both stay on the drawing thread: hides the two-thread handoff so one
     switch runs as before, the card is answered False if anything ends it without an answer so
     the worker never hangs, and the wait runs with `back=False` once `Restart` is picked."""
     card = restart_asked(cfg, name, model, ask, effort)
     if not card:
-        return orch.switch_orchestrator(cfg, name, model, providers=providers, effort=effort)
+        return orch.switch_orchestrator(cfg, name, model, providers=providers, effort=effort,
+                                        refused=refused)
     ready, answered = threading.Event(), threading.Event()
     asked, reply, started, done = [], [False], [], []
 
@@ -4206,7 +4207,7 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
         started.append(True)
         try:
             return orch.switch_orchestrator(cfg, name, model, providers=providers, asked=bridge,
-                                            effort=effort)
+                                            effort=effort, refused=refused)
         finally:
             done.append(True)
             ready.set()
@@ -6474,16 +6475,17 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     seat's page holds, `held`, first, as closing does, asking on `ask` (apply_held), what that
     could not do refusing it, and flips the marks as drawn (held_over), `shown` where the page
     drew others than `selected`: a model they use is taken out, one they do not put in, either
-    left as it is if so already; the orchestrator's own picks none.  What to say under the
-    rows, or ""."""
+    left as it is if so already; on the orchestrator they draw, or the one in use now, it does
+    nothing and says nothing.  What to say under the rows, or ""."""
     # A mark is made at once and never held for the close: holding one failed review four times
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
     # whether to drop it: "Keep marks instant".
     if note := refused(cfg):
         return note
     drawn = held_over(cfg, shown or selected, held)
-    if held and (column or model != selected["orchestrator"]) and (
-            note := apply_held(cfg, (session, selected), held, ask, providers)):
+    if not column and model in (drawn["orchestrator"], selected["orchestrator"]):
+        return ""
+    if held and (note := apply_held(cfg, (session, selected), held, ask, providers)):
         return note
     if session:
         return session_mark(cfg, session, drawn, model, column, providers, ask, refused)
@@ -6649,16 +6651,17 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None, refuse
     ask me to confirm. As this restarts the session. for exec and review should be instant."
     A harness that is not installed or not logged in is refused in one line before any
     question with the seat as it was, and so is a record naming a model removed on this
-    screen; a spent model is not (orch._switch_plan). An executor or reviewer mark flips
-    on the record as it stands (roles_saved): the role gains the model `selected` shows
-    unmarked, or loses it. Either role may be left empty, and a flip leaving no
-    allowed pair is refused, and so is one `refused` refuses of the config as it then stands. A
-    run launched afterwards reads the record as left here; one already going keeps the groups
-    its receipt saved. A refusal or a save that fails leaves the record, and `selected`, alone.
-    What to say under the rows, or "".
+    screen; a spent model is not (orch._switch_plan); one `refused` refuses of config.toml as
+    it stands once `Restart` is picked, or as the record would take it, is refused then. An
+    executor or reviewer mark flips on the record as it stands (roles_saved): the role gains
+    the model `selected` shows unmarked, or loses it. Either role may be left empty, and a flip
+    leaving no allowed pair is refused, and so is one `refused` refuses of the config as it then
+    stands. A run launched afterwards reads the record as left here; one already going keeps
+    the groups its receipt saved. A refusal or a save that fails leaves the record, and
+    `selected`, alone.  What to say under the rows, or "".
     """
     if column == 0:
-        note = switch_waited(cfg, name, model, providers=providers, ask=ask)
+        note = switch_waited(cfg, name, model, providers=providers, ask=ask, refused=refused)
         if note == "":
             selected["orchestrator"] = model
         return note or ""

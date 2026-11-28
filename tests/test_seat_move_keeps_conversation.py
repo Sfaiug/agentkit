@@ -202,10 +202,11 @@ class SeatMove(Sandbox):
 
         update = config.update_session
 
-        def saved_meanwhile(name, **fields):    # a build effort saved as the move writes its own
-            if fields.get("orchestrator") == "fable":
+        def saved_meanwhile(name, change=None, /, **fields):    # a build effort saved once the
+            written = update(name, change, **fields)            # move has written its own
+            if change and (written or {}).get("orchestrator") == "fable":
                 menu.efforts_saved(self.cfg, name, None, [("fable", "exec_effort", "low")])
-            return update(name, **fields)
+            return written
         with patch.object(config, "update_session", side_effect=saved_meanwhile):
             self.assertIn("tmux refused", self.move("fable", effort="max"))
         self.assertEqual(self.record()["efforts"]["fable"],

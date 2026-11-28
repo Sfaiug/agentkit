@@ -4572,8 +4572,6 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
     pair: set where the groups `shown` (`selected` where None) leave it off, else taken off.
     Either group may be left empty: with no executor the orchestrator builds everything."""
     if column == 0:
-        if selected["orchestrator"] == name:
-            return selected, ""
         return role_groups(cfg, selected, providers, orchestrator=name)
     role = "workers" if column == 1 else "reviewers"
     group, drawn = (one["workers"] if column == 1 else one.get("reviewers", one["workers"])
@@ -4733,29 +4731,45 @@ def switch_lines(cfg, name, model, effort=None):
              "pane": pane} for key in keys]
 
 
-def take_efforts(cfg, name, model, effort):
-    """`model`'s efforts in that seat's record as a move onto it runs them, at `effort` where
-    given (config.orchestrating_at), its entry's where the record holds none (config.own_efforts):
-    written ahead of the move's fields, which then give it none, in one hold of the record's lock
-    so nothing saved meanwhile counts as the move's.  Each model the seat runs is held first at
-    the efforts it runs at, so a config saved while the move waits moves none, and one the move
-    gives back keeps them.  (before, after): its efforts as the seat ran them, None for one it ran
-    not, and as written, for effort_back."""
+def withdrawn(refused):
+    """What `refused` says of config.toml as it stands now, or why it will not load."""
+    try:
+        return refused(config.load()) if refused else ""
+    except (config.Error, OSError) as exc:
+        return _one_line(exc)
+
+
+class Withdrawn(config.Error):
+    """A move whose record `refused` refused to take (take_move): its line, said as it is."""
+
+
+def take_move(cfg, name, model, effort, chosen, refused=None):
+    """Seat `name`'s record taking a move onto `model`: the fields `chosen`, and `model`'s
+    efforts as the move runs them, at `effort` where given (config.orchestrating_at), its
+    entry's where the record holds none (config.own_efforts), in one hold of the record's lock
+    that judges the move first (withdrawn), so no question, launch's making or wait for the
+    lock hides a model another window took out or switched off: Withdrawn says so, nothing
+    written.  Each model the seat runs is held at the efforts it runs at, so a config saved
+    while the move waits moves none, and one the move gives back keeps them.  (before, after):
+    its efforts as the seat ran them, None for one it ran not, and as written, for
+    effort_back."""
     taken = []
 
     def take(data):
+        if note := withdrawn(refused):
+            raise Withdrawn(note)
         held = config.own_efforts(cfg["models"], name, data)
         moved = config.own_efforts(cfg["models"], name, {**held, "orchestrator": model})
         efforts = (moved.get("efforts") if effort is None
                    else config.orchestrating_at(cfg["models"], moved, model, effort))
         taken[:] = [(held.get("efforts") or {}).get(model), (efforts or {}).get(model)]
-        return efforts
-    config.change_efforts(name, take)
+        return {**chosen, "efforts": efforts}
+    config.update_session(name, take)
     return taken
 
 
 def effort_back(cfg, name, model, before, after):
-    """`model`'s efforts in that seat's record back at `before` from `after` (take_efforts), a
+    """`model`'s efforts in that seat's record back at `before` from `after` (take_move), a
     move having failed, so an entry it gave the model goes and its config's apply again.  Where a
     step since changed them, it keeps its own and only the move's orchestrator effort goes back,
     to the one it ran at before; every other model stays as it stands."""
@@ -4772,7 +4786,7 @@ def effort_back(cfg, name, model, before, after):
     config.change_efforts(name, back)
 
 
-def switch_in_place(cfg, name, chosen, effort):
+def switch_in_place(cfg, name, chosen, effort, refused=None):
     """Move that seat to the record fields `chosen` name -- its orchestrator, and the account
     of another provider -- at `effort` where given, by owing its harness the lines
     `switch_lines` gives (`watch.owe_line`), a turn its usage cut off told to go on after them,
@@ -4780,7 +4794,8 @@ def switch_in_place(cfg, name, chosen, effort):
     The record takes the move first, those fields and the effort, put back where it or the
     lines cannot be written, so a refused move is left to make again; the harness's next answer
     puts it back where it refused a line (`watch.follow_model`).  What to say under the rows, or ""; None
-    where the seat, as it stands under its lock, must restart for the move."""
+    where the seat, as it stands under its lock, must restart for the move, and what
+    `refused` says as the record would take it (take_move) where it refuses it."""
     from . import notify, watch   # here, not at the top: both import this module
     model = chosen["orchestrator"]
     try:    # in one hold, so no look follows the old model's last answer back meanwhile
@@ -4799,15 +4814,18 @@ def switch_in_place(cfg, name, chosen, effort):
                 lines.append({"line": watch.ACCOUNT_LINE})
             taken = []
             try:
-                taken = take_efforts(cfg, name, model, effort)
-                config.update_session(name, **chosen)
+                taken = take_move(cfg, name, model, effort, chosen, refused)
                 watch.owe_line(name, None, *lines)
+            except Withdrawn:
+                raise       # nothing written, so nothing to put back
             except (config.Error, OSError):
                 if taken:
                     effort_back(cfg, name, model, *taken)
                 config.update_session(name, **{key: record.get(key) for key in chosen})
                 raise
             watch.seat_write(name, usage_wait=None)
+    except Withdrawn as exc:
+        return str(exc)
     except (config.Error, OSError) as exc:
         return f"session: {_one_line(exc)}"
     watch.move_behind(name)
@@ -4817,7 +4835,8 @@ def switch_in_place(cfg, name, chosen, effort):
     return ""
 
 
-def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None):
+def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None,
+                        refused=None):
     """Move the open seat to another orchestrator at once, under the same name: inside its
     running harness where that takes lines for it (`switch_lines`), asking nothing; else by a
     restart.
@@ -4845,9 +4864,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     False, the seat left as it was.  Given `effort`, `model` runs its orchestrator at it, and the
     seat moves as a move does even on its own model; the record takes it as the launch does
     and gives it back where that launch fails, so it holds the effort the last launch ran at.
+    What `refused` says of config.toml read again (withdrawn) refuses the move once `asked`
+    answers, before anything else can fail, and as the record would take it (take_move).
     """
     from . import watch   # here, not at the top: watch imports this module
-    taken = []    # `model`'s efforts as the hold's own write found and wrote them (take_efforts)
+    taken = []    # `model`'s efforts as the move's own write found and wrote them (take_move)
 
     def given_back():
         """`model`'s efforts back as `taken` holds them, the launch having failed (effort_back)."""
@@ -4861,7 +4882,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     tried = []
 
     def within_provider():
-        tried.append(switch_in_place(cfg, name, {"orchestrator": model}, effort))
+        tried.append(switch_in_place(cfg, name, {"orchestrator": model}, effort, refused))
         return tried[0]
 
     note, account = _switch_plan(cfg, name, model, providers, effort, in_place=within_provider)
@@ -4884,7 +4905,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         moved = True          # its model is gone: no provider to stay home on
     homed = {"account": account, "home_account": account} if moved else {}
     if not tried or moved:
-        note = switch_in_place(cfg, name, {"orchestrator": model, **homed}, effort)
+        note = switch_in_place(cfg, name, {"orchestrator": model, **homed}, effort, refused)
         if note is not None:
             return note
     new_harness = config.model(cfg, model)["harness"]
@@ -4896,6 +4917,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     kept = owned if old_harness == new_harness and resumable(record, cfg=cfg) else None
     if asked and not asked(bool(kept)):
         return None
+    if note := withdrawn(refused):    # the question may have been up a while
+        return note
     # Its screen and hooks as they are now: a recorded reading can be a prompt or a draft behind.
     # Read, kept and respawned at one pane, its harness's, whichever window the owner selects.
     session = find(name)
@@ -4953,12 +4976,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # look before it would follow the old model's last answer back (watch.follow_model).
         with watch.announcing(name):
             try:
-                taken[:] = take_efforts(cfg, name, model, effort)
-                config.update_session(name, **chosen)
-            except OSError as exc:
+                taken[:] = take_move(cfg, name, model, effort, chosen, refused)
+            except (Withdrawn, OSError) as exc:
                 given_back()
                 unhanded(handed, before)
-                return f"session: {_one_line(exc)}"
+                return str(exc) if isinstance(exc, Withdrawn) else f"session: {_one_line(exc)}"
             try:
                 launch(name, model, cwd, cmd, conversation, session, line=opens_on)
                 failed = None
