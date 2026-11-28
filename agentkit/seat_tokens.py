@@ -115,8 +115,7 @@ def read(since, until):
                 if (not isinstance(was, dict)
                         or not (adapter := _utf8(was.get("harness")))
                         or not (prior := _utf8(was.get("conversation")))
-                        or any(was.get(field) is not None and _utf8(was[field]) is None
-                               for field in ("account", "cwd", "transcript"))):
+                        or (was.get("account") is not None and _utf8(was["account"]) is None)):
                     continue
                 was_record = {**then, **was}
                 try:

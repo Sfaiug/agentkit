@@ -75,12 +75,14 @@ class ASwitchedSeatsPriorConversationIsCounted(unittest.TestCase):
             "echo": {"harness": "echo", "model": "echo-1", "provider": "p"},
         })
 
-        # acme: Claude (login "second", main + subagent) switched to Codex before any tick.
-        acme = Seat(home, "acme", model="astra", alive=False, record={
+        # acme: Claude (login "second", main + subagent, POSIX non-UTF-8 checkout name) switched
+        # to Codex before any tick.
+        acme_cwd = home.path / "code" / os.fsdecode(b"acme-\xff")
+        acme = Seat(home, "acme", model="astra", alive=False, cwd=acme_cwd, record={
             "repo": str(home.path / "code/acme"), "account": "default",
             "conversation": "conv-codex-new",
             "left": [{"harness": "claude", "conversation": CLAUDE_OLD,
-                      "account": "second", "cwd": str(home.path / "code/acme")}],
+                      "account": "second", "cwd": str(acme_cwd)}],
         })
         cls.acme_main = claude_path(home, acme.cwd, CLAUDE_OLD, account="second")
         append(cls.acme_main, said("msg-main", T0 + 1, 60, 0, 0, 40, model="argon-2"))
