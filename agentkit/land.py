@@ -30,8 +30,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import (config, gitcall, looks_alone, prompts, record, suite_times, transitions, turns,
-               update, versions)
+from . import config, gitcall, prompts, record, suite_times, transitions, turns, update, versions
 
 KEEP = 24 * 3600    # a recorded tree older than a day lands through its own suite again
 CHECKED = 60        # a pass shorter than a minute checked nothing: it says nothing of the pace
@@ -719,7 +718,13 @@ def check_line(turn, log=lambda _: None):
         # Checks may return after their first group; no saved red waits for that walk to reach it.
         wake = waking.enter_context(_waking(turn, log))
         target, prefix, tip_green = None, [], set()    # the pieces the tip passed on this pass
-        looks = set()   # the members of looks alone (`looks_alone`): first place, own verdicts
+        # In the line's order, and no member lands ahead of the suite: whatever files a change
+        # names, only the whole suite's verdict on its stack lands it, as a path's suffix does not
+        # say what a product does with a file (a stylesheet can hide a login control, prose can
+        # be what a project's assistant answers members from).  Owner, 13 Nov 2026: "Money,
+        # login, member data, e-mails and database changes must never break: always fully tested
+        # before going live."; 28 Nov 2026, of a lane that landed such changes on their chosen
+        # tests: "Remove the lane (Recommended)".
         members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
         for index, (directory, state) in enumerate(members):
             with record.recovery_lock(directory):
@@ -743,34 +748,6 @@ def check_line(turn, log=lambda _: None):
                 run.fetch(repo, "origin", "--prune", check=True)
                 tip = run.git(repo, "rev-parse", f"{upstream}^{{commit}}")
                 target = tip, run.git(repo, "rev-parse", f"{tip}^{{tree}}")
-                # Changes of looks alone go behind the deliveries, ahead of every member
-                # waiting for its verdict: each gets its own (`_looks`) before any suite starts.
-                # That runs only the tests a change brings and its task's `# once` commands, so a
-                # member is one only where its review's record holds `chosen_passed`, set only by
-                # `roundloop._review` when that PASS itself ran its chosen tests green (owner,
-                # 13 Nov 2026: "always fully tested before going live").  No commit is asked
-                # about in `history.checks`: once ak rebases a change after PASS keeping its
-                # review (`integrate`, `deliver.land_from_line`), `head_sha` is the new commit
-                # while the `chosen` row sits under the old one -- measured on 27 Nov 2026 in
-                # logs of runs whose chosen tests ended green, 33 of 66 and 48 of 109 on two
-                # busy projects (3 of 31 on two quiet ones) were rebased right after their PASS.
-                # Every rebase keeping a review copies its record whole, while a fresh review
-                # replaces it and `pending_review` drops it, and a PASS without review never
-                # sets it.
-                ready = {saved["review"]["head_sha"]: member for member, saved in members[index:]
-                         if saved.get("state") == "waiting" and not record.process_active(saved)
-                         and (saved.get("review") or {}).get("verdict") == "PASS"
-                         and saved["review"].get("chosen_passed")
-                         and not {"land", "fix"} & saved["waiting_on"].keys()}
-                # a head from a clone of its own is fetched as it is asked about: only on a
-                # target that lets any change of looks alone through
-                states = dict(members)
-                looks = {ready[head] for head in looks_alone.changes(repo, tip, (
-                    head for head, member in ready.items()
-                    if not _member_commit(repo, states[member], head)[0]))}
-                members[index:] = sorted(members[index:], key=lambda member: (
-                    not green_delivery(member[1]["waiting_on"]), member[0] not in looks))
-                directory, state = members[index]
             tip, target_tree = target
             root, red = _red(turn, target_tree)
             name = over = None
@@ -811,13 +788,11 @@ def check_line(turn, log=lambda _: None):
                     continue
             verdict = {key: state["waiting_on"][key] for key in ("land", "fix")
                        if key in state["waiting_on"]}
-            if directory in looks and not name:
-                verdict = _looks(directory, state, repo, tip, prefix, log)
             checked = not verdict
             if checked:
                 if any(saved["waiting_on"].get("looks") for _, saved in prefix):
-                    # no suite stands on one before it is on the target, whose tip answers for
-                    # its red: its delivery starts the next pass (`deliver.land_from_line`)
+                    # a verdict of looks alone an older lander saved: no suite stands on a tree
+                    # none passed, and its delivery rejoins the line (`deliver.land_from_line`)
                     return
                 if (state.get("review") or {}).get("verdict") != "PASS":
                     continue
@@ -1306,46 +1281,6 @@ def _check_tree(directory, state, scratch, tree, checks, log, suite, over=()):
         return {}
     return {"land": tree, **red} if ok or "over" in red else {"fix": {
         "line": prompts.first_failure(text), "log": str(log_path), **red}, "parts": parts}
-
-
-def _looks(directory, state, repo, tip, prefix, log):
-    """The verdict of its own a change of looks alone (`looks_alone`) gets at a pass's start,
-    before any suite, so no whole run is under way when it lands: stacked on the target's `tip`
-    and the deliveries ahead of it, `prefix`, as they land, and of looks alone there too, on
-    what it lands on, the tests it brings run by name with the target's suite line, as a round
-    runs them, then its task's `# once` commands, never a whole suite, then `land` with
-    `looks`, or a red of its own after them; {} where anything else stands in its way or a test
-    it brings fails, and the pass checks it as any, so the whole suite blames it or clears it."""
-    from . import roundloop, run
-    upstream = _upstream(state)
-    with ExitStack() as opened:
-        top = tip
-        for member, saved in [*prefix, (directory, state)]:
-            below = top
-            scratch, text = _stack_member(repo, saved, top, upstream, opened)
-            if text:
-                return {}
-            top, tree = (run.git(scratch, "rev-parse", ref) for ref in ("HEAD", "HEAD^{tree}"))
-            if member != directory and tree != saved["waiting_on"]["land"]:
-                return {}
-        tests = looks_alone.changes(scratch, below, [top]).get(top)
-        if (tests is None or _pr_moved(state, {})
-                or roundloop.rules_check(SimpleNamespace(wt=scratch, base_sha=tip, scratch=False))):
-            return {}
-        suite = gitcall.declared_suite(scratch, ref=tip)
-        if tests and not _check(directory, state, scratch, [suite],
-                                directory / f"lander-{tree}-tests.log", log, shard="1/1",
-                                only=tests)[0]:
-            return {}
-        whole = {suite, gitcall.declared(scratch, "tests")}
-        checks = [cmd for cmd in _landing_checks(directory, state, scratch, tip)
-                  if cmd not in whole]
-        answer = (_check_tree(directory, state, scratch, tree, checks, log, None) if checks
-                  else {"land": tree})
-    answer.pop("parts", None)
-    return answer and {**answer, "after": {member.name: saved["waiting_on"]["land"]
-                                           for member, saved in prefix},
-                       **({"looks": True} if "land" in answer else {})}
 
 
 def _waits_for_company(turn, held, stacks, checks, suite, log):

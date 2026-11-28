@@ -130,6 +130,13 @@ def max_runs(name, cfg=None):
     return table.get("max_runs") if isinstance(table, dict) else None
 
 
+def hours(name, until, count):
+    """`name`'s `count` hours of readings ending at `until` (readings.hours), this one's those
+    `check` kept as the home's."""
+    return readings.hours(socket.gethostname() if name == HERE else name, until, count,
+                          home=name == HERE)
+
+
 def known():
     """Every machine ak may use, this one first, as the ticks found it: each listed, so the
     tick asks each what it is."""

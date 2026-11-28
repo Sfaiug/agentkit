@@ -914,11 +914,17 @@ def _rule(entry, path):
 
     def marks(key):
         return tuple(str(m).lower() for m in entry.get(key) or ())
+    if entry.get("whole") and not entry.get("rows"):
+        raise config.Error(f"{path}: a [[rule]] with whole = true needs rows")
     return {"id": str(entry.get("id") or entry["state"]), "state": entry["state"],
             "lines": max(1, int(entry.get("lines", 8))), "all": marks("all"),
             "any": marks("any"), "none": marks("none"), "row": _pattern(entry.get("row"), path),
             # one pattern over the window's rows as drawn, read together: a frame no row alone is
             "rows": _pattern(entry.get("rows"), path, re.M),
+            # that pattern reads every content row of the capture, not the `lines` of its tail:
+            # what a harness draws without a cap, a queue or a composer, can push the row it
+            # starts on above any tail; nothing else of the rule reads past the tail
+            "whole": bool(entry.get("whole")),
             "raw_rows": _pattern(entry.get("raw_rows"), path, re.M),
             "newest": _pattern(entry.get("newest"), path), "chrome": bool(entry.get("at_composer")),
             "picker": bool(entry.get("picker")),
@@ -1377,7 +1383,8 @@ def forget(session, *, resolve=True, acknowledge=True, opening=False, notice=Non
                 notify.clear(name)
             _write_state(state)
     except (config.Error, OSError, ValueError) as exc:
-        print(f"WARN could not clear the stall record of {session}: {exc}", file=sys.stderr)
+        if not terminal_mod.taken():
+            print(f"WARN could not clear the stall record of {session}: {exc}", file=sys.stderr)
 
 
 def seat_model(cfg, name):
@@ -2089,12 +2096,12 @@ def screen_rule(harness, pane):
     dialog rules before its working rules, its draft rule before its prompt rule, and its
     at-the-prompt rule last: a TUI still draws the composer it drew when the turn ended while
     the next turn is running.  Only the bottom of the pane is read, its last PANE_LINES rows and
-    above them only a composer the harness always draws whole, never the scrolled viewport,
-    and a dialog rule has to name the pair of controls a real dialog shows, so transcript text
-    quoting a prompt cannot fake one.  A composer whose only content is dim -- a suggestion or
-    placeholder -- is empty; one holding bright text is a draft.  The draft and suggestion
-    rules are read out of the manifest like every other rule: their `lines` bound the window,
-    their `none` marks skip them (a turn in flight owns the composer), and `at_composer`
+    above them only a composer the harness always draws whole and a `whole` rule's `rows`, never
+    the scrolled viewport, and a dialog rule has to name the pair of controls a real dialog shows,
+    so transcript text quoting a prompt cannot fake one.  A composer whose only content is dim --
+    a suggestion or placeholder -- is empty; one holding bright text is a draft.  The draft and
+    suggestion rules are read out of the manifest like every other rule: their `lines` bound the
+    window, their `none` marks skip them (a turn in flight owns the composer), and `at_composer`
     keeps them at the composer -- only the bottom-most prompt-marked line counts where the
     line right under it and the pane's last line are chrome, one with its own rule right
     under it first, so a transcript echoing a past turn above newer output can never read as
@@ -2157,6 +2164,12 @@ def screen_rule(harness, pane):
         # indented controls are not a reply's rows quoting them
         together = "\n".join(strip_sgr(raw).rstrip() for raw in raws)
         low = together.lower()
+        # a `whole` rule's rows read every content row of the capture this was handed, as drawn,
+        # and bind it before anything else of it is read, a composer rule's too
+        read = rule["rows"] and rule["rows"].search("\n".join(
+            strip_sgr(raw).rstrip() for raw in _content_rows(pane)) if rule["whole"] else together)
+        if rule["whole"] and not read:
+            continue
         if rule["id"] in ("prompt.draft", "prompt.suggestion"):
             if rule["none"] and any(mark in low for mark in rule["none"]):
                 continue
@@ -2235,14 +2248,16 @@ def screen_rule(harness, pane):
                 or (rule["any"] and not any(mark in low for mark in rule["any"]))
                 or (rule["none"] and any(mark in low for mark in rule["none"]))
                 or (rule["row"] and not drawn)
-                or (rule["rows"] and not rule["rows"].search(together))
+                or (rule["rows"] and not read)
                 or (rule["raw_rows"] and not rule["raw_rows"].search("\n".join(raws)))
                 or (rule["newest"] and not rule["newest"].search(newest))
                 or (rule["chrome"] and not chrome_line(chrome, lines[-1]))):
             continue
         marks = rule["all"] + rule["any"]
-        evidence = next((line for line in reversed(region)
-                         if any(mark in line.lower() for mark in marks)), (drawn or [newest])[-1])
+        # what a `whole` rule read above the tail nothing else names: the first row it matched
+        evidence = read.group().split("\n", 1)[0].strip() if rule["whole"] else next(
+            (line for line in reversed(region) if any(mark in line.lower() for mark in marks)),
+            (drawn or [newest])[-1])
         if rule["state"] == "draft" and (chrome["draft"] or rule["chrome"]):
             # the chrome or a row told the draft apart, but the owner reads its words: what the
             # composer the rule reads at or the manifest finds holds, read as a typed line's
@@ -2361,7 +2376,8 @@ def seat_write(name, **fields):
         with seat_lock(name):
             return _seat_put(name, seat_read(name), fields)
     except (OSError, config.Error) as exc:
-        print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
+        if not terminal_mod.taken():
+            print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
         return {}
 
 
@@ -2431,7 +2447,8 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None):
         found = observed(name, harness, pane, previous, at)
     except config.Error as exc:
         # a manifest somebody is in the middle of writing is not a reason for a blank menu
-        print(f"WARN cannot read what {name} is doing: {exc}", file=sys.stderr)
+        if not terminal_mod.taken():
+            print(f"WARN cannot read what {name} is doing: {exc}", file=sys.stderr)
         return {"state": "at_prompt", "since": None, "began": None, "hooked": None,
                 "hooked_at": None, "hooked_event": None, "authority": "", "rule": "none",
                 "evidence": str(exc)[:160]}

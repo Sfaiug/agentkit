@@ -19,8 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import (config, gitcall, handback, history, land as landing, looks_alone, prompts,
-               record as run_record, roundloop, task as taskfile, transitions, turns)
+from . import (config, gitcall, handback, history, land as landing, prompts, record as run_record,
+               roundloop, task as taskfile, transitions, turns)
 
 
 GITHUB_BODY_CAP = 60_000         # below GitHub's 65,536-character body limit, including UTF-8
@@ -47,7 +47,8 @@ def push(lp):
         # Rebase merges preserve the branch's messages, ignoring a merge commit body.
         # Change only the message: staged or untracked files cannot become checked code.
         old = gitcall.git(lp.wt, "show", "-s", "--format=%B", head)
-        message = re.sub(rf"(?m)^(Suite-Passed-Tree|{looks_alone.TRAILER}):.*\n?", "", old).rstrip()
+        # a merge an older ak made, still on targets, may end in its lane of looks alone's trailer
+        message = re.sub(r"(?m)^(Suite-Passed-Tree|Looks-Alone-Tree):.*\n?", "", old).rstrip()
         body = merge_body(lp, head)
         if body:
             message = add_suite_trailer(lp, message, body[-1])
@@ -476,18 +477,17 @@ def add_suite_trailer(lp, message, trailer):
 
 
 def merge_body(lp, head, url=None):
-    """`gh pr merge`'s body for `head`, ending in a trailer naming the rule that let its tree
-    through -- the suite passed it, or it is of looks alone (`land._looks`) -- or [] for none."""
+    """`gh pr merge`'s body for `head`, ending in a trailer naming its tree the suite passed, or
+    [] for none."""
     checked = lp.state.get("final_check") or {}
     tree = checked.get("tree_sha")
     suite = gitcall.declared_suite(lp.wt, lp.target, ref=lp.state.get("target_sha"))
     # A tree landed over the target's own red tests (`land.red_part`) passed no whole suite.
-    rule = (looks_alone.TRAILER if checked.get("looks") else "Suite-Passed-Tree"
-            if suite and checked.get("suite") == suite and not checked.get("over")
-            and checked.get("tested", tree) == tree else None)
-    if (rule and checked.get("outcome") == "passed" and checked.get("sha") == head and tree
+    if (suite and checked.get("suite") == suite and not checked.get("over")
+            and checked.get("tested", tree) == tree and checked.get("outcome") == "passed"
+            and checked.get("sha") == head and tree
             and tree == gitcall.git(lp.wt, "rev-parse", f"{head}^{{tree}}")):
-        body = f"{rule}: {tree}"
+        body = f"Suite-Passed-Tree: {tree}"
         if url:
             # An explicit body replaces GitHub's defaults, including co-author credit.
             parts = pr_parts(url)
@@ -906,11 +906,9 @@ def rejoin_line(lp, upstream, reason):
 def land_from_line(lp, upstream, deliver):
     """Consume the lander's verdict in this run; only delivery holds the plain merge flock."""
     wait = lp.state["waiting_on"]
-    if wait.get("looks") and not (lp.state.get("review") or {}).get("chosen_passed"):
-        # saved by a lander from before `land.check_line` asked for `chosen_passed` (a PASS
-        # without review or without green chosen tests never holds it)
-        return rejoin_line(lp, upstream, "its review has no green chosen tests, so it lands "
-                                         "through the whole suite, not as looks alone")
+    if wait.get("looks"):
+        # saved by an older lander, whose lane of looks alone landed a change on its own tests
+        return rejoin_line(lp, upstream, "it lands through the whole suite, not as looks alone")
     if landing.green_delivery(wait):
         turn = turn_path(lp, upstream)
         try:
@@ -948,12 +946,6 @@ def land_from_line(lp, upstream, deliver):
                     lp.state.pop("waiting_on", None)
                     forget_landing_counts(lp.state)
                     return roundloop.note(lp, f"its work is already on {upstream.removeprefix('origin/')}")
-                if wait.get("looks") and identity["head_sha"] not in looks_alone.changes(
-                        lp.wt, tip, [identity["head_sha"]]):
-                    # saved by a lander whose `looks_alone` let through what the installed one
-                    # keeps off that lane, asked as the lander asks it: of the change on the tip
-                    return rejoin_line(lp, upstream, "the installed ak lands it through the whole "
-                                                     "suite, not as looks alone")
                 lp.state["final_check"] = {"outcome": "passed", "where": "landing",
                                            "sha": identity["head_sha"],
                                            "tree_sha": identity["tree_sha"],
@@ -961,8 +953,7 @@ def land_from_line(lp, upstream, deliver):
                                                landing.passed(turn, wait["land"]) or {}).get(
                                                    "tested", identity["tree_sha"]),
                                            "suite": gitcall.declared_suite(lp.wt, lp.target, ref=tip),
-                                           **{key: wait[key] for key in ("over", "looks")
-                                              if key in wait}}
+                                           **({"over": wait["over"]} if "over" in wait else {})}
                 lp.write()
                 result = deliver()
                 if "fix" in lp.state.get("waiting_on", {}):

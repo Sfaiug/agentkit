@@ -581,13 +581,19 @@ def forget(record):
     for marker in sorted(config.STATE.glob("codex-remote-*.forgotten")):
         if (home := marker.with_suffix("")) not in homes:
             homes.append(home)
+    from .. import terminal
+    taken = terminal.taken()
     for home in homes:
         try:
             subprocess.run([sys.executable, str(config.REPO / "tools/codex-seat.py"),
-                            "--forget", str(home)], check=True)
+                            "--forget", str(home)], check=True,
+                           stdin=subprocess.DEVNULL if taken else None,
+                           stdout=subprocess.DEVNULL if taken else None,
+                           stderr=subprocess.DEVNULL if taken else None)
         except (OSError, subprocess.CalledProcessError) as exc:
-            print(f"orch: Codex remote cleanup for {home.name} failed ({exc}); "
-                  "its enrollment stays until the next forget", file=sys.stderr)
+            if not taken:
+                print(f"orch: Codex remote cleanup for {home.name} failed ({exc}); "
+                      "its enrollment stays until the next forget", file=sys.stderr)
     retire(record)
 
 

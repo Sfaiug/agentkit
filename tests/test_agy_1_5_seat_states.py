@@ -2,10 +2,11 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import watch  # noqa: E402
+from agentkit import config, watch  # noqa: E402
 from test_antigravity_seat_states import pane
 
 RULE = "─" * 120
@@ -41,6 +42,45 @@ class AgySeatStates(unittest.TestCase):
                 tail = watch.pane_tail("\n".join([spinner, *rows]))
                 self.assertEqual(watch.screen_state("antigravity", tail),
                                  ("working", "working.spinner", spinner))
+
+    def test_a_spinner_over_a_tall_queue_or_draft_is_read_up_the_whole_capture(self):
+        queue = [f"▸ queued note {n}" for n in range(1, 15)]
+        draft = composer("\n".join(["> tell me more", *(f"  acme row {n}" for n in range(20))]))
+        for rows in ([SPINNER, *queue, composer()], [SPINNER, draft]):
+            with self.subTest(rows=rows[1]):
+                pane = "\n".join(rows)
+                self.assertEqual(watch.screen_state("antigravity", pane),
+                                 ("working", "working.spinner", SPINNER))
+                # a caller handing over only a tail has that tail read
+                self.assertNotEqual(watch.screen_state("antigravity", watch.pane_tail(pane))[0],
+                                    "working")
+        with self.assertRaises(config.Error):
+            watch._rule({"state": "working", "whole": True}, "adapters/acme.toml")
+
+    def test_a_whole_rule_reads_every_content_row_and_binds_a_composer_rule_too(self):
+        middle = ["middle"] * 15
+        for bottom in ([">", "● tray"], ["● tray", ">"]):
+            rows = r"^start\n(?:middle\n){15}" + r"\n".join(bottom) + r"\Z"
+            manifest = {"screen": {"composer": "^>$", "tray": "● .+"}, "rule": [
+                {"id": "working.acme", "state": "working", "lines": 1, "whole": True,
+                 "rows": rows}]}
+            with self.subTest(bottom=bottom), patch.object(watch.config, "manifest",
+                                                           return_value=manifest):
+                screen = "\n".join(["start", *middle, *bottom])
+                self.assertEqual(watch.screen_state("acme", screen),
+                                 ("working", "working.acme", "start"))
+        for name, state, bottom in (
+                ("prompt.draft", "draft", "❯ draft"),
+                ("prompt.suggestion", "at_prompt", "❯ \x1b[2msuggestion\x1b[0m")):
+            # without `whole`, a composer rule reads its composer alone, as it always has
+            for whole, first, expected in ((True, "start", state), (True, "different", None),
+                                           (False, "different", state)):
+                manifest = {"rule": [{"id": name, "state": state, "lines": 1, "whole": whole,
+                                      "rows": r"^start\n(?:middle\n){15}"}]}
+                with self.subTest(name=name, whole=whole, first=first), patch.object(
+                        watch.config, "manifest", return_value=manifest):
+                    screen = "\n".join([first, *middle, bottom])
+                    self.assertEqual(watch.screen_state("acme", screen)[0], expected)
 
     def test_idle_muted_hint_is_an_empty_prompt(self):
         hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
