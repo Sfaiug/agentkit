@@ -2113,11 +2113,16 @@ def tmux_text(text):
     return text.replace("#", "##")
 
 
+def tmux_format_literal(text):
+    """Literal text for a format tmux expands once: each run of `#` is doubled, but for one
+    before a `[`: that is a style, which tmux leaves as written for the drawing to come."""
+    return re.sub(r"(#+)(?![#\[])", r"\1\1", text)
+
+
 def tmux_folder(path):
-    """That folder as the -c of a command starting a pane takes it whole (`tmux_literal`).  -c is
-    a format, so each run of `#` is doubled, but for one before a `[`: that is a style, which
-    tmux leaves as written for the drawing no -c gets."""
-    return tmux_literal(re.sub(r"(#+)(?![#\[])", r"\1\1", str(path)))
+    """That folder as the -c of a command starting a pane takes it whole (`tmux_literal`), as
+    -c is a format (`tmux_format_literal`)."""
+    return tmux_literal(tmux_format_literal(str(path)))
 
 
 def popup_command():

@@ -267,7 +267,7 @@ def _light(name):
     # next write; a count that changes meanwhile is shown, lit or not, as it stands; a server
     # that ends takes the flag with it.  The name is one word wherever tmux reads it: run-shell
     # expands a format, then parses what it runs.
-    lit = f"set-option -g {NEWS} {orch.tmux_text(orch.tmux_word(name))}"
+    lit = f"set-option -g {NEWS} {orch.tmux_format_literal(orch.tmux_word(name))}"
     own = f"set-option -gu {NEWS}"
     words = ["set-option", "-g", NEWS, orch.tmux_literal(name)]
     for pulses, change in ((0.5, own), (1, lit), (1.5, own)):
