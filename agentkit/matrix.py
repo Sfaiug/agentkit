@@ -706,6 +706,14 @@ def dumped(value, at="\n"):
     return json.dumps(value, allow_nan=False)
 
 
+def plans(cfg, until=None):
+    """[(provider, plan)] `counted`'s `money.month` names over the ledger's window ending at
+    `until` (now), without fitting rates or counting the runs."""
+    from . import ledger, week_meters
+    until = time.time() if until is None else until
+    return week_meters.plans(cfg, until - ledger.WINDOW, until)
+
+
 def counted(cfg, until=None):
     """`(runs, plans, paid)` over the ledger's window ending at `until` (now): the shared week
     meters read once, models' rates fitted from them, runs' and seats' usage valued at those rates,

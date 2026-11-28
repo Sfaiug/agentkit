@@ -5940,11 +5940,14 @@ def config_money(cfg):
     next of money.TABLES, written to `[money]` in config.toml at once (setting); under it `VAT`,
     the percent money.price adds to list prices (vat_value), Enter opening a field for it
     written at once, empty taking it out; under that the plans the logins were on when
-    the page opened (usage_rows, usage.plan), their prices read at each draw (plan_rows)."""
+    the page opened (usage_rows, usage.plan) and under them each other plan the tables' window
+    ran on (matrix.plans), their prices read at each draw (plan_rows)."""
     counts = {}
     for provider, _, _, account in usage_rows(cfg):
         on = provider, usage.plan(provider, account)
         counts[on] = counts.get(on, 0) + 1
+    for on in matrix.plans(cfg):
+        counts.setdefault(on, 0)
 
     def vat(write):
         def field(draw):
@@ -5975,10 +5978,11 @@ def plan_rows(cfg, counts, write):
     provider (company_name), then the plan, or alone, `plan not read yet`, where the plan is not
     known; its price a month in the config's currency (money.price, written by usage.amount),
     with `your price` when kept under `[money.paid]` (money.typed), else `no price in` the
-    currency, its logins counted where more than one.  Enter on a plan's row opens a field for
-    what you pay a month in that currency, written to `[money.paid.<currency>.<provider>]` at
-    once through `write`, or empty takes it out; a row with no plan stays one that only shows.
-    Then `In all`, each price times its logins, the logins of a row with no price `not counted`.
+    currency, its logins counted where more than one and `no login now` where zero.  Enter on a
+    plan's row opens a field for what you pay a month in that currency, written to
+    `[money.paid.<currency>.<provider>]` at once through `write`, or empty takes it out; a row
+    with no plan stays one that only shows.  Then `In all`, each price times its logins, the
+    logins of a row with no price `not counted`, so a row with zero logins counts in neither.
     None where `counts` is empty."""
     code, rows, total, missed = money.currency(cfg), [], 0, 0
 
@@ -6030,7 +6034,7 @@ def plan_rows(cfg, counts, write):
                 else f"no price in {CURRENCY_NAMES[code]}" if price is None
                 else f"{usage.amount(code, price)} a month")
         parts = [said, *(["your price"] if yours is not None else []),
-                 *([f"{count} logins"] if count > 1 else [])]
+                 *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
         rows.append((company_name(cfg, provider) + ("" if on is None else f" · {on}"),
                      " · ".join(parts), None if on is None else take(provider, on)))
     if rows:
