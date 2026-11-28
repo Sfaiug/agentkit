@@ -3629,13 +3629,15 @@ def your_runs_screen(cfg, session, selected, held, providers):
     note keeps its start.  Space, or a click on its mark, on a row of any role does what Space
     does on its model's mark for that role on `c` (flip_mark), a seat's move asked under the
     tables, `providers` being `c`'s, the way the page's mark says, over config.toml and the
-    marks as the key comes: a model config.toml then offers no more, or holds off (matrix.off),
-    or as the save reads it, is refused naming it, nothing applied, and one marked so since is
-    left so.  Once taken, the page counts for the team as it now is, the history read once,
-    and the highlight stays on the model: on its row in use where it runs at another effort,
-    else on its row, kept though no task or use holds it.  `p` opens the company list; Esc goes
-    back.  Its config is held as `c` holds its own (holding), and what was held before is held
-    again after."""
+    marks as the key comes; on a row not in use at an effort ak recorded, it first sets that
+    role's effort to the row's as its cell on `c` does (config_effort), and then marks the model
+    only where it is not marked.  A model config.toml then offers no more, or holds off
+    (matrix.off), or an effort it does not take (effort_levels), or as the save reads it, is
+    refused naming it, nothing applied, and one marked so since is left so.  Once taken, the
+    page counts for the team as it now is, the history read once, and the highlight stays on
+    its row, kept though no task or use holds it, but on a row of no effort recorded moves to
+    its model's row in use, if any.  `p` opens the company list; Esc goes back.  Its config is
+    held as `c` holds its own (holding), and what was held before is held again after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3705,26 +3707,37 @@ def _your_runs(cfg, session, selected, held, providers):
             column = own.ROLES.index(here[0])       # orch.role_mark numbers them in this order
             row = mine[here[0]][here[1]]
             name, shown = row["name"], own.named(cfg, {**row, "effort": None})
+            effort = None if row["in_use"] else row["effort"]       # the one to set, if any
 
-            def refused(now):       # this row's model as config.toml `now` holds it
+            def refused(now):       # this row's model, and effort, as config.toml `now` holds them
                 return (f"{shown} is no longer in the config" if name not in config.offered(now)
-                        else f"{shown} is {matrix.OFF}" if name in matrix.off(now) else "")
+                        else f"{shown} is {matrix.OFF}" if name in matrix.off(now)
+                        else f"{shown} does not take {terminal.plain(effort)}" if effort
+                        and effort not in effort_levels(now["models"][name], now) else "")
 
             drawn = copy.deepcopy(selected)     # which way: one another window made since stays
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
             marks_read(cfg, session, selected)
+            marked = orch.role_texts(selected, name, "●○■□")[column] in "●■"
             try:
-                note = flip_mark(cfg, session, selected, held, name, column, providers, ask,
-                                 refused=refused, shown=drawn)
+                # a row not in use: its effort set as its cell on `c` sets it, then its mark put
+                # on where it is off; any other row: its model's mark flipped as drawn
+                note = refused(cfg) or effort and config_effort(
+                    cfg, name, 0, role=here[0], to=effort, seat=session and (selected, held),
+                    hold=effort_hold(selected, name, column + 3)) or (
+                    "" if effort and marked else flip_mark(
+                        cfg, session, selected, held, name, column, providers, ask,
+                        refused=refused, shown=selected if effort else drawn))
             except Changed:     # another window saved config.toml since it was read
                 cfg = holding(cfg)
                 note = refused(cfg) or CHANGED
             cfg = holding(cfg)      # as saved, or as another window left them, as `c` reads them
             marks_read(cfg, session, selected)
             mine, rows = team({here[0]: [row]})
-            # on the model it was on: its row in use, else this one, kept
-            here = (here[0], min((not other["in_use"], other["effort"] != row["effort"],
-                                  number) for number, other in enumerate(mine[here[0]])
+            # on its row, kept; one of no effort recorded on its model's row in use, if any
+            here = (here[0], min((row["effort"] is None and not other["in_use"],
+                                  other["effort"] != row["effort"], number)
+                                 for number, other in enumerate(mine[here[0]])
                                  if other["name"] == name)[2])
 
 
@@ -4115,13 +4128,13 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
                   hold=()):
     """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
     key is unset) one step along that model's own efforts (config.efforts), never past either
-    end unless `wrap` takes it round to the other, or onto the `to`-th of them, and saved, a
-    `seat`'s (record, held) to what its page holds (held_over), else to new seats' entry; one
-    set to an effort it does not take lands on its first, and a worker's stepped onto the
-    effort itself is unset again (_follows), while the effort's own step moves no other key;
-    `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping it.
-    The efforts are read `now`, off the catalog already in hand (config.catalog_now): a listing
-    never stands between the key and its frame.  What to say under the matrix, or ""."""
+    end unless `wrap` takes it round to the other, or onto effort `to` where it is one of them,
+    and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new seats'
+    entry; one set to an effort it does not take lands on its first, and a worker's stepped
+    onto the effort itself is unset again (_follows), while the effort's own step moves no other
+    key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
+    it.  The efforts are read `now`, off the catalog already in hand (config.catalog_now): a
+    listing never stands between the key and its frame.  What to say under the matrix, or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
     entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
@@ -4132,19 +4145,28 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
         return f"config: {exc}"
     shown = config.at_efforts(cfg, held_over(cfg, *seat))["models"][name] if seat else entry
     current = shown.get(key, shown.get("effort"))
-    at = to if to is not None else levels.index(current) + step if current in levels else 0
-    at = at % len(levels) if wrap else at
-    if not 0 <= at < len(levels) or levels[at] == current:
+    if to is None:
+        at = levels.index(current) + step if current in levels else 0
+        at = at % len(levels) if wrap else at
+        to = levels[at] if 0 <= at < len(levels) else current
+    if to not in levels or to == current:
         return ""
     if seat:
         held = seat[1]
         was = held.pop((name, key), (current,))[0]
-        if levels[at] != was:       # back where it began: the record's again, whatever it holds
-            held[name, key] = was, levels[at]
+        if to != was:       # back where it began: the record's again, whatever it holds
+            held[name, key] = was, to
         return ""
     before = dict(entry)
-    _set_effort(entry, key, levels[at], hold)
+    _set_effort(entry, key, to, hold)
     return _saved(cfg, entry, before)
+
+
+def effort_hold(selected, name, column):
+    """The effort keys `c` shows on `name`'s row of `selected` (config_columns) but effort
+    `column`'s: those a step on that one leaves where they stand (config_effort's `hold`)."""
+    return [list(config.ROLE_EFFORTS.values())[number - 3] for number in
+            config_columns(selected, name) if number >= 3 and number != column]
 
 
 def held_over(cfg, record, held):
@@ -4626,14 +4648,14 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                 # are shown
                 role, key = list(config.ROLE_EFFORTS.items())[column - 3]
                 entry = config.at_efforts(cfg, as_drawn)["models"][here[1]]
-                hold = [list(config.ROLE_EFFORTS.values())[number - 3] for number in
-                        config_columns(selected, here[1]) if number >= 3 and number != column]
+                hold, levels = effort_hold(selected, here[1], column), effort_levels(entry, cfg)
                 lead = next((last - first + 1 for row, cells in places.values() if row == here
                              for first, last, at in cells if at == column), 0) - terminal.cells(
                     entry.get(key, entry.get("effort", "?")))
                 page = seat and (selected, held)
-                note = (config_effort(cfg, here[1], 0, to=act, role=role, seat=page, hold=hold)
-                        if isinstance(act, int) and act < min(lead, len(effort_levels(entry, cfg)))
+                note = (config_effort(cfg, here[1], 0, to=levels[act], role=role, seat=page,
+                                      hold=hold)
+                        if isinstance(act, int) and act < min(lead, len(levels))
                         else config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page,
                                            hold=hold))
         except Changed:     # the page it was made on closed; the next pass reads the file
