@@ -271,32 +271,56 @@ def _remote_of(path):
     try:
         parts = Path(path).resolve().relative_to(
             (Path.home() / ".codex" / "agentkit-seats").resolve()).parts
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return None
     return parts[0] if len(parts) > 1 else None
 
 
-def seat_token_sources(record, conversation=None):
+def _rollout_family(candidates, thread):
+    """Rollouts in `candidates` whose `session_meta` is `thread` or a subagent spawned from it."""
     from . import token_family
+
+    def metadata(entry):
+        if entry.get("type") != "session_meta":
+            raise KeyError("session_meta")
+        meta = entry["payload"]
+        source = meta.get("source")
+        subagent = source.get("subagent") if isinstance(source, dict) else None
+        parent = (subagent or {}).get("thread_spawn") or {}
+        return meta["id"], parent.get("parent_thread_id")
+
+    return token_family(candidates, [thread], metadata)
+
+
+def seat_token_sources(record, conversation=None):
+    root = Path.home() / ".codex"
+    if conversation is not None:
+        # A left entry names one thread: match its header and spawned subagents alone so it
+        # never claims another thread's rollout in the same store or overwrites another login.
+        candidates = [found for folder in ("sessions", "archived_sessions")
+                      for found in (root / folder).rglob("rollout-*.jsonl")]
+        saved = record.get("transcript")
+        if isinstance(saved, str) and saved and "\x00" not in saved:
+            if remote := _remote_of(saved):
+                candidates.extend(seat_conversations(remote).rglob("rollout-*.jsonl"))
+            else:
+                try:
+                    if Path(saved).is_file():
+                        candidates.append(Path(saved))
+                except (OSError, ValueError):
+                    pass
+        return _rollout_family(candidates, conversation)
     receipt = read(record)
-    path = record.get("transcript") or (receipt.get("event") or {}).get("transcript_path")
+    path = (receipt.get("event") or {}).get("transcript_path")
     paths = ([Path(path)] if isinstance(path, str) and path and "\x00" not in path
              and Path(path).is_file() else [])
-    remote = receipt.get("remote") or (_remote_of(path) if isinstance(path, str) and path else None)
     # A remote seat's private store holds its threads and their subagents, on every login.
-    if remote:
-        paths.extend(seat_conversations(remote).rglob("rollout-*.jsonl"))
-    elif thread := (record.get("conversation") if conversation is None else conversation):
-        def metadata(entry):
-            meta = entry["payload"]
-            source = meta.get("source")
-            subagent = source.get("subagent") if isinstance(source, dict) else None
-            parent = (subagent or {}).get("thread_spawn") or {}
-            return meta["id"], parent.get("parent_thread_id")
-        root = Path.home() / ".codex"
-        candidates = [path for folder in ("sessions", "archived_sessions")
-                      for path in (root / folder).rglob("rollout-*.jsonl")]
-        paths.extend(token_family(candidates, [thread], metadata))
+    if receipt.get("remote"):
+        paths.extend(seat_conversations(receipt["remote"]).rglob("rollout-*.jsonl"))
+    elif record.get("conversation"):
+        candidates = [found for folder in ("sessions", "archived_sessions")
+                      for found in (root / folder).rglob("rollout-*.jsonl")]
+        paths.extend(_rollout_family(candidates, record["conversation"]))
     return paths
 
 

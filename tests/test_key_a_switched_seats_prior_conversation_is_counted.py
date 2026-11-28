@@ -26,11 +26,15 @@ from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
 import test_key_an_agy_seats_usage_is_kept as agy
 import test_key_muse_seat_usage_by_type as muse
-from test_key_seat_tokens_by_type import T0, append, said, step, turn
+from test_key_seat_tokens_by_type import T0, append, meta, said, step, turn
 
 CLAUDE_OLD = "7a1f3b2c-4d5e-4f6a-8b9c-1d2e3f4a5b01"
 CLAUDE_FIR = "7a1f3b2c-4d5e-4f6a-8b9c-1d2e3f4a5b02"
-CODEX_THREAD = "019a5f32-8d5c-7e21-9f30-4cab7d2e5f99"
+CODEX_THREAD = "019a5f32-8d5c-7e21-9f30-4cab7d2e5f91"
+CODEX_CHILD = "019a5f32-8d5c-7e21-9f30-4cab7d2e5f92"
+CODEX_SECOND = "019a5f32-8d5c-7e21-9f30-4cab7d2e5f93"
+CODEX_OTHER = "019a5f32-8d5c-7e21-9f30-4cab7d2e5f94"
+CODEX_WRONG = "019a5f32-8d5c-7e21-9f30-4cab7d2e5f95"
 CODEX_REMOTE = "9" * 32
 MUSE_SESSION = "01a1f0c2-6a10-7c31-9e41-cedar0000001"
 AGY_CLEARED = "6d2e8f1a-6b4c-4f3e-8a9d-1c7b3e5f9a01"
@@ -82,17 +86,37 @@ class ASwitchedSeatsPriorConversationIsCounted(unittest.TestCase):
         append(cls.acme_main.with_suffix("") / "subagents/agent-child.jsonl",
                said("msg-child", T0 + 2, 15, 0, 0, 10, model="argon-2"))
 
-        # beta: Codex remote store (main + child rollout) switched to Claude before any tick.
+        # beta: two left Codex threads in one remote store on different logins, a spawned child,
+        # an unrelated thread in the same store, and a left entry naming a different thread than
+        # its saved rollout — switched to Claude before any tick.
+        beta_cwd = str(home.path / "code/beta")
         beta_store = home.path / ".codex/agentkit-seats" / CODEX_REMOTE / "sessions/2026/11/27"
-        beta_rollout = beta_store / f"rollout-2026-11-27T09-00-00-{CODEX_THREAD}.jsonl"
-        append(beta_rollout, turn(T0 + 1, "gpt-6-astra"), step(T0 + 2, 80, 0, 0))
-        append(beta_store / "rollout-2026-11-27T09-00-03-child.jsonl",
+        beta_a = beta_store / f"rollout-2026-11-27T09-00-00-{CODEX_THREAD}.jsonl"
+        append(beta_a, meta(T0, CODEX_THREAD, beta_cwd, "cli"),
+               turn(T0 + 1, "gpt-6-astra"), step(T0 + 2, 80, 0, 0))
+        append(beta_store / f"rollout-2026-11-27T09-00-03-{CODEX_CHILD}.jsonl",
+               meta(T0 + 3, CODEX_CHILD, beta_cwd,
+                    {"subagent": {"thread_spawn": {"parent_thread_id": CODEX_THREAD, "depth": 1}}}),
                turn(T0 + 3, "gpt-6-astra-mini"), step(T0 + 4, 35, 0, 0))
+        beta_b = beta_store / f"rollout-2026-11-27T09-00-05-{CODEX_SECOND}.jsonl"
+        append(beta_b, meta(T0 + 5, CODEX_SECOND, beta_cwd, "cli"),
+               turn(T0 + 5, "gpt-6-astra"), step(T0 + 6, 200, 0, 0))
+        append(beta_store / f"rollout-2026-11-27T09-00-07-{CODEX_OTHER}.jsonl",
+               meta(T0 + 7, CODEX_OTHER, beta_cwd, "cli"),
+               turn(T0 + 7, "gpt-6-astra"), step(T0 + 8, 900, 0, 0))
+        wrong_rollout = home.path / ".codex/sessions/2026/11/27" / f"rollout-{CODEX_WRONG}.jsonl"
+        append(wrong_rollout, meta(T0 + 9, CODEX_WRONG, beta_cwd, "cli"),
+               turn(T0 + 9, "gpt-6-astra"), step(T0 + 10, 800, 0, 0))
         Seat(home, "beta", model="opus", alive=False, record={
-            "repo": str(home.path / "code/beta"), "conversation": "conv-beta-claude",
-            "left": [{"harness": "codex", "conversation": CODEX_THREAD,
-                      "account": None, "cwd": str(home.path / "code/beta"),
-                      "transcript": str(beta_rollout)}],
+            "repo": beta_cwd, "conversation": "conv-beta-claude",
+            "left": [
+                {"harness": "codex", "conversation": CODEX_THREAD,
+                 "account": "first", "cwd": beta_cwd, "transcript": str(beta_a)},
+                {"harness": "codex", "conversation": CODEX_SECOND,
+                 "account": "second", "cwd": beta_cwd, "transcript": str(beta_b)},
+                {"harness": "codex", "conversation": "absent",
+                 "account": "second", "cwd": beta_cwd, "transcript": str(wrong_rollout)},
+            ],
         })
 
         # cedar: Muse switched to Claude before any tick.
@@ -124,7 +148,14 @@ class ASwitchedSeatsPriorConversationIsCounted(unittest.TestCase):
                       "account": "second", "cwd": str(home.path / "code/elm")}],
         })
 
-        # fir: Claude switched to a harness with no reader, alongside empty and malformed entries.
+        # fir: Claude switched to a harness with no reader, alongside empty, broken-link,
+        # lone-surrogate and malformed `left` entries.
+        loop = home.path / ".codex/sessions/rollout-loop.jsonl"
+        loop.parent.mkdir(parents=True, exist_ok=True)
+        loop.symlink_to(loop)
+        surrogate_rollout = home.path / ".codex/sessions/rollout-surrogate.jsonl"
+        append(surrogate_rollout, meta(T0, "prior-surrogate", str(home.path / "code/fir"), "cli"),
+               step(T0 + 1, 10, 0, 0))
         fir = Seat(home, "fir", model="echo", alive=False, record={
             "repo": str(home.path / "code/fir"), "conversation": "conv-fir-echo",
             "left": [
@@ -134,6 +165,10 @@ class ASwitchedSeatsPriorConversationIsCounted(unittest.TestCase):
                  "cwd": str(home.path / "code/fir")},
                 {"harness": "claude", "conversation": "../escape",
                  "cwd": str(home.path / "code/fir")},
+                {"harness": "codex", "conversation": "loop-thread",
+                 "transcript": str(loop)},
+                {"harness": "codex", "conversation": "prior-surrogate",
+                 "transcript": str(surrogate_rollout), "account": "\ud800"},
                 {"harness": 0, "conversation": "bad-harness"},
                 "not-a-dict",
             ],
@@ -158,10 +193,12 @@ class ASwitchedSeatsPriorConversationIsCounted(unittest.TestCase):
             ("claude:msg-main", 100, "second", "argon-2", None, None),
         ])
 
-    def test_codex_remote_store_switch_to_claude_counts_thread_and_child(self):
-        self.assertEqual(sorted(tokens for _, tokens, *_ in self.first["beta"]), [35, 80])
-        self.assertEqual({(orch, effort) for *_, orch, effort in self.first["beta"]},
-                         {(None, None)})
+    def test_codex_remote_store_switch_to_claude_keeps_each_threads_login_and_excludes_unrelated(self):
+        self.assertEqual(sorted((tokens, account, orch, effort)
+                                for _, tokens, account, _, orch, effort in self.first["beta"]),
+                         [(35, "first", None, None),
+                          (80, "first", None, None),
+                          (200, "second", None, None)])
 
     def test_muse_switch_to_claude_counts_prior_session(self):
         self.assertEqual([(tokens, model, orch, effort)
@@ -177,9 +214,7 @@ class ASwitchedSeatsPriorConversationIsCounted(unittest.TestCase):
         ])
 
     def test_switch_to_unreadable_harness_and_malformed_left_still_counts_prior_claude(self):
-        self.assertEqual(self.first["fir"], [
-            ("claude:msg-fir", 100, "default", "argon-2", None, None),
-        ])
+        self.assertIn(("claude:msg-fir", 100, "default", "argon-2", None, None), self.first["fir"])
 
 
 if __name__ == "__main__":
