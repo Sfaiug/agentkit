@@ -3629,15 +3629,16 @@ def your_runs_screen(cfg, session, selected, held, providers):
     note keeps its start.  Space, or a click on its mark, on a row of any role does what Space
     does on its model's mark for that role on `c` (flip_mark), a seat's move asked under the
     tables, `providers` being `c`'s, the way the page's mark says, over config.toml and the
-    marks as the key comes; on a row not in use at an effort ak recorded, it first sets that
-    role's effort to the row's as its cell on `c` does (config_effort), and then marks the model
-    only where it is not marked.  A model config.toml then offers no more, or holds off
-    (matrix.off), or an effort it does not take (effort_levels), or as the save reads it, is
-    refused naming it, nothing applied, and one marked so since is left so.  Once taken, the
-    page counts for the team as it now is, the history read once, and the highlight stays on
-    its row, kept though no task or use holds it, but on a row of no effort recorded moves to
-    its model's row in use, if any.  `p` opens the company list; Esc goes back.  Its config is
-    held as `c` holds its own (holding), and what was held before is held again after."""
+    marks as the key comes; on a row not in use at an effort ak recorded, it sets that role's
+    effort to the row's, as its cell on `c` does (config_effort) where the model is marked, else
+    with the mark it puts on, in the mark's own write (flip_mark).  A model config.toml then
+    offers no more, or holds off (matrix.off), or an effort it does not take as `c` draws them
+    (effort_levels), or as the save reads it, is refused naming it, nothing applied, and one
+    marked so since is left so.  Once taken, the page counts for the team as it now is, the
+    history read once, and the highlight stays on its row, kept though no task or use holds it,
+    but on a row of no effort recorded moves to its model's row in use, if any.  `p` opens the
+    company list; Esc goes back.  Its config is held as `c` holds its own (holding), and what
+    was held before is held again after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3720,14 +3721,14 @@ def _your_runs(cfg, session, selected, held, providers):
             marks_read(cfg, session, selected)
             marked = orch.role_texts(selected, name, "●○■□")[column] in "●■"
             try:
-                # a row not in use: its effort set as its cell on `c` sets it, then its mark put
-                # on where it is off; any other row: its model's mark flipped as drawn
-                note = refused(cfg) or effort and config_effort(
+                # a row not in use: its effort set as its cell on `c` sets it where its model is
+                # marked, else put on with the mark; any other row: its mark flipped as drawn
+                note = (refused(cfg) or config_effort(
                     cfg, name, 0, role=here[0], to=effort, seat=session and (selected, held),
-                    hold=effort_hold(selected, name, column + 3)) or (
-                    "" if effort and marked else flip_mark(
-                        cfg, session, selected, held, name, column, providers, ask,
-                        refused=refused, shown=selected if effort else drawn))
+                    hold=effort_hold(selected, name, column + 3))) if effort and marked else (
+                    flip_mark(cfg, session, selected, held, name, column, providers, ask,
+                              refused=refused, shown=selected if effort else drawn,
+                              effort=effort))
             except Changed:     # another window saved config.toml since it was read
                 cfg = holding(cfg)
                 note = refused(cfg) or CHANGED
@@ -4128,28 +4129,31 @@ def config_effort(cfg, name, step, wrap=False, role="orchestrator", to=None, sea
                   hold=()):
     """`name`'s effort in `role` (config.role_effort: a worker's is the effort while its own
     key is unset) one step along that model's own efforts (config.efforts), never past either
-    end unless `wrap` takes it round to the other, or onto effort `to` where it is one of them,
-    and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new seats'
-    entry; one set to an effort it does not take lands on its first, and a worker's stepped
-    onto the effort itself is unset again (_follows), while the effort's own step moves no other
-    key; `hold`'s keys stay at the efforts they stand at, one that followed the effort keeping
-    it.  The efforts are read `now`, off the catalog already in hand (config.catalog_now): a
-    listing never stands between the key and its frame.  What to say under the matrix, or ""."""
+    end unless `wrap` takes it round to the other, or onto `to`, one of them as its caller read
+    them, and saved, a `seat`'s (record, held) to what its page holds (held_over), else to new
+    seats' entry; one set to an effort it does not take lands on its first, and a worker's
+    stepped onto the effort itself is unset again (_follows), while the effort's own step moves
+    no other key; `hold`'s keys stay at the efforts they stand at, one that followed the effort
+    keeping it.  A step reads the efforts `now`, off the catalog already in hand
+    (config.catalog_now): a listing never stands between the key and its frame.  What to say
+    under the matrix, or ""."""
     if seat and seat[0] is None:    # no record to hold a step over (for_selected)
         return "session: the seat's record will not read"
     entry, key = cfg["models"][name], config.ROLE_EFFORTS[role]
-    try:
-        levels = config.efforts(entry.get("harness"), entry.get("model"),
-                                lambda harness: config.catalog_now(harness, cfg))
-    except config.Error as exc:
-        return f"config: {exc}"
     shown = config.at_efforts(cfg, held_over(cfg, *seat))["models"][name] if seat else entry
     current = shown.get(key, shown.get("effort"))
     if to is None:
+        try:
+            levels = config.efforts(entry.get("harness"), entry.get("model"),
+                                    lambda harness: config.catalog_now(harness, cfg))
+        except config.Error as exc:
+            return f"config: {exc}"
         at = levels.index(current) + step if current in levels else 0
         at = at % len(levels) if wrap else at
-        to = levels[at] if 0 <= at < len(levels) else current
-    if to not in levels or to == current:
+        if not 0 <= at < len(levels):
+            return ""
+        to = levels[at]
+    if to == current:
         return ""
     if seat:
         held = seat[1]
@@ -6547,7 +6551,7 @@ def for_selected(cfg, scope):
 
 
 def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False,
-              refused=lambda cfg: "", shown=None):
+              refused=lambda cfg: "", shown=None, effort=None):
     """Space on `model`'s mark `column` (orch.role_mark's) on `c` and on `your runs` alike, the
     one place deciding whose marks it flips: seat `session`'s (session_mark), the born row's
     (born_mark) or new seats' (defaults_mark).  What `refused` says of `cfg` refuses it before
@@ -6555,7 +6559,8 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     seat's page holds, `held`, first, as closing does, asking on `ask` (apply_held), what that
     could not do refusing it, and flips the marks as drawn (held_over), `shown` where the page
     drew others than `selected`: a model they use is taken out, one they do not put in, either
-    left as it is if so already; on the orchestrator they draw, or the one in use now, it does
+    left as it is if so already, a seat's or new seats' at `effort` for that role where given,
+    written with the mark; on the orchestrator they draw, or the one in use now, it does
     nothing and says nothing.  What to say under the rows, or ""."""
     # A mark is made at once and never held for the close: holding one failed review four times
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
@@ -6568,21 +6573,26 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     if held and (note := apply_held(cfg, (session, selected), held, ask, providers)):
         return note
     if session:
-        return session_mark(cfg, session, drawn, model, column, providers, ask, refused)
+        return session_mark(cfg, session, drawn, model, column, providers, ask, refused, effort)
     if born:
         return born_mark(cfg, selected, model, column, providers)
-    return defaults_mark(cfg, selected, model, column, shown)
+    return defaults_mark(cfg, selected, model, column, shown, effort)
 
 
-def defaults_mark(cfg, selected, model, column, shown=None):
+def defaults_mark(cfg, selected, model, column, shown=None, effort=None):
     """Act on one of new seats' marks, `selected` being [defaults], flipped as `shown` draws
-    them (orch.role_mark): saved at once (defaults_saved) and into `cfg` and `selected`, no
-    open seat changing.  What to say under the rows, or ""."""
+    them (orch.role_mark), the model's entry at `effort` for that role where given, as a step
+    on `c` sets it (_set_effort): saved at once together (defaults_saved) and into `cfg` and
+    `selected`, no open seat changing.  What to say under the rows, or ""."""
     # a new seat's crew is read as it is made (orch.default_crew), so no meter refuses one now
     changed, note = orch.role_mark(cfg, selected, model, column, {}, shown=shown)
-    if note or changed == selected:
+    if note or changed == selected and effort is None:
         return note
-    return defaults_saved(cfg, selected, changed, copy.deepcopy(cfg))
+    before = copy.deepcopy(cfg)
+    if effort is not None:
+        _set_effort(cfg["models"][model], list(config.ROLE_EFFORTS.values())[column], effort,
+                    effort_hold(selected, model, column + 3))
+    return defaults_saved(cfg, selected, changed, before)
 
 
 def defaults_saved(cfg, selected, changed, before):
@@ -6720,7 +6730,8 @@ def born_mark(cfg, selected, model, column, providers):
     return note
 
 
-def session_mark(cfg, name, selected, model, column, providers, ask=None, refused=lambda cfg: ""):
+def session_mark(cfg, name, selected, model, column, providers, ask=None, refused=lambda cfg: "",
+                 effort=None):
     """Act on one of a session's marks, saving it to the session's record at once.
 
     `column` is 0 for the orchestrator and 1 for executes and 2 for reviews, as
@@ -6737,17 +6748,21 @@ def session_mark(cfg, name, selected, model, column, providers, ask=None, refuse
     the model `selected` shows unmarked, or loses it. Either role may be left empty, and a flip
     leaving no allowed pair is refused, and so is one `refused` refuses of the config as it then
     stands. A run launched afterwards reads the record as left here; one already going keeps
-    the groups its receipt saved. A refusal or a save that fails leaves the record, and
-    `selected`, alone.  What to say under the rows, or "".
+    the groups its receipt saved. Given `effort`, the model takes it for that role with the
+    mark: a move at it (seat_effort's), or in the write of the roles. A refusal, a move not
+    picked or a save that fails leaves the record, and `selected`, alone.  What to say under
+    the rows, or "".
     """
     if column == 0:
-        note = switch_waited(cfg, name, model, providers=providers, ask=ask, refused=refused)
+        note = switch_waited(cfg, name, model, providers=providers, ask=ask, effort=effort,
+                             refused=refused)
         if note == "":
             selected["orchestrator"] = model
         return note or ""
     return roles_saved(cfg, name, selected, lambda record, now: (
         (record, note) if (note := refused(now)) else orch.role_mark(
-            now, record, model, column, providers, shown=selected)))
+            now, record, model, column, providers, shown=selected)),
+        [(model, list(config.ROLE_EFFORTS.values())[column], effort)] if effort else ())
 
 
 # A production project's feature switches are live data in the project, reached through the one
