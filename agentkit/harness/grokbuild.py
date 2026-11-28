@@ -265,7 +265,8 @@ def error(record, cwd, conversation):
     updates.jsonl.
 
     Grok Build ends every turn in a `turn_completed` update whose `stop_reason` says how; one
-    that failed holds `stop_reason: "error"` and the message in `agent_result`.  A
+    that failed holds `stop_reason: "error"` and the message in `agent_result`, and one stopped
+    by a rate limit holds `stop_reason: "rate_limit"` and the message in `error.data`.  A
     `user_message_chunk` after it is the conversation going on.
     """
     from . import last_entry
@@ -290,9 +291,16 @@ def error(record, cwd, conversation):
     except FileNotFoundError:
         return None
     update = entry["params"]["update"] if entry else {}
-    if update.get("sessionUpdate") != "turn_completed" or update.get("stop_reason") != "error":
+    if update.get("sessionUpdate") != "turn_completed":
         return ""
-    result = update.get("agent_result")
+    reason = update.get("stop_reason")
+    if reason == "error":
+        result = update.get("agent_result")
+    elif reason == "rate_limit":
+        err = update.get("error")
+        result = err.get("data") if isinstance(err, dict) else None
+    else:
+        return ""
     return result if isinstance(result, str) else ""
 
 

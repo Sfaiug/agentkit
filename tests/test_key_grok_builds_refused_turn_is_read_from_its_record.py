@@ -3,8 +3,9 @@ pane shows only an empty composer and its provider has no meters.
 
 Grok Build 1.0.92 draws its allowance card over the composer without the server's words, and
 dismissing it leaves an empty composer; its `updates.jsonl` still ends in a `turn_completed`
-update with `stop_reason: "error"` and `agent_result` holding the API error.  A tick reads that
-error, parks the login, and `ak orch why` reads `out of usage` with nothing typed into the pane.
+update holding the API error — in `agent_result` on `stop_reason: "error"` (402) or in
+`error.data` on `stop_reason: "rate_limit"` (429).  A tick reads that error, parks the login,
+and `ak orch why` reads `out of usage` with nothing typed into the pane.
 Black-box for the seat and tick (tests/fixtures/akbin.py, akseat.py, fakeadapter.py); a child
 python3 checks the plugin's `error` and `Harness.failure` contract on the same record shapes.
 """
@@ -24,10 +25,12 @@ from fixtures.akseat import Seat
 REPO = Path(__file__).resolve().parents[1]
 SESSION = "01a219a3-43f3-73b2-a4f2-400124f501ba"
 PROMPT_ID = "f8dd7484-1b3f-474e-8b5e-64f076039816"
+RATE_LIMIT_PROMPT_ID = "f5bff44e-2859-4aeb-bea9-ff86765c5cd0"
 REFUSAL_402 = ("API error (status 402 Payment Required): usage_limit_reached: "
                "You have run out of credits for this week. Usage resets at 2026-11-27T00:00:00Z.")
 REFUSAL_FREE = ("API error (status 429 Too Many Requests): subscription:free-usage-exhausted: "
-                "Free allowance spent.")
+                "You have exhausted your free Grok Build usage. "
+                "Usage resets at 2026-11-30T00:00:00Z.")
 # A child python3 reading the plugin's `error` and `failure` in a Home's environment, so this key
 # keeps no import of agentkit itself (tests/test_keys_run_ak_from_outside.py).
 ASK_ERROR = ("import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import harness; "
@@ -63,6 +66,24 @@ def refused_rows(message=REFUSAL_402, http_status=402, session=SESSION):
     ]
 
 
+def rate_limited_rows(message=REFUSAL_FREE, session=SESSION):
+    return [
+        user_row("say hi", session=session),
+        {"timestamp": 1795726461, "timestamp_us": 1795726461532508,
+         "method": "_x.ai/session/update",
+         "params": {"sessionId": session, "update": {
+             "sessionUpdate": "retry_state", "type": "exhausted", "attempts": 0,
+             "reason": message, "is_rate_limited": True}}},
+        {"timestamp": 1795726461, "timestamp_us": 1795726461575204,
+         "method": "_x.ai/session/update",
+         "params": {"sessionId": session, "update": {
+             "sessionUpdate": "turn_completed", "prompt_id": RATE_LIMIT_PROMPT_ID,
+             "stop_reason": "rate_limit",
+             "error": {"code": -32003, "message": "Rate limited", "data": message},
+             "elapsed_ms": 480}}},
+    ]
+
+
 def write_updates(home, cwd, session, rows):
     path = home.path / ".grok/sessions" / quote(str(cwd), safe="") / session / "updates.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,9 +106,9 @@ class GrokBuildsRefusedTurnIsReadFromItsRecord(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         return tuple(json.loads(done.out))
 
-    def refused_seat(self, message=REFUSAL_402, http_status=402):
+    def refused_seat(self, rows=None):
         """A Grok Build seat on a meterless provider at an empty composer, its record ending on
-        `message`, after one `ak watch` tick; returns (seat, `ak orch why` output)."""
+        `rows`, after one `ak watch` tick; returns (seat, `ak orch why` output)."""
         akconfig.write(self.home, ["grok"])
         fakeadapter.install(self.home, grokbuild="pass")
         now = time.time()
@@ -98,7 +119,7 @@ class GrokBuildsRefusedTurnIsReadFromItsRecord(unittest.TestCase):
                                   "none_reason": "no meter", "resets": 0}}})
         seat = Seat(self.home, "acme", model="grok", screen="grok-prompt-pane.txt",
                     record={"conversation": SESSION, "launched": now - 600})
-        write_updates(self.home, seat.cwd, SESSION, refused_rows(message, http_status=http_status))
+        write_updates(self.home, seat.cwd, SESSION, refused_rows() if rows is None else rows)
         tick = self.home.tick()
         self.assertEqual(tick.code, 0, tick.out + tick.err)
         why = self.home.ak("orch", "why", "acme")
@@ -114,7 +135,7 @@ class GrokBuildsRefusedTurnIsReadFromItsRecord(unittest.TestCase):
 
     @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
     def test_a_free_refusal_at_an_empty_composer_reads_out_of_usage(self):
-        seat, why = self.refused_seat(REFUSAL_FREE, http_status=429)
+        seat, why = self.refused_seat(rate_limited_rows())
         self.assertEqual(why.splitlines()[:1], ["acme  out of usage"], why)
         self.assertEqual(seat.typed(), "")
 
