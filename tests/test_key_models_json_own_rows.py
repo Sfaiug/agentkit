@@ -28,8 +28,10 @@ from fixtures import akconfig, fakeadapter, meters
 from fixtures.akbin import Home
 from fixtures.akboards import ENV, boards
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
-from test_key_models_json_run_usage import EMPTY, IDLE, TABLES
+from test_key_models_json_run_usage import EMPTY, TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
+
+NO_WORK = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0}
 
 # Each run nova high, bolt max, crux, as RUN in the key of the tasks by team, an hour of build,
 # half of review, a quarter of checks and an hour waiting; its first review's effort medium
@@ -69,7 +71,7 @@ def row(name, effort, in_use, tasks, live, first_pass=None, reviews=None, issues
 
 
 def orch(*args, **extra):
-    return {**row(*args, **extra), **IDLE}
+    return {**row(*args, **extra), **NO_WORK}
 
 
 def own_of(runs, reviews, findings=None):

@@ -54,7 +54,8 @@ class ModelsJsonCountsTurnsAndDoneChecks(WeekMeters):
         self.own_turn(OUTSIDE, 5)
         self.assertEqual(self.seats(), [
             {"name": "vega", "effort": "high", "points": {}, "unrated": 1_000,
-             "turns": 3, "turn_seconds": 30, "checks": 0, "gaps": 0}])
+             "turns": 3, "turn_seconds": 30, "checks": 0, "gaps": 0,
+             "outcomes": 0, "outcomes_live": 0}])
 
     def test_done_checks_count_and_sum_their_gaps(self):
         self.check(30, 0)
@@ -62,7 +63,8 @@ class ModelsJsonCountsTurnsAndDoneChecks(WeekMeters):
         self.check(OUTSIDE, 5)
         self.assertEqual(self.seats(), [
             {"name": "vega", "effort": "high", "points": {}, "unrated": 1_000,
-             "turns": 0, "turn_seconds": None, "checks": 2, "gaps": 3}])
+             "turns": 0, "turn_seconds": None, "checks": 2, "gaps": 3,
+             "outcomes": 0, "outcomes_live": 0}])
 
     def test_an_orchestrator_with_turns_and_no_usage_has_an_entry_after_those_with_usage(self):
         self.own_turn(30, 60, orchestrator="alto", effort="low")
@@ -70,9 +72,11 @@ class ModelsJsonCountsTurnsAndDoneChecks(WeekMeters):
         self.assertEqual(self.seats(), [
             {"name": "vega", "effort": "high", "points": {}, "unrated": 1_000, **run_usage.IDLE},
             {"name": "alto", "effort": "low", "points": {}, "unrated": 0,
-             "turns": 1, "turn_seconds": 60, "checks": 0, "gaps": 0},
+             "turns": 1, "turn_seconds": 60, "checks": 0, "gaps": 0,
+             "outcomes": 0, "outcomes_live": 0},
             {"name": None, "effort": None, "points": {}, "unrated": 0,
-             "turns": 0, "turn_seconds": None, "checks": 1, "gaps": 2}])
+             "turns": 0, "turn_seconds": None, "checks": 1, "gaps": 2,
+             "outcomes": 0, "outcomes_live": 0}])
 
 
 if __name__ == "__main__":
