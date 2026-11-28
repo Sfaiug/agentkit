@@ -489,10 +489,21 @@ auth)
       exit 0 ;;
     esac
   }
+  # A check leaves out a harness whose login this host lacks and fails one whose saved login
+  # is broken (`contract.unavailable`).  It can see whether the file named here is there, and
+  # nothing but these words tells it of the Keychain, so "no OAuth credentials" is said only
+  # where neither the Keychain nor the file holds anything: one whose password macOS will not
+  # hand over, or that names no access token, is saved and reported as carrying no access token.
+  saved=1
   tok=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
-    || tok=$(cat "$CREDS" 2>/dev/null) || tok=
+    || tok=$(cat "$CREDS" 2>/dev/null) \
+    || { tok=; security find-generic-password -s "Claude Code-credentials" >/dev/null 2>&1 || saved=0; }
   case "$tok" in *accessToken*) ;; *)
-    echo "claude: no OAuth credentials in $CREDS and no CLAUDE_CODE_OAUTH_TOKEN; run /login" >&2
+    if [ "$saved" -eq 1 ]; then
+      echo "claude: the credentials in $CREDS carry no access token; run /login" >&2
+    else
+      echo "claude: no OAuth credentials in $CREDS and no CLAUDE_CODE_OAUTH_TOKEN; run /login" >&2
+    fi
     exit 1 ;;
   esac
   # Present is not enough: these credentials are a pair the seat refreshes, and the whole

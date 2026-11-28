@@ -192,6 +192,22 @@ class MergeTrailer(unittest.TestCase):
                 self.assertEqual(self.git("log", "-1", "--format=%(trailers:key=Co-authored-by)"),
                                  "Co-authored-by: Acme <acme@localhost>")
 
+    def test_a_rebase_loses_the_trailers_an_older_landing_wrote(self):
+        # an older ak's lane of looks alone wrote one of its own, and its merges are on targets
+        self.git("checkout", "-q", "ak/fix-api")
+        lp = self.loop(method="rebase")
+        old = self.git("log", "-1", "--format=%B")
+        self.git("commit", "-q", "--amend", "-m",
+                 f"{old}\nLooks-Alone-Tree: {'1' * 40}\nSuite-Passed-Tree: {'2' * 40}")
+        lp.state["review"].update(run.commit_identity(self.repo))
+        lp.state["delivery_sha"] = self.git("rev-parse", "HEAD")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        self.assertTrue(run.final_check(lp, "origin/main"))
+        message = self.land(lp)
+        self.assertNotIn("1" * 40, message)
+        self.assertNotIn("2" * 40, message)
+        self.assertTrue(message.endswith(f"\nSuite-Passed-Tree: {tree}"), message)
+
     def test_enterprise_merges_read_the_default_body_on_the_pr_host(self):
         url = URL.replace("github.com", "ghe.acme.test")
         for method, own in (("squash", False), ("merge", False), ("squash", True)):

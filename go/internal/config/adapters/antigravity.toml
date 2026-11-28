@@ -190,12 +190,14 @@ state = "working"
 lines = 8
 any = ["esc to cancel"]
 
-# agy 1.5.18 omits the cancel footer. Only a spinner above the live composer marks a turn.
+# agy 1.5.18 omits the cancel footer. Only a spinner above the live composer marks a turn, its
+# tips and queued messages unbroken between them; agy 1.5 caps neither the queue nor the composer
+# (1.5.19: fourteen queued messages, a sixteen-row draft), so the spinner is read anywhere above.
 [[rule]]
 id = "working.spinner"
 state = "working"
 lines = 15
-row = '^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷] +\S.+'
+whole = true
 rows = '^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷] +\S.+(?:\n(?:└ Tip: |▸ ).+(?:\n  .+)*)*\n─+\n>.*(?:\n(?!─+$).*)*\n─+(?:(?:\n\s*● \[\d\d:\d\d:\d\d\] .+)+(?:\n\s*↓ \d+ more *)?\n─+)?\Z'
 
 # A line typed and not sent: the footer drops its left-hand key hint while the composer holds

@@ -3,7 +3,8 @@
 It hides which teams a row sums, and when a row says nothing yet.  A ledger team
 has a role of the team now's where its model there is one the team now holds for that role, at
 the effort held or at none recorded: an effort ak did not record (none, or a blank, as
-config.launched_effort reads one) is no other effort.  A role's row is a model at an effort that
+config.launched_effort reads one) is no other effort; where the team now holds none for a role,
+as no reviewers, it has that role where no model did it.  A role's row is a model at an effort that
 did that role in a team whose two other roles are both the team now's, so a builder's numbers
 never move with a reviewer no longer used.  The owner, 24 Nov 2026: "I really like the current
 combination of models, and I would like to see why, in numbers".
@@ -95,7 +96,7 @@ def by_role(teams, now, seats, kept=None):
     def ours(team, role):
         did = team[role]
         return any(did["name"] == name and recorded(did["effort"]) in (None, effort)
-                   for name, effort in now[role])
+                   for name, effort in now[role]) if now[role] else did["name"] is None
 
     def usage_of(found):
         out = {role: {"points": {}, "unrated": 0} for role in ROLES}

@@ -9,8 +9,7 @@ boxed check may write, in the project's Git storage (`Line.runs`).  Each
 member is a reviewed branch off main and a run directory (`run.json`, `task.md`) parked in the
 line, in join order, numbered with the members of every line in its Home.  Host readings are
 injected (`AK_HOST_READINGS`), and a woken member's resume refuses at once (a worker's worker's
-run), so a verdict stays on its record to be read.  Each member's review says its chosen tests
-ran green (`chosen_passed`), as a reviewer's PASS records them.
+run), so a verdict stays on its record to be read.
 
     from fixtures.akline import Line
     line = Line({"t/ok.sh": "true\\n"})
@@ -75,8 +74,8 @@ class Line:
             "repo": str(self.rig.path), "worktree": str(self.rig.path), "branch": f"ak/{name}",
             "base": "origin/main", "target": "main", "base_sha": self.base,
             "merge_method": "squash",
-            "review": {"verdict": "PASS", "done_when": True, "chosen_passed": True,
-                       "passed_head_sha": head, "head_sha": head, "tree_sha": tree},
+            "review": {"verdict": "PASS", "done_when": True, "passed_head_sha": head,
+                       "head_sha": head, "tree_sha": tree},
             "waiting_on": {"line": self.line, "joined": n}}))
         self.members.append(directory)
 
