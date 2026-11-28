@@ -62,9 +62,9 @@ Machines page list there (`copies`), and of which its tick pages the owner once 
 (`tell`).  A pass asks the home for a stamp of its own where it takes its own (`_began`), and one
 that ends well hands it back as printed, last: a record dated by the seconds since the pass began
 would be dated younger than its copy by however late the request arrives, and one dated by the
-home's stamp never is; with it goes the word the records here give (`_told`).  Neither request is
-anything of the pass's own: what it prints, its exit and its copy are the same whatever the home
-answers, or whether it does.
+home's stamp never is; with it goes this machine's word (`_told`).  Neither request is anything of
+the pass's own: what it prints, its exit and its copy are the same whatever the home answers, or
+whether it does.
 """
 
 import contextlib
@@ -535,11 +535,19 @@ def _takers():
 
 
 def _told():
-    """The word another machine's record of this one shall say, by the words of the records here
-    that read as a stamp: `back` where one says `yes`, which the machine home first holds; else
-    `yes`, as home goes back to a machine a record here says `back` of, never to this one, which
-    stood in for it.  No record is picked out: a machine is told by its ssh alias and its record
-    here is named by its host name, and nothing ties the two."""
+    """The word another machine's record of this one shall say: where the `home` at the top of
+    config.toml, the owner's pick of the pair's home, which a pass copies here before it tells,
+    names a host, `back` for this machine's host name and `yes` for another's.  Where it names
+    none, by the words of the records here that read as a stamp: `back` where one says `yes`,
+    which the machine home first holds; else `yes`, as home goes back to a machine a record here
+    says `back` of, never to this one, which stood in for it.  No record is picked out: a machine
+    is told by its ssh alias and its record here is named by its host name, and nothing ties the
+    two."""
+    # a file that cannot be read, and a host name of this machine's that cannot, name none
+    with contextlib.suppress(config.Error, OSError):
+        named = (config._read_toml(config.HOME / config.CONFIG_NAME) or {}).get("home")
+        if isinstance(named, str) and re.fullmatch(HOST, named):
+            return "back" if named == socket.gethostname() else "yes"
     return "back" if "yes" in {_record(path)[1] for path in _records()} else "yes"
 
 
