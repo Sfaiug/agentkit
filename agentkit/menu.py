@@ -6146,9 +6146,10 @@ def config_machines(cfg):
         join = machines.join_line()
 
         def around(line):             # under the field, the line a new machine is added by
-            said = terminal.wrap("Run this on a new Linux machine, then press Enter for ak to "
-                                 "find it on your Tailscale network, or type above the address "
-                                 "it prints:", terminal.layout_width() - 4)
+            said = terminal.wrap("Run this on a new Linux machine or Mac, then type above the "
+                                 "address it prints, or for a Linux machine on your Tailscale "
+                                 "network just press Enter and ak finds it:",
+                                 terminal.layout_width() - 4)
             return draw([line, "", *(terminal.styled(f"    {part}", "dim") for part in said),
                          *terminal.unbroken(f"    {join}")])
         name = terminal.field("    ", "its ssh address: a Host of ~/.ssh/config, a host name or "

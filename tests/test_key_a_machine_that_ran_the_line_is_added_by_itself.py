@@ -52,8 +52,8 @@ NEVER = (("acme-off", False, "linux", 1), ("acme-mac", True, "macOS", 1),
 CONFIG = f"Host acme-known\n  HostName acme-known.{NET}\nHost *\n  IdentityFile {{own}}\n"
 LINE = re.compile(r"^ *curl -fsSL \S+ \| sudo bash -s -- '([^']+)' tailscale$", re.M)
 ADD = "+ add a machine"
-WORDS = ("Run this on a new Linux machine, then press Enter for ak to find it on your Tailscale "
-         "network, or type above the address it prints:")
+WORDS = ("Run this on a new Linux machine or Mac, then type above the address it prints, or for a "
+         "Linux machine on your Tailscale network just press Enter and ak finds it:")
 NONE = "no machine on your Tailscale network answered ak's key"
 NOTHING = "no Tailscale network here to look through"
 
