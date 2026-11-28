@@ -6052,6 +6052,16 @@ def config_money(cfg):
     config_page("money", page)
 
 
+def plan_name(cfg, provider, plan):
+    """A plan as `config · money` names its row: `company_name` alone where `plan` is None, else
+    followed by `plan`, ` · ` between (` - ` without UTF-8), each plain on its own."""
+    company = terminal.plain(company_name(cfg, provider)) or terminal.plain(provider)
+    if plan is None:
+        return company
+    on = terminal.plain(plan)
+    return f"{company}{' · ' if terminal.utf8() else ' - '}{on}" if on else company
+
+
 def plan_rows(cfg, counts, write):
     """One row per `(provider, plan)` in `counts`, named as `config · subscriptions` names the
     provider (company_name), then the plan, or alone, `plan not read yet`, where the plan is not
@@ -6114,7 +6124,7 @@ def plan_rows(cfg, counts, write):
                 else f"{usage.amount(code, price)} a month")
         parts = [said, *(["your price"] if yours is not None else []),
                  *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
-        rows.append((company_name(cfg, provider) + ("" if on is None else f" · {on}"),
+        rows.append((plan_name(cfg, provider, on),
                      " · ".join(parts), None if on is None else take(provider, on)))
     if rows:
         rows.append(("In all", f"{usage.amount(code, total)} a month" + (
