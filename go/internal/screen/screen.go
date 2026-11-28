@@ -39,7 +39,7 @@ type rule struct {
 	lines                      int
 	all, some, none            []string
 	row, rows, rawRows, newest *pyre.Regexp
-	atComposer                 bool
+	whole, atComposer          bool
 }
 
 // tailRows is how much of a pane's tail says what it is doing (watch.PANE_LINES).
@@ -108,7 +108,7 @@ func Compile(chrome map[string]any, rules []map[string]any) (*Rules, error) {
 }
 
 func compileRule(entry map[string]any) (rule, error) {
-	found := rule{lines: 8, atComposer: entry["at_composer"] == true}
+	found := rule{lines: 8, whole: entry["whole"] == true, atComposer: entry["at_composer"] == true}
 	found.state, _ = entry["state"].(string)
 	if !slices.Contains(lifecycle.Live, found.state) {
 		return rule{}, fmt.Errorf("every rule needs a state, not %v", entry["state"])
@@ -131,6 +131,9 @@ func compileRule(entry map[string]any) (rule, error) {
 	}
 	if found.rows, err = pattern(entry["rows"], pyre.Multiline, false); err != nil {
 		return rule{}, err
+	}
+	if found.whole && found.rows == nil {
+		return rule{}, fmt.Errorf("rule %s: a [[rule]] with whole = true needs rows", found.id)
 	}
 	if found.rawRows, err = pattern(entry["raw_rows"], pyre.Multiline, false); err != nil {
 		return rule{}, err
@@ -197,8 +200,30 @@ func (r *Rules) Read(pane string) Reading {
 	raws, lines = r.withoutTray(raws, lines)
 	newest := r.newestRow(raws, lines)
 	reach := r.reach(pane, raws)
+	var allDrawn string
+	haveAll := false
+	wholeDrawn := func() string {
+		if !haveAll {
+			all := contentRows(pane)
+			drawn := make([]string, len(all))
+			for at, raw := range all {
+				drawn[at] = strings.TrimRightFunc(strip(raw), config.Space)
+			}
+			allDrawn, haveAll = strings.Join(drawn, "\n"), true
+		}
+		return allDrawn
+	}
 	for _, each := range r.rules {
 		region, rows := lastOf(lines, each.lines), lastOf(raws, each.lines)
+		// a `whole` rule's rows read every content row of the capture this was handed, as drawn,
+		// and bind it before anything else of it is read, a composer rule's too
+		var read *pyre.Match
+		if each.whole {
+			read = each.rows.Find(wholeDrawn())
+			if read == nil {
+				continue
+			}
+		}
 		if each.id == "prompt.draft" || each.id == "prompt.suggestion" {
 			if found, ok := r.atComposer(each, rows, region, reach); ok {
 				return found
@@ -228,20 +253,27 @@ func (r *Rules) Read(pane string) Reading {
 		contains := func(mark string) bool { return strings.Contains(low, mark) }
 		if len(each.all) > 0 && !allOf(each.all, contains) || len(each.some) > 0 && !slices.ContainsFunc(each.some, contains) ||
 			slices.ContainsFunc(each.none, contains) || each.row != nil && len(drawn) == 0 ||
-			each.rows != nil && !each.rows.MatchString(whole) || each.rawRows != nil && !each.rawRows.MatchString(strings.Join(rows, "\n")) ||
+			!each.whole && each.rows != nil && !each.rows.MatchString(whole) || each.rawRows != nil && !each.rawRows.MatchString(strings.Join(rows, "\n")) ||
 			each.newest != nil && !each.newest.MatchString(newest) ||
 			each.atComposer && !r.chromeLine(lines[len(lines)-1]) {
 			continue
 		}
-		said := newest
-		if len(drawn) > 0 {
-			said = drawn[len(drawn)-1]
-		}
-		named := slices.Concat(each.all, each.some)
-		for _, line := range slices.Backward(region) {
-			if slices.ContainsFunc(named, func(mark string) bool { return strings.Contains(strings.ToLower(line), mark) }) {
-				said = line
-				break
+		var said string
+		if each.whole {
+			// what a `whole` rule read above the tail nothing else names: the first row it matched
+			first, _, _ := strings.Cut(read.Text, "\n")
+			said = strings.TrimFunc(first, config.Space)
+		} else {
+			said = newest
+			if len(drawn) > 0 {
+				said = drawn[len(drawn)-1]
+			}
+			named := slices.Concat(each.all, each.some)
+			for _, line := range slices.Backward(region) {
+				if slices.ContainsFunc(named, func(mark string) bool { return strings.Contains(strings.ToLower(line), mark) }) {
+					said = line
+					break
+				}
 			}
 		}
 		if each.state == "draft" && (r.draft != nil || each.atComposer) {

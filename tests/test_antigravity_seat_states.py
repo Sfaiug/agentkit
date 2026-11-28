@@ -111,7 +111,8 @@ class AntigravitySeatStates(unittest.TestCase):
                 bare_mark = f"{rule}\n>\n  {marker}\n{rule}"
                 self.assertEqual(watch.screen_state("antigravity", bare_mark)[:2],
                                  ("draft", "draft.typed"))
-        # real trust, sign-in and chooser screens still match, footerless or with cursor moved
+        # real trust, sign-in and chooser screens still match, clipped, footerless or cursor moved
+        trust_short = "\n".join(pane("dialog").splitlines()[:10])
         trust_footerless = "\n".join(pane("dialog").rstrip().splitlines()[:-1])
         trust_no = pane("dialog").replace("> Yes, I trust this folder\n  No, exit",
                                           "  Yes, I trust this folder\n> No, exit")
@@ -119,6 +120,7 @@ class AntigravitySeatStates(unittest.TestCase):
                                                "   1. Google OAuth\n > 2. Use a Google Cloud project")
         chooser_footerless = "\n".join(pane("chooser").rstrip().splitlines()[:-1])
         for label, screen, reading in (
+                ("trust short pane", trust_short, ("asking", "asking.trust")),
                 ("trust footerless", trust_footerless, ("asking", "asking.trust")),
                 ("trust second choice", trust_no, ("asking", "asking.trust")),
                 ("signin second choice", signin_second, ("asking", "asking.signin")),

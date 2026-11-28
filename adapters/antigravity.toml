@@ -137,14 +137,15 @@ lines = 2
 rows = '''^ *How's the CLI experience so far\? Help us improve:\n *\[1\] Good +\[2\] Fine +\[3\] Bad +\[0\] Skip\Z'''
 answer = "0"
 
-# The workspace trust dialog, in a folder agy has not been told to trust: its question, both
-# controls and its confirm hint at the bottom of the screen, with no composer under it.
+# The workspace trust dialog, in a folder agy has not been told to trust: its question and both
+# controls at the bottom of the screen, with no composer under it (a short pane clips the confirm
+# hint and footer).
 [[rule]]
 id = "asking.trust"
 state = "asking"
 lines = 8
 all = ["do you trust the contents of this project?"]
-rows = '''^ *Do you trust the contents of this project\?\n(?:(?!─+$).+\n){0,3} *(?:> +)?Yes, I trust this folder\n *(?:> +)?No, exit\n *↑/↓ Navigate · enter Confirm(?:\n(?! *─+$| *>)[^\n]+)?\Z'''
+rows = '''^ *Do you trust the contents of this project\?\n(?:(?!─+$).+\n){0,3} *(?:> +)?Yes, I trust this folder\n *(?:> +)?No, exit(?:\n *↑/↓ Navigate · enter Confirm(?:\n(?! *─+$| *>)[^\n]+)?)?\Z'''
 
 # Signed out, agy opens on its sign-in chooser instead of a composer: its notice, method list
 # and select hint at the bottom of the screen.

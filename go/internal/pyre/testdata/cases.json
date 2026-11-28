@@ -611,7 +611,7 @@
   {
    "harness": "antigravity",
    "key": "rule asking.trust rows",
-   "pattern": "^ *Do you trust the contents of this project\\?\\n(?:(?!─+$).+\\n){0,3} *(?:> +)?Yes, I trust this folder\\n *(?:> +)?No, exit\\n *↑/↓ Navigate · enter Confirm(?:\\n(?! *─+$| *>)[^\\n]+)?\\Z",
+   "pattern": "^ *Do you trust the contents of this project\\?\\n(?:(?!─+$).+\\n){0,3} *(?:> +)?Yes, I trust this folder\\n *(?:> +)?No, exit(?:\\n *↑/↓ Navigate · enter Confirm(?:\\n(?! *─+$| *>)[^\\n]+)?)?\\Z",
    "flags": "m",
    "matches": []
   },
