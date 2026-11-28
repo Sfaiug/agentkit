@@ -61,14 +61,17 @@ def _days(cfg, since, until, *, meters=None, unnamed_only=False):
             logins = _readings(db, active, since, until)
             if not logins:
                 return []
-            # seat_tokens creates `seat_usage` separately; absent means no seat rows yet
+            # seat_tokens creates `seat_usage` separately, and read-only `plans` skips creating an
+            # absent `turn_usage`: either table missing means no rows of its kind yet
             seats = (db.execute("SELECT account, event, model, at, tokens FROM seat_usage "
                                 f"WHERE at > ? AND at <= ?{unnamed}", (since, until)).fetchall()
                      if db.execute("SELECT 1 FROM pragma_table_info('seat_usage')").fetchone()
                      else [])
-            turns = db.execute("SELECT account, turn, model, at, input, cache_write, cache_read, "
-                               f"output FROM turn_usage WHERE at > ? AND at <= ?{unnamed}",
-                               (since, until)).fetchall()
+            turns = (db.execute("SELECT account, turn, model, at, input, cache_write, cache_read, "
+                                f"output FROM turn_usage WHERE at > ? AND at <= ?{unnamed}",
+                                (since, until)).fetchall()
+                     if db.execute("SELECT 1 FROM pragma_table_info('turn_usage')").fetchone()
+                     else [])
     except (OSError, sqlite3.Error):
         return []
     ran = {}        # {(provider, account): [(at, model, tokens)]}
