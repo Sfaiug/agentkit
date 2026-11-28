@@ -104,7 +104,7 @@ home() {
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # The events a seat's muse hooks, as its own schema names them: none where it names no
 # notification event, as an older one refuses settings it does not know and its seat is read
-# off the screen alone, PreLLMCall only where it names that one.
+# off the screen alone, PreLLMCall and UserPromptSubmit only where it names them.
 events() {
   local schema rc=1
   schema=$(mktemp -d) || return 1
@@ -112,6 +112,7 @@ events() {
       grep -q '"notification"' "$schema"/*.json 2>/dev/null; then
     printf 'SessionStart Stop Notification PostToolBatch Interrupt'
     grep -q '"preLLMCall"' "$schema"/*.json && printf ' PreLLMCall'
+    grep -q '"userPromptSubmit"' "$schema"/*.json && printf ' UserPromptSubmit'
     rc=0
   fi
   rm -rf -- "$schema"
@@ -318,10 +319,10 @@ interactive)
   # it names: hooks/seat-state.sh, through the `hook` verb below, writes down its question or
   # approval going up, its question answered, an Esc and its turn's end, the four
   # adapters/muse.toml gives a state; SessionStart names the session this launch opened, for
-  # its receipt (agentkit/harness/muse.py).  No prompt hook: a seat that reports prompts has
-  # only them answer its questions, and one opened before this, or on an older muse, reports
-  # none.  Muse hands a hook almost none of the seat's environment, so the seat's name rides in
-  # its command, and so do the pane and tmux server its look needs, this launch's receipt and
+  # its receipt (agentkit/harness/muse.py); UserPromptSubmit, where its schema names it, stamps
+  # the turn alone (`hook`), with no prompt event in adapters/muse.toml.  Muse hands a hook almost
+  # none of the seat's environment, so the seat's name rides in its command, and so do the pane
+  # and tmux server its look needs, this launch's receipt and
   # the data home its sessions are logged under (1.4.15 hands a hook no XDG_DATA_HOME), which
   # only the pane's environment knows: `bash -c` writes them in where `@PANE@` stands as the
   # pane starts.  The `call` verb below keeps a model call's model and effort, the one place Muse
@@ -436,13 +437,29 @@ hook)
   # first row under the dialog's running `Request user input` line on the seat's own pane,
   # where its launch named the pane; python3, which every host has, bounds the read.
   payload=$(cat)
+  event=$(jq -r '.hook_event_name // empty' <<<"$payload" 2>/dev/null)
   # The session this launch opened goes into its receipt (agentkit/harness/muse.py `started`).
   # It is no state of the seat's.
-  if [ "$(jq -r '.hook_event_name // empty' <<<"$payload" 2>/dev/null)" = SessionStart ]; then
+  if [ "$event" = SessionStart ]; then
     [ -z "${AGENTKIT_MUSE_RECEIPT:-}" ] || python3 -c 'import json, sys
 sys.path.insert(0, sys.argv[1])
 from agentkit.harness import muse
 muse.started(sys.argv[2], json.load(sys.stdin))' "$REPO" "$AGENTKIT_MUSE_RECEIPT" <<<"$payload" 2>/dev/null
+    exit 0
+  fi
+  # Every reader of `plan.prompted` asks this stamp, and the owner, 26 Nov 2026, of what was
+  # built for Claude Code: "I want you to also apply to every other harness. All should work
+  # the same way with ak."  Write it as `looker.prompted` does first, and nothing else: no
+  # prompt event in adapters/muse.toml, no hook fact and no look.
+  if [ "$event" = UserPromptSubmit ]; then
+    [ -n "${AGENTKIT_SESSION:-}" ] && [ "${AK_RUN_ROLE:-}" != worker ] &&
+      ! jq -e -f "$REPO/hooks/sub-agent.jq" <<<"$payload" >/dev/null 2>&1 && (
+      umask 077
+      python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from agentkit import config
+seat = sys.argv[2]; at = config.heard_at(seat)
+config.write_latch(config.stop_path(seat), {"session": seat, "turn": at, "blocks": 0})' \
+        "$REPO" "$AGENTKIT_SESSION"
+    ) >/dev/null 2>&1
     exit 0
   fi
   asked=""
@@ -460,7 +477,7 @@ print(subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", sys.argv[1]],
   # reads it.  A Stop hands over the work its session's log has running in the background, as
   # Claude's does (`background_tasks`); a log it cannot read hands over nothing, as before.
   held=null
-  case $(jq -r '.hook_event_name // empty' <<<"$payload" 2>/dev/null) in Stop|Interrupt)
+  case $event in Stop|Interrupt)
     held=$(python3 -c 'import contextlib, json, sys
 sys.path.insert(0, sys.argv[1])
 from agentkit.harness import muse
