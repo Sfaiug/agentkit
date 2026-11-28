@@ -49,7 +49,8 @@ from urllib.parse import urlsplit
 
 from . import (aside_editor, box, browser, change_rules, command_help, config, front, gc, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
-               machine_turn, notify, orch, owner, parsed, pause, questions, seat_tokens, staffing,
+               machine_turn, notify, orch, owner, parsed, pause, questions, seat_pass,
+               seat_tokens, staffing,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
@@ -3040,13 +3041,14 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     # only at this look's own pane and only where that is the launch pane or the session names
     # none (a hook or wrapper look starts in its harness's pane, never a pane the owner merely
     # selected; asked on 26 Nov 2026 whether to drop sessions naming no launch pane, the owner:
-    # "Build them").  Where the session names another pane, none (20, 24 Nov).  The tick's pass
-    # settles the seat.  A manifest somebody is in the middle of writing has no rule, as
-    # `live_state` reads it.
+    # "Build them").  Where the session names another pane, none (20, 24 Nov).  When it sends a
+    # key it asks the tick for a pass over this seat; the tick settles it.  A manifest somebody is
+    # in the middle of writing has no rule, as `live_state` reads it.
     with suppress(config.Error):
-        if any(rule["answer"] for rule in screen(harness)["rules"]) and orch.launch_pane(
-                name, orch.seat_socket(session)) in (None, pane):
-            dismiss(dict(session, pane=pane), harness)
+        if (any(rule["answer"] for rule in screen(harness)["rules"])
+                and orch.launch_pane(name, orch.seat_socket(session)) in (None, pane)
+                and dismiss(dict(session, pane=pane), harness)):
+            seat_pass.ask(name)
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records)
     # The tick's pass for this one seat: what it is owed goes in at the event that ends its
     # turn or answers its question, not at a tick minutes later, and a move before the
@@ -5980,10 +5982,10 @@ def dismiss(session, harness):
     its terminal holds no input unread, which would reach the screen first; then reads, for
     DISMISS_WAIT at most, wait for one tmux gave, not blank, to find no such rule.  Never on a
     closed seat, whose pane still shows what its harness drew last, nor on a legacy one: ak types
-    nothing on the owner's own server."""
+    nothing on the owner's own server.  Return whether a rule's key was sent."""
     if (not any(rule["answer"] for rule in screen(harness)["rules"]) or session.get("legacy")
             or any(session.get(key) for key in orch.CLOSED)):
-        return
+        return False
 
     def drawn(timeout=None):
         # whether tmux gave a screen, not blank, and the rule with an `answer` it reads as
@@ -5995,20 +5997,21 @@ def dismiss(session, harness):
 
     seen = drawn()[1]
     if seen is None:
-        return
+        return False
     session = pinned(session)
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
-        return      # unpinned, `=name:` is whichever pane the owner selects next
+        return False      # unpinned, `=name:` is whichever pane the owner selects next
     with notify.session_lock(session["name"]):
         if drawn()[1] is not seen or pane_unread(session) or orch.tmux_out(
                 "send-keys", "-t", _pane(session), seen["answer"],
                 socket=orch.seat_socket(session))[0]:
-            return
+            return False
         deadline = time.monotonic() + DISMISS_WAIT
         while (left := deadline - time.monotonic()) > 0:
             if drawn(left) == (True, None):
-                return
+                break
             time.sleep(max(0, min(SENT_POLL, deadline - time.monotonic())))
+        return True
 
 
 def settle_account(cfg, session, log, records=None):
@@ -6062,8 +6065,10 @@ def _announce_health(session, cfg, state, records, harness=None, *, look=False):
                    token_out=state.get("worker_tokens"), stalls=state["stalls"], records=records)
 
 
-def health(cfg, state, dry_run, log):
-    """One pass over the toolkit's seats: nudge the stalled ones, leave the working ones be."""
+def health(cfg, state, dry_run, log, names=None):
+    """One pass over the toolkit's seats: nudge the stalled ones, leave the working ones be.
+    With `names`, the seat loop covers only seats so named; everything outside it runs over every
+    seat, as at any pass."""
     poll_worker_token(state)   # each declared worker token, once a day: the ak screen says it
     stalls, seats = state["stalls"], orch.sessions()
     records = _health_records(dry_run)
@@ -6105,9 +6110,12 @@ def health(cfg, state, dry_run, log):
         else:
             forget(gone, resolve=False, acknowledge=False)
             sync_seen(state, load_state())
+    only = None if names is None else set(names)
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
     for session in seats:
         name = session["name"]
+        if only is not None and name not in only:
+            continue
         harness, provider = seat_model(cfg, name)
         if not harness:
             continue        # a seat nothing here started
@@ -9390,6 +9398,22 @@ def main(argv):
                     log(f"{name} took {took:.1f} s")
                 slowest = max(slowest, (took, name))
 
+        def asked(drop=False):
+            # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
+            # remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether
+            # to drop the switch at a dialog put away: "Restructure and build".  The tick stays
+            # the only process that passes over a seat, and passes over any seat asked for
+            # between its other passes instead of waiting for the next tick.
+            if dry_run:
+                return
+            try:
+                names = seat_pass.take()
+                if names and not drop:
+                    timed("seat health",
+                          lambda: health(config.load(), state, False, log, names))
+            except PASS_ERRORS as exc:
+                log(f"WARN seat health did not run: {exc}")
+
         crashed = False
         try:
             if not dry_run:
@@ -9403,12 +9427,18 @@ def main(argv):
                         and began - previous < TICK_HUNG):
                     tick_notice(since=since, line="🔴 ak ticks stopped ending · no tick has "
                                 f"ended for {int((began - since) // 60)} min", log=log)
+            after_health = False
             for name, step, also_dry in local_passes(state, dry_run, log):
                 if also_dry or not dry_run:
+                    if after_health or name == "seat health":
+                        asked(drop=not after_health)
                     try:
                         timed(name, step)
                     except PASS_ERRORS as exc:
                         log(f"WARN {name} did not run: {exc}")
+                    if name == "seat health":
+                        after_health = True
+            asked()
             user, why = timed("github user", lambda: gh_json(config.RUNS, "api", "user"))
             me = user.get("login") if isinstance(user, dict) else None
             if not isinstance(me, str) or not me:
@@ -9428,7 +9458,9 @@ def main(argv):
                 state["gh_out"] = {"at": time.time()}
                 return 0
             state.pop("gh_out", None)
+            asked()
             timed("incoming prs", lambda: incoming(state, me, dry_run, log))
+            asked()
             timed("outgoing prs", lambda: outgoing(state, me, dry_run, log))
             return 0
         except BaseException:
