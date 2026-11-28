@@ -2109,8 +2109,9 @@ fi
 # harness whose screen changed under ak leaves ak's lines unsent, and ak keeps a harness upgrade
 # only where this suite fails nothing new: each harness is a label of its own, as check 3's are.
 # A model's name may hold any character, so each comes NUL-ended, with its seat's as `ak orch`
-# spells it.  This seat makes a model request.
-PYTHONPATH="$REPO" python3 -c 'import sys
+# spells it.  Each window is the seat's login's, as skip_spent reads it below.  This seat makes a
+# model request.
+SMOKE_LOGIN=seat PYTHONPATH="$REPO" python3 -c 'import sys
 from agentkit import config, orch
 from agentkit.contract import spent_until
 cfg, offered = config.load(), {}

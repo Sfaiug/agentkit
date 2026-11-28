@@ -80,13 +80,18 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
 
     def test_a_harness_whose_first_model_is_spent_opens_its_next(self):
         with Home(tmux_log=True) as home:
+            # Anthropic lent by name, read only there: the usual login, which an inherited
+            # SMOKE_LOGIN would name, reads nothing spent, and a seat runs on the lent one.
+            config = home.path / ".agentkit/config.toml"
+            config.write_text(config.read_text().replace(
+                "[providers.anthropic]\n", '[providers.anthropic]\naccounts = ["acme"]\n'))
             adapters = str(self.adapters(home, {"claude": PROMPT}))
             self.reading(home, week=10)
             stop = threading.Event()
             turn = threading.Thread(target=self.turn, args=(home, stop, "smoke-opus"))
             turn.start()
             try:
-                done = self.check(home, AGENTKIT_ADAPTER_DIR=adapters)
+                done = self.check(home, AGENTKIT_ADAPTER_DIR=adapters, SMOKE_LOGIN="usual")
             finally:
                 stop.set()
                 turn.join(30)
@@ -101,21 +106,23 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
                         (home.path / f".agentkit/state/session-smoke-{model}.json").exists())
 
             self.reading(home, week=100)
-            done = self.check(home, AGENTKIT_ADAPTER_DIR=adapters)
+            done = self.check(home, AGENTKIT_ADAPTER_DIR=adapters, SMOKE_LOGIN="usual")
             said = done.out + done.err
             claude = [line for line in done.out.splitlines() if line.startswith("SKIP  6h claude")]
             self.assertEqual(len(claude), 1, said)
             self.assertIn("required model fable has a spent anthropic window", claude[0])
 
     def reading(self, home, week):
-        """The suite's usage reading: Anthropic's week `week`% used, Fable's own cap in it spent."""
+        """The suite's usage reading: login acme's week of Anthropic `week`% used, Fable's own cap
+        in it spent."""
         meters = [{"name": "weekly", "used": week},
                   {"name": "weekly_scoped", "scope": "Fable", "used": 100}]
         day = int(time.time()) + 86400
         work = home.root / "work"
         work.mkdir(exist_ok=True)
-        (work / "usage-real.json").write_text(json.dumps({"providers": {"anthropic": {"meters": [
-            {**meter, "resets_at": day, "window_secs": 7 * 86400} for meter in meters]}}}))
+        (work / "usage-real.json").write_text(json.dumps({"providers": {"anthropic": {"accounts": {
+            "acme": {"meters": [{**meter, "resets_at": day, "window_secs": 7 * 86400}
+                                for meter in meters]}}}}}))
 
     def adapters(self, home, seats=SEATS):
         """The fake adapters: a seat on akpane.py for each of `seats`, and for every other
