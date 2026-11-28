@@ -101,7 +101,7 @@ class FixOnTip(unittest.TestCase):
 
     def test_saved_fix_tasks_keep_both_the_tip_check_and_their_not_needed_hand_in(self):
         self.fakes["claude"].behave("not-needed")
-        for check in ("true", "false"):
+        for check in ("test -f .keep", "false"):
             done, _, state = self.launch((check,), body=OLD_FIX)
             self.assertEqual(done.code, 0, done.out + done.err)
             self.assertEqual(state["state"], "not_needed")

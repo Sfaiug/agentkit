@@ -34,7 +34,7 @@ BUDGET = ("{} 4 is over the budget: 3 rounds, then a run goes back to its orches
 NO_SECTION = "no `## Done when` section"
 NO_BLOCK = "`## Done when` has no ```bash fenced command block"
 EMPTY = "`## Done when` block is empty; done means commands that exit 0"
-FOUR = ("true", "test -d .", "test -e .keep", "test -f .keep")
+FOUR = ("test -e AGENTS.md", "test -d .", "test -e .keep", "test -f .keep")
 ONCE = (*FOUR[:3], "test -f .keep  # once")
 # --no-merge in both, so a launch that is not refused never reaches a landing.
 MODES = (("--no-merge",), ("--no-merge", "--bg"))
