@@ -824,18 +824,20 @@ LEFT = "reading what each subscription has left"     # what `usage.collect` is w
 
 @contextmanager
 def _uninterruptible():
-    """Hold off Ctrl+C (SIGINT) and Ctrl+\\ (SIGQUIT) on the main thread while a non-leavable
-    wait runs, restoring the previous handlers once it finishes."""
+    """Hold off Ctrl+C, Ctrl+\\ and Ctrl+Z -- both as terminal control signals on the process
+    group (`terminal.no_control`) and as signals to this process -- while a non-leavable wait
+    runs, restoring them once it finishes."""
     saved = {}
     try:
-        for name in ("SIGINT", "SIGQUIT"):
+        for name in ("SIGINT", "SIGQUIT", "SIGTSTP"):
             number = getattr(signal, name, None)
             if number is not None:
                 saved[number] = signal.signal(number, lambda *_: None)
     except ValueError:
         pass
     try:
-        yield
+        with terminal.no_control():
+            yield
     finally:
         for number, handler in saved.items():
             signal.signal(number, handler)
@@ -866,29 +868,34 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
         keys = keys if back else ""
         eof = False
         try:
-            while fetch.is_alive() and terminal.taken() and not eof:
-                lines = body()            # laid out again after a resize: no line wider than it
-                said = [*([""] if lines else []), "  " + motion.spinning(fetch.began)(
-                    motion.moment()) + " " + terminal.styled(terminal.cut(
-                        doing, terminal.layout_width() - 4), "dim")] if doing else []
-                # only on a screen it fits: one that scrolls leaves the clock writing on rows moved
-                if 3 + len(lines) + len(said) + len(terminal.key_line(keys)) >= terminal.height():
-                    said = []
-                lines = [*lines, *said]
-                spots = terminal.frame(title, lines, keys)
-                clock = motion.fetching(motion.Clock(), fetch.began)
-                if said:                  # under the header and its rule
-                    clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
-                key = moving(clock, timeout=TICK, going=fetch.is_alive)
-                while key is not None and (not back or key.name != "point"):    # the rule glides on
-                    if back and (key.name in ("esc", "eof")
-                                 or key.name == "click" and terminal.under(key, spots).cell == "esc"):
-                        raise Back
-                    if key.name == "eof":
-                        eof = True
-                        break
+            with terminal.no_control() if not back and given else nullcontext():
+                while fetch.is_alive() and terminal.taken() and not eof:
+                    lines = body()        # laid out again after a resize: no line wider than it
+                    said = [*([""] if lines else []), "  " + motion.spinning(fetch.began)(
+                        motion.moment()) + " " + terminal.styled(terminal.cut(
+                            doing, terminal.layout_width() - 4), "dim")] if doing else []
+                    # only on a screen it fits: one that scrolls leaves the clock on rows moved
+                    if (3 + len(lines) + len(said) + len(terminal.key_line(keys))
+                            >= terminal.height()):
+                        said = []
+                    lines = [*lines, *said]
+                    spots = terminal.frame(title, lines, keys)
+                    clock = motion.fetching(motion.Clock(), fetch.began)
+                    if said:              # under the header and its rule
+                        clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
                     key = moving(clock, timeout=TICK, going=fetch.is_alive)
-            return fetch.answer()
+                    while key is not None and (not back or key.name != "point"):
+                        if back and (key.name in ("esc", "eof")
+                                     or key.name == "click"
+                                     and terminal.under(key, spots).cell == "esc"):
+                            raise Back
+                        if key.name == "eof":
+                            eof = True
+                            break
+                        if not back and not fetch.is_alive():
+                            break
+                        key = moving(clock, timeout=TICK, going=fetch.is_alive)
+                return fetch.answer()
         finally:
             if not back and terminal.taken():
                 terminal.drop_keys()
@@ -4156,7 +4163,8 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
     card = restart_asked(cfg, name, model, ask, effort)
     if not card:
         return orch.switch_orchestrator(cfg, name, model, providers=providers, effort=effort)
-    ready, answered, asked, reply = threading.Event(), threading.Event(), [], [False]
+    ready, answered = threading.Event(), threading.Event()
+    asked, reply, started, done = [], [False], [], []
 
     def bridge(kept):
         asked.append(kept)
@@ -4165,14 +4173,17 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
         return reply[0]
 
     def run():
+        started.append(True)
         try:
             return orch.switch_orchestrator(cfg, name, model, providers=providers, asked=bridge,
                                             effort=effort)
         finally:
+            done.append(True)
             ready.set()
 
-    fetch = Fetch(run)
+    fetch = None
     try:
+        fetch = Fetch(run)
         ready.wait()
         if not asked:
             return fetch.answer()
@@ -4189,7 +4200,11 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
     except BaseException:
         answered.set()
         with _uninterruptible():
-            fetch.join()
+            if fetch is not None:
+                fetch.join()
+            elif started:
+                while not done:
+                    time.sleep(0.001)
         raise
 
 

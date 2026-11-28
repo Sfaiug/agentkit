@@ -13,6 +13,7 @@ import threading
 import time
 import unicodedata
 from collections import namedtuple
+from contextlib import contextmanager
 from functools import lru_cache, wraps
 from itertools import groupby
 
@@ -1351,27 +1352,50 @@ def read_key(timeout=None, wake=None):
     return key
 
 
+@contextmanager
+def no_control():
+    """Turn off terminal-generated control signals (Ctrl+C, Ctrl+\\, Ctrl+Z) while a wait that
+    cannot be left runs, so control keys are read as bytes and dropped instead of signalling the
+    foreground process group; restores the terminal attributes on exit."""
+    fd = _TAKEN.fd if _TAKEN is not None and getattr(_TAKEN, "fd", None) is not None else None
+    if fd is None:
+        yield
+        return
+    try:
+        saved = termios.tcgetattr(fd)
+        attrs = list(saved)
+        attrs[3] &= ~termios.ISIG
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except (OSError, termios.error):
+        yield
+        return
+    try:
+        yield
+    finally:
+        if _TAKEN is not None and getattr(_TAKEN, "fd", None) == fd:
+            try:
+                termios.tcsetattr(fd, termios.TCSANOW, saved)
+            except (OSError, termios.error):
+                pass
+
+
 def drop_keys():
-    """Discard every key already queued on a taken keyboard and any unfinished mouse press,
-    without blocking: what was typed during a wait that cannot be left never reaches the screen
-    after it."""
+    """Discard the keys already queued on a taken keyboard and any unfinished mouse press,
+    without blocking or chasing a continuing stream: what was typed during a wait that cannot
+    be left never reaches the screen after it."""
     global _PRESSED, _HELD, _NEXT, _KEYED
     _PRESSED, _HELD, _NEXT = False, None, None
     try:
         fd = sys.stdin.fileno()
     except (OSError, ValueError):
+        _KEYED = b""
         return
-    while True:
-        if not _KEYED:
-            try:
-                if not select.select([fd], [], [], 0)[0]:
-                    return
-                chunk = os.read(fd, 1)
-            except (OSError, ValueError):
-                return
-            if not chunk:
-                return
-            _KEYED = chunk
+    try:
+        if select.select([fd], [], [], 0)[0]:
+            _KEYED += os.read(fd, 4096)
+    except (OSError, ValueError):
+        pass
+    while _KEYED:
         _key(fd)
 
 

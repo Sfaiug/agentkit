@@ -130,6 +130,29 @@ class Spins(unittest.TestCase):
             self.assertEqual(menu.waited(slow, "config · restarting", back=False), "ok")
         caller.join(5)
 
+    def test_back_false_exits_promptly_under_continuing_input(self):
+        worker, release, reads = [], threading.Event(), 0
+
+        def work():
+            worker.append(threading.current_thread())
+            release.wait(5)
+            return "done"
+
+        def next_key(*_a, **_kw):
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                release.set()
+                worker[0].join(5)
+            return terminal.Key("char", "j") if reads < 100 else None
+
+        with open(os.devnull) as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "frame", return_value={}), \
+                patch.object(menu, "moving", next_key):
+            self.assertEqual(menu.waited(work, "config · restarting", back=False), "done")
+        self.assertEqual(reads, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

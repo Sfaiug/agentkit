@@ -151,6 +151,31 @@ class OrchestratorMarkAsksFirst(Sandbox):
         self.assertEqual(replies, [False])
         self.assertFalse(workers[0].is_alive())
 
+    def test_interrupt_during_fetch_start_still_answers_false_and_ends_worker(self):
+        ready, answered = threading.Event(), threading.Event()
+        events = iter([ready, answered])
+        replies, workers = [], []
+
+        class InterruptedFetch(menu.Fetch):
+            def start(self):
+                super().start()
+                assert ready.wait(3)
+                raise KeyboardInterrupt
+
+        def switch(_cfg, _name, _model, asked=None, **_kw):
+            workers.append(threading.current_thread())
+            replies.append(asked(False))
+            return None
+
+        with patch.object(menu, "threading", SimpleNamespace(Event=lambda: next(events))), \
+                patch.object(menu, "Fetch", InterruptedFetch), \
+                patch.object(orch, "switch_orchestrator", side_effect=switch):
+            with self.assertRaises(KeyboardInterrupt):
+                menu.switch_waited(self.cfg, "fix-api", "fable", providers={}, ask=lambda *_: False)
+        workers[0].join(0.2)
+        self.assertEqual(replies, [False])
+        self.assertFalse(workers[0].is_alive())
+
     def test_worker_writes_nothing_to_taken_terminal_stderr(self):
         from agentkit import watch
         err = io.StringIO()
