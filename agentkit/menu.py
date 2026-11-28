@@ -3094,34 +3094,50 @@ def meter_moves(rows, cells, lines, drawing):
             enumerate(zip(rows, cells))]
 
 
-def meter_lit(line, shown, moved):
-    """A move's start (matrix_key): one light crosses the bar of `line`, a meter's of
-    `usage_lines` drawn one to a line with a bar (`barred`), from `since` (`motion.sweeping`, as
-    a seat's line just done), and the rest of `shown`, the screen's drawing of that line, as
-    drawn, `moved(began)` told when the light begins on each draw it moves.  Where a glide is
-    already running on the line (`Clock.cells`), it plays until its end and the light begins
-    there, padded to the drawn row's width before clearing any longer glide frame so the
-    pointer's light on the cell stays; with no glide, the line is as long as at rest."""
+def meter_lit(shown, moved, suffix="", fresh=False):
+    """A move's start (matrix_key): one light crosses the bar of `shown`, a meter's line of
+    `usage_lines` drawn one to a line with a bar (`barred`), optional `suffix` after its share
+    (` · <resets>`), from `since` (`motion.sweeping`, as a seat's line just done), `moved(began)`
+    told when the light begins on each draw it moves.  Where a glide is already running on the
+    line (`Clock.cells`) and the light has not begun yet (`fresh` or `since` still ahead), the
+    glide plays until its end and the light begins there; once the light is already crossing, it
+    stays on each gliding frame's bar until its sweep ends, and the glide finishes after it.  With
+    any glide, frames at rest are padded to the drawn row's width before clearing any longer
+    glide frame so the pointer's light on the cell stays; with none, the line is as long as at
+    rest."""
     def start(clock, row, since, _):
-        if since + motion.SWEEP <= motion.moment():
+        now = motion.moment()
+        if since + motion.SWEEP <= now:
             return
         glide = clock.cells.get((row, 1))
-        began = glide[1] if glide else since
-        # the bar is the run before its share, which ends the line: no label reaches there
-        plain = terminal.ANSI.sub("", line)
-        found = re.search(r"(\S+)  \d+% left$", plain)
-        written = terminal.cell_texts(shown)
-        first = len(terminal.cell_texts(plain[:found.start(1)]))
-        cells, until = motion.sweeping(written[first:first + len(found[1])], began)
-        head, tail = "".join(written[:first]), "".join(written[first + len(cells):])
+        began = glide[1] if glide and (fresh or now < since) else min(since, now)
+        swept = began + motion.SWEEP
+        until = max(glide[1], swept) if glide else swept
         screen = terminal.on_screen()
         pad = " " * max(0, (terminal.cells(screen[row - 1]) if 0 < row <= len(screen) else 0)
                         - terminal.cells(shown))
 
-        def at(now):
-            if glide and now < began:
-                return glide[0](now)
-            lit = head + "".join(cell(now) for cell in cells) + tail
+        def lit_bar(text, when):
+            clear = text.endswith("\033[K")
+            body = text.removesuffix("\033[K")
+            plain = terminal.ANSI.sub("", body)
+            plain = plain.removesuffix(suffix) if suffix else plain
+            # the bar is the run before its share, which ends the meter: no label reaches there
+            found = re.search(r"(\S+)  \d+% left$", plain)
+            if not found:
+                return text
+            written = terminal.cell_texts(body)
+            first = len(terminal.cell_texts(plain[:found.start(1)]))
+            cells, _ = motion.sweeping(written[first:first + len(found[1])], began)
+            out = ("".join(written[:first]) + "".join(cell(when) for cell in cells)
+                   + "".join(written[first + len(cells):]))
+            return f"{out}\033[K" if clear else out
+
+        def at(when):
+            if glide and when < glide[1]:
+                frame = glide[0](when)
+                return frame if when < began or when >= swept else lit_bar(frame, when)
+            lit = shown if when < began or when >= swept else lit_bar(shown, when)
             return terminal.cleared(lit + pad) if glide else lit
         clock.start([(row, 1)], at, until)
         if clock.cells.get((row, 1)) == (at, until):  # not where nothing moves, nor once crossed
@@ -5268,12 +5284,13 @@ def _subscriptions(cfg, keyboard, whose):
                 spot: lined(number, line, held if shown != cells else beside)
                 for number, (spot, line) in enumerate(zip(spots, meters_at(shown)), 1)})
             # lit by a reset spent on it, after its meter's moves so a running glide goes first
-            for sub, cell, spot, line in zip(subs, cells, spots, drawn):
+            for number, (sub, cell, spot) in enumerate(zip(subs, cells, spots), 1):
                 if barred(*cell[2:]):
                     spent = ("spent", subscription(sub))
                     moves.append((spot, spent, None, meter_lit(
-                        line, body[spot],
-                        lambda began, spent=spent: lights.__setitem__(spent, began))))
+                        body[spot], lambda began, spent=spent: lights.__setitem__(spent, began),
+                        f" · {held}" if number == lit and held else "",
+                        clock.touched.get(spent) == math.inf)))
         body.append("")
         places[len(body)] = (("row", "add"), [])
         add = "  + add a subscription"
