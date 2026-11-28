@@ -10,9 +10,11 @@ never move with a reviewer no longer used.  The owner, 24 Nov 2026: "I really li
 combination of models, and I would like to see why, in numbers".
 """
 
+import codecs
 from fractions import Fraction
 import math
 import re
+import sys
 
 from . import config, menu, terminal, usage
 from .ledger import HOURS, ROLES, recorded
@@ -212,10 +214,18 @@ def note(own, cfg, paid):
 
 def plan_name(cfg, provider, plan):
     """A plan as `config · money` names its row (`menu.company_name`, then `plan`), ` · ` between
-    (` - ` without UTF-8), each side plain with its spacing kept and escaped where stdout cannot
-    write it so distinct non-ASCII names stay distinct."""
-    enc = "utf-8" if terminal.utf8() else "ascii"
-    clean = lambda text: terminal.plain(text, spaced=True).encode(enc, "backslashreplace").decode(enc)
+    (` - ` without UTF-8), each side plain with its spacing kept and escaped injectively where
+    stdout cannot write it so distinct non-ASCII names stay distinct."""
+    stdout = getattr(sys.stdout, "encoding", None) or "ascii"
+    enc = ("utf-8" if terminal.utf8()
+           else "ascii" if codecs.lookup(stdout).name == "utf-8" else stdout)
+    escape = codecs.lookup(enc).name != "utf-8"
+
+    def clean(text):
+        text = terminal.plain(text, spaced=True)
+        if escape:
+            text = text.replace("\\", "\\\\")
+        return text.encode(enc, "backslashreplace").decode(enc)
     company = clean(menu.company_name(cfg, provider))
     if not company.strip():
         company = clean(provider)
