@@ -5,7 +5,8 @@ tests/test_key_every_harnesss_seat_takes_aks_line.py, with Claude's real adapter
 fakes of `claude` and `security` (no Keychain entry), and the other five harnesses absent as
 that key makes them.  A worker token alone is no seat login, so 6h skips Claude as not on this
 host and opens no seat; a credentials file beside it with no access token is a broken seat
-login and fails, and a turn check (`ak contract`) with an empty worker token still fails.
+login and fails, and a turn check (`ak contract`) with an empty worker token still fails: a
+named login's own, `claude_oauth_token.<account>`, never the usual one's.
 """
 
 from pathlib import Path
@@ -76,6 +77,21 @@ class AWorkerTokenIsNoSeatLogin(unittest.TestCase):
             said = done.out + done.err
             self.assertEqual(done.code, 1, said)
             self.assertIn("FAIL  3 claude:", done.out, said)
+
+    def test_a_named_logins_turn_check_reads_its_own_worker_token(self):
+        for token, value, verdict in (("claude_oauth_token", "acme-worker-token\n", "NOT CHECKED"),
+                                      ("claude_oauth_token.acme", "", "FAIL")):
+            with self.subTest(token=token), Home() as home:
+                adapters = self.home_adapters(home)
+                config = home.path / ".agentkit/config.toml"
+                config.write_text(config.read_text().replace(
+                    "[providers.anthropic]\n", '[providers.anthropic]\naccounts = ["acme"]\n', 1))
+                home.write(f".agentkit/secrets/{token}", value)
+                done = home.ak("contract", "claude", env={"AGENTKIT_ADAPTER_DIR": str(adapters)})
+                lines = [line for line in done.out.splitlines() if "  3 claude: " in line]
+                self.assertEqual(len(lines), 1, done.out + done.err)
+                self.assertTrue(lines[0].startswith(f"{verdict}  3 claude: "), lines[0])
+                self.assertIn("/.claude-acme/.credentials.json", lines[0])
 
 
 if __name__ == "__main__":

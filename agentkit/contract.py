@@ -80,7 +80,10 @@ def unavailable(harness, seat=False, provider=None, account=None):
         except (OSError, ValueError):
             pass
     # A seat never runs on the worker token, so its file is no broken login when asked about one.
+    # A named login has a token of its own, the usual one's file with the account's name appended.
     token = None if seat else manifest.get("worker_token", {}).get("file")
+    if token and (named := config.account_env(account)[config.ACCOUNT_ENV]):
+        token += f".{named}"
     broken = (not missing or (os.path.lexists(missing[2]) and not settings)
               or (token and os.path.lexists(config.SECRETS / token)))
     return why, bool(broken)
