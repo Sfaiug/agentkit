@@ -5709,7 +5709,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # Its resumed transcript may still show the previous account's refusal while the move's
         # `midturn` mark stands (taken off only at `continue_turns`, after `seat health`).  When
         # the login moved to refuses that very turn, skipping here left it unparked past the
-        # failed turn's look and the next tick's seat health (seen 28 Nov 2026, Grok Build 1.0.92
+        # failed turn's look and the next tick's seat health (seen 28 Nov 2026, a 1.0.92 harness
         # in a real ak seat, a loopback server refusing both logins: the first refusal parked its
         # login and moved the seat 6.9 s after the prompt; the second login's refusal, 3.4 s
         # later, was heard as StopFailure, and the seat read `working · retrying: 402 Payment
