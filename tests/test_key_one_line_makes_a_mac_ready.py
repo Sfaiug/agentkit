@@ -3,19 +3,23 @@ as the Mac's user: under sudo through `sudo -H -u "$SUDO_USER"`, run by the user
 puts KEY on a line of its own in the user's authorized_keys, what it makes the user's alone; says
 which of Apple's container, Apple's git and Remote Login the Mac lacks, and exits 2; else prints
 USER@ADDRESS, by the first Tailscale that gives a name, else by the Mac's Bonjour name.  Run again
-it changes nothing.  As root with no user of its own, it changes nothing and exits 2.
+it changes nothing; a run at once with another adds the key once; a key file the user cannot read
+stops it.  As root with no user of its own, it changes nothing and exits 2.
 
 Black-box: bubblewrap binds a directory of the test's over each Mac path the script may reach, and
 PATH holds stand-ins, each logging its words, beside bash, mkdir, grep, tail and jq: a process is
-whoever USER says, as sudo sets it.
+whoever USER says, as sudo sets it, and lockf locks as flock does.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,6 +44,7 @@ case $me in
   uname) echo Darwin ;;
   id) if [ "$1" = -un ]; then echo "$USER"; elif [ "$USER" = root ]; then echo 0; else echo 501; fi ;;
   sudo) [ "$1 $2" = "-H -u" ] && USER=$3 HOME=/Users/$3 exec "${{@:4}}" ;;    # root: no password
+  lockf) [ "$1" = -k ] && exec {flock} "${{@:2}}" ;;    # without -k, lockf removes the file after
   ssh-keyscan) [ ! -e "$mac/remote-login" ] || echo "localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMac" ;;
   scutil) [ "$*" = "--get LocalHostName" ] && echo Acme-MacBook ;;
   tailscale|Tailscale) if [ -e "$mac/$me.json" ]; then echo "$(<"$mac/$me.json")"; else
@@ -68,9 +73,9 @@ class OneLineMakesAMacReady(unittest.TestCase):
         for path in (*BINDS, "bin", "Users/alice"):
             (mac / path).mkdir(parents=True, exist_ok=True)
         standin = mac / "standin"
-        standin.write_text(STANDIN.format(mac=mac))
+        standin.write_text(STANDIN.format(mac=mac, flock=shutil.which("flock")))
         standin.chmod(0o755)
-        for name in ("uname", "id", "sudo", "ssh-keyscan", "scutil", "git", "xcrun",
+        for name in ("uname", "id", "sudo", "lockf", "ssh-keyscan", "scutil", "git", "xcrun",
                      "xcode-select"):
             (mac / "bin" / name).symlink_to(standin)
         for name in ("bash", "mkdir", "grep", "tail"):
@@ -175,6 +180,34 @@ class OneLineMakesAMacReady(unittest.TestCase):
         self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (
             ssh, ssh / "authorized_keys")], ["0o755", "0o644"])
 
+    def test_a_key_file_the_user_cannot_read_stops_it_unchanged(self):
+        mac = self.mac()
+        other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther alice@acme-laptop"
+        keys = mac / "Users/alice/.ssh/authorized_keys"
+        keys.parent.mkdir()
+        keys.write_text(other)    # its last line unended
+        keys.chmod(0o200)
+        ran, runs = self.run_on(mac)
+        mode = keys.stat().st_mode & 0o777
+        keys.chmod(0o600)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual((ran.stdout, oct(mode), keys.read_text()), ("", "0o200", other))
+
+    def test_a_run_at_once_with_another_waits_for_it_and_adds_the_key_once(self):
+        mac = self.mac()
+        keys = mac / "Users/alice/.ssh/authorized_keys"
+        keys.parent.mkdir()
+        log = mac / "log"
+        with keys.open("a") as other, ThreadPoolExecutor(1) as pool:
+            fcntl.flock(other, fcntl.LOCK_EX)    # the other run, about to add the key
+            run = pool.submit(self.run_on, mac)
+            while not (log.exists() and "lockf" in log.read_text()) and not run.done():
+                time.sleep(0.01)
+            print(KEY, file=other, flush=True)
+            fcntl.flock(other, fcntl.LOCK_UN)
+            self.assertEqual(self.address(*run.result()), "alice@Acme-MacBook.local\n")
+        self.assertEqual(keys.read_text(), KEY + "\n")
+
     def test_run_again_it_changes_nothing_and_prints_the_same_address(self):
         mac = self.mac()
         first = self.address(*self.run_on(mac))
@@ -188,9 +221,13 @@ class OneLineMakesAMacReady(unittest.TestCase):
                 mac = self.mac(container=None if "container" in lacking else CONTAINER[0],
                                git=None if "git" in lacking else GIT[0],
                                remote_login="remote-login" not in lacking)
-                if "container" in lacking:     # a file that cannot be run is no program
+                if "container" in lacking:    # a file that cannot be run is no program, nor a folder
                     (mac / CONTAINER[0]).parent.mkdir(parents=True)
                     (mac / CONTAINER[0]).write_text("")
+                    (mac / CONTAINER[1]).mkdir()
+                if "git" in lacking:
+                    for path in GIT:
+                        (mac / path).mkdir(parents=True)
                 ran, runs = self.run_on(mac)
                 self.assertEqual(ran.returncode, 2, ran.stdout + ran.stderr)
                 self.assertEqual((ran.stdout, ran.stderr.splitlines()),

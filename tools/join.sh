@@ -72,16 +72,21 @@ mac() {
   umask 077    # what it makes is the user's alone
   local keys=$HOME/.ssh/authorized_keys lacks= tailscale address=
   mkdir -p "$HOME/.ssh"
-  if ! grep -qxF -- "$1" "$keys" 2>/dev/null; then
-    [ -z "$(tail -c 1 "$keys" 2>/dev/null)" ] || echo >>"$keys"    # ends a last line unended
-    echo "$1" >>"$keys"
-  fi
-  if [ ! -x /opt/homebrew/bin/container ] && [ ! -x /usr/local/bin/container ]; then
+  # lockf opens the key file to read, made where missing, and holds it while the key goes in: one
+  # the user cannot read stops it here, and runs at once add the key once.
+  lockf -k "$keys" bash -c '
+    if ! grep -qxF -- "$1" "$2"; then
+      [ -z "$(tail -c 1 "$2")" ] || echo >>"$2"    # ends a last line unended
+      echo "$1" >>"$2"
+    fi' mac "$1" "$keys"
+  # can_run PATH PATH: either is a program to run, as -x alone holds for a folder too.
+  can_run() { [ -f "$1" ] && [ -x "$1" ] || { [ -f "$2" ] && [ -x "$2" ]; }; }
+  if ! can_run /opt/homebrew/bin/container /usr/local/bin/container; then
     echo "Install Apple's container from https://github.com/apple/container/releases, then run this line again." >&2
     lacks=yes
   fi
-  if [ ! -x /Library/Developer/CommandLineTools/usr/bin/git ] &&
-    [ ! -x /Applications/Xcode.app/Contents/Developer/usr/bin/git ]; then
+  if ! can_run /Library/Developer/CommandLineTools/usr/bin/git \
+    /Applications/Xcode.app/Contents/Developer/usr/bin/git; then
     echo "Install Apple's Command Line Tools (xcode-select --install), then run this line again." >&2
     lacks=yes
   fi
