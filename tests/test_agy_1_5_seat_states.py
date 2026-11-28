@@ -72,10 +72,12 @@ class AgySeatStates(unittest.TestCase):
         for name, state, bottom in (
                 ("prompt.draft", "draft", "❯ draft"),
                 ("prompt.suggestion", "at_prompt", "❯ \x1b[2msuggestion\x1b[0m")):
-            manifest = {"rule": [{"id": name, "state": state, "lines": 1, "whole": True,
-                                  "rows": r"^start\n(?:middle\n){15}"}]}
-            for first, expected in (("start", state), ("different", None)):
-                with self.subTest(name=name, first=first), patch.object(
+            # without `whole`, a composer rule reads its composer alone, as it always has
+            for whole, first, expected in ((True, "start", state), (True, "different", None),
+                                           (False, "different", state)):
+                manifest = {"rule": [{"id": name, "state": state, "lines": 1, "whole": whole,
+                                      "rows": r"^start\n(?:middle\n){15}"}]}
+                with self.subTest(name=name, whole=whole, first=first), patch.object(
                         watch.config, "manifest", return_value=manifest):
                     screen = "\n".join([first, *middle, bottom])
                     self.assertEqual(watch.screen_state("acme", screen)[0], expected)

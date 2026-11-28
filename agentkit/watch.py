@@ -2163,11 +2163,11 @@ def screen_rule(harness, pane):
         # indented controls are not a reply's rows quoting them
         together = "\n".join(strip_sgr(raw).rstrip() for raw in raws)
         low = together.lower()
-        # a rule's rows are a demand, a composer rule's too; a `whole` rule's are every content
-        # row of the capture this was handed, as drawn
+        # a `whole` rule's rows read every content row of the capture this was handed, as drawn,
+        # and bind it before anything else of it is read, a composer rule's too
         read = rule["rows"] and rule["rows"].search("\n".join(
             strip_sgr(raw).rstrip() for raw in _content_rows(pane)) if rule["whole"] else together)
-        if rule["rows"] and not read:
+        if rule["whole"] and not read:
             continue
         if rule["id"] in ("prompt.draft", "prompt.suggestion"):
             if rule["none"] and any(mark in low for mark in rule["none"]):
@@ -2247,6 +2247,7 @@ def screen_rule(harness, pane):
                 or (rule["any"] and not any(mark in low for mark in rule["any"]))
                 or (rule["none"] and any(mark in low for mark in rule["none"]))
                 or (rule["row"] and not drawn)
+                or (rule["rows"] and not read)
                 or (rule["raw_rows"] and not rule["raw_rows"].search("\n".join(raws)))
                 or (rule["newest"] and not rule["newest"].search(newest))
                 or (rule["chrome"] and not chrome_line(chrome, lines[-1]))):
