@@ -5704,8 +5704,28 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             or seat_closed_by_owner(name)):
         return False
     live = seat_read(name)
-    if (live.get("midturn") or {}).get("account"):
-        return True       # its resumed transcript may still show the previous account's refusal
+    mark = live.get("midturn")
+    if isinstance(mark, dict) and mark.get("account"):
+        # Its resumed transcript may still show the previous account's refusal while the move's
+        # `midturn` mark stands (taken off only at `continue_turns`, after `seat health`).  When
+        # the login moved to refuses that very turn, skipping here left it unparked past the
+        # failed turn's look and the next tick's seat health (seen 28 Nov 2026, Grok Build 1.0.92
+        # in a real ak seat, a loopback server refusing both logins: the first refusal parked its
+        # login and moved the seat 6.9 s after the prompt; the second login's refusal, 3.4 s
+        # later, was heard as StopFailure, and the seat read `working · retrying: 402 Payment
+        # Required` for 47 s and one seat-health pass, the second login not parked).  The owner,
+        # 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining. This
+        # should happen as fast as possible."  A `failed` hook fact with words, heard after a
+        # prompt stamped after the mark was made, whose words match the error the record ends on,
+        # names this turn's failure instead.
+        failed = marked_events(harness, "failed")
+        fact = hook_facts(name) if failed else {}
+        _, event, _, when = hook_state(harness, fact) if failed else (None, "", "", None)
+        words = str(fact.get("text") or "").strip() if event in failed else ""
+        mark_at, prompt = _stamp(mark.get("at")), prompted_at(name)
+        if not (words and mark_at is not None and prompt > 0 and mark_at < prompt < when
+                and recorded_error(harness, name, words=True) == words):
+            return True
     if live.get("state") == "asking":
         return True       # a respawn would lose it; an open question is ak's record and stays
     accounts = config.accounts(cfg, provider)
