@@ -343,11 +343,16 @@ def token_family(paths, roots, metadata):
     children, found, pending = {}, {}, list(roots)
     for path in paths:
         try:
+            if not path.is_file():
+                continue
             with path.open("rb") as source:
-                session, parent = metadata(json.loads(source.readline()))
+                line = source.readline()
+            if not line.endswith(b"\n"):
+                continue
+            session, parent = metadata(json.loads(line))
             found[session] = path
             children.setdefault(parent, []).append(session)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             continue
     seen = set()
     while pending:

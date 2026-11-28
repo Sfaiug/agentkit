@@ -14,6 +14,7 @@ are written as Claude Code, Codex, Muse and agy write them, under invented ids.
 """
 
 from contextlib import closing
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -149,11 +150,17 @@ class ASwitchedSeatsPriorConversationIsCounted(unittest.TestCase):
         })
 
         # fir: Claude switched to a harness with no reader, alongside empty, broken-link,
-        # lone-surrogate and malformed `left` entries.
-        loop = home.path / ".codex/sessions/rollout-loop.jsonl"
-        loop.parent.mkdir(parents=True, exist_ok=True)
+        # lone-surrogate and malformed `left` entries, plus an unrelated FIFO and incomplete
+        # rollout in Codex's shared store that must not block or suppress valid Codex history.
+        shared = home.path / ".codex/sessions"
+        shared.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(shared / "rollout-fifo.jsonl")
+        os.mkfifo(beta_store / "rollout-fifo.jsonl")
+        (shared / "rollout-incomplete.jsonl").write_bytes(b"[" * (sys.getrecursionlimit() * 20))
+        (beta_store / "rollout-incomplete.jsonl").write_bytes(b"[" * (sys.getrecursionlimit() * 20))
+        loop = shared / "rollout-loop.jsonl"
         loop.symlink_to(loop)
-        surrogate_rollout = home.path / ".codex/sessions/rollout-surrogate.jsonl"
+        surrogate_rollout = shared / "rollout-surrogate.jsonl"
         append(surrogate_rollout, meta(T0, "prior-surrogate", str(home.path / "code/fir"), "cli"),
                step(T0 + 1, 10, 0, 0))
         fir = Seat(home, "fir", model="echo", alive=False, record={
@@ -214,7 +221,9 @@ class ASwitchedSeatsPriorConversationIsCounted(unittest.TestCase):
         ])
 
     def test_switch_to_unreadable_harness_and_malformed_left_still_counts_prior_claude(self):
-        self.assertIn(("claude:msg-fir", 100, "default", "argon-2", None, None), self.first["fir"])
+        self.assertEqual(self.first["fir"], [
+            ("claude:msg-fir", 100, "default", "argon-2", None, None),
+        ])
 
 
 if __name__ == "__main__":

@@ -113,8 +113,10 @@ def read(since, until):
                     if key not in harness.LAUNCH_KEYS and key != "left"}
             for was in seat.get("left") if isinstance(seat.get("left"), list) else ():
                 if (not isinstance(was, dict)
-                        or not isinstance(adapter := was.get("harness"), str) or not adapter
-                        or not isinstance(prior := was.get("conversation"), str) or not prior):
+                        or not (adapter := _utf8(was.get("harness")))
+                        or not (prior := _utf8(was.get("conversation")))
+                        or any(was.get(field) is not None and _utf8(was[field]) is None
+                               for field in ("account", "cwd", "transcript"))):
                     continue
                 was_record = {**then, **was}
                 try:
