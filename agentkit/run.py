@@ -51,7 +51,7 @@ from .transitions import (change_budget, change_on, replacement_refusal,
 from .prompts import (HANDOVER, done_when_block, fix_body, fixer_words, overridden_section,
     placed, plan_context, saved_findings, without_followups)
 from .turns import (Blocked, Dead, Exhausted, Killed, NotNeeded, QuotaDry, _scope_units,
-    answered, finished_answer, scope_is_real,
+    answered, saved_worker_answer, scope_is_real,
     shell_foreground_note, stop_run_tree)
 from .gitcall import (Stopped, TOOL_CAP, _RUN_CONTEXT, commit_identity,
     default_base, exclude_junk, fetch, git, git_out, log_is_stdout, logger, make_worktree, origin_default, repo_line, repo_rules, round_commands, run_depth, say,
@@ -424,8 +424,9 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                         try:
                             nxt = len(state.get("round_summaries") or []) + 1
                             rd = Path(run_dir) / f"round-{nxt}"
-                            answered = (finished_answer(rd, "executor") is not None or
-                                        finished_answer(rd, "fixer") is not None)
+                            # the round loop's own reading (`roundloop.continuation`), so an
+                            # answer written after a handover or a retry in this round counts
+                            answered = saved_worker_answer(rd) is not None
                         except (OSError, ValueError, TypeError, AttributeError):
                             answered = False
                     try:

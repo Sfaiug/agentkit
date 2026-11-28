@@ -520,7 +520,7 @@ class RoleGroups(unittest.TestCase):
                 "--no-merge": True, "--no-worktree": True, "--bg": False}
 
         def resumed(answered, *, payg_beta=False, failed=(),
-                    workers=("beta", "delta", "extra", "alpha")):
+                    workers=("beta", "delta", "extra", "alpha"), folder="executor"):
             if payg_beta:
                 self.cfg["models"]["beta"]["mode"] = "payg"
             else:
@@ -529,12 +529,12 @@ class RoleGroups(unittest.TestCase):
             lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
                             reviewers=["seat", "beta", "extra"],
                             executor_history=[{"from": "alpha", "to": "extra", "reason": "dry"}])
-            attempt = lp.round_dir / "executor"
+            attempt = lp.round_dir / folder
+            for earlier in lp.round_dir.glob("executor*/final.md"):
+                earlier.unlink()
             if answered:
                 attempt.mkdir(exist_ok=True)
                 (attempt / "final.md").write_text("Built.\n")
-            elif (attempt / "final.md").exists():
-                (attempt / "final.md").unlink()
             if failed:
                 lp.state["review_pending"] = {"round": 1, "summary": "Built.",
                                               "failed": list(failed)}
@@ -558,6 +558,8 @@ class RoleGroups(unittest.TestCase):
         self.assertEqual(resumed(True), ("extra", "beta"))
         self.assertEqual(resumed(True, payg_beta=True), ("extra", "beta"))
         self.assertEqual(resumed(True, failed=["beta"]), ("extra", "seat"))
+        # an answer in the folder of the builder that took the round over is the round's answer
+        self.assertEqual(resumed(True, folder="executor-extra"), ("extra", "beta"))
 
     def test_resume_self_review_fallback_keeps_builder_when_only_writer_is_another_lab(self):
         entries = {"mist": "default", "reef": "acme/reef-1", "nova": "beta/nova-1"}
