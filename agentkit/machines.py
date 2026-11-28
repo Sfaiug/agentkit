@@ -261,7 +261,7 @@ def public_key():
 
 
 def join_line():
-    """The line that makes a new Linux machine one ak reaches by its key, over Tailscale:
+    """The line that makes a new Linux machine or Mac one ak reaches by its key, over Tailscale:
     tools/join.sh as this install's origin has it on its default branch, so a fork's is its own,
     or on GitHub's name for that branch where the clone has none."""
     origin = gitcall.git(config.REPO, "remote", "get-url", "origin", check=False)
