@@ -42,7 +42,7 @@ class PlanRefusesWholeSuite(unittest.TestCase):
     def test_add_refuses_the_suite_on_origin_before_running_it(self):
         self.rig.git("checkout", "-qb", "fix-api")
         self.rig.commit({"AGENTS.md": None}, push=False)
-        for check in (SUITE, "sh   checks.sh  2>&1", "  sh  checks.sh  "):
+        for check in (SUITE, "sh   checks.sh  2>&1", f"  {SUITE}  "):
             with self.subTest(check=check):
                 self.refused("add", "the api works", "--check", check)
                 self.assertFalse(self.plan.exists())

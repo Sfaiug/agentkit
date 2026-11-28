@@ -432,43 +432,6 @@ def repo_rules(wt, ref):
             f"from the rest of this prompt, the rest of this prompt wins.\n\n{text}\n")
 
 
-def first_command(cmd):
-    """The shell line up to its first output plumbing: `2>&1`, `|`, `&&`, `||` or `;`.
-
-    A task ends its done-when with the suite's bare command while the repository declares
-    the same command with its log plumbing, and the two are the same run: this is the text
-    before the first plumbing operator outside any quotes and outside any `$(...)`, so a
-    pipe inside a substitution is the command's own argument, never the plumbing.
-    """
-    single = double = False
-    escaped = False
-    depth = 0
-    i, end = 0, len(cmd)
-    while i < end:
-        ch = cmd[i]
-        if escaped:
-            escaped = False
-        elif ch == "\\" and not single:
-            escaped = True
-        elif ch == "'" and not double:
-            single = not single
-        elif ch == '"' and not single:
-            double = not double
-        elif not single and not double:
-            if ch == "$" and cmd[i + 1:i + 2] == "(":
-                depth += 1
-                i += 1
-            elif ch == ")" and depth:
-                depth -= 1
-            elif not depth:
-                if cmd.startswith("2>&1", i) or ch in "|;":
-                    return cmd[:i]
-                if ch == "&" and cmd[i + 1:i + 2] == "&":
-                    return cmd[:i]
-        i += 1
-    return cmd
-
-
 def declared_suite(wt, target=None, *, ref=None):
     """The target's `tests:` suite at a pinned ref or `origin/<target>`, else the checkout's.
 
@@ -482,11 +445,9 @@ def declared_suite(wt, target=None, *, ref=None):
     return suite or None
 
 
-def suite_commands(suite):
-    """The declared suite with and without its output plumbing, whitespace folded."""
-    if not suite:
-        return set()
-    return {" ".join(cmd.split()) for cmd in (suite, first_command(suite)) if cmd.strip()}
+def is_suite(cmd, suite):
+    """Whether `cmd` is the declared `tests:` suite, whitespace folded."""
+    return bool(suite and suite.strip()) and " ".join(cmd.split()) == " ".join(suite.split())
 
 
 def with_suite(cmds, wt, target=None, *, landing=True, ref=None):
@@ -494,25 +455,23 @@ def with_suite(cmds, wt, target=None, *, landing=True, ref=None):
 
     A repository names its full suite once, in AGENTS.md, rather than every task writing it
     into every round: it runs once at landing on the commit to be merged.  A task line that is
-    the same command is that line, so it runs once, not twice;
-    so is a line that is the suite's bare first command, without its output plumbing,
-    whitespace aside.  A line already marked `# once` keeps today's meaning: only one
-    identical to the suite is that line. Without landing, keep every task check
-    as an ordinary round check, without adding the declared suite.
+    the declared command, whitespace aside, is that line, so it runs once, not twice.  A line
+    already marked `# once` keeps today's meaning: only one identical to the suite is that
+    line. Without landing, keep every task check as an ordinary round check, without adding
+    the declared suite.
     """
     if not landing:
         return [taskfile.split_once(cmd)[0] for cmd in cmds]
     suite = declared_suite(wt, target, ref=ref)
     if not suite:
         return cmds
-    targets = suite_commands(suite)
     kept = []
     for cmd in cmds:
         bare, once = taskfile.split_once(cmd)
         if once:
             if bare != suite:
                 kept.append(cmd)
-        elif " ".join(bare.split()) not in targets:
+        elif not is_suite(bare, suite):
             kept.append(cmd)
     return kept + [f"{suite}  # once"]
 
@@ -521,7 +480,7 @@ def round_commands(cmds, wt, target, *, scratch, landing):
     """The done-when as a round runs it, in one reading for preflight, which counts its checks
     (`task.checks_refusal`), and the loop, which runs them: a scratch task's lines with their
     `# once` marks stripped; else the task's lines with the target's suite as the one `# once`
-    line when landing, however the task names it, and every line each round without a landing
+    line when landing, and every line each round without a landing
     (`with_suite`, which reads `origin/<target>`'s `tests:` line, else the checkout's)."""
     if scratch:
         return [taskfile.split_once(cmd)[0] for cmd in cmds]

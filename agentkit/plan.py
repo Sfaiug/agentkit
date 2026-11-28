@@ -406,7 +406,7 @@ def focused_check(repo, check):
         # declared_at overlays its environment, so explicitly drop variables git_env removed.
         overrides = {**dict.fromkeys(os.environ.keys() - env.keys()), **env}
         suite = gitcall.declared_at(repo, base, "tests", env=overrides)
-        if " ".join(check.split()) in gitcall.suite_commands(suite):
+        if gitcall.is_suite(check, suite):
             raise config.Error(f"this check is {repo.name}'s whole-suite `tests:` command, which "
                                "ak runs on every PR. Write a focused check for this deliverable instead.")
         yield base, env, checkout

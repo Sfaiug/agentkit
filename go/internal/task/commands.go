@@ -39,7 +39,7 @@ func Group(cmds []string) (every, once []string) {
 
 // RoundCommands is the done-when as a round runs it, Python's round_commands: a run that does not
 // land runs each line every round, its mark stripped; one that lands has the declared suite, ""
-// for none, as its one `# once` line, however the task names it.
+// for none, as its one `# once` line.
 func RoundCommands(cmds []string, suite string, landing bool) []string {
 	var kept []string
 	if !landing {
@@ -52,13 +52,10 @@ func RoundCommands(cmds []string, suite string, landing bool) []string {
 	if suite == "" {
 		return cmds
 	}
-	targets := map[string]bool{collapsed(suite): true}
-	if first := collapsed(firstCommand(suite)); first != "" {
-		targets[first] = true
-	}
+	target := collapsed(suite)
 	for _, cmd := range cmds {
 		bare, marked := SplitOnce(cmd)
-		if marked && bare != suite || !marked && !targets[collapsed(bare)] {
+		if marked && bare != suite || !marked && collapsed(bare) != target {
 			kept = append(kept, cmd)
 		}
 	}
@@ -67,36 +64,6 @@ func RoundCommands(cmds []string, suite string, landing bool) []string {
 
 func collapsed(text string) string {
 	return strings.Join(strings.FieldsFunc(text, config.Space), " ")
-}
-
-// firstCommand is the shell line up to its first output plumbing outside any quotes and any
-// `$(...)`, Python's first_command: a task ends its done-when with the suite's bare command while
-// the repository declares it with its log plumbing, and the two are the same run.
-func firstCommand(cmd string) string {
-	single, double, escaped, depth := false, false, false, 0
-	for i := 0; i < len(cmd); i++ {
-		c := cmd[i]
-		switch {
-		case escaped:
-			escaped = false
-		case c == '\\' && !single:
-			escaped = true
-		case c == '\'' && !double:
-			single = !single
-		case c == '"' && !single:
-			double = !double
-		case single || double:
-		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
-			depth++
-			i++
-		case c == ')' && depth > 0:
-			depth--
-		case depth > 0:
-		case strings.HasPrefix(cmd[i:], "2>&1"), c == '|', c == ';', strings.HasPrefix(cmd[i:], "&&"):
-			return cmd[:i]
-		}
-	}
-	return cmd
 }
 
 // FrontLines is the lines of AGENTS.md front matter that say something: neither blank nor a comment.

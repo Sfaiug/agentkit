@@ -13,7 +13,7 @@ tests/test_own_pr_rounds.py, tests/test_replacement_pr_rounds.py, tests/test_tas
 tests/test_rules_cap_told.py and tests/test_seat_pr_under_fifty_lines.py.
 
 A task has at most three checks a round runs (`task.MAX_CHECKS`, counted by preflight on the
-list the loop settles: the repository's suite line, however the task names it, runs once at
+list the loop settles: the repository's declared suite line runs once at
 landing and never counts; a `# once` line counts where the run has no landing), and a task
 gets its first review only up to 300 added lines (`executor_lines`); a seat's own PR stays
 at most 50 (`orchestrator_lines`), documents included, generated files aside
@@ -66,14 +66,18 @@ class SizeGate(Sandbox):
     def test_a_task_has_at_most_three_per_round_checks(self):
         refused = ("4 done-when checks: a task has at most 3, one behaviour a reviewer holds "
                    "in one read; split it")
-        (self.repo / "AGENTS.md").write_text("---\ntests: python3 tests/suite.py 2>&1 | tee suite.log\n---\n# widget\n")
-        three, suite = ["true", "true", "true"], "python3 tests/suite.py"
+        suite = "python3 tests/suite.py 2>&1 | tee suite.log"
+        (self.repo / "AGENTS.md").write_text(f"---\ntests: {suite}\n---\n# widget\n")
+        three = ["true", "true", "true"]
         checks = lambda cmds, **how: taskfile.group_commands(run.round_commands(
             cmds, self.repo, "main", scratch=False, **how))[0]
-        # the list a round runs: the suite line, bare or whole, runs once at landing and never counts
+        # the list a round runs: the declared suite line runs once at landing and never counts;
+        # a part of it is a focused check and does count
         self.assertEqual(checks(three + [suite], landing=True), three)
         self.assertEqual(checks(three + ["bash tests/smoke.sh  # once"], landing=True), three)
         self.assertIsNone(taskfile.checks_refusal(checks(three + [suite], landing=True)))
+        self.assertEqual(taskfile.checks_refusal(checks(three + ["python3 tests/suite.py"],
+                                                        landing=True)), refused)
         self.assertEqual(taskfile.checks_refusal(checks(three + ["false"], landing=True)), refused)
         # without a landing every line runs each round, `# once` or the suite's
         self.assertEqual(taskfile.checks_refusal(checks(three + [suite], landing=False)), refused)
