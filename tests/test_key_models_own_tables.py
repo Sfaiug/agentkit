@@ -63,18 +63,22 @@ HEADS = {"ORCHESTRATOR": "tasks  went live  in the end  answers in  left out  ti
 # The team now: the first two teams, 23 of 44 live, 121 hours, 44 of them waiting
 TEAM = ["Your team now: 23 of 44 tasks went live,", "5.3 h per task live, 1.9 h of it waiting"]
 # Under the last table: what the short headings count, wide, on 100 cells and on 40
+TASKS = ("tasks: those begun with the models you use now in the other two roles, "
+         "at no other effort")
 IN_THE_END = "in the end: what its tasks were for that went live, by any task written for it"
-NOTE = [IN_THE_END, "answers in: half its turns take no longer · "
+NOTE = [TASKS, IN_THE_END, "answers in: half its turns take no longer · "
         "left out: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
         "time and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
-NOTE_100 = [IN_THE_END, "answers in: half its turns take no longer",
+NOTE_100 = [TASKS, IN_THE_END, "answers in: half its turns take no longer",
             "left out: what you asked for that a finished job lacked, per check · "
             "reviews and issues: per task",
             "time and usage: per task that went live, "
             "usage also as a share of one login's week on its plan"]
-NOTE_FOLDED = ["in the end: what its tasks were for that",
+NOTE_FOLDED = ["tasks: those begun with the models you",
+               "use now in the other two roles, at no", "other effort",
+               "in the end: what its tasks were for that",
                "went live, by any task written for it",
                "answers in: half its turns take no", "longer",
                "left out: what you asked for that a", "finished job lacked, per check",

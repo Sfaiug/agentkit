@@ -80,7 +80,9 @@ COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcom
                         "false alarms": share("taken_back", "issues"), **last("reviewer")}}
 # What COLUMNS' short headings count, said once under the tables, set apart as parts of a line
 # are (terminal.separator)
-NOTE = ["in the end: what its tasks were for that went live, by any task written for it",
+NOTE = ["tasks: those begun with the models you use now in the other two roles, "
+        "at no other effort",
+        "in the end: what its tasks were for that went live, by any task written for it",
         "answers in: half its turns take no longer",
         "left out: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
