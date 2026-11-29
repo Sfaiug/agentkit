@@ -3731,6 +3731,59 @@ def _your_runs(cfg, session, selected, held, providers):
         # only act on a row whose first line (mark and name) was in the last frame's body
         if not any(row == here and line == 0 for row, _, line in placed.values()):
             continue
+        if delta := {"left": -1, "h": -1, "right": 1, "l": 1}.get(act, 0):
+            if terminal.unseen() or past:
+                continue
+            role, row = here[0], mine[here[0]][here[1]]
+            name, was_held = row["name"], _held
+            now = holding(cfg)
+            if name not in config.offered(now):
+                _held = was_held        # silent no-op: keep the drawn config and its lock mark
+                continue
+            try:
+                levels = efforts_now(now, name)
+            except config.Error as exc:
+                clock.settle()
+                _held, note = was_held, f"config: {exc}"
+                continue
+            key, marks = config.ROLE_EFFORTS[role], copy.deepcopy(selected)
+            marks_read(now, session, marks)
+            shown = (config.at_efforts(now, held_over(now, marks, held))["models"][name]
+                     if session else now["models"][name])
+            start = shown.get(key, shown.get("effort")) if row["effort"] is None else row["effort"]
+            if start in levels:
+                at = levels.index(start) + delta
+                to = levels[at] if 0 <= at < len(levels) else None
+            elif start in EFFORT_RANK:
+                order = EFFORT_RANK.index(start)
+                near = [word for word in levels if word in EFFORT_RANK
+                        and (EFFORT_RANK.index(word) - order) * delta > 0]
+                to = (min if delta > 0 else max)(near, key=EFFORT_RANK.index) if near else None
+            else:
+                to = levels[0] if start is None and levels else None
+            if to is None:
+                _held = was_held
+                continue
+            target = row["effort"]
+            try:
+                outcome = config_effort(now, name, 0, role=role, to=to,
+                                        seat=session and (marks, held), levels=levels,
+                                        hold=effort_hold(marks, name, own.ROLES.index(role) + 3))
+                if not outcome:
+                    target = to
+            except Changed:
+                now = holding(now)
+                if name not in config.offered(now):
+                    _held = was_held
+                    continue
+                outcome = CHANGED
+            clock.settle()
+            note, cfg = outcome, holding(now)
+            marks_read(cfg, session, selected)
+            mine, rows = team({role: [{"name": name, "effort": target}]})
+            here = (role, next(number for number, other in enumerate(mine[role])
+                               if (other["name"], other["effort"]) == (name, target)))
+            continue
         clock.settle()
         note = ""
         if act == "space":
@@ -3781,55 +3834,6 @@ def _your_runs(cfg, session, selected, held, providers):
                                   other["effort"] != row["effort"], number)
                                  for number, other in enumerate(mine[here[0]])
                                  if other["name"] == name)[2])
-        if (not terminal.unseen() and not past
-                and (delta := {"left": -1, "h": -1, "right": 1, "l": 1}.get(act, 0))):
-            role, row = here[0], mine[here[0]][here[1]]
-            name, was_held = row["name"], _held
-            now = holding(cfg)
-            if name not in config.offered(now):
-                _held = was_held        # silent no-op: keep the drawn config and its lock mark
-                continue
-            try:
-                levels = efforts_now(now, name)
-            except config.Error as exc:
-                _held, note = was_held, f"config: {exc}"
-                continue
-            key, marks = config.ROLE_EFFORTS[role], copy.deepcopy(selected)
-            marks_read(now, session, marks)
-            shown = (config.at_efforts(now, held_over(now, marks, held))["models"][name]
-                     if session else now["models"][name])
-            start = shown.get(key, shown.get("effort")) if row["effort"] is None else row["effort"]
-            if start in levels:
-                at = levels.index(start) + delta
-                to = levels[at] if 0 <= at < len(levels) else None
-            elif start in EFFORT_RANK:
-                order = EFFORT_RANK.index(start)
-                near = [word for word in levels if word in EFFORT_RANK
-                        and (EFFORT_RANK.index(word) - order) * delta > 0]
-                to = (min if delta > 0 else max)(near, key=EFFORT_RANK.index) if near else None
-            else:
-                to = levels[0] if start is None and levels else None
-            if to is None:
-                _held = was_held
-                continue
-            target = row["effort"]
-            try:
-                note = config_effort(now, name, 0, role=role, to=to,
-                                     seat=session and (marks, held), levels=levels,
-                                     hold=effort_hold(marks, name, own.ROLES.index(role) + 3))
-                if not note:
-                    target = to
-            except Changed:
-                now = holding(now)
-                if name not in config.offered(now):
-                    _held = was_held
-                    continue
-                note = CHANGED
-            cfg = holding(now)
-            marks_read(cfg, session, selected)
-            mine, rows = team({role: [{"name": name, "effort": target}]})
-            here = (role, next(number for number, other in enumerate(mine[role])
-                               if (other["name"], other["effort"]) == (name, target)))
 
 
 ADD_COMPANY = ("row", "add")      # the company list's `+ add a company`, which a click opens
