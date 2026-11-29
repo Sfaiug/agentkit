@@ -39,20 +39,15 @@ def write_usage(home):
 def prepare(home, seat_account):
     for login in (".config", ".muse-second"):
         home.write(f"{login}/muse/auth.json", {"providers": {"meta": {"user_email": "acme@example.com"}}})
-    akconfig.write(home, ["spark"], providers={
-        "meta": {"mode": "subscription", "accounts": LOGINS, "seat_account": seat_account}})
+    akconfig.write(home, ["spark"], providers={"meta": {"mode": "subscription", "accounts": LOGINS, "seat_account": seat_account}})
     return write_usage(home)
 
-
 def mark(home, login, at):
-    done = home.run(sys.executable, "-c", MARK, str(TESTS.parent), str(TESTS),
-                    "meta", login, repr(at), "spark")
+    done = home.run(sys.executable, "-c", MARK, str(TESTS.parent), str(TESTS), "meta", login, repr(at), "spark")
     assert done.code == 0, done.err
 
-
 def parked(home):
-    done = home.ak("usage", "--json")
-    assert done.code == 0, done.out + done.err
+    done = home.ak("usage", "--json"); assert done.code == 0, done.out + done.err
     logins = json.loads(done.out)["providers"]["meta"]["accounts"]
     return {login: logins[login]["exhausted"] for login in LOGINS}
 
@@ -143,18 +138,18 @@ class AStopUnparksOnANudgedHarness(unittest.TestCase):
     def test_a_failed_fact_write_still_looks_and_unparks(self):
         with Home() as home:
             now = prepare(home, "second"); state = home.path / ".agentkit/state"
-            home.write(".agentkit/state/session-beta.json",
-                       {"orchestrator": "spark", "workers": ["spark"], "account": "second"})
+            home.write(".agentkit/state/session-beta.json", {"orchestrator": "spark", "workers": ["spark"], "account": "second"})
             home.write(".agentkit/state/stop-beta.json", {"session": "beta", "turn": now, "blocks": 0})
-            (state / ".hook-beta.lock").mkdir(); mark(home, "second", now - 60)
-            looked = home.root / "looked"
+            (state / ".hook-beta.lock").mkdir(); mark(home, "second", now - 60); looked = home.root / "looked"
             home.fake("python3", f'#!/bin/sh\ncase "$1" in */agentkit/looker.py) '
                       f'printf "%s\\n" "$2" >"{looked}"; exit 0;; esac\nexec "{sys.executable}" "$@"\n')
-            done = home.run("bash", str(ROOT / "hooks/seat-state.sh"),
-                            input=json.dumps({**STOP, "background_tasks": []}),
-                            env={"AGENTKIT_SESSION": "beta", "AGENTKIT_ACCOUNT": "second",
-                                 "TMUX": "fake", "TMUX_PANE": "%1"})
-            self.assertEqual((done.code, done.out, done.err), (0, "", ""))
+            env = {"AGENTKIT_SESSION": "beta", "AGENTKIT_ACCOUNT": "second", "TMUX": "fake", "TMUX_PANE": "%1"}
+            for event in ("StopFailure", "Stop"):
+                done = home.run("bash", str(ROOT / "hooks/seat-state.sh"),
+                                input=json.dumps({**STOP, "hook_event_name": event, "background_tasks": []}), env=env)
+                self.assertEqual((done.code, done.out, done.err), (0, "", ""))
+                if event == "StopFailure":
+                    self.assertFalse(looked.exists()); self.assertEqual(parked(home), {"default": False, "second": True})
             self.assertEqual(parked(home), {"default": False, "second": False})
             deadline = time.monotonic() + 10
             while not looked.exists() and time.monotonic() < deadline: time.sleep(0.05)

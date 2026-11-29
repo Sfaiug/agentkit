@@ -132,13 +132,14 @@ sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
 from agentkit import config, lifecycle, watch
 row, seat, at = sys.argv[2:]
 payload = json.load(sys.stdin)
-if payload.get("hook_event_name") != "StopFailure" and not watch.stop_enforced(
-        watch.seat_model(config.load(), row)[0]):
+failed = payload.get("hook_event_name") == "StopFailure"
+if not failed and not watch.stop_enforced(watch.seat_model(config.load(), row)[0]):
     sys.exit(1)
 try:
     config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at)))
 except Exception:
-    pass
+    if failed:
+        raise
 ' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" <<<"$payload" && {
       look "$seat"
       [[ $event != Stop ]] || unpark "$seat" "$payload"
