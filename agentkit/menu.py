@@ -3643,8 +3643,9 @@ def your_runs_screen(cfg, session, selected, held, providers):
     up among its efforts (efforts_now) from the row's effort (a row of none recorded: from the
     one held), saved as on `c` (config_effort) and landing on its row at the new effort, kept
     though no task or use holds it, stopping silently at either end or on a model config.toml no
-    longer offers.  `p` opens the company list; Esc goes back.  Its config is held as `c` holds
-    its own (holding), and what was held before is held again after."""
+    longer offers.  Enter on any row opens its model's own page (`model_page`); `p` opens the
+    company list; Esc goes back.  Its config is held as `c` holds its own (holding), and what was
+    held before is held again after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3681,7 +3682,8 @@ def _your_runs(cfg, session, selected, held, providers):
         return framed(clock, title, [*shown, *card], len(shown), card, keys,
                       page_places(places, first, room))
     mine, rows = team()
-    keys = terminal.keys("p models", "esc back", space="mark", enter=None, move=("move", "effort"))
+    keys = terminal.keys("p models", "esc back", space="mark", enter="open",
+                         move=("move", "effort"))
     here, top, past, ask = rows[0], 0, 0, asking(clock, around, title=title)
     while True:
         was = bool(past)
@@ -3723,6 +3725,14 @@ def _your_runs(cfg, session, selected, held, providers):
         if act == "p":
             clock.forget()
             note = company_list(cfg, title)
+            continue
+        # the key alone, not a click on its key-line item; it changes nothing: any row's,
+        # whatever of it was drawn
+        if key.name == "enter":
+            clock.forget()
+            role, row = here[0], mine[here[0]][here[1]]
+            model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
+                       own.pair_lines(own.by_pair(runs["teams"], role, row), role, cfg, paid))
             continue
         if act in ("click", "") or step:
             clock.settle()
@@ -3834,6 +3844,20 @@ def _your_runs(cfg, session, selected, held, providers):
                                   other["effort"] != row["effort"], number)
                                  for number, other in enumerate(mine[here[0]])
                                  if other["name"] == name)[2])
+
+
+@terminal.clicks_its_own
+def model_page(title, lines):
+    """A row's own page, Enter on it on `config · your runs`: `lines` (own.pair_lines) from
+    their first, as many as the pane holds, each cut at its edge (terminal.edged), so the title
+    and key line stay where they are drawn; Esc, or a click on `esc back`, goes back."""
+    while True:
+        spots = terminal.frame(title, [terminal.edged(line, terminal.layout_width())
+                                       for line in lines[:max(0, page_room((), "esc back"))]])
+        key = terminal.read_key()
+        if key is not None and (key.name in ("esc", "eof") or key.name == "click"
+                                and terminal.under(key, spots).cell == "esc"):
+            return
 
 
 ADD_COMPANY = ("row", "add")      # the company list's `+ add a company`, which a click opens

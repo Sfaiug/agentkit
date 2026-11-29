@@ -16,8 +16,8 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, OWN, TEAMS, home_of
 
-KEYS = "  ↑↓ move   ←→ effort   ␣ mark   p models   esc back"
-KEYS_40 = ["  ↑↓ move   ←→ effort   ␣ mark", "  p models   esc back"]
+KEYS = "  ↑↓ move   ←→ effort   ␣ mark   ⏎ open   p models   esc back"
+KEYS_40 = ["  ↑↓ move   ←→ effort   ␣ mark   ⏎ open", "  p models   esc back"]
 HEAD = "agentkit · config · your runs · new seats"
 AT_100 = [*OWN[:-len(NOTE)], *NOTE_100]      # `ak models` on 100 cells, as the screen draws it
 

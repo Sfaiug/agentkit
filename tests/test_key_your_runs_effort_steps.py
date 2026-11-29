@@ -2,7 +2,7 @@
 one effort down or up among the efforts it takes, stopping silently at either end: → on the
 reviewer in use at medium of a model taking low, medium and high saves high for its reviews and
 highlights its row at high, in use, the key line reading
-`↑↓ move   ←→ effort   ␣ mark   p models   esc back`; → again changes neither the page nor
+`↑↓ move   ←→ effort   ␣ mark   ⏎ open   p models   esc back`; → again changes neither the page nor
 config.toml's bytes.  Black-box: `AK_BIN` in a terminal in every colour over a history crux
 reviewed in at medium, written as tests/test_key_models_own_tables.py writes its own, with a
 dead proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it; fails against
