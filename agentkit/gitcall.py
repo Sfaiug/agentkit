@@ -446,20 +446,20 @@ def declared_suite(wt, target=None, *, ref=None):
 
 
 def is_suite(cmd, suite):
-    """Whether `cmd` is the declared `tests:` suite, whitespace folded."""
-    return bool(suite and suite.strip()) and " ".join(cmd.split()) == " ".join(suite.split())
+    """Whether `cmd` is the declared `tests:` suite, edge whitespace aside."""
+    return bool(suite and suite.strip()) and cmd.strip() == suite.strip()
 
 
 def with_suite(cmds, wt, target=None, *, landing=True, ref=None):
     """Task checks, plus the declared `tests:` suite as a `# once` line when landing.
 
     A repository names its full suite once, in AGENTS.md, rather than every task writing it
-    into every round: it runs once at landing on the commit to be merged.  A task line that is
-    the declared command, whitespace aside, is that line, so it runs once, not twice.  A line
-    already marked `# once` keeps today's meaning: only one identical to the suite is that
-    line. Without landing that line runs nowhere, the branch's landing runs the suite, and
-    every other line runs each round, its mark stripped: the owner, 28 Nov 2026, "Remove the
-    special rule" that kept a run that does not land running the suite's line each round.
+    into every round: it runs once at landing on the commit to be merged.  A task line matching
+    it, edge whitespace aside, is that line, so it runs once, not twice.  A line already marked
+    `# once` keeps today's meaning: only one identical to the suite is that line. Without
+    landing that line runs nowhere, the branch's landing runs the suite, and every other line
+    runs each round, its mark stripped: the owner, 28 Nov 2026, "Remove the special rule" that
+    kept a run that does not land running the suite's line each round.
     """
     suite = declared_suite(wt, target, ref=ref)
     kept = []

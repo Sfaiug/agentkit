@@ -1,7 +1,7 @@
 """A part of the declared `tests:` command is a focused check, never the whole suite.
 
-Only the declared `tests:` line itself (whitespace folded) is refused by `ak plan add` as the
-whole suite and moved to landing; a prefix before `|`, `2>&1`, `&&`, `||` or `;` is accepted
+Only the declared `tests:` line itself (edge whitespace aside) is refused by `ak plan add` as
+the whole suite and moved to landing; a prefix before `|`, `2>&1`, `&&`, `||` or `;` is accepted
 by `ak plan add` and runs in every round of a run that lands.
 """
 
@@ -54,7 +54,7 @@ class PartOfSuiteIsACheckInPlan(unittest.TestCase):
                     plan = home.path / ".agentkit/state/plan-fix-api.md"
                     env = {"AGENTKIT_SESSION": "fix-api"}
 
-                    for whole in (suite, f"  {'  '.join(suite.split())}  "):
+                    for whole in (suite, f"  {suite}  "):
                         refused = home.ak("plan", "add", "the whole suite",
                                           "--check", whole, env=env)
                         self.assertEqual(refused.code, 2, refused.out + refused.err)

@@ -117,3 +117,25 @@ func TestCheckFindsItsLineAsPythonsIntReadsTheNumber(t *testing.T) {
 		}
 	}
 }
+
+func TestServedLineMatchesExactCheckEdgeSpaceAside(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	state := filepath.Join(os.Getenv("HOME"), ".agentkit", "state")
+	plan := "- [ ] api result · check: `test -e 'api result.txt'` · ~/code/acme#0123456789ab · written 2026-10-20 09:00\n"
+	if os.MkdirAll(state, 0o700) != nil || os.WriteFile(filepath.Join(state, "session-acme.json"), []byte(`{}`), 0o600) != nil ||
+		os.WriteFile(filepath.Join(state, "plan-acme.md"), []byte(plan), 0o600) != nil {
+		t.Fatal("no plan")
+	}
+	want := "api result · written 2026-10-20 09:00"
+	for _, check := range []string{"test -e 'api result.txt'", "  test -e 'api result.txt'  ", "test -e 'api result.txt'  # once"} {
+		if got, err := ServedLine("acme", []string{check}, nil); err != nil || got != want {
+			t.Fatalf("%q: got %q, %v; want %q", check, got, err, want)
+		}
+	}
+	for _, check := range []string{"test -e 'api  result.txt'", "test    -e   'api result.txt'"} {
+		if got, err := ServedLine("acme", []string{check}, nil); err != nil || got != "" {
+			t.Fatalf("%q: got %q, %v; want empty", check, got, err)
+		}
+	}
+}

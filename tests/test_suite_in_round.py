@@ -184,7 +184,7 @@ class SuiteInRound(unittest.TestCase):
             with self.subTest(check=check):
                 before = len(self.gates)
                 directory, state = self.launch(f"explicit-suite-{index}",
-                                               ["true", check, f"{bare}  &&  true", f"{suite}  # once"])
+                                               ["true", check, f"  {suite}  ", f"{suite}  # once"])
                 self.assertEqual(state["verdict"], "FAIL", self.logs)
                 self.assertEqual(self.gates[before:], [("donewhen.log", ["true", bare])] * 2)
                 self.assertFalse(state["round_summaries"][0]["done_when"])
