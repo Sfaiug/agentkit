@@ -1968,10 +1968,10 @@ def upgrade(plan, before):
     print(f"update: {red} FAILED after {', '.join(changed) if changed else 'no change'}"
           f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
-    # Only the harnesses whose own seat check failed/skipped, or that actually moved, count a red.
+    # A seat-only refusal blames only the moved harnesses whose seat check failed or was spent;
+    # every other gate red is recorded against the plan as before.
     blamed = ([h for h in plan if f"6h {h['name']}" in titles]
-              if titles and set(titles) <= seat_checks
-              else [h for h in plan if before[h["name"]] != after[h["name"]]] or plan)
+              if titles and set(titles) <= seat_checks else plan)
     harness_gate_result(blamed, False, red, log_path, titles)
     return 1
 

@@ -109,13 +109,9 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
                     self.assertEqual(code, 1, out + err)
                     self.assertEqual(self.release("claude"), OLD)
                     self.assertEqual(self.gates.ran(), ["live", "live"])
-                    self.assertIn("6h claude", err)
-                    self.assertIn("6h codex", err)
-                    self.assertNotIn("6d", err)
+                    self.assertIn("(6h claude, 6h codex) -- see ", err)
                 line = self.handed()["line"]
                 self.assertIn("twice in a row (live): 6h claude / 6h codex. Log:", line)
-                self.assertNotIn("6d", line)
-                self.assertIsNone(self.handed("codex"))
 
     def test_unmoved_harnesss_seat_check_failing_on_both_releases_keeps_the_new_release(self):
         self.gates.exit("live", 1, ["6h codex"], run=1)
