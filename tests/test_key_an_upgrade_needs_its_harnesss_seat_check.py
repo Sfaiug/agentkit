@@ -97,8 +97,9 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
     def test_other_regressions_in_the_same_gate_are_judged_and_named(self):
         for spent in (False, True):
             with self.subTest(spent=spent):
-                handed = self.home.path / ".agentkit/state/harness-gates/claude/handed"
-                handed.unlink(missing_ok=True)
+                for name in ("claude", "codex"):
+                    (self.home.path / f".agentkit/state/harness-gates/{name}/handed").unlink(
+                        missing_ok=True)
                 new = ["6h codex", "6d"] if spent else ["6h claude", "6h codex", "6d"]
                 old = ["6d"] if spent else ["6h claude", "6d"]
                 for _ in range(2):
@@ -110,8 +111,10 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
                     self.assertEqual(self.release("claude"), OLD)
                     self.assertEqual(self.gates.ran(), ["live", "live"])
                     self.assertIn("(6h claude, 6h codex) -- see ", err)
-                line = self.handed()["line"]
-                self.assertIn("twice in a row (live): 6h claude / 6h codex. Log:", line)
+                self.assertIn("twice in a row (live): 6h claude / 6h codex. Log:",
+                              self.handed("claude")["line"])
+                self.assertIn("twice in a row (live): 6h codex. Log:",
+                              self.handed("codex")["line"])
 
     def test_unmoved_harnesss_seat_check_failing_on_both_releases_keeps_the_new_release(self):
         self.gates.exit("live", 1, ["6h codex"], run=1)

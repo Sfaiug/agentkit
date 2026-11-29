@@ -1903,7 +1903,7 @@ def upgrade(plan, before):
         # The hand-back names only the checks the red is the harness's for: never ones failing
         # on the release before too, nor another gate's.
         seat_checks = {f"6h {name}" for name in before if before[name] != after[name]}
-        red, titles, outcome = "", [], {}
+        red, titles, seat_red, outcome = "", [], set(), {}
         for key in ("live", "fresh"):
             passed, failed, spent, lines, outcome[key] = run_gate(key, fh)
             unproven = (failed | spent) & seat_checks
@@ -1914,14 +1914,16 @@ def upgrade(plan, before):
             landed = revert(plan, before, after, fh, say, snapshot, attempted)
             other = failed - unproven
             if not other or any(state == "cannot revert" for state, _ in landed.values()):
-                titles = sorted(failed | unproven) or lines
+                titles = sorted(other) if other else ([] if unproven else lines)
+                seat_red = unproven
                 break
             own = ", ".join(sorted(failed))
             reverted = [h for h in plan if landed[h["name"]][0] == "reverted"]
             if reverted:    # with none, the box it failed on is the release before
                 say(f"update: {red} failed {own}; running it on the release before")
-                titles = sorted((failed - run_gate(key, fh)[1]) | unproven)
-                if titles:
+                titles = sorted(failed - run_gate(key, fh)[1])
+                if titles or unproven:
+                    seat_red = unproven
                     break
                 say(f"update: {red} failed {own} on the release before too: "
                     "agentkit's own checks; installing the release it tested again")
@@ -1964,15 +1966,20 @@ def upgrade(plan, before):
                 snapshot.discard()
             harness_gate_result(plan, True, "", log_path)
             return 0
-    named = f" ({', '.join(titles)})" if titles and titles is not lines else ""
+    all_titles = sorted(set(titles) | seat_red) if seat_red else titles
+    named = f" ({', '.join(all_titles)})" if all_titles and all_titles is not lines else ""
     print(f"update: {red} FAILED after {', '.join(changed) if changed else 'no change'}"
           f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
-    # A seat-only refusal blames only the moved harnesses whose seat check failed or was spent;
-    # every other gate red is recorded against the plan as before.
-    blamed = ([h for h in plan if f"6h {h['name']}" in titles]
-              if titles and set(titles) <= seat_checks else plan)
-    harness_gate_result(blamed, False, red, log_path, titles)
+    # A moved harness's unproven seat check belongs only to that harness's notice; ordinary gate
+    # regressions still go to the whole plan as before.
+    if seat_red:
+        for harness in plan:
+            mine = sorted(set(titles) | ({f"6h {harness['name']}"} & seat_red))
+            if mine:
+                harness_gate_result([harness], False, red, log_path, mine)
+    else:
+        harness_gate_result(plan, False, red, log_path, titles)
     return 1
 
 
