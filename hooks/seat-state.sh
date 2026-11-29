@@ -49,6 +49,25 @@ print(config.heard_at(sys.argv[2]))
 ' "${BASH_SOURCE[0]}" "$1" 2>/dev/null || /bin/date +%s
 }
 
+# A nudged harness (`watch.stop_enforced`) never runs hooks/orchestrator-stop.sh, so its Stop
+# asks `turn_end.unpark` here instead, beside the fact and look, and only where AGENTKIT_ACCOUNT
+# is set (empty for the usual login; unset asks nothing, so a launch carrying no login cannot
+# un-park the wrong one).  The owner, 20 Nov 2026, asked whether ak should un-park an account as
+# soon as a session finishes a turn on it: "Yes, build it"; and of every harness, 26 Nov 2026:
+# "All should work the same way with ak."
+unpark() {
+  [[ ${AGENTKIT_ACCOUNT+set} ]] || return 0
+  /usr/bin/env python3 -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
+from agentkit import config, turn_end, watch
+seat = sys.argv[2]
+if watch.stop_enforced(watch.seat_model(config.load(), turn_end.resolve(seat))[0]):
+    turn_end.unpark(seat, turn_end.loads(sys.stdin.read()))
+' "${BASH_SOURCE[0]}" "$1" <<<"$2"
+}
+
 seat_state() {
   local payload=$1 jq=$2 owner=$3 said=$4 sub=$5 seat event kind text ts dir row next hop pid='' bg=false
   seat=${AGENTKIT_SESSION:-}
@@ -113,11 +132,18 @@ sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
 from agentkit import config, lifecycle, watch
 row, seat, at = sys.argv[2:]
 payload = json.load(sys.stdin)
-if payload.get("hook_event_name") != "StopFailure" and not watch.stop_enforced(
-        watch.seat_model(config.load(), row)[0]):
+failed = payload.get("hook_event_name") == "StopFailure"
+if not failed and not watch.stop_enforced(watch.seat_model(config.load(), row)[0]):
     sys.exit(1)
-config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at)))
-' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" <<<"$payload" && look "$seat"
+try:
+    config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at)))
+except Exception:
+    if failed:
+        raise
+' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" <<<"$payload" && {
+      look "$seat"
+      [[ $event != Stop ]] || unpark "$seat" "$payload"
+    }
     return 0
   fi
   # The fact standing is replaced by one writer at a time, as hooks/orchestrator-stop.sh
@@ -133,6 +159,7 @@ config.record_hook_fact(row, {"session": seat, "event": event, "kind": kind,
                               "text": sys.stdin.read()[:-1], "at": float(at)})
 ' "${BASH_SOURCE[0]}" "$row" "$seat" "$event" "$kind" "$ts" <<<"$text"
   look "$seat"
+  unpark "$seat" "$payload"
 }
 
 main() {

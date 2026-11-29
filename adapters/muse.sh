@@ -216,8 +216,9 @@ from_settings=""
 case $cmd in hook|call)
   if [ -z "${AGENTKIT_SESSION:-}" ]; then
     from_settings=1
+    unset AGENTKIT_ACCOUNT
     while IFS= read -r -d '' var; do
-      case $var in AGENTKIT_SESSION=*|TMUX=*|TMUX_PANE=*|AGENTKIT_MUSE_RECEIPT=*|XDG_DATA_HOME=*)
+      case $var in AGENTKIT_SESSION=*|AGENTKIT_ACCOUNT=*|TMUX=*|TMUX_PANE=*|AGENTKIT_MUSE_RECEIPT=*|XDG_DATA_HOME=*)
         export "${var?}" ;;
       esac
     done 2>/dev/null </proc/"$PPID"/environ
@@ -324,7 +325,7 @@ interactive)
   # its receipt (agentkit/harness/muse.py); UserPromptSubmit, where its schema names it, stamps
   # the turn alone (`hook`), with no prompt event in adapters/muse.toml.  Muse hands a hook almost
   # none of the seat's environment, so the seat's name rides in its command, and so do the pane
-  # and tmux server its look needs, this launch's receipt and
+  # and tmux server its look needs, this launch's login (empty for the usual), its receipt and
   # the data home its sessions are logged under (1.4.15 hands a hook no XDG_DATA_HOME), which
   # only the pane's environment knows: `bash -c` writes them in where `@PANE@` stands as the
   # pane starts.  The `call` verb below keeps a model call's model and effort, the one place Muse
@@ -340,7 +341,7 @@ interactive)
       hooks+=$(printf -- '-c %q ' "$set")
     done < <(groups "$seat" "$events" | jq -r 'to_entries[] | "hooks.\(.key)=\(.value | tojson)"')
     # shell-quoted for the hook's shell, then escaped for the JSON string that command is in
-    pane=$(printf 'bash -c %q ' 'p=$(printf "TMUX=%q TMUX_PANE=%q AGENTKIT_MUSE_RECEIPT=%q XDG_DATA_HOME=%q" "${TMUX-}" "${TMUX_PANE-}" "${AGENTKIT_MUSE_RECEIPT-}" "${XDG_DATA_HOME-}" | jq -Rr "tojson[1:-1]"); for a; do case $a in *@PANE@*) a=${a%%@PANE@*}$p${a#*@PANE@} ;; esac; set -- "$@" "$a"; shift; done; exec "$0" "$@"')
+    pane=$(printf 'bash -c %q ' 'p=$({ printf "TMUX=%q TMUX_PANE=%q AGENTKIT_MUSE_RECEIPT=%q XDG_DATA_HOME=%q" "${TMUX-}" "${TMUX_PANE-}" "${AGENTKIT_MUSE_RECEIPT-}" "${XDG_DATA_HOME-}"; [ "${AGENTKIT_ACCOUNT+x}" ] && printf " AGENTKIT_ACCOUNT=%q" "$AGENTKIT_ACCOUNT"; } | jq -Rr "tojson[1:-1]"); for a; do case $a in *@PANE@*) a=${a%%@PANE@*}$p${a#*@PANE@} ;; esac; set -- "$@" "$a"; shift; done; exec "$0" "$@"')
   fi
   # --model/--reasoning-effort are only legal with --provider meta, so it is named here too;
   # the pane's own step goes first, so the program the line ends on is still muse itself
