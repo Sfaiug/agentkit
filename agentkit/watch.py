@@ -5800,9 +5800,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
 
     failed_fact = None
     if not orch.harness_plugin(harness).keeps_errors:
-        # A harness keeping no error record (Muse 1.4.25, 28 Nov 2026, whose refusal wraps
-        # over five rows on screen) hands its failed turn's words to its `failed` hook fact.
-        # Read once for this pass: a fact written later belongs to the next pass.
+        # A harness keeping no error record (seen 28 Nov 2026, a 1.4.25 harness whose refusal
+        # wraps over five rows on screen) hands its failed turn's words to its `failed` hook
+        # fact.  Read once for this pass: a fact written later belongs to the next pass.
         # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
         # remaining. This should happen as fast as possible."; 26 Nov 2026: "All should work
         # the same way with ak."
