@@ -1912,17 +1912,15 @@ def upgrade(plan, before):
             why = outcome[key]
             red = "live" if key == "live" else f"the fresh-install gate ({why})"
             landed = revert(plan, before, after, fh, say, snapshot, attempted)
-            if unproven:
-                titles = sorted(unproven)
+            other = failed - unproven
+            if not other or any(state == "cannot revert" for state, _ in landed.values()):
+                titles = sorted(failed | unproven) or lines
                 break
             own = ", ".join(sorted(failed))
-            if not failed or any(state == "cannot revert" for state, _ in landed.values()):
-                titles = sorted(failed) or lines
-                break
             reverted = [h for h in plan if landed[h["name"]][0] == "reverted"]
             if reverted:    # with none, the box it failed on is the release before
                 say(f"update: {red} failed {own}; running it on the release before")
-                titles = sorted(failed - run_gate(key, fh)[1])
+                titles = sorted((failed - run_gate(key, fh)[1]) | unproven)
                 if titles:
                     break
                 say(f"update: {red} failed {own} on the release before too: "
@@ -1970,7 +1968,11 @@ def upgrade(plan, before):
     print(f"update: {red} FAILED after {', '.join(changed) if changed else 'no change'}"
           f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
-    harness_gate_result(plan, False, red, log_path, titles)
+    # Only the harnesses whose own seat check failed/skipped, or that actually moved, count a red.
+    blamed = ([h for h in plan if f"6h {h['name']}" in titles]
+              if titles and set(titles) <= seat_checks
+              else [h for h in plan if before[h["name"]] != after[h["name"]]] or plan)
+    harness_gate_result(blamed, False, red, log_path, titles)
     return 1
 
 
