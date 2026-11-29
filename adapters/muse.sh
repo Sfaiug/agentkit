@@ -104,7 +104,7 @@ home() {
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # The events a seat's muse hooks, as its own schema names them: none where it names no
 # notification event, as an older one refuses settings it does not know and its seat is read
-# off the screen alone, PreLLMCall and UserPromptSubmit only where it names them.
+# off the screen alone, PreLLMCall, UserPromptSubmit and StopFailure only where it names them.
 events() {
   local schema rc=1
   schema=$(mktemp -d) || return 1
@@ -113,6 +113,7 @@ events() {
     printf 'SessionStart Stop Notification PostToolBatch Interrupt'
     grep -q '"preLLMCall"' "$schema"/*.json && printf ' PreLLMCall'
     grep -q '"userPromptSubmit"' "$schema"/*.json && printf ' UserPromptSubmit'
+    grep -q '"stopFailure"' "$schema"/*.json && printf ' StopFailure'
     rc=0
   fi
   rm -rf -- "$schema"
@@ -484,18 +485,20 @@ print(subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", sys.argv[1]],
       /Request user input .* — running / { q = ""; under = 1; next }
       under && NF { q = $0; under = 0 }
       END { gsub(/^ +| +$/, "", q); print q }')
-  # A turn's end -- a Stop, an Esc's Interrupt -- names the session it ran in, which the seat
-  # goes on in or keeps (agentkit/harness/muse.py `follow`) before hooks/seat-state.sh's look
-  # reads it.  A Stop hands over the work its session's log has running in the background, as
-  # Claude's does (`background_tasks`); a log it cannot read hands over nothing, as before.
+  # A turn's end -- a Stop, a StopFailure, an Esc's Interrupt -- names the session it ran in,
+  # which the seat goes on in or keeps (agentkit/harness/muse.py `follow`) before
+  # hooks/seat-state.sh's look reads it.  A Stop hands over the work its session's log has
+  # running in the background, as Claude's does (`background_tasks`); a log it cannot read hands
+  # over nothing, as before.
   held=null
-  case $event in Stop|Interrupt)
+  case $event in Stop|StopFailure|Interrupt)
     held=$(python3 -c 'import contextlib, json, sys
 sys.path.insert(0, sys.argv[1])
 from agentkit.harness import muse
 event = json.load(sys.stdin)
 with contextlib.suppress(Exception):    # the seat stays where it was, and its state still goes
-    muse.follow(sys.argv[2], event, int(sys.argv[3]))
+    muse.follow(sys.argv[2], {**event, "hook_event_name": "Stop"}
+                if event.get("hook_event_name") == "StopFailure" else event, int(sys.argv[3]))
 print(json.dumps(muse.background(event["session_id"]) if event["hook_event_name"] == "Stop"
                  else None))' "$REPO" "${AGENTKIT_SESSION:-}" "$PPID" <<<"$payload" 2>/dev/null) ||
       held=null ;;

@@ -5802,6 +5802,18 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         """The error the seat's last turn ended on, its kind, and what starts it again."""
         lines = content_lines(harness, pane_tail(pane))
         line = recorded_error(harness, name)
+        if line is None and not orch.harness_plugin(harness).keeps_errors:
+            # A harness keeping no error record (Muse 1.4.25, 28 Nov 2026, whose refusal wraps
+            # over five rows on screen) hands its failed turn's words to its `failed` hook fact.
+            # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
+            # remaining. This should happen as fast as possible."; 26 Nov 2026: "All should work
+            # the same way with ak."
+            failed = marked_events(harness, "failed")
+            fact = hook_facts(name) if failed else {}
+            _, event, _, when = hook_state(harness, fact) if failed else (None, "", "", None)
+            words = str(fact.get("text") or "").strip() if event in failed else ""
+            if words and not prompted_since(name, when):
+                line = words
         if line is None:
             line = output_line(lines)
             # The pane and not the line: its colours say whose words they are.  What it ignores
