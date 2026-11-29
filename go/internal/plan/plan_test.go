@@ -216,4 +216,21 @@ func TestAddAndCheckRefuseTheDeclaredSuiteBeforeRunningIt(t *testing.T) {
 			t.Fatalf("Check(%q) ran the suite", stored)
 		}
 	}
+	// Non-UTF-8 bytes in AGENTS.md decode with UTF-8 replacement, matching gitcall.Suite.
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("---\ntests: sh checks.sh # caf\xe9\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", "AGENTS.md")
+	run(repo, "commit", "-qm", "latin-1 suite")
+	run(repo, "push", "-q", "origin", "trunk")
+	decoded := "sh checks.sh # caf\ufffd"
+	if _, err := Add(context.Background(), "acme", repo, "the api works", decoded); err == nil || !strings.Contains(err.Error(), "whole-suite") {
+		t.Fatalf("Add decoded latin-1 suite: %v, want whole-suite refusal", err)
+	}
+	if _, err := Check(context.Background(), "acme", "1", decoded); err == nil || !strings.Contains(err.Error(), "whole-suite") {
+		t.Fatalf("Check decoded latin-1 suite: %v, want whole-suite refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "suite-ran")); !os.IsNotExist(err) {
+		t.Fatal("latin-1 suite ran")
+	}
 }

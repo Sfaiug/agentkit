@@ -19,6 +19,7 @@ import (
 
 	"agentkit/internal/config"
 	"agentkit/internal/features"
+	"agentkit/internal/gitcall"
 	"agentkit/internal/host"
 	"agentkit/internal/task"
 )
@@ -157,7 +158,8 @@ func focusedCheck(ctx context.Context, repo, check string, clean []string) (*bra
 		}
 		return on, nil
 	}
-	if suite := task.FrontValue(task.Text([]byte(out)), "tests"); task.IsSuite(check, suite) {
+	text := gitcall.Strip(task.Text([]byte(gitcall.Decoded(out))))
+	if suite := task.FrontValue(text, "tests"); task.IsSuite(check, suite) {
 		return nil, fmt.Errorf("this check is %s's whole-suite `tests:` command, which ak runs on every PR. "+
 			"Write a focused check for this deliverable instead.", filepath.Base(config.Resolve(on.repo)))
 	}
