@@ -455,15 +455,15 @@ def _read_labels(path):
 
 def run_gate(key, fh):
     """Run gate `key` ("live" or "fresh") on the box as it stands: (passed, failed labels,
-    spent labels, its own `FAIL` lines, why).
+    labels it skipped, its own `FAIL` lines, why).
 
     A fresh-install gate that cannot run on this host is skipped, which passes; one that ran
     and failed no check clears its standing faults once they are told (`fresh_standing`).
     """
     failed = _failed_path(fh)
-    spent_path = Path(f"{failed}.spent")
-    failed.unlink(missing_ok=True)
-    spent_path.unlink(missing_ok=True)
+    spent, skipped = Path(f"{failed}.spent"), Path(f"{failed}.skipped")
+    for path in (failed, spent, skipped):
+        path.unlink(missing_ok=True)
     mark, began = _end(fh), time.time()
     if key == "live":
         # with its model turns on every host, one that may not push too (`may_push`), whatever
@@ -478,13 +478,13 @@ def run_gate(key, fh):
         passed, why = fresh_gate(fh, say)
     if passed:
         _note_pass(key, began, time.time())
-    labels, spent = _read_labels(failed), _read_labels(spent_path)
+    labels, skipped = _read_labels(failed), _read_labels(spent) | _read_labels(skipped)
     if key == "fresh":
         faults = config.STATE / FRESH_FAULTS
         if passed and not labels and (_handed(faults) or {}).get("told"):
             (faults / "handed").unlink()
         passed = passed or why.startswith("skipped:")
-    return passed, labels, spent, _fail_titles(_since(fh, mark)), why
+    return passed, labels, skipped, _fail_titles(_since(fh, mark)), why
 
 
 def report(landed, out):
@@ -1899,14 +1899,15 @@ def upgrade(plan, before):
         # A red gate runs again on the release before: the checks that fail there too are
         # agentkit's own, never the harness's red, and the release the gate tested goes back in.
         # A moved harness's own seat check (`6h <harness>`) is never excused that way or by a
-        # spent window: the new release is kept only when it passed.
+        # skip, a spent window's or what this host lacks: the new release is kept only when it
+        # passed.
         # The hand-back names only the checks the red is the harness's for: never ones failing
         # on the release before too, nor another gate's.
         seat_checks = {f"6h {name}" for name in before if before[name] != after[name]}
         red, titles, seat_red, outcome = "", [], set(), {}
         for key in ("live", "fresh"):
-            passed, failed, spent, lines, outcome[key] = run_gate(key, fh)
-            unproven = (failed | spent) & seat_checks
+            passed, failed, skipped, lines, outcome[key] = run_gate(key, fh)
+            unproven = (failed | skipped) & seat_checks
             if passed and not unproven:
                 continue
             why = outcome[key]

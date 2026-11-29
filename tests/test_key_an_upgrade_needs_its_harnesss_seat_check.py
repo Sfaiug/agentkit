@@ -2,7 +2,8 @@
 
 A harness that moved cannot keep its new release when `6h <harness>` failed on both the new
 release and the release before, nor when the live gate passed while skipping `6h <harness>` as
-spent: the release before goes back and stays, exit 1, and the result names `6h <harness>`.
+spent or as not on this host: the release before goes back and stays, exit 1, and the result
+names `6h <harness>`.
 Another harness that did not move keeps today's judgement for its own seat check.  Black-box:
 the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, with fake
 `claude`, `codex` and `npm`, and the gates stood in for by tests/fixtures/akgates.py.
@@ -86,6 +87,18 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
         for _ in range(2):
             self.gates.reset()
             self.gates.exit("live", 0, spent=["6h claude"])
+            code, out, err = self.update()
+            self.assertEqual(code, 1, out + err)
+            self.assertEqual(self.release("claude"), OLD)
+            self.assertEqual(self.gates.ran(), ["live"])
+            self.assertIn("6h claude", err)
+        self.assertIn("twice in a row (live): 6h claude. Log:", self.handed()["line"])
+        self.assertIsNone(self.handed("codex"))
+
+    def test_own_seat_check_skipped_as_not_on_this_host_keeps_the_old_release(self):
+        for _ in range(2):
+            self.gates.reset()
+            self.gates.exit("live", 0, skipped=["6h claude"])
             code, out, err = self.update()
             self.assertEqual(code, 1, out + err)
             self.assertEqual(self.release("claude"), OLD)
