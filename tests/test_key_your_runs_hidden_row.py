@@ -1,0 +1,82 @@
+"""On `config · your runs · new seats` Space acts only where the drawn page holds the highlighted
+row's first line, the one with its mark and name: on 40 by 5 cells, where the page holds no table
+line, and on 40 by 7, where a folded row's last line alone shows, Space on a marked reviewer's row
+changes neither the page nor config.toml's bytes; back on 100 by 30 the same Space takes its mark
+off.  Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_models_own_tables.py's
+history, with a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it;
+fails against /bin/false."""
+
+import sys
+from pathlib import Path
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig
+from fixtures.akbin import REAL_TMUX
+from fixtures.akterm import SERVER, Terminal
+from test_key_models_own_tables import FOLDED, HEADS, NOVA, TEAMS, home_of
+from test_key_your_runs_highlight import COLOURED, read, rested
+from test_key_your_runs_screen import AT_100, KEYS, body_lines, last_line
+
+
+def settled(term, rows, body, *keys):
+    """`keys` pressed, `term`'s lines plain once the highlight rests on `rows` over `body` and the
+    key line is drawn (distinguishing a redrawn short pane from a cropped tall one)."""
+    if keys:
+        term.keys(*keys)
+    reads = []
+    term.wait(lambda _: reads.append(read(term.screen(colours=True)))
+              or (reads[-1][1], body_lines(reads[-1][0]), last_line(reads[-1][0]))
+              == (rows, body, KEYS))
+    return reads[-1][0]
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class YourRunsHiddenRow(unittest.TestCase):
+    def setUp(self):
+        """`r your runs` on `c` over TEAMS, on 100 by 30 cells, the highlight on its first row."""
+        self.home = home_of(TEAMS)
+        self.addCleanup(self.home.close)
+        self.config = self.home.path / ".agentkit/config.toml"
+        self.term = Terminal(self.home, size=(100, 30), env=COLOURED)
+        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
+                        "sleep 86400", server=SERVER)
+        self.term.wait("esc leave")
+        self.term.keys("c")
+        self.term.wait("r your runs")
+        self.term.keys("r")
+        self.assertEqual(last_line(rested(self.term, AT_100[3:4], AT_100)), KEYS)
+
+    def space_ignored(self, shown, body):
+        """Space on `shown`, then the pointer onto `esc back` so Space has been read without
+        clearing any note it might have printed: neither the page nor config.toml's bytes change."""
+        written = self.config.read_bytes()
+        self.term.keys("Space")
+        self.term.type(f"\x1b[<35;{KEYS.index('esc back') + 1};{shown.index(KEYS) + 1}M")
+        settled(self.term, [KEYS], body)
+        self.assertEqual(self.config.read_bytes(), written)
+
+    def test_on_40_by_5_space_does_nothing_and_back_on_100_by_30_it_unmarks(self):
+        rested(self.term, AT_100[11:12], AT_100, *["Down"] * 4)
+        self.term.resize(40, 5)
+        self.space_ignored(settled(self.term, [], []), [])
+        self.term.resize(100, 30)
+        settled(self.term, AT_100[11:12], AT_100)
+        crux = "□" + AT_100[11][1:]
+        rested(self.term, [crux], [
+            "Your team now has no task yet", "",
+            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
+            f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
+            *AT_100[10:11], crux, *AT_100[12:]], "Space")
+        self.assertEqual(akconfig.read(self.home)["defaults"]["reviewers"], [])
+
+    def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
+        rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
+        self.term.resize(40, 7)
+        settled(self.term, FOLDED[25:26], FOLDED[25:26])
+        shown = settled(self.term, FOLDED[22:23], FOLDED[22:23], "Up")
+        self.space_ignored(shown, FOLDED[22:23])
+
+
+if __name__ == "__main__":
+    unittest.main()
