@@ -3639,8 +3639,12 @@ def your_runs_screen(cfg, session, selected, held, providers):
     refused naming it, nothing applied, and one marked so since is left so.  Once taken, the page
     counts for the team as it now is, the history read once, and the highlight stays on its row,
     kept though no task or use holds it, but on a row of no effort recorded moves to its model's
-    row in use, if any.  `p` opens the company list; Esc goes back.  Its config is held as `c`
-    holds its own (holding), and what was held before is held again after."""
+    row in use, if any.  ←/→ and h/l on such a row step its model in that role one level down or
+    up among its efforts (efforts_now) from the row's effort (a row of none recorded: from the
+    one held), saved as on `c` (config_effort) and landing on its row at the new effort, kept
+    though no task or use holds it, stopping silently at either end or on a model config.toml no
+    longer offers.  `p` opens the company list; Esc goes back.  Its config is held as `c` holds
+    its own (holding), and what was held before is held again after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3651,6 +3655,7 @@ def your_runs_screen(cfg, session, selected, held, providers):
 
 def _your_runs(cfg, session, selected, held, providers):
     """your_runs_screen's page over `cfg`, read until Esc."""
+    global _held
     from . import own     # here, not at the top: own imports menu
     marks_read(cfg, session, selected)      # as `c` reads them before a draw: one saved since in
     if terminal.taken():      # seconds on a home with months of runs, no key read meanwhile
@@ -3676,7 +3681,7 @@ def _your_runs(cfg, session, selected, held, providers):
         return framed(clock, title, [*shown, *card], len(shown), card, keys,
                       page_places(places, first, room))
     mine, rows = team()
-    keys = terminal.keys("p models", "esc back", space="mark", enter=None, move=("move",))
+    keys = terminal.keys("p models", "esc back", space="mark", enter=None, move=("move", "effort"))
     here, top, past, ask = rows[0], 0, 0, asking(clock, around, title=title)
     while True:
         was = bool(past)
@@ -3776,6 +3781,55 @@ def _your_runs(cfg, session, selected, held, providers):
                                   other["effort"] != row["effort"], number)
                                  for number, other in enumerate(mine[here[0]])
                                  if other["name"] == name)[2])
+        if (not terminal.unseen() and not past
+                and (delta := {"left": -1, "h": -1, "right": 1, "l": 1}.get(act, 0))):
+            role, row = here[0], mine[here[0]][here[1]]
+            name, was_held = row["name"], _held
+            now = holding(cfg)
+            if name not in config.offered(now):
+                _held = was_held        # silent no-op: keep the drawn config and its lock mark
+                continue
+            try:
+                levels = efforts_now(now, name)
+            except config.Error as exc:
+                _held, note = was_held, f"config: {exc}"
+                continue
+            key, marks = config.ROLE_EFFORTS[role], copy.deepcopy(selected)
+            marks_read(now, session, marks)
+            shown = (config.at_efforts(now, held_over(now, marks, held))["models"][name]
+                     if session else now["models"][name])
+            start = shown.get(key, shown.get("effort")) if row["effort"] is None else row["effort"]
+            if start in levels:
+                at = levels.index(start) + delta
+                to = levels[at] if 0 <= at < len(levels) else None
+            elif start in EFFORT_RANK:
+                order = EFFORT_RANK.index(start)
+                near = [word for word in levels if word in EFFORT_RANK
+                        and (EFFORT_RANK.index(word) - order) * delta > 0]
+                to = (min if delta > 0 else max)(near, key=EFFORT_RANK.index) if near else None
+            else:
+                to = levels[0] if start is None and levels else None
+            if to is None:
+                _held = was_held
+                continue
+            target = row["effort"]
+            try:
+                note = config_effort(now, name, 0, role=role, to=to,
+                                     seat=session and (marks, held), levels=levels,
+                                     hold=effort_hold(marks, name, own.ROLES.index(role) + 3))
+                if not note:
+                    target = to
+            except Changed:
+                now = holding(now)
+                if name not in config.offered(now):
+                    _held = was_held
+                    continue
+                note = CHANGED
+            cfg = holding(now)
+            marks_read(cfg, session, selected)
+            mine, rows = team({role: [{"name": name, "effort": target}]})
+            here = (role, next(number for number, other in enumerate(mine[role])
+                               if (other["name"], other["effort"]) == (name, target)))
 
 
 ADD_COMPANY = ("row", "add")      # the company list's `+ add a company`, which a click opens
