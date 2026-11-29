@@ -163,13 +163,15 @@ class LiveRedOnlyOnRegression(Sandbox):
                "AGENTKIT_ACCEPTANCE_REQUIRED": "1"}
         script = (': >"$AK_LIVE_FAILED"; . "$1"; ok_call "6h codex: passed"; '
                   'skip_spent_checks "6h claude" spent; skip "6h muse: muse is not on this host"; '
+                  'skip "6h grokbuild: not on this host: no login in /acme/provider meter unavailable"; '
                   'finish')
         proc = subprocess.run(["bash", "-c", script, "fixture", str(REPO / "tests/acceptance.sh")],
                               env=env, capture_output=True, timeout=10)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(failed.read_text().splitlines(), [])
         self.assertEqual((self.root / "failed.spent").read_text().splitlines(), ["6h claude"])
-        self.assertEqual((self.root / "failed.host").read_text().splitlines(), ["6h muse"])
+        self.assertEqual((self.root / "failed.skipped").read_text().splitlines(),
+                         ["6h muse", "6h grokbuild"])
 
 
 if __name__ == "__main__":

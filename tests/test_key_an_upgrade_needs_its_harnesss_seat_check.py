@@ -83,10 +83,22 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
         self.assertIn("twice in a row (live): 6h claude. Log:", self.handed()["line"])
         self.assertIsNone(self.handed("codex"))
 
-    def test_own_seat_check_skipped_as_spent_or_not_on_this_host_keeps_the_old_release(self):
-        for skipped in ("spent", "host"):
+    def test_spent_own_seat_check_keeps_the_old_release(self):
+        for _ in range(2):
             self.gates.reset()
-            self.gates.exit("live", 0, **{skipped: ["6h claude"]})
+            self.gates.exit("live", 0, spent=["6h claude"])
+            code, out, err = self.update()
+            self.assertEqual(code, 1, out + err)
+            self.assertEqual(self.release("claude"), OLD)
+            self.assertEqual(self.gates.ran(), ["live"])
+            self.assertIn("6h claude", err)
+        self.assertIn("twice in a row (live): 6h claude. Log:", self.handed()["line"])
+        self.assertIsNone(self.handed("codex"))
+
+    def test_own_seat_check_skipped_as_not_on_this_host_keeps_the_old_release(self):
+        for _ in range(2):
+            self.gates.reset()
+            self.gates.exit("live", 0, skipped=["6h claude"])
             code, out, err = self.update()
             self.assertEqual(code, 1, out + err)
             self.assertEqual(self.release("claude"), OLD)

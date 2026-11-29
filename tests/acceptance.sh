@@ -41,17 +41,16 @@ no() {
 # A harness, login, Discord secret or optional service (a user systemd manager, the shared
 # browser) this host does not have is the same: the host's choice, not the checkout's.  A
 # gate still needs one harness with its login and says so; the rest skip by name, "not on
-# this host", and pass, each label written beside AK_LIVE_FAILED's file (`.host`): a harness
-# upgrade is kept only where that harness's own seat check ran.
+# this host", and pass.  Every skip's label goes beside AK_LIVE_FAILED's file (`.skipped`)
+# however it counts, since a reason may quote a path holding either phrase: a harness upgrade
+# is kept only where that harness's own seat check ran.
 skip() {
+  printf 'SKIP  %s\n' "$*"; failed_label "$*" .skipped
   case "$*" in
-    *"provider meter unavailable"*)
-      printf 'SKIP  %s\n' "$*"; NPASS=$((NPASS + 1)); NMETER=$((NMETER + 1)) ;;
-    *"not on this host"*)
-      printf 'SKIP  %s\n' "$*"; NPASS=$((NPASS + 1)); NHOST=$((NHOST + 1))
-      failed_label "$*" .host ;;
+    *"provider meter unavailable"*) NPASS=$((NPASS + 1)); NMETER=$((NMETER + 1)) ;;
+    *"not on this host"*) NPASS=$((NPASS + 1)); NHOST=$((NHOST + 1)) ;;
     *)
-      printf 'SKIP  %s\n' "$*"; NSKIP=$((NSKIP + 1))
+      NSKIP=$((NSKIP + 1))
       [ "${AGENTKIT_ACCEPTANCE_REQUIRED:-0}" != 1 ] || failed_label "$*" ;;
   esac
 }
@@ -107,7 +106,7 @@ finish() {
     cat "$AK_LIVE_FAILED.spent" >>"$AK_LIVE_FAILED"
   fi
   if [ -n "${AK_LIVE_FAILED_FINAL:-}" ]; then
-    for kind in .spent .host; do
+    for kind in .spent .skipped; do
       [ ! -f "$AK_LIVE_FAILED$kind" ] || mv -- "$AK_LIVE_FAILED$kind" "$AK_LIVE_FAILED_FINAL$kind"
     done
     mv -- "$AK_LIVE_FAILED" "$AK_LIVE_FAILED_FINAL"
