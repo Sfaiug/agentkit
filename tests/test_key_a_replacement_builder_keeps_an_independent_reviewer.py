@@ -48,7 +48,7 @@ class ARefusedBuilderIsReplacedBesideItsWork(unittest.TestCase):
                                         codex=["fail", "pass"], muse=FIX, opencode="pass")
         for fake in cls.fakes.values():
             fake.answer("usage", json.dumps(meters(10, "weekly")))
-        task = taskfile.write(home, rig.path, done_when=("true",))
+        task = taskfile.write(home, rig.path, done_when=("test -f .keep",))
         cls.done = home.ak("run", str(task), "--no-merge",
                            env={"AK_PICK_DRAW": DRAW}, timeout=300)
         cls.state = record(taskfile.only_run(home))
