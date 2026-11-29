@@ -101,7 +101,7 @@ class FixOnTip(unittest.TestCase):
 
     def test_saved_fix_tasks_keep_both_the_tip_check_and_their_not_needed_hand_in(self):
         self.fakes["claude"].behave("not-needed")
-        for check in ("true", "false"):
+        for check in ("test -f .keep", "false"):
             done, _, state = self.launch((check,), body=OLD_FIX)
             self.assertEqual(done.code, 0, done.out + done.err)
             self.assertEqual(state["state"], "not_needed")
@@ -114,7 +114,7 @@ class FixOnTip(unittest.TestCase):
                 self.home.fake("git", '#!/bin/sh\nfor arg do\n'
                                f'  [ "$arg" != "{argument}" ] || exit 128\ndone\n'
                                'exec /usr/bin/git "$@"\n')
-                done, _, state = self.launch(("true",))
+                done, _, state = self.launch(("test -f .keep",))
                 self.assertEqual(done.code, 1, done.out + done.err)
                 self.assertEqual(state["state"], "blocked")
         self.assertEqual(self.fakes["claude"].n, 2)
@@ -151,7 +151,7 @@ class FixOnTip(unittest.TestCase):
 
     def test_a_tip_that_could_not_be_fetched_keeps_the_first_turn(self):
         self.rig.git("remote", "set-url", "origin", str(self.home.root / "missing.git"))
-        done, _, state = self.launch(("true",), front={"base": "main"})
+        done, _, state = self.launch(("test -f .keep",), front={"base": "main"})
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(state["state"], "blocked")
         self.assertEqual(self.fakes["claude"].n, 1)
@@ -193,7 +193,7 @@ class FixOnTip(unittest.TestCase):
                     {"split_suite": "true"})
         for receipt in receipts:
             with self.subTest(receipt=receipt):
-                done, _, state = self.launch(("true",), body="", receipt=receipt)
+                done, _, state = self.launch(("test -f .keep",), body="", receipt=receipt)
                 self.assertEqual(done.code, 1, done.out + done.err)
                 self.assertEqual(state["state"], "blocked")
         self.assertEqual(self.fakes["claude"].n, 3)
@@ -201,7 +201,7 @@ class FixOnTip(unittest.TestCase):
     def test_checkout_context_alone_does_not_identify_a_fix(self):
         GitHub(self.home).grant(self.rig.slug, "WRITE")
         body = FIX.partition(".")[0] + ".\n\nAdd a retry policy."
-        done, _, state = self.launch(("true", "false # once"), body=body, merge=True)
+        done, _, state = self.launch(("test -f .keep", "false # once"), body=body, merge=True)
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(state["state"], "blocked")
         self.assertEqual(self.fakes["claude"].n, 1)

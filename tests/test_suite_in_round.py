@@ -175,22 +175,21 @@ class SuiteInRound(unittest.TestCase):
         self.assertNotIn("runs these once at landing", "\n".join(body for _, body in self.prompts))
         self.assertNotIn(SUITE, (directory / "result.md").read_text())
 
-    def test_no_merge_keeps_explicit_suite_checks_and_fails_when_they_fail(self):
+    def test_no_merge_runs_a_part_of_the_suite_each_round_and_the_suite_nowhere(self):
         bare = "test -f MISSING"
         suite = f"{bare} && true"
         self.commit(f"---\ntests: {suite}\n---\n# acme\n")
         self.opts["--no-merge"] = True
-        for index, check in enumerate((suite, bare, f"{suite}  # once", f"{bare}  # once")):
+        for index, check in enumerate((bare, f"{bare}  # once")):
             with self.subTest(check=check):
                 before = len(self.gates)
-                directory, state = self.launch(f"explicit-suite-{index}", ["true", check])
+                directory, state = self.launch(f"explicit-suite-{index}",
+                                               ["true", check, f"{bare}  &&  true", f"{suite}  # once"])
                 self.assertEqual(state["verdict"], "FAIL", self.logs)
-                command = (suite, bare)[index % 2]
-                self.assertEqual(self.gates[before:],
-                                 [("donewhen.log", ["true", command])] * 2)
+                self.assertEqual(self.gates[before:], [("donewhen.log", ["true", bare])] * 2)
                 self.assertFalse(state["round_summaries"][0]["done_when"])
                 self.assertNotIn("final_check", state)
-                self.assertIn(command, (directory / "result.md").read_text())
+                self.assertIn(bare, (directory / "result.md").read_text())
 
     def test_scratch_runs_task_once_checks_in_the_round(self):
         directory, state = self.launch("scratch-once", ["true", "false  # once"],

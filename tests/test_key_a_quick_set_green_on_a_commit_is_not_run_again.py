@@ -8,7 +8,7 @@ runs three tasks editing tests/often.sh, timed by the project's record.  A one-s
 stops the first two after their chosen tests end and before their verdicts are saved: the first's
 chosen tests ended green and its resume passes without running them again; the second's ended red
 and its resume runs them again.  The third's own done-when is the `tests:` line itself (under
-`--no-merge` so it runs in the round), and it still runs the chosen tests after its PASS.
+`--no-merge`, so no round runs it), and it still runs the chosen tests after its PASS.
 """
 
 import contextlib
@@ -133,9 +133,8 @@ class ChosenNotRepeated(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual(state["state"], "pass")
         self.assertEqual([s["verdict"] for s in state["round_summaries"]], ["PASS"])
-        self.assertEqual(self.notes["same"][-2:], ["review", CHOSEN])
-        self.assertIn("suite whole", self.notes["same"][:-2])
-        self.assertEqual(self.checks(run_dir, "done-when"), [(0,)])
+        self.assertEqual(self.notes["same"], ["review", CHOSEN])
+        self.assertEqual(self.checks(run_dir, "done-when"), [])
         self.assertEqual(self.checks(run_dir, "chosen"), [(0,)])
 
 

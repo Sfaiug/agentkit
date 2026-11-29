@@ -79,8 +79,9 @@ class SizeGate(Sandbox):
         self.assertEqual(taskfile.checks_refusal(checks(three + ["python3 tests/suite.py"],
                                                         landing=True)), refused)
         self.assertEqual(taskfile.checks_refusal(checks(three + ["false"], landing=True)), refused)
-        # without a landing every line runs each round, `# once` or the suite's
-        self.assertEqual(taskfile.checks_refusal(checks(three + [suite], landing=False)), refused)
+        # without a landing the suite's line runs nowhere and every other line each round, `# once` too
+        self.assertEqual(taskfile.checks_refusal(checks(three + [suite, "false  # once"],
+                                                        landing=False)), refused)
         # the target's `tests:` line wins over the checkout's, as the loop reads it
         self.git("add", "AGENTS.md")
         self.git("commit", "-qm", "Declare the suite")

@@ -80,7 +80,7 @@ def stage(case, *, answered, payg_bolt=False):
         opencode = ["fail", WIP, "fail", fix, "pass"]
     else:
         marker = home.root / "adapters" / "interrupt"
-        done_when = ("true",)
+        done_when = ("test -f .keep",)
         # r1 review fail -> r2 fix (WIP) -> r2 review fail -> r3 fix interrupted before answering
         opencode = ["fail", WIP, "fail", {"sh": f"touch {marker}; sleep 60"}, "pass"]
     fakes = fakeadapter.install(home, claude=["work", refused(3600)], codex="pass",

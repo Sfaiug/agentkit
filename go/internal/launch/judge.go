@@ -87,7 +87,7 @@ func pullRefusal(dir, url string, record *run.Object) (string, error) {
 func laterRefusal(repo, copied string, meta map[string]string, cmds []string, flags map[string]bool) (every, once []string, why string, err error) {
 	landing := repo != "" && !flags["--no-merge"]
 	suite := ""
-	if landing {
+	if repo != "" {
 		spelled := cmp.Or(meta["target"], meta["base"])
 		if spelled == "" {
 			head, _, ok, err := git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")

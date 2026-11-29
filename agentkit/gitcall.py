@@ -457,30 +457,24 @@ def with_suite(cmds, wt, target=None, *, landing=True, ref=None):
     into every round: it runs once at landing on the commit to be merged.  A task line that is
     the declared command, whitespace aside, is that line, so it runs once, not twice.  A line
     already marked `# once` keeps today's meaning: only one identical to the suite is that
-    line. Without landing, keep every task check as an ordinary round check, without adding
-    the declared suite.
+    line. Without landing that line runs nowhere, the branch's landing runs the suite, and
+    every other line runs each round, its mark stripped: the owner, 28 Nov 2026, "Remove the
+    special rule" that kept a run that does not land running the suite's line each round.
     """
-    if not landing:
-        return [taskfile.split_once(cmd)[0] for cmd in cmds]
     suite = declared_suite(wt, target, ref=ref)
-    if not suite:
-        return cmds
     kept = []
     for cmd in cmds:
         bare, once = taskfile.split_once(cmd)
-        if once:
-            if bare != suite:
-                kept.append(cmd)
-        elif not is_suite(bare, suite):
-            kept.append(cmd)
-    return kept + [f"{suite}  # once"]
+        if not (bare == suite if once else is_suite(bare, suite)):
+            kept.append(cmd if landing else bare)
+    return kept + [f"{suite}  # once"] if suite and landing else kept
 
 
 def round_commands(cmds, wt, target, *, scratch, landing):
     """The done-when as a round runs it, in one reading for preflight, which counts its checks
     (`task.checks_refusal`), and the loop, which runs them: a scratch task's lines with their
     `# once` marks stripped; else the task's lines with the target's suite as the one `# once`
-    line when landing, and every line each round without a landing
+    line when landing, and every other line each round without a landing
     (`with_suite`, which reads `origin/<target>`'s `tests:` line, else the checkout's)."""
     if scratch:
         return [taskfile.split_once(cmd)[0] for cmd in cmds]

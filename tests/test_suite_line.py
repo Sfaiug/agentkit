@@ -48,11 +48,10 @@ class SuiteLine(unittest.TestCase):
                 self.assertEqual(every, ["true", part])
                 self.assertEqual(once, [suite])
 
-    def test_without_landing_keeps_all_explicit_task_checks(self):
+    def test_without_landing_the_suite_runs_nowhere_and_every_other_line_each_round(self):
         wt = self.checkouts(SUITE)
         cmds = ["true", SUITE, PART, f"{SUITE}  # once", f"{PART}  # once"]
-        self.assertEqual(run.with_suite(cmds, wt, landing=False),
-                         ["true", SUITE, PART, SUITE, PART])
+        self.assertEqual(run.with_suite(cmds, wt, landing=False), ["true", PART, PART])
 
     def test_suite_followed_by_another_check_runs_every_round(self):
         wt = self.checkouts(SUITE)
