@@ -708,6 +708,16 @@ def called(conversation):
         return None     # none, or one a later call's report replaced once it was listed
 
 
+def last_request(record, cwd, conversation):
+    """The moment `called` gives for that conversation, or None where it gives none."""
+    # A long turn whose login was parked while it ran is "judged by when its last request was
+    # sent" ("Keep building", owner, 22 Nov 2026), and unparking applies to every harness:
+    # "I want you to also apply to every other harness. All should work the same way with ak."
+    # (owner, 26 Nov 2026).  `called` already keeps the moment each PreLLMCall hook began.
+    report = called(conversation)
+    return report[2] if report else None
+
+
 def running(record, cwd, conversation):
     """The model and effort of that session's latest model call, at its time (`called`); or,
     where none was kept, or the latest answer or completed /model change (Muse 1.4.14) is newer
