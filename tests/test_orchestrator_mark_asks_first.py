@@ -98,23 +98,31 @@ class OrchestratorMarkAsksFirst(Sandbox):
         self.assertEqual((self.orchestrator(), self.launched), ("fable", ["fable"]))
 
     def test_a_slow_restart_waits_without_spending_the_next_key(self):
-        # Hold the restart past one frame so `waited` enters its `read_key` loop.
-        shown, frame = threading.Event(), terminal.frame
-        self.addCleanup(shown.set)
+        # Hold the restart past one frame so `waited` enters its `read_key` loop; release on
+        # exit too so an error inside `waited` never deadlocks `switch_waited`'s `fetch.join()`.
+        release, shown, frame, waited = threading.Event(), [], terminal.frame, menu.waited
 
         def framed(title, *args, **kw):
             if "restarting" in title:
-                shown.set()
+                shown.append(title)
+                release.set()
             return frame(title, *args, **kw)
 
+        def unwound(*args, **kw):
+            try:
+                return waited(*args, **kw)
+            finally:
+                release.set()
+
         def slow_launch(_name, model, *_a, **_kw):
-            shown.wait()
+            release.wait()
             self.launched.append(model)
 
-        with patch.object(terminal, "frame", side_effect=framed), \
+        with patch.object(menu, "waited", side_effect=unwound), \
+                patch.object(terminal, "frame", side_effect=framed), \
                 patch.object(orch, "launch", side_effect=slow_launch):
             self.screen(Key("space"), Key("down"), Key("enter"))
-        self.assertTrue(shown.is_set())
+        self.assertTrue(shown)
         self.assertEqual((self.orchestrator(), self.launched), ("fable", ["fable"]))
 
     def test_the_question_s_screen_is_laid_out_anew_on_a_resize(self):
