@@ -7,8 +7,8 @@ for any of the three named among its arguments -- these two and the landing suit
 tests/smoke.sh, which an upgrade never runs -- with the exit status the test set (0 unless set),
 printing a `FAIL` line for each failed check label it set and writing the label to
 $AK_LIVE_FAILED (and `SKIP` / $AK_LIVE_FAILED.spent or .skipped for each label skipped as spent
-or otherwise), as tests/acceptance.sh does, and runs everything else as the real bash.  It keeps each gate it answered, in order, with whether
-AGENTKIT_ACCEPTANCE_REQUIRED was 1 for it.  tests/live.sh run with AK_LIVE_NO_MODEL_CALLS=1
+or otherwise), as tests/acceptance.sh does, and runs everything else as the real bash.  It keeps
+each gate it answered, in order, with whether AGENTKIT_ACCEPTANCE_REQUIRED was 1 for it.  tests/live.sh run with AK_LIVE_NO_MODEL_CALLS=1
 leaves out its model calls, which an upgrade's gate never may: that run of live is kept as
 `live-no-model-calls`.
 

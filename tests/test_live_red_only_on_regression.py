@@ -161,9 +161,10 @@ class LiveRedOnlyOnRegression(Sandbox):
         env = {"WORK": str(self.root), "AK_LIVE_FAILED": str(failed) + ".tmp",
                "AK_LIVE_FAILED_FINAL": str(failed),
                "AGENTKIT_ACCEPTANCE_REQUIRED": "1"}
+        # a reason quoting a path that holds the meter's phrase still writes its label
         script = (': >"$AK_LIVE_FAILED"; . "$1"; ok_call "6h codex: passed"; '
                   'skip_spent_checks "6h claude" spent; skip "6h muse: muse is not on this host"; '
-                  'skip "6h grokbuild: not on this host: no login in /acme/provider meter unavailable"; '
+                  'skip "6h grokbuild: not on this host: no login at /provider meter unavailable"; '
                   'finish')
         proc = subprocess.run(["bash", "-c", script, "fixture", str(REPO / "tests/acceptance.sh")],
                               env=env, capture_output=True, timeout=10)
