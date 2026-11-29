@@ -24,11 +24,11 @@ from test_key_your_runs_space_picks_an_orchestrator import HEADS
 # The team line and the orchestrator's, the builder's and the reviewer's numbers, counting the
 # team now's 24 tasks, 18 of them live, crux reviewing at medium; or the other team's 20, 10 live
 NOW = ("Your team now: 18 of 24 tasks went live, 3.7 h per task live, 1.3 h of it waiting",
-       "24        75%           -         -  3.7 h      -",
+       "24        75%           -           -         -  3.7 h      -",
        "24        75%                54%      1.7  3.7 h      -",
        "24        75%     1.4            0%  3.7 h      -")
 OTHER = ("Your team now: 10 of 20 tasks went live, 5.5 h per task live, 2.0 h of it waiting",
-         "20        50%           -         -  5.5 h      -",
+         "20        50%           -           -         -  5.5 h      -",
          "20        50%                35%      2.1  5.5 h      -",
          "20        50%     2.3            0%  5.5 h      -")
 

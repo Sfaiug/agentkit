@@ -8,8 +8,9 @@ role's rows in `own`'s order, those in use marked, each with its tasks, the shar
 its role's own numbers, time (per task live, every hour its tasks spent), and usage (per task
 live, what its model took of its plans in that role over all its tasks, in money and as a share
 of a week — the share alone where a plan it took points of has no price, a dash where it holds
-no points): an orchestrator's median turn time (`answers in`) and missing asks per done check
-(`left out`, each a dash below 20 turns or checks), a builder's share that passed its first review
+no points): an orchestrator's share of what its tasks were for that went live (`in the end`, a
+dash below 20 of them), median turn time (`answers in`) and missing asks per done check (`left
+out`, each a dash below 20 turns or checks), a builder's share that passed its first review
 and reviews per task, a reviewer's issues per task and the share of them it took back (false
 alarms, a dash where it counts none).
 A row of fewer than 20 tasks shows its tasks alone, one with none live neither time nor usage.
@@ -56,23 +57,26 @@ TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None
          ("gale", 19, 10, {"executor": "gale", "executor_effort": "high"}),
          ("echo", 30, 0, {"reviewer": "echo"})]
 NOVA = "Acme Nova 7 Plus"
-HEADS = {"ORCHESTRATOR": "tasks  went live  answers in  left out  time  usage",
+HEADS = {"ORCHESTRATOR": "tasks  went live  in the end  answers in  left out  time  usage",
          "BUILDER": "tasks  went live  passed 1st review  reviews  time  usage",
          "REVIEWER": "tasks  went live  issues  false alarms  time  usage"}
 # The team now: the first two teams, 23 of 44 live, 121 hours, 44 of them waiting
 TEAM = ["Your team now: 23 of 44 tasks went live,", "5.3 h per task live, 1.9 h of it waiting"]
 # Under the last table: what the short headings count, wide, on 100 cells and on 40
-NOTE = ["answers in: half its turns take no longer · "
+IN_THE_END = "in the end: what its tasks were for that went live, by any task written for it"
+NOTE = [IN_THE_END, "answers in: half its turns take no longer · "
         "left out: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
         "time and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
-NOTE_100 = ["answers in: half its turns take no longer",
+NOTE_100 = [IN_THE_END, "answers in: half its turns take no longer",
             "left out: what you asked for that a finished job lacked, per check · "
             "reviews and issues: per task",
             "time and usage: per task that went live, "
             "usage also as a share of one login's week on its plan"]
-NOTE_FOLDED = ["answers in: half its turns take no", "longer",
+NOTE_FOLDED = ["in the end: what its tasks were for that",
+               "went live, by any task written for it",
+               "answers in: half its turns take no", "longer",
                "left out: what you asked for that a", "finished job lacked, per check",
                "reviews and issues: per task",
                "time and usage: per task that went live,",
@@ -80,9 +84,9 @@ NOTE_FOLDED = ["answers in: half its turns take no", "longer",
 # The widest page ak draws, on which the three tables fit as columns (and on 100 cells too)
 WIDE = 120
 OWN = [" ".join(TEAM), "",
-       f"ORCHESTRATOR{' ' * 13}tasks  went live  answers in  left out    time  usage",
-       f"● {NOVA} high     24        75%           -         -   3.7 h      -",
-       f"○ {NOVA}          20        25%           -         -  11.0 h      -",
+       f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out    time  usage",
+       f"● {NOVA} high     24        75%           -           -         -   3.7 h      -",
+       f"○ {NOVA}          20        25%           -           -         -  11.0 h      -",
        "",
        f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   time  usage",
        f"■ Bolt 3 max{' ' * 16}44        52%                36%      2.1  5.3 h      -",
@@ -95,9 +99,10 @@ OWN = [" ".join(TEAM), "",
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  went live 75%  answers in -", "  left out -  time 3.7 h  usage -",
-          f"○ {NOVA}",
-          "  tasks 20  went live 25%  answers in -", "  left out -  time 11.0 h  usage -",
+          "  tasks 24  went live 75%  in the end -", "  answers in -  left out -  time 3.7 h",
+          "  usage -", f"○ {NOVA}",
+          "  tasks 20  went live 25%  in the end -", "  answers in -  left out -  time 11.0 h",
+          "  usage -",
           "", "BUILDER", "■ Bolt 3 max",
           "  tasks 44  went live 52%", "  passed 1st review 36%  reviews 2.1",
           "  time 5.3 h  usage -",

@@ -1,4 +1,4 @@
-"""`ak models`'s ORCHESTRATOR table shows `answers in` and `left out` between `went live` and
+"""`ak models`'s ORCHESTRATOR table shows `answers in` and `left out` between `in the end` and
 `time`, from `runs.seats`, and each orchestrator row of `ak models --json`'s `own` carries the
 four counts (`turns`, `turn_seconds`, `checks`, `gaps`): `answers in` is the median of its turns
 (`69 s` below two minutes, `4.2 min` from there, `1.5 h` from an hour), `left out` the asks its
@@ -69,10 +69,11 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         self.assertEqual(as_json.code, 0, as_json.err)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         self.assertEqual(wide[at:at + 4], [
-            f"ORCHESTRATOR{' ' * 13}tasks  went live  answers in  left out   time  usage",
-            f"● {NOVA} high     20       100%        69 s       3.3  2.8 h      -",
-            f"○ alto high{' ' * 17}20       100%       1.5 h       0.4  2.8 h      -",
-            f"○ sage high{' ' * 17}20       100%     4.2 min       0.0  2.8 h      -"])
+            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   time"
+            "  usage",
+            f"● {NOVA} high     20       100%           -        69 s       3.3  2.8 h      -",
+            f"○ alto high{' ' * 17}20       100%           -       1.5 h       0.4  2.8 h      -",
+            f"○ sage high{' ' * 17}20       100%           -     4.2 min       0.0  2.8 h      -"])
         # narrow terminal folds the two columns as the others do
         self.assertIn("  tasks 20  went live 100%", folded)
         self.assertIn("  answers in 69 s  left out 3.3", folded)
@@ -95,8 +96,9 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             wide = shown(home)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         self.assertEqual(wide[at:at + 3], [
-            f"ORCHESTRATOR{' ' * 13}tasks  went live  answers in  left out   time  usage",
-            f"● {NOVA} high     20       100%           -         -  2.8 h      -",
+            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   time"
+            "  usage",
+            f"● {NOVA} high     20       100%           -           -         -  2.8 h      -",
             f"○ sage high{' ' * 17}19"])
 
     def test_the_note_explains_answers_in_and_left_out(self):
