@@ -104,7 +104,9 @@ finish() {
     if [ "$NCALL" = 0 ] && [ "${AGENTKIT_ACCEPTANCE_REQUIRED:-0}" = 1 ]; then
       cat "$AK_LIVE_FAILED.spent" >>"$AK_LIVE_FAILED"
     fi
-    rm -f -- "$AK_LIVE_FAILED.spent"
+    if [ -n "${AK_LIVE_FAILED_FINAL:-}" ]; then
+      mv -- "$AK_LIVE_FAILED.spent" "$AK_LIVE_FAILED_FINAL.spent"
+    fi
   fi
   if [ -n "${AK_LIVE_FAILED_FINAL:-}" ]; then
     mv -- "$AK_LIVE_FAILED" "$AK_LIVE_FAILED_FINAL"

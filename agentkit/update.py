@@ -440,15 +440,30 @@ def _failed_path(fh):
     return Path(f"{fh.name}.failed")
 
 
+def _read_labels(path):
+    """The non-empty check labels written to `path`, removing it; empty where missing or unreadable."""
+    try:
+        return set(path.read_text().splitlines()) - {""}
+    except (OSError, UnicodeError):
+        return set()
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def run_gate(key, fh):
     """Run gate `key` ("live" or "fresh") on the box as it stands: (passed, failed labels,
-    its own `FAIL` lines, why).
+    spent labels, its own `FAIL` lines, why).
 
     A fresh-install gate that cannot run on this host is skipped, which passes; one that ran
     and failed no check clears its standing faults once they are told (`fresh_standing`).
     """
     failed = _failed_path(fh)
+    spent_path = Path(f"{failed}.spent")
     failed.unlink(missing_ok=True)
+    spent_path.unlink(missing_ok=True)
     mark, began = _end(fh), time.time()
     if key == "live":
         # with its model turns on every host, one that may not push too (`may_push`), whatever
@@ -463,17 +478,13 @@ def run_gate(key, fh):
         passed, why = fresh_gate(fh, say)
     if passed:
         _note_pass(key, began, time.time())
-    try:
-        labels = set(failed.read_text().splitlines()) - {""}
-        failed.unlink()
-    except (OSError, UnicodeError):
-        labels = set()
+    labels, spent = _read_labels(failed), _read_labels(spent_path)
     if key == "fresh":
         faults = config.STATE / FRESH_FAULTS
         if passed and not labels and (_handed(faults) or {}).get("told"):
             (faults / "handed").unlink()
         passed = passed or why.startswith("skipped:")
-    return passed, labels, _fail_titles(_since(fh, mark)), why
+    return passed, labels, spent, _fail_titles(_since(fh, mark)), why
 
 
 def report(landed, out):
@@ -1887,16 +1898,23 @@ def upgrade(plan, before):
             f"running {live.name}")
         # A red gate runs again on the release before: the checks that fail there too are
         # agentkit's own, never the harness's red, and the release the gate tested goes back in.
+        # A moved harness's own seat check (`6h <harness>`) is never excused that way or by a
+        # spent window: the new release is kept only when it passed.
         # The hand-back names only the checks the red is the harness's for: never ones failing
         # on the release before too, nor another gate's.
+        seat_checks = {f"6h {name}" for name in before if before[name] != after[name]}
         red, titles, outcome = "", [], {}
         for key in ("live", "fresh"):
-            passed, failed, lines, outcome[key] = run_gate(key, fh)
-            if passed:
+            passed, failed, spent, lines, outcome[key] = run_gate(key, fh)
+            unproven = (failed | spent) & seat_checks
+            if passed and not unproven:
                 continue
             why = outcome[key]
             red = "live" if key == "live" else f"the fresh-install gate ({why})"
             landed = revert(plan, before, after, fh, say, snapshot, attempted)
+            if unproven:
+                titles = sorted(unproven)
+                break
             own = ", ".join(sorted(failed))
             if not failed or any(state == "cannot revert" for state, _ in landed.values()):
                 titles = sorted(failed) or lines
@@ -1948,8 +1966,9 @@ def upgrade(plan, before):
                 snapshot.discard()
             harness_gate_result(plan, True, "", log_path)
             return 0
-    print(f"update: {red} FAILED after {', '.join(changed) if changed else 'no change'} "
-          f"-- see {log_path}", file=sys.stderr)
+    named = f" ({', '.join(titles)})" if titles and titles is not lines else ""
+    print(f"update: {red} FAILED after {', '.join(changed) if changed else 'no change'}"
+          f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
     harness_gate_result(plan, False, red, log_path, titles)
     return 1
