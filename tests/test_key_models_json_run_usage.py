@@ -5,7 +5,8 @@ took (`runs`' `usage` and `seats`):
  "orchestrator": {"points": {provider: {plan: points}}, "unrated": tokens}}
 and [{"name", "effort", "points": {provider: {plan: points}}, "unrated": tokens, ...}], the rest
 of an entry counting its own turns and done checks
-(tests/test_key_models_json_counts_turns_and_done_checks.py).
+(tests/test_key_models_json_counts_turns_and_done_checks.py) and outcomes
+(tests/test_key_models_json_counts_outcomes.py).
 
 - A build or review role's usage is that of the `turn_usage` rows naming a run and that role,
   chosen as `week_meters.days` chooses rows: in the window, of a turn on a harness of that
@@ -43,8 +44,9 @@ TABLES = {**BASE,
 EMPTY = {"executor": {"points": {}, "unrated": 0},
          "reviewer": {"points": {}, "unrated": 0},
          "orchestrator": {"points": {}, "unrated": 0}}
-# the rest of an entry of `seats` with no own turn and no done check
-IDLE = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0}
+# the rest of an entry of `seats` with no own turn, no done check and no outcome
+IDLE = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0,
+        "outcomes": 0, "outcomes_live": 0}
 
 
 class ModelsJsonRunUsage(WeekMeters):
