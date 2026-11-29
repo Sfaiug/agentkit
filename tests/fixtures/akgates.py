@@ -6,8 +6,8 @@ which no test may start.  `Gates(home)` puts a `bash` first on the program's PAT
 for any of the three named among its arguments -- these two and the landing suite's
 tests/smoke.sh, which an upgrade never runs -- with the exit status the test set (0 unless set),
 printing a `FAIL` line for each failed check label it set and writing the label to
-$AK_LIVE_FAILED (and `SKIP` / $AK_LIVE_FAILED.spent for each spent label), as tests/acceptance.sh does, and runs
-everything else as the real bash.  It keeps each gate it answered, in order, with whether
+$AK_LIVE_FAILED (and `SKIP` / $AK_LIVE_FAILED.spent or .host for each label skipped as spent or
+as not on this host), as tests/acceptance.sh does, and runs everything else as the real bash.  It keeps each gate it answered, in order, with whether
 AGENTKIT_ACCEPTANCE_REQUIRED was 1 for it.  tests/live.sh run with AK_LIVE_NO_MODEL_CALLS=1
 leaves out its model calls, which an upgrade's gate never may: that run of live is kept as
 `live-no-model-calls`.
@@ -40,9 +40,11 @@ for arg do
       [ -f {dir}/"$answer".exit ] || answer=$gate
       code=$(cat {dir}/"$answer".exit 2>/dev/null || echo 0)
       [ -z "${{AK_LIVE_FAILED:-}}" ] || cat {dir}/"$answer".failed >>"$AK_LIVE_FAILED" 2>/dev/null
-      [ -z "${{AK_LIVE_FAILED:-}}" ] || [ ! -s {dir}/"$answer".spent ] || cat {dir}/"$answer".spent >>"$AK_LIVE_FAILED.spent"
       sed 's/^/FAIL  /' {dir}/"$answer".failed 2>/dev/null
-      sed 's/^/SKIP  /' {dir}/"$answer".spent 2>/dev/null
+      for kind in spent host; do
+        [ -z "${{AK_LIVE_FAILED:-}}" ] || [ ! -s {dir}/"$answer".$kind ] || cat {dir}/"$answer".$kind >>"$AK_LIVE_FAILED.$kind"
+        sed 's/^/SKIP  /' {dir}/"$answer".$kind 2>/dev/null
+      done
       echo "$gate stand-in: exit $code"
       exit "$code" ;;
   esac
@@ -60,15 +62,15 @@ class Gates:
         home.fake("bash", BASH.format(log=shlex.quote(str(self.log)),
                                       dir=shlex.quote(str(self.dir)), bash=shlex.quote(bash)))
 
-    def exit(self, gate, code, failed=(), run=None, *, spent=()):
+    def exit(self, gate, code, failed=(), run=None, *, spent=(), host=()):
         """The status `gate` (smoke, live or e2e-fresh) exits with from now on, or on its `run`th
         run only (1 for its first), the labels of the checks it says `failed`, and the labels it
-        skipped as `spent`."""
+        skipped as `spent` or as not on this `host`."""
         assert gate in NAMES, gate
         answer = gate if run is None else f"{gate}.{run}"
         (self.dir / f"{answer}.exit").write_text(f"{code}\n")
-        (self.dir / f"{answer}.failed").write_text("".join(f"{label}\n" for label in failed))
-        (self.dir / f"{answer}.spent").write_text("".join(f"{label}\n" for label in spent))
+        for kind, labels in (("failed", failed), ("spent", spent), ("host", host)):
+            (self.dir / f"{answer}.{kind}").write_text("".join(f"{label}\n" for label in labels))
 
     def reset(self):
         """Every gate green again, and none ran yet."""

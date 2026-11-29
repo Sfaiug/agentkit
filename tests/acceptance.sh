@@ -41,13 +41,15 @@ no() {
 # A harness, login, Discord secret or optional service (a user systemd manager, the shared
 # browser) this host does not have is the same: the host's choice, not the checkout's.  A
 # gate still needs one harness with its login and says so; the rest skip by name, "not on
-# this host", and pass.
+# this host", and pass, each label written beside AK_LIVE_FAILED's file (`.host`): a harness
+# upgrade is kept only where that harness's own seat check ran.
 skip() {
   case "$*" in
     *"provider meter unavailable"*)
       printf 'SKIP  %s\n' "$*"; NPASS=$((NPASS + 1)); NMETER=$((NMETER + 1)) ;;
     *"not on this host"*)
-      printf 'SKIP  %s\n' "$*"; NPASS=$((NPASS + 1)); NHOST=$((NHOST + 1)) ;;
+      printf 'SKIP  %s\n' "$*"; NPASS=$((NPASS + 1)); NHOST=$((NHOST + 1))
+      failed_label "$*" .host ;;
     *)
       printf 'SKIP  %s\n' "$*"; NSKIP=$((NSKIP + 1))
       [ "${AGENTKIT_ACCEPTANCE_REQUIRED:-0}" != 1 ] || failed_label "$*" ;;
@@ -98,17 +100,16 @@ finish() {
     no "a notification was aimed at the configured webhook while the test sink was set"
     sed 's/^/      /' "$AK_NOTIFY_SINK_LOG"
   fi
-  local nskip=$NSKIP spent=0 meter=""
+  local nskip=$NSKIP spent=0 meter="" kind
   if [ "$NCALL" != 0 ]; then spent=$NSPENT; else nskip=$((nskip + NSPENT)); fi
-  if [ -n "${AK_LIVE_FAILED:-}" ] && [ -f "$AK_LIVE_FAILED.spent" ]; then
-    if [ "$NCALL" = 0 ] && [ "${AGENTKIT_ACCEPTANCE_REQUIRED:-0}" = 1 ]; then
-      cat "$AK_LIVE_FAILED.spent" >>"$AK_LIVE_FAILED"
-    fi
-    if [ -n "${AK_LIVE_FAILED_FINAL:-}" ]; then
-      mv -- "$AK_LIVE_FAILED.spent" "$AK_LIVE_FAILED_FINAL.spent"
-    fi
+  if [ -n "${AK_LIVE_FAILED:-}" ] && [ -f "$AK_LIVE_FAILED.spent" ] &&
+     [ "$NCALL" = 0 ] && [ "${AGENTKIT_ACCEPTANCE_REQUIRED:-0}" = 1 ]; then
+    cat "$AK_LIVE_FAILED.spent" >>"$AK_LIVE_FAILED"
   fi
   if [ -n "${AK_LIVE_FAILED_FINAL:-}" ]; then
+    for kind in .spent .host; do
+      [ ! -f "$AK_LIVE_FAILED$kind" ] || mv -- "$AK_LIVE_FAILED$kind" "$AK_LIVE_FAILED_FINAL$kind"
+    done
     mv -- "$AK_LIVE_FAILED" "$AK_LIVE_FAILED_FINAL"
   fi
   echo "$((NPASS + spent)) passed, $NFAIL failed, $nskip skipped"
