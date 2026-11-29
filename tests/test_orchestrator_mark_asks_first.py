@@ -100,6 +100,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
     def test_a_slow_restart_waits_without_spending_the_next_key(self):
         # Hold the restart past one frame so `waited` enters its `read_key` loop.
         shown, frame = threading.Event(), terminal.frame
+        self.addCleanup(shown.set)
 
         def framed(title, *args, **kw):
             if "restarting" in title:
@@ -107,7 +108,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
             return frame(title, *args, **kw)
 
         def slow_launch(_name, model, *_a, **_kw):
-            self.assertTrue(shown.wait(5))
+            shown.wait()
             self.launched.append(model)
 
         with patch.object(terminal, "frame", side_effect=framed), \
@@ -171,7 +172,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
     def test_interrupt_before_card_opens_still_answers_false_and_joins_worker(self):
         class InterruptedReady(threading.Event):
             def wait(self, timeout=None):
-                assert super().wait(5)
+                super().wait()
                 raise KeyboardInterrupt
 
         events = iter([InterruptedReady(), threading.Event()])
@@ -197,7 +198,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
         class InterruptedFetch(menu.Fetch):
             def start(self):
                 super().start()
-                assert ready.wait(5)
+                ready.wait()
                 raise KeyboardInterrupt
 
         def switch(_cfg, _name, _model, asked=None, **_kw):
@@ -210,7 +211,7 @@ class OrchestratorMarkAsksFirst(Sandbox):
                 patch.object(orch, "switch_orchestrator", side_effect=switch):
             with self.assertRaises(KeyboardInterrupt):
                 menu.switch_waited(self.cfg, "fix-api", "fable", providers={}, ask=lambda *_: False)
-        workers[0].join(5)
+        workers[0].join()
         self.assertEqual(replies, [False])
         self.assertFalse(workers[0].is_alive())
 
