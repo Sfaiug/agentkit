@@ -156,6 +156,19 @@ class LiveRedOnlyOnRegression(Sandbox):
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(failed.read_text().splitlines(), ["3 acme", "3", "4", "4b", "6", "5", "7"])
 
+    def test_passing_gate_keeps_spent_labels_beside_failed_file(self):
+        failed = self.root / "failed"
+        env = {"WORK": str(self.root), "AK_LIVE_FAILED": str(failed) + ".tmp",
+               "AK_LIVE_FAILED_FINAL": str(failed),
+               "AGENTKIT_ACCEPTANCE_REQUIRED": "1"}
+        script = (': >"$AK_LIVE_FAILED"; . "$1"; ok_call "6h codex: passed"; '
+                  'skip_spent_checks "6h claude" spent; finish')
+        proc = subprocess.run(["bash", "-c", script, "fixture", str(REPO / "tests/acceptance.sh")],
+                              env=env, capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(failed.read_text().splitlines(), [])
+        self.assertEqual((self.root / "failed.spent").read_text().splitlines(), ["6h claude"])
+
 
 if __name__ == "__main__":
     unittest.main()
