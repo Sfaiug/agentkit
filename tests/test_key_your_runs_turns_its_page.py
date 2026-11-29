@@ -35,12 +35,13 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         whole = body_lines(read(term.screen(colours=True))[0])
         self.assertEqual(whole[0], "Your team now has no task yet")
         at = whole.index(LAST)
-        # the pane holds the page: ↓ on the last row moves nothing
         rested(term, [LAST], whole, "Down", "Down")
-        rested(term, [LAST], whole, "Down")
+        # the pane holds the page: ↓ on the last row moves nothing, so ↑ takes the builder's row
+        # (from a turn it would come back to the last), ↓ alone leaving no frame to wait for
+        rested(term, [whole[at - 3]], whole, "Down", "Up")
         # three lines under the rule: the row and the note's first line, then the note's end
         term.resize(100, 9)
-        rested(term, [LAST], whole[at:at + 3])
+        rested(term, [LAST], whole[at:at + 3], "Down")
         rested(term, [], whole[-3:], "Down")
         rested(term, [LAST], whole[at:at + 3], "Up")
 
