@@ -21,15 +21,24 @@ class SuiteLine(unittest.TestCase):
         (wt / "AGENTS.md").write_text(f"---\ntests: {suite}\n---\n# acme\n")
         return wt
 
-    def test_declared_suite_runs_once_whitespace_aside(self):
+    def test_declared_suite_runs_once_edge_whitespace_aside(self):
         wt = self.checkouts(SUITE)
-        for line in (SUITE, f"  {SUITE}  ", f"{PART}  2>&1  |  tee  LOG"):
+        for line in (SUITE, f"  {SUITE}  "):
             with self.subTest(line=line):
                 cmds = run.with_suite(["true", line], wt)
                 self.assertEqual(cmds, ["true", f"{SUITE}  # once"])
                 every, once = task.group_commands(cmds)
                 self.assertEqual(every, ["true"])
                 self.assertEqual(once, [SUITE])
+
+    def test_other_spacing_inside_the_suite_line_runs_every_round(self):
+        wt = self.checkouts(SUITE)
+        spaced = f"{PART}  2>&1  |  tee  LOG"
+        cmds = run.with_suite(["true", spaced], wt)
+        self.assertEqual(cmds, ["true", spaced, f"{SUITE}  # once"])
+        every, once = task.group_commands(cmds)
+        self.assertEqual(every, ["true", spaced])
+        self.assertEqual(once, [SUITE])
 
     def test_part_of_a_suite_command_runs_every_round(self):
         cases = (

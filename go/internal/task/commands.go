@@ -42,10 +42,10 @@ func Group(cmds []string) (every, once []string) {
 // does not runs it nowhere and every other line each round, its mark stripped.
 func RoundCommands(cmds []string, suite string, landing bool) []string {
 	var kept []string
-	target := collapsed(suite)
+	target := strings.TrimFunc(suite, config.Space)
 	for _, cmd := range cmds {
 		bare, marked := SplitOnce(cmd)
-		if suite != "" && (marked && bare == suite || !marked && collapsed(bare) == target) {
+		if target != "" && (marked && bare == suite || !marked && strings.TrimFunc(bare, config.Space) == target) {
 			continue
 		}
 		if !landing {
@@ -57,10 +57,6 @@ func RoundCommands(cmds []string, suite string, landing bool) []string {
 		return kept
 	}
 	return append(kept, suite+"  # once")
-}
-
-func collapsed(text string) string {
-	return strings.Join(strings.FieldsFunc(text, config.Space), " ")
 }
 
 // FrontLines is the lines of AGENTS.md front matter that say something: neither blank nor a comment.

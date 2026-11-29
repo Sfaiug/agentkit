@@ -11,7 +11,7 @@ import (
 )
 
 // ServedLine is the open line a seat's task with those checks serves, Python's served_line: the
-// first free matching line, or the first taken match, runs of space folded, else "" for none, however
+// first free matching line, or the first taken match, edge space aside, else "" for none, however
 // few are open.  It names the line by its link, `<what> · written <when>`.  Read under the seat's
 // lock, as Python's open_lines reads it, so a rename never moves the plan out from under the read.
 func ServedLine(name string, checks []string, exclude map[string]string) (string, error) {
@@ -25,11 +25,11 @@ func ServedLine(name string, checks []string, exclude map[string]string) (string
 	wanted := map[string]bool{}
 	for _, check := range checks {
 		bare, _ := task.SplitOnce(check)
-		wanted[folded(bare)] = true
+		wanted[strings.TrimFunc(bare, config.Space)] = true
 	}
 	taken := ""
 	for _, line := range opened {
-		if written, _ := parse(line); wanted[folded(written.Check)] {
+		if written, _ := parse(line); wanted[strings.TrimFunc(written.Check, config.Space)] {
 			link := written.link()
 			if _, held := exclude[link]; !held {
 				return link, nil
@@ -38,10 +38,4 @@ func ServedLine(name string, checks []string, exclude map[string]string) (string
 		}
 	}
 	return taken, nil
-}
-
-// folded is a command with each run of space one space and none at its ends, as Python's
-// `" ".join(text.split())` leaves it.
-func folded(command string) string {
-	return strings.Join(strings.FieldsFunc(command, config.Space), " ")
 }

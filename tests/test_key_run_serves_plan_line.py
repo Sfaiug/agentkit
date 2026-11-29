@@ -72,8 +72,13 @@ class RunServesPlanLine(unittest.TestCase):
         self.assertEqual(json.loads((directory / "run.json").read_text())["plan_line"], expected)
         self.assertEqual(read(self.home, "SELECT plan_line FROM runs"), [{"plan_line": expected}])
 
-    def test_runs_of_spaces_are_folded_when_checks_are_compared(self):
-        _, linked = self.launch("test    -f   web.txt")
+    def test_other_spacing_inside_a_check_does_not_serve_the_plan_line(self):
+        task = taskfile.write(self.home, self.rig.path, done_when=("test    -f   web.txt",))
+        done = self.home.ak("run", str(task), env={"AGENTKIT_SESSION": SEAT})
+        self.assertEqual(done.code, 2, done.out + done.err)
+        self.assertIn("ak plan add", done.err)
+        self.assertEqual(taskfile.runs(self.home), [])
+        _, linked = self.launch("  test -f web.txt  ")
         self.assertEqual(linked, self.line(2))
 
     def test_the_first_matching_plan_line_wins_whichever_command_comes_first(self):

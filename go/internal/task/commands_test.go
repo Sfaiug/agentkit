@@ -6,25 +6,27 @@ import (
 )
 
 func TestARunWithoutALandingRunsItsLinesEachRoundAndTheSuiteNowhere(t *testing.T) {
-	got := RoundCommands([]string{"a", "b  # once", "the  suite", "the suite  # once"}, "the suite", false)
-	if want := []string{"a", "b"}; !slices.Equal(got, want) {
+	got := RoundCommands([]string{"a", "b  # once", "  the suite  ", "the  suite", "the suite  # once"}, "the suite", false)
+	if want := []string{"a", "b", "the  suite"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v", got)
 	}
 }
 
 func TestALandingRunsTheDeclaredSuiteOnce(t *testing.T) {
 	suite := "make test 2>&1 | tee log"
+	spaced := "make  test  2>&1  |  tee  log"
 	got := RoundCommands([]string{
 		"a",
-		"make  test  2>&1  |  tee  log",
-		"make test 2>&1 | tee log  # once",
+		"  " + suite + "  ",
+		spaced,
+		suite + "  # once",
 		"other  # once",
 	}, suite, true)
-	if want := []string{"a", "other  # once", suite + "  # once"}; !slices.Equal(got, want) {
+	if want := []string{"a", spaced, "other  # once", suite + "  # once"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	every, once := Group(got)
-	if !slices.Equal(every, []string{"a"}) || !slices.Equal(once, []string{"other", suite}) {
+	if !slices.Equal(every, []string{"a", spaced}) || !slices.Equal(once, []string{"other", suite}) {
 		t.Fatalf("every %v once %v", every, once)
 	}
 	if plain := RoundCommands([]string{"a"}, "", true); !slices.Equal(plain, []string{"a"}) {

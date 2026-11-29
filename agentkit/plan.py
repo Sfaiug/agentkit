@@ -470,9 +470,9 @@ def served_line(name, commands, exclude=()):
 
     Outcome and written stamp keep the link when `ak plan check` replaces the check.
     """
-    checks = {" ".join(task.split_once(command)[0].split()) for command in commands}
+    checks = {task.split_once(command)[0].strip() for command in commands}
     matches = [link(line) for line in map(LINE.match, open_lines(name))
-               if " ".join(line["check"].split()) in checks]
+               if line["check"].strip() in checks]
     return next((line for line in matches if line not in exclude), matches[0] if matches else None)
 
 
