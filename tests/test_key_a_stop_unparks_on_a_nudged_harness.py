@@ -122,7 +122,7 @@ class AStopUnparksOnANudgedHarness(unittest.TestCase):
         self.assertEqual(parked(self.home), {"default": True, "second": True})
         with Home() as home:
             now = prepare(home, "default")
-            home.write(".agentkit/state/session-beta.json", {"orchestrator": "spark"})
+            home.write(".agentkit/state/session-beta.json", {"orchestrator": "spark", "workers": ["spark"]})
             home.write(".agentkit/state/stop-beta.json", {"session": "beta", "turn": now, "blocks": 0})
             mark(home, "default", now - 60)
             done = home.run("bash", str(ROOT / "hooks/seat-state.sh"), input=json.dumps(STOP),
@@ -139,6 +139,26 @@ class AStopUnparksOnANudgedHarness(unittest.TestCase):
             home.write(".agentkit/state/stop-acme.json", {"session": "acme", "turn": now, "blocks": 0})
             musetui.fire(home, "acme", {**STOP, "session_id": str(uuid.uuid4())})
             self.assertEqual(parked(home), {"default": True, "second": False})
+
+    def test_a_failed_fact_write_still_looks_and_unparks(self):
+        with Home() as home:
+            now = prepare(home, "second"); state = home.path / ".agentkit/state"
+            home.write(".agentkit/state/session-beta.json",
+                       {"orchestrator": "spark", "workers": ["spark"], "account": "second"})
+            home.write(".agentkit/state/stop-beta.json", {"session": "beta", "turn": now, "blocks": 0})
+            (state / ".hook-beta.lock").mkdir(); mark(home, "second", now - 60)
+            looked = home.root / "looked"
+            home.fake("python3", f'#!/bin/sh\ncase "$1" in */agentkit/looker.py) '
+                      f'printf "%s\\n" "$2" >"{looked}"; exit 0;; esac\nexec "{sys.executable}" "$@"\n')
+            done = home.run("bash", str(ROOT / "hooks/seat-state.sh"),
+                            input=json.dumps({**STOP, "background_tasks": []}),
+                            env={"AGENTKIT_SESSION": "beta", "AGENTKIT_ACCOUNT": "second",
+                                 "TMUX": "fake", "TMUX_PANE": "%1"})
+            self.assertEqual((done.code, done.out, done.err), (0, "", ""))
+            self.assertEqual(parked(home), {"default": False, "second": False})
+            deadline = time.monotonic() + 10
+            while not looked.exists() and time.monotonic() < deadline: time.sleep(0.05)
+            self.assertEqual(looked.read_text().strip() if looked.exists() else "", "beta")
 
 
 if __name__ == "__main__":

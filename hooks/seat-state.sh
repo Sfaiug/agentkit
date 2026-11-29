@@ -69,7 +69,7 @@ if watch.stop_enforced(watch.seat_model(config.load(), turn_end.resolve(seat))[0
 }
 
 seat_state() {
-  local payload=$1 jq=$2 owner=$3 said=$4 sub=$5 seat event kind text ts dir row next hop pid='' bg=false rc
+  local payload=$1 jq=$2 owner=$3 said=$4 sub=$5 seat event kind text ts dir row next hop pid='' bg=false
   seat=${AGENTKIT_SESSION:-}
 
   event=$("$jq" -r '.hook_event_name // empty' <<<"$payload" 2>/dev/null) || return 0
@@ -134,12 +134,15 @@ row, seat, at = sys.argv[2:]
 payload = json.load(sys.stdin)
 if payload.get("hook_event_name") != "StopFailure" and not watch.stop_enforced(
         watch.seat_model(config.load(), row)[0]):
-    sys.exit(2)
-config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at)))
-' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" <<<"$payload"
-    rc=$?
-    [[ $rc -ne 0 ]] || look "$seat"
-    [[ $rc -eq 2 || $event != Stop ]] || unpark "$seat" "$payload"
+    sys.exit(1)
+try:
+    config.record_hook_fact(row, lifecycle.stop_fact(seat, payload, float(at)))
+except Exception:
+    pass
+' "${BASH_SOURCE[0]}" "$row" "$seat" "$ts" <<<"$payload" && {
+      look "$seat"
+      [[ $event != Stop ]] || unpark "$seat" "$payload"
+    }
     return 0
   fi
   # The fact standing is replaced by one writer at a time, as hooks/orchestrator-stop.sh
