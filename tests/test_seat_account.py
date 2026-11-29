@@ -1,6 +1,6 @@
 """A seat keeps its conversation when its provider's next subscription takes over; offline."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -1200,6 +1200,35 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
             self.auth.side_effect = lambda harness, **kw: (
                 kw.get("account") != "second" or next(replies, False), "fixture login")
             self.assertEqual(capacity(self.cfg, providers, ["opus"], self.now), [])
+
+    def test_failed_turn_fact_is_read_once_per_pass(self):
+        config.save_session(self.cfg, NAME, "spark", ["spark"], {"cwd": str(self.root)})
+        working, lock = "◇ Thinking (0s · esc to interrupt)", watch.state_lock
+        stall = (REPO / "tests/fixtures/muse-stall-pane.txt").read_text()
+        for at, words, recheck in ((self.now - 5, "API error 429: usage limit", working),
+                                   (self.now + 2, "API error 503: server error", stall)):
+            config.hook_facts_path(NAME).unlink(missing_ok=True)
+            watch.seat_write(NAME, state="working", began=self.now, usage_wait={
+                "since": self.now - 10, "until": self.now - 2, "reason": "meta out of usage"})
+            config.record_hook_fact(NAME, {"session": NAME, "event": "StopFailure", "kind": "",
+                                           "at": at, "text": words})
+            config.write_latch(config.stop_path(NAME), {"turn": self.now})
+
+            @contextmanager
+            def arrive():
+                config.record_hook_fact(NAME, {
+                    "session": NAME, "event": "StopFailure", "kind": "", "at": self.now + 5,
+                    "text": "API error 429: You've hit your usage limit. (rate_limit_error)"})
+                with lock():
+                    yield
+            with (patch.object(usage, "collect", return_value={"meta": {"meters": []}}),
+                  patch.object(orch, "resumable", return_value=False),
+                  patch.object(watch, "state_lock", arrive),
+                  patch.object(orch, "find", return_value=self.seat),
+                  patch.object(watch, "pane_text", return_value=recheck)):
+                watch.seat_account(self.cfg, self.seat, "muse", "meta", working, False,
+                                   self.logs.append, records=[])
+            self.assertIsNone(watch.seat_read(NAME).get("usage_wait"))
 
 
 if __name__ == "__main__":

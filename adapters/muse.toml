@@ -107,6 +107,15 @@ background = true
 name = "Stop"
 state = "at_prompt"
 
+# A turn Muse's provider refuses ends in StopFailure and never in Stop (1.4.25, 28 Nov 2026);
+# `failed` has `watch.hook_look` settle the seat's account at once from its fact's words.
+# The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
+# This should happen as fast as possible."; 26 Nov 2026: "All should work the same way with ak."
+[[hooks.event]]
+name = "StopFailure"
+state = "at_prompt"
+failed = true
+
 [[hooks.event]]
 name = "Notification"
 state = "asking"
