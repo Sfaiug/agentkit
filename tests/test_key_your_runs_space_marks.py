@@ -3,7 +3,7 @@ on that model's mark for that role on `c`: a model not in use is used and one in
 saved to config.toml's [defaults] at once, and the page then counts for the team as it now is,
 the highlight on the model it was on, though the rows above it go; a row whose model the config
 no longer holds is refused in one line naming it, the page and config.toml as they were.  The key
-line reads `↑↓ move   ␣ mark   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
+line reads `↑↓ move   ←→ effort   ␣ mark   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
 colour over tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read
 as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 

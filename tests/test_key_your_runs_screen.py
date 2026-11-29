@@ -16,9 +16,18 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, OWN, TEAMS, home_of
 
-KEYS, HEAD = "  ↑↓ move   ␣ mark   p models   esc back", "agentkit · config · your runs · new seats"
+KEYS = "  ↑↓ move   ←→ effort   ␣ mark   p models   esc back"
+KEYS_40 = ["  ↑↓ move   ←→ effort   ␣ mark", "  p models   esc back"]
+HEAD = "agentkit · config · your runs · new seats"
 AT_100 = [*OWN[:-len(NOTE)], *NOTE_100]      # `ak models` on 100 cells, as the screen draws it
-body_lines = lambda shown: shown[2:max((i for i, l in enumerate(shown) if l), default=2) - 1]
+
+
+def body_lines(shown):
+    """The lines between the rule and the blank line before the key line (two lines on 40 cells)."""
+    end = max((i for i, l in enumerate(shown) if l), default=2)
+    return shown[2:end - (2 if shown[end - 1:end + 1] == KEYS_40 else 1)]
+
+
 last_line = lambda shown: next((l for l in reversed(shown) if l), "")
 
 
