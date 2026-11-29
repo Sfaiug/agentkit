@@ -47,3 +47,20 @@ func TestAPartOfTheSuitesCommandStaysInEveryRound(t *testing.T) {
 		}
 	}
 }
+
+func TestIsSuiteMatchesExactEdgeSpaceAside(t *testing.T) {
+	suite := "sh 'full  suite.sh'"
+	for _, match := range []string{suite, "  " + suite + "  ", "\t" + suite + "\n"} {
+		if !IsSuite(match, suite) {
+			t.Errorf("IsSuite(%q, %q) = false, want true", match, suite)
+		}
+	}
+	for _, other := range []string{"sh 'full suite.sh'", "sh 'full  suite.sh' api", ""} {
+		if IsSuite(other, suite) {
+			t.Errorf("IsSuite(%q, %q) = true, want false", other, suite)
+		}
+	}
+	if IsSuite(suite, "") || IsSuite(suite, "   ") {
+		t.Error("empty suite must match nothing")
+	}
+}

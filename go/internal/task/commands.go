@@ -37,6 +37,12 @@ func Group(cmds []string) (every, once []string) {
 	return every, once
 }
 
+// IsSuite is whether cmd is the declared tests: suite, edge whitespace aside, Python's is_suite.
+func IsSuite(cmd, suite string) bool {
+	target := strings.TrimFunc(suite, config.Space)
+	return target != "" && strings.TrimFunc(cmd, config.Space) == target
+}
+
 // RoundCommands is the done-when as a round runs it, Python's with_suite: the lines less the
 // declared suite's, "" for none; a run that lands has the suite as its one `# once` line, one that
 // does not runs it nowhere and every other line each round, its mark stripped.
@@ -45,7 +51,7 @@ func RoundCommands(cmds []string, suite string, landing bool) []string {
 	target := strings.TrimFunc(suite, config.Space)
 	for _, cmd := range cmds {
 		bare, marked := SplitOnce(cmd)
-		if target != "" && (marked && bare == suite || !marked && strings.TrimFunc(bare, config.Space) == target) {
+		if target != "" && (marked && bare == suite || !marked && IsSuite(bare, suite)) {
 			continue
 		}
 		if !landing {

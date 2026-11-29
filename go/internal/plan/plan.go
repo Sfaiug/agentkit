@@ -321,7 +321,7 @@ func verify(ctx context.Context, name, check string, ready func(current string, 
 		on, seen := branches[line.Project]
 		if !seen {
 			if repo, root := place(line.Project, env); repo != "" {
-				if on, err = defaultBranch(ctx, repo, root, "", env); err != nil {
+				if on, err = defaultBranch(ctx, repo, root, env); err != nil {
 					return false, err
 				}
 			}
@@ -332,7 +332,7 @@ func verify(ctx context.Context, name, check string, ready func(current string, 
 			continue // its checkout is not on this host
 		}
 		passed, judged := false, false
-		on.checkout(ctx, func(tree string) (err error) {
+		on.checkout(ctx, "", func(tree string) (err error) {
 			// the repository the line recorded, in the very tree it runs in
 			if holds(on.clean, tree, on.root, "HEAD") {
 				passed, err = on.passes(ctx, tree, line.Check)
@@ -396,12 +396,12 @@ func Add(ctx context.Context, name, repo, what, check string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	on, err := defaultBranch(ctx, repo, "", "", env)
+	on, err := focusedCheck(ctx, repo, check, env)
 	if err != nil {
 		return "", err
 	}
 	passed, found := false, ""
-	if err := on.checkout(ctx, func(tree string) (err error) {
+	if err := on.checkout(ctx, "", func(tree string) (err error) {
 		found = rootOf(on.clean, tree, "HEAD")
 		passed, err = on.passes(ctx, tree, check)
 		return err
@@ -470,26 +470,25 @@ func Check(ctx context.Context, name, number, check string) (string, error) {
 		if err := holdsCheckout(check, repo); err != nil {
 			return "", err
 		}
-	}
-	if old.Base != "" {
-		if repo == "" {
-			return "", fmt.Errorf("this host has no checkout of %s", old.Project)
-		}
-		on, err := defaultBranch(ctx, repo, "", old.Base, env)
+		on, err := focusedCheck(ctx, repo, check, env)
 		if err != nil {
 			return "", err
 		}
-		passed := false
-		if err := on.checkout(ctx, func(tree string) (err error) {
-			passed, err = on.passes(ctx, tree, check)
-			return err
-		}); err != nil {
-			return "", err
+		if old.Base != "" {
+			passed := false
+			if err := on.checkout(ctx, old.Base, func(tree string) (err error) {
+				passed, err = on.passes(ctx, tree, check)
+				return err
+			}); err != nil {
+				return "", err
+			}
+			if passed {
+				return "", fmt.Errorf("this check already passes on %s, the commit line %s names, so it proves nothing; "+
+					"write one that fails until the work is done", old.Base, number)
+			}
 		}
-		if passed {
-			return "", fmt.Errorf("this check already passes on %s, the commit line %s names, so it proves nothing; "+
-				"write one that fails until the work is done", old.Base, number)
-		}
+	} else if old.Base != "" {
+		return "", fmt.Errorf("this host has no checkout of %s", old.Project)
 	}
 	fresh := added(old.What, check, old.Project, old.When, old.Base).ticked("")
 	var seats []string

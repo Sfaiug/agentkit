@@ -19,7 +19,9 @@ import (
 
 	"agentkit/internal/config"
 	"agentkit/internal/features"
+	"agentkit/internal/gitcall"
 	"agentkit/internal/host"
+	"agentkit/internal/task"
 )
 
 const checkLimit = 600 * time.Second // an unfinished check proves nothing
@@ -108,11 +110,11 @@ type branch struct {
 	clean, env              []string // env adds the project's env file to clean
 }
 
-// defaultBranch fetches the project's default branch, or, given at, that commit: the one a
-// line's check was proven failing on.  Git there and its checks get the project's env file,
-// as a run's checks do: what git does not hold, such as the project's interpreter, it names
-// there; which repository a checkout holds is read without it.
-func defaultBranch(ctx context.Context, repo, root, at string, clean []string) (*branch, error) {
+// defaultBranch fetches the project's default branch: what checks and suite declarations run on.
+// Git there and its checks get the project's env file, as a run's checks do: what git does not
+// hold, such as the project's interpreter, it names there; which repository a checkout holds is
+// read without it.
+func defaultBranch(ctx context.Context, repo, root string, clean []string) (*branch, error) {
 	extra, err := config.RepoEnv(repo)
 	if err != nil {
 		return nil, err
@@ -134,12 +136,34 @@ func defaultBranch(ctx context.Context, repo, root, at string, clean []string) (
 	run("fetch", "-q", "origin")
 	run("remote", "set-head", "origin", "--auto")
 	base := run("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-	on.sha = run("rev-parse", "--verify", cmp.Or(at, base)+"^{commit}")
+	on.sha = run("rev-parse", "--verify", base+"^{commit}")
 	on.commit = run("log", "-1", "--format=%h %s", "--abbrev=12", on.sha)
 	if err != nil {
 		return nil, err
 	}
-	return on, os.MkdirAll(filepath.Join(config.Home(), "wt"), 0o700)
+	return on, nil
+}
+
+// focusedCheck fetches repo's default branch and refuses check when it is the whole-suite tests:
+// command declared in AGENTS.md there, before any checkout or test run.
+func focusedCheck(ctx context.Context, repo, check string, clean []string) (*branch, error) {
+	on, err := defaultBranch(ctx, repo, "", clean)
+	if err != nil {
+		return nil, err
+	}
+	out, err := git(ctx, on.env, on.repo, "show", on.sha+":AGENTS.md")
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return on, nil
+	}
+	text := gitcall.Strip(task.Text([]byte(gitcall.Decoded(out))))
+	if suite := task.FrontValue(text, "tests"); task.IsSuite(check, suite) {
+		return nil, fmt.Errorf("this check is %s's whole-suite `tests:` command, which ak runs on every PR. "+
+			"Write a focused check for this deliverable instead.", filepath.Base(config.Resolve(on.repo)))
+	}
+	return on, nil
 }
 
 func manifestBytes(path string) ([]byte, error) {
@@ -221,11 +245,15 @@ func linkNodeModules(repo, tree string) error {
 	return os.Symlink(source, filepath.Join(filepath.Dir(tree), "node_modules"))
 }
 
-// checkout runs fn in a clean checkout of the branch made for it alone, so nothing one check
-// writes is there for the next, and removed after it.  It sits beside runs' checkouts in
-// ~/.agentkit/wt, where ak's history reads a test's fixtures as a run's.
-func (on *branch) checkout(ctx context.Context, fn func(tree string) error) error {
-	tmp, err := os.MkdirTemp(filepath.Join(config.Home(), "wt"), "plan-")
+// checkout runs fn in a clean checkout of at (or the branch's tip when at is "") made for it
+// alone, so nothing one check writes is there for the next, and removed after it.  It sits beside
+// runs' checkouts in ~/.agentkit/wt, where ak's history reads a test's fixtures as a run's.
+func (on *branch) checkout(ctx context.Context, at string, fn func(tree string) error) error {
+	wt := filepath.Join(config.Home(), "wt")
+	if err := os.MkdirAll(wt, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(wt, "plan-")
 	if err != nil {
 		return err
 	}
@@ -240,7 +268,7 @@ func (on *branch) checkout(ctx context.Context, fn func(tree string) error) erro
 			}
 		}
 	}()
-	if _, err := git(ctx, on.env, on.repo, "worktree", "add", "--detach", tree, on.sha); err != nil {
+	if _, err := git(ctx, on.env, on.repo, "worktree", "add", "--detach", tree, cmp.Or(at, on.sha)); err != nil {
 		return fmt.Errorf("cannot check %s's default branch: %w", filepath.Base(on.repo), err)
 	}
 	if err := linkNodeModules(on.repo, tree); err != nil {
