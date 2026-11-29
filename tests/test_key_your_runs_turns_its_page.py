@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import NOTE, NOTE_100, home_of
+from test_key_models_own_tables import NOTE_100, home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
 from test_key_your_runs_screen import body_lines
 
@@ -36,12 +36,14 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.assertEqual(whole[0], "Your team now has no task yet")
         at = whole.index(LAST)
         rested(term, [LAST], whole, "Down", "Down")
-        # the pane holds the page: ↓ on the last row moves nothing.  Its frame is the one before
-        # it, so the pane is made wider, where it holds the page too and the note alone folds
-        # otherwise: drawn again for no key, the page shows what ↓ left
-        term.keys("Down")
-        term.resize(120, 30)
-        rested(term, [LAST], [*whole[:-len(NOTE_100)], *NOTE])
+        # the pane holds the page: ↓ on the last row moves nothing — checked with the row lit
+        # (↑ after ↓ takes the builder's row, not back to the last or staying on the first) and
+        # with the pointer off every row so ↓'s own frame is waited on with the last row lit
+        rested(term, [whole[at - 3]], whole, "Down", "Up")
+        rested(term, [LAST], whole, "Down")
+        term.type("\x1b[<35;8;1M")
+        rested(term, [], whole)
+        rested(term, [LAST], whole, "Down")
         # three lines under the rule: the row and the note's first line, then the note's end
         term.resize(100, 9)
         rested(term, [LAST], whole[at:at + 3])
