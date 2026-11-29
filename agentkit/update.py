@@ -1921,7 +1921,7 @@ def upgrade(plan, before):
             reverted = [h for h in plan if landed[h["name"]][0] == "reverted"]
             if reverted:    # with none, the box it failed on is the release before
                 say(f"update: {red} failed {own}; running it on the release before")
-                titles = sorted(failed - run_gate(key, fh)[1])
+                titles = sorted(other - run_gate(key, fh)[1])
                 if titles or unproven:
                     seat_red = unproven
                     break

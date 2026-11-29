@@ -116,6 +116,30 @@ class UpgradeNeedsItsSeatCheck(unittest.TestCase):
                 self.assertIn("twice in a row (live): 6h codex. Log:",
                               self.handed("codex")["line"])
 
+    def test_new_only_own_seat_failure_with_standing_fault_blames_only_its_harness(self):
+        quoted = shlex.quote(str(self.home.root))
+        for codex_moves in (False, True):
+            with self.subTest(codex_moves=codex_moves):
+                for name in ("claude", "codex"):
+                    (self.home.path / f".agentkit/state/harness-gates/{name}/handed").unlink(
+                        missing_ok=True)
+                self.home.fake("npm", NPM.format(root=quoted,
+                                                 codex="0.2.0" if codex_moves else CODEX))
+                for _ in range(2):
+                    self.gates.reset()
+                    self.gates.exit("live", 1, ["6h claude", "6d"], run=1)
+                    self.gates.exit("live", 1, ["6d"], run=2)
+                    code, out, err = self.update()
+                    self.assertEqual(code, 1, out + err)
+                    self.assertEqual(self.release("claude"), OLD)
+                    self.assertEqual(self.release("codex"), CODEX)
+                    self.assertEqual(self.gates.ran(), ["live", "live"])
+                    self.assertIn("(6h claude) -- see ", err)
+                    self.assertIn("codex: reverted" if codex_moves else "codex: unchanged", err)
+                self.assertIn("twice in a row (live): 6h claude. Log:",
+                              self.handed("claude")["line"])
+                self.assertIsNone(self.handed("codex"))
+
     def test_unmoved_harnesss_seat_check_failing_on_both_releases_keeps_the_new_release(self):
         self.gates.exit("live", 1, ["6h codex"], run=1)
         self.gates.exit("live", 1, ["6h codex"], run=2)
