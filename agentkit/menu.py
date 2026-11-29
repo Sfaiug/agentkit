@@ -3627,7 +3627,8 @@ def your_runs_screen(cfg, session, selected, held, providers):
     click or the pointer onto one, the pointer off them putting it out; the page follows it no
     further than it must (matrix_page), but to the team line on the first row and the note on
     the last, at any size, and one too short for any of their lines keeps its header, as `p`'s
-    note keeps its start.  Space, or a click on its mark, on a row of any role does what Space
+    note keeps its start.  Space, or a click on its mark, on a row whose first line the drawn body
+    holds does what Space
     does on its model's mark for that role on `c` (flip_mark), a seat's move asked under the
     tables, `providers` being `c`'s, the way the page's mark says, over config.toml and the
     marks as the key comes; on a row not in use at an effort ak recorded, it sets that role's
@@ -3698,12 +3699,13 @@ def _your_runs(cfg, session, selected, held, providers):
         if bool(past) != was and not terminal.away():
             lines, places = page(mine, None if past else here)
         body = [*lines[top:top + fits], *said] if len(said) <= room else said[1:1 + room]
-        spots = terminal.frame(title, body, keys, places=page_places(places, top, fits),
+        placed = page_places(places, top, fits)
+        spots = terminal.frame(title, body, keys, places=placed,
                                drawn=lambda: clock.drawn((), None))
         key = terminal.read_key() if clock.wait() is None else moving(clock, timeout=TICK)
         if key is None:
             continue
-        act = key.char if key.name == "char" else key.name
+        act, step = key.char if key.name == "char" else key.name, 0
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
             if spot.what != here:
                 here, past = spot.what, None if spot.what == rows[-1] else 0
@@ -3722,14 +3724,22 @@ def _your_runs(cfg, session, selected, held, providers):
                     here, past = moved, None if moved == rows[-1] else 0
         if act == "point":
             continue
-        clock.settle()
-        note = ""
         if act in ("esc", "eof", "back"):
             return
         if act == "p":
             clock.forget()
             note = company_list(cfg, title)
-        if act == "space" and not past:
+            continue
+        if act in ("click", "") or step:
+            clock.settle()
+            note = ""
+            continue
+        # only act on a row whose first line (mark and name) was in the last frame's body
+        if not any(row == here and line == 0 for row, _, line in placed.values()):
+            continue
+        clock.settle()
+        note = ""
+        if act == "space":
             column = own.ROLES.index(here[0])       # orch.role_mark numbers them in this order
             row = mine[here[0]][here[1]]
             name, shown = row["name"], own.named(cfg, {**row, "effort": None})
