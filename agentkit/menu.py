@@ -3726,7 +3726,9 @@ def _your_runs(cfg, session, selected, held, providers):
             clock.forget()
             note = company_list(cfg, title)
             continue
-        if act == "enter":      # it changes nothing: any row's, whatever of it was drawn
+        # the key alone, not a click on its key-line item; it changes nothing: any row's,
+        # whatever of it was drawn
+        if key.name == "enter":
             clock.forget()
             role, row = here[0], mine[here[0]][here[1]]
             model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
@@ -3847,9 +3849,11 @@ def _your_runs(cfg, session, selected, held, providers):
 @terminal.clicks_its_own
 def model_page(title, lines):
     """A row's own page, Enter on it on `config · your runs`: `lines` (own.pair_lines) from
-    their first, as many as the pane holds; Esc, or a click on `esc back`, goes back."""
+    their first, as many as the pane holds, each cut at its edge (terminal.edged), so the title
+    and key line stay where they are drawn; Esc, or a click on `esc back`, goes back."""
     while True:
-        spots = terminal.frame(title, lines[:max(1, page_room((), "esc back"))])
+        spots = terminal.frame(title, [terminal.edged(line, terminal.layout_width())
+                                       for line in lines[:max(0, page_room((), "esc back"))]])
         key = terminal.read_key()
         if key is not None and (key.name in ("esc", "eof") or key.name == "click"
                                 and terminal.under(key, spots).cell == "esc"):
