@@ -3734,23 +3734,27 @@ def _your_runs(cfg, session, selected, held, providers):
             row = mine[here[0]][here[1]]
             name, shown = row["name"], own.named(cfg, {**row, "effort": None})
             effort = None if row["in_use"] else row["effort"]       # the one to set, if any
+            levels = None       # its efforts as last judged, so config_effort sets by that read
 
-            def refused(now):       # this row's model as config.toml `now` holds it
-                return (f"{shown} is no longer in the config" if name not in config.offered(now)
-                        else f"{shown} is {matrix.OFF}" if name in matrix.off(now) else "")
+            def refused(now):       # this row's model at that effort as config.toml `now` holds
+                nonlocal levels     # it, judged again once a question has been up a while
+                if name not in config.offered(now):
+                    return f"{shown} is no longer in the config"
+                if name in matrix.off(now):
+                    return f"{shown} is {matrix.OFF}"
+                if not effort:
+                    return ""
+                try:
+                    levels = efforts_now(now, name)
+                except config.Error as exc:
+                    return f"config: {exc}"
+                return "" if effort in levels else f"{shown} does not take {terminal.plain(effort)}"
 
             drawn = copy.deepcopy(selected)     # which way: one another window made since stays
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
             marks_read(cfg, session, selected)
             marked = orch.role_texts(selected, name, "●○■□")[column] in "●■"
             note = refused(cfg)
-            if effort and not note:     # the one read of its efforts this key judges and sets by
-                try:
-                    levels = efforts_now(cfg, name)
-                    note = "" if effort in levels else (
-                        f"{shown} does not take {terminal.plain(effort)}")
-                except config.Error as exc:
-                    note = f"config: {exc}"
             try:
                 # a row not in use: its effort set as its cell on `c` sets it where its model is
                 # marked, else put on with the mark; any other row: its mark flipped as drawn
