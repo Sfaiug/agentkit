@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -136,6 +137,83 @@ func TestServedLineMatchesExactCheckEdgeSpaceAside(t *testing.T) {
 	for _, check := range []string{"test -e 'api  result.txt'", "test    -e   'api result.txt'"} {
 		if got, err := ServedLine("acme", []string{check}, nil); err != nil || got != "" {
 			t.Fatalf("%q: got %q, %v; want empty", check, got, err)
+		}
+	}
+}
+
+func TestAddAndCheckRefuseTheDeclaredSuiteBeforeRunningIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	origin := filepath.Join(home, "origin.git")
+	repo := filepath.Join(home, "code", "acme")
+	for _, dir := range []string{origin, filepath.Dir(repo), filepath.Join(home, ".agentkit", "state")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(origin, "init", "--bare", "-q", "-b", "main")
+	run(filepath.Dir(repo), "clone", "-q", origin, repo)
+	const suite = "sh checks.sh 2>&1"
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("---\ntests: "+suite+"\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "checks.sh"), []byte("if [ \"$#\" -eq 0 ]; then touch \"$HOME/suite-ran\"; fi\nexit 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", "AGENTS.md", "checks.sh")
+	run(repo, "commit", "-qm", "init")
+	run(repo, "push", "-q", "-u", "origin", "main")
+	if err := os.WriteFile(filepath.Join(home, ".agentkit", "state", "session-acme.json"), []byte(fmt.Sprintf(`{"repo": %q}`, repo)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A local branch dropping AGENTS.md does not bypass the suite declared on origin.
+	run(repo, "checkout", "-qb", "local")
+	run(repo, "rm", "-q", "AGENTS.md")
+	run(repo, "commit", "-qm", "drop local agents")
+	for _, check := range []string{suite, "  " + suite + "  "} {
+		if _, err := Add(context.Background(), "acme", repo, "the api works", check); err == nil || !strings.Contains(err.Error(), "whole-suite") {
+			t.Fatalf("Add(%q): %v, want whole-suite refusal", check, err)
+		}
+		if _, err := os.Stat(filepath.Join(home, "suite-ran")); !os.IsNotExist(err) {
+			t.Fatalf("Add(%q) ran the suite", check)
+		}
+	}
+	// A check on a base without AGENTS.md is still judged against origin's current default branch.
+	run(repo, "checkout", "-q", "main")
+	run(repo, "rm", "-q", "AGENTS.md")
+	run(repo, "commit", "-qm", "no agents")
+	run(repo, "push", "-q", "origin", "main")
+	line, err := Add(context.Background(), "acme", repo, "the api works", "sh checks.sh api")
+	if err != nil {
+		t.Fatalf("Add focused: %v", err)
+	}
+	run(repo, "checkout", "-qb", "trunk")
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("---\ntests: "+suite+"\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", "AGENTS.md")
+	run(repo, "commit", "-qm", "declare suite on trunk")
+	run(repo, "push", "-q", "origin", "trunk")
+	run(origin, "symbolic-ref", "HEAD", "refs/heads/trunk")
+	planPath := filepath.Join(home, ".agentkit", "state", "plan-acme.md")
+	withoutBase, _, _ := strings.Cut(line, " on ")
+	for _, stored := range []string{line, withoutBase} {
+		if err := os.WriteFile(planPath, []byte(stored+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Check(context.Background(), "acme", "1", suite); err == nil || !strings.Contains(err.Error(), "whole-suite") {
+			t.Fatalf("Check(%q): %v, want whole-suite refusal", stored, err)
+		}
+		if _, err := os.Stat(filepath.Join(home, "suite-ran")); !os.IsNotExist(err) {
+			t.Fatalf("Check(%q) ran the suite", stored)
 		}
 	}
 }
