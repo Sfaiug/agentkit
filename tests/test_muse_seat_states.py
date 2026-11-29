@@ -60,7 +60,7 @@ class Seat(unittest.TestCase):
         (launch / "muse").write_text(
             "#!/bin/sh\n"
             'if [ "$1 $2 $3" = "schema generate-json-schema --out" ]; then\n'
-            "  printf '%s' '{\"enum\": [\"stop\", \"notification\"]}' >\"$4/msp.schema.json\"\n"
+            "  printf '%s' '{\"enum\": [\"stop\", \"notification\", \"stopFailure\"]}' >\"$4/msp.schema.json\"\n"
             "  exit 0\nfi\n"
             f"exec {shlex.quote(shutil.which('python3'))} -c "
             "'import json, sys; json.dump(sys.argv[2:], open(sys.argv[1], \"w\"))' "
