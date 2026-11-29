@@ -1,0 +1,76 @@
+"""`ak models`'s ORCHESTRATOR table shows `in the end` between `went live` and `answers in`: of
+what its tasks were for (`runs.seats`' `outcomes`), the share that went live by any task written
+for it (`outcomes_live`), as a whole percent, `-` below 20 outcomes, and each orchestrator row of
+`ak models --json`'s `own` carries both counts; a narrow terminal folds it as the others, and the
+note under the tables names it.
+
+Black-box: the program `AK_BIN` names, set up as tests/test_key_models_own_tables.py sets it up,
+its `runs` naming a session and plan line as ak keeps them; judged by the output and exit code.
+Fails against /bin/false.
+"""
+
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akboards import ENV, boards
+from test_key_models_orchestrator_columns import shown
+from test_key_models_own_tables import NOVA, home_of
+
+
+def with_lines(tasks, live, line):
+    """`home_of` the team now's `tasks` tasks, the first `live` of them live, task n written
+    under session `acme` for plan line `line(n)`, none where None."""
+    home = home_of([("now", tasks, live, {})])
+    with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
+        db.execute("ALTER TABLE runs ADD COLUMN session")
+        db.execute("ALTER TABLE runs ADD COLUMN plan_line")
+        db.executemany("UPDATE runs SET session = 'acme', plan_line = ? WHERE run_id = ?",
+                       [(line(n), f"fix-now-{n}") for n in range(tasks)])
+    return home
+
+
+def orchestrators(lines):
+    """The ORCHESTRATOR table's heading and first row of `lines`."""
+    at = next(i for i, line in enumerate(lines) if line.startswith("ORCHESTRATOR"))
+    return lines[at:at + 2]
+
+
+class ModelsOrchestratorInTheEnd(unittest.TestCase):
+    def test_twenty_five_outcomes_twenty_live_show_80_percent(self):
+        # 30 tasks for 25 lines, 20 live: the 5 older failed ones were for lines 0-4, which a
+        # later task got live, so 20 of 30 tasks went live but 20 of 25 lines did
+        with with_lines(30, 20, lambda n: f"Line {n % 25}") as home:
+            wide = shown(home)
+            folded = shown(home, 40)
+            home.write(".agentkit/state/boards.json", boards())
+            as_json = home.ak("models", "--json", env=ENV)
+        self.assertEqual(orchestrators(wide), [
+            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   time"
+            "  usage",
+            f"● {NOVA} high     30        67%         80%           -         -  4.1 h      -"])
+        self.assertIn("  in the end 80%  answers in -", folded)
+        self.assertEqual(as_json.code, 0, as_json.err)
+        self.assertEqual([(row["name"], row["outcomes"], row["outcomes_live"])
+                          for row in json.loads(as_json.out)["own"]["orchestrator"]],
+                         [("nova", 25, 20)])
+
+    def test_five_outcomes_show_a_dash(self):
+        with with_lines(20, 20, lambda n: f"Line {n}" if n < 5 else None) as home:
+            self.assertEqual(orchestrators(shown(home))[1],
+                             f"● {NOVA} high     20       100%           -           -         -"
+                             "  2.8 h      -")
+
+    def test_the_note_names_in_the_end(self):
+        with with_lines(20, 20, lambda n: None) as home:
+            note = "\n".join(shown(home)[-4:])
+        self.assertIn("in the end: what its tasks were for that went live, by any task written "
+                      "for it", note)
+
+
+if __name__ == "__main__":
+    unittest.main()

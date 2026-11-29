@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, MODELS, NOVA, TEAMS, home_of
+from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, TEAMS, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, last_line
 
@@ -44,7 +44,8 @@ class YourRunsSpaceMarks(unittest.TestCase):
         echo = "■" + AT_100[12][1:]
         rested(self.term, [echo], [
             "Your team now: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
-            *AT_100[1:3], f"● {NOVA} high     54        33%           -         -   8.2 h      -",
+            *AT_100[1:3],
+            f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
             *AT_100[4:7], f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h"
                           "      -", *AT_100[8:12], echo, *AT_100[13:]], "Space")
         self.assertEqual(akconfig.read(home)["defaults"]["reviewers"], ["crux", "echo"])
@@ -59,7 +60,7 @@ class YourRunsSpaceMarks(unittest.TestCase):
             f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
             *AT_100[6:7], bolt, *AT_100[8:10],
             f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0",
-            *AT_100[-4:]], "Space")
+            "", *NOTE_100], "Space")
         self.assertEqual(akconfig.read(self.home)["defaults"]["workers"], [])
 
     def test_a_model_no_longer_configured_is_refused_naming_it(self):

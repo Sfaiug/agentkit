@@ -25,12 +25,14 @@ FEW = 20        # a row or the team of fewer tasks says only how many: a few tas
 MARK = ("mark",)
 WORDS = {"orchestrator": "ORCHESTRATOR", "executor": "BUILDER", "reviewer": "REVIEWER"}
 DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "reviewing"}
-NO_WORK = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0}
+NO_WORK = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0, "outcomes": 0,
+           "outcomes_live": 0}
 
 
-def share(part, whole):
-    """A row's `part` of its `whole` as a whole percent, `-` where it counts none."""
-    return lambda row, _: f"{round(100 * row[part] / row[whole])}%" if row[whole] else "-"
+def share(part, whole, least=1):
+    """A row's `part` of its `whole` as a whole percent, `-` where it counts fewer than `least`."""
+    return lambda row, _: (f"{round(100 * row[part] / row[whole])}%" if row[whole] >= least
+                           else "-")
 
 
 def per_task(part):
@@ -69,7 +71,8 @@ def last(role):
 # rounds, and for reviwer the more issues it finds the better, I guess also issues which we act
 # on"; "For orch I think it really mostly is just subjective feeling and how long it takes").
 LEAD = {"tasks": lambda row, _: str(row["tasks"]), "went live": share("live", "tasks")}
-COLUMNS = {"orchestrator": {**LEAD, "answers in": answers_in, "left out": left_out,
+COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcomes", FEW),
+                            "answers in": answers_in, "left out": left_out,
                             **last("orchestrator")},
            "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
                         "reviews": per_task("reviews"), **last("executor")},
@@ -77,7 +80,8 @@ COLUMNS = {"orchestrator": {**LEAD, "answers in": answers_in, "left out": left_o
                         "false alarms": share("taken_back", "issues"), **last("reviewer")}}
 # What COLUMNS' short headings count, said once under the tables, set apart as parts of a line
 # are (terminal.separator)
-NOTE = ["answers in: half its turns take no longer",
+NOTE = ["in the end: what its tasks were for that went live, by any task written for it",
+        "answers in: half its turns take no longer",
         "left out: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
         "time and usage: per task that went live, "
@@ -91,10 +95,11 @@ def by_role(teams, now, seats, kept=None):
     rows {"name", "effort", "in_use", "tasks", "live", "first_pass", "reviews", "issues",
     "disputed", "taken_back", "hours", "usage"} sum the teams their model at their effort (None
     where not recorded) did that role in, each orchestrator row also carrying its `turns`,
-    `turn_seconds`, `checks` and `gaps` from `seats`, each held model with its row at its effort
-    now, in use where that effort is recorded, and a row at each model and effort of `kept`'s,
-    {role: [a former `by_role`'s rows]}, so a page's row stays while it is open: those in use
-    first, in the order held, then most tasks, name and effort, None last."""
+    `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live` from `seats`, each held
+    model with its row at its effort now, in use where that effort is recorded, and a row at each
+    model and effort of `kept`'s, {role: [a former `by_role`'s rows]}, so a page's row stays
+    while it is open: those in use first, in the order held, then most tasks, name and effort,
+    None last."""
     def ours(team, role):
         did = team[role]
         return any(did["name"] == name and recorded(did["effort"]) in (None, effort)

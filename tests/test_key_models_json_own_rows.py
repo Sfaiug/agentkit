@@ -5,9 +5,10 @@ test_key_models_json_counts_tasks_by_team.py) has a role of the team now's where
 is one held for that role, at the effort held or at none recorded, a blank being none.  A role's
 rows: a model at an effort that did that role in a team whose two other roles are both the team
 now's, summing those teams (their `usage` role by role and plan by plan, exact), each orchestrator
-row also carrying its `turns`, `turn_seconds`, `checks` and `gaps` from `runs.seats`; each model
-held its row at its effort now, in use, zeros and empty usage where it did nothing; those in use
-first in the order held, then most tasks, name and effort, none last.
+row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live`
+from `runs.seats`; each model held its row at its effort now, in use, zeros and empty usage where
+it did nothing; those in use first in the order held, then most tasks, name and effort, none
+last.
 `team` sums the teams all three of whose roles are the team now's.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, the
@@ -28,10 +29,8 @@ from fixtures import akconfig, fakeadapter, meters
 from fixtures.akbin import Home
 from fixtures.akboards import ENV, boards
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
-from test_key_models_json_run_usage import EMPTY, TABLES
+from test_key_models_json_run_usage import EMPTY, IDLE, TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
-
-NO_WORK = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0}
 
 # Each run nova high, bolt max, crux, as RUN in the key of the tasks by team, an hour of build,
 # half of review, a quarter of checks and an hour waiting; its first review's effort medium
@@ -71,7 +70,7 @@ def row(name, effort, in_use, tasks, live, first_pass=None, reviews=None, issues
 
 
 def orch(*args, **extra):
-    return {**row(*args, **extra), **NO_WORK}
+    return {**row(*args, **extra), **IDLE}
 
 
 def own_of(runs, reviews, findings=None):

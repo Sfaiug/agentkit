@@ -73,9 +73,9 @@ class YourRunsHiddenRow(unittest.TestCase):
     def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
         self.term.resize(40, 7)
-        settled(self.term, FOLDED[25:26], FOLDED[25:26])
-        shown = settled(self.term, FOLDED[22:23], FOLDED[22:23], "Up")
-        self.space_ignored(shown, FOLDED[22:23])
+        settled(self.term, FOLDED[27:28], FOLDED[27:28])
+        shown = settled(self.term, FOLDED[24:25], FOLDED[24:25], "Up")
+        self.space_ignored(shown, FOLDED[24:25])
 
 
 if __name__ == "__main__":

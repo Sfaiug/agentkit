@@ -3627,20 +3627,20 @@ def your_runs_screen(cfg, session, selected, held, providers):
     click or the pointer onto one, the pointer off them putting it out; the page follows it no
     further than it must (matrix_page), but to the team line on the first row and the note on
     the last, at any size, and one too short for any of their lines keeps its header, as `p`'s
-    note keeps its start.  Space, or a click on its mark, on a row whose first line the drawn body
-    holds does what Space
-    does on its model's mark for that role on `c` (flip_mark), a seat's move asked under the
-    tables, `providers` being `c`'s, the way the page's mark says, over config.toml and the
-    marks as the key comes; on a row not in use at an effort ak recorded, it sets that role's
-    effort to the row's, as its cell on `c` does (config_effort) where the model is marked, else
-    with the mark it puts on, in the mark's own write (flip_mark).  A model config.toml then
-    offers no more, or holds off (matrix.off), or an effort it does not take as a step reads
-    them (efforts_now), or as the save reads it, is refused naming it, nothing applied, and one
-    marked so since is left so.  Once taken, the page counts for the team as it now is, the
-    history read once, and the highlight stays on its row, kept though no task or use holds it,
-    but on a row of no effort recorded moves to its model's row in use, if any.  `p` opens the
-    company list; Esc goes back.  Its config is held as `c` holds its own (holding), and what
-    was held before is held again after."""
+    note keeps its start; where the last row and the note pass the page, ↓ on it turns on to the
+    note's last line, the highlight out, and ↑ back.  Space, or a click on its mark, on a row
+    whose first line the drawn body holds does what Space does on its model's mark for that role
+    on `c` (flip_mark), a seat's move asked under the tables, `providers` being `c`'s, the way the
+    page's mark says, over config.toml and the marks as the key comes; on a row not in use at an
+    effort ak recorded, it sets that role's effort to the row's, as its cell on `c` does
+    (config_effort) where the model is marked, else with the mark it puts on, in the mark's own
+    write (flip_mark).  A model config.toml then offers no more, or holds off (matrix.off), or an
+    effort it does not take as a step reads them (efforts_now), or as the save reads it, is
+    refused naming it, nothing applied, and one marked so since is left so.  Once taken, the page
+    counts for the team as it now is, the history read once, and the highlight stays on its row,
+    kept though no task or use holds it, but on a row of no effort recorded moves to its model's
+    row in use, if any.  `p` opens the company list; Esc goes back.  Its config is held as `c`
+    holds its own (holding), and what was held before is held again after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3686,16 +3686,10 @@ def _your_runs(cfg, session, selected, held, providers):
         # a row both first and last shows the team line, as the page opens
         want = 0 if here == rows[0] else len(lines) if here == rows[-1] else top
         base = matrix_page(lines, places, here, want, said, keys)[0]
-        end = max(0, len(lines) - fits)
-        if here == rows[-1] and own.unpriced(mine, paid):
-            if past is None:
-                # landing on the last row brings the note into view while keeping the row on screen
-                last = max((line for line, (row, _) in places.items() if row == here), default=base)
-                past = max(0, min(last, end) - base)
-            past = min(past, max(0, end - base))
-            top = base + past
-        else:
-            top, past = base, 0
+        # the last page that ↓ turns to: on the last row, the note's last line
+        end = max(base, len(lines) - fits) if here == rows[-1] else base
+        past = min(past, end - base)
+        top = base + past
         if bool(past) != was and not terminal.away():
             lines, places = page(mine, None if past else here)
         body = [*lines[top:top + fits], *said] if len(said) <= room else said[1:1 + room]
@@ -3707,21 +3701,16 @@ def _your_runs(cfg, session, selected, held, providers):
             continue
         act, step = key.char if key.name == "char" else key.name, 0
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
-            if spot.what != here:
-                here, past = spot.what, None if spot.what == rows[-1] else 0
-            elif act == "click" and past:
-                past = 0
+            if spot.what != here or act == "click":
+                here, past = spot.what, 0
             act = "space" if act == "click" and spot.cell == own.MARK else act
         elif act == "click":
             act = {"esc": "back", "␣": "space"}.get(spot.cell, spot.cell or "")
         elif step := terminal.step(key):
-            if (here == rows[-1] and own.unpriced(mine, paid)
-                    and (step > 0 and top < end or step < 0 and top > base)):
-                past = min(max(0, end - base), max(0, past + step * max(1, fits)))
+            if step > 0 and top < end or step < 0 and past:
+                past = min(end - base, max(0, past + step * max(1, fits)))
             else:
-                moved = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
-                if moved != here:
-                    here, past = moved, None if moved == rows[-1] else 0
+                here = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
         if act == "point":
             continue
         if act in ("esc", "eof", "back"):

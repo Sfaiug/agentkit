@@ -20,11 +20,12 @@ from test_key_your_runs_screen import KEYS, last_line
 
 # nova's 24 tasks, 18 of them live, and echo's 20, 10 live, each orchestrating bolt and crux
 TEAMS = [("now", 24, 18, {}), ("echo", 20, 10, {"orchestrator": "echo"})]
-HEADS = [f"ORCHESTRATOR{' ' * 13}tasks  went live  answers in  left out   time  usage",
+HEADS = [f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   time"
+         "  usage",
          f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   time  usage",
          f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   time  usage"]
-NOVA_ROW = f"{NOVA} high     24        75%           -         -  3.7 h      -"
-ECHO_ROW = f"echo high{' ' * 17}20        50%           -         -  5.5 h      -"
+NOVA_ROW = f"{NOVA} high     24        75%           -           -         -  3.7 h      -"
+ECHO_ROW = f"echo high{' ' * 17}20        50%           -           -         -  5.5 h      -"
 
 
 def page(team, orchestrators, bolt, crux):
