@@ -22,9 +22,7 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 from test_key_muse_hooks import FIXTURES, settings
-from test_key_muse_tells_ak_of_a_failed_turn import (
-    WITH_FAILURE, fire, install_fake, refusal,
-)
+from test_key_muse_tells_ak_of_a_failed_turn import WITH_FAILURE, fire, install_fake, refusal
 
 
 def ready(home, argv, term, name="acme"):
@@ -52,10 +50,6 @@ class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
         accounts = json.loads(done.out)["providers"]["meta"]["accounts"]
         return {login: bool(entry.get("exhausted")) for login, entry in accounts.items()}
 
-    def account(self, home, name="acme"):
-        return json.loads(
-            (home.path / f".agentkit/state/session-{name}.json").read_text()).get("account")
-
     def moved(self, home):
         """Seat acme on `default`, both `meta` logins with room; its first refusal parks
         `default` and reopens the seat on `second` under its `midturn` `account` mark."""
@@ -64,17 +58,15 @@ class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
             "accounts": ["default", "second"]}})
         install_fake(home, WITH_FAILURE)
         (home.root / "question.txt").write_text((FIXTURES / "muse-prompt-pane.txt").read_text())
-        home.write(".config/muse/auth.json", {"providers": {"meta": {"api_key": "acme-key"}}})
-        home.write(".muse-second/muse/auth.json",
-                   {"providers": {"meta": {"api_key": "second-key"}}})
+        for path, key in ((".config/muse/auth.json", "acme-key"),
+                          (".muse-second/muse/auth.json", "second-key")):
+            home.write(path, {"providers": {"meta": {"api_key": key}}})
         now = time.time()
-        meters = [
+        reading = {"provider": "meta", "error": None, "fetched_at": now, "meters": [
             {"name": "window", "used": 10, "window_secs": 18000, "resets_at": now + 10800},
-            {"name": "weekly", "used": 20, "window_secs": 604800, "resets_at": now + 3 * 86400},
-        ]
-        reading = {"provider": "meta", "meters": meters, "error": None, "fetched_at": now}
-        home.write(".agentkit/state/usage-meta-probe.json", reading)
-        home.write(".agentkit/state/usage-meta.second-probe.json", reading)
+            {"name": "weekly", "used": 20, "window_secs": 604800, "resets_at": now + 3 * 86400}]}
+        for cache in ("usage-meta-probe.json", "usage-meta.second-probe.json"):
+            home.write(f".agentkit/state/{cache}", reading)
         home.write(".agentkit/state/usage.json", {
             "fetched_at": now, "reset_checked_at": now,
             "providers": {"meta": {**reading, "accounts": {
@@ -86,13 +78,13 @@ class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
         hooks = ready(home, argv, term)
         until = now + 3600
         payload = refusal(until)
-        fire(home, hooks, {"hook_event_name": "SessionStart",
-                           "session_id": payload["session_id"]})
+        fire(home, hooks, {"hook_event_name": "SessionStart", "session_id": payload["session_id"]})
         argv.unlink()
         fire(home, hooks, {**payload, "hook_event_name": "UserPromptSubmit", "prompt": "go"})
         fire(home, hooks, payload)
         self.assertEqual(self.parked(home), {"default": True, "second": False})
-        self.assertEqual(self.account(home), "second")
+        record = json.loads((home.path / ".agentkit/state/session-acme.json").read_text())
+        self.assertEqual(record.get("account"), "second")
         return ready(home, argv, term), payload, until
 
     def test_a_refusal_on_the_moved_login_parks_it_at_its_failed_turn(self):
