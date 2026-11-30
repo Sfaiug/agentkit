@@ -1,7 +1,9 @@
 """Under `review_rounds` on `config · limits`, what your tasks took by the review rounds they went
 through (`ak models --json`'s `runs.rounds`, tests/test_key_models_json_counts_tasks_by_rounds.py):
 a row per number of rounds, fewest first, its cells written as the table under
-`rescope_findings` writes its own (tests/test_key_limits_first_issues_table.py) -- ending `over`
+`rescope_findings` writes its own (tests/test_key_limits_first_issues_table.py), its `usage`
+money beside its share of one login's week on its plan (the share alone where a plan has no
+price, `-` with no points) -- ending `over`
 above the rounds held, off marking none, following ← and →: its tasks went on through a
 relaunch or an extra round; fixed columns where the table fits, folded rows with named numbers
 where it does not.
@@ -26,12 +28,12 @@ HEADING = ("What your tasks took, by the review rounds they went through · last
 # (rounds, tasks, tasks live): each task spends RUN's 1 h build, 0.5 h review, 0.25 h checks and
 # 1 h waiting, a review in each of its rounds
 ROWS = [(1, 20, 16), (2, 20, 10), (3, 20, 0), (4, 20, 5), (5, 5, 0)]
-# 1's 12 points of ChatGPT Pro ($200): 12 * $200 / 100 * 12 / 52 over 16 tasks live, $0.35
-TABLE = ["rounds  tasks  went live    time  usage",
-         "1          20        80%   3.4 h  $0.35",
-         "2          20        50%   5.5 h      -",
-         "3          20         0%              -",
-         "4          20        25%  11.0 h      -",
+# 1's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
+TABLE = ["rounds  tasks  went live    time         usage",
+         "1          20        80%   3.4 h  $0.35 · 0.8%",
+         "2          20        50%   5.5 h             -",
+         "3          20         0%                     -",
+         "4          20        25%  11.0 h             -",
          "5           5"]
 
 
@@ -78,7 +80,7 @@ class RoundsTable(unittest.TestCase):
         term = open_at(self, 3, size=(40, 50))
         shown = term.wait(drawn(["1  20 tasks",
                                  "  went live 80%  time 3.4 h",
-                                 "  usage $0.35",
+                                 "  usage $0.35 · 0.8%",
                                  "2  20 tasks",
                                  "  went live 50%  time 5.5 h  usage -",
                                  "3  20 tasks",

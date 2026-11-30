@@ -2,8 +2,10 @@
 review found (`ak models --json`'s `runs.first_issues`,
 tests/test_key_models_json_counts_tasks_by_first_issues.py): a row per number of issues, fewest
 first, none made of several -- its tasks, from 20 of them the share that went live, and with a
-task live the hours its tasks spent and what they took in all three roles as money, each for
-every task live, as the size table writes them (tests/test_key_limits_size_table.py) -- ending
+task live the hours its tasks spent and what they took in all three roles as money beside its
+share of one login's week on its plan (the share alone where a plan has no price, `-` with no
+points), each for every task live, as the size table writes them
+(tests/test_key_limits_size_table.py) -- ending
 `ends the run` at or above the limit, off marking none, following ← and →; fixed columns where
 the table fits, folded rows with named numbers where it does not.
 
@@ -31,11 +33,11 @@ HEADING = "What your tasks took, by the issues their first review found"
 # (issues, tasks, tasks live): each task spends RUN's 1 h build, 0.5 h review, 0.25 h checks
 # and 1 h waiting
 ROWS = [(0, 20, 16), (2, 20, 10), (6, 20, 0), (8, 5, 0)]
-# 0's 12 points of ChatGPT Pro ($200): 12 * $200 / 100 * 12 / 52 over 16 tasks live, $0.35
-TABLE = ["issues  tasks  went live   time  usage",
-         "0          20        80%  3.4 h  $0.35",
-         "2          20        50%  5.5 h      -",
-         "6          20         0%             -",
+# 0's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
+TABLE = ["issues  tasks  went live   time         usage",
+         "0          20        80%  3.4 h  $0.35 · 0.8%",
+         "2          20        50%  5.5 h             -",
+         "6          20         0%                    -",
          "8           5"]
 END = "ends the run"
 
@@ -117,7 +119,7 @@ class FirstIssuesTable(unittest.TestCase):
         term = open_at(self, 6, size=(40, 50))
         shown = term.wait(drawn(["0  20 tasks",
                                  "  went live 80%  time 3.4 h",
-                                 "  usage $0.35",
+                                 "  usage $0.35 · 0.8%",
                                  "2  20 tasks",
                                  "  went live 50%  time 5.5 h  usage -",
                                  f"6  20 tasks  {END}",

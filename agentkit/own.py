@@ -337,7 +337,8 @@ def spent(team, paid):
     team's tasks took per task live in each role that took points, to the cent as a row's usage
     cell says it (`took`), after their sum; none where they took none or a plan they took points
     of has no price at `paid`, as a sum of some roles would read as all."""
-    if took(team, ROLES, paid, share=False) == "-":
+    plans = priced(team, ROLES, paid)
+    if not plans or any(price is None for _, price in plans):
         return []
     each = {DOING[role]: Fraction(round(100 * cost(plans, team["live"])), 100)
             for role in ROLES if (plans := priced(team, role, paid))}
@@ -345,25 +346,21 @@ def spent(team, paid):
         f"{doing} {money(value, paid)}" for doing, value in each.items())]
 
 
-def took(row, role, paid, *, per=None, share=True):
-    """`$0.25 · 0.6%` (or `$0.25` with `share=False`): what `row` took of its plans in `role`
-    (one role or several, `priced`) per `per` (`row["live"]` when omitted) in money (`cost`);
-    with `share`, the points summed beside it (100 one login's week on a plan), and the share
-    alone where a plan has no price, else `-` there; `-` where it took no points; `""` where it
-    would divide by zero: each from its exact value (`fixed`)."""
+def took(row, role, paid, *, per=None):
+    """`$0.25 · 0.6%`: what `row` took of its plans in `role` (one role or several, `priced`)
+    per `per` (`row["live"]` when omitted) in money (`cost`), beside the points summed (100 one
+    login's week on a plan), the share alone where a plan has no price, `-` where it took no
+    points, `""` where it would divide by zero: each from its exact value (`fixed`)."""
     plans = priced(row, role, paid)
     if not plans:
         return "-"
     divisor = row["live"] if per is None else per
-    if not share and any(price is None for _, price in plans):
-        return "-"
     if divisor <= 0:
         return ""
-    said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%" if share else None
+    said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
     if any(price is None for _, price in plans):
         return said
-    text = money(cost(plans, divisor), paid)
-    return f"{text}{terminal.separator()}{said}" if share else text
+    return f"{money(cost(plans, divisor), paid)}{terminal.separator()}{said}"
 
 
 def priced(row, role, paid):
