@@ -1,10 +1,11 @@
 """Resuming a second attempt of a model whose alias holds a line break strips `-attempt2`.
 
-A model alias containing a line break (`acme\\nblue`) is accepted by config.  When a worker
-handover or a fallback review runs under `executor-acme\\nblue` or `reviewer-acme\\nblue`, is
-interrupted twice so its `-attempt2` directory is open with a saved conversation, and is then
-resumed again, both readers strip `-attempt2` to keep the base name: the next attempt is written
-under `-attempt3` on the saved conversation, never under nested `-attempt2-attempt2`.
+A model alias containing a line break and glob characters (`acme\\n[blue]`) is accepted by config.
+When a worker handover or a fallback review runs under `executor-acme\\n[blue]` or
+`reviewer-acme\\n[blue]`, is interrupted twice so its `-attempt2` directory is open with a saved
+conversation, and is then resumed again, both readers strip `-attempt2` to keep the base name and
+match its attempts literally without globbing: the next attempt is written under `-attempt3` on the
+saved conversation, never restarted fresh or written under nested `-attempt2-attempt2`.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py.
 """
@@ -24,7 +25,7 @@ from fixtures.gitrig import Rig
 from test_key_a_failed_reviewer_keeps_no_reviewer_out import NO_VERDICT
 from test_key_writer_reviews_only_without_room import OFFLINE, meter, record, staged
 
-MULTILINE = "acme\nblue"
+MULTILINE = "acme\n[blue]"
 
 
 def run_until_killed(home, args, marker, spawn_index, env=None):
@@ -44,7 +45,7 @@ def run_until_killed(home, args, marker, spawn_index, env=None):
 
 
 class ResumedMultilineFallbackReview(unittest.TestCase):
-    """bolt fails the review; fallback reviewer `acme\\nblue` is cut off on attempts 1 and 2."""
+    """bolt fails the review; fallback reviewer `acme\\n[blue]` is cut off on attempts 1 and 2."""
 
     @classmethod
     def setUpClass(cls):
@@ -78,7 +79,7 @@ class ResumedMultilineFallbackReview(unittest.TestCase):
 
 
 class ResumedMultilineHandoverExecutor(unittest.TestCase):
-    """bolt runs dry; handover executor `acme\\nblue` is cut off on attempts 1 and 2."""
+    """bolt runs dry; handover executor `acme\\n[blue]` is cut off on attempts 1 and 2."""
 
     @classmethod
     def setUpClass(cls):

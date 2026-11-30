@@ -80,20 +80,35 @@ class ModelNames(Sandbox):
                                      (f"{role}-{name}", "resume", "sid-attempt2-retry1"))
 
     def test_open_second_attempt_of_a_multiline_model_keeps_its_base(self):
-        for model in ("acme\nblue", "beta-attempt2\n"):
+        for model, earlier in (("acme\nblue", None), ("beta-attempt2\n", None),
+                               ("acme\n[blue]", None), ("acme\nbl?e", "acme\nblue"),
+                               ("acme\n*", "acme\nblue")):
             for role, reader in (("executor", turns.open_worker),
                                  ("reviewer", turns.open_review)):
                 with self.subTest((model, role)):
                     rd = self.root / f"second-{model.encode().hex()}-{role}"
                     name = f"{role}-{model}"
-                    (rd / name).mkdir(parents=True)
-                    attempt = rd / f"{name}-attempt2"
-                    attempt.mkdir()
-                    (attempt / "session_id").write_text("saved-session")
+                    entries = []
+                    if earlier:
+                        other = f"{role}-{earlier}"
+                        entries += [(other, None), (f"{other}-attempt2", "other-session"),
+                                    (f"{other}-attempt2-retry1", "other-retry")]
+                    entries += [(name, None), (f"{name}-attempt2", "saved-session")]
+                    for age, (folder, sid) in enumerate(entries, 1):
+                        path = rd / folder
+                        path.mkdir(parents=True)
+                        if sid:
+                            (path / "session_id").write_text(sid)
+                        os.utime(path, (age, age))
                     self.assertEqual(reader(rd), (name, "resume", "saved-session"))
                     self.assertEqual(
                         turns.free_dir(SimpleNamespace(dir=lambda n: rd / n), reader(rd)[0]),
                         rd / f"{name}-attempt3")
+                    retry = rd / f"{name}-attempt2-retry1"
+                    retry.mkdir()
+                    (retry / "session_id").write_text("saved-retry")
+                    os.utime(retry, (len(entries) + 1, len(entries) + 1))
+                    self.assertEqual(reader(rd), (name, "resume", "saved-retry"))
 
     def test_load_refuses_a_table_by_its_name_before_the_config_offers_it(self):
         # the first is offered as soon as another model's add takes its provider in
