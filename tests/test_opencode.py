@@ -995,6 +995,39 @@ console.log(JSON.stringify(facts));
             {"hook_event_name": "PermissionRequest", "tool_name": "bash", "message": "bash ls"},
         ])
 
+    def test_plugin_stop_carries_the_turns_last_text_alone(self):
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node is required to load the OpenCode plugin")
+        # tool turn (two blocks, another session interleaved), blank text, pre-start text, and
+        # failed/interrupted turns (both drop remembered text and keep their keys unchanged).
+        ev = lambda kind, sid="ses_1", **more: {"type": f"session.{kind}", "data": {"sessionID": sid, **more}}
+        events = [
+            ev("execution.started"), ev("text.ended", text="checking"),
+            ev("text.ended", "ses_2", text="other"), ev("text.ended", text="done"),
+            ev("execution.succeeded"), ev("execution.succeeded"),
+            ev("execution.started"), ev("text.ended", text="  \n\t "), ev("execution.succeeded"),
+            ev("text.ended", text="stale"), ev("execution.started"), ev("execution.succeeded"),
+            ev("execution.started"), ev("text.ended", text="partial"), ev("execution.failed"),
+            ev("execution.succeeded"),
+            ev("execution.started"), ev("text.ended", text="cut"), ev("execution.interrupted"),
+            ev("execution.succeeded"),
+        ]
+        driver = ('import { pathToFileURL } from "node:url";'
+                  'const { seatFact } = await import(pathToFileURL(process.argv[1]).href);'
+                  'const said = new Map();'
+                  'console.log(JSON.stringify(JSON.parse(process.argv[2])'
+                  '.map((e) => seatFact(e, said)).filter(Boolean)));')
+        proc = subprocess.run([node, "--input-type=module", "-e", driver,
+                               str(REPO / "hooks/opencode-seat/index.js"), json.dumps(events)],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        stop = {"hook_event_name": "Stop", "session_id": "ses_1"}
+        self.assertEqual(json.loads(proc.stdout), [
+            {**stop, "last_assistant_message": "done"}, stop, stop, stop,
+            {"hook_event_name": "StopFailure", "session_id": "ses_1"}, stop,
+            {"hook_event_name": "Interrupt", "session_id": "ses_1"}, stop,
+        ])
+
     def test_plugin_refuses_a_finished_seat_s_question_before_its_dialog(self):
         node = shutil.which("node")
         self.assertIsNotNone(node, "node is required to load the OpenCode plugin")
