@@ -202,28 +202,28 @@ def went(pairs, role, room, paid):
     `room` cells at `paid`, after a blank line: a line for its tasks that went live
     (`usage_live`), one for those that did not, each its share of the points of both, summed as
     the usage column sums them (`took`), as a bar (BAR) and a whole percent, the two of one
-    whole, then what it took in money (`took` per 1), left out of both where a plan drawn on has
-    no price; below 60 cells, or where a line passes `room`, folded as `table` folds a row: its
+    whole, then what it took in money (`cost`), left out of both where a plan drawn on has no
+    price; below 60 cells, or where a line passes `room`, folded as `table` folds a row: its
     words, then its bar, share and amount two in, as many to a line as fit (menu.packed).  None
     where the pairs hold fewer than FEW tasks or took no points in `role`."""
     whole, live = (usage_of(pairs, key)[role]["points"] for key in ("usage", "usage_live"))
-    # both lines name every plan drawn on, so one with no price leaves out both amounts
     parts = ({}, {})
-    for provider, plans in whole.items():
-        for plan, points in plans.items():
+    for provider, drawn in whole.items():
+        for plan, points in drawn.items():
             lived = live.get(provider, {}).get(plan, 0)
             for part, value in zip(parts, (lived, points - lived)):
                 part.setdefault(provider, {})[plan] = value
-    rows = [{"usage": {role: {"points": part}}} for part in parts]
-    points = [sum(value for value, _ in priced(row, role, paid)) for row in rows]
+    plans = [priced({"usage": {role: {"points": part}}}, role, paid) for part in parts]
+    points = [sum(value for value, _ in line) for line in plans]
     total = sum(points)
     if sum(pair["tasks"] for pair in pairs) < FEW or not total:
         return []
     first = round(100 * points[0] / total)
-    amounts = [took(row, role, paid, per=1, share=False) for row in rows]
-    said = [(word, f"{share}%", "" if amount == "-" else amount)
-            for word, share, amount in zip(("tasks that went live", "tasks that did not"),
-                                           (first, 100 - first), amounts)]
+    # both lines name every plan drawn on, so one with no price leaves out both amounts
+    unpriced = any(price is None for _, price in plans[0])
+    said = [(word, f"{share}%", "" if unpriced else money(cost(line, 1), paid))
+            for word, share, line in zip(("tasks that went live", "tasks that did not"),
+                                         (first, 100 - first), plans)]
     name, share_cells, amount_cells = (max(terminal.cells(texts[at]) for texts in said)
                                        for at in range(3))
     # below 60 cells a row folds (docs/cli-design.md)
