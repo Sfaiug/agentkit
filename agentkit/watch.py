@@ -30,6 +30,7 @@ from contextlib import contextmanager, nullcontext, redirect_stdout, suppress
 import base64
 import codecs
 import fcntl
+import fnmatch
 import io
 import json
 import math
@@ -254,33 +255,70 @@ def tick_running():
     return None
 
 
+def _tick_env():
+    """Ak's own environment for a tick started from a seat's look: none of the seat's launch,
+    account, editor, tmux or run variables travel into an all-seat tick."""
+    env, home = versions.unpinned(owner.unmarked(config.owner_env())), str(Path.home())
+    dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
+               "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
+               config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
+               orch.CLIENT_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV}
+    for _, data in config.manifests():
+        launch, account = data.get("launch") or {}, data.get("account") or {}
+        dropped.update(w.partition("=")[0] for f in ("env", "off")
+                       for w in launch.get(f) or [] if isinstance(w, str) and "=" in w)
+        state = (data.get("worker") or {}).get("state") or []
+        pats = [p.replace("~", home, 1).replace(f"${config.ACCOUNT_ENV}", "*")
+                for p in (account.get("drop"), *state)
+                if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p)]
+        names = [*(n for n in (account.get("env"),) if isinstance(n, str)),
+                 *(m[1] for p in state if isinstance(p, str)
+                   and (m := re.match(r"^\$([A-Za-z_][A-Za-z0-9_]*)", p)))]
+        dropped.update(k for k in names if any(fnmatch.fnmatchcase(env.get(k, ""), pat) for pat in pats))
+    if env.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:":
+        dropped.add("DBUS_SESSION_BUS_ADDRESS")
+    for key in dropped:
+        env.pop(key, None)
+    saved = env.pop(aside_editor.OWNER, None)
+    for key in ("VISUAL", "EDITOR"):
+        if Path(env.get(key, "")).parts[-2:] == aside_editor.TOOL.parts:
+            env.update({key: saved}) if saved else env.pop(key, None)
+    return env
+
+
 def start_tick():
-    """Start `ak watch` detached, the program cron starts, in a session of its own, outside the
-    harness's terminal, its output where cron's goes (`log_path`) and its environment ak's own.
-    A tick takes `tick_lock` or ends at once, so one started while a tick runs does nothing; one
-    that cannot start leaves the asking for the next tick.
+    """Start `ak watch` detached (`versions.installed_ak`, the program cron starts), in a session
+    and systemd unit of its own outside the seat's terminal and scope, its output appended to
+    `log_path` and its environment ak's own.  A tick takes `tick_lock` or ends at once; one that
+    cannot start leaves the asking for cron.
 
     The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
     This should happen as fast as possible."; asked on 28 Nov 2026 whether to drop the switch at a
     dialog put away: "Restructure and build".
     """
     try:
-        ak = versions.live() / "bin" / "ak"
+        ak = versions.installed_ak()
         if not ak.is_file():
             return
-        env = versions.unpinned(owner.unmarked(config.owner_env()))
-        for key in ("TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
-                    "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV,
-                    config.RULEBOOK_ENV, config.FIRST_PROMPT_ENV, config.PROVIDER_ENV,
-                    config.REMOTE_CONTROL_ENV, orch.CLIENT_ENV, terminal_mod.PAD_ENV,
-                    terminal_mod.BACKGROUND_ENV):
-            env.pop(key, None)
         config.ensure_dirs()
-        with log_path().open("a") as out:
-            subprocess.Popen(
-                [sys.executable, str(ak), "watch"],
-                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                cwd=Path.home(), start_new_session=True, env=env)
+        env, cwd, out_path = _tick_env(), Path.home(), log_path()
+        cmd = [sys.executable, str(ak), "watch"]
+        if orch.user_manager():
+            run, *literal = orch.seat_scope_run()
+            head = [run, "--user", f"--slice={orch.slice_name()}", "--quiet"]
+            if orch.can_scope():
+                cmd = [*head, "--scope", *literal, "--", *cmd]
+            else:
+                args = cmd if literal else [part.replace("$", "$$") for part in cmd]
+                cmd = [*head, "--collect", f"--property=StandardOutput=append:{out_path}",
+                       f"--property=StandardError=append:{out_path}",
+                       f"--property=WorkingDirectory={cwd}",
+                       *[f"--setenv={k}={v}" for k, v in sorted(env.items())],
+                       *literal, "--", *args]
+            env = orch.bus_env(env)
+        with out_path.open("a") as out:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                             cwd=cwd, start_new_session=True, env=env)
     except (OSError, config.Error):
         pass
 
