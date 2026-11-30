@@ -306,7 +306,12 @@ def turns(path, prompt, answer):
 def rows(path, query, *args):
     """What `query` reads from that SQLite store, opened read-only: a harness's own database,
     which ak never writes.  None where there is none, or it cannot be read (`unread`)."""
-    if not Path(path).exists():
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            unread(OSError(errno.EINVAL, "not a regular file", os.fspath(path)))
+            return None
+    except OSError as exc:
+        unread(exc)
         return None
     try:
         with contextlib.closing(sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro",
