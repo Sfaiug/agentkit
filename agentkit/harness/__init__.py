@@ -158,7 +158,7 @@ def model_report(conversation):
     return None
 
 
-def last_entry(path, pick):
+def last_entry(path, pick, *, skip=ValueError):
     """The last line of that JSON-lines file `pick` takes, read back from its end, or None.
 
     A conversation's file grows for as long as the conversation does, and a tick wants only
@@ -177,7 +177,7 @@ def last_entry(path, pick):
             for line in reversed(lines):
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except skip:
                     continue
                 if isinstance(entry, dict) and pick(entry):
                     return entry

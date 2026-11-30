@@ -1,22 +1,15 @@
 """A running Grok Build turn unparks the login it ran on: a Stop judges the turn it ends by the
 later of its start and the last `phase_changed` to `waiting_for_model` in that conversation's
 `events.jsonl`, where no `turn_started` stands after it.  A refusal made after the prompt and
-before that line goes on Stop; one made after it, with no `events.jsonl`, after another phase,
-after a later `turn_started`, or with only another session's file holding one, stays.  An
-unreadable or unusable `events.jsonl` (a named pipe, an unparseable line, or an out-of-range
-timestamp) falls back to the turn's start without blocking Stop.
-
-The Home, its seat and its refusals are tests/fixtures/unparking.py's.  Each refusal and each
-event line is dated whole seconds past a moment read once the prompt hook has returned.
+before that line goes on Stop (even past an unrelated malformed line); one made after it, with
+no `events.jsonl`, after another phase, after a later `turn_started`, or with only another
+session's file holding one, stays.  Unusable `events.jsonl` (a named pipe, an unparseable line,
+or an out-of-range timestamp) falls back to the turn's start, leaving Stop answered as ever.
 """
 
 from datetime import datetime, timezone
-import json
-import os
+import json, os, sys, time, unittest
 from pathlib import Path
-import sys
-import time
-import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.unparking import LOGINS, Unparking
@@ -60,12 +53,17 @@ class ARunningGrokBuildTurnUnparksItsLogin(Unparking):
             path = self.updates(seat).with_name("events.jsonl")
             target = (path.parents[1] / "other-session" / "events.jsonl") if other else path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("".join(json.dumps(line(heard + at)) + "\n" for line, at in lines),
-                              encoding="utf-8")
+            target.write_text("".join(
+                (entry if isinstance(entry, str) else json.dumps(entry)) + "\n"
+                for line, at in lines for entry in (line(heard + at),)), encoding="utf-8")
         return self.stop(seat, self.completed(seat), lastAssistantMessage=WORDS)
 
     def test_a_request_after_the_parking_unparks_that_login_alone(self):
         self.ran([(started, BEFORE), (phase, AFTER), (lambda at: phase(at, "idle"), LATER)])
+        self.assertEqual(self.parked(), {"default": True, "second": False})
+
+    def test_a_malformed_line_after_the_request_still_unparks(self):
+        self.ran([(started, BEFORE), (phase, AFTER), (lambda _at: "[" * 10000, LATER)])
         self.assertEqual(self.parked(), {"default": True, "second": False})
 
     def test_a_parking_made_after_the_request_stays(self):
@@ -89,6 +87,10 @@ class ARunningGrokBuildTurnUnparksItsLogin(Unparking):
         self.assertEqual(self.parked(), {"default": True, "second": True})
 
     def test_unusable_events_falls_back_to_start_time(self):
+        plain = self.seat("plain")
+        self.prompt(plain)
+        unmarked = self.stop(plain, self.completed(plain), lastAssistantMessage=WORDS)
+        self.assertTrue(unmarked.said, unmarked)
         seat = self.seat("acme")
         path = self.updates(seat).with_name("events.jsonl")
         cases = (
@@ -106,8 +108,9 @@ class ARunningGrokBuildTurnUnparksItsLogin(Unparking):
                 self.prompt(seat)
                 path.unlink(missing_ok=True)
                 prepare()
-                self.stop(seat, self.completed(seat), lastAssistantMessage=WORDS)
+                marked = self.stop(seat, self.completed(seat), lastAssistantMessage=WORDS)
                 self.assertEqual(self.parked(), {"default": True, "second": False})
+                self.assertEqual(marked.out, unmarked.out)
 
 
 if __name__ == "__main__":
