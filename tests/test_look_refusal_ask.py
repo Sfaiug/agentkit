@@ -1,19 +1,19 @@
 """`watch.hook_look` asks the tick on unhandled usage refusals only where no `failed` event exists."""
 
+from contextlib import nullcontext
+import json, sys, unittest
 from pathlib import Path
-import sys
-import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, seat_pass, watch  # noqa: E402
+from agentkit.harness import codex  # noqa: E402
 import test_live_status  # noqa: E402
 
 FIXTURES = REPO / "tests/fixtures"
 STALL = (FIXTURES / "antigravity-stall-pane.txt").read_text()
-SPENT_LINE = ("⚠ You have exhausted your quota on this model.\n"
-              "Error ID: 4b2dfd88-49e6-427b-a8ec-6140e96b28b7-1")
+SPENT = "⚠ You have exhausted your quota on this model.\nError ID: 4b2dfd88-49e6-427b-a8ec-6140e96b28b7-1"
 
 
 class LookRefusalAsk(unittest.TestCase):
@@ -22,24 +22,22 @@ class LookRefusalAsk(unittest.TestCase):
         self.seat.setUp()
         self.addCleanup(lambda: self.assertTrue(self.seat.doCleanups()))
 
-    def look(self, model, pane):
-        config.save_session(self.seat.cfg, "herdr", model, [model],
-                            {"repo": self.seat.repo, "cwd": self.seat.repo})
+    def look(self, model, pane, at_redress=None):
+        config.save_session(self.seat.cfg, "herdr", model, [model], {"repo": self.seat.repo, "cwd": self.seat.repo})
         self.seat.pane.return_value = (FIXTURES / pane).read_text() if pane.endswith(".txt") else pane
         seat_pass.take()
-        with patch.object(watch, "start_tick") as tick:
+        redress = patch.object(watch.statusbar, "redress", side_effect=at_redress) if at_redress else nullcontext()
+        with patch.object(watch, "start_tick") as tick, redress:
             watch.hook_look("herdr", records=[])
             return seat_pass.take(), tick.call_count
 
-    def test_screen_only_harness_asks_on_unhandled_usage_refusal_at_prompt_only(self):
+    def test_screen_only_and_failed_marked_harnesses(self):
         self.assertEqual(self.look("gemini", STALL), ({"herdr"}, 1))
-        self.assertEqual(self.look("gemini", STALL.replace(
-            "You have exhausted your quota on this model.", "Rate limited (code 429)")), ({"herdr"}, 1))
-        self.assertEqual(self.look("gemini", STALL.replace(
-            "You have exhausted your quota on this model.", "UNAVAILABLE: try again")), (set(), 0))
-        watch.seat_write("herdr", usage_refusal={"line": SPENT_LINE, "at": 1.0, "handled": True})
+        self.assertEqual(self.look("gemini", STALL.replace("You have exhausted your quota on this model.", "Rate limited (code 429)")), ({"herdr"}, 1))
+        self.assertEqual(self.look("gemini", STALL.replace("You have exhausted your quota on this model.", "UNAVAILABLE: try again")), (set(), 0))
+        watch.seat_write("herdr", usage_refusal={"line": SPENT, "at": 1.0, "handled": True})
         self.assertEqual(self.look("gemini", STALL), (set(), 0))
-        watch.seat_write("herdr", usage_refusal={"line": SPENT_LINE, "at": 1.0})
+        watch.seat_write("herdr", usage_refusal={"line": SPENT, "at": 1.0})
         self.assertEqual(self.look("gemini", STALL), ({"herdr"}, 1))
         watch.seat_write("herdr", usage_refusal=None)
         for pane in ("antigravity-working-pane.txt", "antigravity-dialog-pane.txt",
@@ -47,21 +45,29 @@ class LookRefusalAsk(unittest.TestCase):
             self.assertEqual(self.look("gemini", pane), (set(), 0), pane)
         self.seat.seat["exited"] = True
         self.assertEqual(self.look("gemini", STALL), (set(), 0))
+        self.seat.seat["exited"] = False
+        with (patch.object(watch, "recorded_error", return_value="You've hit your weekly limit"),
+              patch.object(watch, "_turn_failure", wraps=watch._turn_failure) as read):
+            self.assertEqual(self.look("opus", "claude-prompt-pane.txt"), (set(), 0))
+        read.assert_not_called()
 
-    def test_error_recording_harness_decides_from_its_record_and_handled_state(self):
+    def test_error_recording_harness_and_snapshot_semantics(self):
         limit = "You've hit your usage limit. Try again at Nov 30th, 2026 9:00 PM."
         with patch.object(watch, "recorded_error", return_value=limit):
             self.assertEqual(self.look("astra", "codex-prompt-pane.txt"), ({"herdr"}, 1))
             watch.seat_write("herdr", usage_refusal={"line": limit, "at": 1.0, "handled": True})
             self.assertEqual(self.look("astra", "codex-prompt-pane.txt"), (set(), 0))
+            watch.seat_write("herdr", usage_refusal=None)
+            self.assertEqual(self.look("astra", ""), (set(), 0))
         with patch.object(watch, "recorded_error", return_value=""):
             self.assertEqual(self.look("astra", "codex-limit-refusal-pane.txt"), (set(), 0))
-
-    def test_harness_with_failed_event_asks_nothing_on_a_look(self):
-        with (patch.object(watch, "recorded_error", return_value="You've hit your weekly limit"),
-              patch.object(watch, "_turn_failure", wraps=watch._turn_failure) as read):
-            self.assertEqual(self.look("opus", "claude-prompt-pane.txt"), (set(), 0))
-        read.assert_not_called()
+        self.assertEqual(self.look("gemini", "antigravity-prompt-pane.txt", lambda *_a, **_kw: setattr(self.seat.pane, "return_value", STALL)), (set(), 0))
+        self.assertEqual(self.look("gemini", STALL, lambda *_a, **_kw: setattr(self.seat.pane, "return_value", "")), ({"herdr"}, 1))
+        rollout = self.seat.root / "rollout.jsonl"
+        rollout.write_text("")
+        entry = json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "error": {"message": limit}}}) + "\n"
+        with patch.object(codex, "transcript", return_value=str(rollout)):
+            self.assertEqual(self.look("astra", "codex-prompt-pane.txt", lambda *_a, **_kw: rollout.write_text(entry)), (set(), 0))
 
 
 if __name__ == "__main__":

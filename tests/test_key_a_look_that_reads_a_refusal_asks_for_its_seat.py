@@ -4,13 +4,8 @@ Black-box (`AK_BIN`, tests/fixtures/akbin.py): an Antigravity seat beside a real
 at `gh api user` (after seat health).  The look settles nothing; the released tick parks it.
 """
 
-import json
+import json, shlex, socket, sys, time, unittest
 from pathlib import Path
-import shlex
-import socket
-import sys
-import time
-import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
@@ -38,15 +33,12 @@ class ALookThatReadsARefusalAsksForItsSeat(unittest.TestCase):
                     record={"account": "default"})
         now = time.time()
         reading = {"provider": "google", "resets": 0, "meters": [
-            {"name": "weekly_all", "used": 10, "window_secs": 604800,
-             "resets_at": now + 3 * 86400}]}
-        home.write(".agentkit/state/usage.json", {
-            "fetched_at": now, "reset_checked_at": now, "providers": {"google": {
-                **reading, "accounts": {"default": reading, "second": reading}}}})
+            {"name": "weekly_all", "used": 10, "window_secs": 604800, "resets_at": now + 3 * 86400}]}
+        home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now,
+            "providers": {"google": {**reading, "accounts": {"default": reading, "second": reading}}}})
         fake.answer("usage", json.dumps(reading))
-        fake.answer("interactive", shlex.join([
-            sys.executable, str(PANE), str(FIXTURES / "antigravity-prompt-pane.txt"),
-            f"{seat.typed_file}.reopened"]))
+        fake.answer("interactive", shlex.join([sys.executable, str(PANE),
+            str(FIXTURES / "antigravity-prompt-pane.txt"), f"{seat.typed_file}.reopened"]))
         waiting, release = home.root / "gh.waiting", home.root / "gh.release"
         home.fake("gh", (
             '#!/bin/sh\nif [ "$1" = "api" ] && [ "$2" = "user" ]; then\n'
