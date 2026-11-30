@@ -31,6 +31,10 @@ CHECKS_POLL = 10
 PR_URL = re.compile(r"https://\S+?/pull/\d+")
 
 
+# what a landing wrote under a commit that a branch carries again (picked from a target, or
+# replayed): an older ak's lane of looks alone wrote a trailer of its own, and no message ak
+# writes repeats either
+LANDED_TRAILERS = re.compile(r"(?m)^(Suite-Passed-Tree|Looks-Alone-Tree):.*\n?")
 PUSH_RIGHTS = ("ADMIN", "MAINTAIN", "WRITE")
 FORK_REMOTE = "fork"            # the remote a run adds for its fork; `origin` stays the upstream
 CLASSIC_CHECKS_QUERY = (
@@ -47,8 +51,7 @@ def push(lp):
         # Rebase merges preserve the branch's messages, ignoring a merge commit body.
         # Change only the message: staged or untracked files cannot become checked code.
         old = gitcall.git(lp.wt, "show", "-s", "--format=%B", head)
-        # a merge an older ak made, still on targets, may end in its lane of looks alone's trailer
-        message = re.sub(r"(?m)^(Suite-Passed-Tree|Looks-Alone-Tree):.*\n?", "", old).rstrip()
+        message = LANDED_TRAILERS.sub("", old).rstrip()
         body = merge_body(lp, head)
         if body:
             message = add_suite_trailer(lp, message, body[-1])
@@ -511,7 +514,7 @@ def merge_body(lp, head, url=None):
                 lp.log(f"WARN could not read the merge commit body for {url}: "
                        f"{why or 'GitHub returned no body text'}; merging without suite trailer")
                 return []
-            body = add_suite_trailer(lp, default, body)
+            body = add_suite_trailer(lp, LANDED_TRAILERS.sub("", default), body)
         return ["--body", body]
     return []
 

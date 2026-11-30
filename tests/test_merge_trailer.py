@@ -208,6 +208,21 @@ class MergeTrailer(unittest.TestCase):
         self.assertNotIn("2" * 40, message)
         self.assertTrue(message.endswith(f"\nSuite-Passed-Tree: {tree}"), message)
 
+    def test_a_squash_or_merge_loses_the_trailers_an_older_landing_wrote(self):
+        old = f"Looks-Alone-Tree: {'1' * 40}\nSuite-Passed-Tree: {'2' * 40}"
+        for method in ("squash", "merge"):
+            with self.subTest(method=method):
+                self.git("checkout", "-q", "ak/fix-api")
+                lp = self.loop(method=method)
+                tree = self.git("rev-parse", "HEAD^{tree}")
+                self.assertTrue(run.final_check(lp, "origin/main"))
+                with patch.object(self, "default_body", return_value=f"Picked from a target.\n\n{old}"):
+                    message = self.land(lp)
+                self.assertIn("Picked from a target.", message)
+                self.assertNotIn("1" * 40, message)
+                self.assertNotIn("2" * 40, message)
+                self.assertTrue(message.endswith(f"\nSuite-Passed-Tree: {tree}"), message)
+
     def test_enterprise_merges_read_the_default_body_on_the_pr_host(self):
         url = URL.replace("github.com", "ghe.acme.test")
         for method, own in (("squash", False), ("merge", False), ("squash", True)):
