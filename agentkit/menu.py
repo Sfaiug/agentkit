@@ -821,12 +821,14 @@ def blink(cells):
 def held_cells(places, row, *columns):
     """`row`'s cells in `places` -- matrix_key's {line: (row, cells)} -- those of `columns`,
     or all of them where none is named, where the screen up holds them as a click there reads
-    them (terminal.held): [(screen row, first, last)] for `blink`, none of a line off the page,
-    clipped to the terminal's width."""
-    width = terminal.width()
+    them (terminal.held): [(screen row, first, last)] for `blink`, none of a line off the page
+    or wider than the terminal, clipped to its width."""
+    lines, width = terminal.on_screen(), terminal.width()
     cells = {cell for what, cells in places.values() if what == row for cell in cells
              if (not columns or cell[2] in columns) and cell[0] <= width}
-    return [(at, first, min(last, width)) for at in range(1, terminal.height() + 1)
+    return [(at, first, min(last, width))
+            for at in range(1, min(terminal.height(), len(lines)) + 1)
+            if terminal.cells(lines[at - 1]) <= width
             for first, last, column in sorted(cells, key=lambda cell: cell[:2])
             if terminal.held(at, first)[0] == (row, column)]
 
