@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 import test_worker_list as fixtures
 from fixtures.hand_in import smoke, submitting
-from agentkit import (box, config, gate, gc, gitcall, matrix, nightly, run, staffing, status,
-                      transitions, turns, usage, watch)
+from agentkit import (box, config, gate, gc, gitcall, matrix, nightly, roundloop, run,
+                      staffing, status, transitions, turns, usage, watch)
 from agentkit import record as run_record
 
 @contextmanager
@@ -638,6 +638,64 @@ class RoleGroups(unittest.TestCase):
                 self.assertIn("done-when commands failed", calls[0][3])
                 self.assertNotIn("do not start over.", calls[0][3])
                 self.assertIn("do not start over.", calls[1][3])
+
+    def test_a_post_check_fixer_never_resumes_a_superseded_refused_fixer(self):
+        class Interrupted(Exception):
+            pass
+
+        lp = self.loop("beta", "beta", ["beta", "alpha", "gamma"])
+        entry = self.cfg["models"]["alpha"]
+        self.cfg["models"]["gamma"].update(provider="c", model=entry["model"])
+        lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
+                        reviewers=["beta"], step="executor", step_round=1,
+                        executor_history=[{"from": "gamma", "to": "beta", "rounds": [1]}])
+        shutil.rmtree(lp.round_dir)
+        lp.round_dir.mkdir()
+
+        def turn(name, mtime, **files):
+            out = lp.round_dir / name
+            out.mkdir()
+            for key, value in files.items():
+                (out / key).write_text(value)
+            os.utime(out, (mtime, mtime))
+
+        turn("executor", 1000, **{"final.md": "## Summary\nwork\n"})
+        turn("fixer", 2000, harness=entry["harness"], model=entry["model"],
+             session_id="gamma-session", **{"final.md": "usage limit reached\n",
+                                            box.PROCESSES: '{"returncode": 1}'})
+        turn("fixer-beta", 3000, harness="claude", model="beta", session_id="beta-session")
+        (lp.round_dir / "donewhen.log").write_text("first failure")
+        task = lp.run_dir / "task.md"
+        task.write_text("---\nrepo: none\nrounds: 1\n---\n# Resume\n\n"
+                        "## Done when\n```bash\nfalse\n```\n")
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+        run_record.save_state(lp.run_dir, lp.state)
+        calls = []
+
+        def entered(cfg, model, body, workspace, out, role, session, *args, **_kw):
+            calls.append((model, out.name, session, body))
+            if len(calls) == 1:
+                turn(out.name, 4000, harness=entry["harness"], model=entry["model"],
+                     session_id="alpha-session", **{"final.md": "## Summary\nfirst fix\n"})
+                return 0, "## Summary\nfirst fix\n", "alpha-session", False
+            raise Interrupted
+
+        with patch.object(gc, "disk_pressure", return_value=False), \
+                patched_on_both(run, staffing, "collect_usage",
+                                return_value=self.providers(a=30, b=10, c=100)), \
+                patch.object(roundloop, "verify_work", return_value=(False, "failure remains")), \
+                patch.object(turns, "call_retrying", side_effect=entered), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                self.assertRaises(Interrupted):
+            run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
+                     prior=run_record.read_state(lp.run_dir))
+
+        self.assertEqual([(m, n, s) for m, n, s, _ in calls],
+                         [("alpha", "fixer-beta-attempt2", None),
+                          ("alpha", "fixer-attempt2", "alpha-session")])
+        self.assertIn("failure remains", calls[1][3])
+        self.assertNotIn("do not start over.", calls[1][3])
 
     def test_resume_self_review_fallback_weighs_earlier_writers(self):
         self.cfg["providers"]["d"] = {}

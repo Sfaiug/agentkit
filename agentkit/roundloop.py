@@ -1076,6 +1076,9 @@ def execute(lp, role, text, name):
     rd = lp.dir(name).parent
     kind, sid = turns.open_turn(rd, name) if rd.is_dir() else (None, None)
     previous = turns.latest_turn(rd, name) if kind else None
+    if previous is not None and previous != turns.latest_worker_turn(rd):
+        # A newer worker attempt already superseded this one, so it is not open to resume.
+        kind, sid, previous = None, None, None
     if kind == "resume" and (getattr(lp, "handed", False)
                              or (previous is not None
                                  and not turns.attempt_matches(previous, lp.cfg, lp.executor))):
