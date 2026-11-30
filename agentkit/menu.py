@@ -6355,6 +6355,38 @@ def machine_hours(name):
     return f"{bars} {' · '.join(short) if short else 'never short'}"
 
 
+def _typical(seconds):
+    """A length of time on a screen (matching own.answers_in's cutoffs): `69 s` below two minutes,
+    `4 min` or `4.2 min` below an hour, `1.5 h` from an hour."""
+    seconds = max(0.0, seconds)
+    if seconds < 119.5:
+        return f"{round(seconds)} s"
+    if seconds < 3597:
+        return f"{seconds / 60:.1f}".removesuffix(".0") + " min"
+    return f"{seconds / 3600:.1f}".removesuffix(".0") + " h"
+
+
+def machine_work(name, now):
+    """`name`'s builds and reviews and test pieces of the last 7 days (history.machine_work),
+    each half `<n> <what>, typically <length>` (the length left off when none is known) or
+    `no <what>`, joined by ` · `."""
+    who = history.machine_name(None if name == machines.HERE else name)
+    work = history.machine_work(now - carried.DAYS * 86400, now).get(who, {})
+
+    def half(key, one, many, none):
+        count, med = work.get(key, (0, None))
+        if not count:
+            return none
+        said = f"{count:,} {one if count == 1 else many}"
+        return (f"{said}, typically {_typical(med)}"
+                if med is not None and math.isfinite(med) else said)
+
+    return " · ".join((
+        half("turns", "build or review", "builds and reviews", "no builds or reviews"),
+        half("pieces", "test piece", "test pieces", "no test pieces"),
+    ))
+
+
 def machine_label(name, names, taken=()):
     """How `config · machines` names `name` among the listed `names`: the part after the last `@`,
     cut at its first `.` where that part begins with a letter, or `name` itself where another row
@@ -6373,7 +6405,7 @@ def machine_label(name, names, taken=()):
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's cap on runs at once (runs_row), the home's with
     how many sessions it carries at once under it (carried.value), another's under its work
-    marks, then its last 24 hours (machine_hours).  Each machine that copies this one
+    marks, then its last 24 hours (machine_hours) and last 7 days (machine_work).  Each machine that copies this one
     (standby.copies) is said on the row of the first listed machine but the home whose last
     reading names its host (machine_value), one machine one row, else under them on a row of its
     own; why they cannot be read under the rows.  One whose record says it takes over ends its
@@ -6485,16 +6517,17 @@ def config_machines(cfg):
     # tick may find this host a listed machine, or no longer one, while the field is open
     here = []
 
-    def home_page(sessions, hours):
+    def home_page(sessions, hours, week):
         def page():
             where, held = config.max_runs_at()
             here[:] = where
             config.load()       # as on Machines' own page
             return [runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
-                    ("sessions at once", sessions, None), ("last 24 hours", hours, None)], ""
+                    ("sessions at once", sessions, None), ("last 24 hours", hours, None),
+                    ("last 7 days", week, None)], ""
         return page
 
-    def work_page(name):
+    def work_page(name, week):
         def flip(word):
             before = copy.deepcopy(cfg)
             work = machines.work(name, cfg)
@@ -6516,7 +6549,8 @@ def config_machines(cfg):
                        ("mark", lambda word=word: flip(word)))
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
                     runs_row(("machines", name), cap),
-                    ("last 24 hours", machine_hours(name), None), *home_rows(name)], ""
+                    ("last 24 hours", machine_hours(name), None),
+                    ("last 7 days", week, None), *home_rows(name)], ""
         return page
 
     def stand_in_opens(host):
@@ -6532,9 +6566,11 @@ def config_machines(cfg):
     def opens(name, label):
         def open_page(draw):
             # the history and readings read once as the page opens, as `Limits` reads it
+            now = time.time()
+            week = machine_work(name, now)
             config_page(f"machines · {label}",
-                        home_page(carried.value(time.time()), machine_hours(name))
-                        if name == machines.HERE else work_page(name))
+                        home_page(carried.value(now), machine_hours(name), week)
+                        if name == machines.HERE else work_page(name, week))
             return ""
         return open_page
 

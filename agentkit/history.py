@@ -1623,6 +1623,84 @@ def slot_waits(since, until):
         return []
 
 
+def machine_name(name=None):
+    """The machine name `turn_usage` and `checks` record: `name`, or this host's own."""
+    return name or socket.gethostname()
+
+
+def machine_work(since, until):
+    """For each machine's `last 7 days` row (menu.machine_work): `{machine: {'turns': (count,
+    median_seconds), 'pieces': (count, median_seconds)}}` over `[since, until)`.  Turns come from
+    `turn_usage` grouped by turn (latest `at` in range, length latest `at` less earliest `began`,
+    no `began` counted without a length); pieces from finished `AK_SHARD=` rows of `checks` whose
+    `started_at` is in range and whose `exit` is none of `helper`'s own failures.  A missing
+    table or column leaves that half empty, and any read error gives `{}`."""
+    from . import helper
+    turns, pieces = {}, {}
+    try:
+        if not (math.isfinite(since) and math.isfinite(until) and since < until):
+            return {}
+        with _LOCK:
+            connection = _connect(readonly=True)
+            try:
+                cols = lambda table: {
+                    row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                if {"turn", "machine", "began", "at"} <= cols("turn_usage"):
+                    num = lambda col: f"CASE WHEN typeof({col}) IN ('integer', 'real') THEN {col} END"
+                    for who, began, ended in connection.execute(
+                        f"SELECT machine, MIN({num('began')}), MAX({num('at')}) FROM turn_usage "
+                        "WHERE typeof(machine) = 'text' AND machine <> '' "
+                        "GROUP BY machine, COALESCE(NULLIF(turn, ''), rowid) "
+                        f"HAVING MAX({num('at')}) >= ? AND MAX({num('at')}) < ?",
+                        (since, until)):
+                        if not math.isfinite(ended):
+                            continue
+                        entry = turns.setdefault(who, [0, []])
+                        entry[0] += 1
+                        if isinstance(began, (int, float)) and math.isfinite(began):
+                            if math.isfinite(length := ended - began):
+                                entry[1].append(length)
+                if {"place", "command", "exit", "started_at", "finished_at"} <= cols("checks"):
+                    failed = (*helper.GONE, helper.FULL)
+                    marks = ",".join("?" * len(failed))
+                    for who, started, finished in connection.execute(
+                        "SELECT place, started_at, finished_at FROM checks "
+                        "WHERE typeof(place) = 'text' AND place <> '' "
+                        "AND command GLOB 'AK_SHARD=*' "
+                        "AND typeof(started_at) IN ('integer', 'real') "
+                        "AND typeof(finished_at) IN ('integer', 'real') "
+                        "AND started_at >= ? AND started_at < ? "
+                        f"AND typeof(exit) = 'integer' AND exit NOT IN ({marks})",
+                        (since, until, *failed)):
+                        if not (math.isfinite(started) and math.isfinite(finished)):
+                            continue
+                        entry = pieces.setdefault(who, [0, []])
+                        entry[0] += 1
+                        if math.isfinite(length := finished - started):
+                            entry[1].append(length)
+            finally:
+                connection.close()
+    except Exception:
+        return {}
+
+    def middle(values):
+        # halving before adding avoids float overflow when two large lengths average
+        if not values:
+            return None
+        ordered = sorted(values)
+        mid = len(ordered) // 2
+        return ordered[mid] if len(ordered) % 2 else ordered[mid - 1] / 2 + ordered[mid] / 2
+
+    return {
+        who: {
+            "turns": (t[0], middle(t[1])),
+            "pieces": (p[0], middle(p[1])),
+        }
+        for who in turns.keys() | pieces.keys()
+        for t, p in ((turns.get(who, (0, ())), pieces.get(who, (0, ()))),)
+    }
+
+
 def first_review_sizes():
     """For `Limits`' line limits, the words under each (menu.lines_said): of the runs REAL_WORK
     counts that ended with a verdict on the work (`record.JUDGED`), (builds, own pull requests),
