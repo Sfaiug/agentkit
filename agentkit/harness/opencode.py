@@ -405,6 +405,26 @@ def running(record, cwd, conversation):
         return None
 
 
+def last_request(record, cwd, conversation):
+    """When the last model step (`assistant`) of that conversation began (`time_created`, in
+    seconds), where no `user` row stands after it, or None where it has none or the database
+    cannot be read."""
+    # A long turn whose login was parked while it ran is "judged by when its last request was
+    # sent" ("Keep building", owner, 22 Nov 2026), and every harness works the same way:
+    # "All should work the same way with ak." (owner, 26 Nov 2026).  OpenCode writes one
+    # `assistant` row into `session_message` of opencode.db as each model step begins,
+    # `time_created` in milliseconds (read on 2.4.2, 30 Nov 2026, a turn of one tool call:
+    # `user` at 0 ms, `assistant` at 45 ms updated at 22 465 ms when the step ended, `assistant`
+    # at 22 490 ms, `idle` at 25 805 ms).
+    from . import rows, seconds
+    if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
+        return None
+    found = rows(database(), "SELECT type, time_created FROM session_message"
+                 " WHERE session_id = ? AND type IN ('user', 'assistant')"
+                 " ORDER BY seq DESC LIMIT 1", conversation)
+    return seconds(found[0][1]) if found and found[0][0] == "assistant" else None
+
+
 def error(record, cwd, conversation):
     """The error OpenCode recorded as the end of that session's last turn, "" where the turn
     ended otherwise or a prompt came after it, None where opencode.db holds none of the session.
