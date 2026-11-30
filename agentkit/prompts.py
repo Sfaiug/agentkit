@@ -83,7 +83,7 @@ def base_proof_line(state):
     return ""
 
 
-def review_files(run_dir, rnd):
+def review_files(round_dir):
     """Every reviewer answer one round left, oldest first; the last is the one it recorded.
 
     A round writes under `reviewer`, `reviewer-attemptN` when an unfinished review resumed,
@@ -91,7 +91,7 @@ def review_files(run_dir, rnd):
     any of those when the harness died on the provider rather than on the diff.
     """
     found = []
-    for directory in Path(run_dir).joinpath(f"round-{rnd}").glob("reviewer*"):
+    for directory in Path(round_dir).glob("reviewer*"):
         try:
             path = directory / hand_in.REPORT
             if not path.exists():
@@ -174,7 +174,7 @@ def saved_findings(run_dir, state):
         return named
     for rnd in (range(len(state.get("round_summaries") or []), 0, -1)
                 if tail and run_dir is not None else ()):
-        for path in reversed(review_files(run_dir, rnd)):
+        for path in reversed(review_files(Path(run_dir) / f"round-{rnd}")):
             whole = turns.read_answer(path)
             if whole is not None and whole.strip().endswith(tail):
                 return whole

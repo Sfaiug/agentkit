@@ -34,7 +34,7 @@ from .deliver import (LANDING_COUNTS, PUSH_RIGHTS, checks, gh_json, github_body,
     push, require_review_pass, rights, wait_checks)
 from .roundloop import execute, final_check, integrate, review, rounds
 from .roundloop import (Loop, check_fix_on_tip, note, pin_checkout, pinned_head,
-    restore_review_checkout, rules_check, verify_work)
+    restore_review_checkout, round_continuation, rules_check, verify_work)
 from .handback import (announce, announce_safely, clear_delivery, join_session_project,
     launch_line, printed_at_launch, reap, record_result, redress_seat, settle_delivered_line, stamp_origin,
     start_followups, task_project, write_result)
@@ -51,7 +51,7 @@ from .transitions import (change_budget, change_on, replacement_refusal,
 from .prompts import (HANDOVER, done_when_block, fix_body, fixer_words, overridden_section,
     placed, plan_context, saved_findings, without_followups)
 from .turns import (Blocked, Dead, Exhausted, Killed, NotNeeded, QuotaDry, _scope_units,
-    answered, finished_answer, scope_is_real,
+    answered, scope_is_real,
     shell_foreground_note, stop_run_tree)
 from .gitcall import (Stopped, TOOL_CAP, _RUN_CONTEXT, commit_identity,
     default_base, exclude_junk, fetch, git, git_out, log_is_stdout, logger, make_worktree, origin_default, repo_line, repo_rules, round_commands, run_depth, say,
@@ -416,16 +416,16 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                 if reviewer is not None and same_model(cfg, executor, reviewer):
                     # A saved self-review steps aside when a better pair is ready: its own
                     # model reviews only as the last choice, never while another pair runs.
-                    # Once the round's executor has answered, only the reviewer moves: the
-                    # work is already its author's, and handing it over would record the
-                    # review against a model that never ran it.
+                    # Once the round has no builder turn left to run (`reviewer`, `done-when`,
+                    # or a saved `review_pending`), only the reviewer moves: the work is
+                    # already its author's, and handing it over would record the review
+                    # against a model that never ran it.
                     answered = bool(state.get("review_pending"))
                     if not answered:
                         try:
                             nxt = len(state.get("round_summaries") or []) + 1
                             rd = Path(run_dir) / f"round-{nxt}"
-                            answered = (finished_answer(rd, "executor") is not None or
-                                        finished_answer(rd, "fixer") is not None)
+                            answered = round_continuation(state, rd) in ("reviewer", "done-when")
                         except (OSError, ValueError, TypeError, AttributeError):
                             answered = False
                     try:
@@ -2686,7 +2686,7 @@ def fix_own_pr(cfg, run_dir, url, state, opts, log):
         # what it left; one the host cut off is resumed by execute on the checkout as it
         # left it, under its own name; none yet starts from the reviewed head
         turned = turns.latest_worker_turn(lp.round_dir, turn) is not None
-        name = turns.open_worker(lp, turn)[0]
+        name = turns.open_worker(lp.round_dir, turn)[0]
         if not (turned and name is None):
             if not turned and head != reviewed:
                 git(lp.wt, "reset", "--hard", reviewed)     # the line left the checkout elsewhere

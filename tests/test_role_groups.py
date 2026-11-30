@@ -4,12 +4,13 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 import os
+import shutil
 import unittest
 from unittest.mock import patch
 
 import test_worker_list as fixtures
 from fixtures.hand_in import smoke, submitting
-from agentkit import (config, gate, gc, gitcall, matrix, nightly, run, staffing, status,
+from agentkit import (box, config, gate, gc, gitcall, matrix, nightly, run, staffing, status,
                       transitions, turns, usage, watch)
 from agentkit import record as run_record
 
@@ -511,6 +512,61 @@ class RoleGroups(unittest.TestCase):
             state = run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
                              prior=dict(lp.state))
         self.assertEqual((state["executor"], state["reviewer"]), ("beta", "beta"))
+
+    def test_resume_self_review_reads_its_round_as_continuation_does(self):
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+
+        def resumed(setup):
+            lp = self.loop("beta", "beta", ["beta", "alpha"])
+            lp.state["reviewers"] = ["beta"]
+            lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None)
+            shutil.rmtree(lp.round_dir)
+            lp.round_dir.mkdir()
+            setup(lp.round_dir)
+            task = lp.run_dir / "task.md"
+            task.write_text("---\nrepo: none\nrounds: 1\n---\n# Resume\n\n"
+                            "## Done when\n```bash\ntrue\n```\n")
+            with patch.object(run, "rounds"), \
+                    patch.object(gc, "disk_pressure", return_value=False), \
+                    patched_on_both(run, staffing, "collect_usage",
+                                    return_value=self.providers(a=30, b=10, c=0)), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                run_record.save_state(lp.run_dir, lp.state)
+                state = run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
+                                 prior=dict(lp.state))
+            return state["executor"], state["reviewer"]
+
+        def refusal_beside_open_handover(rd):
+            refused = rd / "executor"
+            refused.mkdir()
+            (refused / "final.md").write_text("usage limit reached\n")
+            (refused / box.PROCESSES).write_text(json.dumps({"returncode": 1}))
+            (refused / "harness").write_text("claude\n")
+            opened = rd / "executor-beta"
+            opened.mkdir()
+            (opened / "session_id").write_text("beta-session\n")
+            os.utime(refused, (1000, 1000))
+            os.utime(opened, (2000, 2000))
+
+        def answered_handover_alone(rd):
+            answered = rd / "executor-beta"
+            answered.mkdir()
+            (answered / "final.md").write_text("## Summary\nwork\n")
+
+        def answered_executor_beside_open_fixer(rd):
+            answered = rd / "executor"
+            answered.mkdir()
+            (answered / "final.md").write_text("## Summary\nwork\n")
+            opened = rd / "fixer"
+            opened.mkdir()
+            (opened / "session_id").write_text("beta-session\n")
+            os.utime(answered, (1000, 1000))
+            os.utime(opened, (2000, 2000))
+
+        self.assertEqual(resumed(refusal_beside_open_handover), ("alpha", "beta"))
+        self.assertEqual(resumed(answered_handover_alone), ("beta", "beta"))
+        self.assertEqual(resumed(answered_executor_beside_open_fixer), ("alpha", "beta"))
 
     def test_resume_self_review_fallback_weighs_earlier_writers(self):
         self.cfg["providers"]["d"] = {}
