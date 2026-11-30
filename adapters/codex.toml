@@ -157,6 +157,22 @@ lines = 8
 rows = '^  Approaching rate limits\n(?:  \S.+\n)?(?=(?:› |  )1\. )(?:(?:› |  )\d+\. .+\n(?:   +\S.*\n)*)*?(?:› |  )\d+\. Keep current model\n(?:(?:› |  )\d+\. .+\n(?:   +\S.*\n)*)*  (?:enter select · esc back|Press enter to confirm or esc to go back)\Z'
 answer = "Escape"
 
+# The `Request increase?` dialog Codex draws in its composer's place on a workspace member's
+# spend-cap or credit-limit refusal (0.172.0, 30 Nov 2026; 120 cols one question row, 80 cols
+# two): ahead of `asking.chooser` and `draft.picker`, which otherwise read it as an owner's
+# draft and leave the refusal unsettled.  Esc, Enter and `n` each closed it with no request
+# sent and nothing changed; `y` sent `POST .../send_add_credits_nudge_email` to the workspace
+# owner.  `answer = "Escape"` (`watch.dismiss`) also types nothing into the composer if the
+# dialog has gone meanwhile.  The owner, 19 Nov 2026: "Should always pick stop and wait for
+# limit to reset"; 26 Nov 2026: "I want you to also apply to every other harness. All should
+# work the same way with ak."
+[[rule]]
+id = "asking.increase"
+state = "asking"
+lines = 6
+rows = '^  Usage limit reached\n  Request a limit increase from your owner.*(?:\n  .*)?increase\?\n(?:› |  )1\. Yes \(y\)\n(?:› |  )2\. No \(default\) \(n\)\n  enter select · esc back\Z'
+answer = "Escape"
+
 # Every screen Codex stops on and waits -- the directory-trust prompt, the hook review, a
 # permission request -- is the same numbered chooser, so one rule covers them: the selected
 # option, a second option, and the key hint, in the last few lines with the hint newest.
