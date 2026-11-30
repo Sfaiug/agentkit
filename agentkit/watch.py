@@ -5704,22 +5704,14 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             or seat_closed_by_owner(name)):
         return False
     live = seat_read(name)
-    keeps = orch.harness_plugin(harness).keeps_errors
     failed_fact = failed_at = failed_prompt = None
-    if not keeps:
-        # A harness keeping no error record (seen 28 Nov 2026, a 1.4.25 harness whose refusal
-        # wraps over five rows on screen) hands its failed turn's words to its `failed` hook
-        # fact.  Read once for this pass: a fact or prompt written later belongs to the next
-        # pass.  The owner, 19 Nov 2026: "Obvisouly the account should switch if another has
-        # usage remaining. This should happen as fast as possible."; 26 Nov 2026: "All should
-        # work the same way with ak."
+
+    def failed_turn():
         failed = marked_events(harness, "failed")
         fact = hook_facts(name) if failed else {}
         _, event, _, when = hook_state(harness, fact) if failed else (None, "", "", None)
         words = str(fact.get("text") or "").strip() if event in failed else ""
-        failed_prompt = prompted_at(name)
-        if words and failed_prompt <= when:
-            failed_fact, failed_at = words, when
+        return words, when, prompted_at(name)
 
     def moved_failed(standing, line=...):
         # Its resumed transcript may still show the previous account's refusal while the move's
@@ -5737,20 +5729,18 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if not (isinstance(standing, dict) and standing.get("account")):
             return True
         mark_at = _stamp(standing.get("at"))
-        if not keeps:
+        if not orch.harness_plugin(harness).keeps_errors:
             # A harness keeping no error record has no record that could still hold the previous
             # login's refusal: the `failed` fact is this turn's own, and `failure` reads its
-            # words as the error.  The owner, 19 Nov 2026: "Obvisouly the account should switch
-            # if another has usage remaining. This should happen as fast as possible."; 26 Nov
-            # 2026: "All should work the same way with ak."
-            return bool(failed_fact and mark_at is not None and failed_prompt > 0
-                        and mark_at < failed_prompt < failed_at
-                        and (line is ... or line == failed_fact))
-        failed = marked_events(harness, "failed")
-        fact = hook_facts(name) if failed else {}
-        _, event, _, when = hook_state(harness, fact) if failed else (None, "", "", None)
-        words = str(fact.get("text") or "").strip() if event in failed else ""
-        prompt = prompted_at(name)
+            # words as the error, so rechecks stand on this pass's reading.  The owner, 19 Nov
+            # 2026: "Obvisouly the account should switch if another has usage remaining. This
+            # should happen as fast as possible."; 26 Nov 2026: "All should work the same way
+            # with ak."
+            words, when, prompt = ((failed_fact, failed_at, failed_prompt)
+                                   if line is not ... else failed_turn())
+            return bool(words and mark_at is not None and prompt > 0
+                        and mark_at < prompt < when and (line is ... or line == words))
+        words, when, prompt = failed_turn()
         return bool(words and mark_at is not None and prompt > 0 and mark_at < prompt < when
                     and recorded_error(harness, name, words=True) == words
                     and (line is ... or recorded_error(harness, name) == line))
@@ -5824,6 +5814,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # one, for any login with room.
         return between(lambda a: not spent(a))
 
+    if not orch.harness_plugin(harness).keeps_errors:
+        # A harness keeping no error record (seen 28 Nov 2026, a 1.4.25 harness whose refusal
+        # wraps over five rows on screen) hands its failed turn's words to its `failed` hook
+        # fact.  Read once for this pass: a fact written later belongs to the next pass.
+        # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
+        # remaining. This should happen as fast as possible."; 26 Nov 2026: "All should work
+        # the same way with ak."
+        words, when, prompt = failed_turn()
+        if words and prompt <= when:
+            failed_fact, failed_at, failed_prompt = words, when, prompt
+
     def failure(pane):
         """The error the seat's last turn ended on, its kind, and what starts it again."""
         lines = content_lines(harness, pane_tail(pane))
@@ -5865,7 +5866,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # home below still applies, and starts no turn.
     observed = live.get("usage_refusal") or {}
     if (observed.get("handled") and observed["at"] < (
-            prompted_at(name) if keeps else failed_prompt) < (
+            failed_prompt if failed_fact else prompted_at(name)) < (
             _stamp(live.get("hooked_at")) or 0) and not _turn_in_flight(harness, live)[0]):
         # A provider refuses every turn of a spent model in the same words, so the words do not
         # make a refusal the one acted on: a prompt went in since, and its turn is over too --
