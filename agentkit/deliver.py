@@ -31,12 +31,6 @@ CHECKS_POLL = 10
 PR_URL = re.compile(r"https://\S+?/pull/\d+")
 
 
-# what a landing wrote under a commit that a branch carries again (picked from a target, or
-# replayed): an older ak's lane of looks alone wrote a trailer of its own, and no message ak
-# writes repeats either.  A landing's line holds its tree's full name alone, sha1's 40 hex digits
-# or sha256's 64: any other line under these names is its author's prose, which this leaves
-LANDED_TRAILERS = re.compile(
-    r"(?m)^(?:Suite-Passed-Tree|Looks-Alone-Tree): (?:[0-9a-f]{40}|[0-9a-f]{64})$\n?")
 PUSH_RIGHTS = ("ADMIN", "MAINTAIN", "WRITE")
 FORK_REMOTE = "fork"            # the remote a run adds for its fork; `origin` stays the upstream
 CLASSIC_CHECKS_QUERY = (
@@ -53,7 +47,7 @@ def push(lp):
         # Rebase merges preserve the branch's messages, ignoring a merge commit body.
         # Change only the message: staged or untracked files cannot become checked code.
         old = gitcall.git(lp.wt, "show", "-s", "--format=%B", head)
-        message = LANDED_TRAILERS.sub("", old).rstrip()
+        message = without_landed_trailers(lp, old).rstrip()
         body = merge_body(lp, head)
         if body:
             message = add_suite_trailer(lp, message, body[-1])
@@ -473,12 +467,39 @@ def fork_and_pr(lp, target_branch, upstream_repo, permission):
     return roundloop.note(lp, "waiting for the maintainer")
 
 
-def add_suite_trailer(lp, message, trailer):
-    # Keep existing attribution in the trailer block Git and GitHub recognize.
+def interpret_trailers(lp, message, *args):
     path = lp.run_dir / "merge-body.txt"
     path.write_text(message)
-    return gitcall.git(lp.wt, "interpret-trailers", "--no-divider", "--where", "end",
-               "--if-exists", "replace", "--trailer", trailer, str(path))
+    return gitcall.git(lp.wt, "interpret-trailers", "--no-divider", *args, str(path))
+
+
+def add_suite_trailer(lp, message, trailer):
+    # Keep existing attribution in the trailer block Git and GitHub recognize.
+    return interpret_trailers(lp, message, "--where", "end", "--if-exists", "replace",
+                              "--trailer", trailer)
+
+
+# A landing's trailer: its tree's full name, sha1's 40 hex digits or sha256's 64, under a name
+# such a trailer has had (an older ak's lane of looks alone wrote one of its own).  Git reads one
+# in either case, with blanks or a fold at its colon, and with a carriage return at its end.
+LANDED_TRAILER = re.compile(r"(?im)^(?:Suite-Passed-Tree|Looks-Alone-Tree)[ \t]*:\s*"
+                            r"(?:[0-9a-f]{40}|[0-9a-f]{64})[ \t\r]*$\n?")
+
+
+def without_landed_trailers(lp, message):
+    """`message` without the trailers a landing wrote under a commit that a branch carries again
+    (picked from a target, or replayed): no message ak writes repeats them.  A block of lines
+    loses its LANDED_TRAILER lines where git reads one in it.  Git says what a trailer is: a
+    line like one where git reads none, in a fence say, is its author's, and stays."""
+    blocks = re.split(r"(\n(?:[ \t\r]*\n)+)", message)    # each block, then the blank lines under it
+    for at in range(0, len(blocks), 2):
+        # read under a blank line, as below a title: git reads no trailers in a message's first block
+        if LANDED_TRAILER.search(blocks[at]) and LANDED_TRAILER.search(
+                interpret_trailers(lp, "\n" + blocks[at], "--parse")):
+            blocks[at] = LANDED_TRAILER.sub("", blocks[at]).rstrip("\n")
+            if at and not blocks[at]:
+                blocks[at - 1] = ""     # a block left empty takes the blank lines above it along
+    return "".join(blocks)
 
 
 def merge_body(lp, head, url=None):
@@ -516,7 +537,7 @@ def merge_body(lp, head, url=None):
                 lp.log(f"WARN could not read the merge commit body for {url}: "
                        f"{why or 'GitHub returned no body text'}; merging without suite trailer")
                 return []
-            body = add_suite_trailer(lp, LANDED_TRAILERS.sub("", default), body)
+            body = add_suite_trailer(lp, without_landed_trailers(lp, default), body)
         return ["--body", body]
     return []
 
