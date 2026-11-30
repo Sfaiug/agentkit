@@ -1,14 +1,13 @@
 """One probe proves on a seat that ak's longest line is sent and its turn reads as working.
 
-Runs `tests/probe_seat.py` in an answer-key Home against fake seats, covering the happy path,
-broken composer (step 2, no Enter), never working (step 3), step 1/4 timeouts, setup/adapter/send
-errors, and shorter adapter cutoffs.
+Runs `tests/probe_seat.py` in an answer-key Home against fake seats, covering the happy path with
+a second line typed on the working screen, broken composers (steps 2 and 4, no Enter), never
+working (step 3), step 1/5 timeouts, setup/adapter/send errors, and shorter adapter cutoffs.
 """
 
 from pathlib import Path
 import sys
 import threading
-import time
 import tomllib
 import unittest
 
@@ -51,27 +50,42 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             self.assertIn(token, line)
         self.assertFalse("\n" in line or "\r" in line, repr(line))
 
-    def test_seat_takes_line_works_and_returns_to_prompt(self):
-        with Home(tmux_log=True) as home:
+    def assertSecondLine(self, line, length):
+        self.assertEqual(len(line), length)
+        self.assertIn("OK and nothing else", line)
+        self.assertFalse("sleep" in line or "\n" in line or "\r" in line, repr(line))
+
+    def test_a_second_line_is_typed_while_the_turn_runs(self):
+        with self.subTest("seat takes both lines"), Home() as home:
             seat = Seat(home, "acme", screen=PROMPT)
-            captures = lambda: sum("capture-pane" in call for call in home.calls("tmux"))
 
-            def drive(thread):
-                lines = seat.wait_lines(1)
+            def drive(_thread):
+                seat.wait_lines(1)
+                before = seat.typed()
                 seat.show(WORKING)
-                # Captures logged after _settle() read WORKING; at most one is _wait_sent and
-                # the next is step 3, so a third means step 3 passed and step 4 is polling.
-                target, deadline = captures() + 3, time.monotonic() + 30
-                while captures() < target and thread.is_alive():
-                    self.assertLess(time.monotonic(), deadline, "probe stopped capturing")
-                    time.sleep(0.05)
+                lines = seat.wait_lines(2)
                 seat.show(PROMPT)
-                return lines
+                return before, lines
 
-            done, lines = self.drive_probe(home, "acme", 30, drive)
-            self.assertEqual((done.code, len(lines)), (0, 1), done.out + done.err)
+            done, (before, lines) = self.drive_probe(home, "acme", 30, drive)
+            self.assertEqual((done.code, len(lines)), (0, 2), done.out + done.err)
             self.assertProbeLine(lines[0], longest())
-            self.assertEqual(seat.typed(), lines[0] + "\r")
+            self.assertSecondLine(lines[1], longest())
+            self.assertEqual(before, lines[0] + "\r")
+            self.assertEqual(seat.typed(), before + lines[1] + "\r")
+
+        with self.subTest("composer never shows the second line"), Home() as home:
+            seat = Seat(home, "acme", screen=PROMPT)
+            # `›` opens a composer row for watch, while akpane.py draws a draft only after `❯`.
+            blind = (TESTS / "fixtures" / WORKING).read_text(encoding="utf-8").replace("❯", "›")
+            done, _ = self.drive_probe(home, "acme", 30,
+                                       lambda _t: (seat.wait_lines(1), seat.show(blind)))
+            lines = seat.lines()
+            self.assertEqual((done.code, len(lines)), (1, 1), done.out + done.err)
+            self.assertIn("step 4:", done.err)
+            self.assertIn("Baking…", done.err)
+            self.assertProbeLine(lines[0], longest())
+            self.assertSecondLine(seat.typed().removeprefix(lines[0] + "\r"), longest())
 
     def test_composer_never_reads_as_line_fails_step_2_without_enter(self):
         with Home() as home:
@@ -92,7 +106,7 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             self.assertIn("bypass permissions", done.err)
             self.assertProbeLine(seat.lines()[0], longest())
 
-    def test_seat_never_at_prompt_fails_step_1_and_never_returning_fails_step_4(self):
+    def test_seat_never_at_prompt_fails_step_1_and_never_returning_fails_step_5(self):
         with Home() as home:
             seat = Seat(home, "acme", screen=WORKING)
             done = home.run(sys.executable, str(PROBE), "acme", "--wait", "0")
@@ -103,7 +117,7 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
             seat = Seat(home, "acme", screen=PROMPT)
             done, _ = self.drive_probe(home, "acme", 4, lambda _t: (seat.wait_lines(1), seat.show(WORKING)))
             self.assertEqual(done.code, 1, done.out + done.err)
-            self.assertIn("step 4:", done.err)
+            self.assertIn("step 5:", done.err)
             self.assertIn("Baking…", done.err)
 
     def test_setup_adapter_and_send_errors_report_step_and_screen_rows(self):
