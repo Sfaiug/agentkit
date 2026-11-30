@@ -14,7 +14,8 @@
 // harness (adapters/opencode.toml maps the names to states):
 //   session.inbox.enqueued where the item is a user message -> UserPromptSubmit, with its text
 //     and the session it went into, for the seat to follow (opencode.py `follow`)
-//   session.execution.succeeded                           -> Stop, with the session id and
+//   session.execution.succeeded                           -> Stop, with the session id, the
+//     turn's last `session.text.ended` text as `last_assistant_message` when non-blank, and
 //     the background work the harness records for it still running; none for a subagent's
 //     session (`recorded`)
 //   session.execution.failed                              -> StopFailure, with the same
@@ -188,11 +189,23 @@ function recorded(stop) {
   }
 }
 
-// The fact one harness event becomes, or null when the seat does not report it.
-export function seatFact(event) {
+// The fact one harness event becomes, or null when the seat does not report it.  With a `said`
+// map (one per setup, keyed by sessionID), the plugin remembers each session's last
+// `session.text.ended` text from `session.execution.started` to its end (dropped on start and
+// on succeeded, failed or interrupted) so `Stop` carries `last_assistant_message` for
+// `turn_end.unpark` (OpenCode 2.4.2, 30 Nov 2026).  The owner, 20 Nov 2026, asked whether ak
+// should un-park an account as soon as a session finishes a turn on it: "Yes, build it";
+// 26 Nov 2026: "All should work the same way with ak."
+export function seatFact(event, said) {
   if (event === null || typeof event !== "object") return null;
   const data = event.data;
   if (data === null || typeof data !== "object") return null;
+  if (said && typeof data.sessionID === "string") {
+    if (event.type === "session.execution.started") said.delete(data.sessionID);
+    else if (event.type === "session.text.ended" && typeof data.text === "string") {
+      said.set(data.sessionID, data.text);
+    }
+  }
   if (event.type === "session.inbox.enqueued"
     && data.item !== null && typeof data.item === "object"
     && data.item.type === "user"
@@ -212,7 +225,15 @@ export function seatFact(event) {
     "session.execution.interrupted": "Interrupt",
   }[event.type];
   if (end && typeof data.sessionID === "string") {
-    return { hook_event_name: end, session_id: data.sessionID };
+    const answer = said?.get(data.sessionID);
+    said?.delete(data.sessionID);
+    // Reject every Unicode/Python whitespace (e.g. U+0085 NEL, missed by `.trim()`), and replace
+    // lone UTF-16 surrogates so JSON.stringify never emits invalid escapes that jq rejects.
+    return end === "Stop" && typeof answer === "string"
+      && /[^\p{White_Space}\u001c-\u001f\ufeff]/u.test(answer)
+      ? { hook_event_name: end, session_id: data.sessionID,
+        last_assistant_message: answer.toWellFormed() }
+      : { hook_event_name: end, session_id: data.sessionID };
   }
   if (event.type === "permission.asked" && typeof data.action === "string") {
     const resources = Array.isArray(data.resources)
@@ -257,6 +278,7 @@ export default {
         } })))
       .catch(() => null);
     const syncTitle = titleSync(ctx);
+    const said = new Map();
     const timer = setInterval(syncTitle, 1000);
     timer.unref();
     void syncTitle();
@@ -267,7 +289,7 @@ export default {
             // Generated and owner titles use this same event in 2.0.14. Both give way
             // to ak's name; neither is evidence that the owner renamed the seat.
             if (event.type === "session.renamed") void syncTitle(true);
-            const fact = seatFact(event);
+            const fact = seatFact(event, said);
             const sent = fact?.hook_event_name === "Stop" || fact?.hook_event_name === "StopFailure"
               ? recorded(fact) : fact;
             if (sent) send(sent);
