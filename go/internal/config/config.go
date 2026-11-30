@@ -310,6 +310,11 @@ func hasTables(root *table) bool {
 // harnessName is a name that is one path component, as a harness's or an account's is.
 var harnessName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+// retryOrAttempt is a model's name a turn's folder (`executor-<model>`) would read as a retry or a
+// later attempt under (loop's roleBase, lastAttempt and latestTurn), Python's
+// config.RETRY_OR_ATTEMPT: validate refuses the name and shortName makes none.
+var retryOrAttempt = regexp.MustCompile(`(^|-)(retry|attempt[0-9]+$)`)
+
 func stringList(value any, nonempty bool) bool {
 	list, ok := value.([]any)
 	if !ok || (nonempty && len(list) == 0) {
@@ -345,6 +350,13 @@ func validate(root *table) error {
 	}
 	if len(names) == 0 {
 		return fmt.Errorf("no [models.*] entry names a provider with a [providers.*] table")
+	}
+	// each table of [models], offered or not, as adding its provider's table offers one that was not;
+	// quoted, as a key may hold a line break
+	for _, name := range models.keys {
+		if _, entry := models.values[name].(*table); entry && retryOrAttempt.MatchString(name) {
+			return fmt.Errorf("[models.%s] needs another name: a name may not start with 'retry' or hold '-retry', nor be 'attempt<n>' or end in '-attempt<n>'", commandhelp.Quote(name))
+		}
 	}
 	for _, name := range providers.keys {
 		if entry, ok := providers.values[name].(*table); ok && entry.values["mode"] == "free" && !named[name] {

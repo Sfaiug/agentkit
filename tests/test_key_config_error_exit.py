@@ -10,6 +10,7 @@ reads the config, so its stdout is left unpinned.  Black-box: the program `AK_BI
 from outside through tests/fixtures/akbin.py, and this test fails against `/bin/false`.
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -74,6 +75,11 @@ class ConfigErrorExit(unittest.TestCase):
         cls.addClassCleanup(cls.home.close)
         cls.home.write("task.md", TASK)
         cls.config = cls.home.path / ".agentkit" / "config.toml"
+        # a HOME's first `worker` or `run` makes ak's folders before it reads the config: made
+        # here, so a test run alone finds HOME as one run after another does
+        cls.config.write_text(REFUSED["defaults only"][0])
+        for command in COMMANDS:
+            cls.home.ak(*command)
 
     def refused(self, data, check):
         """Run each command against a config holding `data`, and `check` its stderr once it has
@@ -94,6 +100,17 @@ class ConfigErrorExit(unittest.TestCase):
         for case, (text, reason) in REFUSED.items():
             with self.subTest(case):
                 self.refused(text.encode(),
+                             lambda prefix, err: self.assertEqual(err, f"{prefix}{reason}\n"))
+
+    def test_a_model_named_as_a_turns_retry_or_attempt_folder_is_refused(self):
+        table = MODELS[:MODELS.index("[providers.acme]")]
+        # the last is a quoted key holding a line break, which the one line shows escaped
+        for name in ("beta-retry", "retry1", "beta-attempt2", "attempt2", "beta\n-retry"):
+            named = table.replace("[models.beta]", f"[models.{json.dumps(name)}]")
+            reason = (f"[models.{name!r}] needs another name: a name may not start with "
+                      "'retry' or hold '-retry', nor be 'attempt<n>' or end in '-attempt<n>'")
+            with self.subTest(name):
+                self.refused((BASE + named).encode(),
                              lambda prefix, err: self.assertEqual(err, f"{prefix}{reason}\n"))
 
     def test_a_file_that_is_not_toml_is_one_line_after_the_file(self):

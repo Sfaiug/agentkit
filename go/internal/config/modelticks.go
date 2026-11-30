@@ -242,7 +242,7 @@ var modelWords = regexp.MustCompile(`[a-z0-9]+`)
 func (t *ModelTicks) shortName(models *table, label string) string {
 	words := []string{}
 	for _, word := range modelWords.FindAllString(strings.ToLower(strings.ReplaceAll(label, "'", "")), -1) {
-		if !strings.ContainsAny(word, "0123456789") && !slices.Contains(words, word) {
+		if !strings.ContainsAny(word, "0123456789") && !retryOrAttempt.MatchString(word) && !slices.Contains(words, word) {
 			words = append(words, word)
 		}
 	}

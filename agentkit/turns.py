@@ -146,7 +146,7 @@ def free_dir(lp, name):
 
 def role_base(dirname):
     """The role directory name without an `-attemptN` suffix."""
-    match = re.fullmatch(r"(.+)-attempt(\d+)", dirname)
+    match = re.fullmatch(r"(.+)-attempt([0-9]+)", dirname)
     return match.group(1) if match else dirname
 
 
@@ -160,7 +160,8 @@ def attempt_dirs(round_dir, name):
         if not path.is_dir():
             continue
         suffix = path.name[len(name) + len("-attempt"):]
-        if suffix.isdigit():
+        # 0 to 9 alone, as role_base reads it: isdigit takes a `²`, which int refuses
+        if suffix.isascii() and suffix.isdigit():
             found.append((int(suffix), path))
     found.sort()
     return [path for _, path in found]

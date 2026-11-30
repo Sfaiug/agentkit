@@ -68,6 +68,10 @@ def tilde(path):
 JOB_DIR_ENV = "AGENTKIT_JOB_DIR"  # the `ak run --bg` job child this receipt belongs to
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*$")
 HARNESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # a harness name is one path component
+# A turn's folder carries its model's name (`executor-<model>`), a retry of it ends in `-retry<n>`
+# and a later attempt in `-attempt<n>`, and turns.py tells them apart by those words alone: a
+# model named like one would be read as one, so load refuses the name and short_name makes none
+RETRY_OR_ATTEMPT = re.compile(r"(^|-)(retry|attempt[0-9]+\Z)")
 
 
 RUN_DIR_ENV = "AGENTKIT_RUN_DIR"
@@ -736,6 +740,13 @@ def load():
     names = offered(cfg)
     if not names:
         raise Error(f"{path}: no [models.*] entry names a provider with a [providers.*] table")
+    # each table of [models], offered or not, as adding its provider's table offers one that was
+    # not; the name's repr, as a quoted key may hold a line break
+    for name, entry in cfg["models"].items():
+        if isinstance(entry, dict) and RETRY_OR_ATTEMPT.search(name):
+            raise Error(f"{path}: [models.{name!r}] needs another name: a name may not start "
+                        "with 'retry' or hold '-retry', nor be 'attempt<n>' or end in "
+                        "'-attempt<n>'")
     tiers = cfg.pop("tiers", None)
     if isinstance(tiers, dict):
         if "pace_margin" in tiers:
@@ -883,9 +894,10 @@ def remove_model(cfg, name):
 
 def short_name(cfg, label):
     """`sol` for `6.1 Sol`, `grok-fast` for `Grok 4.7 Fast`: a label's words without their
-    versions, then `-2`, `-3` and on until it names no model the config has."""
+    versions and those no name may hold (RETRY_OR_ATTEMPT), then `-2`, `-3` and on until it
+    names no model the config has."""
     words = [word for word in re.findall(r"[a-z0-9]+", label.lower().replace("'", ""))
-             if not any(char.isdigit() for char in word)]
+             if not any(char.isdigit() for char in word) and not RETRY_OR_ATTEMPT.search(word)]
     base = "-".join(dict.fromkeys(words)) or "model"
     name, number = base, 1
     while name in cfg["models"]:

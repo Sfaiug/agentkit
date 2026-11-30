@@ -38,6 +38,17 @@ func TestTheLatestTurnIsTheNewestTryOfTheLastAttempt(t *testing.T) {
 	}
 }
 
+// An attempt's number is digits alone, as config's retryOrAttempt refuses a model's name for:
+// another model's folder ending in a signed one is that model's own turn.
+func TestAnAttemptsNumberIsDigitsAlone(t *testing.T) {
+	round := t.TempDir()
+	turnIn(t, round, "executor-astra", nil)
+	turnIn(t, round, "executor-astra-attempt+2", nil)
+	if got := filepath.Base(lastAttempt(round, "executor-astra")); got != "executor-astra" {
+		t.Fatalf("the last attempt: %s", got)
+	}
+}
+
 func TestATryKilledAfterItAnsweredStillOwesItsAnswer(t *testing.T) {
 	round := t.TempDir()
 	turnIn(t, round, "executor", map[string]string{"session_id": "sid-a"})

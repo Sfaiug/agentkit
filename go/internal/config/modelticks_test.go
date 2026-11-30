@@ -97,6 +97,22 @@ func TestModelTickRefusalsLeaveEveryByteAndSkipRecordPreparation(t *testing.T) {
 	}
 }
 
+// A label's words no name may hold are left out, as Python's short_name leaves them: the config a
+// tick saves is one load takes.
+func TestATickedModelsNameIsOneLoadTakes(t *testing.T) {
+	rememberIn(t, tickModels)
+	ticks, _ := OpenModelTicks()
+	if err := ticks.Tick("acme", "m1", "Retry Two Retrying", []string{"high"}, nil, noKeep); err != nil {
+		t.Fatal(err)
+	}
+	if names := ticks.Names("acme", "m1"); !reflect.DeepEqual(names, []string{"two"}) {
+		t.Fatalf("named %v", names)
+	}
+	if err := Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTickOutPreservesChangesMadeSinceTickIn(t *testing.T) {
 	path := rememberIn(t, tickModels)
 	ticks, _ := OpenModelTicks()

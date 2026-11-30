@@ -117,6 +117,8 @@ func TestSchemaRefusals(t *testing.T) {
 	}
 	path := filepath.Join(Home(), "config.toml")
 	const models = "[models.acme]\nharness='echo'\nmodel='echo-1'\neffort='low'\nprovider='test'\n[providers.test]\n"
+	// a name a turn's folder would read as a retry or a later attempt under, shown as Python's repr
+	const another = " needs another name: a name may not start with 'retry' or hold '-retry', nor be 'attempt<n>' or end in '-attempt<n>'"
 	for _, example := range []struct{ config, reason string }{
 		{"review_rounds=-1\n" + models, "review_rounds must be a whole number of at least 0, the review rounds a change has before it goes back to its orchestrator to split or re-scope (got -1)"},
 		{"review_rounds='no limit'\n" + models, "review_rounds must be a whole number of at least 0, the review rounds a change has before it goes back to its orchestrator to split or re-scope (got 'no limit')"},
@@ -141,6 +143,13 @@ func TestSchemaRefusals(t *testing.T) {
 		{"[defaults]\nworkers=['acme','acme']\n" + models, "[defaults].workers must list distinct model names (got ['acme', 'acme'])"},
 		{"[defaults]\nreviewers=[]\n" + models, "[defaults].reviewers must list distinct model names (got [])"},
 		{models + "accounts=['../outside']\n", "[providers.test].accounts must list distinct names of letters, digits, '.', '_' and '-' (got ['../outside'])"},
+		{strings.Replace(models, "acme", "retrying", 1), "[models.'retrying']" + another},
+		{strings.Replace(models, "acme", "acme-retry1", 1), "[models.'acme-retry1']" + another},
+		{strings.Replace(models, "acme", "attempt2", 1), "[models.'attempt2']" + another},
+		{strings.Replace(models, "acme", "\"acme\\n-retry\"", 1), "[models.'acme\\n-retry']" + another},
+		// a table the config does not offer yet, its provider's table or all of it to come
+		{models + "[models.acme-retry]\nharness='echo'\nmodel='echo-1'\neffort='low'\nprovider='zeta'\n", "[models.'acme-retry']" + another},
+		{models + "[models.acme-retry]\nkept='yes'\n", "[models.'acme-retry']" + another},
 	} {
 		if err := os.WriteFile(path, []byte(example.config), 0600); err != nil {
 			t.Fatal(err)
@@ -151,7 +160,12 @@ func TestSchemaRefusals(t *testing.T) {
 		}
 	}
 	for _, data := range []string{"", "max_runs=1\n", models, "review_rounds=0\n", "executor_lines=0\n", "executor_lines=10\norchestrator_lines=20\n" + models,
-		"executor_lines='no limit'\norchestrator_lines='no limit'\n" + models, "[defaults]\nworkers=[]\n" + models, "[defaults]\nworkers=[\"ac\\u006de\"]\n" + models} {
+		"executor_lines='no limit'\norchestrator_lines='no limit'\n" + models, "[defaults]\nworkers=[]\n" + models, "[defaults]\nworkers=[\"ac\\u006de\"]\n" + models,
+		strings.Replace(models, "acme", "acme-attempt", 1), strings.Replace(models, "acme", "reattempt2", 1),
+		strings.Replace(models, "acme", "\"acme-attempt2\\n\"", 1), strings.Replace(models, "acme", "\"acme-attempt\u00b2\"", 1),
+		strings.Replace(models, "acme", "\"acme-attempt\u0662\"", 1), strings.Replace(models, "acme", "\"acme-attempt+2\"", 1),
+		// a key of [models] that is no table names no turn's folder
+		models + "[models]\nretry_limit=3\n"} {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
