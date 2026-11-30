@@ -4,13 +4,14 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 import os
+import shutil
 import unittest
 from unittest.mock import patch
 
 import test_worker_list as fixtures
 from fixtures.hand_in import smoke, submitting
-from agentkit import (config, gate, gc, gitcall, matrix, nightly, run, staffing, status,
-                      transitions, turns, usage, watch)
+from agentkit import (box, config, gate, gc, gitcall, matrix, nightly, roundloop, run,
+                      staffing, status, transitions, turns, usage, watch)
 from agentkit import record as run_record
 
 @contextmanager
@@ -511,6 +512,190 @@ class RoleGroups(unittest.TestCase):
             state = run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
                              prior=dict(lp.state))
         self.assertEqual((state["executor"], state["reviewer"]), ("beta", "beta"))
+
+    def test_resume_self_review_reads_its_round_as_continuation_does(self):
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+
+        def resumed(setup):
+            lp = self.loop("beta", "beta", ["beta", "alpha"])
+            lp.state["reviewers"] = ["beta"]
+            lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None)
+            shutil.rmtree(lp.round_dir)
+            lp.round_dir.mkdir()
+            setup(lp.round_dir)
+            task = lp.run_dir / "task.md"
+            task.write_text("---\nrepo: none\nrounds: 1\n---\n# Resume\n\n"
+                            "## Done when\n```bash\ntrue\n```\n")
+            with patch.object(run, "rounds"), \
+                    patch.object(gc, "disk_pressure", return_value=False), \
+                    patched_on_both(run, staffing, "collect_usage",
+                                    return_value=self.providers(a=30, b=10, c=0)), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                run_record.save_state(lp.run_dir, lp.state)
+                state = run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
+                                 prior=dict(lp.state))
+            return state["executor"], state["reviewer"]
+
+        def refusal_beside_open_handover(rd):
+            refused = rd / "executor"
+            refused.mkdir()
+            (refused / "final.md").write_text("usage limit reached\n")
+            (refused / box.PROCESSES).write_text(json.dumps({"returncode": 1}))
+            (refused / "harness").write_text("claude\n")
+            opened = rd / "executor-beta"
+            opened.mkdir()
+            (opened / "session_id").write_text("beta-session\n")
+            os.utime(refused, (1000, 1000))
+            os.utime(opened, (2000, 2000))
+
+        def answered_handover_alone(rd):
+            answered = rd / "executor-beta"
+            answered.mkdir()
+            (answered / "final.md").write_text("## Summary\nwork\n")
+
+        def answered_executor_beside_open_fixer(rd):
+            answered = rd / "executor"
+            answered.mkdir()
+            (answered / "final.md").write_text("## Summary\nwork\n")
+            opened = rd / "fixer"
+            opened.mkdir()
+            (opened / "session_id").write_text("beta-session\n")
+            os.utime(answered, (1000, 1000))
+            os.utime(opened, (2000, 2000))
+
+        self.assertEqual(resumed(refusal_beside_open_handover), ("alpha", "beta"))
+        self.assertEqual(resumed(answered_handover_alone), ("beta", "beta"))
+        self.assertEqual(resumed(answered_executor_beside_open_fixer), ("alpha", "beta"))
+
+    def test_a_second_interruption_after_a_fixer_handover_still_starts_fresh(self):
+        class Interrupted(Exception):
+            pass
+
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+        for with_markers in (True, False):
+            with self.subTest(with_markers=with_markers):
+                lp = self.loop("beta", "beta", ["beta", "alpha"])
+                lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
+                                reviewers=["beta"], step="executor", step_round=1)
+                shutil.rmtree(lp.round_dir)
+                lp.round_dir.mkdir()
+                executor = lp.round_dir / "executor"
+                executor.mkdir()
+                (executor / "final.md").write_text("## Summary\nwork\n")
+                fixer = lp.round_dir / "fixer"
+                fixer.mkdir()
+                (fixer / "session_id").write_text("beta-session\n")
+                if with_markers:
+                    (fixer / "harness").write_text("claude\n")
+                    (fixer / "model").write_text("beta\n")
+                os.utime(executor, (1000, 1000))
+                os.utime(fixer, (2000, 2000))
+                task = lp.run_dir / "task.md"
+                task.write_text("---\nrepo: none\nrounds: 1\n---\n# Resume\n\n"
+                                "## Done when\n```bash\nfalse\n```\n")
+                run_record.save_state(lp.run_dir, lp.state)
+
+                calls = []
+
+                def entered(cfg, model, body, workspace, out, role, session, *args, **_kw):
+                    calls.append((model, out.name, session, body))
+                    if len(calls) == 1:
+                        out.mkdir(parents=True, exist_ok=True)
+                        (out / "session_id").write_text("alpha-session\n")
+                        if with_markers:
+                            (out / "harness").write_text("claude\n")
+                            (out / "model").write_text("alpha\n")
+                        os.utime(out, (3000, 3000))
+                    raise Interrupted
+
+                def resume():
+                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                        run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
+                                 prior=run_record.read_state(lp.run_dir))
+
+                with patch.object(gc, "disk_pressure", return_value=False), \
+                        patched_on_both(run, staffing, "collect_usage",
+                                        return_value=self.providers(a=30, b=10, c=0)):
+                    # First resume hands over and dies before execute begins.
+                    with patch.object(run, "rounds", side_effect=Interrupted), \
+                            self.assertRaises(Interrupted):
+                        resume()
+                    # Second resume starts alpha fresh on the handover prompt, never beta's session.
+                    with patch.object(turns, "call_retrying", side_effect=entered), \
+                            self.assertRaises(Interrupted):
+                        resume()
+                    # Third resume, after alpha's own attempt opened, resumes alpha's own session.
+                    with patch.object(turns, "call_retrying", side_effect=entered), \
+                            self.assertRaises(Interrupted):
+                        resume()
+
+                self.assertEqual([(m, n, s) for m, n, s, _ in calls],
+                                 [("alpha", "fixer-attempt2", None),
+                                  ("alpha", "fixer-attempt3", "alpha-session")])
+                self.assertIn("beta began this round", calls[0][3])
+                self.assertIn("done-when commands failed", calls[0][3])
+                self.assertNotIn("do not start over.", calls[0][3])
+                self.assertIn("do not start over.", calls[1][3])
+
+    def test_a_post_check_fixer_never_resumes_a_superseded_refused_fixer(self):
+        class Interrupted(Exception):
+            pass
+
+        lp = self.loop("beta", "beta", ["beta", "alpha", "gamma"])
+        entry = self.cfg["models"]["alpha"]
+        self.cfg["models"]["gamma"].update(provider="c", model=entry["model"])
+        lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
+                        reviewers=["beta"], step="executor", step_round=1,
+                        executor_history=[{"from": "gamma", "to": "beta", "rounds": [1]}])
+        shutil.rmtree(lp.round_dir)
+        lp.round_dir.mkdir()
+
+        def turn(name, mtime, **files):
+            out = lp.round_dir / name
+            out.mkdir()
+            for key, value in files.items():
+                (out / key).write_text(value)
+            os.utime(out, (mtime, mtime))
+
+        turn("executor", 1000, **{"final.md": "## Summary\nwork\n"})
+        turn("fixer", 2000, harness=entry["harness"], model=entry["model"],
+             session_id="gamma-session", **{"final.md": "usage limit reached\n",
+                                            box.PROCESSES: '{"returncode": 1}'})
+        turn("fixer-beta", 3000, harness="claude", model="beta", session_id="beta-session")
+        (lp.round_dir / "donewhen.log").write_text("first failure")
+        task = lp.run_dir / "task.md"
+        task.write_text("---\nrepo: none\nrounds: 1\n---\n# Resume\n\n"
+                        "## Done when\n```bash\nfalse\n```\n")
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+        run_record.save_state(lp.run_dir, lp.state)
+        calls = []
+
+        def entered(cfg, model, body, workspace, out, role, session, *args, **_kw):
+            calls.append((model, out.name, session, body))
+            if len(calls) == 1:
+                turn(out.name, 4000, harness=entry["harness"], model=entry["model"],
+                     session_id="alpha-session", **{"final.md": "## Summary\nfirst fix\n"})
+                return 0, "## Summary\nfirst fix\n", "alpha-session", False
+            raise Interrupted
+
+        with patch.object(gc, "disk_pressure", return_value=False), \
+                patched_on_both(run, staffing, "collect_usage",
+                                return_value=self.providers(a=30, b=10, c=100)), \
+                patch.object(roundloop, "verify_work", return_value=(False, "failure remains")), \
+                patch.object(turns, "call_retrying", side_effect=entered), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                self.assertRaises(Interrupted):
+            run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
+                     prior=run_record.read_state(lp.run_dir))
+
+        self.assertEqual([(m, n, s) for m, n, s, _ in calls],
+                         [("alpha", "fixer-beta-attempt2", None),
+                          ("alpha", "fixer-attempt2", "alpha-session")])
+        self.assertIn("failure remains", calls[1][3])
+        self.assertNotIn("do not start over.", calls[1][3])
 
     def test_resume_self_review_fallback_weighs_earlier_writers(self):
         self.cfg["providers"]["d"] = {}

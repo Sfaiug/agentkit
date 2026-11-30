@@ -221,24 +221,29 @@ def settled_gate(lp):
     return ok and not files_scope(lp) and not rules_check(lp), text
 
 
-def continuation(lp):
-    """Where this round was cut off, or None when the round has not started.
+def round_continuation(state, round_dir):
+    """Where a round was cut off, or None when the round has not started.
 
     `reviewer` and `done-when` already have the worker's answer. `worker` is an
     executor or fixer turn still open. A round directory that does not exist yet
     is None, which is every ordinary entry into the loop.
     """
-    rd = lp.round_dir
+    rd = Path(round_dir)
     if not rd.is_dir():
         return None
-    if (lp.state.get("step") == "reviewer" or turns.open_review(rd)[1]
-            or prompts.review_files(lp.run_dir, lp.rnd)):
+    if (state.get("step") == "reviewer" or turns.open_review(rd)[1]
+            or prompts.review_files(rd)):
         return "reviewer"
-    if turns.open_worker(lp)[0]:
+    if turns.open_worker(rd)[0]:
         return "worker"
-    if lp.state.get("step") == "done-when" or turns.saved_worker_answer(rd) is not None:
+    if state.get("step") == "done-when" or turns.saved_worker_answer(rd) is not None:
         return "done-when"
     return None
+
+
+def continuation(lp):
+    """Where this round was cut off, or None when the round has not started."""
+    return round_continuation(lp.state, lp.round_dir)
 
 
 def record_disputes(lp, out):
@@ -1070,11 +1075,16 @@ def execute(lp, role, text, name):
     # what free_dir writes through, so the round is read exactly where it is written.
     rd = lp.dir(name).parent
     kind, sid = turns.open_turn(rd, name) if rd.is_dir() else (None, None)
-    if kind == "resume" and getattr(lp, "handed", False):
+    previous = turns.latest_turn(rd, name) if kind else None
+    if previous is not None and previous != turns.latest_worker_turn(rd):
+        # A newer worker attempt already superseded this one, so it is not open to resume.
+        kind, sid, previous = None, None, None
+    if kind == "resume" and (getattr(lp, "handed", False)
+                             or (previous is not None
+                                 and not turns.attempt_matches(previous, lp.cfg, lp.executor))):
         # This resume took the round from another builder, so the open turn's
         # session belongs to that builder, not the one running now.
         kind = "fresh"
-    previous = turns.latest_turn(rd, name) if kind else None
     if previous is not None:
         record_disputes(lp, previous)
     out, body, dry = turns.free_dir(lp, name), text, set()
@@ -1176,6 +1186,8 @@ def execute(lp, role, text, name):
             lp.log(f"WARN {role} {turns.killed_word(code) or f'exited {code}'}; "
                    f"see {out / 'stderr.log'}")
         transitions.drop_error_retry(lp.state, episode=True)
+        lp.handed = False
+        lp.state.pop("exec_handed", None)
         lp.save()
         return worker_result(lp, summary, out)
 
@@ -1827,7 +1839,7 @@ def rounds(lp):
                 ok, dw_log = verify_work(lp)
                 lp.log(f"done-when after fix: {'all passed' if ok else 'still FAILING'}")
         else:
-            worker_name = turns.open_worker(lp)[0] if cut == "worker" else None
+            worker_name = turns.open_worker(lp.round_dir)[0] if cut == "worker" else None
             # The round's own turn is `executor`, or `executor-<model>` once handed over
             # (`staffing.hand_executor`); any other open worker answers a failed done-when.
             if worker_name and not worker_name.startswith("executor"):

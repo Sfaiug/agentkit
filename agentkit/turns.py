@@ -214,12 +214,17 @@ def open_turn(round_dir, name):
     return "fresh", None
 
 
-def finished_answer(round_dir, name):
-    """The latest attempt's `final.md`, or None when that file was never written."""
-    dirs = attempt_dirs(round_dir, name)
-    if not dirs:
-        return None
-    return read_answer(dirs[-1] / "final.md")
+def attempt_matches(directory, cfg, name):
+    """Whether an open attempt's recorded harness and model match `name`."""
+    try:
+        entry = config.model(cfg, name)
+    except (config.Error, KeyError, TypeError):
+        return True
+    for key in ("harness", "model"):
+        recorded = tail(Path(directory) / key).strip()
+        if recorded and recorded != entry.get(key):
+            return False
+    return True
 
 
 def host_ended_prompt(state):
@@ -255,13 +260,13 @@ def latest_worker_turn(round_dir, name=""):
     return max(turns, key=lambda path: (path.stat().st_mtime_ns, path.name), default=None)
 
 
-def open_worker(lp, name=""):
+def open_worker(round_dir, name=""):
     """`(name, kind, session)` of the open executor/fixer attempt, or three Nones."""
-    latest = latest_worker_turn(lp.round_dir, name)
+    latest = latest_worker_turn(round_dir, name)
     if latest is None:
         return None, None, None
     name = role_base(latest.name.split("-retry", 1)[0])
-    kind, sid = open_turn(lp.round_dir, name)
+    kind, sid = open_turn(round_dir, name)
     return (name, kind, sid) if kind else (None, None, None)
 
 

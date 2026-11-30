@@ -56,9 +56,10 @@ def wait_for(marker, proc, home, timeout=120):
         time.sleep(0.1)
 
 
-def stage(case, *, answered, payg_bolt=False):
-    """Run round 1 on nova/vale (FAIL), round 2 handed from nova to vale/vale (FAIL), interrupt
-    round 3 before or after vale answers, refill every provider, and resume."""
+def stage(case, *, answered, payg_bolt=False, handed_this_round=False):
+    """Run round 1 on nova/vale (FAIL), round 2 handed from nova to vale/vale, interrupt
+    either in round 2 (`handed_this_round`) or in round 3 before or after vale answers,
+    refill every provider, and resume."""
     home = Home()
     case.addClassCleanup(home.close)
     home.env.update(OFFLINE)
@@ -66,6 +67,7 @@ def stage(case, *, answered, payg_bolt=False):
     akconfig.write(home, MODELS, workers=["bolt", "reef", "vale", "nova"],
                    reviewers=["seat", "bolt", "vale"],
                    providers={"openai": {"mode": "payg"}} if payg_bolt else None)
+    prefix = ["fail"] if handed_this_round else ["fail", WIP, "fail"]
     if answered:
         # `done-when` runs in a box whose /var/tmp is a tmpfs, while the repository's `.git`
         # common dir and worktree are bound: use `.git` for the gate and marker so nothing
@@ -76,13 +78,13 @@ def stage(case, *, answered, payg_bolt=False):
         gate.touch()
         done_when = (f"test ! -f fixed.txt || test ! -f {gate} || {{ touch {marker}; sleep 60; }}",)
         fix = {**FIX, "write": {"fixed.txt": "1\n"}, "hand_in": ()}
-        # r1 review fail -> r2 fix (WIP) -> r2 review fail -> r3 fix answers, then blocks in check
-        opencode = ["fail", WIP, "fail", fix, "pass"]
+        # r1 review fail [-> r2 fix (WIP) -> r2 review fail] -> vale answers, then blocks in check
+        opencode = [*prefix, fix, "pass"]
     else:
         marker = home.root / "adapters" / "interrupt"
         done_when = ("test -f .keep",)
-        # r1 review fail -> r2 fix (WIP) -> r2 review fail -> r3 fix interrupted before answering
-        opencode = ["fail", WIP, "fail", {"sh": f"touch {marker}; sleep 60"}, "pass"]
+        # r1 review fail [-> r2 fix (WIP) -> r2 review fail] -> vale interrupted before answering
+        opencode = [*prefix, {"sh": f"touch {marker}; sleep 60"}, "pass"]
     fakes = fakeadapter.install(home, claude=["work", refused(3600)], codex="pass",
                                 muse=FIX, opencode=opencode)
     fakes["claude"].answer("usage", json.dumps(meters(10, "weekly")))
@@ -133,6 +135,12 @@ class UnansweredPaygReviewer(UnansweredSavedSelfReview):
         cls.fakes, cls.done, cls.state = stage(cls, answered=False, payg_bolt=True)
 
 
+class UnansweredInItsHandoverRound(UnansweredSavedSelfReview):
+    @classmethod
+    def setUpClass(cls):
+        cls.fakes, cls.done, cls.state = stage(cls, answered=False, handed_this_round=True)
+
+
 class AnsweredSavedSelfReview(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -148,6 +156,12 @@ class AnsweredSavedSelfReview(unittest.TestCase):
         self.assertEqual(roles(self.fakes["claude"]), ["executor", "fixer"])
         self.assertEqual(roles(self.fakes["muse"]), [])
         self.assertEqual(roles(self.fakes["codex"]), ["reviewer"])
+
+
+class AnsweredInItsHandoverRound(AnsweredSavedSelfReview):
+    @classmethod
+    def setUpClass(cls):
+        cls.fakes, cls.done, cls.state = stage(cls, answered=True, handed_this_round=True)
 
 
 if __name__ == "__main__":
