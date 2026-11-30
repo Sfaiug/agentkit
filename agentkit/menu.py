@@ -3893,9 +3893,9 @@ def _your_runs(cfg, session, selected, held, providers):
 @terminal.clicks_its_own
 def model_page(title, pairs, role, cfg, paid):
     """A row's own page, Enter (or a click on `⏎ open`) on it on `config · your runs`: every
-    pair of models in the two other roles it worked with (`own.pair_lines`), turning with ↑/↓,
-    k/j and the wheel where taller than the pane, its key line naming `↑↓ move` only there; Esc,
-    or a click on `esc back`, goes back."""
+    pair of models in the two other roles it worked with and where its usage went
+    (`own.pair_lines`), turning with ↑/↓, k/j and the wheel where taller than the pane, its key
+    line naming `↑↓ move` only there; Esc, or a click on `esc back`, goes back."""
     from . import own     # here, not at the top: own imports menu
     top, clock = 0, motion.Clock(page=True)
     while True:
