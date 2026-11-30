@@ -59,11 +59,6 @@ REFUSED = {
         BASE + 'accounts = ["one", "one"]\n',
         "[providers.acme].accounts must list distinct names of letters, digits, '.', '_' "
         "and '-' (got ['one', 'one'])"),
-    **{f"a model is named {name}, as a turn's folder ends": (
-        BASE + MODELS.replace("[models.beta]", f"[models.{name}]").split("[providers", 1)[0],
-        f"[models.{name}] needs another name: a name may not hold 'retry' at its start or "
-        "after a '-', nor end in 'attempt<n>'")
-       for name in ("beta-retry", "retry1", "beta-attempt2", "attempt2")},
 }
 NOT_TOML = {
     "an unclosed list": (BASE + "within = [\n").encode(),
@@ -99,6 +94,15 @@ class ConfigErrorExit(unittest.TestCase):
         for case, (text, reason) in REFUSED.items():
             with self.subTest(case):
                 self.refused(text.encode(),
+                             lambda prefix, err: self.assertEqual(err, f"{prefix}{reason}\n"))
+
+    def test_a_model_named_as_a_turns_retry_or_attempt_folder_is_refused(self):
+        for name in ("beta-retry", "retry1", "beta-attempt2", "attempt2"):
+            table = MODELS.replace("[models.beta]", f"[models.{name}]").split("[providers", 1)[0]
+            reason = (f"[models.{name}] needs another name: a name may not hold 'retry' at "
+                      "its start or after a '-', nor end in 'attempt<n>'")
+            with self.subTest(name):
+                self.refused((BASE + table).encode(),
                              lambda prefix, err: self.assertEqual(err, f"{prefix}{reason}\n"))
 
     def test_a_file_that_is_not_toml_is_one_line_after_the_file(self):
