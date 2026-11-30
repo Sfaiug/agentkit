@@ -34,12 +34,17 @@ is where Claude Code keeps it.
 
 from collections import namedtuple
 from datetime import datetime, timezone
+import functools
 import json
 import os
 from pathlib import Path
 import re
 import select
 import shlex
+import subprocess
+import sys
+import tempfile
+import tomllib
 
 from .akbin import AK, Done
 
@@ -61,6 +66,31 @@ def install(home, harness="claude"):
     return home.run(str(adapter), "hooks")
 
 
+@functools.cache
+def _codex_hooks(root):
+    """The hooks tools/codex-seat.py passes to codex app-server as `-c hooks.*` overrides."""
+    with tempfile.TemporaryDirectory(prefix="ak-codex-hooks-") as tmp:
+        probe = Path(tmp)
+        stub, recorded, receipt = probe / "codex", probe / "argv.json", probe / "receipt.json"
+        stub.write_text(
+            "#!/bin/sh\ncase \"$1\" in --help) echo '  --dangerously-bypass-hook-trust' ;;\n"
+            f"app-server) {shlex.quote(sys.executable)} -c "
+            "'import json,sys; open(sys.argv[1],\"w\").write(json.dumps(sys.argv[2:]))' "
+            f"{shlex.quote(str(recorded))} \"$@\" ;; esac\n")
+        stub.chmod(0o755)
+        receipt.write_text(json.dumps({"launch": "0" * 32, "cwd": tmp, "remote": "1" * 32}))
+        run = subprocess.run([sys.executable, str(root / "tools/codex-seat.py"), "--", str(stub)],
+                             env={"HOME": tmp, "PATH": os.environ.get("PATH", ""),
+                                  "AGENTKIT_CODEX_RECEIPT": str(receipt),
+                                  "PYTHONDONTWRITEBYTECODE": "1"},
+                             capture_output=True, text=True)
+        args = json.loads(recorded.read_text()) if recorded.exists() else []
+        hooks = {k: v for i, w in enumerate(args[:-1])
+                 if w == "-c" and args[i + 1].startswith("hooks.")
+                 for k, v in tomllib.loads(args[i + 1])["hooks"].items()}
+        return hooks, Done(run.returncode, run.stdout, run.stderr)
+
+
 class Hooks:
     """The hooks a harness's adapter registered in a Home; the install must succeed."""
 
@@ -73,6 +103,12 @@ class Hooks:
             words = shlex.split(self.installed.out)
             self.file = Path(words[words.index("--add-dir") + 1]) / ".agents/hooks.json"
             assert self.settings.get("agentkit"), f"antigravity wrote no hooks in {self.file}"
+            return
+        if harness == "codex":
+            hooks, self.installed = _codex_hooks(ROOT)
+            self.file = home.root / "codex-hooks.json"
+            self.file.write_text(json.dumps({"hooks": hooks}))
+            assert self.settings.get("hooks"), f"codex registered no hooks: {self.installed.err}"
             return
         self.file = home.path / FILES[harness]
         self.installed = install(home, harness)

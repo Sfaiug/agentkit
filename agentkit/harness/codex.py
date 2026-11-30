@@ -570,6 +570,30 @@ def running(record, cwd, conversation):
              moment(answered.get("timestamp"))) if entry else None)
 
 
+def last_request(record, cwd, conversation):
+    """The moment (`timestamp`) of the last tool result (`custom_tool_call_output`,
+    `function_call_output`) on that conversation's rollout, where none of the owner's words
+    stand after it (`prompt`), or None."""
+    # A long turn whose login was parked while it ran is "judged by when its last request was
+    # sent" ("Keep building", owner, 22 Nov 2026), and unparking applies to every harness:
+    # "I want you to also apply to every other harness. All should work the same way with ak."
+    # (owner, 26 Nov 2026).  Codex 0.172.0's rollout names no outgoing request; each tool's
+    # result is followed by the next request to the model.
+    from . import last_entry, moment
+    path = transcript(record, cwd, conversation)
+
+    def result(entry):
+        payload = entry.get("payload")
+        return (entry.get("type") == "response_item" and isinstance(payload, dict)
+                and payload.get("type") in ("custom_tool_call_output", "function_call_output"))
+
+    try:
+        entry = path and last_entry(path, lambda entry: result(entry) or prompt(entry) is not None)
+    except (OSError, RecursionError):
+        return None
+    return moment(entry.get("timestamp")) if entry and result(entry) else None
+
+
 def forget(record):
     """Local cleanup always completes; a failed enrollment DELETE is retried later.
 
