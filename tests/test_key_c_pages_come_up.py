@@ -93,7 +93,7 @@ class CPagesComeUp(unittest.TestCase):
         shown = r"On +(\x1b\[[\d;]*m)○"        # its ink alone: the page up, no fade over it
         ink = re.findall(shown, self.written(shown))[-1]
         since = self.raw.stat().st_size
-        self.term.keys("Space")
+        self.term.keys("Space", "z")    # z, which the page ignores, ends its row's blink at once
         self.written(re.escape(ink) + " ?●", since)    # half way while the clock stands, padded
         self.at(self.now + 10)
         # then in its own ink, the last ● of the last update: a whole redraw (terminal.TICK)

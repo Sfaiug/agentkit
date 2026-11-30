@@ -1,0 +1,117 @@
+"""A press on a `c` page that changed something blinks where it landed while the clock stands:
+Space on Done check's `On`, highlighted or clicked with the highlight on `Model`, that row on the
+accent, column 1 to the layout's last; → or ← on Limits' `Review rounds` its `▸` or `◂`; the rest
+as before; of → twice the second ends the first's blink.  Past motion.FADE and what moves after,
+the page as opened afresh (the owner, 12 and 28 Nov 2026); a press that changes nothing is held
+in tests/test_a_press_that_changes_nothing_blinks_nothing.py.
+Black-box (tests/fixtures/akterm.py): each screen whole from tmux, the clock in AK_MOTION_CLOCK."""
+
+import re
+import sys
+from pathlib import Path
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig, fakeadapter
+from fixtures.akbin import REAL_TMUX, Home
+from fixtures.aklooks import looks, plain
+from fixtures.akterm import Terminal
+
+WALL = re.compile(r"\d\d:\d\d")
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class APressThatChangesAValueFlashes(unittest.TestCase):
+    def opened(self, page, **settings):
+        """`page` at rest over a config with `settings`: what it shows; the accent, the `›`'s."""
+        self.home = Home()
+        self.addCleanup(self.home.close)
+        fakeadapter.install(self.home, claude="pass")
+        akconfig.write(self.home, {"fable": "claude"}, settings=settings)
+        self.page, self.clock = page, self.home.root / "clock"
+        self.at(1000)
+        self.term = self.terminal()
+        rest = self.settled()
+        mark = next(row[0][1] for row in rest if plain(row).startswith("›"))
+        self.accent = next("48" + part[2:] for part in mark if part.startswith("38;"))
+        return rest
+
+    def terminal(self):
+        """The page in a terminal of its own once drawn: it comes up from that moment."""
+        term = Terminal(self.home, size=(100, 30), page=self.page, env={
+            "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
+        term.wait("esc back")
+        return term
+
+    def at(self, seconds):
+        """ak's motion at `seconds` from now on, its clock's file swapped whole."""
+        self.now = seconds
+        (new := self.clock.with_name("clock.new")).write_text(repr(seconds))
+        new.replace(self.clock)
+
+    def shows(self, test, term=None):
+        """The screen, [(character, look)] a row, its wall clock aside, once `test` of it holds."""
+        deadline = time.monotonic() + 30
+        while True:
+            rows = looks((term or self.term).screen(colours=True, blank=True))
+            for wall in WALL.finditer(plain(rows[0])):
+                rows[0][wall.start():wall.end()] = [("#", frozenset())] * 5
+            if test(rows):
+                return rows
+            self.assertLess(time.monotonic(), deadline, f"never so:\n{self.term.screen()}")
+            time.sleep(0.05)
+
+    def settled(self):
+        """The screen at rest, the clock 10 s on: the page named whole, and so again."""
+        self.at(self.now + 10)
+        name, was = f"config · {self.page[7:].replace('_', ' ')}", None
+        while (rows := self.shows(lambda rows: name in plain(rows[0]))) != was:
+            was = time.sleep(0.2) or rows
+        return rows
+
+    def blinks(self, before, row, cells):
+        """Wait for `cells` of `row` on the accent, their characters and all else as `before`."""
+        but = lambda rows: [[char if number == row and cell in cells else (char, look) for cell,
+                             (char, look) in enumerate(line)] for number, line in enumerate(rows)]
+        self.shows(lambda rows: but(rows) == but(before) and all(
+            self.accent in rows[row][cell][1] for cell in cells))
+
+    def past(self, row):
+        """The page opened afresh, the clock moved on at each look till the blink on `row` ends."""
+        self.shows(lambda rows: self.at(self.now + 1) or all(
+            self.accent not in look for _, look in rows[row]))
+        self.at(self.now + 10)
+        fresh = self.terminal()
+        self.at(self.now + 10)
+        return self.shows(lambda rows: rows == self.shows(lambda _: True, fresh))
+
+    def test_a_flipped_mark_blinks_its_row(self):
+        first = self.opened("config_done_check")
+        on = next(n for n, row in enumerate(first) if plain(row).startswith("› On "))
+        self.term.keys("Space")
+        self.blinks(first, on, range(100))
+        self.assertNotEqual(plain(self.past(on)[on]), plain(first[on]))
+        self.term.keys("j")
+        self.term.wait("› Model")       # the highlight moves from the moment it is drawn at
+        before = self.settled()
+        self.term.type(f"\x1b[<0;3;{on + 1}M\x1b[<0;3;{on + 1}m")
+        self.blinks(before, on, range(100))
+        self.assertEqual(plain(self.past(on)[on]), plain(first[on]))
+
+    def test_a_step_blinks_the_arrow_it_went_through(self):
+        off = self.opened("config_limits", review_rounds=0)
+        rounds = next(n for n, row in enumerate(off) if "Review rounds" in plain(row))
+        self.term.keys("Right")
+        self.blinks(off, rounds, [plain(off[rounds]).index("▸")])
+        one = self.past(rounds)
+        self.assertIn("◂ 1 ▸", plain(one[rounds]))
+        self.term.keys("Left")
+        self.blinks(one, rounds, [plain(one[rounds]).index("◂")])
+        self.assertEqual(plain(self.past(rounds)[rounds]), plain(off[rounds]))
+        self.term.keys("Right", "Right")        # the clock standing throughout
+        self.blinks(one, rounds, [plain(one[rounds]).index("▸")])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

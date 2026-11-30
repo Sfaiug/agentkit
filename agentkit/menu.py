@@ -792,6 +792,32 @@ def fade_out(clock, rows):
         due = max(0, step + motion.FRAME - time.monotonic())
 
 
+def blink(cells):
+    """Show what a press changed where it landed, never writing it back: its caller draws the
+    screen right after, which writes whole every row `terminal.over` wrote over.
+
+    Each row of `cells`, (screen row, first, last) from 1 as page_body's places count them, is
+    written once in one update: its line as last drawn, those cells on the accent whatever they
+    look like (terminal.backed).  Then nothing until `motion.FADE` has passed on the motion
+    clock, a resize or anything the keyboard sent ending it at once; nothing where none moves."""
+    if not cells or not motion.movable():
+        return
+    terminal.asked_again()          # a resize the last draw answered is none meanwhile
+    size = (terminal.width(), terminal.height())
+    lines, accent = terminal.on_screen(), terminal.colour("accent")
+    for row, first, last in cells:
+        lines[row - 1] = terminal.backed(lines[row - 1], accent, first, last)
+    frame = "".join(f"\033[{row};1H{terminal.cleared(lines[row - 1])}"
+                    for row in dict.fromkeys(row for row, _, _ in cells))
+    if terminal.resized(0) or (terminal.width(), terminal.height()) != size:
+        return                      # resized, by a signal or not: no frame at the old layout
+    terminal.over(frame)
+    began = motion.moment()         # once written, however long writing took
+    while motion.moment() < began + motion.FADE and not terminal.sent(motion.FRAME):
+        pass
+    terminal.resized(0)
+
+
 def gone_alone(shown, groups):
     """The screen rows (from 1) of the seat `shown`, the ak screen up, drew that `groups` lacks,
     where that one alone is gone and the rest it drew (`words`) stand in the same order, else none:
@@ -5647,7 +5673,8 @@ def config_page(name, page, move=True):
     -- and the note under them, asked again for every draw, drawn as page_body draws them and
     read with `c`'s keys until Esc, the key line saying what the arrows `move` (terminal.keys).
     It comes up as `c` does as it opens, its name writing itself out in the header
-    (motion.Clock), and a mark leading a value fills or empties as it flips (motion.toggled);
+    (motion.Clock), and a mark leading a value fills or empties as it flips (motion.toggled),
+    after the row a press flipped it on, or the arrow one stepped a value through, blinks (blink);
     one gone back to from a list or a field is drawn as it is, unless its act returns `Anew`,
     which draws it anew on a fresh clock.  A page whose rows are all gone closes.
 
@@ -5745,6 +5772,9 @@ def config_page(name, page, move=True):
         if act is None:
             continue                  # a resize or the pointer: drawn again
         said, (space, enter) = "", does(here)
+        # the spans of the row the press landed on, each where the draw put it (terminal.held)
+        landed = [(3 + line - top, *cell) for line, (row, cells) in places.items() if row == here
+                  for cell in cells if terminal.held(3 + line - top, cell[0])[0] == (here, cell[2])]
         if act == "back":
             if not opened:
                 return
@@ -5754,6 +5784,8 @@ def config_page(name, page, move=True):
             _, near, take = rows[here[1]][2]
             value = near(1 if act == "right" else -1)
             said = "" if value is None else take(value) or ""
+            if value is not None and not said:      # on the arrow it went through
+                blink([cell[:3] for cell in landed if cell[3:] == (act,)])
         elif not (act == "space" and space or act == "enter" and enter):
             continue
         elif len(here) == 3:
@@ -5767,6 +5799,8 @@ def config_page(name, page, move=True):
                 here = (*here[:2], min(here[2], max(0, len(listed) - 1)))
         elif act == "space":         # a mark of the page's own
             said = rows[here[1]][2][1]() or ""
+            if not said:                            # its every line, as wide as it was drawn
+                blink([cell[:3] for cell in landed])
         elif isinstance(rows[here[1]][2], tuple) and not space:
             opened = (here[1], *rows[here[1]][2])
             clock.forget()            # what it asks may draw a screen: the page back is up

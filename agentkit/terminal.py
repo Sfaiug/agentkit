@@ -965,6 +965,13 @@ def resized(timeout=0):
     return False
 
 
+def sent(timeout=0):
+    """Wait up to `timeout` seconds for a key or a resize, reading neither: True once one is in,
+    so a key held down goes at its own pace and a resize ends a wait at once (menu.blink)."""
+    ready = [_TAKEN.fd, *(_TAKEN.again or ())[:1]] if _TAKEN else []
+    return bool(_KEYED or select.select(ready, [], [], max(0, timeout))[0])
+
+
 class Keyboard:
     """The terminal, a key at a time while the main menu waits on it, and whole again otherwise.
 
