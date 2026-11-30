@@ -9538,6 +9538,20 @@ def local_passes(state, dry_run, log):
     )
 
 
+@contextmanager
+def _follow_asking(held, followed):
+    try:
+        yield
+    finally:
+        # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
+        # remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether to
+        # drop the switch at a dialog put away: "Restructure and build".  Once the lock is given
+        # back (even when an error unwinds it), an asking made past our last take gets one tick,
+        # marked so it starts no chain; one made after the release takes the lock itself.
+        if held is not None and not followed and seat_pass.standing():
+            start_tick(follow=True)
+
+
 def main(argv):
     if argv[:1] == ["--live"]:
         if len(argv) != 2 or Path(argv[1]).name != argv[1] or argv[1] in (".", ".."):
@@ -9610,7 +9624,7 @@ def main(argv):
     followed = held is not None and bool(os.environ.pop(TICK_FOLLOW_ENV, ""))
     # one reading of the process table for the whole tick: every seat it looks at is told
     # from a watcher loop by the same `ps`
-    with held if held is not None else nullcontext(), orch.one_reading():
+    with _follow_asking(held, followed), held if held is not None else nullcontext(), orch.one_reading():
         state, began, slowest = load_state(), time.time(), (0.0, "")
 
         def timed(name, step):
@@ -9679,16 +9693,17 @@ def main(argv):
                     # expiry an earlier tick did see stands until a tick can ask again and be
                     # answered.
                     log(f"WARN GitHub is unavailable; PR checks skipped ({reason})")
-                else:
-                    # This one is the user's to fix, and is written down for every seat to say so.
-                    log(f"gh is not logged in; PR checks skipped ({reason})")
-                    state["gh_out"] = {"at": time.time()}
-            else:
-                state.pop("gh_out", None)
-                asked()
-                timed("incoming prs", lambda: incoming(state, me, dry_run, log))
-                asked()
-                timed("outgoing prs", lambda: outgoing(state, me, dry_run, log))
+                    return 0
+                # This one is the user's to fix, and is written down for every seat to say so.
+                log(f"gh is not logged in; PR checks skipped ({reason})")
+                state["gh_out"] = {"at": time.time()}
+                return 0
+            state.pop("gh_out", None)
+            asked()
+            timed("incoming prs", lambda: incoming(state, me, dry_run, log))
+            asked()
+            timed("outgoing prs", lambda: outgoing(state, me, dry_run, log))
+            return 0
         except BaseException:
             crashed = True
             raise
@@ -9710,11 +9725,3 @@ def main(argv):
                     versions.final(state["tick"]["ended_at"], completed=not crashed)
                 if not crashed:
                     tick_notice(ended=state["tick"]["ended_at"], log=log)
-    # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
-    # remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether to drop
-    # the switch at a dialog put away: "Restructure and build".  Once the lock is given back,
-    # any asking made past our last take (whose own started tick found the lock held) gets one
-    # tick, marked so it starts no chain; an asking made after the release takes the lock itself.
-    if held is not None and not followed and seat_pass.standing():
-        start_tick(follow=True)
-    return 0

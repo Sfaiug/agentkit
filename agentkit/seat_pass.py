@@ -5,8 +5,7 @@ under ak's state.  An asking decides nothing itself -- whatever takes it decides
 name holds, never from the asking, so a miss, a second pass or a stale name is never wrong.
 """
 
-import os
-import stat
+import os, re, stat
 from pathlib import Path
 
 from . import config
@@ -30,6 +29,15 @@ def ask(name):
         pass
 
 
+def _mounts():
+    try:
+        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except OSError:
+        return set()
+    return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), p[4])
+            for line in lines if len(p := line.split(" ")) > 4}
+
+
 def standing():
     """Whether an asking `take` would take stands, removing none."""
     folder = _folder()
@@ -38,16 +46,20 @@ def standing():
         if not os.access(folder, os.W_OK | os.X_OK,
                          effective_ids=os.access in os.supports_effective_ids):
             return False
-        euid = os.geteuid()
+        euid, mounts = os.geteuid(), None
         sticky = bool(info.st_mode & stat.S_ISVTX) and euid != 0 and info.st_uid != euid
         with os.scandir(folder) as entries:
             for entry in entries:
                 try:
-                    if not entry.is_dir(follow_symlinks=False) and (
-                            not sticky or entry.stat(follow_symlinks=False).st_uid == euid):
-                        return True
+                    found = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
+                if stat.S_ISDIR(found.st_mode) or found.st_dev != info.st_dev or (sticky and found.st_uid != euid):
+                    continue
+                if mounts is None:
+                    real, mounts = os.path.realpath(folder), _mounts()
+                if os.path.join(real, entry.name) not in mounts:
+                    return True
     except OSError:
         return False
     return False

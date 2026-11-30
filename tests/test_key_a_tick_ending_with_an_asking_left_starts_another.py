@@ -50,9 +50,8 @@ class ATickEndingWithAnAskingStartsAnother(LimitSeat, unittest.TestCase):
 
     def setup_seat(self, ask=False):
         seat = starts.AnAskingStartsATickWhenNoneRuns.ready_seat(self)
-        folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
         transcript = self.home.write(
-            f".claude/projects/{folder}/{CONVERSATION}.jsonl",
+            f".claude/projects/{re.sub(r'[^A-Za-z0-9]', '-', str(seat.cwd))}/{CONVERSATION}.jsonl",
             json.dumps({"type": "user", "message": {"role": "user", "content": "go"}}) + "\n")
         self.fake.answer("interactive", shlex.join(
             [sys.executable, str(seat.program), str(seat.screen_file), f"{seat.typed_file}.reopened"]))
@@ -66,29 +65,22 @@ class ATickEndingWithAnAskingStartsAnother(LimitSeat, unittest.TestCase):
 
     def wait_ticks(self):
         mark, deadline = f"HOME={self.home.path}".encode(), time.monotonic() + 60
-        def running(proc):
-            try: return (mark in (proc / "environ").read_bytes().split(b"\0")
-                         and b"watch" in (proc / "cmdline").read_bytes().split(b"\0"))
+        def running(p):
+            try: return mark in (p / "environ").read_bytes().split(b"\0") and b"watch" in (p / "cmdline").read_bytes().split(b"\0")
             except OSError: return False
-        while any(running(proc) for proc in Path("/proc").glob("[0-9]*")):
-            self.assertLess(time.monotonic(), deadline, "a tick is still running")
-            time.sleep(0.05)
+        while any(running(p) for p in Path("/proc").glob("[0-9]*")):
+            self.assertLess(time.monotonic(), deadline, "a tick is still running"); time.sleep(0.05)
 
     def test_an_asking_left_past_the_last_take_starts_one_more_tick_and_no_third(self):
         _, log = self.setup_seat(ask=True)
-        done = self.home.ak("watch")
-        self.assertEqual(done.code, 0, done.out + done.err)
-        self.wait_ticks()
+        done = self.home.ak("watch"); self.assertEqual(done.code, 0, done.out + done.err); self.wait_ticks()
         said = log.read_text(errors="replace") if log.exists() else ""
         self.assertEqual((self.parked(), self.account()), ({"default": True, "second": False}, "second"), said)
-        self.assertEqual(said.count("WARN GitHub is unavailable"), 1, said)
-        self.assertEqual(self.home.calls("gh"), [["api", "user"], ["api", "user"]])
+        self.assertEqual((said.count("WARN GitHub is unavailable"), self.home.calls("gh")), (1, [["api", "user"], ["api", "user"]]), said)
 
     def test_a_tick_ending_with_no_asking_standing_starts_no_further_tick(self):
         _, log = self.setup_seat(ask=False)
-        done = self.home.ak("watch")
-        self.assertEqual(done.code, 0, done.out + done.err)
-        self.wait_ticks()
+        done = self.home.ak("watch"); self.assertEqual(done.code, 0, done.out + done.err); self.wait_ticks()
         self.assertFalse(log.exists(), log.read_text(errors="replace") if log.exists() else "")
         self.assertEqual(self.home.calls("gh"), [["api", "user"]])
 
@@ -100,14 +92,11 @@ class ATickEndingWithAnAskingStartsAnother(LimitSeat, unittest.TestCase):
             deadline = time.monotonic() + 30
             while not log.exists() or "tick already running" not in log.read_text(errors="replace"):
                 self.assertLess(time.monotonic(), deadline, "hook tick never hit held lock"); time.sleep(0.05)
-            self.wait_ticks(); log.unlink()
-            done = self.home.ak("watch"); self.wait_ticks()
-        self.assertEqual((done.code, done.err), (0, ""))
-        self.assertIn("tick already running (pid 4242,", done.out)
+            self.wait_ticks(); log.unlink(); done = self.home.ak("watch"); self.wait_ticks()
+        self.assertEqual((done.code, done.err), (0, "")); self.assertIn("tick already running (pid 4242,", done.out)
         self.assertFalse(log.exists(), log.read_text(errors="replace") if log.exists() else "")
         self.assertEqual((self.home.calls("gh"), self.parked()), ([], {"default": False, "second": False}))
 
 
 if __name__ == "__main__":
-    rerun_boxed()
-    unittest.main()
+    rerun_boxed(); unittest.main()
