@@ -14,6 +14,7 @@ screen again when its file changes, its hooks fired as Claude fires them, and th
 wrapper starts with no event (agentkit/looker.py, as tools/codex-seat.py starts it); no tick runs.
 """
 
+import fcntl
 import json
 from pathlib import Path
 import shlex
@@ -33,6 +34,14 @@ ENDED = {"tool_name": "ExitPlanMode"}    # a PostToolUse that answers nothing
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ALaterLookDismissesTheLimitMenu(LimitSeat, unittest.TestCase):
+    def seat(self, *args, **kwargs):
+        seat = super().seat(*args, **kwargs)
+        # Hold the tick lock so a tick started by the look exits at once: this key tests the look.
+        lock = (self.home.path / ".agentkit/state/watch.tick.lock").open("a+")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(lambda: (self.home.close(), lock.close()))
+        return seat
+
     def failed_then(self, screen):
         """A failed turn's hook heard at the prompt, then `screen` drawn, then PostToolUse."""
         seat = self.seat("claude-prompt-pane.txt")

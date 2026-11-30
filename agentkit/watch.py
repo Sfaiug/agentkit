@@ -54,7 +54,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, entries, says
+from .harness import LIMITED, SPENT, entries, load as harness_load, says
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import LIVE, WATCH, facts as hook_facts, held_work, state as hook_state
 
@@ -252,6 +252,67 @@ def tick_running():
             return pid, max(0.0, time.time() - began)
         fcntl.flock(handle, fcntl.LOCK_UN)
     return None
+
+
+def _tick_env():
+    """Ak's own environment for a tick started from a seat's look, free of seat variables."""
+    env, home = versions.unpinned(owner.unmarked(config.owner_env())), os.path.normpath(str(Path.home()))
+    dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
+               "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
+               config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
+               orch.CLIENT_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV}
+    # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
+    def matches(value, base, pat):
+        return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))
+    for name, data in config.manifests():
+        launch, account = data.get("launch") or {}, data.get("account") or {}
+        dropped.update(w.partition("=")[0] for f in ("env", "off")
+                       for w in launch.get(f) or [] if isinstance(w, str) and "=" in w)
+        state = (data.get("worker") or {}).get("state") or []
+        pats = [*harness_load(name).seat_dirs(home),
+                *((home, pat[1:]) if pat.startswith("~") else ("", pat)
+                  for p in (account.get("drop"), *state)
+                  if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p)
+                  for pat in (p.replace(f"${config.ACCOUNT_ENV}", "*"),))]
+        names = [*(n for n in (account.get("env"),) if isinstance(n, str)),
+                 *(m[1] for p in state if isinstance(p, str)
+                   and (m := re.match(r"^\$([A-Za-z_][A-Za-z0-9_]*)", p)))]
+        dropped.update(k for k in names if k in env
+                       and any(matches(os.path.normpath(env[k]), base, pat) for base, pat in pats))
+    for key in (*dropped, *(["DBUS_SESSION_BUS_ADDRESS"] if env.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:" else [])):
+        env.pop(key, None)
+    saved = env.pop(aside_editor.OWNER, None)
+    for key in ("VISUAL", "EDITOR"):
+        if Path(env.get(key, "")).parts[-2:] == aside_editor.TOOL.parts:
+            env.update({key: saved}) if saved else env.pop(key, None)
+    return env
+
+
+def start_tick():
+    """Start `ak watch` detached (`versions.installed_ak`, cron's program), in a session of its
+    own outside the seat's terminal, scope and ak's frozen slice, appending to `log_path` in ak's
+    environment.  The owner, 19 Nov 2026: "Obvisouly the account should switch if another has
+    usage remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether to
+    drop the switch at a dialog put away: "Restructure and build".
+    """
+    try:
+        ak = versions.installed_ak()
+        if not ak.is_file():
+            return
+        config.ensure_dirs()
+        env, cwd, out_path = _tick_env(), Path.home(), log_path()
+        cmd = [sys.executable, str(ak), "watch"]
+        # Move out of the seat's scope when inside the user manager (no --slice: pause.paused
+        # freezes ak's slice, while cron runs outside it).  Outside it, no seat scope holds us.
+        if orch.user_manager() and orch.can_scope():
+            run, *literal = orch.seat_scope_run()
+            cmd = [run, "--user", "--quiet", "--scope", *literal, "--", *cmd]
+            env = orch.bus_env(env)
+        with out_path.open("a") as out:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                             cwd=cwd, start_new_session=True, env=env)
+    except (OSError, config.Error):
+        pass
 
 
 def tick_notice(*, since=None, line=None, ended=None, log=print):
@@ -3042,13 +3103,15 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     # none (a hook or wrapper look starts in its harness's pane, never a pane the owner merely
     # selected; asked on 26 Nov 2026 whether to drop sessions naming no launch pane, the owner:
     # "Build them").  Where the session names another pane, none (20, 24 Nov).  When it sends a
-    # key it asks the tick for a pass over this seat; the tick settles it.  A manifest somebody is
-    # in the middle of writing has no rule, as `live_state` reads it.
+    # key it asks the tick for a pass over this seat and starts a tick (`start_tick`); the tick
+    # settles it.  A manifest somebody is in the middle of writing has no rule, as `live_state`
+    # reads it.
     with suppress(config.Error):
         if (any(rule["answer"] for rule in screen(harness)["rules"])
                 and orch.launch_pane(name, orch.seat_socket(session)) in (None, pane)
                 and dismiss(dict(session, pane=pane), harness)):
             seat_pass.ask(name)
+            start_tick()
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records)
     # The tick's pass for this one seat: what it is owed goes in at the event that ends its
     # turn or answers its question, not at a tick minutes later, and a move before the
