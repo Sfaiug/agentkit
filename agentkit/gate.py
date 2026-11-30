@@ -17,8 +17,8 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from . import config, cores, gitcall, handback, helper, history, host, orch, stuck, suite_times
-from . import terminal, transitions, turns
+from . import config, cores, gitcall, handback, helper, history, host, machines, orch, stuck
+from . import suite_times, terminal, transitions, turns
 from . import update
 from . import waiter
 from . import watch
@@ -949,30 +949,44 @@ def _gate_waiter_before(repo, exclude, since, is_landing=False, line=False, hold
     return any(place(wait) < place(me) for wait in waits)
 
 
+def _home_tests():
+    """Whether this host's own work marks (`machines.work`) include `tests`."""
+    try:
+        return "tests" in machines.work(machines.HERE)
+    except config.Error:    # a config.toml mid-edit fails no suite: it runs here as today
+        return True
+
+
 class _Pieces:
     """A sharded suite's pieces not yet run, by index, each taken by the next place to free, a
     turn here or a VM on a machine; one a machine had no room to start (`helper.FULL`) waits for
     the next place, one it lost (`helper.GONE`) for the next but the VMs of the suite there that
-    lost it."""
+    lost it.  With `defer` (this host's work marks lack `tests`), a place here takes no waiting
+    piece while a place on another machine is live."""
 
-    def __init__(self, which):
-        self.waiting, self.lost, self.out, self.there = list(which), {}, 0, 0
+    def __init__(self, which, defer=False):
+        self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, 0, 0, defer
         self.cond, self.hold = threading.Condition(), None
 
     def mine(self, there):
+        if not there:
+            return [] if self.defer and self.there else list(self.waiting)
         return [index for index in self.waiting if there not in self.lost.get(index, ())]
 
     def next(self, ended, there):
         """(the next piece, its turn here or True), or None once none may come for this place."""
         while True:
             with self.cond:
-                while not there and not self.waiting and self.out and not ended():
+                while (not there and not self.mine(there) and (self.waiting or self.out)
+                       and not ended()):
                     self.cond.wait(GATE_POLL)
                 if ended() or not self.mine(there):
-                    self.there -= bool(there)
+                    if there:
+                        self.there -= 1
+                        self.cond.notify_all()
                     return None
             turn = True if there or not self.hold else self.hold.take(
-                lambda: ended() or not self.waiting, wanted=lambda: len(self.waiting))
+                lambda: ended() or not self.mine(None), wanted=lambda: len(self.mine(None)))
             with self.cond:
                 mine = turn is not None and self.mine(there)
                 if mine:
@@ -2376,7 +2390,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         cancel.set()
                         raise
 
-            results, where, pieces_left = [None] * count, [None] * count, _Pieces(range(count))
+            results, where, pieces_left = [None] * count, [None] * count, _Pieces(
+                range(count), defer=not _home_tests())
             # a place here for each piece: the hold's turns decide how many run at once
             pull(0 if away and not hold else count)
             # Those on the helper held none of this host's memory, nor needed its CPU.
