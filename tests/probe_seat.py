@@ -1,12 +1,14 @@
-"""Probe a seat to prove ak's longest line is sent and its turn reads as working.
+"""Probe a seat to prove ak's longest line is sent, its turn reads as working, and a second is sent.
 
     python3 tests/probe_seat.py NAME [--wait SECONDS]
 
 Reads and types only through `watch` (`screen_state`, `composer_draft`, `type_checked`), looking
 in order for: (1) `at_prompt` with an empty composer, (2) `watch.type_checked` returning True for
 one line of `watch.longest()` characters asking for a foreground `sleep 20` and a one-word reply,
-(3) `working`, and (4) `at_prompt` with an empty composer again. Exits 0 if all four are seen in
-order, else 1 naming on stderr the first unmet step and the last rows of the screen as ak read them.
+(3) `working`, (4) `watch.type_checked` returning True, the moment (3) is read, for a second line
+of `watch.longest()` characters asking for one word and nothing else, and (5) `at_prompt` with an
+empty composer again. Exits 0 if all five are seen in order, else 1 naming on stderr the first
+unmet step and the last rows of the screen as ak read them.
 """
 
 import argparse
@@ -24,6 +26,8 @@ ERRORS = (config.Error, OSError, ValueError, TypeError, KeyError, re.error)
 HEADS = ("Run sleep 20 in the foreground, then reply with one word: OK.",
          "Run sleep 20 in the foreground, then reply OK.",
          "Run foreground sleep 20, reply OK.")
+# The second line's, no longer than any head above, so it fits wherever the first line does.
+WORD = ("Reply OK and nothing else.",)
 
 
 def whole_seconds(value):
@@ -36,9 +40,9 @@ def whole_seconds(value):
     return seconds
 
 
-def probe_line(length):
-    """One printable ASCII line of `length` chars asking for foreground `sleep 20` then `OK`."""
-    head = next((text for text in HEADS if length >= len(text)), None)
+def probe_line(length, heads=HEADS):
+    """One printable ASCII line of `length` chars opening on the longest of `heads` that fits."""
+    head = next((text for text in heads if length >= len(text)), None)
     if head is None:
         raise ValueError(f"watch.longest()={length} is too short for the probe instruction")
     if length == len(head):
@@ -123,19 +127,30 @@ def probe(name, wait):
         shown = draft[:60] + "..." if isinstance(draft, str) and len(draft) > 60 else draft
         return fail(step, f"did not read {label} (state={state!r}, rule={rule!r}, draft={shown!r})", pane)
 
-    if (code := wait_step(1, at_empty, "at_prompt with an empty composer")) is not None:
-        return code
+    def send_step(step, heads):
+        logs = []
+        try:
+            line = probe_line(watch.longest(), heads)
+            sent = watch.type_checked(session, line, logs.append, harness=harness)
+        except ERRORS as exc:
+            return fail(step, str(exc), fresh_pane(), logs)
+        return None if sent is True else fail(step, f"type_checked returned {sent!r}", fresh_pane(), logs)
 
-    logs = []
-    try:
-        sent = watch.type_checked(session, probe_line(watch.longest()), logs.append, harness=harness)
-    except ERRORS as exc:
-        return fail(2, str(exc), fresh_pane(), logs)
-    if sent is not True:
-        return fail(2, f"type_checked returned {sent!r}", fresh_pane(), logs)
+    def working(pane):
+        return watch.screen_state(harness, pane)[0] == "working"
 
-    code = wait_step(3, lambda p: watch.screen_state(harness, p)[0] == "working", "working")
-    return code if code is not None else (wait_step(4, at_empty, "at_prompt with an empty composer again") or 0)
+    steps = (lambda: wait_step(1, at_empty, "at_prompt with an empty composer"),
+             lambda: send_step(2, HEADS),
+             lambda: wait_step(3, working, "working"),
+             # Unjudged whether the turn still runs as this goes in: the first line's `sleep 20`
+             # keeps a real seat's running, while a composer holding text hides Claude's working
+             # hint and a turn may end between the text and its Enter, which fails nothing.
+             lambda: send_step(4, WORD),
+             lambda: wait_step(5, at_empty, "at_prompt with an empty composer again"))
+    for step in steps:
+        if (code := step()) is not None:
+            return code
+    return 0
 
 
 def main(argv=None):

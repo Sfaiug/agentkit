@@ -3,10 +3,10 @@
 Block 6h's own lines, cut from tests/smoke.sh with the helpers it calls, run in an answer-key
 Home whose adapters are fakes (AGENTKIT_ADAPTER_DIR).  Claude's and Muse's open seats on
 tests/fixtures/akpane.py: Claude's shows its prompt and, once a line is entered there, its
-working screen until the probe has read it, then its prompt again; Muse's shows only its working
-screen, so it never reads at its prompt and the probe waits its whole wait for that.  Every other
-harness's manifest names a program at a path nothing is at, whatever this host has installed.
-Fable is the first model the config offers of Claude, Opus its next.
+working screen until the probe enters its second there, then its prompt again; Muse's shows only
+its working screen, so it never reads at its prompt and the probe waits its whole wait for that.
+Every other harness's manifest names a program at a path nothing is at, whatever this host has
+installed.  Fable is the first model the config offers of Claude, Opus its next.
 """
 
 import json
@@ -22,7 +22,6 @@ REPO = TESTS.parent
 FIXTURES = TESTS / "fixtures"
 sys.path.insert(0, str(TESTS))
 from fixtures.akbin import AK, REAL_TMUX, Home  # noqa: E402
-from fixtures.akpane import stamp  # noqa: E402
 import suite_shares  # noqa: E402
 
 SMOKE = (TESTS / "smoke.sh").read_text()
@@ -48,10 +47,10 @@ def show(screen, name):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
     def test_each_harness_passes_fails_or_skips_alone_and_leaves_no_seat(self):
-        with Home(tmux_log=True) as home:
+        with Home() as home:
             adapters = self.adapters(home)
             stop = threading.Event()
-            turn = threading.Thread(target=self.turn, args=(home, stop, "smoke-fable"))
+            turn = threading.Thread(target=self.turn, args=(home, stop))
             turn.start()
             try:
                 done = self.check(home, AGENTKIT_ADAPTER_DIR=str(adapters))
@@ -79,7 +78,7 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
                         (home.path / f".agentkit/state/session-smoke-{model}.json").exists())
 
     def test_a_harness_whose_first_model_is_spent_opens_its_next(self):
-        with Home(tmux_log=True) as home:
+        with Home() as home:
             # Anthropic lent by name, read only there: the usual login, which an inherited
             # SMOKE_LOGIN would name, reads nothing spent, and a seat runs on the lent one.
             config = home.path / ".agentkit/config.toml"
@@ -88,7 +87,7 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
             adapters = str(self.adapters(home, {"claude": PROMPT}))
             self.reading(home, week=10)
             stop = threading.Event()
-            turn = threading.Thread(target=self.turn, args=(home, stop, "smoke-opus"))
+            turn = threading.Thread(target=self.turn, args=(home, stop))
             turn.start()
             try:
                 done = self.check(home, AGENTKIT_ADAPTER_DIR=adapters, SMOKE_LOGIN="usual")
@@ -144,27 +143,15 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
                 f'[update]\nversion = ["{home.root / "absent" / harness}"]\n')
         return adapters
 
-    def turn(self, home, stop, seat):
-        """Claude's turn on the line entered in `seat`: the working screen until the probe has
-        read it there, then the prompt.  Of the captures logged once the pane has drawn it, at
-        most one is the send's and the next is step 3's, so a third means step 3 has read it, as
-        tests/test_key_a_seat_proves_it_takes_aks_line.py counts."""
-        screen, typed = home.root / "panes/claude.txt", home.root / "panes/claude.typed"
-        captures = lambda: sum("capture-pane" in call for call in home.calls("tmux"))
-        while not typed.with_name("claude.typed.lines").exists():
-            if stop.wait(0.05):
-                return
-        show(screen, WORKING)
-        drawn = lambda: stamp((FIXTURES / WORKING).read_bytes(), typed.stat().st_size)
-        while home.tmux("display-message", "-p", "-t", f"={seat}:",
-                        "#{pane_title}").out.rstrip("\n") != drawn():
-            if stop.wait(0.05):
-                return
-        target = captures() + 3
-        while captures() < target:
-            if stop.wait(0.05):
-                return
-        show(screen, PROMPT)
+    def turn(self, home, stop):
+        """Claude's turn on the lines entered in its seat: the working screen from the first
+        until the probe's second, typed while it shows, then the prompt."""
+        screen, entered = home.root / "panes/claude.txt", home.root / "panes/claude.typed.lines"
+        for count, frame in ((1, WORKING), (2, PROMPT)):
+            while not entered.exists() or len(entered.read_text().splitlines()) < count:
+                if stop.wait(0.05):
+                    return
+            show(screen, frame)
 
     def check(self, home, **env):
         """Run block 6h in `home`, the labels it fails written to `home.root / "failed"`."""
