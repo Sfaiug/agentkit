@@ -268,13 +268,15 @@ def _tick_env():
         dropped.update(w.partition("=")[0] for f in ("env", "off")
                        for w in launch.get(f) or [] if isinstance(w, str) and "=" in w)
         state = (data.get("worker") or {}).get("state") or []
-        pats = [p.replace("~", home, 1).replace(f"${config.ACCOUNT_ENV}", "*")
-                for p in (account.get("drop"), *state)
-                if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p)]
+        pats = [f"{home}/.agentkit/*", f"{config.STATE}/*",
+                *(p.replace("~", home, 1).replace(f"${config.ACCOUNT_ENV}", "*")
+                  for p in (account.get("drop"), *state)
+                  if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p))]
         names = [*(n for n in (account.get("env"),) if isinstance(n, str)),
                  *(m[1] for p in state if isinstance(p, str)
                    and (m := re.match(r"^\$([A-Za-z_][A-Za-z0-9_]*)", p)))]
-        dropped.update(k for k in names if any(fnmatch.fnmatchcase(env.get(k, ""), pat) for pat in pats))
+        dropped.update(k for k in names if k in env
+                       and any(fnmatch.fnmatchcase(os.path.normpath(env[k]), pat) for pat in pats))
     if env.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:":
         dropped.add("DBUS_SESSION_BUS_ADDRESS")
     for key in dropped:
@@ -288,9 +290,9 @@ def _tick_env():
 
 def start_tick():
     """Start `ak watch` detached (`versions.installed_ak`, the program cron starts), in a session
-    and systemd unit of its own outside the seat's terminal and scope, its output appended to
-    `log_path` and its environment ak's own.  A tick takes `tick_lock` or ends at once; one that
-    cannot start leaves the asking for cron.
+    and systemd unit of its own outside the seat's terminal, scope and ak's frozen slice, its
+    output appended to `log_path` and its environment ak's own.  A tick takes `tick_lock` or ends
+    at once; one that cannot start leaves the asking for cron.
 
     The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
     This should happen as fast as possible."; asked on 28 Nov 2026 whether to drop the switch at a
@@ -305,7 +307,8 @@ def start_tick():
         cmd = [sys.executable, str(ak), "watch"]
         if orch.user_manager():
             run, *literal = orch.seat_scope_run()
-            head = [run, "--user", f"--slice={orch.slice_name()}", "--quiet"]
+            # No --slice=agentkit.slice: pause.paused freezes that slice, while cron runs outside it.
+            head = [run, "--user", "--quiet"]
             if orch.can_scope():
                 cmd = [*head, "--scope", *literal, "--", *cmd]
             else:
@@ -313,8 +316,7 @@ def start_tick():
                 cmd = [*head, "--collect", f"--property=StandardOutput=append:{out_path}",
                        f"--property=StandardError=append:{out_path}",
                        f"--property=WorkingDirectory={cwd}",
-                       *[f"--setenv={k}={v}" for k, v in sorted(env.items())],
-                       *literal, "--", *args]
+                       *[f"--setenv={k}" for k in sorted(env)], *literal, "--", *args]
             env = orch.bus_env(env)
         with out_path.open("a") as out:
             subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
