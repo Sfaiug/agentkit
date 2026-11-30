@@ -30,7 +30,6 @@ from contextlib import contextmanager, nullcontext, redirect_stdout, suppress
 import base64
 import codecs
 import fcntl
-import fnmatch
 import io
 import json
 import math
@@ -258,25 +257,30 @@ def tick_running():
 def _tick_env():
     """Ak's own environment for a tick started from a seat's look: none of the seat's launch,
     account, editor, tmux or run variables travel into an all-seat tick."""
-    env, home = versions.unpinned(owner.unmarked(config.owner_env())), str(Path.home())
+    env, home = versions.unpinned(owner.unmarked(config.owner_env())), os.path.normpath(str(Path.home()))
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
                orch.CLIENT_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV}
+    # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
+    def matches(value, base, pat):
+        return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))
+    states = {os.path.normpath(str(config.STATE)), os.path.normpath(f"{home}/.agentkit/state")}
     for _, data in config.manifests():
         launch, account = data.get("launch") or {}, data.get("account") or {}
         dropped.update(w.partition("=")[0] for f in ("env", "off")
                        for w in launch.get(f) or [] if isinstance(w, str) and "=" in w)
         state = (data.get("worker") or {}).get("state") or []
-        pats = [f"{home}/.agentkit/*", f"{config.STATE}/*",
-                *(p.replace("~", home, 1).replace(f"${config.ACCOUNT_ENV}", "*")
-                  for p in (account.get("drop"), *state)
-                  if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p))]
+        pats = [(f"{folder}/", "codex-remote-*") for folder in states]
+        for p in (account.get("drop"), *state):
+            if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p):
+                pat = p.replace(f"${config.ACCOUNT_ENV}", "*")
+                pats.append((home, pat[1:]) if pat.startswith("~") else ("", pat))
         names = [*(n for n in (account.get("env"),) if isinstance(n, str)),
                  *(m[1] for p in state if isinstance(p, str)
                    and (m := re.match(r"^\$([A-Za-z_][A-Za-z0-9_]*)", p)))]
         dropped.update(k for k in names if k in env
-                       and any(fnmatch.fnmatchcase(os.path.normpath(env[k]), pat) for pat in pats))
+                       and any(matches(os.path.normpath(env[k]), base, pat) for base, pat in pats))
     if env.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:":
         dropped.add("DBUS_SESSION_BUS_ADDRESS")
     for key in dropped:
@@ -290,9 +294,9 @@ def _tick_env():
 
 def start_tick():
     """Start `ak watch` detached (`versions.installed_ak`, the program cron starts), in a session
-    and systemd unit of its own outside the seat's terminal, scope and ak's frozen slice, its
-    output appended to `log_path` and its environment ak's own.  A tick takes `tick_lock` or ends
-    at once; one that cannot start leaves the asking for cron.
+    of its own outside the seat's terminal, scope and ak's frozen slice, its output appended to
+    `log_path` and its environment ak's own.  A tick takes `tick_lock` or ends at once; one that
+    cannot start leaves the asking for cron.
 
     The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
     This should happen as fast as possible."; asked on 28 Nov 2026 whether to drop the switch at a
@@ -305,18 +309,11 @@ def start_tick():
         config.ensure_dirs()
         env, cwd, out_path = _tick_env(), Path.home(), log_path()
         cmd = [sys.executable, str(ak), "watch"]
-        if orch.user_manager():
+        # Move out of the seat's scope when inside the user manager (no --slice: pause.paused
+        # freezes ak's slice, while cron runs outside it).  Outside it, no seat scope holds us.
+        if orch.user_manager() and orch.can_scope():
             run, *literal = orch.seat_scope_run()
-            # No --slice=agentkit.slice: pause.paused freezes that slice, while cron runs outside it.
-            head = [run, "--user", "--quiet"]
-            if orch.can_scope():
-                cmd = [*head, "--scope", *literal, "--", *cmd]
-            else:
-                args = cmd if literal else [part.replace("$", "$$") for part in cmd]
-                cmd = [*head, "--collect", f"--property=StandardOutput=append:{out_path}",
-                       f"--property=StandardError=append:{out_path}",
-                       f"--property=WorkingDirectory={cwd}",
-                       *[f"--setenv={k}" for k in sorted(env)], *literal, "--", *args]
+            cmd = [run, "--user", "--quiet", "--scope", *literal, "--", *cmd]
             env = orch.bus_env(env)
         with out_path.open("a") as out:
             subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
