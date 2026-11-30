@@ -1828,7 +1828,9 @@ def rounds(lp):
                 lp.log(f"done-when after fix: {'all passed' if ok else 'still FAILING'}")
         else:
             worker_name = turns.open_worker(lp)[0] if cut == "worker" else None
-            if worker_name and worker_name != "executor":
+            # The round's own turn is `executor`, or `executor-<model>` once handed over
+            # (`staffing.hand_executor`); any other open worker answers a failed done-when.
+            if worker_name and not worker_name.startswith("executor"):
                 lp.log(f"--- round {lp.rnd}/{lp.rounds}: continuing {worker_name}")
                 log_path = lp.round_dir / "donewhen.log"
                 dw = log_path.read_text(errors="replace") if log_path.is_file() else ""
@@ -1837,16 +1839,17 @@ def rounds(lp):
                     f"{lp.context}\n\n## The done-when commands failed. Fix the root cause.\n```\n{dw}\n```",
                     worker_name)
             else:
+                name = worker_name or "executor"
                 lp.log(f"--- round {lp.rnd}/{lp.rounds}: executor {lp.executor}")
                 if lp.rnd == 1:
-                    summary = execute(lp, "executor", lp.context, "executor")
+                    summary = execute(lp, "executor", lp.context, name)
                     # A change past the ceiling is refused now, before its checks and their fixer.
                     first_review_ceiling(lp, record=False)
                 else:
                     fixer_body = (f"{lp.context}\n\n{prompts.overridden_section(lp.state)}"
                                   f"## Reviewer findings to fix\n"
                                   f"{prompts.without_followups(lp.findings)}")
-                    summary = execute(lp, "fixer", fixer_body, "executor")
+                    summary = execute(lp, "fixer", fixer_body, name)
             ok, dw_log = verify_work(lp)
             lp.log(f"done-when: {'all passed' if ok else 'FAILED'}")
             if not ok:
