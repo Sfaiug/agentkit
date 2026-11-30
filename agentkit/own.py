@@ -203,9 +203,9 @@ def went(pairs, role, room, paid):
     (`usage_live`), one for those that did not, each its share of the points of both, summed as
     the usage column sums them (`took`), as a bar (BAR) and a whole percent, the two of one
     whole, then what it took in money (`took` per 1), left out of both where a plan drawn on has
-    no price; folded as `table` folds a row below 60 cells or where a line passes `room`, its bar
-    then no wider than `room` leaves.  None where the pairs hold fewer than FEW tasks or took no
-    points in `role`."""
+    no price; below 60 cells, or where a line passes `room`, folded as `table` folds a row: its
+    words, then its bar, share and amount two in, as many to a line as fit (menu.packed).  None
+    where the pairs hold fewer than FEW tasks or took no points in `role`."""
     whole, live = (usage_of(pairs, key)[role]["points"] for key in ("usage", "usage_live"))
     # both lines name every plan drawn on, so one with no price leaves out both amounts
     parts = ({}, {})
@@ -226,18 +226,19 @@ def went(pairs, role, room, paid):
                                            (first, 100 - first), amounts)]
     name, share_cells, amount_cells = (max(terminal.cells(texts[at]) for texts in said)
                                        for at in range(3))
-    ends = [f"  {terminal.pad(share, share_cells, right=True)}"
-            f"  {terminal.pad(amount, amount_cells, right=True)}".rstrip()
-            for _, share, amount in said]
-    end = max(map(terminal.cells, ends))
-    # below 60 cells a row folds (docs/cli-design.md), and its bar gives way to what it says
-    folded = room < 60 or name + 2 + BAR + end > room
-    size = max(0, min(BAR, room - 2 - end)) if folded else BAR
+    # below 60 cells a row folds (docs/cli-design.md)
+    folded = room < 60 or name + 2 + BAR + 2 + share_cells + 2 + amount_cells > room
     lines = ["", terminal.styled("WHERE ITS USAGE WENT", "bold")]
-    for (word, *_), value, ending in zip(said, points, ends):
-        full, rest = terminal.share_parts(value / total, size)
-        bar = f"{full}{terminal.styled(rest, 'border')}{ending}"
-        lines += [word, f"  {bar}"] if folded else [f"{terminal.pad(word, name)}  {bar}"]
+    for (word, share, amount), value in zip(said, points):
+        full, rest = terminal.share_parts(value / total, BAR)
+        bar = full + terminal.styled(rest, "border")
+        if folded:
+            lines += [word, *("  " + line for line in menu.packed(
+                [text for text in (bar, share, amount) if text], "  ", room - 2))]
+        else:
+            lines.append(f"{terminal.pad(word, name)}  {bar}"
+                         f"  {terminal.pad(share, share_cells, right=True)}"
+                         f"  {terminal.pad(amount, amount_cells, right=True)}".rstrip())
     return lines
 
 
