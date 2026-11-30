@@ -65,6 +65,14 @@ pick_python() {
   done
   return 1
 }
+# ak itself runs on python3 3.11+ (tomllib); never finish or exit 0 with an unusable ak.
+require_python() {
+  pick_python && return 0
+  local ver=missing
+  if program python3; then ver=$(python3 --version 2>&1) || ver=unknown; fi
+  echo "install.sh: ak needs python 3.11 or newer; python3 here is ${ver:-unknown}" >&2
+  exit 1
+}
 
 # A HOME that is not the account's own is a sandbox, and nothing outside it may change.
 account_home() { eval printf '%s' "~$(id -un 2>/dev/null || printf '%s' "${USER:-}")"; }
@@ -99,9 +107,9 @@ fi
 # packages below are in.  A sandbox HOME touches no machine.  ak makes that machine only on
 # Apple silicon and sets a server's packages up only with apt-get, so any other system is
 # refused here, before anything is written, rather than half installed.  So is a first install
-# as root: a fresh root box may have no sudo for apt-get, and a seat's model program may refuse
-# to skip its permission prompts as root.  An update runs this file again, so a root that has
-# $AK already goes on.
+# as root, or without sudo: a fresh root box may have no sudo for apt-get, a seat's model
+# program may refuse to skip its permission prompts as root, and without sudo the package steps
+# cannot run.  An update runs this file again, so a box that has $AK already goes on.
 # The owner, 30 Nov 2026: Debian, Ubuntu and Apple silicon stay the systems this installer
 # serves until the Go program; what it cannot serve it refuses in one sentence, never half
 # installs ("Keep these two, fix dead ends").
@@ -119,6 +127,11 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   elif [ "$(id -u)" = 0 ] && [ ! -e "$AK" ]; then
     echo "install.sh: ak installs as a user with sudo, not as root; make one" \
       "(adduser NAME && usermod -aG sudo NAME), log in as it and run this again" >&2
+    exit 1
+  elif ! program sudo && [ ! -e "$AK" ]; then
+    echo "install.sh: ak needs sudo to install packages; install it as root" \
+      "(apt-get update && apt-get install -y sudo), add this account to the sudo group," \
+      "log in again and run this again" >&2
     exit 1
   fi
 fi
@@ -232,13 +245,13 @@ if [ "$SANDBOX" = 0 ] && [ "$OS" = Darwin ]; then
     done
     py_ok || missing+=(python3)     # Apple's python3 is too old for tomllib; brew's is current
     [ ${#missing[@]} -eq 0 ] || brew install "${missing[@]}" || note "brew could not install: ${missing[*]}"
-    pick_python || note "python3 here is older than 3.11 and no newer one was found; ak cannot run"
+    require_python
     # the Tailscale app, not the formula: on a Mac the app is what holds the login and the tunnel
     have tailscale || [ -d /Applications/Tailscale.app ] || brew install --cask tailscale ||
       note "tailscale did not install; this machine reaches the server some other way"
   fi
 elif [ "$SANDBOX" = 0 ]; then
-  if have apt-get; then
+  if program apt-get && program sudo; then
     export DEBIAN_FRONTEND=noninteractive
     missing=()
     # python3-pytest is not used by ak itself; tests/smoke.sh, the acceptance gate, runs its
@@ -266,7 +279,7 @@ elif [ "$SANDBOX" = 0 ]; then
         sudo -E apt-get install -y "$newer" && break
       done || true
     fi
-    pick_python || note "python3 here is older than 3.11 and no newer one was found; ak cannot run"
+    require_python
     if [ "$ROLE" = server ]; then
       # chromium: how a reviewer looks at a UI change, headlessly
       have chromium || have chromium-browser ||
@@ -306,6 +319,8 @@ UNATTENDED
     # Tailscale is how the Mac and the phone reach this box.
     have tailscale || curl -fsSL https://tailscale.com/install.sh | sh ||
       note "tailscale did not install; the Mac and the phone reach this box some other way"
+  elif program apt-get; then
+    note "no sudo here; skipping packages"
   else
     note "no apt-get here; install ssh mosh git rsync python3 yourself"
   fi
@@ -315,6 +330,7 @@ UNATTENDED
     [ "$(npm config get prefix 2>/dev/null)" = "$NPM_PREFIX" ] || npm config set prefix "$NPM_PREFIX" >/dev/null
   fi
 fi
+require_python
 
 # --- (2b) this Mac's Linux machine, with ak's server installed in it -----------
 # A new machine gets this checkout's commit from the Mac, so it needs no login to fetch it: a
