@@ -32,11 +32,9 @@ class AnOpenCFollowsItsTerminal(unittest.TestCase):
             menu.wait("esc leave", 60)
             menu.keys("c")
             menu.wait("esc back", 60)
-            for background, accent, kept in (
-                (None, menus.BLACK_ACCENT, "dark 000000"),
-                ("#ffffff", menus.WHITE_ACCENT, "light ffffff"),
-                ("#000000", menus.BLACK_ACCENT, "dark 000000"),
-            ):
+            for background, accent, kept in ((None, menus.BLACK_ACCENT, "dark 000000"),
+                                             ("#ffffff", menus.WHITE_ACCENT, "light ffffff"),
+                                             ("#000000", menus.BLACK_ACCENT, "dark 000000")):
                 if background is not None:
                     self.set_background(home, background)
                 self.assertEqual(self.wait_accent(menu, accent), {accent})
