@@ -9,6 +9,9 @@ interrupted and resumed once other labs have usage again:
 - once the saved builder has answered, the builder stays and the replacement reviewer still
   avoids the earlier builder's lab.
 
+A saved builder that cannot run at the resume is replaced whether or not it has answered
+(`staffing.resume_models` says why that is left so); no test here stages that.
+
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py.
 """
 

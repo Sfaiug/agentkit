@@ -769,6 +769,12 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
         if order:
             return executor, reviewer if reviewer in order else order[0]
         raise turns.QuotaDry("no eligible reviewer; waiting for review")
+    # A saved builder that cannot run is replaced here even where its round's answer is in and
+    # only its checks are left, so that review names the replacement beside an answer it did
+    # not write (`head_writers` still holds the author).  Left so, 30 Nov 2026: keeping the
+    # author until a builder turn comes due parks a run on a signed-out builder while another
+    # is ready, and handing over at that turn failed five review rounds on what an
+    # interruption between the record and the turn's folder leaves behind.
     # one the config no longer defines (`config.as_launched`) is none to keep, and is refused by
     # that name below unless the run waits
     kept = (known(cfg, executor) and executor not in skip
