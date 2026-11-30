@@ -28,9 +28,9 @@ class AnAskingStartsATickWhenNoneRuns(LimitSeat, unittest.TestCase):
     def ready_seat(self):
         seat = self.seat("claude-prompt-pane.txt", second=True)
         folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
-        transcript = self.home.write(
+        self.home.write(
             f".claude/projects/{folder}/{CONVERSATION}.jsonl",
-            json.dumps({"type": "user", "message": {"role": "user", "content": "go"}}) + "\n")
+            "\n".join(map(json.dumps, ({"type": "user", "message": {"role": "user", "content": "go"}}, REFUSED))) + "\n")
         now = time.time()
         reading = {"provider": "anthropic", "resets": 0, "meters": [
             {"name": "weekly_all", "used": 10, "window_secs": 604800, "resets_at": now + 3 * 86400}]}
@@ -39,8 +39,6 @@ class AnAskingStartsATickWhenNoneRuns(LimitSeat, unittest.TestCase):
                 **reading, "accounts": {"default": reading, "second": reading}}}})
         self.fake.answer("usage", json.dumps(reading))
         self.home.env["AK_HOST_READINGS"] = json.dumps(FINE)
-        with transcript.open("a") as out:
-            out.write(json.dumps(REFUSED) + "\n")
         return seat
 
     def test_a_look_that_dismisses_the_menu_starts_a_tick_that_settles_the_seat(self):

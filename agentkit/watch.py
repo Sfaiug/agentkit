@@ -54,7 +54,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
-from .harness import LIMITED, SPENT, entries, says
+from .harness import LIMITED, SPENT, entries, load as harness_load, says
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import LIVE, WATCH, facts as hook_facts, held_work, state as hook_state
 
@@ -255,8 +255,7 @@ def tick_running():
 
 
 def _tick_env():
-    """Ak's own environment for a tick started from a seat's look: none of the seat's launch,
-    account, editor, tmux or run variables travel into an all-seat tick."""
+    """Ak's own environment for a tick started from a seat's look, free of seat variables."""
     env, home = versions.unpinned(owner.unmarked(config.owner_env())), os.path.normpath(str(Path.home()))
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
@@ -265,25 +264,22 @@ def _tick_env():
     # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
     def matches(value, base, pat):
         return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))
-    states = {os.path.normpath(str(config.STATE)), os.path.normpath(f"{home}/.agentkit/state")}
-    for _, data in config.manifests():
+    for name, data in config.manifests():
         launch, account = data.get("launch") or {}, data.get("account") or {}
         dropped.update(w.partition("=")[0] for f in ("env", "off")
                        for w in launch.get(f) or [] if isinstance(w, str) and "=" in w)
         state = (data.get("worker") or {}).get("state") or []
-        pats = [(f"{folder}/", "codex-remote-*") for folder in states]
-        for p in (account.get("drop"), *state):
-            if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p):
-                pat = p.replace(f"${config.ACCOUNT_ENV}", "*")
-                pats.append((home, pat[1:]) if pat.startswith("~") else ("", pat))
+        pats = [*harness_load(name).seat_dirs(home),
+                *((home, pat[1:]) if pat.startswith("~") else ("", pat)
+                  for p in (account.get("drop"), *state)
+                  if isinstance(p, str) and (p == account.get("drop") or f"${config.ACCOUNT_ENV}" in p)
+                  for pat in (p.replace(f"${config.ACCOUNT_ENV}", "*"),))]
         names = [*(n for n in (account.get("env"),) if isinstance(n, str)),
                  *(m[1] for p in state if isinstance(p, str)
                    and (m := re.match(r"^\$([A-Za-z_][A-Za-z0-9_]*)", p)))]
         dropped.update(k for k in names if k in env
                        and any(matches(os.path.normpath(env[k]), base, pat) for base, pat in pats))
-    if env.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:":
-        dropped.add("DBUS_SESSION_BUS_ADDRESS")
-    for key in dropped:
+    for key in (*dropped, *(["DBUS_SESSION_BUS_ADDRESS"] if env.get("DBUS_SESSION_BUS_ADDRESS") == "disabled:" else [])):
         env.pop(key, None)
     saved = env.pop(aside_editor.OWNER, None)
     for key in ("VISUAL", "EDITOR"):
@@ -293,14 +289,11 @@ def _tick_env():
 
 
 def start_tick():
-    """Start `ak watch` detached (`versions.installed_ak`, the program cron starts), in a session
-    of its own outside the seat's terminal, scope and ak's frozen slice, its output appended to
-    `log_path` and its environment ak's own.  A tick takes `tick_lock` or ends at once; one that
-    cannot start leaves the asking for cron.
-
-    The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
-    This should happen as fast as possible."; asked on 28 Nov 2026 whether to drop the switch at a
-    dialog put away: "Restructure and build".
+    """Start `ak watch` detached (`versions.installed_ak`, cron's program), in a session of its
+    own outside the seat's terminal, scope and ak's frozen slice, appending to `log_path` in ak's
+    environment.  The owner, 19 Nov 2026: "Obvisouly the account should switch if another has
+    usage remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether to
+    drop the switch at a dialog put away: "Restructure and build".
     """
     try:
         ak = versions.installed_ak()

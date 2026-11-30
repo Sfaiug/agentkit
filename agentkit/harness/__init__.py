@@ -1166,6 +1166,10 @@ class Harness:
         hook = self._hook("status_meters")
         return hook(windows) if hook else []
 
+    def seat_dirs(self, home):
+        hook = self._hook("seat_dirs")
+        return hook(home) if hook else []
+
 
 def load(name):
     """The plugin for that harness: its module's hooks where it has them, defaults elsewhere.

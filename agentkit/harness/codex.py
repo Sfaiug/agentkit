@@ -171,6 +171,11 @@ def remote_home(remote):
     return config.STATE / ("codex-remote-" + remote)
 
 
+def seat_dirs(home):
+    return [(f"{folder}/", "codex-remote-*")
+            for folder in {os.path.normpath(str(config.STATE)), os.path.normpath(f"{home}/.agentkit/state")}]
+
+
 def pairing_home(target):
     """Bare arguments name seats; explicit paths name their already-created homes."""
     home = Path(target)
