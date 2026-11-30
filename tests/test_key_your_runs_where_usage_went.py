@@ -2,7 +2,7 @@
 took in its role over them all went: a line for its tasks that went live and one for those that
 did not, each its share of the points of both as a bar and a whole percent, the two of one
 whole, then what it took in money, left out of both where a plan it drew on has no price, the
-lines folding on a narrow pane as a pair's row does.  A page of fewer than 20 tasks has no such
+lines folding below 60 cells as a pair's row does.  A page of fewer than 20 tasks has no such
 part.
 
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_a_models_page.py's
@@ -88,20 +88,19 @@ class YourRunsWhereUsageWent(unittest.TestCase):
             "tasks that went live  ━━━━━━━━━━━━━╸──────  67%  $5.54",
             "tasks that did not    ━━━━━━╸─────────────  33%  $6.92"])
 
-    def test_a_plan_with_no_price_leaves_out_both_amounts_and_on_40_cells_it_folds(self):
+    def test_a_plan_with_no_price_leaves_out_both_amounts_and_on_55_cells_it_folds(self):
         self.bolt_page(spent_home(20, "EUR"), [
             "WHO IT WORKED WITH",
-            "orchestrated by Acme Max high, reviewed",
-            "  by Crux 2 medium",
-            "  tasks 20  went live 75%",
-            "  passed 1st review 55%  reviews 1.7",
-            "  time 3.7 h  usage 1.2%",
+            "orchestrated by Acme Max high, reviewed by Crux 2",
+            "  medium",
+            "  tasks 20  went live 75%  passed 1st review 55%",
+            "  reviews 1.7  time 3.7 h  usage 1.2%",
             "",
             "WHERE ITS USAGE WENT",
             "tasks that went live",
             "  ━━━━━━━━━━━━━╸──────  67%",
             "tasks that did not",
-            "  ━━━━━━╸─────────────  33%"], size=(40, 40))
+            "  ━━━━━━╸─────────────  33%"], size=(55, 40))
 
     def test_a_page_of_fewer_than_20_tasks_has_no_such_part(self):
         self.bolt_page(spent_home(19, "USD"), [
