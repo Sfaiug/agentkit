@@ -3653,8 +3653,11 @@ def your_runs_screen(cfg, session, selected, held, providers):
     click or the pointer onto one, the pointer off them putting it out; the page follows it no
     further than it must (matrix_page), but to the team line on the first row and the note on
     the last, at any size, and one too short for any of their lines keeps its header, as `p`'s
-    note keeps its start; where the last row and the note pass the page, ↓ on it turns on to the
-    note's last line, the highlight out, and ↑ back.  Space, or a click on its mark, on a row
+    note keeps its start; where the first row and the team line, or the last row and the note,
+    pass the page, ↑ on the first turns up to the first line and ↓ on the last on to the note's
+    last line, the highlight out, the other key turning back before the highlight moves again,
+    and keys that change the row doing nothing while turned off it.  Space, or a click on its
+    mark, on a row
     whose first line the drawn body holds does what Space does on its model's mark for that role
     on `c` (flip_mark), a seat's move asked under the tables, `providers` being `c`'s, the way the
     page's mark says, over config.toml and the marks as the key comes; on a row not in use at an
@@ -3719,9 +3722,10 @@ def _your_runs(cfg, session, selected, held, providers):
         # a row both first and last shows the team line, as the page opens
         want = 0 if here == rows[0] else len(lines) if here == rows[-1] else top
         base = matrix_page(lines, places, here, want, said, keys)[0]
-        # the last page that ↓ turns to: on the last row, the note's last line
+        # the pages ↑ on the first row and ↓ on the last turn to: first line and note's last
+        start = 0 if here == rows[0] else base
         end = max(base, len(lines) - fits) if here == rows[-1] else base
-        past = min(past, end - base)
+        past = min(max(past, start - base), end - base)
         top = base + past
         if bool(past) != was and not terminal.away():
             lines, places = page(mine, None if past else here)
@@ -3740,8 +3744,9 @@ def _your_runs(cfg, session, selected, held, providers):
         elif act == "click":
             act = {"esc": "back", "␣": "space", "⏎": "enter"}.get(spot.cell, spot.cell or "")
         elif step := terminal.step(key):
-            if step > 0 and top < end or step < 0 and past:
-                past = min(end - base, max(0, past + step * max(1, fits)))
+            if past or step < 0 and top > start or step > 0 and top < end:
+                lo, hi = (start - base, 0) if (past or step) < 0 else (0, end - base)
+                past = min(hi, max(lo, past + step * max(1, fits)))
             else:
                 here = rows[min(max(rows.index(here) + step, 0), len(rows) - 1)]
         if act == "point":
@@ -3763,11 +3768,11 @@ def _your_runs(cfg, session, selected, held, providers):
             clock.settle()
             note = ""
             continue
-        # only act on a row whose first line (mark and name) was in the last frame's body
-        if not any(row == here and line == 0 for row, _, line in placed.values()):
+        # only act on a highlighted row whose first line (mark and name) was in the last frame's body
+        if past or not any(row == here and line == 0 for row, _, line in placed.values()):
             continue
         if delta := {"left": -1, "h": -1, "right": 1, "l": 1}.get(act, 0):
-            if terminal.unseen() or past:
+            if terminal.unseen():
                 continue
             role, row = here[0], mine[here[0]][here[1]]
             name, was_held = row["name"], _held
