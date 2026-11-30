@@ -44,14 +44,15 @@ func roleBase(name string) string {
 
 // lastAttempt is a role's last out directory in a round, "" before any, Python's attempt_dirs' last.
 func lastAttempt(round, name string) string {
-	latest, number := "", 0
+	latest, number := "", uint64(0)
 	if isDir(filepath.Join(round, name)) {
 		latest, number = filepath.Join(round, name), 1
 	}
 	entries, _ := os.ReadDir(round)
 	for _, entry := range entries {
 		if rest, found := strings.CutPrefix(entry.Name(), name+"-attempt"); found && entry.IsDir() {
-			if n, err := strconv.Atoi(rest); err == nil && n > number {
+			// digits alone, as roleBase reads its number: a sign would make `attempt+2` one
+			if n, err := strconv.ParseUint(rest, 10, 64); err == nil && n > number {
 				latest, number = filepath.Join(round, entry.Name()), n
 			}
 		}

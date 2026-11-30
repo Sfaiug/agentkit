@@ -22,13 +22,14 @@ from agentkit import config, turns  # noqa: E402
 BETA = ('[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "acme"\n\n'
         '[providers.acme]\nmode = "subscription"\n')
 # Each a reader takes for a retry or a later attempt of the first builder's turn, `executor`,
-# or of beta's; the last three by a digit of another script and behind a line break.
+# or of beta's; the last two behind a line break.
 MISREAD = ("retry", "retry1", "retrying", "beta-retry", "beta-retry1", "beta-retry-fast",
-           "attempt2", "beta-attempt2", "beta-attempt007", "beta-attempt٢", "beta\n-retry",
-           "beta -retry")
-# Each read as its own model's turn, however near one of those it is written.
+           "attempt2", "beta-attempt2", "beta-attempt007", "beta\n-retry", "beta\u2028-retry")
+# Each read as its own model's turn, however near one of those it is written: an attempt's
+# number is the digits free_dir writes, 0 to 9 and no other.
 OWN = ("attempt", "attempt-2", "beta-attempt", "beta-attempt2x", "beta-attempt2\n",
-       "beta-attempt²", "reattempt2", "retr", "betaretry", "beta_retry")
+       "beta-attempt²", "beta-attempt٢", "beta-attempt+2", "reattempt2", "retr", "betaretry",
+       "beta_retry")
 
 
 class ModelNames(Sandbox):

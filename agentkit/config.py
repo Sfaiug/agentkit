@@ -71,7 +71,7 @@ HARNESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # a harness name is one pa
 # A turn's folder carries its model's name (`executor-<model>`), a retry of it ends in `-retry<n>`
 # and a later attempt in `-attempt<n>`, and turns.py tells them apart by those words alone: a
 # model named like one would be read as one, so load refuses the name and short_name makes none
-RETRY_OR_ATTEMPT = re.compile(r"(^|-)(retry|attempt\d+\Z)")
+RETRY_OR_ATTEMPT = re.compile(r"(^|-)(retry|attempt[0-9]+\Z)")
 
 
 RUN_DIR_ENV = "AGENTKIT_RUN_DIR"
