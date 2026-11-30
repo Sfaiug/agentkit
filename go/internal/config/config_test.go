@@ -147,6 +147,9 @@ func TestSchemaRefusals(t *testing.T) {
 		{strings.Replace(models, "acme", "acme-retry1", 1), "[models.'acme-retry1']" + another},
 		{strings.Replace(models, "acme", "attempt2", 1), "[models.'attempt2']" + another},
 		{strings.Replace(models, "acme", "\"acme\\n-retry\"", 1), "[models.'acme\\n-retry']" + another},
+		// a table the config does not offer yet, its provider's table or all of it to come
+		{models + "[models.acme-retry]\nharness='echo'\nmodel='echo-1'\neffort='low'\nprovider='zeta'\n", "[models.'acme-retry']" + another},
+		{models + "[models.acme-retry]\nkept='yes'\n", "[models.'acme-retry']" + another},
 	} {
 		if err := os.WriteFile(path, []byte(example.config), 0600); err != nil {
 			t.Fatal(err)
@@ -161,8 +164,8 @@ func TestSchemaRefusals(t *testing.T) {
 		strings.Replace(models, "acme", "acme-attempt", 1), strings.Replace(models, "acme", "reattempt2", 1),
 		strings.Replace(models, "acme", "\"acme-attempt2\\n\"", 1), strings.Replace(models, "acme", "\"acme-attempt\u00b2\"", 1),
 		strings.Replace(models, "acme", "\"acme-attempt\u0662\"", 1), strings.Replace(models, "acme", "\"acme-attempt+2\"", 1),
-		// a key of [models] that offers no model names no turn's folder
-		models + "[models]\nretry_limit=3\n[models.retry-notes]\nkept='yes'\n"} {
+		// a key of [models] that is no table names no turn's folder
+		models + "[models]\nretry_limit=3\n"} {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}

@@ -3,9 +3,9 @@
 A turn's folder carries its model's name (`executor-<model>`), a retry of it ends in `-retry<n>`
 and a later attempt in `-attempt<n>`, and the readers in turns.py tell them apart by those words
 alone.  config.load refuses each name they would take for one of another turn's, in one line
-whatever the name holds, and no name they read as its own model's, nor a key of `[models]` that
-offers no model; and a name ak makes from a model's label (config.short_name) is never one it
-refuses, whatever the label says.
+whatever the name holds and before the config offers its table, and no name they read as its own
+model's, nor a key of `[models]` that is no table; and a name ak makes from a model's label
+(config.short_name) is never one it refuses, whatever the label says.
 
 Offline: a throwaway HOME, and a round whose folders are made by hand.
 """
@@ -63,9 +63,19 @@ class ModelNames(Sandbox):
                 self.assertEqual(turns.open_worker(round_dir),
                                  (f"executor-{name}", "fresh", None))
 
-    def test_load_takes_a_key_of_models_that_offers_no_model_whatever_its_name(self):
-        (config.HOME / config.CONFIG_NAME).write_text(
-            BETA + '\n[models]\nretry_limit = 3\n\n[models.retry-notes]\nkept = "yes"\n')
+    def test_load_refuses_a_table_by_its_name_before_the_config_offers_it(self):
+        # the first is offered as soon as another model's add takes its provider in
+        for lacks in ('harness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "zeta"\n',
+                      'kept = "yes"\n'):
+            with self.subTest(lacks):
+                (config.HOME / config.CONFIG_NAME).write_text(
+                    f"{BETA}\n[models.beta-retry]\n{lacks}")
+                with self.assertRaises(config.Error) as refused:
+                    config.load()
+                self.assertIn("[models.'beta-retry'] needs another name", str(refused.exception))
+
+    def test_load_takes_a_key_of_models_that_is_no_table_whatever_its_name(self):
+        (config.HOME / config.CONFIG_NAME).write_text(BETA + "\n[models]\nretry_limit = 3\n")
         self.assertEqual(config.offered(config.load()), ["beta"])
 
     def test_a_name_made_from_a_label_is_one_load_takes(self):
