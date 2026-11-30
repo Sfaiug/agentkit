@@ -91,6 +91,13 @@ def _unused():
     return {role: {"points": {}, "unrated": 0} for role in (*USAGE_ROLES, "orchestrator")}
 
 
+def _share(used, share):
+    """`used`, `(points, unrated)` as `_add_usage` takes it, times `share`: points exact, unrated
+    tokens rounded half to even."""
+    points, unrated = used
+    return {plan: value * share for plan, value in points.items()}, round(unrated * share)
+
+
 def _split(used, weights):
     """`used`, `(points, unrated)` as `_add_usage` takes it, in parts by `weights`: points exact;
     unrated tokens each part's exact share rounded down, then one more to each part losing most
@@ -171,22 +178,22 @@ def counted(usage=None, seats=None, *, until=None):
     (`taken_back`), the hours every run of them spent (`HOURS`), and the `usage`
     (`week_meters.run_usage`'s) every run of them took by role, summed exactly, however it ended
     or while it runs, and of its orchestrator's entry of `seats`' usage (`_seat`) its tasks over
-    those of every team of that entry (`orchestrator`, `unrated` rounded half to even), and, a
-    team's alone, the same of its tasks live (`usage_live`), its `orchestrator` the team's by those
-    over its tasks (`_split`); per `SIZE` lines, smallest first, the same of the tasks whose size
-    is at most `upto` and over `upto` less SIZE, `lines_live` the sizes of those live summed,
-    `orchestrator` of each team's its tasks there over the team's (`_split`, its sizes smallest
-    first, then those of none); per `OWN_SIZE` lines, smallest first, the same of the own changes
-    (`changes`, `live`, `lines_live`, `hours`, `usage`), `usage.orchestrator` holding nothing; per
-    number of `blocking` issues its first run's first review found, fewest first, the same of the
-    tasks whose first review holds a non-negative whole `blocking`, with `first_run` and no
-    `lines_live`, `orchestrator` split the same way; per number of rounds a task went through, the
-    highest round among the reviews `reviews` counts of each run of it summed, fewest first, the
-    same of the tasks with one; `usage` over every run (`executor`, `reviewer`) and seat
-    (`orchestrator`); and `seats`, per orchestrator and effort (`sum_seats`), with the own turns,
-    done checks and outcomes of each, those of no effort under `_seat`'s: an outcome is the counted
-    tasks whose first run names one plan line under one session, owned by its earliest task's
-    orchestrator and effort, live where any of its tasks went live.  `seats` is
+    those of every team of that entry (`orchestrator`, `_share`), and, a team's alone, the same of
+    its tasks live (`usage_live`), its `orchestrator` the team's by those over its tasks
+    (`_share`); per `SIZE` lines, smallest first, the same of the tasks whose size is at most
+    `upto` and over `upto` less SIZE, `lines_live` the sizes of those live summed, `orchestrator`
+    of each team's its tasks there over the team's (`_split`, its sizes smallest first, then those
+    of none); per `OWN_SIZE` lines, smallest first, the same of the own changes (`changes`, `live`,
+    `lines_live`, `hours`, `usage`), `usage.orchestrator` holding nothing; per number of `blocking`
+    issues its first run's first review found, fewest first, the same of the tasks whose first
+    review holds a non-negative whole `blocking`, with `first_run` and no `lines_live`,
+    `orchestrator` split the same way; per number of rounds a task went through, the highest round
+    among the reviews `reviews` counts of each run of it summed, fewest first, the same of the
+    tasks with one; `usage` over every run (`executor`, `reviewer`) and seat (`orchestrator`); and
+    `seats`, per orchestrator and effort (`sum_seats`), with the own turns, done checks and
+    outcomes of each, those of no effort under `_seat`'s: an outcome is the counted tasks whose
+    first run names one plan line under one session, owned by its earliest task's orchestrator and
+    effort, live where any of its tasks went live.  `seats` is
     `week_meters.seat_usage`'s `(usage, turns, checks)`."""
     until = time.time() if until is None else until
     since = until - WINDOW
@@ -288,12 +295,10 @@ def counted(usage=None, seats=None, *, until=None):
         wrote[seat] = wrote.get(seat, 0) + team["tasks"]
     for key, team in teams.items():
         seat = _seat(**team["orchestrator"])
-        points, unrated = by_seat.get(seat, ({}, 0))
-        share = Fraction(team["tasks"], wrote[seat])
-        used = ({plan: value * share for plan, value in points.items()}, round(unrated * share))
+        used = _share(by_seat.get(seat, ({}, 0)), Fraction(team["tasks"], wrote[seat]))
         _add_usage(team["usage"]["orchestrator"], used)
         _add_usage(team["usage_live"]["orchestrator"],
-                   _split(used, [team["live"], team["tasks"] - team["live"]])[0])
+                   _share(used, Fraction(team["live"], team["tasks"])))
         # its tasks in no row a part last, which no row takes
         for rows, grouped in ((sizes, sized), (first_issues, by_issues), (rounds, by_rounds)):
             of_team = sorted(grouped.get(key, {}).items())

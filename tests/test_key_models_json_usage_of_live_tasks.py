@@ -46,16 +46,17 @@ class ModelsJsonUsageOfLiveTasks(WeekMeters):
             "reviewer": {"points": {}, "unrated": 2_000}})
 
     def test_its_orchestrator_part_is_the_team_s_by_live_tasks_over_tasks(self):
-        # nova at high took 10 points and 2,002 unrated tokens: 3/4 to team max, 1/4 to team low
-        self.seat(35, 100_000, orchestrator="nova", effort="high")
-        self.seat(35, 2_002, model="anvil-9", orchestrator="nova", effort="high")
-        found = self.teams([run("fix-api", 5), run("fix-docs", 4), run("fix-cache", 3, **FAILED),
+        # nova at high took 15 points and 3,002 unrated tokens: 2/3 to team max, 1/3 to team low
+        self.seat(35, 150_000, orchestrator="nova", effort="high")
+        self.seat(35, 3_002, model="anvil-9", orchestrator="nova", effort="high")
+        found = self.teams([run("fix-api", 5), run("fix-docs", 4, **FAILED),
                             run("fix-login", 2, executor_effort="low")])
-        # team max: 7.5 points and 1,502 tokens, 2/3 of them live; team low's one task is live
+        # team max: 10 points and 2,001 tokens, half of them live, 1,000.5 rounded half to even as
+        # the seat's split rounds; team low's one task is live
         self.assertEqual({team["executor"]["effort"]: team["usage_live"]["orchestrator"]
                           for team in found["teams"]},
-                         {"max": {"points": {"acme": {"Max": 5}}, "unrated": 1_001},
-                          "low": {"points": {"acme": {"Max": 2.5}}, "unrated": 500}})
+                         {"max": {"points": {"acme": {"Max": 5}}, "unrated": 1_000},
+                          "low": {"points": {"acme": {"Max": 5}}, "unrated": 1_001}})
 
     def test_a_team_with_no_task_live_says_the_empty_usage(self):
         self.seat(35, 2_000, model="anvil-9", orchestrator="nova", effort="high")
