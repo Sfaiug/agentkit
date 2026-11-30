@@ -3669,7 +3669,7 @@ def your_runs_screen(cfg, session, selected, held, providers):
     up among its efforts (efforts_now) from the row's effort (a row of none recorded: from the
     one held), saved as on `c` (config_effort) and landing on its row at the new effort, kept
     though no task or use holds it, stopping silently at either end or on a model config.toml no
-    longer offers.  Enter, or a click on `⏎ open`, on such a row opens its model's own page
+    longer offers.  Enter, or a click on `⏎ open`, on any row opens its model's own page
     (`model_page`); `p` opens the company list; Esc goes back.  Its config is held as `c` holds
     its own (holding), and what was held before is held again after."""
     global _held
@@ -3752,19 +3752,19 @@ def _your_runs(cfg, session, selected, held, providers):
             clock.forget()
             note = company_list(cfg, title)
             continue
+        # it changes nothing: any row's, whatever of it was drawn
+        if act == "enter":
+            clock.forget()
+            role, row = here[0], mine[here[0]][here[1]]
+            model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
+                       own.by_pair(runs["teams"], role, row), role, cfg, paid)
+            continue
         if act in ("click", "") or step:
             clock.settle()
             note = ""
             continue
         # only act on a row whose first line (mark and name) was in the last frame's body
         if not any(row == here and line == 0 for row, _, line in placed.values()):
-            continue
-        if act == "enter":
-            clock.forget()
-            note = ""
-            role, row = here[0], mine[here[0]][here[1]]
-            model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
-                       own.by_pair(runs["teams"], role, row), role, cfg, paid)
             continue
         if delta := {"left": -1, "h": -1, "right": 1, "l": 1}.get(act, 0):
             if terminal.unseen() or past:
@@ -3883,9 +3883,9 @@ def model_page(title, pairs, role, cfg, paid):
         lines = own.pair_lines(pairs, role, cfg, terminal.layout_width(), paid)
         keys = terminal.keys("esc back", enter=None, move=False)
         room = max(0, page_room((), keys))
-        if len(lines) > room:
-            keys = terminal.keys("esc back", enter=None, move=("move",))
-            room = max(0, page_room((), keys))
+        moved = terminal.keys("esc back", enter=None, move=("move",))
+        if len(lines) > room and page_room((), moved) > 0:
+            keys, room = moved, page_room((), moved)
         top = max(0, min(top, len(lines) - room))
         spots = terminal.frame(title, lines[top:top + room], keys,
                                drawn=lambda: clock.drawn((), None))
@@ -3896,8 +3896,8 @@ def model_page(title, pairs, role, cfg, paid):
         if (key.name in ("esc", "eof")
                 or key.name == "click" and terminal.under(key, spots).cell == "esc"):
             return
-        if step := terminal.step(key):
-            top = max(0, min(len(lines) - room, top + step * max(1, room)))
+        if room and (step := terminal.step(key)):
+            top = max(0, min(len(lines) - room, top + step * room))
 
 
 ADD_COMPANY = ("row", "add")      # the company list's `+ add a company`, which a click opens

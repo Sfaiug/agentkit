@@ -88,6 +88,9 @@ class YourRunsAModelsPageFolds(unittest.TestCase):
         settled(term, [], BOLT_FOLDED[6:12], MOVE_BACK)
         term.type("\x1b[<64;1;1M")
         settled(term, [], BOLT_FOLDED[:6], MOVE_BACK)
+        # on a pane too short for any body line, `↑↓ move` is not named
+        term.resize(40, 6)
+        settled(term, [], [], BACK)
         # back on a pane that holds the page, `↑↓ move` leaves the key line
         term.resize(40, 40)
         settled(term, [], BOLT_FOLDED, BACK)
