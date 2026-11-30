@@ -116,12 +116,9 @@ def open_seat(home, name="acme"):
                 f"{name} never attached and resized ({shown.out!r}):\n{term.screen()}")
         time.sleep(0.05)
     prompt = (FIXTURES / "muse-prompt-pane.txt").read_bytes()
-    before = question.stat().st_mtime_ns
     swap = home.root / "question.swap"
     swap.write_bytes(prompt)
     swap.replace(question)
-    if question.stat().st_mtime_ns == before:
-        os.utime(question, ns=(before + 1, before + 1))
     want_title = frame_stamp(prompt, 0)
     seat = home.path / f".agentkit/state/seat-{name}.json"
     while True:
