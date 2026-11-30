@@ -68,8 +68,13 @@ pick_python() {
   return 1
 }
 # ak itself runs on python3 3.11+ (tomllib); never finish or exit 0 with an unusable ak.
+# In a sandbox HOME, check python3 as-is without writing or repointing $BIN/python3.
 require_python() {
-  pick_python && return 0
+  if [ "$SANDBOX" = 0 ]; then
+    pick_python && return 0
+  else
+    py_ok && return 0
+  fi
   local ver=missing
   if program python3; then ver=$(python3 --version 2>&1) || ver=unknown; fi
   echo "install.sh: ak needs python 3.11 or newer; python3 here is ${ver:-unknown}" >&2

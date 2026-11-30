@@ -11,7 +11,6 @@ or installed.  A fresh root install with no `sudo` still gets the root refusal f
 
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 import unittest
@@ -30,18 +29,15 @@ SUDO_REFUSED = ("install.sh: ak needs sudo to install packages; install it as ro
                 " log in again and run this again\n")
 
 
-def usable_python(path):
-    """True if `path` runs as Python 3.11 or newer, matching install.sh's pick_python()."""
-    if not path.is_file() or not os.access(path, os.X_OK):
-        return False
-    try:
-        done = subprocess.run(
-            [str(path), "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
-        )
-    except OSError:
-        return False
-    return done.returncode == 0
+def usable_python(home, path):
+    """True if bash in `home` runs `path` as Python 3.11+, matching install.sh's pick_python()."""
+    done = home.run(
+        "bash", "-c",
+        'cand=$(command -v "$1" 2>/dev/null) || exit 1; '
+        '"$cand" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>/dev/null',
+        "_", str(path),
+    )
+    return done.code == 0
 
 
 def run_without_fallback_python(home, *args):
@@ -49,7 +45,7 @@ def run_without_fallback_python(home, *args):
     mask = []
     for folder in FALLBACK_DIRS:
         target = Path(folder)
-        if not usable_python(target / "python3"):
+        if not usable_python(home, target / "python3"):
             continue
         mask.extend(["--tmpfs", folder])
         for entry in target.iterdir():
@@ -126,19 +122,36 @@ class SudoAndPython(unittest.TestCase):
                 self.assertEqual(done.code, 0, done.out + done.err)
                 self.assertEqual(home.run(str(home.path / ".local/bin/ak"), "--help").code, 0)
 
-    def test_an_existing_non_symlink_local_python_is_preserved_and_refused_when_unusable(self):
-        with Home() as home:
-            installer.prepare(home)
-            (home.bin / "python3.14").symlink_to(sys.executable)
-            before = b'#!/bin/sh\nif [ "$1" = --version ]; then echo Python 3.10.12; exit 0; fi\nexit 127\n'
-            python = home.write(".local/bin/python3", before.decode())
-            python.chmod(0o755)
-            done = installer.run(home, "--client", "acme-box")
-            self.assertEqual(done.code, 1, done.out + done.err)
-            self.assertIn("install.sh: ak needs python 3.11 or newer; python3 here is Python 3.10.12",
-                          done.err)
-            self.assertFalse(python.is_symlink())
-            self.assertEqual(python.read_bytes(), before)
+    def test_a_sandbox_install_preserves_local_python_files_and_links_and_refuses_when_unusable(self):
+        for kind in ("file", "symlink", "shared"):
+            with self.subTest(kind), Home() as home:
+                installer.prepare(home)
+                (home.bin / "python3.14").symlink_to(sys.executable)
+                before = b'#!/bin/sh\nif [ "$1" = --version ]; then echo Python 3.10.12; exit 0; fi\nexit 127\n'
+                if kind == "file":
+                    python = home.write(".local/bin/python3", before.decode())
+                    python.chmod(0o755)
+                else:
+                    original = home.fake("acme-python", before.decode())
+                    local = home.path / ".local"
+                    if kind == "shared":
+                        shared_local = home.root / "shared-local"
+                        shared_local.mkdir()
+                        local.symlink_to(shared_local, target_is_directory=True)
+                    bin_dir = local / "bin"
+                    bin_dir.mkdir(parents=True)
+                    python = bin_dir / "python3"
+                    python.symlink_to(original)
+                done = installer.run(home, "--client", "acme-box")
+                self.assertEqual(done.code, 1, done.out + done.err)
+                self.assertIn("install.sh: ak needs python 3.11 or newer; python3 here is Python 3.10.12",
+                              done.err)
+                if kind == "file":
+                    self.assertFalse(python.is_symlink())
+                    self.assertEqual(python.read_bytes(), before)
+                else:
+                    self.assertTrue(python.is_symlink())
+                    self.assertEqual(python.readlink(), original)
 
     def test_a_failing_sudo_without_python_exits_nonzero_instead_of_leaving_unusable_ak(self):
         for label, fake_python, expected_ver in (
