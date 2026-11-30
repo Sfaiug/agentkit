@@ -3,10 +3,11 @@ lines, where the first row opens under its heading with the team line above the 
 first row brings the team line with the highlight out and ↓ brings the first row back, lit, and ↓
 on the last row turns on to the note's last line, the highlight out, and ↑ back; while turned off
 the highlighted row a key that changes the row does nothing, even where its first line is still on
-the pane (40 by 11 cells).  On a pane that holds the whole page ↑ on the first row and ↓ on the
-last change nothing, the row staying lit.  Black-box: `AK_BIN` in a terminal in every colour over a
-home with no run, with a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py
-reads it; fails against /bin/false."""
+the pane (40 by 11 cells), where moving the pointer onto that row still highlights it.  On a pane
+that holds the whole page ↑ on the first row and ↓ on the last change nothing, the row staying
+lit.  Black-box: `AK_BIN` in a terminal in every colour over a home with no run, with a dead
+proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it; fails against
+/bin/false."""
 
 import sys
 from pathlib import Path
@@ -16,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import HEADS, NOTE_100, NOVA, home_of
-from test_key_your_runs_hidden_row import settled
+from test_key_your_runs_a_models_page import BACK, HEAD, settled
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_screen import KEYS, KEYS_40
 
@@ -28,6 +29,8 @@ WHOLE = [
     *NOTE_100,
 ]
 FOLDED_TOP = ["Your team now has no task yet", "", "ORCHESTRATOR", f"● {NOVA} high", "  tasks 0"]
+NOVA_PAGE = f"{HEAD} · {NOVA} high as orchestrator"
+CRUX_PAGE = f"{HEAD} · Crux 2[ medium as reviewer"
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -45,49 +48,50 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.term.wait("r your runs")
         self.term.keys("r")
 
-    def ignored_off_row(self, shown, body, key, tail=KEYS):
-        """`key` while turned off the row, then the pointer onto `esc back` so `key` has been
-        read: neither the drawn body nor config.toml's bytes change."""
+    def untouched(self, rows, body, key, head="", tail=KEYS):
+        """`key` pressed, then Enter onto the row's own page and Esc back so `key` has been read
+        without moving the pointer or changing the highlight: `rows`, `body` and config.toml stay
+        as they were."""
         written = self.config.read_bytes()
-        self.term.keys(key)
-        self.term.type(f"\x1b[<35;{tail.index('esc back') + 1};{shown.index(tail) + 1}M")
-        settled(self.term, [tail], body, tail=tail)
+        settled(self.term, rows, body, tail, key)
+        settled(self.term, [], ["No task yet"], BACK, "Enter", head=head)
+        settled(self.term, rows, body, tail, "Escape")
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_on_100_by_9_up_on_the_first_row_brings_the_team_line_and_down_on_the_last_the_note(self):
         self.open((100, 9))
-        settled(self.term, WHOLE[3:4], WHOLE[1:4])
-        shown = settled(self.term, [], WHOLE[:3], "Up")
-        self.ignored_off_row(shown, WHOLE[:3], "Left")
-        settled(self.term, WHOLE[3:4], WHOLE[1:4], "Down")
+        settled(self.term, WHOLE[3:4], WHOLE[1:4], KEYS)
+        settled(self.term, [], WHOLE[:3], KEYS, "Up")
+        self.untouched([], WHOLE[:3], "Left", head=NOVA_PAGE)
+        settled(self.term, WHOLE[3:4], WHOLE[1:4], KEYS, "Down")
         # on 40 by 11 the folded first row's mark line stays on screen while turned up off it
         self.term.resize(40, 11)
-        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], tail=KEYS_40[-1])
-        shown = settled(self.term, [], FOLDED_TOP[:4], "Up", tail=KEYS_40[-1])
-        self.ignored_off_row(shown, FOLDED_TOP[:4], "Left", tail=KEYS_40[-1])
-        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], "Down", tail=KEYS_40[-1])
+        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS_40[-1])
+        settled(self.term, [], FOLDED_TOP[:4], KEYS_40[-1], "Up")
+        self.untouched([], FOLDED_TOP[:4], "Left", tail=KEYS_40[-1])
+        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS_40[-1], "Down")
+        # pointing onto that visible mark while turned up brings the highlight back onto the row
+        shown = settled(self.term, [], FOLDED_TOP[:4], KEYS_40[-1], "Up")
+        self.term.type(f"\x1b[<35;1;{shown.index(FOLDED_TOP[3]) + 1}M")
+        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS_40[-1])
         self.term.resize(100, 9)
-        settled(self.term, WHOLE[3:4], WHOLE[1:4])
-        settled(self.term, WHOLE[6:7], WHOLE[4:7], "Down")
-        settled(self.term, WHOLE[9:10], WHOLE[9:12], "Down")
-        settled(self.term, [], WHOLE[12:15], "Down")
-        shown = settled(self.term, [], WHOLE[13:], "Down")
-        self.ignored_off_row(shown, WHOLE[13:], "Space")
-        settled(self.term, [], WHOLE[10:13], "Up")
-        settled(self.term, WHOLE[9:10], WHOLE[9:12], "Up")
+        settled(self.term, WHOLE[3:4], WHOLE[1:4], KEYS)
+        settled(self.term, WHOLE[6:7], WHOLE[4:7], KEYS, "Down")
+        settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Down")
+        settled(self.term, [], WHOLE[12:15], KEYS, "Down")
+        settled(self.term, [], WHOLE[13:], KEYS, "Down")
+        self.untouched([], WHOLE[13:], "Space", head=CRUX_PAGE)
+        settled(self.term, [], WHOLE[10:13], KEYS, "Up")
+        settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Up")
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):
         self.open((100, 30))
-        settled(self.term, WHOLE[3:4], WHOLE)
-        for rows, key in ((WHOLE[3:4], "Up"), (WHOLE[9:10], "Down")):
-            if rows != WHOLE[3:4]:
-                settled(self.term, WHOLE[6:7], WHOLE, "Down")
-                settled(self.term, WHOLE[9:10], WHOLE, "Down")
-            self.term.keys(key)
-            # pointer onto the header proves `key` was read; Enter brings the highlight back
-            self.term.type("\x1b[<35;1;1M")
-            settled(self.term, [], WHOLE)
-            settled(self.term, rows, WHOLE, "Enter")
+        settled(self.term, WHOLE[3:4], WHOLE, KEYS)
+        self.untouched(WHOLE[3:4], WHOLE, "Up", head=NOVA_PAGE)
+        settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Down")
+        settled(self.term, WHOLE[9:10], WHOLE, KEYS, "Down")
+        self.untouched(WHOLE[9:10], WHOLE, "Down", head=CRUX_PAGE)
+        settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up")
 
 
 if __name__ == "__main__":

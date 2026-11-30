@@ -3738,8 +3738,7 @@ def _your_runs(cfg, session, selected, held, providers):
             continue
         act, step = key.char if key.name == "char" else key.name, 0
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
-            if spot.what != here or act == "click":
-                here, past = spot.what, 0
+            here, past = spot.what, 0
             act = "space" if act == "click" and spot.cell == own.MARK else act
         elif act == "click":
             act = {"esc": "back", "␣": "space", "⏎": "enter"}.get(spot.cell, spot.cell or "")
