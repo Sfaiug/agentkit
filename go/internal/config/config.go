@@ -351,8 +351,10 @@ func validate(root *table) error {
 	if len(names) == 0 {
 		return fmt.Errorf("no [models.*] entry names a provider with a [providers.*] table")
 	}
-	for _, name := range models.keys {
-		if retryOrAttempt.MatchString(name) { // quoted: a key may hold a line break
+	// each model it offers, as no other key of [models] names a turn's folder; quoted, as a key may
+	// hold a line break
+	for _, name := range names {
+		if retryOrAttempt.MatchString(name) {
 			return fmt.Errorf("[models.%s] needs another name: a name may not start with 'retry' or hold '-retry', nor be 'attempt<n>' or end in '-attempt<n>'", commandhelp.Quote(name))
 		}
 	}

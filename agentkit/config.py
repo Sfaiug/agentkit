@@ -740,8 +740,10 @@ def load():
     names = offered(cfg)
     if not names:
         raise Error(f"{path}: no [models.*] entry names a provider with a [providers.*] table")
-    for name in cfg["models"]:
-        if RETRY_OR_ATTEMPT.search(name):      # its repr: a quoted key may hold a line break
+    # each model it offers, as no other key of [models] names a turn's folder; the name's repr,
+    # as a quoted key may hold a line break
+    for name in names:
+        if RETRY_OR_ATTEMPT.search(name):
             raise Error(f"{path}: [models.{name!r}] needs another name: a name may not start "
                         "with 'retry' or hold '-retry', nor be 'attempt<n>' or end in "
                         "'-attempt<n>'")

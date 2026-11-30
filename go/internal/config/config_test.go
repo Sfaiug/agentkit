@@ -143,10 +143,10 @@ func TestSchemaRefusals(t *testing.T) {
 		{"[defaults]\nworkers=['acme','acme']\n" + models, "[defaults].workers must list distinct model names (got ['acme', 'acme'])"},
 		{"[defaults]\nreviewers=[]\n" + models, "[defaults].reviewers must list distinct model names (got [])"},
 		{models + "accounts=['../outside']\n", "[providers.test].accounts must list distinct names of letters, digits, '.', '_' and '-' (got ['../outside'])"},
-		{models + "[models.retrying]\n", "[models.'retrying']" + another},
-		{models + "[models.acme-retry1]\n", "[models.'acme-retry1']" + another},
-		{models + "[models.attempt2]\n", "[models.'attempt2']" + another},
-		{models + "[models.\"acme\\n-retry\"]\n", "[models.'acme\\n-retry']" + another},
+		{strings.Replace(models, "acme", "retrying", 1), "[models.'retrying']" + another},
+		{strings.Replace(models, "acme", "acme-retry1", 1), "[models.'acme-retry1']" + another},
+		{strings.Replace(models, "acme", "attempt2", 1), "[models.'attempt2']" + another},
+		{strings.Replace(models, "acme", "\"acme\\n-retry\"", 1), "[models.'acme\\n-retry']" + another},
 	} {
 		if err := os.WriteFile(path, []byte(example.config), 0600); err != nil {
 			t.Fatal(err)
@@ -158,7 +158,11 @@ func TestSchemaRefusals(t *testing.T) {
 	}
 	for _, data := range []string{"", "max_runs=1\n", models, "review_rounds=0\n", "executor_lines=0\n", "executor_lines=10\norchestrator_lines=20\n" + models,
 		"executor_lines='no limit'\norchestrator_lines='no limit'\n" + models, "[defaults]\nworkers=[]\n" + models, "[defaults]\nworkers=[\"ac\\u006de\"]\n" + models,
-		models + "[models.acme-attempt]\n[models.reattempt2]\n[models.\"acme-attempt2\\n\"]\n[models.\"acme-attempt\u00b2\"]\n[models.\"acme-attempt\u0662\"]\n[models.\"acme-attempt+2\"]\n"} {
+		strings.Replace(models, "acme", "acme-attempt", 1), strings.Replace(models, "acme", "reattempt2", 1),
+		strings.Replace(models, "acme", "\"acme-attempt2\\n\"", 1), strings.Replace(models, "acme", "\"acme-attempt\u00b2\"", 1),
+		strings.Replace(models, "acme", "\"acme-attempt\u0662\"", 1), strings.Replace(models, "acme", "\"acme-attempt+2\"", 1),
+		// a key of [models] that offers no model names no turn's folder
+		models + "[models]\nretry_limit=3\n[models.retry-notes]\nkept='yes'\n"} {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
