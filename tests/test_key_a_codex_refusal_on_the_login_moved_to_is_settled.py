@@ -27,8 +27,7 @@ SECOND_LIMIT = "You've hit your usage limit for gpt-6-astra. Switch to another m
 
 
 def refused(turn, text, at):
-    """A refused Codex 0.172.0 turn (`task_started` then `task_complete` with `error` and
-    `completed_at`)."""
+    """A refused Codex 0.172.0 turn (`task_started`, then `task_complete` with `error` and `completed_at`)."""
     return (entry(at - 1, "event_msg", type="task_started", turn_id=turn,
                   started_at=int(at) - 1, collaboration_mode_kind="default"),
             entry(at, "event_msg", type="task_complete", turn_id=turn, last_agent_message=None,
@@ -43,15 +42,13 @@ def append(path, *lines):
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
 class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
-    def parked(self):
+    def state(self):
         done = self.home.ak("usage", "--json")
         self.assertEqual(done.code, 0, done.out + done.err)
         accounts = json.loads(done.out)["providers"]["openai"]["accounts"]
-        return {login: bool(entry.get("exhausted")) for login, entry in accounts.items()}
-
-    def account(self):
-        return json.loads((self.home.path / ".agentkit/state/session-acme.json").read_text()).get(
-            "account")
+        parked = {login: bool(item.get("exhausted")) for login, item in accounts.items()}
+        account = json.loads((self.home.path / ".agentkit/state/session-acme.json").read_text()).get("account")
+        return parked, account
 
     def tick(self):
         done = self.home.ak("watch", boxed=True, env={"AK_HOST_READINGS": json.dumps(FINE)})
@@ -60,6 +57,10 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
     def fire(self, event, payload, pane=None):
         fired = self.hooks.fire(event, payload, seat="acme", pane=pane, finished=True)
         self.assertEqual(fired.code, 0, fired)
+
+    def prompt(self, seat):
+        line = self.fake.calls("interactive")[0]["env"].get("AGENTKIT_FIRST_PROMPT") or "go"
+        self.fire("UserPromptSubmit", {"prompt": line}, pane=seat)
 
     def moved(self):
         """Codex seat acme on `default`, all three `openai` logins with room; one pass settles
@@ -70,8 +71,7 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
         with socket.socket() as probe:     # a port nobody listens on: the tick reaches no board
             probe.bind(("127.0.0.1", 0))
             home.env.update(dict.fromkeys(PROXIES, f"http://127.0.0.1:{probe.getsockname()[1]}"))
-        logins = ["default", "second", "third"]
-        akconfig.write(home, ["astra"], providers={"openai": {"accounts": logins}})
+        akconfig.write(home, ["astra"], providers={"openai": {"accounts": ["default", "second", "third"]}})
         self.fake = fakeadapter.install(home, codex="pass")["codex"]
         token, remote = uuid.uuid4().hex, uuid.uuid4().hex
         thread = f"019a6043-9e6d-7f32-a041-{token[:12]}"
@@ -92,13 +92,11 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
             "event": {"hook_event_name": "SessionStart", "source": "startup", "session_id": thread,
                       "cwd": str(seat.cwd), "transcript_path": str(rollout)}})
         reading = lambda used: {"provider": "openai", "resets": 0, "meters": [
-            {"name": "weekly_all", "used": used, "window_secs": 604800,
-             "resets_at": now + 3 * 86400}]}
+            {"name": "weekly_all", "used": used, "window_secs": 604800, "resets_at": now + 3 * 86400}]}
         # More room on `second` than on `third` so `default` moves to `second` first.
         readings = {"default": reading(10), "second": reading(10), "third": reading(20)}
-        home.write(".agentkit/state/usage.json", {
-            "fetched_at": now, "reset_checked_at": now, "providers": {"openai": {
-                **reading(10), "accounts": readings}}})
+        home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now,
+                   "providers": {"openai": {**reading(10), "accounts": readings}}})
         home.write(".agentkit/state/gc.json", {"started_at": now})
         self.fake.answer("usage", json.dumps(readings["second"]))
         self.fake.answer("usage", json.dumps(readings["third"]), account="third")
@@ -109,8 +107,7 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
         # Stamp the first turn's prompt before the move so `no prompt since` tests `since < prompt`.
         self.fire("UserPromptSubmit", {"prompt": "go"})
         self.tick()
-        self.assertEqual(self.parked(), {"default": True, "second": False, "third": False})
-        self.assertEqual(self.account(), "second")
+        self.assertEqual(self.state(), ({"default": True, "second": False, "third": False}, "second"))
         live = json.loads((home.path / ".agentkit/state/seat-acme.json").read_text())
         self.assertTrue((live.get("midturn") or {}).get("account"))
         deadline = time.monotonic() + 30
@@ -123,27 +120,22 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
         for words in (SECOND_LIMIT, LIMIT):
             with self.subTest(same_words=words == LIMIT):
                 seat, rollout = self.moved()
-                line = self.fake.calls("interactive")[0]["env"].get("AGENTKIT_FIRST_PROMPT") or "go"
-                self.fire("UserPromptSubmit", {"prompt": line}, pane=seat)
+                self.prompt(seat)
                 append(rollout, *refused("turn-2", words, time.time() + 2))
                 self.tick()
-                self.assertEqual(self.parked(), {"default": True, "second": True, "third": False})
-                self.assertEqual(self.account(), "third")
+                self.assertEqual(self.state(), ({"default": True, "second": True, "third": False}, "third"))
 
     def test_the_first_logins_task_complete_still_ending_the_rollout_parks_nothing_more(self):
         seat, _ = self.moved()
-        line = self.fake.calls("interactive")[0]["env"].get("AGENTKIT_FIRST_PROMPT") or "go"
-        self.fire("UserPromptSubmit", {"prompt": line}, pane=seat)
+        self.prompt(seat)
         self.tick()
-        self.assertEqual(self.parked(), {"default": True, "second": False, "third": False})
-        self.assertEqual(self.account(), "second")
+        self.assertEqual(self.state(), ({"default": True, "second": False, "third": False}, "second"))
 
     def test_a_second_refusal_with_no_prompt_since_the_move_parks_nothing_more(self):
         _, rollout = self.moved()
         append(rollout, *refused("turn-2", SECOND_LIMIT, time.time() + 2))
         self.tick()
-        self.assertEqual(self.parked(), {"default": True, "second": False, "third": False})
-        self.assertEqual(self.account(), "second")
+        self.assertEqual(self.state(), ({"default": True, "second": False, "third": False}, "second"))
 
 
 if __name__ == "__main__":

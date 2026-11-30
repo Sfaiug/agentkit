@@ -356,17 +356,53 @@ class SeatErrorRecord(unittest.TestCase):
         err = {"message": "You've hit your usage limit.", "codex_error_info": "usage_limit_exceeded"}
         self.assertEqual(watch.recorded_error_at(
             "codex", self.record("codex", failed("codex", "usage_limit_exceeded", None, err["message"]), "›")),
-            1800000060)
+            (err["message"], 1800000060))
         for bad in (None, "soon", True, ...):
             done = completed("turn-1", error=err)
             done["payload"].pop("completed_at") if bad is ... else done["payload"].update(completed_at=bad)
-            self.assertIsNone(watch.recorded_error_at(
-                "codex", self.record("codex", [started("turn-1"), done], "›")), bad)
-        for harness, entries in (
-                ("codex", failed("codex", "usage_limit_exceeded", None, err["message"]) + [started("turn-2")]),
-                ("codex", answered("codex", "Done.")),
-                ("claude", failed("claude", *CASES[3][1:4]))):
-            self.assertIsNone(watch.recorded_error_at(harness, self.record(harness, entries, "❯")))
+            self.assertEqual(watch.recorded_error_at(
+                "codex", self.record("codex", [started("turn-1"), done], "›")), (err["message"], None))
+        for harness, entries, want in (
+                ("codex", failed("codex", "usage_limit_exceeded", None, err["message"]) + [started("turn-2")], ("", None)),
+                ("codex", answered("codex", "Done."), ("", None)),
+                ("claude", failed("claude", *CASES[3][1:4]), (CASES[3][3], None))):
+            self.assertEqual(watch.recorded_error_at(harness, self.record(harness, entries, "❯")), want)
+
+    def test_codex_failed_since_never_pairs_one_turns_time_with_anothers_text(self):
+        refusal, other, base = "You've hit your usage limit.", "Selected model is at capacity.", self.now
+        def turn(n, text, ended=None):
+            done = completed(f"turn-{n}", error={"message": text, "codex_error_info": "usage_limit_exceeded"})
+            done["payload"].pop("completed_at") if ended is None else done["payload"].update(completed_at=ended)
+            return [started(f"turn-{n}"), done]
+        name = self.record("codex", turn(1, refusal, base + 10) + turn(2, refusal, base + 20), "›")
+        rollout, = self.root.glob("rollout-*.jsonl")
+        self.now = base + 50
+        watch.seat_write(name, state="at_prompt", midturn={"account": True, "at": base + 11},
+                         usage_refusal={"line": refusal, "at": base + 11, "handled": True})
+        config.write_latch(config.stop_path(name), {"turn": base + 14})
+        config.update_session(name, account="second")
+        self.cfg["providers"]["openai"]["accounts"] = ["default", "second", "third"]
+        meter = lambda u: {"provider": "openai", "meters": [
+            {"name": "weekly_all", "used": u, "window_secs": 604800, "resets_at": base + 100}]}
+        collected = {"openai": {"accounts": {"default": meter(100), "second": meter(10), "third": meter(20)}}}
+        def add(rows):
+            with rollout.open("a") as out:
+                out.writelines(json.dumps(r) + "\n" for r in rows)
+        def find(_):
+            config.write_latch(config.stop_path(name), {"turn": base + 24})
+            add(turn(3, other, base + 30))
+            return self.seat
+        prompted_at = watch.prompted_at
+        def prompt(seat):
+            if (at := prompted_at(seat)) == base + 24:
+                config.write_latch(config.stop_path(seat), {"turn": base + 34})
+                add(turn(4, refusal))
+            return at
+        with (patch.object(orch, "find", side_effect=find), patch.object(usage, "collect", return_value=collected),
+              patch.object(type(orch.harness_plugin("codex")), "seat_auth", return_value=(True, "")),
+              patch.object(watch, "_resume_on") as moved, patch.object(watch, "prompted_at", side_effect=prompt)):
+            watch.seat_account(self.cfg, self.seat, "codex", "openai", self.pane, False, self.lines.append)
+        self.assertEqual((self.marked, moved.called), ([], False))
 
 
 if __name__ == "__main__":

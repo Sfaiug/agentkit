@@ -1820,17 +1820,17 @@ def recorded_error(harness, name, words=False):
 
 
 def recorded_error_at(harness, name):
-    """When the error `recorded_error` reads ended its turn, or None where none ends it, the
-    record names no moment, or the harness keeps no record to read."""
+    """(error, when) from the same error entry `recorded_error` reads: `when` is None where no
+    error ends the record, the record names no moment, or the harness keeps no record to read."""
     record = config.session_record(name) if name else None
     plugin = orch.harness_plugin(harness)
     if not record or not plugin.keeps_errors:
-        return None
+        return None, None
     cwd = record.get("cwd")
     try:
         return plugin.error_at(record, cwd, plugin.conversation(record, cwd))
     except OSError:
-        return None
+        return None, None
 
 
 def limit_ended(harness, name):
@@ -5876,9 +5876,10 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # "Obvisouly the account should switch if another has usage remaining. This should
             # happen as fast as possible."; of every harness, 26 Nov 2026: "All should work the
             # same way with ak."
-            ended, prompt = _stamp(recorded_error_at(harness, name)), prompted_at(name)
-            return bool(ended is not None and prompt > 0 and since < prompt < ended
-                        and (line is ... or recorded_error(harness, name) == line))
+            text, ended = recorded_error_at(harness, name)
+            ended, prompt = _stamp(ended), prompted_at(name)
+            return bool(text and ended is not None and prompt > 0 and since < prompt < ended
+                        and (line is ... or text == line))
         words, when, prompt = failed_turn()
         return bool(words and prompt > 0 and since < prompt < when
                     and recorded_error(harness, name, words=True) == words

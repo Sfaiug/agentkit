@@ -522,20 +522,13 @@ def error(record, cwd, conversation):
     showed; a `task_started` after it is a newer prompt.  The last item of a turn still in
     flight says the same, and spares reading the whole turn back to its start.
     """
-    found = _error(record, cwd, conversation)
-    return None if found is None else found[1]
+    return error_at(record, cwd, conversation)[0]
 
 
 def error_at(record, cwd, conversation):
-    """When the error `error` reads ended its turn (`completed_at`), or None where none ends it
-    or that entry names no moment."""
-    from . import moment
-    found = _error(record, cwd, conversation)
-    return moment(found[0].get("completed_at")) if found and found[1] else None
-
-
-def _error(record, cwd, conversation):
-    from . import last_entry
+    """(error, completed_at) from the same `task_complete` entry `error` reads; the moment is
+    None where no error ends the record or that entry names no moment."""
+    from . import last_entry, moment
 
     def turn(entry):
         payload = entry.get("payload")
@@ -544,12 +537,13 @@ def _error(record, cwd, conversation):
             and payload.get("type") in ("task_started", "task_complete"))
     path = transcript(record, cwd, conversation)
     if not path:
-        return None
+        return None, None
     entry = last_entry(path, turn)
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get("message") if isinstance(failed, dict) else None
-    return payload, message.strip() if isinstance(message, str) else ""
+    text = message.strip() if isinstance(message, str) else ""
+    return text, moment(payload.get("completed_at")) if text else None
 
 
 def running(record, cwd, conversation):
