@@ -589,7 +589,7 @@ def last_request(record, cwd, conversation):
 
     try:
         entry = path and last_entry(path, lambda entry: result(entry) or prompt(entry) is not None)
-    except FileNotFoundError:
+    except (OSError, RecursionError):
         return None
     return moment(entry.get("timestamp")) if entry and result(entry) else None
 

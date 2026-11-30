@@ -3,7 +3,7 @@ of its start and the last tool result (`custom_tool_call_output`, `function_call
 rollout where none of the owner's words (`UserMessage`) stand after it, `task_complete` written
 yet or not.  A refusal made after the prompt and before that result goes; one made after it, with
 no tool result on the rollout, after later owner words, on a failed turn, or with a line the read
-cannot follow stays, the Stop answered as with none made.
+cannot follow stays (falling back to turn start so a pre-prompt refusal still clears).
 
 The Home, its seat, its hooks and its refusals are tests/fixtures/unparking.py's; the Codex seat's
 rollout and launch receipt are built as tests/test_seat_error_record.py builds them.
@@ -68,15 +68,15 @@ class ARunningCodexTurnUnparksItsLogin(Unparking):
                       "transcript_path": str(rollout), "cwd": str(seat.cwd)}})
         return seat, rollout
 
-    def ran(self, *record, name="acme", marked=True):
-        """A turn of Codex seat `name` on the second login, both logins refused MARKED past its
-        prompt where `marked`; its rollout then holds `record` before Stop."""
+    def ran(self, *record, name="acme", marked=MARKED):
+        """A turn of Codex seat `name` on the second login, both logins refused at `marked`
+        seconds past its prompt where not None; its rollout then holds `record` before Stop."""
         seat, rollout = self.bind(name)
         self.prompt(seat)
         heard = time.time()     # the prompt hook dated the turn before this
-        if marked:
+        if marked is not None:
             for login in LOGINS:
-                self.mark(login, heard + MARKED)
+                self.mark(login, heard + marked)
             self.assertEqual(self.parked(), {"default": True, "second": True})
         started = lambda at: entry(at, "event_msg", type="task_started", turn_id="turn-1",
                                    started_at=int(at))
@@ -121,13 +121,18 @@ class ARunningCodexTurnUnparksItsLogin(Unparking):
         self.ran((result, AFTER), (failed, ANSWERED))
         self.assertEqual(self.parked(), {"default": True, "second": True})
 
-    def test_a_line_the_read_cannot_follow_leaves_them_and_the_stop_as_ever(self):
+    def test_a_line_the_read_cannot_follow_falls_back_to_turn_start(self):
         deep = lambda _at: b"[" * 100000 + b"]" * 100000
         record = (result, AFTER), (deep, AFTER), (complete, ANSWERED)
-        unmarked = self.ran(*record, name="plain", marked=False)
+        unmarked = self.ran(*record, name="plain", marked=None)
         marked = self.ran(*record)
         self.assertEqual(self.parked(), {"default": True, "second": True})
         self.assertEqual(marked.out, unmarked.out)
+
+    def test_a_line_the_read_cannot_follow_still_clears_a_pre_prompt_refusal(self):
+        deep = lambda _at: b"[" * 100000 + b"]" * 100000
+        self.ran((said, BEFORE), (deep, AFTER), (complete, ANSWERED), marked=-60)
+        self.assertEqual(self.parked(), {"default": True, "second": False})
 
 
 if __name__ == "__main__":
