@@ -4669,7 +4669,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     `cfg` follows config.toml, whoever saves it (configured), and `selected` `session`'s record
     over it, both read again before each draw -- every second while waiting for a key -- on this
     thread so a read cannot land over a save; the highlight and column stay where they are while
-    their row is.  The born row's screen keeps the row's config, its seat's to be made of.  A
+    their row is; each draw follows the terminal's background as the ak screen's does
+    (terminal.follow).  The born row's screen keeps the row's config, its seat's to be made of.  A
     key whose save is refused over a file changed since (_saved) brings the owner back here from
     the page it was on, and says so under the rows (CHANGED); a page that cannot read the file,
     `Machines` reading it itself, brings them back saying why.
@@ -4717,6 +4718,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     if not born:
         _held = cfg, NOT_READ
     while True:
+        if terminal.follow(ask=True):   # its terminal's new shades, as the ak screen follows it
+            clock.forget()
         if not born:        # a file that will not load is tried each pass (holding)
             cfg = holding(cfg)
         if not born and selected is not None:
