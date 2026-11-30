@@ -20,8 +20,6 @@ from fixtures.akbin import Home
 
 REFUSED = ("install.sh: ak installs as a user with sudo, not as root; make one"
            " (adduser NAME && usermod -aG sudo NAME), log in as it and run this again\n")
-# installer.ID's account, whose `id -u` is `uid`
-ID = '#!/bin/sh\ncase "$1" in -un) exit 0 ;; -u) echo {uid}; exit 0 ;; esac\nexec /usr/bin/id "$@"\n'
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
@@ -30,12 +28,11 @@ class Root(unittest.TestCase):
         self.home = home = Home()
         self.addCleanup(home.close)
         installer.prepare(home)                 # its apt-get a program, as Debian's is
-        installer.own_home(home)
         shutil.rmtree(home.path)
         home.path.mkdir()
 
     def install(self, uid):
-        self.home.fake("id", ID.format(uid=uid))
+        installer.own_home(self.home, uid)
         return installer.run(self.home)
 
     def test_a_first_install_as_root_is_refused_with_home_untouched(self):

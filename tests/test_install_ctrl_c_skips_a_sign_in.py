@@ -67,6 +67,10 @@ SYSTEM_TOOLS = (
 )
 
 
+# The account's uid, the runner's but never root's, whose first install install.sh refuses.
+UID = os.getuid() or 1000
+
+
 def _alive(pid):
     try:
         os.kill(pid, 0)
@@ -90,7 +94,7 @@ class InstallCtrlCSkipsGithubSignIn(unittest.TestCase):
         self.gh_pid = self.root / "gh.pid"
         self.passwd = self.root / "passwd"
         self.passwd.write_text(
-            f"acme:x:{os.getuid()}:{os.getgid()}:Fixture:{self.home}:/bin/sh\n"
+            f"acme:x:{UID}:{os.getgid()}:Fixture:{self.home}:/bin/sh\n"
         )
 
         # Standard utilities symlinked from the host.
@@ -143,7 +147,7 @@ class InstallCtrlCSkipsGithubSignIn(unittest.TestCase):
 
     def _bwrap_prefix(self):
         return [
-            shutil.which("bwrap"), "--unshare-user",
+            shutil.which("bwrap"), "--unshare-user", "--uid", str(UID),
             "--ro-bind", "/", "/",
             "--dev", "/dev",
             "--proc", "/proc",
