@@ -59,6 +59,11 @@ REFUSED = {
         BASE + 'accounts = ["one", "one"]\n',
         "[providers.acme].accounts must list distinct names of letters, digits, '.', '_' "
         "and '-' (got ['one', 'one'])"),
+    **{f"a model is named {name}, as a turn's folder ends": (
+        BASE + MODELS.replace("[models.beta]", f"[models.{name}]").split("[providers", 1)[0],
+        f"[models.{name}] needs another name: a name may not hold 'retry' at its start or "
+        "after a '-', nor end in 'attempt<n>'")
+       for name in ("beta-retry", "retry1", "beta-attempt2", "attempt2")},
 }
 NOT_TOML = {
     "an unclosed list": (BASE + "within = [\n").encode(),

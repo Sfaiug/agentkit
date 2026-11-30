@@ -736,6 +736,13 @@ def load():
     names = offered(cfg)
     if not names:
         raise Error(f"{path}: no [models.*] entry names a provider with a [providers.*] table")
+    # a turn's folder carries its model's name (`executor-<model>`), a retry of it ends in
+    # `-retry<n>` and a later attempt in `-attempt<n>`, and turns.py tells them apart by those
+    # words alone: a model named like one would be read as one, so none is named so
+    for name in cfg["models"]:
+        if re.search(r"(^|-)(retry|attempt\d+$)", name):
+            raise Error(f"{path}: [models.{name}] needs another name: a name may not hold "
+                        "'retry' at its start or after a '-', nor end in 'attempt<n>'")
     tiers = cfg.pop("tiers", None)
     if isinstance(tiers, dict):
         if "pace_margin" in tiers:
