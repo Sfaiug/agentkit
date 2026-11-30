@@ -112,6 +112,8 @@ def history(home, runs, reviews, findings=None):
 def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, issues=0,
          disputed=0, taken_back=0, reviewer_effort="medium", usage=EMPTY, orchestrator="nova",
          orchestrator_effort="high"):
+    """A team's row; each team here that took any usage had every task live, which so took it
+    all (tests/test_key_models_json_usage_of_live_tasks.py)."""
     return {"orchestrator": {"name": orchestrator, "effort": orchestrator_effort},
             "executor": {"name": "bolt", "effort": executor_effort},
             "reviewer": {"name": "crux", "effort": reviewer_effort},
@@ -119,7 +121,7 @@ def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, iss
             "first_pass": first_pass, "reviews": reviews, "issues": issues,
             "disputed": disputed, "taken_back": taken_back,
             "hours": {"build": runs, "review": runs / 2, "checks": runs / 4, "waiting": runs},
-            "usage": usage}
+            "usage": usage, "usage_live": usage}
 
 
 def counted(runs, reviews, findings=None, *, readonly=False):
