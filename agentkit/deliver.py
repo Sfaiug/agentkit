@@ -33,8 +33,10 @@ PR_URL = re.compile(r"https://\S+?/pull/\d+")
 
 # what a landing wrote under a commit that a branch carries again (picked from a target, or
 # replayed): an older ak's lane of looks alone wrote a trailer of its own, and no message ak
-# writes repeats either
-LANDED_TRAILERS = re.compile(r"(?m)^(Suite-Passed-Tree|Looks-Alone-Tree):.*\n?")
+# writes repeats either.  A landing's line holds its tree's full name alone, sha1's 40 hex digits
+# or sha256's 64: any other line under these names is its author's prose, which this leaves
+LANDED_TRAILERS = re.compile(
+    r"(?m)^(?:Suite-Passed-Tree|Looks-Alone-Tree): (?:[0-9a-f]{40}|[0-9a-f]{64})$\n?")
 PUSH_RIGHTS = ("ADMIN", "MAINTAIN", "WRITE")
 FORK_REMOTE = "fork"            # the remote a run adds for its fork; `origin` stays the upstream
 CLASSIC_CHECKS_QUERY = (
