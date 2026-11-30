@@ -142,8 +142,8 @@ def features_run(checkout, *words):
         time.sleep(0.001)
     return row, ""
 
-def features_flip(checkout, feature, column, flip=menu.features_flip):
-    note = flip(checkout, feature, column)
+def features_flip(checkout, feature, column, flip=menu.features_flip, **_kw):
+    note = flip(checkout, feature, column, **_kw)
     print(f"<{menu.FEATURES_HEADS[column]} landed>", flush=True)
     flipping.landed.set()
     return note
