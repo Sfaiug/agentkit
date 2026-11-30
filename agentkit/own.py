@@ -23,7 +23,9 @@ from . import config, menu, terminal, usage
 from .ledger import HOURS, ROLES, recorded
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
-BAR = 20        # cells of a bar sharing out a whole, as docs/cli-design.md (Progress) draws it
+# cells of a bar sharing out a whole (`went`), drawn as a login's meter on `c` is: no seat's
+# progress, so full in the text's colour, its rest the border's (docs/cli-design.md, Colour)
+BAR = 20
 # a row's mark's cell (`lines`), which a click on `config · your runs` flips: a tuple, so the
 # pointer lights the row it is on, never a mark a flip moved another row under it (terminal.lit)
 MARK = ("mark",)

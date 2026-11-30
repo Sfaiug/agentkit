@@ -47,8 +47,7 @@ Words are plain and explain themselves.
   will finish.
 - **Progress:** every bar is a seat's progress line; every row ends in its tasks going:
   `━━━━╸──── 3 of 8 · 2 tasks` (owner, 11 Nov 2026; `terminal.plan_bar`,
-  `terminal.share_line`). A bar that is no seat's progress, as a login's meter, is that line
-  full in `text`, its rest `border`; one sharing out a whole is 20 cells (`own.BAR`).
+  `terminal.share_line`).
 - **Over time:** hourly marks run oldest first in eighths (`▁`–`█`, full at 1 or more), `·` with
   no reading, else `no readings yet`.
 
