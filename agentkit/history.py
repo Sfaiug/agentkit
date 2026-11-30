@@ -1623,6 +1623,11 @@ def slot_waits(since, until):
         return []
 
 
+def machine_name(name=None):
+    """The machine name `turn_usage` and `checks` record: `name`, or this host's own."""
+    return name or socket.gethostname()
+
+
 def machine_work(since, until):
     """For each machine's `last 7 days` row (menu.machine_work): `{machine: {'turns': (count,
     median_seconds), 'pieces': (count, median_seconds)}}` over `[since, until)`.  Turns come from

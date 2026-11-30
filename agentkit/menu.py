@@ -130,7 +130,6 @@ import re
 import select
 import shlex
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -6371,7 +6370,7 @@ def machine_work(name, now):
     """`name`'s builds and reviews and test pieces of the last 7 days (history.machine_work),
     each half `<n> <what>, typically <length>` (the length left off when none is known) or
     `no <what>`, joined by ` · `."""
-    who = socket.gethostname() if name == machines.HERE else name
+    who = history.machine_name(None if name == machines.HERE else name)
     work = history.machine_work(now - carried.DAYS * 86400, now).get(who, {})
 
     def half(key, one, many, none):
