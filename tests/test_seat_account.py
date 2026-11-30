@@ -1230,6 +1230,42 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
                                    self.logs.append, records=[])
             self.assertIsNone(watch.seat_read(NAME).get("usage_wait"))
 
+    def test_a_prompt_after_the_failed_turn_read_finishes_the_moved_pass(self):
+        self.cfg["providers"]["meta"]["accounts"] = ["default", "second"]
+        config.save_session(self.cfg, NAME, "spark", ["spark"], {
+            "cwd": str(self.root), "account": "second"})
+        self.pane = (REPO / "tests/fixtures/muse-prompt-pane.txt").read_text()
+        refusal = "API error 429: You've hit your usage limit. (rate_limit_error)"
+        lock, read_cue = watch.state_lock, watch.error_said
+        readings = {"meta": {"accounts": {"default": {"meters": []}, "second": {"meters": []}}}}
+        for stage in ("collect", "cue", "lock"):
+            watch.seat_write(NAME, state="at_prompt", hooked_at=self.now - 1, usage_wait=None,
+                             midturn={"account": True, "at": self.now - 3},
+                             usage_refusal={"line": refusal, "at": self.now - 4, "handled": True})
+            config.write_latch(config.stop_path(NAME), {"turn": self.now - 2})
+            config.record_hook_fact(NAME, {"session": NAME, "event": "StopFailure", "kind": "",
+                                           "at": self.now - 1, "text": refusal})
+            stamp = lambda: config.write_latch(config.stop_path(NAME), {"turn": self.now})
+            collect = lambda _cfg, at=stage: (stamp() if at == "collect" else None, readings)[1]
+            take_cue = lambda *a, at=stage: (stamp() if at == "cue" else None, read_cue(*a))[1]
+
+            @contextmanager
+            def take_lock(at=stage):
+                if at == "lock":
+                    stamp()
+                with lock():
+                    yield
+            with (patch.object(usage, "collect", side_effect=collect),
+                  patch.object(orch, "resumable", return_value=False),
+                  patch.object(orch, "find", return_value=self.seat),
+                  patch.object(watch, "state_lock", take_lock),
+                  patch.object(watch, "error_said", take_cue),
+                  patch.object(usage, "mark_exhausted", wraps=usage.mark_exhausted) as park):
+                watch.seat_account(self.cfg, self.seat, "muse", "meta", self.pane, False,
+                                   self.logs.append, records=[])
+            self.assertEqual((park.call_count, bool(watch.seat_read(NAME).get("usage_wait"))),
+                             (1, True), stage)
+
 
 if __name__ == "__main__":
     unittest.main()
