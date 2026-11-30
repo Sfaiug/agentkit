@@ -12,6 +12,7 @@ on it, as tests/test_key_apply_to_all_counts_in_the_header.py holds one.  Fails 
 `/bin/false`.
 """
 
+from contextlib import contextmanager
 import fcntl
 import sys
 from pathlib import Path
@@ -70,6 +71,13 @@ class TheHeaderSaysASessionIsStarting(unittest.TestCase):
         self.named(size)
         before = lines(self.menu.screen(colours=True))
         before = before[1:] if titled else before
+        with self.making() as during:
+            self.assertEqual(during[1:], before)
+
+    @contextmanager
+    def making(self):
+        """Enter, the making held while the block runs: the screen, colours kept, once ak waits
+        on the seat's record's lock and its header names the job."""
         lock = self.state / ".session-fix-login.lock"
         with lock.open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
@@ -80,8 +88,7 @@ class TheHeaderSaysASessionIsStarting(unittest.TestCase):
                                 f"ak never made the seat; it shows:\n{self.menu.screen()}")
                 time.sleep(0.05)
             self.menu.wait(lambda screen: lines(screen)[0].startswith("agentkit · starting "))
-            during = lines(self.menu.screen(colours=True))
-            self.assertEqual(during[1:], before)
+            yield lines(self.menu.screen(colours=True))
 
     def test_a_seat_ak_refuses_is_said_on_its_screen_and_esc_is_the_menu(self):
         self.named()

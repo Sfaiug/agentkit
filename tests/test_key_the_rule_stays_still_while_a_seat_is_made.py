@@ -8,7 +8,6 @@ Black-box, on the home and the held making of
 tests/test_key_the_header_says_a_session_is_starting.py.  Fails against `/bin/false`.
 """
 
-import fcntl
 import sys
 from pathlib import Path
 import time
@@ -24,14 +23,12 @@ from test_key_the_header_says_a_session_is_starting import lines
 class TheRuleStaysStillWhileASeatIsMade(unittest.TestCase):
     setUp = starting.TheHeaderSaysASessionIsStarting.setUp
     named = starting.TheHeaderSaysASessionIsStarting.named
+    making = starting.TheHeaderSaysASessionIsStarting.making
 
     def test_the_rule_is_as_drawn_at_every_moment_of_the_clock(self):
         self.named()
         rule = lines(self.menu.screen(colours=True))[1]
-        with (self.state / ".session-fix-login.lock").open("a") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            self.menu.keys("Enter")
-            self.menu.wait(lambda screen: lines(screen)[0].startswith("agentkit · starting "))
+        with self.making():
             # past motion.WAIT and along a light's round (motion.BREATH), were there one
             for moment in ("1000.5", "1001.1", "1001.6"):
                 (new := self.home.path / "clock.new").write_text(moment)
