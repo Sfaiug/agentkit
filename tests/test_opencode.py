@@ -1005,7 +1005,8 @@ console.log(JSON.stringify(facts));
             ev("execution.started"), ev("text.ended", text="checking"),
             ev("text.ended", "ses_2", text="other"), ev("text.ended", text="done"),
             ev("execution.succeeded"), ev("execution.succeeded"),
-            ev("execution.started"), ev("text.ended", text="  \n\t "), ev("execution.succeeded"),
+            ev("execution.started"), ev("text.ended", text="  \n\t \u0085\u001c"), ev("execution.succeeded"),
+            ev("execution.started"), ev("text.ended", text="ready\ud800"), ev("execution.succeeded"),
             ev("text.ended", text="stale"), ev("execution.started"), ev("execution.succeeded"),
             ev("execution.started"), ev("text.ended", text="partial"), ev("execution.failed"),
             ev("execution.succeeded"),
@@ -1023,7 +1024,8 @@ console.log(JSON.stringify(facts));
         self.assertEqual(proc.returncode, 0, proc.stderr)
         stop = {"hook_event_name": "Stop", "session_id": "ses_1"}
         self.assertEqual(json.loads(proc.stdout), [
-            {**stop, "last_assistant_message": "done"}, stop, stop, stop,
+            {**stop, "last_assistant_message": "done"}, stop, stop,
+            {**stop, "last_assistant_message": "ready\ufffd"}, stop,
             {"hook_event_name": "StopFailure", "session_id": "ses_1"}, stop,
             {"hook_event_name": "Interrupt", "session_id": "ses_1"}, stop,
         ])

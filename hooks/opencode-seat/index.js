@@ -227,8 +227,12 @@ export function seatFact(event, said) {
   if (end && typeof data.sessionID === "string") {
     const answer = said?.get(data.sessionID);
     said?.delete(data.sessionID);
-    return end === "Stop" && answer?.trim()
-      ? { hook_event_name: end, session_id: data.sessionID, last_assistant_message: answer }
+    // Reject every Unicode/Python whitespace (e.g. U+0085 NEL, missed by `.trim()`), and replace
+    // lone UTF-16 surrogates so JSON.stringify never emits invalid escapes that jq rejects.
+    return end === "Stop" && typeof answer === "string"
+      && /[^\p{White_Space}\u001c-\u001f\ufeff]/u.test(answer)
+      ? { hook_event_name: end, session_id: data.sessionID,
+        last_assistant_message: answer.toWellFormed() }
       : { hook_event_name: end, session_id: data.sessionID };
   }
   if (event.type === "permission.asked" && typeof data.action === "string") {

@@ -132,6 +132,16 @@ class AnAnsweredOpencodeTurnUnparksItsLogin(unittest.TestCase):
                     if e["type"] == "session.text.ended" else e for e in turn_events()])
         self.assertTrue(self.parked())
 
+    def test_blank_unicode_stays_parked_and_lone_surrogate_still_stops_and_unparks(self):
+        self.park()
+        self.drive([{**e, "data": {**e["data"], "text": "\u0085"}}
+                    if e["type"] == "session.text.ended" else e for e in turn_events()])
+        self.assertTrue(self.parked())
+        self.drive([{**e, "data": {**e["data"], "text": "ready\ud800"}}
+                    if e["type"] == "session.text.ended" else e for e in turn_events()])
+        self.assertEqual(json.loads((self.home.path / ".agentkit/state/hook-acme.json").read_text())["event"], "Stop")
+        self.assertFalse(self.parked())
+
 
 if __name__ == "__main__":
     unittest.main()
