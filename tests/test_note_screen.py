@@ -134,13 +134,15 @@ class NoteScreen(unittest.TestCase):
         screen.send(b"c")
         screen.screen("config")
         mark = len(screen.text())
-        screen.send(DOWN * 30 + b"\x1b[A" * 4)   # Discord, above Done check, Machines, Limits, Money
+        # Discord, above Done check, Machines, Limits, Money; then opened
+        screen.send(DOWN * 30 + b"\x1b[A" * 4 + ENTER)
+        screen.screen("config · discord", after=mark)
+        # The screen as Enter left it, which ends what moves first (motion.Clock.rest): the way
+        # down drew Discord lit too, its row above still fading.
         before = screen.screen("config", after=mark,
                                where=lambda lines: any(line.startswith("›") and "Discord" in line
                                                        for line in lines))
         self.assertIn("Discord", screen.highlighted(before))
-        screen.send(ENTER)
-        screen.screen("config · discord")
         mark = len(screen.text())
         screen.send(DOWN + ENTER + b"https://acme.invalid/hook\r")     # typed under Webhook
         screen.screen("config · discord", after=mark, where=lambda lines: any(
