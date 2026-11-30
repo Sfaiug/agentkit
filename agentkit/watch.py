@@ -810,7 +810,8 @@ def relaunched(name, harness, line, at, boot=None, account=False):
     waits for that prompt; elsewhere the tick types it once the TUI is listening.
     """
     seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "name": name, "line": line,
-                              **({"launched": True} if orch.takes_line(harness) else {}),
+                              **({"launched": True}
+                                 if orch.takes_line(harness, move=account) else {}),
                               **({"account": True} if account else {})})
 
 
@@ -5787,12 +5788,14 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
 
 
 def _resume_on(cfg, name, log, account, continuing, still=None):
-    """Resume that seat's conversation on `account`, told what the move cut (`cut_off`)."""
+    """Resume that seat's conversation on `account`, told what the move cut (`cut_off`), as its
+    first prompt where its harness takes one on a move (`orch.takes_line`), else typed after."""
     at, line = time.time(), cut_off(cfg, name, bool(continuing))[1]
+    harness = seat_model(cfg, name)[0]
     resumed = orch.resume(cfg, name, log=log, hand_over=False, account=account, still=still,
-                          line=line)
+                          line=line if orch.takes_line(harness, move=True) else None)
     if line and resumed == "resumed":
-        relaunched(name, seat_model(cfg, name)[0], line, at, account=True)
+        relaunched(name, harness, line, at, account=True)
 
 
 def field_empty(harness, pane):

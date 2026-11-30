@@ -8,7 +8,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
 from test_key_usage_return_resumes_every_harness import (
-    ACCOUNT_LINE, MODELS, parked, reading, refill, resume_pane, usage_wait,
+    ACCOUNT_LINE, MODELS, TYPED_ON_MOVE, parked, reading, refill, resume_pane, usage_wait,
 )
 
 HIDDEN = "Session settings\n"
@@ -78,7 +78,8 @@ class DeferredUsageReturn(unittest.TestCase):
                 if not continuing:
                     self.assertFalse(launch["env"].get("AGENTKIT_FIRST_PROMPT"))
                     self.assertEqual(seat.typed(), "")
-                elif harness == "muse":
+                elif harness in TYPED_ON_MOVE:
+                    self.assertFalse(launch["env"].get("AGENTKIT_FIRST_PROMPT"))
                     self.assertEqual(seat.lines(), [ACCOUNT_LINE])
                 else:
                     self.assertEqual(launch["env"]["AGENTKIT_FIRST_PROMPT"], ACCOUNT_LINE)
