@@ -166,24 +166,26 @@ def by_pair(teams, role, row):
     found = {}
     for team in teams:
         if (team[role]["name"], recorded(team[role]["effort"])) == (row["name"], row["effort"]):
-            pair = {other: {"name": team[other]["name"], "effort": recorded(team[other]["effort"])}
+            pair = {other: {"name": team[other]["name"],
+                            "effort": None if team[other]["name"] is None
+                            else recorded(team[other]["effort"])}
                     for other in ROLES if other != role}
             found.setdefault(repr(pair), (pair, []))[1].append(team)
     return [{"roles": pair, **summed(of)} for pair, of in found.values()]
 
 
-def pair_lines(pairs, role, cfg, paid):
-    """`pairs` (`by_pair`) as a row's own page draws them at `paid`, at their own widths: a table
+def pair_lines(pairs, role, cfg, room, paid):
+    """`pairs` (`by_pair`) as a row's own page draws them on `room` cells at `paid`: a table
     under `role`'s COLUMNS but SEATED, each pair's row naming its two other roles (BY), each model
-    as a row names it, `none` where no model did it, most tasks first, then by those names; `No
-    task yet` where there is no pair."""
+    as a row names it, `none` where no model did it, most tasks first, then by those names, folded
+    where its widths pass `room` as `lines` folds a table; `No task yet` where there is no pair."""
     if not pairs:
-        return ["No task yet"]
+        return terminal.wrap("No task yet", room)
     columns = {head: text for head, text in COLUMNS[role].items() if head not in SEATED}
     rows = sorted((-pair["tasks"], ", ".join(
         f"{BY[other]} {named(cfg, did) if did['name'] is not None else 'none'}"
         for other, did in pair["roles"].items()), numbers(pair, columns, paid)) for pair in pairs)
-    head, *drawn = table("WHO IT WORKED WITH", columns, [row[1:] for row in rows])
+    head, *drawn = table("WHO IT WORKED WITH", columns, [row[1:] for row in rows], room)
     return [head, *(line for row in drawn for line in row)]
 
 
@@ -194,21 +196,25 @@ def sizes(heading, heads, rows):
             for column in zip((heading, *heads), *((name, *texts) for name, texts in rows))]
 
 
-def table(heading, heads, rows, widths=None, fold=None):
-    """A table headed `heading` of `rows`, (name, its texts under `heads`) each, at `widths`
-    (`sizes`, its own where None): its head, then each row's lines, every row folded on `fold`
-    cells where given, as `lines` folds one."""
-    word, (name, *sized) = terminal.styled(heading, "bold"), widths or sizes(heading, heads, rows)
+def table(heading, heads, rows, room, widths=None, folded=None):
+    """A table headed `heading` of `rows`, (name, its texts under `heads`) each, on `room` cells
+    at `widths` (`sizes`, its own where None): its head, then each row's lines, folded where
+    `folded` (else where its widths pass `room`), as `lines` folds one."""
+    widths = widths or sizes(heading, heads, rows)
+    if folded is None:
+        folded = sum(widths) + 2 * (len(widths) - 1) > room
+    word, (name, *sized) = terminal.styled(heading, "bold"), widths
 
     def columns(texts):
         return "  ".join(terminal.pad(text, column, right=True)
                          for text, column in zip(texts, sized)).rstrip()
-    if fold:
-        return [word, *([*hung(label, fold), *told(zip(heads, texts), fold)]
+    if folded:
+        return [word, *([*hung(label, room), *told(zip(heads, texts), room)]
                         for label, texts in rows)]
     return [word + " " * (name + 2 - terminal.cells(heading))
             + terminal.styled(columns(heads), "muted"),
-            *([f"{terminal.pad(label, name)}  {columns(texts)}"] for label, texts in rows)]
+            *([f"{terminal.pad(label, name)}  {columns(texts)}".rstrip()]
+              for label, texts in rows)]
 
 
 def lines(own, cfg, room, paid, at=None):
@@ -244,8 +250,7 @@ def lines(own, cfg, room, paid, at=None):
     widths = {role: [*lead, *sized[len(lead):]] for role, sized in widths.items()}
     folded = any(sum(sized) + 2 * (len(sized) - 1) > room for sized in widths.values())
     for role, rows in tables.items():
-        head, *drawn = table(WORDS[role], COLUMNS[role], rows, widths[role],
-                             room if folded else None)
+        head, *drawn = table(WORDS[role], COLUMNS[role], rows, room, widths[role], folded)
         shown += ["", head]
         for number, (first, *rest) in enumerate(drawn):
             kind = "accent" if own[role][number]["in_use"] else "dim"

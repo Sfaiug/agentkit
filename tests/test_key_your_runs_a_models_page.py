@@ -1,10 +1,10 @@
-"""Enter on a row of `config · your runs` opens that model's own page, every pair of models in
-the two other roles it worked with side by side over the ledger's window (ignoring the team now):
-most tasks first then by the pairs' names, each pair below 20 tasks showing its tasks alone, an
-orchestrator's page leaving out the seat columns (`in the end`, `answers in`, `left out`), a team
-with no reviewer reading `reviewed by none`, a model with no task reading `No task yet`, a pane
-too small for it cutting it at its edges; Esc returns to `your runs` with the highlight on that
-row and config.toml untouched.
+"""Enter (or a click on `⏎ open`) on a row of `config · your runs` opens that model's own page,
+every pair of models in the two other roles it worked with side by side over the ledger's window
+(ignoring the team now): most tasks first then by the pairs' names, each pair below 20 tasks
+showing its tasks alone, an orchestrator's page leaving out the seat columns (`in the end`,
+`answers in`, `left out`), a team with no reviewer reading `reviewed by none`, a model with no
+task reading `No task yet`; Esc (or a click on `esc back`) returns to `your runs` with the
+highlight on that row and config.toml untouched.
 
 Black-box: `AK_BIN` in a terminal in every colour over histories written as
 tests/test_key_models_own_tables.py writes its own, with a dead proxy, the highlight read as
@@ -96,12 +96,15 @@ class YourRunsAModelsPage(unittest.TestCase):
         bolt = next(line for line in shown if line.startswith("■ Bolt 3 max"))
         rested(term, [bolt], body_lines(shown), "Down", "Down")
         settled(term, [], BOLT_WIDE, BACK, "Enter", head=f"{HEAD} · Bolt 3 max as builder")
-        # a pane too small for it cuts it at its edges, its title and key line kept
-        term.resize(40, 8)
-        settled(term, [], [line[:40].rstrip() for line in BOLT_WIDE[:2]], BACK, head="agentkit ·")
-        term.resize(120, 30)
         returned = rested(term, [bolt], body_lines(shown), "Escape")
         self.assertEqual(last_line(returned), KEYS)
+        # a click on `⏎ open` does what Enter does, and a click on `esc back` returns
+        row, col = returned.index(KEYS) + 1, KEYS.index("⏎ open") + 1
+        term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
+        opened = settled(term, [], BOLT_WIDE, BACK, head=f"{HEAD} · Bolt 3 max as builder")
+        back_row, back_col = opened.index(BACK) + 1, BACK.index("esc back") + 1
+        term.type(f"\x1b[<0;{back_col};{back_row}M\x1b[<0;{back_col};{back_row}m")
+        rested(term, [bolt], body_lines(shown))
         self.assertEqual((home.path / ".agentkit/config.toml").read_bytes(), written)
 
     def test_an_orchestrator_page_names_its_builders_and_reviewers_without_seat_columns(self):
