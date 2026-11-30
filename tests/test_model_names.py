@@ -110,6 +110,31 @@ class ModelNames(Sandbox):
                     os.utime(retry, (len(entries) + 1, len(entries) + 1))
                     self.assertEqual(reader(rd), (name, "resume", "saved-retry"))
 
+    def test_attempt_and_retry_scans_ignore_unreadable_entries_and_unlistable_rounds(self):
+        private = self.root / "private"
+        (private / "diagnostics").mkdir(parents=True)
+        private.chmod(0)
+        try:
+            for case in ("unrelated-link", "unlistable-round"):
+                with self.subTest(case):
+                    rd = self.root / case
+                    out = rd / "reviewer-acme\nblue"
+                    out.mkdir(parents=True)
+                    (out / "final.md").write_text("answer")
+                    if case == "unrelated-link":
+                        (rd / "diagnostics").symlink_to(private / "diagnostics")
+                    else:
+                        rd.chmod(0o300)
+                    try:
+                        self.assertEqual(turns.latest_turn(rd, out.name), out)
+                        self.assertEqual(turns.call_dirs(out), [out])
+                        if case == "unrelated-link":
+                            self.assertEqual(turns.open_review(rd), (out.name, None, None))
+                    finally:
+                        rd.chmod(0o700)
+        finally:
+            private.chmod(0o700)
+
     def test_load_refuses_a_table_by_its_name_before_the_config_offers_it(self):
         # the first is offered as soon as another model's add takes its provider in
         for lacks in ('harness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "zeta"\n',
