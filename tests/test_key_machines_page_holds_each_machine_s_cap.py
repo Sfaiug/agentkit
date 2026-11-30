@@ -1,5 +1,5 @@
 """The Machines page on `c` holds each machine's cap on runs at once, the home's among them: Enter
-on its row opens its page, whose one row reads and writes the top-level `max_runs` a run is
+on its row opens its page, whose `runs at once` reads and writes the top-level `max_runs` a run is
 admitted under, as a listed machine's page holds its own.
 
 Black-box: AK_BIN runs under a terminal in a temporary HOME with an invented machine and no
@@ -44,8 +44,10 @@ class MachinesPageHoldsEachMachinesCap(unittest.TestCase):
         self.assertIn("⏎ open", keys)
         self.assertNotIn("␣", keys)
         self.term.keys("Enter")
-        return self.term.wait(lambda screen: "config · machines · this one" in screen
-                              and "› runs at once" in screen and "esc back" in screen)
+        self.term.wait(lambda screen: "config · machines · this one" in screen
+                       and "› builds and reviews" in screen and "esc back" in screen)
+        self.term.keys("Down")                # under the home's builds and reviews mark
+        return self.term.wait("› runs at once")
 
     def save(self, typed, shown):
         self.term.keys("Enter")
@@ -133,7 +135,7 @@ class MachinesPageHoldsEachMachinesCap(unittest.TestCase):
                              env={"NO_COLOR": "1"})
         self.term.wait(lambda screen: "config · machines" in screen and "› this one" in screen
                        and "esc back" in screen)
-        self.term.keys("Enter")
+        self.term.keys("Enter", "Down")
         self.term.wait("› runs at once")
         for typed in ("", "0"):
             with self.subTest(typed=typed):

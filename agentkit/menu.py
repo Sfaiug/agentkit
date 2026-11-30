@@ -5700,8 +5700,9 @@ def config_page(name, page, move=True):
     which draws it anew on a fresh clock.  A page whose rows are all gone closes.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
-    flipping it, optionally a third item, a field Enter opens; a step, ("step", near, take), ←
-    and → calling `take(near(-1))` and `take(near(1))`, nothing where `near` gives None, an
+    flipping it, optionally a third item, a field Enter opens, or `flip` again, Enter flipping
+    it too; a step, ("step", near, take), ← and → calling `take(near(-1))` and
+    `take(near(1))`, nothing where `near` gives None, an
     end, and the lit row's value drawn `◂ value ▸`, each arrow where it moves; a list,
     (choices, several), Enter or a click opening it under the row, coming up there
     (motion.fading), the highlight on the first choice marked; or a field, Enter or a click
@@ -5729,8 +5730,8 @@ def config_page(name, page, move=True):
         act = rows[row[1]][2]
         if act is None or kind(act) == "step":
             return None, None
-        return (("mark", "open" if len(act) == 3 else None) if kind(act) == "mark"
-                else (None, "open"))
+        return (("mark", None if len(act) == 2 else "mark" if act[2] is act[1] else "open")
+                if kind(act) == "mark" else (None, "open"))
 
     def stepping(value, near):        # a lit step's value, an arrow each side it moves to
         left, right = ("◂", "▸") if terminal.utf8() else ("<", ">")
@@ -5818,7 +5819,7 @@ def config_page(name, page, move=True):
                 listed = opened[1]()
                 # a login's list asked again can be shorter: the highlight stays on a choice
                 here = (*here[:2], min(here[2], max(0, len(listed) - 1)))
-        elif act == "space":         # a mark of the page's own
+        elif act == "space" or enter == "mark":     # a mark of the page's own
             said = rows[here[1]][2][1]() or ""
             if not said:                            # its every line, as wide as it was drawn
                 blink([cell[:3] for cell in landed])
@@ -6410,9 +6411,10 @@ def machine_label(name, names, taken=()):
 
 
 def config_machines(cfg):
-    """Recorded machines; Enter opens each one's cap on runs at once (runs_row), the home's with
-    how many sessions it carries at once under it (carried.value), another's under its work
-    marks, then its last 24 hours (machine_hours) and last 7 days (machine_work).  Each machine that copies this one
+    """Recorded machines; Enter opens each one's cap on runs at once (runs_row) under its work
+    marks (mark_row), the home's `builds and reviews` alone, its `tests` written by hand, and
+    over how many sessions it carries at once (carried.value), then its last 24 hours
+    (machine_hours) and last 7 days (machine_work).  Each machine that copies this one
     (standby.copies) is said on the row of the first listed machine but the home whose last
     reading names its host (machine_value), one machine one row, else under them on a row of its
     own; why they cannot be read under the rows.  One whose record says it takes over ends its
@@ -6524,36 +6526,47 @@ def config_machines(cfg):
     # tick may find this host a listed machine, or no longer one, while the field is open
     here = []
 
-    def home_page(sessions, hours, week):
-        def page():
-            where, held = config.max_runs_at()
-            here[:] = where
-            config.load()       # as on Machines' own page
-            return [runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
-                    ("sessions at once", sessions, None), ("last 24 hours", hours, None),
-                    ("last 7 days", week, None)], ""
-        return page
+    def mark_row(name, word, label, *said):
+        """`label`, on where `name`'s work (machines.work) holds `word`, else off and `said` dim.
+        Space flips `word` in its table's `work`, the home's the top of cfg's, where Enter does
+        too, and refuses a flip machines.work does not read back (a Mac's builds)."""
+        home = name == machines.HERE
 
-    def work_page(name, week):
-        def flip(word):
+        def flip():
             before = copy.deepcopy(cfg)
             work = machines.work(name, cfg)
-            table = cfg.setdefault("machines", {}).setdefault(name, {})
-            table["work"] = [item for item in ("turns", "tests")
-                             if (item in work) != (item == word)]
+            table = cfg if home else cfg.setdefault("machines", {}).setdefault(name, {})
+            # on, the home takes tests too: its page has no mark to give them back
+            table["work"] = (["turns", "tests"] if home and word not in work else
+                             [item for item in ("turns", "tests")
+                              if (item in work) != (item == word)])
             if table["work"] != machines.work(name, cfg):
                 cfg.clear()
                 cfg.update(before)
                 return "this machine cannot build or review"
             return _saved(cfg, cfg, before)
+        held = word in machines.work(name, cfg)
+        return (label, [(on, "accent") if held else (off, "dim"), ("on" if held else "off", None),
+                        *((words, "dim") for words in said if not held)],
+                ("mark", flip, flip) if home else ("mark", flip))
 
+    def home_page(sessions, hours, week):
         def page():
-            work = machines.work(name, cfg)
+            where, held = config.max_runs_at()
+            here[:] = where
+            config.load()       # as on Machines' own page
+            return [mark_row(machines.HERE, "turns", "builds and reviews",
+                             "runs here only when no other machine takes it"),
+                    runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
+                    ("sessions at once", sessions, None), ("last 24 hours", hours, None),
+                    ("last 7 days", week, None)], ""
+        return page
+
+    def work_page(name, week):
+        def page():
             cap = machines.max_runs(name, cfg)
             config.load()       # as on Machines' own page
-            return [*((label, [(on, "accent") if word in work else (off, "dim"),
-                               ("on" if word in work else "off", None)],
-                       ("mark", lambda word=word: flip(word)))
+            return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
                     runs_row(("machines", name), cap),
                     ("last 24 hours", machine_hours(name), None),
