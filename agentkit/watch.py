@@ -254,6 +254,37 @@ def tick_running():
     return None
 
 
+def start_tick():
+    """Start `ak watch` detached, the program cron starts, in a session of its own, outside the
+    harness's terminal, its output where cron's goes (`log_path`) and its environment ak's own.
+    A tick takes `tick_lock` or ends at once, so one started while a tick runs does nothing; one
+    that cannot start leaves the asking for the next tick.
+
+    The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
+    This should happen as fast as possible."; asked on 28 Nov 2026 whether to drop the switch at a
+    dialog put away: "Restructure and build".
+    """
+    try:
+        ak = versions.live() / "bin" / "ak"
+        if not ak.is_file():
+            return
+        env = versions.unpinned(owner.unmarked(config.owner_env()))
+        for key in ("TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
+                    "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV,
+                    config.RULEBOOK_ENV, config.FIRST_PROMPT_ENV, config.PROVIDER_ENV,
+                    config.REMOTE_CONTROL_ENV, orch.CLIENT_ENV, terminal_mod.PAD_ENV,
+                    terminal_mod.BACKGROUND_ENV):
+            env.pop(key, None)
+        config.ensure_dirs()
+        with log_path().open("a") as out:
+            subprocess.Popen(
+                [sys.executable, str(ak), "watch"],
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                cwd=Path.home(), start_new_session=True, env=env)
+    except (OSError, config.Error):
+        pass
+
+
 def tick_notice(*, since=None, line=None, ended=None, log=print):
     """One page per stop, then one unmentioned back line, retried only while each is due."""
     path = config.STATE / "watch.tick.page.json"
@@ -3042,13 +3073,15 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     # none (a hook or wrapper look starts in its harness's pane, never a pane the owner merely
     # selected; asked on 26 Nov 2026 whether to drop sessions naming no launch pane, the owner:
     # "Build them").  Where the session names another pane, none (20, 24 Nov).  When it sends a
-    # key it asks the tick for a pass over this seat; the tick settles it.  A manifest somebody is
-    # in the middle of writing has no rule, as `live_state` reads it.
+    # key it asks the tick for a pass over this seat and starts a tick (`start_tick`); the tick
+    # settles it.  A manifest somebody is in the middle of writing has no rule, as `live_state`
+    # reads it.
     with suppress(config.Error):
         if (any(rule["answer"] for rule in screen(harness)["rules"])
                 and orch.launch_pane(name, orch.seat_socket(session)) in (None, pane)
                 and dismiss(dict(session, pane=pane), harness)):
             seat_pass.ask(name)
+            start_tick()
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records)
     # The tick's pass for this one seat: what it is owed goes in at the event that ends its
     # turn or answers its question, not at a tick minutes later, and a move before the

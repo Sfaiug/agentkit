@@ -1,5 +1,6 @@
 """Claude seats disable session feedback on launch and dismiss a survey already on screen."""
 
+import fcntl
 import re
 import shlex
 import unittest
@@ -67,11 +68,16 @@ class ClaudeFeedbackSurvey(unittest.TestCase):
         )
         for label, screen, keys in cases:
             with self.subTest(label), Home() as home:
-                seat = Seat(home, "acme", screen=screen)
-                fired = Hooks(home).fire("Notification", {"notification_type": "idle_prompt"},
-                                         pane=seat, finished=True)
-                self.assertEqual(fired.code, 0, fired.err)
-                self.assertEqual(seat.typed(), keys)
+                # Hold the tick lock so a tick started by the look exits at once: the static pane
+                # keeps the survey up, and this key tests the look's one dismiss key alone.
+                with (home.path / ".agentkit/state/watch.tick.lock").open("a+") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    seat = Seat(home, "acme", screen=screen)
+                    fired = Hooks(home).fire("Notification", {"notification_type": "idle_prompt"},
+                                             pane=seat, finished=True)
+                    self.assertEqual(fired.code, 0, fired.err)
+                    self.assertEqual(seat.typed(), keys)
+                    home.close()
 
 
 if __name__ == "__main__":
