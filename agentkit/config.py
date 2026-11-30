@@ -809,16 +809,18 @@ def _work_in(cfg):
     """Refuse work marks no machine knows, and bad machine caps, even on a table not used for
     placement."""
     named = cfg.get("machines")
-    for name, table in named.items() if isinstance(named, dict) else ():
-        if isinstance(table, dict) and "work" in table:
+    tables = named.items() if isinstance(named, dict) else ()
+    for where, table in [("", cfg), *((f"[machines.{name}].", table)
+                                      for name, table in tables if isinstance(table, dict))]:
+        if "work" in table:
             value = table["work"]
             if not isinstance(value, list) or any(word not in ("turns", "tests") for word in value):
-                raise Error(f"{HOME / CONFIG_NAME}: [machines.{name}].work must list only turns "
+                raise Error(f"{HOME / CONFIG_NAME}: {where}work must list only turns "
                             f"and tests (got {value!r})")
-        if isinstance(table, dict) and "max_runs" in table:
+        if where and "max_runs" in table:
             value = table["max_runs"]
             if type(value) is not int or value < 1:
-                raise Error(f"{HOME / CONFIG_NAME}: [machines.{name}].max_runs must be a whole "
+                raise Error(f"{HOME / CONFIG_NAME}: {where}max_runs must be a whole "
                             f"number of 1 or more (got {value!r})")
 
 
@@ -1363,7 +1365,8 @@ def _ordered(items, first):
 SAVE_HEADER = ("# agentkit's config, written by the menu's `c` screen. It is rewritten whole on "
                "every change,",
                "# so a comment left here would not survive it; unknown keys are kept as they are.")
-_TOP_ORDER = ("max_runs", "max_gates", "min_free_mb", "max_load", "run_memory_max_mb", "pace_margin")
+_TOP_ORDER = ("work", "max_runs", "max_gates", "min_free_mb", "max_load", "run_memory_max_mb",
+              "pace_margin")
 _DEFAULTS_ORDER = ("orchestrator", "workers", "reviewers")
 _MODEL_ORDER = ("harness", "model", "effort", "exec_effort", "review_effort", "provider",
                 "meter", "mode")
