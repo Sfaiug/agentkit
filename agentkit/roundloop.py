@@ -38,7 +38,7 @@ class Loop:
     run picks up.
     """
 
-    def __init__(self, cfg, run_dir, state, opts, log, wt, body, cmds, context):
+    def __init__(self, cfg, run_dir, state, opts, log, wt, body, cmds, context, *, handed=False):
         self.cfg = config.at_efforts(cfg, state)    # each turn at the efforts it launched with
         self.run_dir, self.state, self.opts, self.log = run_dir, state, opts, log
         path = run_dir / "task.md"
@@ -56,6 +56,8 @@ class Loop:
         self.artifacts = set(state.get("artifacts", ()))
         self.rnd = len(state["round_summaries"])
         self.scratch = bool(state.get("scratch"))
+        # Whether this resume took the work from another builder; not saved, read by `execute`.
+        self.handed = bool(handed)
         # Keep the launch limits on resume; older receipts and review-only runs get defaults.
         self.done_when_limit = 3600 * state.get("ceiling_hours", run_record.CEILING_HOURS)
         self.turn_limit = 60 * state.get("silence_minutes", run_record.SILENCE_MINUTES)
@@ -1068,6 +1070,10 @@ def execute(lp, role, text, name):
     # what free_dir writes through, so the round is read exactly where it is written.
     rd = lp.dir(name).parent
     kind, sid = turns.open_turn(rd, name) if rd.is_dir() else (None, None)
+    if kind == "resume" and getattr(lp, "handed", False):
+        # This resume took the round from another builder, so the open turn's
+        # session belongs to that builder, not the one running now.
+        kind = "fresh"
     previous = turns.latest_turn(rd, name) if kind else None
     if previous is not None:
         record_disputes(lp, previous)
@@ -1086,8 +1092,9 @@ def execute(lp, role, text, name):
         lp.state["resume_notice"] = note
         resume = {"fresh_body": text, "resume_note": note, "previous": previous}
     elif kind == "fresh":
-        # The host cut the turn off before a session id was recorded. A fresh
-        # conversation gets the original prompt; an older id must not be resumed.
+        # The host cut the turn off before a session id was recorded, or this
+        # resume handed the round to another builder. A fresh conversation gets
+        # the original prompt; an older id must not be resumed.
         lp.exec_sid = None
         note = {"at": time.time(), "role": role, "restarted": True}
         lp.state["resume_notice"] = note

@@ -498,7 +498,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                           self_review=same_model(cfg, executor, reviewer)))
 
     # Recover an interrupted probe before reading the checkout's suite and worker rules.
-    lp = Loop(cfg, run_dir, state, opts, log, wt, body, cmds, "")
+    lp = Loop(cfg, run_dir, state, opts, log, wt, body, cmds, "", handed=bool(handed))
     target = state.get("target") or state.get("base")
     cmds = round_commands(cmds, wt, target, scratch=state.get("scratch"), landing=not state.get("no_merge"))
     every, once = taskfile.group_commands(cmds)
