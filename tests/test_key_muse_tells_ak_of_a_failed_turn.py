@@ -81,6 +81,20 @@ def open_seat(home, name="acme"):
         if time.monotonic() > deadline:
             raise AssertionError(f"no muse started for {name}:\n{term.screen()}")
         time.sleep(0.05)
+    # Wait for the pane's first automatic look on the drawn prompt, so it cannot land later
+    # between a test staging a refusal fact and stamping a newer prompt.
+    seat = home.path / f".agentkit/state/seat-{name}.json"
+    while True:
+        try:
+            seen = json.loads(seat.read_text())
+        except (OSError, ValueError):
+            seen = {}
+        if seen.get("word_from") == ["at_prompt", "prompt.composer", ""]:
+            break
+        if time.monotonic() > deadline:
+            raise AssertionError(
+                f"{name} never settled its first look ({seen}):\n{term.screen()}")
+        time.sleep(0.05)
     return settings(json.loads(argv.read_text())), term
 
 
