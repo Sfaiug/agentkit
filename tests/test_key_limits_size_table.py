@@ -3,7 +3,8 @@
 lines, smallest first -- its tasks, from 20 of them the share that went live, and with a line
 live each part's hours for every 100 lines live, rounded half to even to a tenth in plain digits
 whatever its size, and what its tasks took in all three roles together for every 100 lines live
-as money in the config's currency (`-` with no points or an unpriced plan) -- marked `over`
+as money in the config's currency beside its share of one login's week on its plan (the share
+alone where a plan has no price, `-` with no points) -- marked `over`
 wholly above the limit, off and `no limit` marking none, following → as it raises the limit;
 fixed columns where the table fits, folded rows with named numbers where it does not.
 
@@ -61,8 +62,11 @@ def over(table):
 
 def with_usage(table, text, last=None):
     """`table` with 1–100's `usage` cell reading `text`, and 301–400's `last` when given."""
-    row3 = table[3].rstrip(" -") if last == "" else table[3]
-    return [table[0], table[1][:-len(text)] + text, table[2], row3]
+    wide = max(5, len(text), len(last or ""))
+    row3 = (table[3].rstrip(" -") if last == ""
+            else table[3][:-5] + f"{'-' if last is None else last:>{wide}}")
+    return [table[0][:-5] + f"{'usage':>{wide}}", table[1][:-5] + f"{text:>{wide}}", table[2],
+            row3]
 
 
 def drawn(body, heading=(HEADING,)):
@@ -107,8 +111,8 @@ def open_at(case, limit, size=(100, 40), tasks=TASKS):
 def open_used(case, limit, currency="USD", size=(100, 40)):
     """A Home of its own holding TASKS with two roles' usage on 1–100: nova orchestrating 59
     points of Claude Max 20x ($200, €180) split over the 59 tasks (20 points on 1–100), and
-    bolt building 12 points of ChatGPT Pro ($200, no euro price) on fix-api-25-0.  In USD,
-    (20 + 12) * $200 / 400 * 12 / 52 = $3.69 for every 100 lines live."""
+    bolt building 12 points of ChatGPT Pro ($200, no euro price) on fix-api-25-0.  For every
+    100 lines live: (20 + 12) / 4 = 8.0%, and in USD (20 + 12) * $200 / 400 * 12 / 52 = $3.69."""
     home = Home()
     case.addCleanup(home.close)
     fakeadapter.install(home, claude="pass", codex="pass")
@@ -179,15 +183,16 @@ class SizeTable(unittest.TestCase):
         self.assertIn("\n  1–100  20 tasks\n", shown)   # whole, though the wide size is cut
         self.assertFalse(wider(term, 40))
 
-    def test_usage_of_two_roles_on_priced_plans_reads_money_for_every_100_lines_live(self):
-        open_used(self, 300).wait(drawn(over(with_usage(TABLE, "$3.69", last=""))))
+    def test_usage_of_two_roles_on_priced_plans_reads_money_and_share_for_every_100_lines_live(self):
+        open_used(self, 300).wait(drawn(over(with_usage(TABLE, "$3.69 · 8.0%", last=""))))
 
-    def test_a_plan_with_no_price_reads_a_dash(self):
-        # ChatGPT Pro has no euro price, so 1–100's usage reads a dash even beside priced Max 20x
-        open_used(self, 300, currency="EUR").wait(drawn(over(with_usage(TABLE, "-", last=""))))
+    def test_a_plan_with_no_price_reads_its_share_alone(self):
+        # ChatGPT Pro has no euro price, so 1–100's usage reads its share alone beside priced Max 20x
+        open_used(self, 300, currency="EUR").wait(drawn(over(with_usage(TABLE, "8.0%", last=""))))
 
     def test_the_folded_layout_names_usage(self):
-        folded = [*FOLDED[:3], "  waiting 10.0 h  usage $3.69", *FOLDED[4:6], "  went live 0%"]
+        folded = [*FOLDED[:3], "  waiting 10.0 h  usage $3.69 · 8.0%", *FOLDED[4:6],
+                  "  went live 0%"]
         term = open_used(self, 200, size=(40, 50))
         term.wait(drawn(folded, FOLDED_HEADING))
         self.assertFalse(wider(term, 40))

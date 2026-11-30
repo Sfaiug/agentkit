@@ -4,8 +4,10 @@ rows), the owner's asks of 24 Nov 2026: under `executor_lines` tasks by size (`l
 issues their first review found (`issues`), under `review_rounds` tasks by the review rounds they
 went through (`rounds`).  Each is its rows, columns of hours and mark given to one drawing,
 rather than a module of its own writing the fold and the usage cell again: each number written
-once, then fixed columns where every row fits the page, else every row folded with its numbers
-named, so no width loses or rewrites a number another width shows.
+once -- `usage` as `own.took` gives it across all three roles, amount and share of one login's
+week on its plan, the share alone where a plan has no price, `-` where it took no points -- then
+fixed columns where every row fits the page, else every row folded with its numbers named, so no
+width loses or rewrites a number another width shows.
 """
 
 from fractions import Fraction
@@ -105,8 +107,9 @@ def _shown(row, count, per, hours, paid):
     for a few or an hour no finite number of zero or more; else the share that went live, a
     whole percent, with `per` above zero each of `hours`' columns its parts' hours for every
     `per`, the exact quotient rounded half to even to a tenth and in plain digits whatever its
-    size, and what they took in all three roles together for every `per` as money (`own.took`),
-    `-` with no points or an unpriced plan."""
+    size, and what they took in all three roles together for every `per` as money and its share
+    of one login's week on its plan (`own.took`), the share alone where a plan has no price, `-`
+    with no points."""
     if count < FEW or not all(math.isfinite(hour) and hour >= 0
                               for hour in row["hours"].values()):
         return {}
@@ -115,7 +118,7 @@ def _shown(row, count, per, hours, paid):
         for col, parts in hours.items():
             tenths = round(sum(Fraction(row["hours"][part]) for part in parts) * 10 / per)
             shown[col] = f"{tenths // 10}.{tenths % 10} h"
-    if cell := own.took(row, ledger.ROLES, paid, per=per, share=False):
+    if cell := own.took(row, ledger.ROLES, paid, per=per):
         shown["usage"] = cell
     return shown
 
