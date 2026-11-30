@@ -98,7 +98,13 @@ fi
 # Linux machine: the Mac is that machine's client, and the server install runs in it once the
 # packages below are in.  A sandbox HOME touches no machine.  ak makes that machine only on
 # Apple silicon and sets a server's packages up only with apt-get, so any other system is
-# refused here, before anything is written, rather than half installed.
+# refused here, before anything is written, rather than half installed.  So is a first install
+# as root: a fresh root box may have no sudo for apt-get, and a seat's model program may refuse
+# to skip its permission prompts as root.  An update runs this file again, so a root that has
+# $AK already goes on.
+# The owner, 30 Nov 2026: Debian, Ubuntu and Apple silicon stay the systems this installer
+# serves until the Go program; what it cannot serve it refuses in one sentence, never half
+# installs ("Keep these two, fix dead ends").
 MACHINE=0
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   ARCH=$(uname -m)
@@ -109,6 +115,10 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   elif [ "$OS" != Linux ] || ! program apt-get; then
     echo "install.sh: ak installs on Debian, Ubuntu and a Mac with Apple silicon;" \
       "this machine is $OS $ARCH" >&2
+    exit 1
+  elif [ "$(id -u)" = 0 ] && [ ! -e "$AK" ]; then
+    echo "install.sh: ak installs as a user with sudo, not as root; make one" \
+      "(adduser NAME && usermod -aG sudo NAME), log in as it and run this again" >&2
     exit 1
   fi
 fi

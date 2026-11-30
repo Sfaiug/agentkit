@@ -33,7 +33,7 @@ CHECKOUT = Path(AK).parents[1]
 INSTALL = CHECKOUT / "install.sh"
 HOST = ("sudo", "apt-get", "dpkg", "brew", "npm", "launchctl")
 # An empty name for the account: install.sh then reads the account's home as `~`, its HOME.
-ID = '#!/bin/sh\n[ "$1" = -un ] && exit 0\nexec /usr/bin/id "$@"\n'
+ID = '#!/bin/sh\ncase "$1" in -un) exit 0 ;; -u) echo {uid}; exit 0 ;; esac\nexec /usr/bin/id "$@"\n'
 CRONTAB = """#!/bin/sh
 case "$1" in
   -l) [ -f {table} ] || {{ echo "no crontab for acme" >&2; exit 1; }}; exec cat {table} ;;
@@ -49,9 +49,10 @@ def prepare(home):
     home.fake("hostname", "#!/bin/sh\necho acme-host\n")
 
 
-def own_home(home):
-    """The Home is the account's own from now on; the crontab's table is `<root>/crontab`."""
-    home.fake("id", ID)
+def own_home(home, uid=os.getuid() or 1000):
+    """The Home is the account's own from now on, an account `uid`, by default the runner's but
+    never root's, whose first install install.sh refuses; the crontab's table is `<root>/crontab`."""
+    home.fake("id", ID.format(uid=uid))
     home.fake("npm", "#!/bin/sh\nexit 0\n")
     # where its commands find it: a machine's of tests/fixtures/twohomes.py too
     home.fake("crontab", CRONTAB.format(table=shlex.quote(str(home.at / "crontab"))))
