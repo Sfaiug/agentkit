@@ -101,12 +101,13 @@ Colour says where a thing stands, never who.
 
 ## Motion
 
-Something moves only while worked on, on change, or under the pointer: work breathes,
-news pulses, settles, nudges, lines and meters grow on opening and glide, highlights glow.
-Each takes one time (`motion.py`):
+Something moves only on work, change, or under the pointer: work breathes,
+news pulses, settles, nudges, lines and meters grow and glide, highlights glow.
+One time each (`motion.py`):
 
 - **Coming up:** a row's line, page, card, screens opening.
 - **Fading out:** left highlights, removed rows, cards, a seat gone alone.
+- **Blinking:** a press's change.
 - **Filling:** a mark, an effort's cell.
 - **A light passing:** a done line, an effort's top word.
 - **A light going round,** a breath: a line with no plan, a waiting rule.
