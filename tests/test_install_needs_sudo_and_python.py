@@ -11,6 +11,7 @@ or installed.  A fresh root install with no `sudo` still gets the root refusal f
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 import unittest
@@ -29,12 +30,26 @@ SUDO_REFUSED = ("install.sh: ak needs sudo to install packages; install it as ro
                 " log in again and run this again\n")
 
 
+def usable_python(path):
+    """True if `path` runs as Python 3.11 or newer, matching install.sh's pick_python()."""
+    if not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    try:
+        done = subprocess.run(
+            [str(path), "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
+        )
+    except OSError:
+        return False
+    return done.returncode == 0
+
+
 def run_without_fallback_python(home, *args):
-    """Run install.sh with pick_python()'s absolute fallback paths hidden if they hold python3."""
+    """Run install.sh with pick_python()'s absolute fallback paths hidden if they hold Python 3.11+."""
     mask = []
     for folder in FALLBACK_DIRS:
         target = Path(folder)
-        if not (target / "python3").exists():
+        if not usable_python(target / "python3"):
             continue
         mask.extend(["--tmpfs", folder])
         for entry in target.iterdir():
@@ -93,23 +108,35 @@ class SudoAndPython(unittest.TestCase):
         self.assertNotIn("sudo: command not found", done.err)
         self.assertEqual(home.run(str(home.path / ".local/bin/ak"), "--help").code, 0)
 
-    def test_sudo_in_home_local_bin_is_accepted_for_a_fresh_server_install(self):
-        home = self.fresh("sudo")
-        sudo = home.write(".local/bin/sudo", "#!/bin/sh\nexit 0\n")
-        sudo.chmod(0o755)
-        done = installer.run(home, "--server")
-        self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual(home.run(str(home.path / ".local/bin/ak"), "--help").code, 0)
+    def test_sudo_in_installer_added_path_dirs_is_accepted_for_a_fresh_server_install(self):
+        for folder, custom_grok in (
+            (".local/bin", False),
+            (".npm-global/bin", False),
+            (".opencode/bin", False),
+            (".grok/bin", False),
+            ("bin", True),
+        ):
+            with self.subTest(folder):
+                home = self.fresh("sudo")
+                sudo = home.write(f"{folder}/sudo", "#!/bin/sh\nexit 0\n")
+                sudo.chmod(0o755)
+                if custom_grok:
+                    home.env["GROK_BIN_DIR"] = str(sudo.parent)
+                done = installer.run(home, "--server")
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertEqual(home.run(str(home.path / ".local/bin/ak"), "--help").code, 0)
 
-    def test_a_sandbox_install_keeps_an_existing_local_python_executable(self):
+    def test_an_existing_non_symlink_local_python_is_preserved_and_refused_when_unusable(self):
         with Home() as home:
             installer.prepare(home)
             (home.bin / "python3.14").symlink_to(sys.executable)
-            before = b'#!/bin/sh\nprintf "Python 3.10.12\\n"\n[ "$1" = --version ]\n'
+            before = b'#!/bin/sh\nif [ "$1" = --version ]; then echo Python 3.10.12; exit 0; fi\nexit 127\n'
             python = home.write(".local/bin/python3", before.decode())
             python.chmod(0o755)
             done = installer.run(home, "--client", "acme-box")
-            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertEqual(done.code, 1, done.out + done.err)
+            self.assertIn("install.sh: ak needs python 3.11 or newer; python3 here is Python 3.10.12",
+                          done.err)
             self.assertFalse(python.is_symlink())
             self.assertEqual(python.read_bytes(), before)
 

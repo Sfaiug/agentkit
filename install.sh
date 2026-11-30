@@ -53,6 +53,8 @@ py_ok() { have python3 && python3 -c 'import sys; sys.exit(0 if sys.version_info
 # When the python3 on PATH is older, point $BIN/python3 -- first on PATH -- at a newer one.
 pick_python() {
   py_ok && return 0
+  # Never overwrite a user-owned non-symlink file at $BIN/python3.
+  [ ! -e "$BIN/python3" ] || [ -L "$BIN/python3" ] || return 1
   local cand
   for cand in python3.14 python3.13 python3.12 python3.11 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
     cand=$(command -v "$cand" 2>/dev/null) || continue
@@ -113,6 +115,11 @@ fi
 # The owner, 30 Nov 2026: Debian, Ubuntu and Apple silicon stay the systems this installer
 # serves until the Go program; what it cannot serve it refuses in one sentence, never half
 # installs ("Keep these two, fix dead ends").
+# ~/.opencode/bin and ~/.grok/bin are where their installers put their binaries, off PATH
+# by default; without them here a `have` below misses a working install.  They ride last,
+# as a fallback: an explicit placement earlier on PATH keeps its precedence.  The adapters
+# fall back to their own dirs themselves, so every verb finds the same binary either way.
+INSTALL_PATH="$BIN:$NPM_PREFIX/bin:$PATH:$HOME/.opencode/bin:${GROK_BIN_DIR:-$HOME/.grok/bin}"
 MACHINE=0
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   ARCH=$(uname -m)
@@ -128,7 +135,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     echo "install.sh: ak installs as a user with sudo, not as root; make one" \
       "(adduser NAME && usermod -aG sudo NAME), log in as it and run this again" >&2
     exit 1
-  elif ! PATH="$BIN:$NPM_PREFIX/bin:$PATH" program sudo && [ ! -e "$AK" ]; then
+  elif ! PATH="$INSTALL_PATH" program sudo && [ ! -e "$AK" ]; then
     echo "install.sh: ak needs sudo to install packages; install it as root" \
       "(apt-get update && apt-get install -y sudo), add this account to the sudo group," \
       "log in again and run this again" >&2
@@ -220,15 +227,10 @@ for rc in $rcs; do
   cat -- "$tmp" >"$rc" && rm -f -- "$tmp"
   echo "PATH line prepended to $rc"
 done
-# ~/.opencode/bin and ~/.grok/bin are where their installers put their binaries, off PATH
-# by default; without them here a `have` below misses a working install.  They ride last,
-# as a fallback: an explicit placement earlier on PATH keeps its precedence.  The adapters
-# fall back to their own dirs themselves, so every verb finds the same binary either way.
-export PATH="$BIN:$NPM_PREFIX/bin:$PATH:$HOME/.opencode/bin:${GROK_BIN_DIR:-$HOME/.grok/bin}"
+export PATH="$INSTALL_PATH"
 
 # --- (2) packages -----------------------------------------------------------
-if [ "$SANDBOX" = 0 ]; then
-if [ "$OS" = Darwin ]; then
+if [ "$SANDBOX" = 0 ] && [ "$OS" = Darwin ]; then
   if ! have brew; then
     if [ "$TTY" = 1 ]; then
       /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
@@ -251,7 +253,7 @@ if [ "$OS" = Darwin ]; then
     have tailscale || [ -d /Applications/Tailscale.app ] || brew install --cask tailscale ||
       note "tailscale did not install; this machine reaches the server some other way"
   fi
-else
+elif [ "$SANDBOX" = 0 ]; then
   if program apt-get && program sudo; then
     export DEBIAN_FRONTEND=noninteractive
     missing=()
@@ -332,7 +334,6 @@ UNATTENDED
   fi
 fi
 require_python
-fi
 
 # --- (2b) this Mac's Linux machine, with ak's server installed in it -----------
 # A new machine gets this checkout's commit from the Mac, so it needs no login to fetch it: a
