@@ -1652,8 +1652,9 @@ def machine_work(since, until):
                             continue
                         entry = turns.setdefault(who, [0, []])
                         entry[0] += 1
-                        if isinstance(began, (int, float)) and math.isfinite(began) and ended >= began:
-                            entry[1].append(ended - began)
+                        if isinstance(began, (int, float)) and math.isfinite(began):
+                            if math.isfinite(length := ended - began):
+                                entry[1].append(length)
                 if {"place", "command", "exit", "started_at", "finished_at"} <= cols("checks"):
                     failed = (*helper.GONE, helper.FULL)
                     marks = ",".join("?" * len(failed))
@@ -1663,22 +1664,35 @@ def machine_work(since, until):
                         "AND command GLOB 'AK_SHARD=*' "
                         "AND typeof(started_at) IN ('integer', 'real') "
                         "AND typeof(finished_at) IN ('integer', 'real') "
-                        "AND started_at >= ? AND started_at < ? AND finished_at >= started_at "
+                        "AND started_at >= ? AND started_at < ? "
                         f"AND typeof(exit) = 'integer' AND exit NOT IN ({marks})",
                         (since, until, *failed)):
-                        if math.isfinite(started) and math.isfinite(finished):
-                            pieces.setdefault(who, []).append(finished - started)
+                        if not (math.isfinite(started) and math.isfinite(finished)):
+                            continue
+                        entry = pieces.setdefault(who, [0, []])
+                        entry[0] += 1
+                        if math.isfinite(length := finished - started):
+                            entry[1].append(length)
             finally:
                 connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
+    except Exception:
         return {}
+
+    def middle(values):
+        # halving before adding avoids float overflow when two large lengths average
+        if not values:
+            return None
+        ordered = sorted(values)
+        mid = len(ordered) // 2
+        return ordered[mid] if len(ordered) % 2 else ordered[mid - 1] / 2 + ordered[mid] / 2
+
     return {
         who: {
-            "turns": (t[0], median(t[1]) if t[1] else None),
-            "pieces": (len(p), median(p) if p else None),
+            "turns": (t[0], middle(t[1])),
+            "pieces": (p[0], middle(p[1])),
         }
         for who in turns.keys() | pieces.keys()
-        for t, p in ((turns.get(who, (0, ())), pieces.get(who, ())),)
+        for t, p in ((turns.get(who, (0, ())), pieces.get(who, (0, ()))),)
     }
 
 

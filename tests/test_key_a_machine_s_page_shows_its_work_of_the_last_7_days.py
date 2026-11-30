@@ -72,8 +72,8 @@ class AMachinesPageShowsItsWorkOfTheLast7Days(unittest.TestCase):
             ("h-3", "model-a", None, t, self.here),
             ("h-old", "model-a", old - 600, old, self.here),          # older than 7 days
             ("h-none", "model-a", t - 600, t, None),                  # no machine named
-            # acme-linux: 1 turn with 2 models, length 45s
-            ("m-1", "model-a", t - 45, t - 5, "acme-linux"),
+            # acme-linux: 1 turn with 2 models, length 69s
+            ("m-1", "model-a", t - 69, t - 5, "acme-linux"),
             ("m-1", "model-b", t - 30, t, "acme-linux"),
             ("m-old", "model-a", old - 900, old, "acme-linux"),       # older than 7 days
         ]
@@ -119,7 +119,7 @@ class AMachinesPageShowsItsWorkOfTheLast7Days(unittest.TestCase):
 
         # Listed machine with work, plus narrow wrap.
         flat = self.open_page(1, "acme-linux")
-        want_linux = f"{ROW} 1 build or review, typically 45 s · 2 test pieces, typically 3 min"
+        want_linux = f"{ROW} 1 build or review, typically 69 s · 2 test pieces, typically 3 min"
         self.assertIn(want_linux, flat)
         self.assertLess(flat.index("last 24 hours"), flat.index(want_linux))
         self.term.resize(40, 30)

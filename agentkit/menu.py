@@ -6357,15 +6357,14 @@ def machine_hours(name):
 
 
 def _typical(seconds):
-    """A length of time on a screen: `45 s`, `4 min`, `1 h 30 min`."""
-    secs = max(0, round(seconds))
-    if secs < 60:
-        return f"{secs} s"
-    mins = round(secs / 60)
-    if mins < 60:
-        return f"{mins} min"
-    hours, rest = divmod(mins, 60)
-    return f"{hours} h" + (f" {rest} min" if rest else "")
+    """A length of time on a screen (matching own.answers_in's cutoffs): `69 s` below two minutes,
+    `4 min` or `4.2 min` below an hour, `1.5 h` from an hour."""
+    seconds = max(0.0, seconds)
+    if seconds < 119.5:
+        return f"{round(seconds)} s"
+    if seconds < 3597:
+        return f"{seconds / 60:.1f}".removesuffix(".0") + " min"
+    return f"{seconds / 3600:.1f}".removesuffix(".0") + " h"
 
 
 def machine_work(name, now):
@@ -6380,7 +6379,8 @@ def machine_work(name, now):
         if not count:
             return none
         said = f"{count:,} {one if count == 1 else many}"
-        return f"{said}, typically {_typical(med)}" if med is not None else said
+        return (f"{said}, typically {_typical(med)}"
+                if med is not None and math.isfinite(med) else said)
 
     return " · ".join((
         half("turns", "build or review", "builds and reviews", "no builds or reviews"),
