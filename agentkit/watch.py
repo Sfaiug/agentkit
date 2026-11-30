@@ -2115,7 +2115,7 @@ def stall_mark(harness, pane, name, log, *, recorded=...):
     a login is none: it takes the quiet path, and nothing types past it."""
     said = recorded_error(harness, name) if recorded is ... else recorded
     text = output_line(content_lines(harness, pane_tail(pane))) if said is None else said
-    return None if LOGIN_HINT.search(text) else stalled_on(harness, pane, name, log, recorded=said)
+    return None if LOGIN_HINT.search(text) else stalled_on(harness, pane, name, log, recorded=recorded)
 
 
 def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
@@ -2129,7 +2129,7 @@ def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
         line = output_line(lines)
         # The pane and not the line: its colours say whose words they are.  What it ignores
         # is health()'s to log, as before.
-        mark = stalled_on(harness, pane, name, lambda _: None, recorded=None) if line else None
+        mark = stalled_on(harness, pane, name, lambda _: None, recorded=recorded) if line else None
         if mark:
             # A bare trailer (`Goal stalled`) is told apart, and dated, by the error line
             # above it.
@@ -2566,7 +2566,7 @@ def observed(name, harness, pane, previous, at, *, saw=None):
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
     # which `stall_mark` leaves to the tick.
     blank, at_prompt = not pane.strip(), found["state"] == "at_prompt"
-    said = recorded_error(harness, name) if at_prompt and (not blank or found["authority"]) else None
+    said = recorded_error(harness, name) if saw is not None and at_prompt and (not blank or found["authority"]) else ...
     found["stall"] = (previous.get("stall") if blank else
                       stall_mark(harness, pane, name, lambda _: None, recorded=said) if at_prompt else None)
     found["login"] = (previous.get("login") if blank else

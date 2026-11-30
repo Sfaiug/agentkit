@@ -44,9 +44,11 @@ class LookRefusalAsk(unittest.TestCase):
         self.seat.seat["exited"] = True
         self.assertEqual(self.look("gemini", STALL), (set(), 0))
         self.seat.seat["exited"] = False
-        with patch.object(watch, "recorded_error", return_value="You've hit your weekly limit"), patch.object(watch, "_turn_failure", wraps=watch._turn_failure) as read:
+        with patch.object(watch, "recorded_error", return_value="You've hit your weekly limit") as rec, patch.object(watch, "_turn_failure", wraps=watch._turn_failure) as read:
             self.assertEqual(self.look("opus", "claude-prompt-pane.txt"), (set(), 0))
-        read.assert_not_called()
+            rec.reset_mock(); self.seat.hook("Stop"); self.assertEqual(self.look("opus", ""), (set(), 0))
+            config.hook_facts_path("herdr").unlink(missing_ok=True)
+        read.assert_not_called(); rec.assert_not_called()
         limit = "You've hit your usage limit. Try again at Nov 30th, 2026 9:00 PM."
         with patch.object(watch, "recorded_error", return_value=limit):
             self.assertEqual(self.look("astra", "codex-prompt-pane.txt"), ({"herdr"}, 1))
