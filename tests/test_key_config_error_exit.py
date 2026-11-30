@@ -74,6 +74,11 @@ class ConfigErrorExit(unittest.TestCase):
         cls.addClassCleanup(cls.home.close)
         cls.home.write("task.md", TASK)
         cls.config = cls.home.path / ".agentkit" / "config.toml"
+        # a HOME's first `worker` or `run` makes ak's folders before it reads the config: made
+        # here, so a test run alone finds HOME as one run after another does
+        cls.config.write_text(REFUSED["defaults only"][0])
+        for command in COMMANDS:
+            cls.home.ak(*command)
 
     def refused(self, data, check):
         """Run each command against a config holding `data`, and `check` its stderr once it has
