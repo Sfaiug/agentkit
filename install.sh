@@ -128,7 +128,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     echo "install.sh: ak installs as a user with sudo, not as root; make one" \
       "(adduser NAME && usermod -aG sudo NAME), log in as it and run this again" >&2
     exit 1
-  elif ! program sudo && [ ! -e "$AK" ]; then
+  elif ! PATH="$BIN:$NPM_PREFIX/bin:$PATH" program sudo && [ ! -e "$AK" ]; then
     echo "install.sh: ak needs sudo to install packages; install it as root" \
       "(apt-get update && apt-get install -y sudo), add this account to the sudo group," \
       "log in again and run this again" >&2
@@ -227,7 +227,8 @@ done
 export PATH="$BIN:$NPM_PREFIX/bin:$PATH:$HOME/.opencode/bin:${GROK_BIN_DIR:-$HOME/.grok/bin}"
 
 # --- (2) packages -----------------------------------------------------------
-if [ "$SANDBOX" = 0 ] && [ "$OS" = Darwin ]; then
+if [ "$SANDBOX" = 0 ]; then
+if [ "$OS" = Darwin ]; then
   if ! have brew; then
     if [ "$TTY" = 1 ]; then
       /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
@@ -250,7 +251,7 @@ if [ "$SANDBOX" = 0 ] && [ "$OS" = Darwin ]; then
     have tailscale || [ -d /Applications/Tailscale.app ] || brew install --cask tailscale ||
       note "tailscale did not install; this machine reaches the server some other way"
   fi
-elif [ "$SANDBOX" = 0 ]; then
+else
   if program apt-get && program sudo; then
     export DEBIAN_FRONTEND=noninteractive
     missing=()
@@ -331,6 +332,7 @@ UNATTENDED
   fi
 fi
 require_python
+fi
 
 # --- (2b) this Mac's Linux machine, with ak's server installed in it -----------
 # A new machine gets this checkout's commit from the Mac, so it needs no login to fetch it: a

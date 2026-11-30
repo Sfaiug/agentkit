@@ -9,6 +9,7 @@ sudo without shell errors, and still refuses with exit 1 whenever Python 3.11+ c
 or installed.  A fresh root install with no `sudo` still gets the root refusal first.
 """
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -19,12 +20,36 @@ from fixtures import installer
 from fixtures.akbin import Home
 
 PYTHONS = ("python3", "python3.11", "python3.12", "python3.13", "python3.14")
+FALLBACK_DIRS = ("/usr/local/bin", "/opt/homebrew/bin")
 OLD_PYTHON = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'Python 3.10.12'; exit 0; }\nexit 1\n"
 ROOT_REFUSED = ("install.sh: ak installs as a user with sudo, not as root; make one"
                 " (adduser NAME && usermod -aG sudo NAME), log in as it and run this again\n")
 SUDO_REFUSED = ("install.sh: ak needs sudo to install packages; install it as root"
                 " (apt-get update && apt-get install -y sudo), add this account to the sudo group,"
                 " log in again and run this again\n")
+
+
+def run_without_fallback_python(home, *args):
+    """Run install.sh with pick_python()'s absolute fallback paths hidden if they hold python3."""
+    mask = []
+    for folder in FALLBACK_DIRS:
+        target = Path(folder)
+        if not (target / "python3").exists():
+            continue
+        mask.extend(["--tmpfs", folder])
+        for entry in target.iterdir():
+            if entry.name == "python3":
+                continue
+            if entry.is_symlink():
+                mask.extend(["--symlink", os.readlink(entry), str(entry)])
+            elif entry.exists():
+                mask.extend(["--ro-bind", str(entry), str(entry)])
+    if mask:
+        bwrap = shutil.which("bwrap")
+        assert bwrap, "bwrap is required to hide a host fallback python3"
+        return home.run(bwrap, "--dev-bind", "/", "/", *mask,
+                        "--", "bash", str(installer.INSTALL), *args)
+    return installer.run(home, *args)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
@@ -68,6 +93,26 @@ class SudoAndPython(unittest.TestCase):
         self.assertNotIn("sudo: command not found", done.err)
         self.assertEqual(home.run(str(home.path / ".local/bin/ak"), "--help").code, 0)
 
+    def test_sudo_in_home_local_bin_is_accepted_for_a_fresh_server_install(self):
+        home = self.fresh("sudo")
+        sudo = home.write(".local/bin/sudo", "#!/bin/sh\nexit 0\n")
+        sudo.chmod(0o755)
+        done = installer.run(home, "--server")
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(home.run(str(home.path / ".local/bin/ak"), "--help").code, 0)
+
+    def test_a_sandbox_install_keeps_an_existing_local_python_executable(self):
+        with Home() as home:
+            installer.prepare(home)
+            (home.bin / "python3.14").symlink_to(sys.executable)
+            before = b'#!/bin/sh\nprintf "Python 3.10.12\\n"\n[ "$1" = --version ]\n'
+            python = home.write(".local/bin/python3", before.decode())
+            python.chmod(0o755)
+            done = installer.run(home, "--client", "acme-box")
+            self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertFalse(python.is_symlink())
+            self.assertEqual(python.read_bytes(), before)
+
     def test_a_failing_sudo_without_python_exits_nonzero_instead_of_leaving_unusable_ak(self):
         for label, fake_python, expected_ver in (
             ("missing", None, "missing"),
@@ -77,7 +122,7 @@ class SudoAndPython(unittest.TestCase):
                 home = self.fresh(*PYTHONS)
                 if fake_python is not None:
                     home.fake("python3", fake_python)
-                done = installer.run(home, "--server")
+                done = run_without_fallback_python(home, "--server")
                 self.assertEqual(done.code, 1, done.out + done.err)
                 self.assertIn(
                     f"install.sh: ak needs python 3.11 or newer; python3 here is {expected_ver}",
@@ -92,7 +137,7 @@ class SudoAndPython(unittest.TestCase):
         self.assertEqual(with_py.run(str(with_py.path / ".local/bin/ak"), "--help").code, 0)
 
         without_py = self.fresh("sudo", *PYTHONS)
-        bad = installer.run(without_py, "--client", "acme-box")
+        bad = run_without_fallback_python(without_py, "--client", "acme-box")
         self.assertEqual(bad.code, 1, bad.out + bad.err)
         self.assertIn("install.sh: ak needs python 3.11 or newer; python3 here is missing", bad.err)
 
