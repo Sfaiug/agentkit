@@ -331,16 +331,13 @@ def timestamp(stamp):
     if at is None:
         return None
     seconds, nanos = divmod(at, 1_000_000_000)
-    try:
-        return seconds + nanos / 1e9
-    except OverflowError:
-        return None
+    return seconds + nanos / 1e9
 
 
 def nanoseconds(stamp):
     """A Timestamp's seconds (field 1) and nanoseconds (2, omitted when 0) as whole nanoseconds,
-    or None where it does not read whole: a cut-off field is no date.  Exact, as a moment in
-    seconds this far from 1970 is not to the nanosecond."""
+    or None where it does not read whole: a cut-off or out-of-range field is no date.  Exact, as
+    a moment in seconds this far from 1970 is not to the nanosecond."""
     read, at = {}, 0
     try:
         while at < len(stamp):
@@ -348,10 +345,14 @@ def nanoseconds(stamp):
             if key not in (1 << 3, 2 << 3) or key in read:
                 return None
             read[key], at = varint(stamp, at)
-    except (IndexError, TypeError):
+    except (IndexError, TypeError, ValueError):
         return None
     seconds, nanos = read.get(1 << 3), read.get(2 << 3, 0)
-    return None if seconds is None or nanos >= 1_000_000_000 else seconds * 1_000_000_000 + nanos
+    # google.protobuf.Timestamp caps seconds at 9999-12-31T23:59:59Z (253402300799), which also
+    # rules out negative int64s encoded with bit 63 set
+    if seconds is None or seconds > 253_402_300_799 or nanos >= 1_000_000_000:
+        return None
+    return seconds * 1_000_000_000 + nanos
 
 
 def _full_id(model, effort):
@@ -597,7 +598,7 @@ def fields(message, number, wire=2):
                 at += 8 if key & 7 == 1 else 4
             else:
                 return
-    except IndexError:
+    except (IndexError, ValueError):
         return
 
 
@@ -607,10 +608,12 @@ def decoded(data):
 
 
 def varint(message, at):
-    """The variable-length integer starting at `at`, and where the next field starts."""
+    """The 64-bit variable-length integer starting at `at`, and where the next field starts."""
     value = shift = 0
     while True:
         byte = message[at]
+        if shift == 63 and byte > 1:
+            raise ValueError("varint exceeds 64 bits")
         value, at, shift = value | (byte & 0x7F) << shift, at + 1, shift + 7
         if byte < 0x80:
             return value, at

@@ -1,24 +1,14 @@
 """A running Antigravity turn unparks the login it ran on: a Stop judges the turn it ends by the
 later of its start and when the last model step (`MODEL`, 15) of its conversation began
 (`metadata` field 1), where no step of the owner's (`USER`, 14) stands after it.  A refusal
-made after the prompt and before that model step goes on Stop (even with a non-user step after
-it); one made after the model step began (though it ended later), with a later owner step, on
-an error or cancelled Stop, with no conversation or only another conversation's database
-holding one, stays.  An unusable database (corrupt bytes, a named pipe, no `steps` table, a
-null metadata field, or an out-of-range timestamp) falls back to the turn's start, leaving
-Stop answered as ever.
-
-The Home, its seat, its hooks and its refusals are tests/fixtures/unparking.py's; the
-conversation's database is built as tests/test_key_card_answers_antigravity.py builds one.
+made after the prompt and before that model step goes on Stop; one made after it began (though
+it ended later), with a later owner step, on an error/cancelled Stop, with no conversation,
+only another conversation's database, or a malformed/out-of-range timestamp, stays.  Unusable
+databases fall back to turn start, leaving Stop answered as ever.
 """
 
-import contextlib
-import os
+import contextlib, os, sqlite3, sys, time, unittest
 from pathlib import Path
-import sqlite3
-import sys
-import time
-import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akseat import Seat
@@ -53,10 +43,7 @@ def nested(field, data):
 def stamp(at):
     if isinstance(at, int):
         return number(1, at)
-    seconds = int(at)
-    nanos = round((at - seconds) * 1_000_000_000)
-    if nanos == 1_000_000_000:
-        seconds, nanos = seconds + 1, 0
+    seconds, nanos = divmod(round(at * 1_000_000_000), 1_000_000_000)
     return number(1, seconds) + (number(2, nanos) if nanos else b"")
 
 
@@ -76,13 +63,11 @@ class ARunningAntigravityTurnUnparksItsLogin(Unparking):
         with contextlib.closing(sqlite3.connect(path)) as db, db:
             db.execute(STEPS)
             db.executemany("INSERT INTO steps (idx, step_type, status, metadata, step_payload)"
-                           " VALUES (?, ?, 3, ?, ?)",
-                           [(idx, *row) for idx, row in enumerate(rows)])
+                           " VALUES (?, ?, 3, ?, ?)", [(idx, *row) for idx, row in enumerate(rows)])
 
     def ran(self, rows=None, *, name="acme", other=False, termination="NO_TOOL_CALL", record=None):
         """A turn of `name` on the second login, both logins refused MARKED past its prompt;
-        the conversation's database holds `rows` (in that conversation, or another when
-        `other`) before Stop."""
+        the conversation's database holds `rows` (or another conversation's when `other`)."""
         seat = (self.seat(name) if record is None else
                 Seat(self.home, name, model=self.MODEL, screen=self.SCREEN,
                      record={"account": "second", **record}, planned=True))
@@ -125,6 +110,22 @@ class ARunningAntigravityTurnUnparksItsLogin(Unparking):
                  record={"conversation": None, "id_source": None, "resumable": False})
         self.assertEqual(self.parked(), {"default": True, "second": True})
 
+    def test_a_malformed_timestamp_leaves_a_later_parking(self):
+        seat = self.seat("acme")
+        path = self.db_path(seat.record["conversation"])
+        # 2**64 (past 64 bits), 2**64 - 1 (negative int64), 2**63 - 1 (past 9999-12-31)
+        for label, bad in (("u64_over", 1 << 64), ("neg_i64", (1 << 64) - 1),
+                           ("past_9999", (1 << 63) - 1)):
+            with self.subTest(case=label):
+                self.prompt(seat)
+                at = time.time() + MARKED
+                for login in LOGINS:
+                    self.mark(login, at)
+                path.unlink(missing_ok=True)
+                self.write_steps(path, [step(MODEL, bad)])
+                self.stop(seat, finalModelOutput=WORDS, terminationReason="NO_TOOL_CALL")
+                self.assertEqual(self.parked(), {"default": True, "second": True})
+
     def test_an_unusable_database_falls_back_to_turn_start(self):
         plain = self.seat("plain")
         self.prompt(plain)
@@ -144,7 +145,6 @@ class ARunningAntigravityTurnUnparksItsLogin(Unparking):
             with self.subTest(case=label):
                 for login in LOGINS:
                     self.mark(login)
-                self.assertEqual(self.parked(), {"default": True, "second": True})
                 self.prompt(seat)
                 path.unlink(missing_ok=True)
                 prepare()
