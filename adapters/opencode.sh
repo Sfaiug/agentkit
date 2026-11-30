@@ -295,8 +295,8 @@ interactive)
   # resolved or judged: `mkdir -p` follows OpenCode's path as its first start and the loop do,
   # avoiding link-resolver bugs.  Writes are atomic and unwritable state never fails a launch.
   state="${XDG_STATE_HOME:-$HOME/.local/state}/opencode"
-  shopt -s nullglob; tuis=("$state"/*/tui); shopt -u nullglob
-  [ ${#tuis[@]} -gt 0 ] || mkdir -p -- "$state/latest/tui" >/dev/null 2>&1 || true
+  (shopt -s nullglob; shopt -u failglob; set -- "$state"/*/tui; [ $# -gt 0 ]) ||
+    mkdir -p -- "$state/latest/tui" >/dev/null 2>&1 || true
   for tui in "$state"/*/tui; do
     [ -d "$tui" ] || continue
     note="$tui/go-upsell.json"
