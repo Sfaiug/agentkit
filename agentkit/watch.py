@@ -5705,7 +5705,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         return False
     live = seat_read(name)
 
-    def moved_failed(standing, line=None):
+    def moved_failed(standing, line=...):
         # Its resumed transcript may still show the previous account's refusal while the move's
         # `midturn` mark stands (taken off only at `continue_turns`, after `seat health`).  When
         # the login moved to refuses that very turn, skipping here left it unparked past the
@@ -5725,9 +5725,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         _, event, _, when = hook_state(harness, fact) if failed else (None, "", "", None)
         words = str(fact.get("text") or "").strip() if event in failed else ""
         mark_at, prompt = _stamp(standing.get("at")), prompted_at(name)
-        return bool(words and mark_at is not None and prompt > 0 and mark_at < prompt < when
-                    and recorded_error(harness, name, words=True) == words
-                    and (line is None or recorded_error(harness, name) == line))
+        if not (words and mark_at is not None and prompt > 0 and mark_at < prompt < when):
+            return False
+        if not orch.harness_plugin(harness).keeps_errors:
+            # A harness keeping no error record has no record that could still hold the previous
+            # login's refusal: the `failed` fact is this turn's own, and `failure` reads its
+            # words as the error.  The owner, 19 Nov 2026: "Obvisouly the account should switch
+            # if another has usage remaining. This should happen as fast as possible."; 26 Nov
+            # 2026: "All should work the same way with ak."
+            return line is ... or words == line
+        return (recorded_error(harness, name, words=True) == words
+                and (line is ... or recorded_error(harness, name) == line))
 
     if not moved_failed(live.get("midturn")):
         return True
