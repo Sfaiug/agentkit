@@ -320,6 +320,31 @@ def error_words(record, cwd, conversation):
     return f"Turn failed: {said}".strip() if said.strip() else ""
 
 
+def last_request(record, cwd, conversation):
+    """The moment (`ts`) of the last `phase_changed` to `waiting_for_model` in that
+    conversation's `events.jsonl`, where no `turn_started` stands after it, or None."""
+    # A long turn whose login was parked while it ran is "judged by when its last request was
+    # sent" ("Keep building", owner, 22 Nov 2026), and unparking applies to every harness:
+    # "I want you to also apply to every other harness. All should work the same way with ak."
+    # (owner, 26 Nov 2026).  Grok Build 1.0.92 logs each outgoing model request as
+    # `phase_changed` to `waiting_for_model` in `events.jsonl` beside `updates.jsonl`.
+    from . import last_entry, moment
+    where = cwd or record.get("cwd")
+    if not conversation or not where:
+        return None
+
+    def sent(entry):
+        return entry.get("type") == "phase_changed" and entry.get("phase") == "waiting_for_model"
+
+    try:
+        entry = last_entry(session_dir(where, conversation) / "events.jsonl",
+                           lambda entry: sent(entry) or entry.get("type") == "turn_started",
+                           skip=(ValueError, RecursionError))
+    except OSError:
+        return None
+    return moment(entry.get("ts")) if entry and sent(entry) else None
+
+
 def opened(cwd, conversation):
     """Has Grok written that conversation down yet, where it keeps them?
 

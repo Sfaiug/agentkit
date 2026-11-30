@@ -22,6 +22,7 @@ No module outside this package names a harness: the core asks
 
 import contextlib
 import contextvars
+import errno
 import fcntl
 import functools
 import importlib
@@ -32,6 +33,7 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 
 from .. import config
@@ -156,13 +158,16 @@ def model_report(conversation):
     return None
 
 
-def last_entry(path, pick):
+def last_entry(path, pick, *, skip=ValueError):
     """The last line of that JSON-lines file `pick` takes, read back from its end, or None.
 
     A conversation's file grows for as long as the conversation does, and a tick wants only
     its last event: a line still being written, or one that is not JSON, is passed over.
     """
-    with open(path, "rb") as fh:
+    with open(path, "rb", opener=lambda name, flags: os.open(
+            name, flags | os.O_NONBLOCK | os.O_NOCTTY)) as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
         end, rest = fh.seek(0, 2), b""
         while end:
             start = max(0, end - 65536)
@@ -172,7 +177,7 @@ def last_entry(path, pick):
             for line in reversed(lines):
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except skip:
                     continue
                 if isinstance(entry, dict) and pick(entry):
                     return entry
@@ -321,7 +326,10 @@ def moment(at):
         except ValueError:
             return None
         at = stamp.timestamp() if stamp.tzinfo else None
-    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+    try:
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+            return None
+    except OverflowError:
         return None
     return at
 
