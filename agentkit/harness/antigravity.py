@@ -331,7 +331,10 @@ def timestamp(stamp):
     if at is None:
         return None
     seconds, nanos = divmod(at, 1_000_000_000)
-    return seconds + nanos / 1e9
+    try:
+        return seconds + nanos / 1e9
+    except OverflowError:
+        return None
 
 
 def nanoseconds(stamp):
@@ -469,6 +472,22 @@ def answered_model(conversation):
     if not execution or execution != field(metadata, 12) or not model or at is None:
         return None
     return (*_fold(model.decode(errors="replace")), at)
+
+
+def last_request(record, cwd, conversation):
+    """When the last model step (`MODEL`) of that conversation began (`metadata` field 1),
+    where no step of the owner's (`USER`) stands after it, or None."""
+    # A long turn whose login was parked while it ran is "judged by when its last request was
+    # sent" ("Keep building", owner, 22 Nov 2026), and unparking applies to every harness:
+    # "I want you to also apply to every other harness. All should work the same way with ak."
+    # (owner, 26 Nov 2026).  agy 1.5.18 records when each model step (`MODEL`, 15) began at
+    # `metadata` field 1 as its request goes out.
+    from . import rows
+    found = store(conversation)
+    found = found and rows(found, "SELECT step_type, metadata FROM steps"
+                                  " WHERE step_type IN (?, ?) ORDER BY idx DESC LIMIT 1",
+                           USER, MODEL)
+    return timestamp(field(found[0][1], 1)) if found and found[0][0] == MODEL else None
 
 
 def steps(conversation, *kinds):
