@@ -33,13 +33,14 @@ def _launch(env):
 
 
 class OpenCodeFreeLimitDialog(unittest.TestCase):
-    def test_no_state_folder_prints_command_and_creates_nothing(self):
+    def test_no_state_folder_prints_command_and_creates_latest_note(self):
         with tempfile.TemporaryDirectory() as temp:
             home, env = _make_home(temp)
             proc = _launch(env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertTrue(proc.stdout.strip())
-            self.assertFalse((home / ".local").exists())
+            note = home / ".local/state/opencode/latest/tui/go-upsell.json"
+            self.assertEqual(json.loads(note.read_text()), {"dontShow": True})
 
     def test_existing_channels_set_dont_show_and_keep_other_fields_and_files(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -49,7 +50,7 @@ class OpenCodeFreeLimitDialog(unittest.TestCase):
 
             state = home / ".local/state/opencode"
             latest_tui = state / "latest/tui"
-            latest_tui.mkdir(parents=True)
+            latest_tui.mkdir(parents=True, exist_ok=True)
             latest_note = latest_tui / "go-upsell.json"
             latest_note.write_text('{"lastSeenAt": 1795717297316}\n')
             sibling = latest_tui / "other.json"
@@ -120,7 +121,7 @@ class OpenCodeFreeLimitDialog(unittest.TestCase):
             self.assertEqual(baseline.returncode, 0, baseline.stderr)
 
             tui = home / ".local/state/opencode/latest/tui"
-            tui.mkdir(parents=True)
+            tui.mkdir(parents=True, exist_ok=True)
             note = tui / "go-upsell.json"
             note.write_text('{"lastSeenAt": 1795717297316}\n')
             tui.chmod(0o555)
@@ -240,7 +241,7 @@ class OpenCodeFreeLimitDialog(unittest.TestCase):
             self.assertEqual(baseline.returncode, 0, baseline.stderr)
 
             tui = home / ".local/state/opencode/latest/tui"
-            tui.mkdir(parents=True)
+            tui.mkdir(parents=True, exist_ok=True)
             note = tui / "go-upsell.json"
             note.write_text('{"lastSeenAt":1795717297316}\n')
 

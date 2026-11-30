@@ -288,10 +288,16 @@ interactive)
   # before launch is its only switch (27 Nov 2026, 2.4.2), picking `don't show again` ahead
   # of time.  Owner, 19 Nov 2026 (of Claude Code's spent-window menu): "Should always pick
   # stop and wait for limit to reset"; 26 Nov 2026: "I want you to also apply to every other
-  # harness. All should work the same way with ak."  Only `tui` folders OpenCode has already
-  # made are touched, each write is atomic via a sibling temp file, and an unwritable state
-  # folder never fails a launch.
-  for tui in "${XDG_STATE_HOME:-$HOME/.local/state}/opencode"/*/tui; do
+  # harness. All should work the same way with ak."  Where no `tui` folder matches yet, create
+  # `opencode/latest/tui` once so a home's first seat writes the note before its first refusal
+  # (measured 30 Nov 2026 on 2.4.2: pre-creating it kept the dialog off on 429
+  # `FreeUsageLimitError`; an empty state folder drew it and wrote that note).  No path is
+  # resolved or judged: `mkdir -p` follows OpenCode's path as its first start and the loop do,
+  # avoiding link-resolver bugs.  Writes are atomic and unwritable state never fails a launch.
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/opencode"
+  shopt -s nullglob; tuis=("$state"/*/tui); shopt -u nullglob
+  [ ${#tuis[@]} -gt 0 ] || mkdir -p -- "$state/latest/tui" >/dev/null 2>&1 || true
+  for tui in "$state"/*/tui; do
     [ -d "$tui" ] || continue
     note="$tui/go-upsell.json"
     # Skip non-files: `mv` into a directory or symlink to one drops the temp file inside it.
