@@ -1238,7 +1238,7 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
         refusal = "API error 429: You've hit your usage limit. (rate_limit_error)"
         lock, read_cue = watch.state_lock, watch.error_said
         readings = {"meta": {"accounts": {"default": {"meters": []}, "second": {"meters": []}}}}
-        for stage in ("cue", "lock"):
+        for stage in ("collect", "cue", "lock"):
             watch.seat_write(NAME, state="at_prompt", hooked_at=self.now - 1, usage_wait=None,
                              midturn={"account": True, "at": self.now - 3},
                              usage_refusal={"line": refusal, "at": self.now - 4, "handled": True})
@@ -1246,6 +1246,7 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
             config.record_hook_fact(NAME, {"session": NAME, "event": "StopFailure", "kind": "",
                                            "at": self.now - 1, "text": refusal})
             stamp = lambda: config.write_latch(config.stop_path(NAME), {"turn": self.now})
+            collect = lambda _cfg, at=stage: (stamp() if at == "collect" else None, readings)[1]
             take_cue = lambda *a, at=stage: (stamp() if at == "cue" else None, read_cue(*a))[1]
 
             @contextmanager
@@ -1254,7 +1255,7 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
                     stamp()
                 with lock():
                     yield
-            with (patch.object(usage, "collect", return_value=readings),
+            with (patch.object(usage, "collect", side_effect=collect),
                   patch.object(orch, "resumable", return_value=False),
                   patch.object(orch, "find", return_value=self.seat),
                   patch.object(watch, "state_lock", take_lock),
