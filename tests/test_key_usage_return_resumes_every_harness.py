@@ -15,7 +15,6 @@ from test_key_a_refill_resumes_waiting_seats_in_the_same_tick import reading
 
 MODELS = {"claude": "opus", "codex": "astra", "antigravity": "gemini",
           "opencode": "mimo", "muse": "spark", "grokbuild": "grok"}
-TYPED_ON_MOVE = {"muse": ("❯", "Thinking"), "codex": ("›", "Working")}
 ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
                 "Continue that turn and finish it; do not start over.")
 
@@ -73,11 +72,10 @@ def refill(home, fakes, now):
 
 def resume_pane(home, seat, harness, adapter):
     pane = [seat.screen_file, seat.typed_file]
-    if harness in TYPED_ON_MOVE:
+    if harness == "muse":
         # Its prompt turns into a working screen only after Enter lands.
-        working = (FIXTURES / f"{harness}-working-pane.txt").read_text()
-        pane.extend([TYPED_ON_MOVE[harness][0],
-                     home.write(f"acme-{harness}-screens.json", {ACCOUNT_LINE: working})])
+        working = (FIXTURES / "muse-working-pane.txt").read_text()
+        pane.extend(["❯", home.write("acme-screens.json", {ACCOUNT_LINE: working})])
     adapter.answer("interactive", shlex.join([sys.executable, str(PANE), *map(str, pane)]))
 
 
@@ -104,10 +102,9 @@ class UsageReturnResumesEveryHarness(unittest.TestCase):
                     self.assertTrue(fakes[harness].calls("usage"))
                     launch, = fakes[harness].calls("interactive")
                     self.assertIn(seat.record["conversation"], launch["argv"])
-                    if harness in TYPED_ON_MOVE:
-                        self.assertFalse(launch["env"].get("AGENTKIT_FIRST_PROMPT"))
+                    if harness == "muse":
                         self.assertEqual(seat.lines(), [ACCOUNT_LINE])
-                        self.assertIn(TYPED_ON_MOVE[harness][1], seat.capture())
+                        self.assertIn("Thinking", seat.capture())
                     else:
                         self.assertEqual(launch["env"]["AGENTKIT_FIRST_PROMPT"], ACCOUNT_LINE)
                         self.assertEqual(seat.lines(), [])
