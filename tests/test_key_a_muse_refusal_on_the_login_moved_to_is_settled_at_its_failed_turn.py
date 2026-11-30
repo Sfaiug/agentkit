@@ -4,10 +4,10 @@ A seat moved to another login for a refusal stays under its `midturn` `account` 
 tick's `switched turns` pass (`continue_turns`), after `seat health`.  Muse keeps no error record
 of its own (`keeps_errors` is false), so `moved_failed` makes no comparison with one: a `failed`
 hook fact with words, heard after a prompt stamped after the mark was made, lets `seat_account`
-settle the seat at once from that fact's words, while a failed turn with no prompt stamped since
-the move leaves the second login unparked.  Black-box: the program `AK_BIN` names runs from
-outside through tests/fixtures/akbin.py, on a Muse seat built as
-tests/test_key_muse_tells_ak_of_a_failed_turn.py builds one, on a two-login `meta` provider with
+settle the seat at once from that fact's words even while the pane still draws its spinner, while
+a failed turn with no prompt stamped since the move leaves the second login unparked.  Black-box:
+the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a Muse seat built
+as tests/test_key_muse_tells_ak_of_a_failed_turn.py builds one, on a two-login `meta` provider with
 room on both logins, each event heard in its pane through the adapter's `hook`, no tick run.
 """
 
@@ -25,8 +25,8 @@ from test_key_muse_hooks import FIXTURES, settings
 from test_key_muse_tells_ak_of_a_failed_turn import WITH_FAILURE, fire, install_fake, refusal
 
 
-def ready(home, argv, term, name="acme"):
-    """Wait until fake muse wrote its argv and drew its prompt in the seat's pane."""
+def ready(home, argv, term, name="acme", marker="❯"):
+    """Wait until fake muse wrote its argv and drew its screen in the seat's pane."""
     deadline = time.monotonic() + 60
     while True:
         if argv.exists():
@@ -35,7 +35,7 @@ def ready(home, argv, term, name="acme"):
             except ValueError:
                 loaded = None
             screen = home.tmux("capture-pane", "-p", "-t", f"={name}:").out
-            if loaded is not None and "❯" in screen and "YOLO" in screen:
+            if loaded is not None and marker in screen and "YOLO" in screen:
                 return settings(loaded)
         if time.monotonic() > deadline:
             raise AssertionError(f"muse never drew its prompt for {name}:\n{term.screen()}")
@@ -50,7 +50,7 @@ class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
         accounts = json.loads(done.out)["providers"]["meta"]["accounts"]
         return {login: bool(entry.get("exhausted")) for login, entry in accounts.items()}
 
-    def moved(self, home):
+    def moved(self, home, reopened="muse-prompt-pane.txt", marker="❯"):
         """Seat acme on `default`, both `meta` logins with room; its first refusal parks
         `default` and reopens the seat on `second` under its `midturn` `account` mark."""
         akconfig.write(home, ["spark"], providers={"meta": {
@@ -80,12 +80,13 @@ class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
         payload = refusal(until)
         fire(home, hooks, {"hook_event_name": "SessionStart", "session_id": payload["session_id"]})
         argv.unlink()
+        (home.root / "question.txt").write_text((FIXTURES / reopened).read_text())
         fire(home, hooks, {**payload, "hook_event_name": "UserPromptSubmit", "prompt": "go"})
         fire(home, hooks, payload)
         self.assertEqual(self.parked(home), {"default": True, "second": False})
         record = json.loads((home.path / ".agentkit/state/session-acme.json").read_text())
         self.assertEqual(record.get("account"), "second")
-        return ready(home, argv, term), payload, until
+        return ready(home, argv, term, marker=marker), payload, until
 
     def test_a_refusal_on_the_moved_login_parks_it_at_its_failed_turn(self):
         with Home() as home:
@@ -93,6 +94,20 @@ class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
             fire(home, hooks, {**payload, "hook_event_name": "UserPromptSubmit", "prompt": "go"})
             fire(home, hooks, payload)
             self.assertEqual(self.parked(home), {"default": True, "second": True})
+
+    def test_a_spinner_on_screen_does_not_hide_a_fresh_repeated_refusal(self):
+        for clear_midturn in (False, True):
+            with self.subTest(midturn_absent=clear_midturn), Home() as home:
+                hooks, payload, _ = self.moved(home, reopened="muse-working-pane.txt",
+                                               marker="Thinking")
+                if clear_midturn:
+                    seat = home.path / ".agentkit/state/seat-acme.json"
+                    data = json.loads(seat.read_text())
+                    data.pop("midturn", None)
+                    seat.write_text(json.dumps(data) + "\n")
+                fire(home, hooks, {**payload, "hook_event_name": "UserPromptSubmit", "prompt": "go"})
+                fire(home, hooks, payload)
+                self.assertEqual(self.parked(home), {"default": True, "second": True})
 
     def test_a_failed_turn_with_no_prompt_since_the_move_leaves_the_second_login_unparked(self):
         with Home() as home:

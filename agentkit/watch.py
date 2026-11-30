@@ -5776,6 +5776,22 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         words = str(fact.get("text") or "").strip() if event in failed else ""
         return words, when, prompted_at(name)
 
+    def failed_since(since, line=..., reading=...):
+        """Whether a `failed` hook fact with words, heard after a prompt stamped after `since`,
+        confirms this turn's failure (and `line`, when given, is that failure)."""
+        if since is None:
+            return False
+        if not orch.harness_plugin(harness).keeps_errors:
+            if reading is None:
+                return False
+            words, when, prompt = failed_turn() if reading is ... else reading
+            return bool(words and prompt > 0 and since < prompt < when
+                        and (line is ... or line == words))
+        words, when, prompt = failed_turn()
+        return bool(words and prompt > 0 and since < prompt < when
+                    and recorded_error(harness, name, words=True) == words
+                    and (line is ... or recorded_error(harness, name) == line))
+
     def moved_failed(standing, line=...):
         nonlocal moved
         # Its resumed transcript may still show the previous account's refusal while the move's
@@ -5800,16 +5816,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
             # remaining. This should happen as fast as possible."; 26 Nov 2026: "All should
             # work the same way with ak."
-            words, when, prompt = moved or failed_turn()
-            ok = bool(words and mark_at is not None and prompt > 0 and mark_at < prompt < when
-                      and (line is ... or line == words))
+            reading = moved or failed_turn()
+            ok = failed_since(mark_at, line, reading)
             if ok and moved is None:
-                moved = (words, when, prompt)
+                moved = reading
             return ok
-        words, when, prompt = failed_turn()
-        return bool(words and mark_at is not None and prompt > 0 and mark_at < prompt < when
-                    and recorded_error(harness, name, words=True) == words
-                    and (line is ... or recorded_error(harness, name) == line))
+        return failed_since(mark_at, line)
 
     if not moved_failed(live.get("midturn")):
         return True
@@ -5880,8 +5892,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # one, for any login with room.
         return between(lambda a: not spent(a))
 
-    failed_fact = moved[0] if moved else None
-    if failed_fact is None and not orch.harness_plugin(harness).keeps_errors:
+    failed = moved
+    if failed is None and not orch.harness_plugin(harness).keeps_errors:
         # A harness keeping no error record (seen 28 Nov 2026, a 1.4.25 harness whose refusal
         # wraps over five rows on screen) hands its failed turn's words to its `failed` hook
         # fact.  Read once for this pass: a fact written later belongs to the next pass.
@@ -5890,7 +5902,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # the same way with ak."
         words, when, prompt = failed_turn()
         if words and prompt <= when:
-            failed_fact = words
+            failed = (words, when, prompt)
+    failed_fact = failed[0] if failed else None
 
     def failure(pane):
         """The error the seat's last turn ended on, its kind, and what starts it again."""
@@ -5932,12 +5945,15 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # Nothing to continue and no wait to suppress: the between-turns move
         # home below still applies, and starts no turn.
     observed = live.get("usage_refusal") or {}
-    if (observed.get("handled") and observed["at"] < (
-            moved[2] if moved else prompted_at(name)) < (
-            _stamp(live.get("hooked_at")) or 0) and not _turn_in_flight(harness, live)[0]):
+    if observed.get("handled") and (
+            observed["at"] < (moved[2] if moved else prompted_at(name)) < (
+                _stamp(live.get("hooked_at")) or 0) and not _turn_in_flight(harness, live)[0]
+            or failed_since(observed["at"], recorded, failed)):
         # A provider refuses every turn of a spent model in the same words, so the words do not
         # make a refusal the one acted on: a prompt went in since, and its turn is over too --
         # until then the conversation still ends on the old one, whatever was heard mid-turn.
+        # While the pane still draws a spinner, a `failed` hook fact whose own words confirm
+        # this turn's refusal still proves it is new.
         observed = {}
     until = turns.try_again_at(line) if refusal else None
     handled = observed.get("line") == line and observed.get("handled")

@@ -1266,6 +1266,71 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
             self.assertEqual((park.call_count, bool(watch.seat_read(NAME).get("usage_wait"))),
                              (1, True), stage)
 
+    def test_a_spinner_on_screen_does_not_hide_a_fresh_failed_turn_refusal(self):
+        self.cfg["providers"]["meta"]["accounts"] = ["default", "second"]
+        config.save_session(self.cfg, NAME, "spark", ["spark"], {
+            "cwd": str(self.root), "account": "second"})
+        refusal = "API error 429: You've hit your usage limit. (rate_limit_error)"
+        working = (REPO / "tests/fixtures/muse-working-pane.txt").read_text()
+        stale_pane = working.replace("\n────────────────", f"\n{refusal}\n\n────────────────", 1)
+        readings = {"meta": {"accounts": {"default": {"meters": []}, "second": {"meters": []}}}}
+        for label, pane, event, text, fact_at, midturn, want in (
+                ("unmoved StopFailure with spinner", working, "StopFailure", refusal,
+                 self.now - 1, None, (1, True)),
+                ("moved StopFailure with spinner", working, "StopFailure", refusal,
+                 self.now - 1, {"account": True, "at": self.now - 3}, (1, True)),
+                ("old StopFailure before prompt", stale_pane, "StopFailure", refusal,
+                 self.now - 5, None, (0, False)),
+                ("wordless StopFailure with spinner and stale refusal on pane", stale_pane,
+                 "StopFailure", "", self.now - 1, None, (0, False)),
+                ("non-failed Stop with spinner and stale refusal on pane", stale_pane,
+                 "Stop", "", self.now - 1, None, (0, False))):
+            with self.subTest(label):
+                self.pane = pane
+                config.hook_facts_path(NAME).unlink(missing_ok=True)
+                config.write_latch(config.stop_path(NAME), {"turn": self.now - 2})
+                config.record_hook_fact(NAME, {"session": NAME, "event": event, "kind": "",
+                                               "at": fact_at, "text": text})
+                watch.look_at(self.seat, cfg=self.cfg, pane=self.pane, now=self.now)
+                watch.seat_write(NAME, usage_wait=None, midturn=midturn,
+                                 usage_refusal={"line": refusal, "handled": True,
+                                                "at": self.now - 4})
+                with (patch.object(usage, "collect", return_value=readings),
+                      patch.object(orch, "resumable", return_value=False),
+                      patch.object(orch, "find", return_value=self.seat),
+                      patch.object(usage, "mark_exhausted", wraps=usage.mark_exhausted) as park):
+                    watch.seat_account(self.cfg, self.seat, "muse", "meta", self.pane, False,
+                                       self.logs.append, records=[])
+                self.assertEqual((park.call_count, bool(watch.seat_read(NAME).get("usage_wait"))),
+                                 want)
+
+    def test_a_recorded_harness_spinner_only_rearms_matching_failed_turn_words(self):
+        prior = "Claude AI usage limit reached|1800003600"
+        self.pane = "✻ Moonwalking… (10s · ↓ 207 tokens)\n\n❯"
+        self.meters(20, 20)
+        for label, text, want in (
+                ("other failure words with older quota error in record",
+                 "API Error: 529 Overloaded", (0, False)),
+                ("matching quota failure words with spinner still drawn",
+                 prior, (1, True))):
+            with self.subTest(label):
+                config.hook_facts_path(NAME).unlink(missing_ok=True)
+                config.write_latch(config.stop_path(NAME), {"turn": self.now - 2})
+                config.record_hook_fact(NAME, {"session": NAME, "event": "StopFailure", "kind": "",
+                                               "at": self.now - 1, "text": text})
+                watch.look_at(self.seat, cfg=self.cfg, pane=self.pane, now=self.now)
+                watch.seat_write(NAME, usage_wait=None,
+                                 usage_refusal={"line": prior, "handled": True,
+                                                "at": self.now - 4})
+                with (patch.object(watch, "recorded_error", return_value=prior),
+                      patch.object(orch, "resumable", return_value=False),
+                      patch.object(orch, "find", return_value=self.seat),
+                      patch.object(usage, "mark_exhausted", wraps=usage.mark_exhausted) as park):
+                    watch.seat_account(self.cfg, self.seat, "claude", "anthropic", self.pane,
+                                       False, self.logs.append, records=[])
+                self.assertEqual((park.call_count, bool(watch.seat_read(NAME).get("usage_wait"))),
+                                 want)
+
 
 if __name__ == "__main__":
     unittest.main()
