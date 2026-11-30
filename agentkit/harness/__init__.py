@@ -962,6 +962,13 @@ class Harness:
         hook = self._hook("error_words")
         return hook(record, cwd, conversation) if hook else self.error(record, cwd, conversation)
 
+    def error_at(self, record, cwd, conversation):
+        """When the error `error` reads ended its turn, in seconds since the epoch, or None
+        where no error ends the record or the record names no moment.  OSError where a record
+        exists and cannot be read."""
+        hook = self._hook("error_at")
+        return hook(record, cwd, conversation) if hook else None
+
     def interrupted(self, record, cwd, conversation):
         """When the owner interrupted that conversation's turn, where the harness recorded it as
         the last event -- an end it reports by no hook -- or None.  OSError where a record

@@ -522,6 +522,19 @@ def error(record, cwd, conversation):
     showed; a `task_started` after it is a newer prompt.  The last item of a turn still in
     flight says the same, and spares reading the whole turn back to its start.
     """
+    found = _error(record, cwd, conversation)
+    return None if found is None else found[1]
+
+
+def error_at(record, cwd, conversation):
+    """When the error `error` reads ended its turn (`completed_at`), or None where none ends it
+    or that entry names no moment."""
+    from . import moment
+    found = _error(record, cwd, conversation)
+    return moment(found[0].get("completed_at")) if found and found[1] else None
+
+
+def _error(record, cwd, conversation):
     from . import last_entry
 
     def turn(entry):
@@ -536,7 +549,7 @@ def error(record, cwd, conversation):
     payload = entry.get("payload") if entry and entry.get("type") == "event_msg" else None
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get("message") if isinstance(failed, dict) else None
-    return message.strip() if isinstance(message, str) else ""
+    return payload, message.strip() if isinstance(message, str) else ""
 
 
 def running(record, cwd, conversation):

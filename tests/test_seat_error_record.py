@@ -352,6 +352,22 @@ class SeatErrorRecord(unittest.TestCase):
         self.assertTrue(watch.auth_expired_on("grokbuild", pane, "fix-api-grok"))
         self.assertTrue(watch.stuck_on("grokbuild", pane, "fix-api-grok"))
 
+    def test_codex_error_at_reads_completed_at_only_on_a_failing_last_turn(self):
+        err = {"message": "You've hit your usage limit.", "codex_error_info": "usage_limit_exceeded"}
+        self.assertEqual(watch.recorded_error_at(
+            "codex", self.record("codex", failed("codex", "usage_limit_exceeded", None, err["message"]), "›")),
+            1800000060)
+        for bad in (None, "soon", True, ...):
+            done = completed("turn-1", error=err)
+            done["payload"].pop("completed_at") if bad is ... else done["payload"].update(completed_at=bad)
+            self.assertIsNone(watch.recorded_error_at(
+                "codex", self.record("codex", [started("turn-1"), done], "›")), bad)
+        for harness, entries in (
+                ("codex", failed("codex", "usage_limit_exceeded", None, err["message"]) + [started("turn-2")]),
+                ("codex", answered("codex", "Done.")),
+                ("claude", failed("claude", *CASES[3][1:4]))):
+            self.assertIsNone(watch.recorded_error_at(harness, self.record(harness, entries, "❯")))
+
 
 if __name__ == "__main__":
     unittest.main()
