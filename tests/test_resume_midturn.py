@@ -139,12 +139,12 @@ class ResumeMidturn(unittest.TestCase):
             if state:
                 run.reap(directory, state)
 
-    def loop(self, name, cmds=("true",)):
+    def loop(self, name, cmds=("true",), *, handed=False):
         directory = config.RUNS / name
         state = record.read_state(directory)
         work = Path(state["worktree"])
         lp = run.Loop(config.load(), directory, state, {}, self.logs.append, work,
-                      "task body", list(cmds), "context line")
+                      "task body", list(cmds), "context line", handed=handed)
         lp.rnd = 1
         return lp
 
@@ -349,6 +349,29 @@ class ResumeMidturn(unittest.TestCase):
         self.assertIn("continued", summary)
         self.assertTrue((directory / "round-1" / "executor-attempt2" / "final.md").is_file())
         self.assertFalse(record.read_state(directory)["resume_notice"]["restarted"])
+
+    def test_a_handed_resume_starts_a_fresh_conversation_on_an_open_turn(self):
+        for handed in (True, False):
+            with self.subTest(handed=handed):
+                (self.root / "calls.jsonl").unlink(missing_ok=True)
+                directory = self.receipt(f"20260922-1304-handed-{int(handed)}",
+                                         exec_session="sess-executor")
+                out = directory / "round-1" / "executor"
+                out.mkdir(parents=True)
+                (out / "session_id").write_text("sess-executor")
+                run.execute(self.loop(directory.name, handed=handed),
+                            "executor", "original task text", "executor")
+                [call] = self.calls()
+                if handed:
+                    self.assertEqual(call["sid"], "")
+                    self.assertIn("original task text", call["prompt"])
+                    self.assertNotIn("do not start over.", call["prompt"])
+                    self.assertTrue(record.read_state(directory)["resume_notice"]["restarted"])
+                    self.assertEqual(record.read_state(directory)["exec_session"], "fresh-session")
+                else:
+                    self.assertEqual(call["sid"], "sess-executor")
+                    self.assertIn("do not start over.", call["prompt"])
+                    self.assertFalse(record.read_state(directory)["resume_notice"]["restarted"])
 
     def test_a_resume_that_exits_with_no_output_starts_a_fresh_conversation(self):
         os.environ["RESUME_DIE"] = "dead-sid"
