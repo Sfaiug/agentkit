@@ -1266,6 +1266,42 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
             self.assertEqual((park.call_count, bool(watch.seat_read(NAME).get("usage_wait"))),
                              (1, True), stage)
 
+    def test_a_spinner_on_screen_does_not_hide_a_fresh_failed_turn_refusal(self):
+        self.cfg["providers"]["meta"]["accounts"] = ["default", "second"]
+        config.save_session(self.cfg, NAME, "spark", ["spark"], {
+            "cwd": str(self.root), "account": "second"})
+        refusal = "API error 429: You've hit your usage limit. (rate_limit_error)"
+        working = (REPO / "tests/fixtures/muse-working-pane.txt").read_text()
+        readings = {"meta": {"accounts": {"default": {"meters": []}, "second": {"meters": []}}}}
+        for label, pane, event, fact_at, midturn, want in (
+                ("unmoved StopFailure with spinner", working, "StopFailure", self.now - 1,
+                 None, (1, True)),
+                ("moved StopFailure with spinner", working, "StopFailure", self.now - 1,
+                 {"account": True, "at": self.now - 3}, (1, True)),
+                ("old StopFailure before prompt", f"{refusal}\n{working}", "StopFailure",
+                 self.now - 5, None, (0, False)),
+                ("non-failed Stop with spinner and stale refusal on pane",
+                 f"{refusal}\n{working}", "Stop", self.now - 1, None, (0, False))):
+            with self.subTest(label):
+                self.pane = pane
+                config.hook_facts_path(NAME).unlink(missing_ok=True)
+                config.write_latch(config.stop_path(NAME), {"turn": self.now - 2})
+                config.record_hook_fact(NAME, {"session": NAME, "event": event, "kind": "",
+                                               "at": fact_at,
+                                               "text": refusal if event == "StopFailure" else ""})
+                watch.look_at(self.seat, cfg=self.cfg, pane=self.pane, now=self.now)
+                watch.seat_write(NAME, usage_wait=None, midturn=midturn,
+                                 usage_refusal={"line": refusal, "handled": True,
+                                                "at": self.now - 4})
+                with (patch.object(usage, "collect", return_value=readings),
+                      patch.object(orch, "resumable", return_value=False),
+                      patch.object(orch, "find", return_value=self.seat),
+                      patch.object(usage, "mark_exhausted", wraps=usage.mark_exhausted) as park):
+                    watch.seat_account(self.cfg, self.seat, "muse", "meta", self.pane, False,
+                                       self.logs.append, records=[])
+                self.assertEqual((park.call_count, bool(watch.seat_read(NAME).get("usage_wait"))),
+                                 want)
+
 
 if __name__ == "__main__":
     unittest.main()

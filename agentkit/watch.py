@@ -5934,10 +5934,14 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     observed = live.get("usage_refusal") or {}
     if (observed.get("handled") and observed["at"] < (
             moved[2] if moved else prompted_at(name)) < (
-            _stamp(live.get("hooked_at")) or 0) and not _turn_in_flight(harness, live)[0]):
+            _stamp(live.get("hooked_at")) or 0) and (
+            not _turn_in_flight(harness, live)[0]
+            or live.get("hooked_event") in marked_events(harness, "failed"))):
         # A provider refuses every turn of a spent model in the same words, so the words do not
         # make a refusal the one acted on: a prompt went in since, and its turn is over too --
         # until then the conversation still ends on the old one, whatever was heard mid-turn.
+        # A `failed` hook fact heard after that prompt ends the turn even while the pane still
+        # draws its spinner.
         observed = {}
     until = turns.try_again_at(line) if refusal else None
     handled = observed.get("line") == line and observed.get("handled")
