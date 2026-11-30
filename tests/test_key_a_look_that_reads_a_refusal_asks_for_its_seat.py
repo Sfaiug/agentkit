@@ -40,17 +40,14 @@ class ALookThatReadsARefusalAsksForItsSeat(unittest.TestCase):
         fake.answer("interactive", shlex.join([sys.executable, str(PANE),
             str(FIXTURES / "antigravity-prompt-pane.txt"), f"{seat.typed_file}.reopened"]))
         waiting, release = home.root / "gh.waiting", home.root / "gh.release"
-        home.fake("gh", (
-            '#!/bin/sh\nif [ "$1" = "api" ] && [ "$2" = "user" ]; then\n'
-            f'  : > {shlex.quote(str(waiting))}\n'
-            f'  while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.05; done\n'
-            '  printf \'{"login": "acme"}\\n\'\n'
-            'else printf \'{"items": []}\\n\'; fi\n'))
+        home.fake("gh", f'#!/bin/sh\nif [ "$1" = "api" ] && [ "$2" = "user" ]; then\n'
+                  f'  : > {shlex.quote(str(waiting))}\n'
+                  f'  while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.05; done\n'
+                  '  printf \'{"login": "acme"}\\n\'\nelse printf \'{"items": []}\\n\'; fi\n')
         proc = home.spawn("watch", boxed=True, env={"AK_HOST_READINGS": json.dumps(FINE)})
         deadline = time.monotonic() + 60
         while not waiting.exists():
-            if proc.poll() is not None:
-                self.fail(f"watch exited {proc.returncode} before gh api user:\n{self.tick_logs()}")
+            self.assertIsNone(proc.poll(), f"watch exited {proc.returncode}:\n{self.tick_logs()}")
             self.assertLess(time.monotonic(), deadline, self.tick_logs())
             time.sleep(0.05)
         return seat, proc, release
@@ -63,8 +60,8 @@ class ALookThatReadsARefusalAsksForItsSeat(unittest.TestCase):
     def parked(self):
         done = self.home.ak("usage", "--json")
         self.assertEqual(done.code, 0, done.err)
-        accounts = json.loads(done.out)["providers"]["google"]["accounts"]
-        return {login: bool(entry.get("exhausted")) for login, entry in accounts.items()}
+        return {login: bool(entry.get("exhausted")) for login, entry in
+                json.loads(done.out)["providers"]["google"]["accounts"].items()}
 
     def test_a_look_over_a_refusal_at_the_prompt_has_the_running_tick_park_the_login(self):
         seat, proc, release = self.held_tick()

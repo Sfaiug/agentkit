@@ -2065,7 +2065,7 @@ def failed_on(harness, lines, name=None):
     return orch.harness_plugin(harness).failure(said)
 
 
-def stalled_on(harness, pane, session, log):
+def stalled_on(harness, pane, session, log, *, recorded=...):
     """The stall signature that pane is showing, or None: it is working, or it is not ours.
 
     A harness that draws its own notices in colour and the model's answer in the terminal's
@@ -2080,7 +2080,7 @@ def stalled_on(harness, pane, session, log):
     the word `failure` reads it by, else its stall word, else its own words on one line; no
     error there is none.
     """
-    said = recorded_error(harness, session)
+    said = recorded_error(harness, session) if recorded is ... else recorded
     if said is not None:
         return (orch.harness_plugin(harness).failure(said)[1]
                 or next((mark for mark in stalls(harness) if says(said, mark)), None)
@@ -2110,27 +2110,26 @@ def stalled_on(harness, pane, session, log):
             else next(mark for mark in stalls(harness) if says(last, mark)))
 
 
-def stall_mark(harness, pane, name, log):
+def stall_mark(harness, pane, name, log, *, recorded=...):
     """The stall the tick types that seat back past (`health`), or None.  An error that may be
     a login is none: it takes the quiet path, and nothing types past it."""
-    said = recorded_error(harness, name)
-    said = output_line(content_lines(harness, pane_tail(pane))) if said is None else said
-    return None if LOGIN_HINT.search(said) else stalled_on(harness, pane, name, log)
+    said = recorded_error(harness, name) if recorded is ... else recorded
+    text = output_line(content_lines(harness, pane_tail(pane))) if said is None else said
+    return None if LOGIN_HINT.search(text) else stalled_on(harness, pane, name, log, recorded=said)
 
 
-def _turn_failure(harness, name, pane, failed_fact=None):
+def _turn_failure(harness, name, pane, failed_fact=None, *, recorded=...):
     """The error that seat's last turn ended on, its kind, and what starts it again: its
     harness's error record where its plugin keeps one (`recorded_error`), else `failed_fact`,
     else the stall its screen ends on."""
     lines = content_lines(harness, pane_tail(pane))
-    line = recorded_error(harness, name)
-    if line is None:
-        line = failed_fact
+    line = recorded_error(harness, name) if recorded is ... else recorded
+    line = failed_fact if line is None else line
     if line is None:
         line = output_line(lines)
         # The pane and not the line: its colours say whose words they are.  What it ignores
         # is health()'s to log, as before.
-        mark = stalled_on(harness, pane, name, lambda _: None) if line else None
+        mark = stalled_on(harness, pane, name, lambda _: None, recorded=None) if line else None
         if mark:
             # A bare trailer (`Goal stalled`) is told apart, and dated, by the error line
             # above it.
@@ -2512,7 +2511,7 @@ def replace_midturn(name, mark, new=None):
         print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
 
 
-def live_state(session, harness=None, pane=None, cfg=None, now=None):
+def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None):
     """Classify one live seat, persist what it is doing, and say what decided it.
 
     One capture per live seat, which is what a tick already does, on every menu draw, overlay
@@ -2528,7 +2527,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None):
         pane = pane_text(session)
     at = time.time() if now is None else now
     try:
-        found = observed(name, harness, pane, previous, at)
+        found = observed(name, harness, pane, previous, at, saw=saw)
     except config.Error as exc:
         # a manifest somebody is in the middle of writing is not a reason for a blank menu
         if not terminal_mod.taken():
@@ -2546,7 +2545,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None):
     return found
 
 
-def observed(name, harness, pane, previous, at):
+def observed(name, harness, pane, previous, at, *, saw=None):
     """`classify` of that pane with the seat's hook facts and an interruption its harness
     recorded, and the stall the tick would type it back past (`stall`), writing nothing."""
     fact = seat_fact(name, harness)
@@ -2567,10 +2566,13 @@ def observed(name, harness, pane, previous, at):
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
     # which `stall_mark` leaves to the tick.
     blank, at_prompt = not pane.strip(), found["state"] == "at_prompt"
+    said = recorded_error(harness, name) if at_prompt and (not blank or found["authority"]) else None
     found["stall"] = (previous.get("stall") if blank else
-                      stall_mark(harness, pane, name, lambda _: None) if at_prompt else None)
+                      stall_mark(harness, pane, name, lambda _: None, recorded=said) if at_prompt else None)
     found["login"] = (previous.get("login") if blank else
                       auth_expired_on(harness, pane_tail(pane), name) if at_prompt else None)
+    if saw is not None:
+        saw(harness, found, pane, said)
     held = screen_holds(harness, pane_tail(pane))
     if held is not None:    # unread work is no evidence that none runs: the last read stands
         found["holds"] = held
@@ -2821,7 +2823,7 @@ def marked_events(harness, mark):
     return tuple(marked)
 
 
-def look_at(session, cfg=None, pane=None, now=None):
+def look_at(session, cfg=None, pane=None, now=None, *, saw=None):
     """(harness, what its screen and hooks say) for one seat, recorded as it always was.
 
     The observation `session_state` decides on, kept apart from it: this captures a pane and
@@ -2838,7 +2840,7 @@ def look_at(session, cfg=None, pane=None, now=None):
     if not harness:
         return None, {}
     try:
-        found = live_state(session, harness, pane=pane, cfg=cfg, now=now)
+        found = live_state(session, harness, pane=pane, cfg=cfg, now=now, **({"saw": saw} if saw is not None else {}))
     except (config.Error, OSError):
         return harness, {}
     ask_kept_back(session["name"], harness, found)
@@ -3021,11 +3023,7 @@ def announce_state(session, cfg=None, look=False, **facts):
     on_look = facts.pop("on_look", None)
     with announcing(name):
         if look:
-            pane = pane_text(session) if on_look is not None and not any(
-                session.get(key) for key in orch.CLOSED) else None
-            facts["harness"], facts["live"] = look_at(session, cfg=cfg, pane=pane)
-            if on_look is not None:
-                on_look(facts["harness"], facts["live"], pane)
+            facts["harness"], facts["live"] = look_at(session, cfg=cfg, **({"saw": on_look} if on_look is not None else {}))
             follow_model(config.load() if cfg is None else cfg, name)
         previous = seat_read(name)
         if facts.get("live") is None:
@@ -3141,28 +3139,24 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
             seat_pass.ask(name)
             start_tick()
             asked = True
-    # A harness whose manifest marks no `failed` event ends a refused turn with no hook at all,
-    # so the look when its screen comes to rest would otherwise leave the seat until the next
-    # tick (up to three minutes).  The owner, 19 Nov 2026: "Obvisouly the account should switch
-    # if another has usage remaining. This should happen as fast as possible."; of every harness,
-    # 26 Nov 2026: "All should work the same way with ak."  Read the error the last turn ended on
-    # from this look's own observation, as `seat_account` reads it (the plugin's error record
-    # where `keeps_errors`, else the stall its screen ends on), and ask the tick for a pass over
-    # this seat where that is an unhandled usage refusal; the tick stays the only process that
-    # settles it.
+    # A harness whose manifest marks no `failed` event ends a refused turn with no hook, so the
+    # look when its screen rests would otherwise wait for the next tick (up to three minutes).
+    # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
+    # remaining. This should happen as fast as possible."; of every harness, 26 Nov 2026: "All
+    # should work the same way with ak."  Read the last turn's error from this look's own
+    # observation as `seat_account` reads it (the error record where `keeps_errors`, else the
+    # screen stall), and ask the tick for a pass on an unhandled usage refusal.
     ask_pass = False
 
-    def check_refusal(looked_harness, found, looked_pane):
+    def check_refusal(looked_harness, found, looked_pane, said):
         nonlocal ask_pass
-        if not (looked_harness == harness and found.get("state") == "at_prompt"
-                and found.get("authority")):
+        if looked_harness != harness or found.get("state") != "at_prompt" or not found.get("authority"):
             return
         with suppress(config.Error):
-            line, outcome, _ = _turn_failure(looked_harness, name, looked_pane)
+            line, outcome, _ = _turn_failure(looked_harness, name, looked_pane, recorded=said)
             refused = seat_read(name).get("usage_refusal")
             ask_pass = outcome in (SPENT, LIMITED) and not (
-                isinstance(refused, dict) and refused.get("line") == line
-                and refused.get("handled"))
+                isinstance(refused, dict) and refused.get("line") == line and refused.get("handled"))
 
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
                             on_look=check_refusal if harness and not failed and not asked else None)
