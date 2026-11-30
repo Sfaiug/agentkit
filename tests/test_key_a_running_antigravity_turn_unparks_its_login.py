@@ -121,6 +121,7 @@ class ARunningAntigravityTurnUnparksItsLogin(Unparking):
                 at = time.time() + MARKED
                 for login in LOGINS:
                     self.mark(login, at)
+                self.assertEqual(self.parked(), {"default": True, "second": True})
                 path.unlink(missing_ok=True)
                 self.write_steps(path, [step(MODEL, bad)])
                 self.stop(seat, finalModelOutput=WORDS, terminationReason="NO_TOOL_CALL")
@@ -145,6 +146,7 @@ class ARunningAntigravityTurnUnparksItsLogin(Unparking):
             with self.subTest(case=label):
                 for login in LOGINS:
                     self.mark(login)
+                self.assertEqual(self.parked(), {"default": True, "second": True})
                 self.prompt(seat)
                 path.unlink(missing_ok=True)
                 prepare()
