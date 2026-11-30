@@ -71,9 +71,10 @@ class TheHomesWorkWordsPlaceTurns(unittest.TestCase):
     def test_invalid_top_work_is_refused_as_a_listed_machine_s_is(self):
         home = Home()
         self.addCleanup(home.close)
-        for bad in (["builds"], "tests"):
-            with self.subTest(work=bad):
-                akconfig.write(home, ["opus"], settings={"work": bad})
+        for raw in ('["builds"]', '"tests"', f"[0x{'f' * 4000}]"):
+            with self.subTest(work=raw[:20]):
+                path = akconfig.write(home, ["opus"])
+                path.write_text(f"work = {raw}\n" + path.read_text())
                 done = home.ak("models", "--json")
                 self.assertEqual(done.code, 2, done.out + done.err)
                 self.assertIn(": work must list only turns and tests", done.err)
