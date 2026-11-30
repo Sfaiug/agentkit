@@ -3669,9 +3669,9 @@ def your_runs_screen(cfg, session, selected, held, providers):
     up among its efforts (efforts_now) from the row's effort (a row of none recorded: from the
     one held), saved as on `c` (config_effort) and landing on its row at the new effort, kept
     though no task or use holds it, stopping silently at either end or on a model config.toml no
-    longer offers.  Enter on any row opens its model's own page (`model_page`); `p` opens the
-    company list; Esc goes back.  Its config is held as `c` holds its own (holding), and what was
-    held before is held again after."""
+    longer offers.  Enter, or a click on `⏎ open`, on such a row opens its model's own page
+    (`model_page`); `p` opens the company list; Esc goes back.  Its config is held as `c` holds
+    its own (holding), and what was held before is held again after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3738,7 +3738,7 @@ def _your_runs(cfg, session, selected, held, providers):
                 here, past = spot.what, 0
             act = "space" if act == "click" and spot.cell == own.MARK else act
         elif act == "click":
-            act = {"esc": "back", "␣": "space"}.get(spot.cell, spot.cell or "")
+            act = {"esc": "back", "␣": "space", "⏎": "enter"}.get(spot.cell, spot.cell or "")
         elif step := terminal.step(key):
             if step > 0 and top < end or step < 0 and past:
                 past = min(end - base, max(0, past + step * max(1, fits)))
@@ -3752,20 +3752,19 @@ def _your_runs(cfg, session, selected, held, providers):
             clock.forget()
             note = company_list(cfg, title)
             continue
-        # the key alone, not a click on its key-line item; it changes nothing: any row's,
-        # whatever of it was drawn
-        if key.name == "enter":
-            clock.forget()
-            role, row = here[0], mine[here[0]][here[1]]
-            model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
-                       own.pair_lines(own.by_pair(runs["teams"], role, row), role, cfg, paid))
-            continue
         if act in ("click", "") or step:
             clock.settle()
             note = ""
             continue
         # only act on a row whose first line (mark and name) was in the last frame's body
         if not any(row == here and line == 0 for row, _, line in placed.values()):
+            continue
+        if act == "enter":
+            clock.forget()
+            note = ""
+            role, row = here[0], mine[here[0]][here[1]]
+            model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
+                       own.by_pair(runs["teams"], role, row), role, cfg, paid)
             continue
         if delta := {"left": -1, "h": -1, "right": 1, "l": 1}.get(act, 0):
             if terminal.unseen() or past:
@@ -3873,17 +3872,32 @@ def _your_runs(cfg, session, selected, held, providers):
 
 
 @terminal.clicks_its_own
-def model_page(title, lines):
-    """A row's own page, Enter on it on `config · your runs`: `lines` (own.pair_lines) from
-    their first, as many as the pane holds, each cut at its edge (terminal.edged), so the title
-    and key line stay where they are drawn; Esc, or a click on `esc back`, goes back."""
+def model_page(title, pairs, role, cfg, paid):
+    """A row's own page, Enter (or a click on `⏎ open`) on it on `config · your runs`: every
+    pair of models in the two other roles it worked with (`own.pair_lines`), turning with ↑/↓,
+    k/j and the wheel where taller than the pane, its key line naming `↑↓ move` only there; Esc,
+    or a click on `esc back`, goes back."""
+    from . import own     # here, not at the top: own imports menu
+    top, clock = 0, motion.Clock(page=True)
     while True:
-        spots = terminal.frame(title, [terminal.edged(line, terminal.layout_width())
-                                       for line in lines[:max(0, page_room((), "esc back"))]])
-        key = terminal.read_key()
-        if key is not None and (key.name in ("esc", "eof") or key.name == "click"
-                                and terminal.under(key, spots).cell == "esc"):
+        lines = own.pair_lines(pairs, role, cfg, terminal.layout_width(), paid)
+        keys = terminal.keys("esc back", enter=None, move=False)
+        room = max(0, page_room((), keys))
+        if len(lines) > room:
+            keys = terminal.keys("esc back", enter=None, move=("move",))
+            room = max(0, page_room((), keys))
+        top = max(0, min(top, len(lines) - room))
+        spots = terminal.frame(title, lines[top:top + room], keys,
+                               drawn=lambda: clock.drawn((), None))
+        key = terminal.read_key() if clock.wait() is None else moving(clock, timeout=TICK)
+        if key is None or key.name == "point":
+            continue
+        clock.settle()
+        if (key.name in ("esc", "eof")
+                or key.name == "click" and terminal.under(key, spots).cell == "esc"):
             return
+        if step := terminal.step(key):
+            top = max(0, min(len(lines) - room, top + step * max(1, room)))
 
 
 ADD_COMPANY = ("row", "add")      # the company list's `+ add a company`, which a click opens

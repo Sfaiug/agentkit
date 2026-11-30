@@ -17,7 +17,7 @@ import unicodedata
 from collections import namedtuple
 from contextlib import contextmanager
 from functools import lru_cache, wraps
-from itertools import accumulate, groupby
+from itertools import groupby
 
 from . import config, guard, motion, reads, warm
 from .themes import BLACK, KEPT, ROLES, WHITE, fits, said, theme_of, theme_of_rgb
@@ -1736,14 +1736,6 @@ def cell_texts(line):
             else:
                 found.append(text)
     return found
-
-
-def edged(line, room):
-    """`line` cut at `room` cells, every style kept, as it is where it fits."""
-    if cells(line) <= room:
-        return line
-    texts = cell_texts(line)
-    return "".join(text for text, at in zip(texts, accumulate(map(cells, texts))) if at <= room)
 
 
 @lru_cache(maxsize=256)
