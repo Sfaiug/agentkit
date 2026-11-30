@@ -3143,20 +3143,19 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
             asked = True
     # A harness whose manifest marks no `failed` event ends a refused turn with no hook, so the
     # look when its screen rests would otherwise wait for the next tick (up to three minutes).
-    # Measured on Codex 0.172.0, 30 Nov 2026 (loopback server answering 429
-    # `usage_limit_reached`, every hook name its parser knows registered): `UserPromptSubmit`
-    # and `PreModelRequest` fired before the request, nothing in the 26 s after the refusal (no
-    # `Stop`, no `notify`), while its rollout took `event_msg/task_complete` with
-    # `error.codex_error_info = "usage_limit_exceeded"` within 0.2 s; on a real Codex 0.172.0
-    # seat with #4489 (same day, two logins with room, no tick run), the refusal drew 0.38 s
-    # after the prompt and left the seat `working` with no asking for 61 s because its last
-    # hook fact stayed the prompt.  The owner, 19 Nov 2026: "Obvisouly the account should
-    # switch if another has usage remaining. This should happen as fast as possible."; of every
-    # harness, 26 Nov 2026: "All should work the same way with ak."  Read the last turn's error
-    # from this look's own observation as `seat_account` reads it: where `keeps_errors`, in
-    # whatever state the look read the seat (the record says the turn ended; a prompt hook with
-    # no `Stop` after it cannot say it did not); else from the screen stall only at an
-    # authoritative prompt.  Ask the tick for a pass on an unhandled usage refusal.
+    # Measured on a 0.172.0 harness, 30 Nov 2026 (loopback server answering 429, every hook name
+    # its parser knows registered): `UserPromptSubmit` and `PreModelRequest` fired before the
+    # request, nothing in the 26 s after the refusal (no `Stop`, no `notify`), while its rollout
+    # took `event_msg/task_complete` with its refusal error within 0.2 s; on a real 0.172.0 seat
+    # with #4489 (same day, two logins with room, no tick run), the refusal drew 0.38 s after
+    # the prompt and left the seat `working` with no asking for 61 s because its last hook fact
+    # stayed the prompt.  The owner, 19 Nov 2026: "Obvisouly the account should switch if
+    # another has usage remaining. This should happen as fast as possible."; of every harness,
+    # 26 Nov 2026: "All should work the same way with ak."  Read the last turn's error from this
+    # look's own observation as `seat_account` reads it: where `keeps_errors`, in whatever state
+    # the look read the seat (the record says the turn ended; a prompt hook with no `Stop` after
+    # it cannot say it did not); else from the screen stall only at an authoritative prompt.
+    # Ask the tick for a pass on an unhandled usage refusal.
     ask_pass = False
 
     def check_refusal(looked_harness, found, looked_pane, said):
