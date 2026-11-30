@@ -5867,15 +5867,14 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             return bool(words and prompt > 0 and since < prompt < when
                         and (line is ... or line == words))
         if not marked_events(harness, "failed"):
-            # Codex's manifest marks no `failed` event: it ends a refused turn with no hook
+            # A harness whose manifest marks no `failed` event ends a refused turn with no hook
             # (measured on 0.172.0, 30 Nov 2026, every hook name its parser knows registered:
-            # nothing fired in the 26 s after a 429 `usage_limit_reached`).  Without reading its
-            # record's own end moment (`error_at`), a Codex seat whose login moved to is spent
-            # too stands on it under the move's mark until a tick's `switched turns` takes the
-            # mark off and a later tick's `seat health` runs.  The owner, 19 Nov 2026:
-            # "Obvisouly the account should switch if another has usage remaining. This should
-            # happen as fast as possible."; of every harness, 26 Nov 2026: "All should work the
-            # same way with ak."
+            # nothing fired in the 26 s after a spent-login refusal).  Without reading its
+            # record's own end moment (`error_at`), a seat whose login moved to is spent too
+            # stands on it under the move's mark until a tick's `switched turns` takes the mark
+            # off and a later tick's `seat health` runs.  The owner, 19 Nov 2026: "Obvisouly the
+            # account should switch if another has usage remaining. This should happen as fast as
+            # possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
             text, ended = recorded_error_at(harness, name)
             ended, prompt = _stamp(ended), prompted_at(name)
             return bool(text and ended is not None and prompt > 0 and since < prompt < ended
