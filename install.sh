@@ -53,6 +53,8 @@ py_ok() { have python3 && python3 -c 'import sys; sys.exit(0 if sys.version_info
 # When the python3 on PATH is older, point $BIN/python3 -- first on PATH -- at a newer one.
 pick_python() {
   py_ok && return 0
+  # Never overwrite a user-owned non-symlink file at $BIN/python3.
+  [ ! -e "$BIN/python3" ] || [ -L "$BIN/python3" ] || return 1
   local cand
   for cand in python3.14 python3.13 python3.12 python3.11 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
     cand=$(command -v "$cand" 2>/dev/null) || continue
@@ -64,6 +66,19 @@ pick_python() {
     fi
   done
   return 1
+}
+# ak itself runs on python3 3.11+ (tomllib); never finish or exit 0 with an unusable ak.
+# In a sandbox HOME, check python3 as-is without writing or repointing $BIN/python3.
+require_python() {
+  if [ "$SANDBOX" = 0 ]; then
+    pick_python && return 0
+  else
+    py_ok && return 0
+  fi
+  local ver=missing
+  if program python3; then ver=$(python3 --version 2>&1) || ver=unknown; fi
+  echo "install.sh: ak needs python 3.11 or newer; python3 here is ${ver:-unknown}" >&2
+  exit 1
 }
 
 # A HOME that is not the account's own is a sandbox, and nothing outside it may change.
@@ -99,12 +114,17 @@ fi
 # packages below are in.  A sandbox HOME touches no machine.  ak makes that machine only on
 # Apple silicon and sets a server's packages up only with apt-get, so any other system is
 # refused here, before anything is written, rather than half installed.  So is a first install
-# as root: a fresh root box may have no sudo for apt-get, and a seat's model program may refuse
-# to skip its permission prompts as root.  An update runs this file again, so a root that has
-# $AK already goes on.
+# as root, or without sudo: a fresh root box may have no sudo for apt-get, a seat's model
+# program may refuse to skip its permission prompts as root, and without sudo the package steps
+# cannot run.  An update runs this file again, so a box that has $AK already goes on.
 # The owner, 30 Nov 2026: Debian, Ubuntu and Apple silicon stay the systems this installer
 # serves until the Go program; what it cannot serve it refuses in one sentence, never half
 # installs ("Keep these two, fix dead ends").
+# ~/.opencode/bin and ~/.grok/bin are where their installers put their binaries, off PATH
+# by default; without them here a `have` below misses a working install.  They ride last,
+# as a fallback: an explicit placement earlier on PATH keeps its precedence.  The adapters
+# fall back to their own dirs themselves, so every verb finds the same binary either way.
+INSTALL_PATH="$BIN:$NPM_PREFIX/bin:$PATH:$HOME/.opencode/bin:${GROK_BIN_DIR:-$HOME/.grok/bin}"
 MACHINE=0
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   ARCH=$(uname -m)
@@ -119,6 +139,11 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   elif [ "$(id -u)" = 0 ] && [ ! -e "$AK" ]; then
     echo "install.sh: ak installs as a user with sudo, not as root; make one" \
       "(adduser NAME && usermod -aG sudo NAME), log in as it and run this again" >&2
+    exit 1
+  elif ! PATH="$INSTALL_PATH" program sudo && [ ! -e "$AK" ]; then
+    echo "install.sh: ak needs sudo to install packages; install it as root" \
+      "(apt-get update && apt-get install -y sudo), add this account to the sudo group," \
+      "log in again and run this again" >&2
     exit 1
   fi
 fi
@@ -207,11 +232,7 @@ for rc in $rcs; do
   cat -- "$tmp" >"$rc" && rm -f -- "$tmp"
   echo "PATH line prepended to $rc"
 done
-# ~/.opencode/bin and ~/.grok/bin are where their installers put their binaries, off PATH
-# by default; without them here a `have` below misses a working install.  They ride last,
-# as a fallback: an explicit placement earlier on PATH keeps its precedence.  The adapters
-# fall back to their own dirs themselves, so every verb finds the same binary either way.
-export PATH="$BIN:$NPM_PREFIX/bin:$PATH:$HOME/.opencode/bin:${GROK_BIN_DIR:-$HOME/.grok/bin}"
+export PATH="$INSTALL_PATH"
 
 # --- (2) packages -----------------------------------------------------------
 if [ "$SANDBOX" = 0 ] && [ "$OS" = Darwin ]; then
@@ -232,13 +253,13 @@ if [ "$SANDBOX" = 0 ] && [ "$OS" = Darwin ]; then
     done
     py_ok || missing+=(python3)     # Apple's python3 is too old for tomllib; brew's is current
     [ ${#missing[@]} -eq 0 ] || brew install "${missing[@]}" || note "brew could not install: ${missing[*]}"
-    pick_python || note "python3 here is older than 3.11 and no newer one was found; ak cannot run"
+    require_python
     # the Tailscale app, not the formula: on a Mac the app is what holds the login and the tunnel
     have tailscale || [ -d /Applications/Tailscale.app ] || brew install --cask tailscale ||
       note "tailscale did not install; this machine reaches the server some other way"
   fi
 elif [ "$SANDBOX" = 0 ]; then
-  if have apt-get; then
+  if program apt-get && program sudo; then
     export DEBIAN_FRONTEND=noninteractive
     missing=()
     # python3-pytest is not used by ak itself; tests/smoke.sh, the acceptance gate, runs its
@@ -266,7 +287,7 @@ elif [ "$SANDBOX" = 0 ]; then
         sudo -E apt-get install -y "$newer" && break
       done || true
     fi
-    pick_python || note "python3 here is older than 3.11 and no newer one was found; ak cannot run"
+    require_python
     if [ "$ROLE" = server ]; then
       # chromium: how a reviewer looks at a UI change, headlessly
       have chromium || have chromium-browser ||
@@ -306,6 +327,8 @@ UNATTENDED
     # Tailscale is how the Mac and the phone reach this box.
     have tailscale || curl -fsSL https://tailscale.com/install.sh | sh ||
       note "tailscale did not install; the Mac and the phone reach this box some other way"
+  elif program apt-get; then
+    note "no sudo here; skipping packages"
   else
     note "no apt-get here; install ssh mosh git rsync python3 yourself"
   fi
@@ -315,6 +338,7 @@ UNATTENDED
     [ "$(npm config get prefix 2>/dev/null)" = "$NPM_PREFIX" ] || npm config set prefix "$NPM_PREFIX" >/dev/null
   fi
 fi
+require_python
 
 # --- (2b) this Mac's Linux machine, with ak's server installed in it -----------
 # A new machine gets this checkout's commit from the Mac, so it needs no login to fetch it: a
