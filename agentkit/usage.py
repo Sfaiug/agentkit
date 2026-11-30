@@ -705,8 +705,8 @@ def _gate_flags(providers, now, cfg, provider=None):
         prov.clear()
         prov.update(kept)
         parked = bool(held) and all(any(_parks(cfg, model, prov, mark) for mark in held)
-                                    for model, entry in cfg["models"].items()
-                                    if entry["provider"] == (provider or name))
+                                    for model, entry in config.model_entries(cfg).items()
+                                    if entry.get("provider") == (provider or name))
         spent = False
         for meter in prov.get("meters") or []:
             resets_at = meter.get("resets_at")
@@ -1589,7 +1589,7 @@ def _login(cfg, provider, model, prov):
     except config.Error:
         seat = None
     orch = seat.get("orchestrator") if isinstance(seat, dict) else None
-    if isinstance(orch, str) and (cfg["models"].get(orch) or {}).get("provider") == provider:
+    if isinstance(orch, str) and config.model_entries(cfg).get(orch, {}).get("provider") == provider:
         own = seat.get("account") or config.DEFAULT_ACCOUNT
         if isinstance(own, str) and own in readings:
             harness = config.model(cfg, model)["harness"]
@@ -1640,7 +1640,7 @@ def _read(cfg, name, providers):
 
 def _split_week(cfg, provider, prov):
     """The shared/scoped gap, only when config and both real meters describe a split."""
-    entries = [e for e in cfg["models"].values() if e["provider"] == provider]
+    entries = [e for e in config.model_entries(cfg).values() if e.get("provider") == provider]
     claimed = {e["meter"] for e in entries if e.get("meter")}
     if len(claimed) != 1 or not any(not e.get("meter") for e in entries):
         return None
@@ -1686,8 +1686,8 @@ def _gating_meters(cfg, name, providers):
     if want:
         return [m for m in meters if m["name"] in (want, "weekly_all")
                 or m.get("window_secs") == SESSION_SECS], want
-    claimed = {e["meter"] for n, e in cfg["models"].items()
-               if n != name and e.get("meter") and e["provider"] == entry["provider"]}
+    claimed = {e["meter"] for n, e in config.model_entries(cfg).items()
+               if n != name and e.get("meter") and e.get("provider") == entry["provider"]}
     return [m for m in meters if m.get("scope") or m["name"] not in claimed], PROVIDER_METERS
 
 
@@ -1838,7 +1838,7 @@ def _own_cap(cfg, provider, meter):
     (`scope`), or a `meter` in config.toml claims it."""
     return bool(meter.get("scope")) or any(
         entry.get("provider") == provider and entry.get("meter") == meter.get("name")
-        for entry in cfg["models"].values() if entry.get("meter"))
+        for entry in config.model_entries(cfg).values() if entry.get("meter"))
 
 
 def _as_shared(cfg, provider, prov, week):
@@ -2431,7 +2431,8 @@ def rows(cfg, providers):
         week = _weekly(prov)
         session = _worst([m for m in prov.get("meters") or []
                           if m.get("window_secs") == SESSION_SECS])
-        models = ", ".join(n for n, e in cfg["models"].items() if e.get("provider") == name)
+        models = ", ".join(n for n, e in config.model_entries(cfg).items()
+                           if e.get("provider") == name)
         on = plan(name, account)
         cost = None if on is None else money.price(cfg, name, on, code)
         marked = name in used
@@ -2538,7 +2539,8 @@ def render(cfg, providers, order, *, repo=None):
         if split is None:
             continue
         scoped, gap = split["scoped"], split["gap"]
-        models = [(n, e) for n, e in cfg["models"].items() if e["provider"] == name]
+        models = [(n, e) for n, e in config.model_entries(cfg).items()
+                  if e.get("provider") == name]
         # the same polarity as the column; the gap stays in points of the week spent
         lines += [f"{config.provider_name(cfg, name)}: "
                   f"weekly_all {_pct(_left(split['all_used']))} left, "

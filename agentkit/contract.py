@@ -56,8 +56,9 @@ def selected_model(cfg, harness):
     defaults = cfg["defaults"]
     names = dict.fromkeys([defaults["orchestrator"], *defaults["workers"],
                            *defaults.get("reviewers", []), *config.offered(cfg)])
-    return next((config.model(cfg, name) for name in names if name in cfg["models"]
-                 and cfg["models"][name].get("harness") == harness), None)
+    entries = config.model_entries(cfg)
+    return next((config.model(cfg, name) for name in names if name in entries
+                 and entries[name].get("harness") == harness), None)
 
 
 def unavailable(harness, seat=False, provider=None, account=None):
@@ -200,9 +201,10 @@ def check(cfg, root, snapshot, host_home, harness=None):
         try:
             selected = selected_model(cfg, name)
             block = selected or config.manifest(name).get("check", {})
-            previous = next((e for e in cfg["models"].values() if e.get("harness") == name
+            entries = config.model_entries(cfg).values()
+            previous = next((e for e in entries if e.get("harness") == name
                              and e.get("model") == block.get("model")), None)
-            previous = previous or next((e for e in cfg["models"].values()
+            previous = previous or next((e for e in entries
                                          if e.get("harness") == name), {})
             provider = previous.get("provider", name)
             # Asked and run on the login the check runs, its account named as ak's own turns do.

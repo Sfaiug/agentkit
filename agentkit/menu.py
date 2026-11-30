@@ -2860,7 +2860,7 @@ def scoped_notes(cfg, provider, weekly, shared):
             continue
         if shared is None or meter is shared or percent_left(meter) == percent_left(shared):
             continue
-        owner = next((name for name, entry in cfg["models"].items()
+        owner = next((name for name, entry in config.model_entries(cfg).items()
                       if entry.get("provider") == provider
                       and entry.get("meter") == meter.get("name")), None)
         if owner:
@@ -4855,8 +4855,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
 
 def _runs(cfg, harness, model, effort=None):
     """The names the config runs that harness's `model` under, at `effort` if one is given."""
-    return [name for name, entry in cfg["models"].items() if isinstance(entry, dict)
-            and (entry.get("harness"), entry.get("model")) == (harness, model)
+    return [name for name, entry in config.model_entries(cfg).items()
+            if (entry.get("harness"), entry.get("model")) == (harness, model)
             and effort in (None, entry.get("effort"))]
 
 
