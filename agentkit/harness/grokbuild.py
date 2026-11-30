@@ -339,7 +339,7 @@ def last_request(record, cwd, conversation):
     try:
         entry = last_entry(session_dir(where, conversation) / "events.jsonl",
                            lambda entry: sent(entry) or entry.get("type") == "turn_started")
-    except OSError:
+    except (OSError, RecursionError):
         return None
     return moment(entry.get("ts")) if entry and sent(entry) else None
 
