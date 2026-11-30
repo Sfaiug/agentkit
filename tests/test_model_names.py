@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -25,9 +26,10 @@ from agentkit import config, prompts, roundloop, transitions, turns  # noqa: E40
 BETA = ('[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "acme"\n\n'
         '[providers.acme]\nmode = "subscription"\n')
 # Each a reader takes for a retry or a later attempt of the first builder's turn, `executor`,
-# or of beta's; the last two behind a line break.
+# or of beta's; the last three behind a line break.
 MISREAD = ("retry", "retry1", "retrying", "beta-retry", "beta-retry1", "beta-retry-fast",
-           "attempt2", "beta-attempt2", "beta-attempt007", "beta\n-retry", "beta\u2028-retry")
+           "attempt2", "beta-attempt2", "beta-attempt007", "beta\n-retry", "beta\u2028-retry",
+           "beta\n-attempt2")
 # Each read as its own model's turn, however near one of those it is written: an attempt's
 # number is the digits free_dir writes, 0 to 9 and no other; the last holds a line break.
 OWN = ("attempt", "attempt-2", "beta-attempt", "beta-attempt2x", "beta-attempt2\n",
@@ -76,6 +78,22 @@ class ModelNames(Sandbox):
                             f"sid{suffix}")
                     self.assertEqual(reader(round_dir),
                                      (f"{role}-{name}", "resume", "sid-attempt2-retry1"))
+
+    def test_open_second_attempt_of_a_multiline_model_keeps_its_base(self):
+        for model in ("acme\nblue", "beta-attempt2\n"):
+            for role, reader in (("executor", turns.open_worker),
+                                 ("reviewer", turns.open_review)):
+                with self.subTest((model, role)):
+                    rd = self.root / f"second-{model.encode().hex()}-{role}"
+                    name = f"{role}-{model}"
+                    (rd / name).mkdir(parents=True)
+                    attempt = rd / f"{name}-attempt2"
+                    attempt.mkdir()
+                    (attempt / "session_id").write_text("saved-session")
+                    self.assertEqual(reader(rd), (name, "resume", "saved-session"))
+                    self.assertEqual(
+                        turns.free_dir(SimpleNamespace(dir=lambda n: rd / n), reader(rd)[0]),
+                        rd / f"{name}-attempt3")
 
     def test_load_refuses_a_table_by_its_name_before_the_config_offers_it(self):
         # the first is offered as soon as another model's add takes its provider in
