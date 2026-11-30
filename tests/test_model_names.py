@@ -15,10 +15,11 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, turns  # noqa: E402
+from agentkit import config, prompts, roundloop, transitions, turns  # noqa: E402
 
 BETA = ('[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "acme"\n\n'
         '[providers.acme]\nmode = "subscription"\n')
@@ -85,6 +86,45 @@ class ModelNames(Sandbox):
                 "claude", label.lower(), label, effort="high", provider="acme"), label)
         self.assertEqual(list(config.load()["models"]),
                          ["beta", "beta-2", "model", "beta-3", "beta-4", "attempt"])
+
+    def test_glob_characters_in_model_name_keep_attempts_and_retries(self):
+        # Also place a decoy `beta1` beside each alias: an unescaped glob like `beta[1]` or
+        # `beta*` would miss its own folders and pick up `beta1`'s instead.
+        for name in ("beta[1]", "beta*", "beta?", "beta["):
+            with self.subTest(name):
+                entry = BETA.replace("[models.beta]", f"[models.{json.dumps(name)}]")
+                (config.HOME / config.CONFIG_NAME).write_text(entry)
+                self.assertIn(name, config.offered(config.load()))
+                rd = self.root / f"glob-{name.encode().hex()}" / "round-1"
+                base = rd / f"reviewer-{name}"
+                retry = base.with_name(f"{base.name}-retry1")
+                attempt = base.with_name(f"{base.name}-attempt2")
+                decoy = rd / "reviewer-beta1"
+                decoy_retry = decoy.with_name(f"{decoy.name}-retry1")
+                decoy_attempt = decoy.with_name(f"{decoy.name}-attempt2")
+                for path in (base, retry, attempt, decoy, decoy_retry, decoy_attempt):
+                    path.mkdir(parents=True)
+                (retry / "final.md").write_text("answer")
+                (attempt / "session_id").write_text("attempt-session")
+                (decoy_retry / "final.md").write_text("answer")
+                (decoy_attempt / "session_id").write_text("decoy-session")
+                # Give decoy_retry a newer mtime than retry so an unescaped `beta*`/`beta?` glob
+                # would pick it over `name`'s own retry; keep `attempt` newest for open_review.
+                for age, path in enumerate((decoy, base, retry, decoy_retry, decoy_attempt, attempt), 1):
+                    os.utime(path, (age, age))
+                self.assertEqual(turns.attempt_dirs(rd, base.name), [base, attempt])
+                self.assertEqual(turns.open_review(rd), (base.name, "resume", "attempt-session"))
+                (attempt / "session_id").unlink()
+                attempt.rmdir()
+                self.assertEqual(turns.latest_turn(rd, base.name), retry)
+                self.assertEqual(prompts.written_answer(base, "answer"), retry / "final.md")
+                with patch.object(roundloop.hand_in, "read", return_value=None) as read:
+                    roundloop.record_disputes(None, base)
+                self.assertEqual([call.args[0] for call in read.call_args_list],
+                                 [base / roundloop.hand_in.FILE, retry / roundloop.hand_in.FILE])
+                with patch.object(transitions.history, "add_turn_tokens") as add:
+                    transitions.history_role_tokens("acme", "reviewer", base)
+                self.assertEqual(add.call_args.args[2], [base, retry])
 
 
 if __name__ == "__main__":

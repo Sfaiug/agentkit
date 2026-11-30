@@ -575,9 +575,7 @@ def history_role_tokens(run_id, role, out, log=None, cfg=None, model=None):
         harness = config.model(cfg, model)["harness"] if cfg is not None and model else None
     except (config.Error, KeyError, TypeError, AttributeError):
         harness = None
-    out = Path(out)
-    paths = [out, *sorted(out.parent.glob(f"{out.name}-retry*"))]
-    history.add_turn_tokens(run_id, role, paths, harness=harness, log=log)
+    history.add_turn_tokens(run_id, role, turns.call_dirs(out), harness=harness, log=log)
 
 
 def park_exhausted(state, exc):
