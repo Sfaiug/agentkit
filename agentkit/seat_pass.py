@@ -31,11 +31,11 @@ def ask(name):
 
 def _mounts():
     try:
-        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        lines = Path("/proc/self/mountinfo").read_bytes().split(b"\n")
     except OSError:
-        return set()
-    return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), p[4])
-            for line in lines if len(p := line.split(" ")) > 4}
+        return None
+    return {os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), p[4]))
+            for line in lines if len(p := line.split(b" ")) > 4}
 
 
 def standing():
@@ -46,7 +46,7 @@ def standing():
         if not os.access(folder, os.W_OK | os.X_OK,
                          effective_ids=os.access in os.supports_effective_ids):
             return False
-        euid, mounts = os.geteuid(), None
+        euid, mounts = os.geteuid(), False
         sticky = bool(info.st_mode & stat.S_ISVTX) and euid != 0 and info.st_uid != euid
         with os.scandir(folder) as entries:
             for entry in entries:
@@ -54,12 +54,13 @@ def standing():
                     found = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if stat.S_ISDIR(found.st_mode) or found.st_dev != info.st_dev or (sticky and found.st_uid != euid):
+                if stat.S_ISDIR(found.st_mode) or (sticky and found.st_uid != euid):
                     continue
-                if mounts is None:
+                if mounts is False:
                     real, mounts = os.path.realpath(folder), _mounts()
-                if os.path.join(real, entry.name) not in mounts:
-                    return True
+                if (found.st_dev != info.st_dev if mounts is None else os.path.join(real, entry.name) in mounts):
+                    continue
+                return True
     except OSError:
         return False
     return False
