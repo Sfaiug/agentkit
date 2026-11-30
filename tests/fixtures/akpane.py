@@ -112,7 +112,6 @@ def main(screen_path, typed_path, composer="❯", asks=None, editor=False):
     os.write(1, b"\x1b[?2004h")
     stamp_seen, typed, written, size, edits = None, b"", 0, None, [] if editor else None
     while True:
-        now = screen_path.stat().st_mtime_ns
         got = os.read(0, 4096) if select.select([0], [], [], 0.05)[0] else None
         if got == b"":
             return
@@ -132,10 +131,22 @@ def main(screen_path, typed_path, composer="❯", asks=None, editor=False):
             written = len(entered)
         # a resize redraws, as a harness does: tmux drops the rows under a cursor when a pane
         # shrinks, and this cursor sits on the composer's
+        stat = screen_path.stat()
+        now = (stat.st_ino, stat.st_mtime_ns)
         shape = os.get_terminal_size(0)
         if now != stamp_seen or got or shape != size:
-            stamp_seen, size = now, shape
-            screen = screen_path.read_bytes() if card is None else card.encode()
+            if card is None:
+                with screen_path.open("rb") as shown:
+                    # Record the opened file's own identity so a concurrent swap never leaves a
+                    # duplicate redraw pending; read size after opening so a resize propagated
+                    # before the swap lands on this same frame.
+                    opened = os.fstat(shown.fileno())
+                    stamp_seen = (opened.st_ino, opened.st_mtime_ns)
+                    screen = shown.read()
+            else:
+                stamp_seen = now
+                screen = card.encode()
+            size = os.get_terminal_size(0)
             frame = drawn(screen.decode("utf-8"), draft, composer, size.lines)
             os.write(1, f"{frame}\x1b]2;{stamp(screen, len(typed))}\x1b\\".encode())
 

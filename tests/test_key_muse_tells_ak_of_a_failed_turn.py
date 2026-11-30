@@ -22,6 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akpane import stamp as frame_stamp
 from fixtures.akseat import PANE
 from fixtures.akterm import Terminal
 from fixtures.hookdrive import _drained, adapter
@@ -58,11 +59,32 @@ def refusal(until):
     }
 
 
+def _tty_size(path):
+    """The (columns, lines) of the harness's inner tty, or None until it can be read."""
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError:
+        return None
+    try:
+        size = os.get_terminal_size(fd)
+        return size.columns, size.lines
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def open_seat(home, name="acme"):
     """Open a Muse seat on a single-login `meta` provider with an empty composer and room."""
     akconfig.write(home, ["spark"])
     install_fake(home, WITH_FAILURE)
-    (home.root / "question.txt").write_text((FIXTURES / "muse-prompt-pane.txt").read_text())
+    # Start on a non-prompt screen so the composer cannot be published before the startup attach
+    # resizes the pane and its wrapper's inner tty; only then swap in the prompt and wait for its
+    # full frame and automatic look to settle.
+    question = home.root / "question.txt"
+    question.write_text("starting\n")
     home.write(".config/muse/auth.json", {"providers": {"meta": {"api_key": "acme-key"}}})
     now = time.time()
     meters = [
@@ -80,6 +102,36 @@ def open_seat(home, name="acme"):
     while not argv.exists() or not argv.read_text().endswith("]"):
         if time.monotonic() > deadline:
             raise AssertionError(f"no muse started for {name}:\n{term.screen()}")
+        time.sleep(0.05)
+    while True:
+        shown = home.tmux(
+            "display-message", "-p", "-t", f"={name}:",
+            "#{session_attached}\t#{pane_width}\t#{pane_height}\t#{@ak_input_tty}")
+        parts = shown.out.rstrip("\n").split("\t") if shown.code == 0 else []
+        if (len(parts) == 4 and parts[0] == "1" and parts[1] == "120"
+                and _tty_size(parts[3]) == (int(parts[1]), int(parts[2]))):
+            break
+        if time.monotonic() > deadline:
+            raise AssertionError(
+                f"{name} never attached and resized ({shown.out!r}):\n{term.screen()}")
+        time.sleep(0.05)
+    prompt = (FIXTURES / "muse-prompt-pane.txt").read_bytes()
+    swap = home.root / "question.swap"
+    swap.write_bytes(prompt)
+    swap.replace(question)
+    want_title = frame_stamp(prompt, 0)
+    seat = home.path / f".agentkit/state/seat-{name}.json"
+    while True:
+        try:
+            seen = json.loads(seat.read_text())
+        except (OSError, ValueError):
+            seen = {}
+        title = home.tmux("display-message", "-p", "-t", f"={name}:", "#{pane_title}").out.strip()
+        if title == want_title and seen.get("word_from") == ["at_prompt", "prompt.composer", ""]:
+            break
+        if time.monotonic() > deadline:
+            raise AssertionError(
+                f"{name} never settled its first look ({title!r}, {seen}):\n{term.screen()}")
         time.sleep(0.05)
     return settings(json.loads(argv.read_text())), term
 
