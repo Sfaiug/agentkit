@@ -72,8 +72,10 @@ class AListedHostObeysItsOwnCap(unittest.TestCase):
         self.term.wait(lambda screen: "config · machines" in screen
                        and "› this one" in screen and "esc back" in screen)
         self.term.keys("Enter")
-        shown = self.term.wait(lambda screen: "config · machines · this one" in screen
-                               and "› runs at once" in screen and "esc back" in screen)
+        self.term.wait(lambda screen: "config · machines · this one" in screen
+                       and "› builds and reviews" in screen and "esc back" in screen)
+        self.term.keys("Down")
+        shown = self.term.wait("› runs at once")
         self.assertIn("runs at once 2", " ".join(shown.split()))
 
         for typed, number, said in (("3", 3, "3"), ("0", None, "no limit")):

@@ -96,7 +96,7 @@ class HomesPageSaysHowManySessionsItCarries(unittest.TestCase):
     def visit(self):
         """`sessions at once`'s value on the home's page, opened from Machines and left again."""
         self.term.keys("Enter")
-        shown = self.term.wait(lambda screen: "› runs at once" in screen
+        shown = self.term.wait(lambda screen: "› builds and reviews" in screen
                                and VALUE.search(" ".join(screen.split())))
         self.term.keys("Escape")
         self.term.wait(lambda screen: "› this one" in screen and "runs at once" not in screen)
@@ -122,8 +122,8 @@ class HomesPageSaysHowManySessionsItCarries(unittest.TestCase):
         history(self.home, passed(UNDER_2))
         before = self.config.read_bytes()
         self.term.keys("Enter")
-        self.term.wait("› runs at once")
-        self.term.keys("Down")
+        self.term.wait("› builds and reviews")
+        self.term.keys("Down", "Down")
         on_row = self.term.wait("› sessions at once")
         keys = next(line for line in reversed(on_row.splitlines()) if line.strip())
         self.assertNotIn("⏎", keys)
