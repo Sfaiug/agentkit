@@ -10,6 +10,7 @@ reads the config, so its stdout is left unpinned.  Black-box: the program `AK_BI
 from outside through tests/fixtures/akbin.py, and this test fails against `/bin/false`.
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -102,12 +103,14 @@ class ConfigErrorExit(unittest.TestCase):
                              lambda prefix, err: self.assertEqual(err, f"{prefix}{reason}\n"))
 
     def test_a_model_named_as_a_turns_retry_or_attempt_folder_is_refused(self):
-        for name in ("beta-retry", "retry1", "beta-attempt2", "attempt2"):
-            table = MODELS.replace("[models.beta]", f"[models.{name}]").split("[providers", 1)[0]
-            reason = (f"[models.{name}] needs another name: a name may not hold 'retry' at "
-                      "its start or after a '-', nor end in 'attempt<n>'")
+        table = MODELS[:MODELS.index("[providers.acme]")]
+        # the last is a quoted key holding a line break, which the one line shows escaped
+        for name in ("beta-retry", "retry1", "beta-attempt2", "attempt2", "beta\n-retry"):
+            named = table.replace("[models.beta]", f"[models.{json.dumps(name)}]")
+            reason = (f"[models.{name!r}] needs another name: a name may not start with "
+                      "'retry' or hold '-retry', nor be 'attempt<n>' or end in '-attempt<n>'")
             with self.subTest(name):
-                self.refused((BASE + table).encode(),
+                self.refused((BASE + named).encode(),
                              lambda prefix, err: self.assertEqual(err, f"{prefix}{reason}\n"))
 
     def test_a_file_that_is_not_toml_is_one_line_after_the_file(self):

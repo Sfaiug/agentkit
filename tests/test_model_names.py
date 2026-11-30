@@ -1,0 +1,74 @@
+"""No model is named as a turn's retry or attempt folder is.
+
+A turn's folder carries its model's name (`executor-<model>`), a retry of it ends in `-retry<n>`
+and a later attempt in `-attempt<n>`, and the readers in turns.py tell them apart by those words
+alone.  config.load refuses each name they would take for one of another turn's, in one line
+whatever the name holds, and no name they read as its own model's; and a name ak makes from a
+model's label (config.short_name) is never one it refuses, whatever the label says.
+
+Offline: a throwaway HOME, and a round whose folders are made by hand.
+"""
+
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.sandbox import Sandbox  # noqa: E402
+from agentkit import config, turns  # noqa: E402
+
+BETA = ('[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "acme"\n\n'
+        '[providers.acme]\nmode = "subscription"\n')
+# Each a reader takes for a retry or a later attempt of the first builder's turn, `executor`,
+# or of beta's; the last three by a digit of another script and behind a line break.
+MISREAD = ("retry", "retry1", "retrying", "beta-retry", "beta-retry1", "beta-retry-fast",
+           "attempt2", "beta-attempt2", "beta-attempt007", "beta-attempt٢", "beta\n-retry",
+           "beta -retry")
+# Each read as its own model's turn, however near one of those it is written.
+OWN = ("attempt", "attempt-2", "beta-attempt", "beta-attempt2x", "beta-attempt2\n",
+       "beta-attempt²", "reattempt2", "retr", "betaretry", "beta_retry")
+
+
+class ModelNames(Sandbox):
+    def named(self, name):
+        """The config file with beta and a model called `name`, and a round beta and then that
+        model took over from its first builder, the model's turn still open: the round."""
+        entry = BETA.replace("[models.beta]", f"[models.{json.dumps(name, ensure_ascii=False)}]")
+        (config.HOME / config.CONFIG_NAME).write_text(entry.partition("[providers")[0] + BETA)
+        round_dir = self.root / name.encode().hex() / "round-1"
+        for age, folder in enumerate(("executor", "executor-beta", f"executor-{name}"), 1):
+            (round_dir / folder).mkdir(parents=True)
+            os.utime(round_dir / folder, (age, age))
+        return round_dir
+
+    def test_load_refuses_each_name_a_reader_takes_for_a_retry_or_attempt(self):
+        for name in MISREAD:
+            with self.subTest(name):
+                round_dir = self.named(name)
+                self.assertNotEqual(turns.open_worker(round_dir)[0], f"executor-{name}")
+                with self.assertRaises(config.Error) as refused:
+                    config.load()
+                self.assertEqual(len(str(refused.exception).splitlines()), 1)
+                self.assertIn(f"[models.{name!r}] needs another name", str(refused.exception))
+
+    def test_load_takes_each_name_the_readers_read_as_its_own(self):
+        for name in OWN:
+            with self.subTest(name):
+                round_dir = self.named(name)
+                self.assertIn(name, config.load()["models"])
+                self.assertEqual(turns.open_worker(round_dir),
+                                 (f"executor-{name}", "fresh", None))
+
+    def test_a_name_made_from_a_label_is_one_load_takes(self):
+        (config.HOME / config.CONFIG_NAME).write_text(BETA)
+        for label in ("Beta Retry", "Retry", "Retrying Beta 2", "Beta Attempt2", "Attempt 2"):
+            config.add_model(config.load(), config.model_entry(
+                "claude", label.lower(), label, effort="high", provider="acme"), label)
+        self.assertEqual(list(config.load()["models"]),
+                         ["beta", "beta-2", "model", "beta-3", "beta-4", "attempt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

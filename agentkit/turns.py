@@ -160,7 +160,7 @@ def attempt_dirs(round_dir, name):
         if not path.is_dir():
             continue
         suffix = path.name[len(name) + len("-attempt"):]
-        if suffix.isdigit():
+        if suffix.isdecimal():      # role_base's `\d+`; isdigit takes a `²` that int refuses
             found.append((int(suffix), path))
     found.sort()
     return [path for _, path in found]
