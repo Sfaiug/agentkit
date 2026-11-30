@@ -214,6 +214,19 @@ def open_turn(round_dir, name):
     return "fresh", None
 
 
+def attempt_matches(directory, cfg, name):
+    """Whether an open attempt's recorded harness and model match `name`."""
+    try:
+        entry = config.model(cfg, name)
+    except (config.Error, KeyError, TypeError):
+        return True
+    for key in ("harness", "model"):
+        recorded = tail(Path(directory) / key).strip()
+        if recorded and recorded != entry.get(key):
+            return False
+    return True
+
+
 def host_ended_prompt(state):
     """The one sentence a resumed harness session is handed.
 

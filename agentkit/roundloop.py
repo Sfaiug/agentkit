@@ -1075,11 +1075,13 @@ def execute(lp, role, text, name):
     # what free_dir writes through, so the round is read exactly where it is written.
     rd = lp.dir(name).parent
     kind, sid = turns.open_turn(rd, name) if rd.is_dir() else (None, None)
-    if kind == "resume" and getattr(lp, "handed", False):
+    previous = turns.latest_turn(rd, name) if kind else None
+    if kind == "resume" and (getattr(lp, "handed", False)
+                             or (previous is not None
+                                 and not turns.attempt_matches(previous, lp.cfg, lp.executor))):
         # This resume took the round from another builder, so the open turn's
         # session belongs to that builder, not the one running now.
         kind = "fresh"
-    previous = turns.latest_turn(rd, name) if kind else None
     if previous is not None:
         record_disputes(lp, previous)
     out, body, dry = turns.free_dir(lp, name), text, set()
@@ -1181,6 +1183,8 @@ def execute(lp, role, text, name):
             lp.log(f"WARN {role} {turns.killed_word(code) or f'exited {code}'}; "
                    f"see {out / 'stderr.log'}")
         transitions.drop_error_retry(lp.state, episode=True)
+        lp.handed = False
+        lp.state.pop("exec_handed", None)
         lp.save()
         return worker_result(lp, summary, out)
 

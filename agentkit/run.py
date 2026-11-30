@@ -460,6 +460,20 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                                 "was to review its own work")
                         else:
                             executor, reviewer = better
+            nxt = len(state.get("round_summaries") or []) + 1
+            latest = turns.latest_worker_turn(Path(run_dir) / f"round-{nxt}")
+            turn = latest.name if latest else None
+            if handed:
+                # A second interruption before the replacement starts its turn must still
+                # see the handover on the open attempt that triggered it.
+                state["exec_handed"] = {"before": handed, "round": nxt, "turn": turn}
+            else:
+                pending = state.get("exec_handed")
+                if (isinstance(pending, dict) and pending.get("round") == nxt
+                        and pending.get("turn") == turn):
+                    handed = pending.get("before")
+                elif "exec_handed" in state:
+                    state.pop("exec_handed", None)
         replace_reviewer(state, reviewer)
     elif (preset_exec and not opts["--exec"] and not opts["--review"]
           and not usage.unready(cfg, preset_exec, providers)):

@@ -568,6 +568,77 @@ class RoleGroups(unittest.TestCase):
         self.assertEqual(resumed(answered_handover_alone), ("beta", "beta"))
         self.assertEqual(resumed(answered_executor_beside_open_fixer), ("alpha", "beta"))
 
+    def test_a_second_interruption_after_a_fixer_handover_still_starts_fresh(self):
+        class Interrupted(Exception):
+            pass
+
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+        for with_markers in (True, False):
+            with self.subTest(with_markers=with_markers):
+                lp = self.loop("beta", "beta", ["beta", "alpha"])
+                lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
+                                reviewers=["beta"], step="executor", step_round=1)
+                shutil.rmtree(lp.round_dir)
+                lp.round_dir.mkdir()
+                executor = lp.round_dir / "executor"
+                executor.mkdir()
+                (executor / "final.md").write_text("## Summary\nwork\n")
+                fixer = lp.round_dir / "fixer"
+                fixer.mkdir()
+                (fixer / "session_id").write_text("beta-session\n")
+                if with_markers:
+                    (fixer / "harness").write_text("claude\n")
+                    (fixer / "model").write_text("beta\n")
+                os.utime(executor, (1000, 1000))
+                os.utime(fixer, (2000, 2000))
+                task = lp.run_dir / "task.md"
+                task.write_text("---\nrepo: none\nrounds: 1\n---\n# Resume\n\n"
+                                "## Done when\n```bash\nfalse\n```\n")
+                run_record.save_state(lp.run_dir, lp.state)
+
+                calls = []
+
+                def entered(cfg, model, body, workspace, out, role, session, *args, **_kw):
+                    calls.append((model, out.name, session, body))
+                    if len(calls) == 1:
+                        out.mkdir(parents=True, exist_ok=True)
+                        (out / "session_id").write_text("alpha-session\n")
+                        if with_markers:
+                            (out / "harness").write_text("claude\n")
+                            (out / "model").write_text("alpha\n")
+                        os.utime(out, (3000, 3000))
+                    raise Interrupted
+
+                def resume():
+                    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                        run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
+                                 prior=run_record.read_state(lp.run_dir))
+
+                with patch.object(gc, "disk_pressure", return_value=False), \
+                        patched_on_both(run, staffing, "collect_usage",
+                                        return_value=self.providers(a=30, b=10, c=0)):
+                    # First resume hands over and dies before execute begins.
+                    with patch.object(run, "rounds", side_effect=Interrupted), \
+                            self.assertRaises(Interrupted):
+                        resume()
+                    # Second resume starts alpha fresh on the handover prompt, never beta's session.
+                    with patch.object(turns, "call_retrying", side_effect=entered), \
+                            self.assertRaises(Interrupted):
+                        resume()
+                    # Third resume, after alpha's own attempt opened, resumes alpha's own session.
+                    with patch.object(turns, "call_retrying", side_effect=entered), \
+                            self.assertRaises(Interrupted):
+                        resume()
+
+                self.assertEqual([(m, n, s) for m, n, s, _ in calls],
+                                 [("alpha", "fixer-attempt2", None),
+                                  ("alpha", "fixer-attempt3", "alpha-session")])
+                self.assertIn("beta began this round", calls[0][3])
+                self.assertIn("done-when commands failed", calls[0][3])
+                self.assertNotIn("do not start over.", calls[0][3])
+                self.assertIn("do not start over.", calls[1][3])
+
     def test_resume_self_review_fallback_weighs_earlier_writers(self):
         self.cfg["providers"]["d"] = {}
         self.cfg["models"]["extra"] = {**self.cfg["models"]["delta"],
