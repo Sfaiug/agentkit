@@ -818,6 +818,17 @@ def blink(cells):
     terminal.resized(0)
 
 
+def held_cells(places, row, *columns):
+    """`row`'s cells in `places` -- matrix_key's {line: (row, cells)} -- those of `columns`,
+    or all of them where none is named, where the screen up holds them as a click there reads
+    them (terminal.held): [(screen row, first, last)] for `blink`, none of a line off the page."""
+    cells = {cell for what, cells in places.values() if what == row for cell in cells
+             if not columns or cell[2] in columns}
+    return [(at, first, last) for at in range(1, terminal.height() + 1)
+            for first, last, column in sorted(cells, key=lambda cell: cell[:2])
+            if terminal.held(at, first)[0] == (row, column)]
+
+
 def gone_alone(shown, groups):
     """The screen rows (from 1) of the seat `shown`, the ak screen up, drew that `groups` lacks,
     where that one alone is gone and the rest it drew (`words`) stand in the same order, else none:
@@ -5794,9 +5805,6 @@ def config_page(name, page, move=True):
         if act is None:
             continue                  # a resize or the pointer: drawn again
         said, (space, enter) = "", does(here)
-        # the spans of the row the press landed on, each where the draw put it (terminal.held)
-        landed = [(3 + line - top, *cell) for line, (row, cells) in places.items() if row == here
-                  for cell in cells if terminal.held(3 + line - top, cell[0])[0] == (here, cell[2])]
         if act == "back":
             if not opened:
                 return
@@ -5807,7 +5815,7 @@ def config_page(name, page, move=True):
             value = near(1 if act == "right" else -1)
             said = "" if value is None else take(value) or ""
             if value is not None and not said:      # on the arrow it went through
-                blink([cell[:3] for cell in landed if cell[3:] == (act,)])
+                blink(held_cells(places, here, act))
         elif not (act == "space" and space or act == "enter" and enter):
             continue
         elif len(here) == 3:
@@ -5822,7 +5830,7 @@ def config_page(name, page, move=True):
         elif act == "space" or enter == "mark":     # a mark of the page's own
             said = rows[here[1]][2][1]() or ""
             if not said:                            # its every line, as wide as it was drawn
-                blink([cell[:3] for cell in landed])
+                blink(held_cells(places, here))
         elif isinstance(rows[here[1]][2], tuple) and not space:
             opened = (here[1], *rows[here[1]][2])
             clock.forget()            # what it asks may draw a screen: the page back is up
@@ -7145,6 +7153,13 @@ def features_body(rows, at=None, column=0, moves=None):
     return lines, places
 
 
+def feature_switchable(rows, feature, column):
+    """`feature`'s row in `rows` when `column` of it can be switched, else None: a `—` under
+    `you` (`you_switchable` is False) asks the project nothing and blinks nothing."""
+    row = next((row for row in rows or () if row["id"] == feature), None)
+    return None if row is None or column == 0 and row.get("you_switchable") is False else row
+
+
 def features_flip(checkout, feature, column):
     """One mark flipped by the project's own `set`, and the row it answers with drawn; what to
     say under the rows, or "".  A failed `set` changes no mark and says why in one line, and
@@ -7152,8 +7167,8 @@ def features_flip(checkout, feature, column):
     -- is not drawn: the later one is."""
     with _SWITCHES_LOCK:
         entry = _SWITCHES[str(checkout)]
-        row = next((row for row in entry["rows"] or () if row["id"] == feature), None)
-    if row is None or column == 0 and row.get("you_switchable") is False:
+        row = feature_switchable(entry["rows"], feature, column)
+    if row is None:
         return ""
     on = not (row.get("everyone") or column == 0 and row.get("you"))
     with _SWITCHES_LOCK:
@@ -7178,8 +7193,9 @@ def show_features(checkout, dry_run=False):
     while the screen is open and drawn within STIR of landing, so the screen never waits on
     it; while it is asked the rule glides, where colour moves, and it is drawn within a frame
     of landing.  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
-    click flips a mark by calling the project's `set` at once, off the drawing thread, the
-    rule gliding the same way, and draws the row it answers with, a mark it changed filling or
+    click flips a mark by calling the project's `set` at once, off the drawing thread, and
+    blinks its cell (`blink`), the rule gliding the same way, and draws the row it answers with,
+    a mark it changed filling or
     emptying; a flip before that is let go.  What a `set` could not do is one dim line under the
     rows, the mark as it was and shaking, until the next key; a `list` that failed is one too,
     for as long as the rows drawn are older than it.  A dry run draws it once.
@@ -7229,10 +7245,12 @@ def show_features(checkout, dry_run=False):
             return
         if act in ("left", "right"):
             column = 1 if act == "right" else 0
-        elif act == "space" and here and flip is None:
+        elif (act == "space" and here and flip is None
+              and feature_switchable(_SWITCHES[str(checkout)]["rows"], here[1], column)):
             flipped = ("mark", here[1], column)
             flip = Fetch(lambda feature=here[1], column=column:
                          features_flip(checkout, feature, column))
+            blink(held_cells(places, here, column))
 
 
 def past_offered(found):
