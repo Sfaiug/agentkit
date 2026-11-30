@@ -99,12 +99,12 @@ class AnOpencodeTurnIsDatedByItsLastModelStep(unittest.TestCase):
         self.ran(lambda _t, ms: [("msg_o", OTHER, "assistant", 1, ms(AFTER), ms(AFTER), "{}")])
         self.assertTrue(self.parked())
 
-    def test_a_user_row_after_the_model_step_leaves_it_parked(self):
+    def test_a_user_row_after_the_model_step_still_unparks(self):
         self.ran(lambda _t, ms: [
             ("msg_a2", SID, "assistant", 2, ms(AFTER), ms(AFTER), "{}"),
             ("msg_u2", SID, "user", 3, ms(LATER), ms(LATER), json.dumps({"text": "again"})),
         ])
-        self.assertTrue(self.parked())
+        self.assertFalse(self.parked())
 
     def test_a_malformed_timestamp_leaves_a_later_parking(self):
         for bad in ("bad", -1000, float("inf")):

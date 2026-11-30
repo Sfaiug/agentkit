@@ -406,9 +406,8 @@ def running(record, cwd, conversation):
 
 
 def last_request(record, cwd, conversation):
-    """When the last model step (`assistant`) of that conversation began (`time_created`, in
-    seconds), where no `user` row stands after it, or None where it has none or the database
-    cannot be read."""
+    """When the newest model step (`assistant`) of that conversation began (`time_created`, in
+    seconds), or None where it has none or the database cannot be read."""
     # A long turn whose login was parked while it ran is "judged by when its last request was
     # sent" ("Keep building", owner, 22 Nov 2026), and every harness works the same way:
     # "All should work the same way with ak." (owner, 26 Nov 2026).  OpenCode writes one
@@ -419,10 +418,10 @@ def last_request(record, cwd, conversation):
     from . import rows, seconds
     if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
         return None
-    found = rows(database(), "SELECT type, time_created FROM session_message"
-                 " WHERE session_id = ? AND type IN ('user', 'assistant')"
-                 " ORDER BY seq DESC LIMIT 1", conversation)
-    return seconds(found[0][1]) if found and found[0][0] == "assistant" else None
+    found = rows(database(), "SELECT time_created FROM session_message"
+                 " WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1",
+                 conversation)
+    return seconds(found[0][0]) if found else None
 
 
 def error(record, cwd, conversation):
