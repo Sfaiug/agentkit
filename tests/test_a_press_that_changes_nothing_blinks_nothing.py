@@ -33,7 +33,8 @@ class APressThatChangesNothingBlinksNothing(Screens):
         self.addCleanup(hold.set)
         with patch.object(menu, "switches", return_value=entry["rows"]), \
                 patch.dict(menu._SWITCHES, {str(checkout): entry}), \
-                patch.object(menu, "features_flip", side_effect=lambda *_: hold.wait() and ""), \
+                patch.object(menu, "features_flip",
+                             side_effect=lambda *_, **__: hold.wait() and ""), \
                 patch.object(menu, "blink") as blinked, no_frame_passes():
             screens = run(lambda: menu.show_features(checkout), DOWN + DOWN + b" " + ESC)[1]
             self.assertEqual(blinked.call_args_list, [])

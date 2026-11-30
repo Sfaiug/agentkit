@@ -821,10 +821,12 @@ def blink(cells):
 def held_cells(places, row, *columns):
     """`row`'s cells in `places` -- matrix_key's {line: (row, cells)} -- those of `columns`,
     or all of them where none is named, where the screen up holds them as a click there reads
-    them (terminal.held): [(screen row, first, last)] for `blink`, none of a line off the page."""
+    them (terminal.held): [(screen row, first, last)] for `blink`, none of a line off the page,
+    clipped to the terminal's width."""
+    width = terminal.width()
     cells = {cell for what, cells in places.values() if what == row for cell in cells
-             if not columns or cell[2] in columns}
-    return [(at, first, last) for at in range(1, terminal.height() + 1)
+             if (not columns or cell[2] in columns) and cell[0] <= width}
+    return [(at, first, min(last, width)) for at in range(1, terminal.height() + 1)
             for first, last, column in sorted(cells, key=lambda cell: cell[:2])
             if terminal.held(at, first)[0] == (row, column)]
 
@@ -7160,14 +7162,15 @@ def feature_switchable(rows, feature, column):
     return None if row is None or column == 0 and row.get("you_switchable") is False else row
 
 
-def features_flip(checkout, feature, column):
+def features_flip(checkout, feature, column, *, row=None):
     """One mark flipped by the project's own `set`, and the row it answers with drawn; what to
     say under the rows, or "".  A failed `set` changes no mark and says why in one line, and
     one of a feature asked again before it answered -- from the screen opened again after Esc
     -- is not drawn: the later one is."""
     with _SWITCHES_LOCK:
         entry = _SWITCHES[str(checkout)]
-        row = feature_switchable(entry["rows"], feature, column)
+        if row is None:
+            row = feature_switchable(entry["rows"], feature, column)
     if row is None:
         return ""
     on = not (row.get("everyone") or column == 0 and row.get("you"))
@@ -7246,10 +7249,10 @@ def show_features(checkout, dry_run=False):
         if act in ("left", "right"):
             column = 1 if act == "right" else 0
         elif (act == "space" and here and flip is None
-              and feature_switchable(_SWITCHES[str(checkout)]["rows"], here[1], column)):
+              and (row := feature_switchable(features, here[1], column))):
             flipped = ("mark", here[1], column)
-            flip = Fetch(lambda feature=here[1], column=column:
-                         features_flip(checkout, feature, column))
+            flip = Fetch(lambda feature=here[1], column=column, row=row:
+                         features_flip(checkout, feature, column, row=row))
             blink(held_cells(places, here, column))
 
 

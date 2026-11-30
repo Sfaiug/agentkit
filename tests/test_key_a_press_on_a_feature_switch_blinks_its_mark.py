@@ -18,10 +18,9 @@ import test_key_a_press_that_changes_a_value_flashes as value_flashes
 import test_key_features_screen as features_screen
 
 
-def lit(row, cells):
-    """Whether any cell of `cells` on `row` stands on a background colour."""
-    return any(any(part.startswith("48;") for part in look)
-               for _, look in row[cells.start:cells.stop])
+def background(cell):
+    """`cell`'s background SGR parameter, or None."""
+    return next((part for part in cell[1] if part.startswith("48;")), None)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -61,6 +60,10 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
             was = time.sleep(0.2) or rows
         return rows
 
+    def lit(self, row, cells):
+        """Whether every cell of `cells` on `row` stands off the screen's plain background."""
+        return all(background(cell) != self.plain_bg for cell in row[cells.start:cells.stop])
+
     def past(self, row, cells, hold, move=()):
         """End the blink on `row`, let `hold` go, and wait until the screen matches one opened
         afresh on this home at rest (moved by `move` to the same cell), the mark flipped."""
@@ -71,9 +74,11 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
         fresh = self.opened()
         if move:
             fresh.keys(*move)
-            self.shows(lambda rows: plain(rows[row]).startswith("›") and lit(rows[row], cells),
-                       fresh)
+            self.shows(lambda rows: plain(rows[row]).startswith("›")
+                       and self.lit(rows[row], cells), fresh)
         target = self.settled(fresh)
+        self.assertTrue(all(background(cell) == self.selection
+                            for cell in target[row][cells.start:cells.stop]))
         return self.shows(lambda rows: rows == target)
 
     def test_a_flipped_switch_blinks_its_mark_while_the_set_runs(self):
@@ -86,6 +91,9 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
         everyone = range(head.index("everyone"), head.index("everyone") + len("everyone"))
         dark = next(n for n, row in enumerate(first) if "Dark mode" in plain(row))
         beta = next(n for n, row in enumerate(first) if "Beta search" in plain(row))
+        self.selection = background(first[dark][you.start])
+        self.plain_bg = background(first[dark][everyone.start])
+        self.assertNotEqual(self.selection, self.plain_bg)
 
         hold = self.home.write("acme-features/hold", "")
         self.term.keys("Space")
@@ -96,8 +104,10 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
         self.assertNotEqual(plain(after[dark]), plain(first[dark]))
 
         self.term.keys("Right")
-        self.shows(lambda rows: lit(rows[dark], everyone))
+        self.shows(lambda rows: self.lit(rows[dark], everyone))
         before = self.settled()
+        self.assertTrue(all(background(cell) == self.selection
+                            for cell in before[dark][everyone.start:everyone.stop]))
         hold = self.home.write("acme-features/hold", "")
         col = plain(before[beta]).index("○", everyone.start) + 1
         self.term.type(f"\x1b[<0;{col};{beta + 1}M\x1b[<0;{col};{beta + 1}m")
