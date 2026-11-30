@@ -1004,9 +1004,9 @@ class _Pieces:
         self.spare()
 
     def spare(self):
-        """Once no piece is left for this host to start, the host has those no piece runs on,
-        but the one the suite keeps until it ends (`_GateHold.shed`)."""
-        if self.hold and not self.mine(None):
+        """Once every piece has started none is left to take a turn: the host has those no
+        piece runs on, but the one the suite keeps until it ends (`_GateHold.shed`)."""
+        if self.hold and not self.waiting:
             self.hold.shed()
 
     def done(self, index, back, turn, there):
