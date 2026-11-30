@@ -75,11 +75,6 @@ class ConfigErrorExit(unittest.TestCase):
         cls.addClassCleanup(cls.home.close)
         cls.home.write("task.md", TASK)
         cls.config = cls.home.path / ".agentkit" / "config.toml"
-        # a HOME's first `worker` or `run` makes ak's folders before it reads the config: made
-        # here, so a test run alone finds HOME as one run after another does
-        cls.config.write_text(REFUSED["defaults only"][0])
-        for command in COMMANDS:
-            cls.home.ak(*command)
 
     def refused(self, data, check):
         """Run each command against a config holding `data`, and `check` its stderr once it has
@@ -124,15 +119,19 @@ class ConfigErrorExit(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode")
     def test_a_file_that_cannot_be_read_says_so_in_one_line(self):
         self.config.write_bytes(BASE.encode())
+        before = self.home.tree()
         self.config.chmod(0)
-        self.addCleanup(self.config.chmod, 0o644)
-        for command in COMMANDS:
-            with self.subTest(command=" ".join(command)):
-                done = self.home.ak(*command)
-                self.assertEqual(done.code, 2, done.err)
-                self.assertTrue(done.err.startswith(
-                    f"ak {command[0]}: cannot read {self.config}: "), done.err)
-                self.assertEqual(done.err.count("\n"), 1, done.err)
+        try:
+            for command in COMMANDS:
+                with self.subTest(command=" ".join(command)):
+                    done = self.home.ak(*command)
+                    self.assertEqual(done.code, 2, done.err)
+                    self.assertTrue(done.err.startswith(
+                        f"ak {command[0]}: cannot read {self.config}: "), done.err)
+                    self.assertEqual(done.err.count("\n"), 1, done.err)
+        finally:
+            self.config.chmod(0o644)
+        self.assertEqual(self.home.tree(), before)
 
 
 if __name__ == "__main__":

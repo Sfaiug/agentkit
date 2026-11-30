@@ -970,9 +970,9 @@ def main(argv):
     workspace = Path(opts["--workspace"] or ".").expanduser().resolve()
     if not workspace.is_dir():
         raise config.Error(f"no such workspace: {workspace}")
+    cfg = config.load()
     config.ensure_dirs()
     out = Path(opts["--out"]).expanduser() if opts["--out"] else config.TMP / f"worker-{model_name}-{task.stem}"
-    cfg = config.load()
     try:
         code, _, _, _, _ = turn(cfg, model_name, task.read_text(), workspace, out, opts["--role"],
                                 opts["--session"])
