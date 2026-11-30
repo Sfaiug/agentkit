@@ -162,15 +162,17 @@ def run(screen, *keys, cols=100, rows=40, depth=24):
     """
     read, write = os.pipe()
     os.write(write, keys[0])
-    out = io.StringIO()
+    out, done = io.StringIO(), threading.Event()
 
     def feed():
         for chunk in keys[1:]:
             size = -1
-            while select.select([read], [], [], 0)[0] or size != len(out.getvalue()):
+            while not done.is_set() and (select.select([read], [], [], 0)[0]
+                                         or not size or size != len(out.getvalue())):
                 size = len(out.getvalue())
                 time.sleep(0.15)
-            os.write(write, chunk)
+            if not done.is_set():
+                os.write(write, chunk)
         os.close(write)
     feeder = threading.Thread(target=feed, daemon=True)
     feeder.start()
@@ -184,8 +186,11 @@ def run(screen, *keys, cols=100, rows=40, depth=24):
             patch.object(motion.Clock, "light", lambda clock, now, moves: None), \
             patch.dict(os.environ, {"COLUMNS": str(cols), "LINES": str(rows),
                                     "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}):
-        answer = screen()
-        feeder.join()
+        try:
+            answer = screen()
+        finally:
+            done.set()
+            feeder.join()
     text, screens = out.getvalue(), []
     for end in [match.start() for match in re.finditer(re.escape("\x1b[H"), text)][1:] + [None]:
         screens.append(played(text[:end], rows))
@@ -406,12 +411,14 @@ class Screens(Sandbox):
         self.assertEqual(marked(last, "reverse"), {})
 
     def test_a_limits_step_arrow_lights_alone_on_a_row_with_no_band(self):
-        # a step's arrows are cells a click acts on, so the keys' row stands on no band
-        first = run(lambda: menu.config_limits(self.cfg), ESC)[1][0]
+        # a step's arrows are cells a click acts on, so the keys' row stands on no band;
+        # no_frame_passes + leading b"" sends keys after config_limits' history wait finishes
+        self.stack.enter_context(no_frame_passes())
+        first = run(lambda: menu.config_limits(self.cfg), b"", ESC)[1][0]
         self.assertOneHighlight(first, "Review rounds")
         self.assertEqual(marked(first, "lit"), {})
         arrow = at(first, "◂")
-        last = run(lambda: menu.config_limits(self.cfg), move(*arrow), ESC)[1][-1]
+        last = run(lambda: menu.config_limits(self.cfg), b"", move(*arrow), ESC)[1][-1]
         self.assertOneHighlight(last, "Review rounds")
         self.assertEqual(marked(last, "lit"), {arrow[1]: "◂"})
 

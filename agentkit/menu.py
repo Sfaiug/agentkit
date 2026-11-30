@@ -860,6 +860,7 @@ class Fetch(threading.Thread):
 
 
 LEFT = "reading what each subscription has left"     # what `usage.collect` is waited on for
+RUNS_DID = "reading what your runs did"              # what run history reads are waited on for
 
 
 @contextmanager
@@ -3688,10 +3689,9 @@ def _your_runs(cfg, session, selected, held, providers):
     global _held
     from . import own     # here, not at the top: own imports menu
     marks_read(cfg, session, selected)      # as `c` reads them before a draw: one saved since in
-    if terminal.taken():      # seconds on a home with months of runs, no key read meanwhile
-        terminal.doing("config · your runs · reading what your runs did")
-    runs, _, paid = matrix.counted(cfg)
     title, note, clock = f"config · your runs · {session or NEW_SEATS}", "", motion.Clock(page=True)
+    # back=False: a read left running would go on reading cfg while c changes it
+    runs, _, paid = waited(lambda: matrix.counted(cfg), title, doing=RUNS_DID, back=False)
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
@@ -6715,9 +6715,10 @@ def config_limits(cfg):
     and said again as the value moves: each explanation before its evidence.  ← and → move the
     pointed one a step (limit_step), saved to config.toml at once where config.host_policy takes
     it.  The owner's design of 5 Nov 2026."""
-    ended = history.round_endings()
-    builds, own = history.first_review_sizes()
-    runs, _, paid = matrix.counted(cfg)
+    # back=False: a read left running would go on reading cfg while c changes it
+    ended, (builds, own), (runs, _, paid) = waited(
+        lambda: (history.round_endings(), history.first_review_sizes(), matrix.counted(cfg)),
+        "config · limits", doing=RUNS_DID, back=False)
     # each number's chart and what its runs would have done at `held`; one no run records how
     # it did yet has neither
     evidence = {"review_rounds": lambda held, numbers: (

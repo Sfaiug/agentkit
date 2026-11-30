@@ -8,17 +8,17 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_hover import ESC, RIGHT, Screens, at, menu, run
+from test_hover import ESC, RIGHT, Screens, at, menu, no_frame_passes, run
 
 
 class APressThatChangesNothingBlinksNothing(Screens):
     def test_left_at_first_value_blinks_nothing(self):
         self.cfg["review_rounds"] = 0
-        with patch.object(menu, "blink") as blinked:
-            screens = run(lambda: menu.config_limits(self.cfg), b"\x1b[D", ESC)[1]
+        with patch.object(menu, "blink") as blinked, no_frame_passes():
+            screens = run(lambda: menu.config_limits(self.cfg), b"", b"\x1b[D", ESC)[1]
             self.assertEqual(blinked.call_args_list, [])
             row = at(screens[0], "Review rounds")[1]
-            run(lambda: menu.config_limits(self.cfg), RIGHT, ESC)
+            run(lambda: menu.config_limits(self.cfg), b"", RIGHT, ESC)
         self.assertEqual(blinked.call_count, 1)
         (cells,), _ = blinked.call_args
         self.assertEqual([cell[0] for cell in cells], [row])
