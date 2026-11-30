@@ -98,14 +98,15 @@ def _listed(cfg=None):
 def work(name, cfg=None):
     """The work `name` takes.
 
-    Unwritten marks follow the old switch while config.toml holds it, else what the machine
-    last said it is: Linux without a battery takes turns too; a laptop, a Mac or one not
+    The home (`HERE`) takes the top-level `work` words, or both when none are written.  A listed
+    machine's unwritten marks follow the old switch while config.toml holds it, else what the
+    machine last said it is: Linux without a battery takes turns too; a laptop, a Mac or one not
     answered yet tests alone.  A Mac's probe rules out turns, written or not.
     """
     cfg = (config._read_toml(config.HOME / config.CONFIG_NAME) or {}) if cfg is None else cfg
     config._work_in(cfg)
     if name == HERE:
-        return ["turns", "tests"]
+        return list(cfg["work"]) if "work" in cfg else ["turns", "tests"]
     named = cfg.get("machines")
     table = named.get(name, {}) if isinstance(named, dict) else {}
     try:

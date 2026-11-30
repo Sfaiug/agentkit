@@ -1,6 +1,7 @@
-"""A model turn on a machine marked for turns in config.toml once this host has no room for it
-(`_room_here`), its results back here when it ends. Hidden here: the machine, the busiest taking
-turns (agentkit/helper.py), and the ssh to it; the parcel beside a suite's:
+"""A model turn on a machine marked for turns in config.toml once the home's words lack `turns` or
+this host has no room for it (`_room_here`), its results back here when it ends. Hidden here: the
+machine, the busiest taking turns (agentkit/helper.py), and the ssh to it; the parcel beside a
+suite's:
 the out dir, the checkout's uncommitted paths, ak itself, a HOME of the turn's own, holding a copy
 of its login the adapter lends and the conversation it resumes, and the harness program to run,
 which the machine fetches the first time a turn names it (mac.sh's `fetch`), a new version here
@@ -83,9 +84,10 @@ def inside(argv):
 
 def call(entry, cmd, cwd, out_dir, env, places, session, watch):
     """(exit, killed, session) of the turn `cmd` of the model `entry` on a machine with room, or
-    None: it runs here, as with the switch off, `places`, room here (`_room_here`), no program for
-    it (`_program`), a checkout where a rebase, merge or cherry-pick stopped (`_stopped`), no login
-    to lend, no recipe, no room there, a harness with no `sessions`, or a `session` to resume that
+    None: it runs here, as with the switch off, `places`, room here while the home takes turns
+    (`_room_here`), no program for it (`_program`), a checkout where a rebase, merge or cherry-pick
+    stopped (`_stopped`), no login to lend, no recipe, no room there, a harness with no `sessions`,
+    or a `session` to resume that
     this host does not hold, as here is where a later resume would look for it too.
     `watch(argv, **kwargs)` runs ssh as the worker's watchdog runs a turn, handed
     `machine=away.alias`, into the out dir's events.jsonl and stderr.log, its silence held while a
@@ -97,7 +99,7 @@ def call(entry, cmd, cwd, out_dir, env, places, session, watch):
     try:
         on = any("turns" in machines.work(name) for name in machines.helpers())
         program = (_program(harness) if on and not places and _sessions(harness)
-                   and not _room_here() else None)
+                   and not ("turns" in machines.work(machines.HERE) and _room_here()) else None)
     except config.Error:    # a config.toml mid-edit fails no turn: it runs here
         program = None
     if not program or _stopped(cwd):
