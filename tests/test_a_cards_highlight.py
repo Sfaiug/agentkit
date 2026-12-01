@@ -8,8 +8,8 @@ open; Keep gives the row all its highlight back, glowing as it comes (motion.LAN
 10 Nov 2026: "I want absolute consistency!!!"
 
 Each screen that asks on a clock of its own -- past sessions' `x`, the ak screen's `x` over a
-seat, removing a subscription and a seat's `c` moving its orchestrator (MOVE_ASK) -- runs in this
-process as tests/test_a_card_comes_up.py runs them, on a true-colour terminal that sets no
+seat, removing a subscription and a seat's `c` moving its orchestrator (MOVE_ASK) -- runs in
+this process as tests/test_a_card_comes_up.py runs them, on a true-colour terminal that sets no
 background, in the black theme, and a clock moving only as its waits run
 (tests/test_breathing.py): what each wait had written before it is played onto a grid of cells,
 each with its background.
