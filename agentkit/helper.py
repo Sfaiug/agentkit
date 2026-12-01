@@ -53,7 +53,8 @@ def _remote(alias, verb, *args, **kwargs):
 
 def _line(verb, *args):
     # Every kind of machine is sent every kind's functions, and picks its own by `uname`.
-    script = (TOOLS / "linux.sh").read_text() + (TOOLS / "mac.sh").read_text()
+    script = (machines.PROBE.read_text() + (TOOLS / "linux.sh").read_text()
+              + (TOOLS / "mac.sh").read_text())
     return shlex.join(["bash", "-c", script, "mac.sh", verb, *map(str, args)])
 
 
