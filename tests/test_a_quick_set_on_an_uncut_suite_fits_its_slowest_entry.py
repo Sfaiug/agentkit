@@ -23,16 +23,16 @@ CUT = ': "$AK_SHARD"; sh suite.sh'
 
 
 class UncutQuickSetAllowance(unittest.TestCase):
-    def chosen(self, line, piece):
+    def chosen(self, line, piece, times=TIMES):
         with tempfile.TemporaryDirectory(prefix="ak-uncut-") as tmp:
             wt = Path(tmp)
             (wt / "t").mkdir()
-            for name in TIMES:
+            for name in times:
                 (wt / name).write_text("true\n")
             lp = SimpleNamespace(wt=wt, state={"repo": "/acme", "worktree": str(wt)},
                                  scratch=False, upstream="origin/main", base_sha="base")
             with (patch.object(gitcall, "declared_suite", return_value=line),
-                  patch.object(suite_times, "handed", return_value=json.dumps(TIMES)),
+                  patch.object(suite_times, "handed", return_value=json.dumps(times)),
                   patch.object(suite_times, "origins", return_value={}),
                   patch.object(history, "test_audit", return_value=(REDS, piece, 1)),
                   patch.object(gitcall, "git", return_value="tree"),
@@ -44,6 +44,9 @@ class UncutQuickSetAllowance(unittest.TestCase):
         self.assertEqual(self.chosen(UNCUT, None), (UNCUT, ["t/a.sh", "t/c.sh"]))
         self.assertEqual(self.chosen(UNCUT, 1000), (UNCUT, ["t/a.sh", "t/c.sh"]))
         self.assertEqual(self.chosen(CUT, None), (CUT, ["t/a.sh", "t/c.sh"]))
+        decimal = {"t/a.sh": 10.1, "t/b.sh": 40.3, "t/c.sh": 30.2}
+        self.assertEqual(self.chosen(UNCUT, None, decimal), (UNCUT, ["t/a.sh", "t/c.sh"]))
+        self.assertEqual(self.chosen(CUT, None, decimal), (CUT, ["t/a.sh", "t/c.sh"]))
 
     def test_a_cut_suite_with_a_landing_piece_keeps_its_piece_allowance(self):
         self.assertEqual(self.chosen(CUT, 1000), (CUT, ["t/a.sh", "t/b.sh", "t/c.sh"]))
