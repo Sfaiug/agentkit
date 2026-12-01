@@ -93,21 +93,30 @@ class MotionEveryFontCarries(unittest.TestCase):
 
     def halved(self, name, empty):
         """Space on `name`, its mark read half way while the clock stands: `■` in `empty`, its
-        open one's ink.  A press that blinks the line first (menu.blink) holds its characters as
-        drawn on the accent its `›` is drawn in until the clock moves: that alone moves the clock
-        past the blink; any other line, the highlight settling under the key among them, is
-        waited past."""
+        open one's ink, never on the blink's accent.  A press that blinks the line first
+        (menu.blink) holds its characters as drawn, every cell on the accent its `›` is drawn in,
+        until the clock moves: that alone moves the clock past the blink; any other line, a
+        partial accent or the highlight settling under the key among them, is waited past."""
         drawn, deadline = self.line(self.term.screen(colours=True), name), time.monotonic() + 30
         accent = next((f"48{part[2:]}" for part in drawn[0][1] if part.startswith("38;")), None)
-        self.term.keys("Space")
-        while marked(highlighted(screen := self.term.screen(colours=True), name)) != (empty, "■"):
+
+        def is_half(screen):
             line = self.line(screen, name)
-            if line and accent in line[0][1] and aklooks.plain(line) == aklooks.plain(drawn):
+            return (bool(line) and all(accent not in look for _, look in line)
+                    and marked(highlighted(screen, name)) == (empty, "■"))
+
+        self.term.keys("Space")
+        while not is_half(screen := self.term.screen(colours=True)):
+            line = self.line(screen, name)
+            if (line and all(accent in look for _, look in line)
+                    and aklooks.plain(line) == aklooks.plain(drawn)):
                 self.at(self.now + 10)
-                break
+                while not is_half(self.term.screen(colours=True)):
+                    assert time.monotonic() < deadline, f"{name}'s mark never halved after its blink"
+                    time.sleep(0.05)
+                return
             assert time.monotonic() < deadline, f"{name}'s line never blinked nor halved"
             time.sleep(0.05)
-        self.shows(name, lambda ink, mark: (ink, mark) == (empty, "■"))
 
     def line(self, screen, name):
         """The highlighted line of the model `name`, as aklooks.looks reads `screen`, or None."""
