@@ -281,9 +281,13 @@ elif [ "$SANDBOX" = 0 ]; then
         sudo -E apt-get install -y "$pkg" || note "no $pkg package here; install it yourself"
       done
     fi
-    # a distribution whose python3 is older than 3.11 usually ships a newer one under its own name
+    # a distribution whose python3 is older than 3.11 usually ships a newer one under its own name;
+    # apt-get reads a name no package has as a pattern (on Ubuntu 20.04 python3.12 installs
+    # PostgreSQL 12), so it is asked only for a name apt lists; grep without -q reads all of
+    # apt-cache's output, or pipefail could take apt-cache's SIGPIPE for "not listed".
     if ! py_ok; then
       for newer in python3.13 python3.12 python3.11; do
+        apt-cache pkgnames "$newer" 2>/dev/null | grep -Fx -- "$newer" >/dev/null || continue
         sudo -E apt-get install -y "$newer" && break
       done || true
     fi
