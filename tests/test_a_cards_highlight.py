@@ -8,7 +8,7 @@ open; Keep gives the row all its highlight back, glowing as it comes (motion.LAN
 10 Nov 2026: "I want absolute consistency!!!"
 
 Each screen that asks on a clock of its own -- past sessions' `x`, the ak screen's `x` over a
-seat, config's Apply, removing a subscription and the models screen's Restart -- runs in this
+seat, removing a subscription and a seat's `c` moving its orchestrator (MOVE_ASK) -- runs in this
 process as tests/test_a_card_comes_up.py runs them, on a true-colour terminal that sets no
 background, in the black theme, and a clock moving only as its waits run
 (tests/test_breathing.py): what each wait had written before it is played onto a grid of cells,
@@ -153,15 +153,26 @@ class CardsHighlight(test_breathing.MainScreen):
                 self.assertEqual(menu.loop(self.cfg, dry_run=True, overlay=True), 0)
         return self.answered([Key("char", "x"), *script, Key("esc"), ""], run)
 
-    def apply(self, *script, first=()):
-        """`a` on a fresh window's `c`, its first model highlighted, after the keys `first`,
-        then `script` on its card."""
-        records = dict.fromkeys(self.words, {"orchestrator": "another"})
-        with patch.object(config, "session_records", return_value=records), \
-                patch.object(orch, "switch_lines", return_value=None):
-            return self.answered([*first, Key("char", "a"), *script], lambda: menu.config_matrix(
-                self.cfg, Mock(), "abc1234", None, copy.deepcopy(self.cfg["defaults"]), {},
-                fresh=True))
+    def move(self, *script, first=(), by=Key("space")):
+        """`by`, Space with the keys on the first model's orchestrator mark, on fix-api's own
+        `c`, the seat on the last model, after the keys `first`, then `script` on the card
+        asking whether to restart it on that first model (MOVE_ASK), which keeps it there."""
+        last = list(self.cfg["models"])[-1]
+        config.save_session(self.cfg, "fix-api", last, [last], {"cwd": "/", "created": 0})
+
+        def switch(*_a, asked, **_kw):
+            asked(False)
+        with patch.object(orch, "switch_orchestrator", switch):
+            return self.answered([*first, by, *script], lambda: menu.config_matrix(
+                self.cfg, Mock(), "abc1234", "fix-api", config.load_session(self.cfg, "fix-api"),
+                {}))
+
+    def mark(self):
+        """The screen the keys move the seat from, and the row and the columns of its lit cells:
+        the first model's orchestrator mark."""
+        before = next(grid for _, grid, key in self.move() if key == Key("space"))
+        ((row, cells),) = [(row, before.backs(row)) for row in before.rows if before.backs(row)]
+        return before, row, cells
 
     def remove(self, *script):
         """`− remove` under Claude II: `script` on its card, the page's own."""
@@ -220,7 +231,7 @@ class CardsHighlight(test_breathing.MainScreen):
         for case, (run, answer, row) in {
                 "past sessions": (self.past, "Remove", ["1", "fix-api-1"]),
                 "the ak screen": (self.ak, "Stop", ["1", "fix-api"]),
-                "config": (self.apply, menu.APPLY_ANSWER, model.split()),
+                "config": (self.move, "Restart", model.split()),
                 "a subscription": (self.remove, "Remove", None)}.items():     # the page's own: no row
             with self.subTest(case):
                 shown = run(*frames, Key("enter"), *frames * 2)
@@ -273,7 +284,7 @@ class CardsHighlight(test_breathing.MainScreen):
     def test_the_pointer_moved_onto_an_answer_leaves_the_fade_as_it_goes(self):
         for case, (run, answer) in {"past sessions": (self.past, "Remove"),
                                     "the ak screen": (self.ak, "Stop"),
-                                    "config": (self.apply, menu.APPLY_ANSWER)}.items():
+                                    "config": (self.move, "Restart")}.items():
             with self.subTest(case):
                 (row,) = next(grid for _, grid, _ in run() if grid.find("✓ Keep")).find(
                     f"× {answer}")
@@ -289,19 +300,21 @@ class CardsHighlight(test_breathing.MainScreen):
                                   for when, _, _ in (moved[0], moved[-1])], [True, False])
 
     def test_a_meter_the_keys_were_on_fades_under_configs_card(self):
-        # ↑ past the first model, and the frames its meter's highlight takes to come
-        shown = self.apply(*[None] * 6, first=[Key("up"), *[None] * 6])
-        up, _ = self.asks(shown, menu.APPLY_ANSWER, True)
+        # ↑ past the first model, and the frames its meter's highlight takes to come; then a
+        # click on that model's orchestrator mark
+        _, row, cells = self.mark()
+        shown = self.move(*[None] * 6, first=[Key("up"), *[None] * 6],
+                          by=Key("click", row=row, col=min(cells)))
+        up, _ = self.asks(shown, "Restart", True)
         self.assertEqual(shown[up - 1][1].marks(), [])      # a cell over the page, no row's
 
     def test_the_pointer_on_a_mark_under_configs_card_lights_nothing(self):
         # a mark is a cell the pointer lights on `c` (terminal.lit): the next model's, under the
         # one the keys were on, once that one has faded
-        before = next(grid for _, grid, key in self.apply() if key == Key("char", "a"))
-        ((row, cells),) = [(row, before.backs(row)) for row in before.rows if before.backs(row)]
+        before, row, cells = self.mark()
         self.assertIn(before.text(row + 1)[min(cells) - 1:max(cells)].strip(), ("○", "●"))
-        shown = self.apply(*[None] * 5, Key("point", row=row + 1, col=min(cells)), *[None] * 6)
-        _, read = self.asks(shown, menu.APPLY_ANSWER, True)
+        shown = self.move(*[None] * 5, Key("point", row=row + 1, col=min(cells)), *[None] * 6)
+        _, read = self.asks(shown, "Restart", True)
         asked = [grid for _, grid, _ in shown[read + 1:] if grid.find("✓ Keep")]
         self.assertGreater(len(asked), 6)
         lit = [[at for at in grid.rows if grid.backs(at) and at not in grid.find("✓ Keep")]
