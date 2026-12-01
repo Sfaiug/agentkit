@@ -58,7 +58,8 @@ from .harness import LIMITED, SPENT, entries, load as harness_load, says
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import LIVE, WATCH, facts as hook_facts, held_work, state as hook_state
 
-INBOX_WARMUP = 10       # seconds a seat that was just started gets before it is typed into
+INBOX_WARMUP = 10       # seconds a seat just started gets before it is typed into; `continue_turns`
+                        # waits at most this long, going on once its prompt holds empty for SENT_POLL
 # what a seat reopened after its process died mid-turn is told, in a run's mid-turn words
 MIDTURN_LINE = ("Your process was ended, not by you, in the middle of a turn. "
                 "Continue that turn and finish it; do not start over.")
@@ -807,13 +808,60 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None)
     marks a move to another account, whose line the same tick types.
 
     Where its harness took the line as its first prompt (`orch.takes_line`, or `launched`
-    when given) the mark only waits for that prompt; elsewhere the tick types it once the TUI
-    is listening.
+    when given) the mark only waits for that prompt; elsewhere the tick types it once the
+    screen has read at its prompt with an empty composer for half a second (`INBOX_WARMUP`
+    at most).
     """
     took = orch.takes_line(harness) if launched is None else bool(launched)
     seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "name": name, "line": line,
                               **({"launched": True} if took else {}),
                               **({"account": True} if account else {})})
+
+
+def _wait_prompt(session, harness, wait):
+    """Wait up to `wait` seconds for `session` to read at its prompt with an empty composer
+    for half a second (SENT_POLL), polling at SENT_POLL."""
+    # Go on once the prompt holds empty for half a second rather than sleeping the full
+    # INBOX_WARMUP while the harness sits waiting.  Measured on installed ak (2ddb06785),
+    # 1 Dec 2026, on the two harnesses whose move types the line: the first read at its prompt
+    # with an empty composer at 1.5 s, was typed at 9.9 s and asked the second login at 10.9 s
+    # (the other at 9.8 s); waiting half a second at an empty prompt typed it at 2.4 s and
+    # asked the second login at 5.7 s (the other at 3.6 s), every line landing once.  The
+    # owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
+    # This should happen as fast as possible."; 26 Nov 2026: "All should work the same way
+    # with ak."
+    left, ready_for, last = wait, None, time.monotonic()
+
+    def advance(slept=0.0):
+        nonlocal left, ready_for, last
+        now = time.monotonic()
+        # Count faked sleeps too so a test stubbing `time.sleep` is not held for real time.
+        dt = max(slept, now - last)
+        last, left = now, left - dt
+        if ready_for is not None:
+            ready_for += dt
+
+    while left > 0:
+        try:
+            pane = ((pane_capture(session, timeout=left) if pane_text is _PANE_TEXT
+                     else pane_text(session)) or "") if harness else ""
+            ready = bool(harness and screen_state(harness, pane)[0] == "at_prompt"
+                         and composer_draft(harness, pane) == "")
+        except (config.Error, OSError):
+            ready = False
+        advance()
+        if ready:
+            if ready_for is None:
+                ready_for = 0.0
+            elif ready_for >= SENT_POLL:
+                return
+        else:
+            ready_for = None
+        if left <= 0:
+            return
+        step = min(SENT_POLL, left)
+        time.sleep(step)
+        advance(step)
 
 
 def prompted_at(name):
@@ -868,7 +916,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
         elif session and not session.get("exited"):
             wait = at + INBOX_WARMUP - time.time()
             if wait > 0:
-                time.sleep(min(wait, INBOX_WARMUP))   # the TUI has to be listening first
+                _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
             harness, found = look_at(session, cfg=cfg)
             if accounts and found.get("state") in ("draft", "asking"):
                 continue
@@ -1495,6 +1543,9 @@ def pinned(session):
 def pane_text(session):
     """The whole pane: output above the tail must reset the quiet clock too."""
     return pane_capture(session) or ""
+
+
+_PANE_TEXT = pane_text
 
 
 def pane_capture(session, *, timeout=None):
