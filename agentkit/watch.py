@@ -3144,6 +3144,19 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
         time.sleep(0.05)
     if hook_state(harness, hook_facts(name))[1] in failed:
         settle_account(cfg, session, note, records)
+        # A harness whose resume takes no first prompt leaves an account move's mark without
+        # `launched` for the tick's `switched turns` (`continue_turns`); a look that moved it
+        # would otherwise wait up to three minutes for cron's tick.  Measured on the installed ak,
+        # 30 Nov 2026, a real 1.4.25 seat with two logins and a loopback server refusing the
+        # first: the look parked it and moved the seat 0.25 s later; no line was typed in the
+        # 60 s after, no tick having been started.  The owner, 19 Nov 2026: "Obvisouly the account
+        # should switch if another has usage remaining. This should happen as fast as possible.";
+        # of every harness, 26 Nov 2026: "All should work the same way with ak."  Ask for the seat
+        # and start a tick so the tick stays the only process that types into a seat.
+        mark = seat_read(name).get("midturn")
+        if isinstance(mark, dict) and mark.get("account") and not mark.get("launched"):
+            seat_pass.ask(name)
+            start_tick()
     # A limit menu drawn once another event's fact replaced the failed turn's stood until the
     # tick's pass, three minutes at most, the seat `needs you` (measured 22 Nov 2026).  The owner,
     # 19 Nov: "Should always pick stop and wait for limit to reset"; asked whether ak should check
