@@ -31,7 +31,7 @@ import sys
 import time
 import uuid
 
-from .akbin import LOG
+from .akbin import LOG, SOCKET
 from .akterm import Terminal
 
 
@@ -44,9 +44,17 @@ class Shims:
         # The launch runs on a server given to it alone: what its seat's open and stop start in
         # the background (`ak orch front`, `ak orch ended`, `ak seat-look`) may call tmux after
         # this returns, and one that met the Home's server, new and still empty, would make it
-        # exit (`server exited unexpectedly`).
+        # exit (`server exited unexpectedly`).  Its tmux is the Home's, held to that server by
+        # the path tmux gives a seat's pane, as the Home's is to its own.
         server = f"launch-{uuid.uuid4().hex[:8]}"
-        launch = {"AGENTKIT_TMUX_SOCKET": server}
+        sockets = home.tmux_dir / f"tmux-{os.getuid()}"
+        held = home.root / server
+        held.mkdir()
+        home_tmux = (home.bin / "tmux").read_text()
+        (held / "tmux").write_text(home_tmux.replace(str(sockets / SOCKET), str(sockets / server)))
+        (held / "tmux").chmod(0o755)
+        launch = {"AGENTKIT_TMUX_SOCKET": server,
+                  "PATH": os.pathsep.join([str(held), home.env["PATH"]])}
         term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus", env=launch)
         deadline = time.monotonic() + 60
         # a seat is open once the person's terminal is in it, or the launch has ended

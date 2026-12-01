@@ -58,8 +58,9 @@ class Installed(unittest.TestCase):
 class LaunchServer(unittest.TestCase):
     def test_what_the_launch_leaves_running_never_reaches_the_homes_server(self):
         # What the launch started in the background may call tmux once Shims returns, by a
-        # server the launch's own calls named; a command's own `-L` or `-S` (select-pane's,
-        # capture-pane's) names no server there is, and lists nothing.
+        # server the launch's own calls named, asked here through the Home's tmux, which takes no
+        # path but its own server's; a command's own `-L` or `-S` (select-pane's, capture-pane's)
+        # names no server there is, and lists nothing.
         home = Home(tmux_log=True)
         self.addCleanup(home.close)
         Shims(home)
@@ -68,7 +69,7 @@ class LaunchServer(unittest.TestCase):
                  if pair[0] in ("-L", "-S")}
         self.assertTrue(named)
         for server in named:
-            listed = home.run(REAL_TMUX, *server, "list-sessions", "-F", "#S")
+            listed = home.run("tmux", *server, "list-sessions", "-F", "#S")
             self.assertNotIn("acme", listed.out.splitlines(), server)
 
 
