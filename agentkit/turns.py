@@ -540,7 +540,7 @@ TRY_AGAIN_NAMED = re.compile(TRY_AGAIN_LEAD + r"([A-Za-z]{3,9})\.?\s+(\d{1,2})"
 
 
 TRY_AGAIN_IN = re.compile(
-    r"\bresets in (?=[0-9])(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?\.(?=\s|$)", re.I)
+    r"(?ai:resets in (?=[0-9])(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?\.)(?=\s|$)")
 
 
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
@@ -907,7 +907,8 @@ def _try_again_in(said):
     if not match:
         return None
     try:
-        hours, minutes, seconds = (int(part) if part else 0 for part in match.groups())
+        hours, minutes, seconds = (int(part.lstrip("0") or "0") if part else 0
+                                   for part in match.groups())
         span = hours * 3600 + minutes * 60 + seconds
         if not span:
             return None
@@ -920,14 +921,14 @@ def _try_again_in(said):
 
 def try_again_at(said):
     """The moment a refusal named as the one to come back at, as an epoch, or None."""
-    said = terminal.ANSI.sub("", said)
-    match = TRY_AGAIN_ISO.search(said)
+    clean = terminal.ANSI.sub("", said)
+    match = TRY_AGAIN_ISO.search(clean)
     if match:
         try:
             return datetime.fromisoformat(match.group(1).replace("Z", "+00:00")).timestamp()
         except ValueError:
             return None
-    match = TRY_AGAIN_NAMED.search(said)
+    match = TRY_AGAIN_NAMED.search(clean)
     if not match:
         return _try_again_in(said)
     month, day, year, hour, minute, half = match.groups()

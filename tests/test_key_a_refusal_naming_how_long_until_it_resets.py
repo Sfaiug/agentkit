@@ -16,8 +16,7 @@ from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import FIXTURES, Seat
 
 REFUSAL = "Individual quota reached. Please upgrade your subscription to increase your limits."
-THIRTY_HOURS = 30 * 3600
-AT = 1796120000.0
+THIRTY_HOURS, AT = 30 * 3600, 1796120000.0
 ISO_MOMENT = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc).timestamp()
 
 
@@ -59,22 +58,21 @@ class ARefusalNamingHowLongUntilItResets(unittest.TestCase):
 
 class TryAgainAtLength(unittest.TestCase):
     def test_exact_shape_and_boundaries(self):
+        zeros = "0" * 4300
         cases = [
             (f"{REFUSAL} Resets in 51m38s.", AT + 51 * 60 + 38),
             ("\u2026 Resets in 8m16s.", AT + 8 * 60 + 16),
-            ("Resets in 2h5m0s.", AT + 2 * 3600 + 5 * 60),
-            ("Resets in 45s.", AT + 45),
+            ("Resets in 2h5m0s.", AT + 2 * 3600 + 5 * 60), ("Resets in 45s.", AT + 45),
             ("Resets in 3h.", AT + 3 * 3600),
             ("RESETS IN 0002H05M01S.", AT + 2 * 3600 + 5 * 60 + 1),
             ("Resets in 2h. 5m more.", AT + 2 * 3600),
-            ("Resets in 5m0s. Resets in 10m0s.", AT + 5 * 60),
-            ("Resets in 45s: later.", None),
-            ("Resets in 2h 5m.", None),
-            ("resets in 2 hours.", None),
-            ("Resets in 1.5s.", None),
-            ("Resets in 0s.", None),
-            ("Resets in 0m0s.", None),
-            (f"Resets in {'9' * 400}h.", None),
+            ("quotaResets in 45s. Resets in 500s.", AT + 45),
+            (f"Resets in {zeros}1h.", AT + 3600), (f"Resets in {zeros}0h1m.", AT + 60),
+            ("Resets in 45s: later.", None), ("Resets in 2h 5m.", None),
+            ("resets in 2 hours.", None), ("Resets in 1.5s.", None),
+            ("Resets in 0s.", None), ("Resets in 0m0s.", None),
+            ("Resets \u0130N 45s.", None), ("Resets in 4\x1b[1C5s.", None),
+            ("Resets in 45s.\x1b[1C later", None), (f"Resets in {'9' * 400}h.", None),
             ("Resets in 999999999999h.", None),
             ("Usage resets at 2026-12-01T10:00:00Z. Resets in 5m0s.", ISO_MOMENT),
         ]
