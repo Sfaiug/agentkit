@@ -446,7 +446,11 @@ def declared_suite(wt, target=None, *, ref=None):
 
 
 def is_suite(cmd, suite):
-    """Whether `cmd` is the declared `tests:` suite, edge whitespace aside."""
+    """Whether `cmd` is the declared `tests:` suite, edge whitespace aside.
+
+    A command worded otherwise is a check even where it runs the same tests: its words cannot
+    say what it runs, and the owner chose to leave that case (30 Nov 2026, "Leave it").
+    """
     return bool(suite and suite.strip()) and cmd.strip() == suite.strip()
 
 
