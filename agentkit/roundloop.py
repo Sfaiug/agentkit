@@ -1129,6 +1129,11 @@ def execute(lp, role, text, name):
         # the loop off once the turn had closed (`continuation`) -- records what the executor
         # ran at, not the config since
         lp.state["executor_effort"] = config.worker_effort(lp.cfg, model, "executor")
+        # Clear a resume handover's mark before the harness runs, so a replacement that may have
+        # written is always a writer (`staffing.head_writers`), even if this turn is cut short.
+        history = lp.state.get("executor_history")
+        if history and isinstance(history[-1], dict):
+            history[-1].pop("unwritten", None)
         lp.save()
         try:
             code, summary, lp.exec_sid, dead = turns.call_retrying(lp.cfg, lp.executor, body, lp.wt,

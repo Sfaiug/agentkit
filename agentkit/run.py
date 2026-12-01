@@ -38,8 +38,8 @@ from .roundloop import (Loop, check_fix_on_tip, note, pin_checkout, pinned_head,
 from .handback import (announce, announce_safely, clear_delivery, join_session_project,
     launch_line, printed_at_launch, reap, record_result, redress_seat, settle_delivered_line, stamp_origin,
     start_followups, task_project, write_result)
-from .staffing import (barred_refusal, best_pair, collect_usage, handed_from, head_writers,
-    note_handover, pick_models, ready_order, refuse_outside_group,
+from .staffing import (barred_refusal, best_pair, better_reviewer, collect_usage, handed_from,
+    head_writers, note_handover, pick_models, ready_order, refuse_outside_group,
     refuse_unready, replace_reviewer, resume_models, reviewer_order, run_refusal, run_workers,
     refusal_backoff, same_model, started_round)
 from .transitions import (change_budget, change_on, replacement_refusal,
@@ -409,13 +409,28 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                 log(f"saved executor {saved} cannot run: {why or gone}")
                 handed = saved
                 note_handover(state, handed, "ran dry" if spent else gone,
-                              started_round(run_dir, state), to=executor, reason="dry")
+                              started_round(run_dir, state), to=executor, reason="dry",
+                              unwritten=True)
                 log(f"handing executor to {executor}: {handed} "
                     + ("ran dry" if spent else gone))
-            else:
-                reason = "self-review" if same_model(cfg, executor, reviewer) else "own-lab"
-                if reviewer is not None and (reason == "self-review"
-                                             or not state.get("executor_history")):
+            elif reviewer is not None:
+                answered = bool(state.get("review_pending"))
+                if not answered:
+                    try:
+                        nxt = len(state.get("round_summaries") or []) + 1
+                        rd = Path(run_dir) / f"round-{nxt}"
+                        answered = round_continuation(state, rd) in ("reviewer", "done-when")
+                    except (OSError, ValueError, TypeError, AttributeError):
+                        answered = False
+                writers = head_writers(state)
+                try:
+                    as_launched = config.as_launched(cfg, state)
+                except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
+                    as_launched = cfg
+                is_self = (any(same_model(as_launched, wrote, reviewer) for wrote in writers)
+                           if answered else same_model(cfg, executor, reviewer))
+                reason = "self-review" if is_self else "own-lab"
+                if reason == "self-review" or not state.get("executor_history"):
                     # A saved self-review, or the launch's pair, steps aside when a better pair
                     # is ready: its own model, then its own lab, reviews only as the last
                     # choice (the owner, 18 and 22 Nov 2026).  A pair a handover left stays:
@@ -424,20 +439,10 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                     # asked whether to leave that pair of one lab where a pair of two could run
                     # again, after three builds that stepped it aside failed review: "Leave it".
                     # Once the round has no builder turn left to run (`reviewer`, `done-when`,
-                    # or a saved `review_pending`), only the reviewer moves: the work is
-                    # already its author's, and handing it over would record the review
-                    # against a model that never ran it.
-                    answered = bool(state.get("review_pending"))
-                    if not answered:
-                        try:
-                            nxt = len(state.get("round_summaries") or []) + 1
-                            rd = Path(run_dir) / f"round-{nxt}"
-                            answered = round_continuation(state, rd) in ("reviewer", "done-when")
-                        except (OSError, ValueError, TypeError, AttributeError):
-                            answered = False
+                    # or a saved `review_pending`), only the reviewer moves, weighed against
+                    # `head_writers` alone so an unwritten replacement executor neither looks
+                    # like a self-review nor demotes a reviewer of its lab.
                     try:
-                        as_launched = config.as_launched(cfg, state)
-                        writers = head_writers(state)
                         review_list = reviewers if reviewers is not None else workers
                         failed = ((state.get("review_pending") or {}).get("failed") or ()
                                   if answered else ())
@@ -447,13 +452,16 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                                          quiet=True) if failed else [])
                             or ready_order(as_launched, providers, review_list, role="reviewer",
                                            repo=repo, writers=writers, quiet=True))
-                        exec_order = ([executor] if answered else
-                                      ready_order(as_launched, providers, workers, None,
-                                                  repo=repo, reviewers=reviewers,
-                                                  writers=writers, reviewed_by=review_order,
-                                                  quiet=True, skip=backoff))
-                        better = best_pair(as_launched, exec_order, review_order,
-                                           writers=writers, than=(executor, reviewer))
+                        if answered:
+                            picked = better_reviewer(as_launched, review_order, writers, reviewer)
+                            better = (executor, picked) if picked is not None else None
+                        else:
+                            exec_order = ready_order(as_launched, providers, workers, None,
+                                                     repo=repo, reviewers=reviewers,
+                                                     writers=writers, reviewed_by=review_order,
+                                                     quiet=True, skip=backoff)
+                            better = best_pair(as_launched, exec_order, review_order,
+                                               writers=writers, than=(executor, reviewer))
                     except (config.Error, OSError, ValueError, KeyError, TypeError,
                             AttributeError):
                         better = None
@@ -463,7 +471,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                             executor, reviewer = better
                             note_handover(state, handed, reason,
                                           started_round(run_dir, state), to=executor,
-                                          reason=reason)
+                                          reason=reason, unwritten=True)
                             log(f"handing executor to {executor}: {handed} was to "
                                 + ("review its own work" if reason == "self-review"
                                    else "be reviewed by its own lab"))
