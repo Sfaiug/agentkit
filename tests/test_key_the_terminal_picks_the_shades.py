@@ -30,6 +30,9 @@ CONFIG, RUN = ".agentkit/config.toml", "20261120-0900-fix-api"
 # the accent, `working`'s chip (on-accent on the accent) and `done`'s success: 0067c6, 007935
 WHITE = ("38;2;0;103;198", {"38;2;255;255;255", "48;2;0;103;198"}, "38;2;0;121;53")
 BLACK = ("38;2;77;163;255", {"38;2;0;0;0", "48;2;77;163;255"}, "38;2;51;182;95")
+# the terminal's answer to what its background is, as it shows once nothing reads it: its
+# terminal echoes it, `^[]11;rgb:ffff/ffff/ffff^[\`, where a shell prompt would get it
+ANSWER = "]11;"
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -66,13 +69,17 @@ class TheTerminalPicksTheShades(unittest.TestCase):
             WHITE[0], BLACK[0]}, {theme[0]}), {theme[0]})
 
     def assert_others(self, theme, background=None):
-        """A seat's bar at its next draw and `ak run status`, on that background, are in `theme`."""
+        """A seat's bar at its next draw and `ak run status`, on that background, are in `theme`,
+        and neither leaves the terminal's answer on the screen it is left from."""
         bar = self.open("orch", "acme", background=background)
         done = self.home.ak("orch", "why", "acme")      # a look at the seat dresses its bar
         self.assertEqual(done.code, 0, done.err)
         chip = lambda: next((set(look([line], "● working")) - ATTRIBUTES for line in looks(
             bar.screen(colours=True).rstrip("\n"))[-2:] if "● working" in plain(line)), None)
         self.assertEqual(self.wait(chip, theme[1]), theme[1], bar.screen())
+        done = self.home.tmux("detach-client", "-s", "=acme")     # back on the person's own screen
+        self.assertEqual(done.code, 0, done.err)
+        self.assertEqual(bar.exit_code(), 0, bar.screen())
         self.home.write(f".agentkit/runs/{RUN}/run.json", {      # a menu would sweep it first
             "run_id": RUN, "title": "Fix the API", "executor": "opus", "reviewer": "astra",
             "state": "pass", "merged": True, "rounds": 2, "round_summaries": [{}, {}],
@@ -84,6 +91,8 @@ class TheTerminalPicksTheShades(unittest.TestCase):
         finally:
             shutil.rmtree(self.home.path / ".agentkit/runs" / RUN)
         self.assertEqual(shown, {theme[2]})
+        for term in (bar, listing):
+            self.assertNotIn(ANSWER, term.screen())
 
     def test_a_c_shows_no_theme_row(self):
         menu = self.open()
