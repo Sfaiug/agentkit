@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
+sys.path[:0] = [str(REPO), str(REPO / "tests")]
 from fixtures.sandbox import account_home
 from agentkit import config, gate, gitcall, host, prompts, turns
 from agentkit import record as run_record
@@ -294,6 +294,52 @@ class FlakyRerun(unittest.TestCase):
         ok, text = gate.run_done_when(["exit 7"], self.root, self.run_dir / "donewhen.log", set(),
                                       limit=30, absent=["gone"])
         self.assertIs(ok, False, text)
+
+    def test_a_red_chosen_go_runs_again_just_the_tests_it_named_failed(self):
+        # A red chosen go hands its second go only the handed tests (or parts of them) it named
+        # failed; naming none of them, or running without `chosen`, hands the whole set again.
+        q = shlex.quote
+        for failed, chosen, second in (("a", True, ["a"]), ("b::case", True, ["b::case"]),
+                                       ("b#block", True, ["b#block"]), ("", True, ["a", "b"]),
+                                       ("c", True, ["a", "b"]), ("a", False, ["a", "b"])):
+            with self.subTest(failed=failed, chosen=chosen):
+                seen, goes = self.root / "seen", self.root / "goes.txt"
+                seen.unlink(missing_ok=True)
+                goes.write_text("")
+                label = failed or "unknown"
+                (self.root / "suite.sh").write_text(
+                    f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n'
+                    'cp "$AK_ONLY" "$AK_RAN"\n'
+                    f'if test ! -f {q(str(seen))}; then\n'
+                    f'  touch {q(str(seen))}\n'
+                    + (f'  echo {q(failed)} >"$AK_FAILED"\n' if failed else "")
+                    + f'  echo "FAIL: {label}"\n  exit 1\nfi\n')
+                flaky = []
+                ok, text = gate.run_done_when(["exec bash suite.sh"], self.root,
+                                              self.run_dir / "donewhen.log", set(), limit=30,
+                                              run_dir=self.run_dir, shard="1/1", only=["a", "b"],
+                                              flaky=flaky, chosen=chosen)
+                self.assertEqual([line.split() for line in goes.read_text().splitlines()],
+                                 [["a", "b"], second])
+                self.assertTrue(ok, text)
+                self.assertEqual(flaky, [failed] if failed else [])
+                _, excerpt = self.evidence(text, "exec bash suite.sh")
+                self.assertIn(f"FAIL: {label}", excerpt)
+        # Failing again on the narrowed second go decides the check red with no flaky record.
+        goes.write_text("")
+        (self.root / "suite.sh").write_text(
+            f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n'
+            'cp "$AK_ONLY" "$AK_RAN"; echo a >"$AK_FAILED"; exit 1\n')
+        flaky = []
+        ok, text = gate.run_done_when(["exec bash suite.sh"], self.root,
+                                      self.run_dir / "donewhen.log", set(), limit=30,
+                                      run_dir=self.run_dir, shard="1/1", only=["a", "b"],
+                                      flaky=flaky, chosen=True)
+        self.assertFalse(ok, text)
+        self.assertEqual([line.split() for line in goes.read_text().splitlines()],
+                         [["a", "b"], ["a"]])
+        self.assertEqual(flaky, [])
+        self.assertNotIn("flaky:", text)
 
 
 if __name__ == "__main__":

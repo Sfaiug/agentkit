@@ -2772,7 +2772,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     its file exists and no change fixes one its file lost; where that leaves none, no re-run goes,
     as a go of none would end green on nothing: the first go's red row stands, and where it passed
     all else its tree holds (`passes_what_it_holds`), which is none, the go is neither pass nor
-    fail, the list answering None where nothing else failed.  Its `flaky:`
+    fail, the list answering None where nothing else failed.  Otherwise, where the first go was not
+    killed and named failed tests (`AK_FAILED`) that are among those left or a part of one
+    (`<test>::...` or `<test>#...`), the re-run is handed just those, as named.  Its `flaky:`
     record names what the first go lacked, and no lacked part is a flaky test: a first go that
     named no other failure and passed all else its tree holds (`passes_what_it_holds`) leaves
     none, as a follow-up could fix nothing.  A lander's check runs without it: it reads a red go
@@ -2874,6 +2876,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
+                if chosen and handed and not killed:
+                    handed = [test for test in first if any(
+                        test == item or test.startswith((f"{item}::", f"{item}#"))
+                        for item in handed)] or handed
             if exits is not None:
                 exits.extend(raw.values())
             if left <= 0 and first_span is None:
