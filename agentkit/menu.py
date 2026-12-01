@@ -5789,8 +5789,8 @@ def config_page(name, page, move=True, ask=None):
         body, places = page_body([(("row", number), shown(label), value)
                                   for number, (label, value, *_) in enumerate(rows)])
         under, room = note_lines(note), len(body)
-        if (fit := page_room(under, keys, card)) < room:    # a row that does not fit whole: none
-            room = min(line for line, (row, _) in places.items() if row == places[max(fit, 0)][0])
+        if (fit := max(0, page_room(under, keys, card))) < room:    # a row not whole: none of it
+            room = min(line for line, (row, _) in places.items() if row == places[fit][0])
         return framed(clock, title, [*card, *body[:room], *under], 0, card, keys)
     if ask:
         return asking(clock, around)(*ask)
