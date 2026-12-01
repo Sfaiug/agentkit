@@ -23,9 +23,11 @@ A worker turn's tokens by type are its session's totals, which history counts th
 """
 
 import json
+import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import urllib.parse
 import uuid
@@ -272,11 +274,88 @@ def mode(entry):
     return "subscription" if plan else "payg"
 
 
+def _data_dir():
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode"
+
+
 def database():
     """opencode.db, which keeps every session: $OPENCODE_DB, a name under OpenCode's data folder
     or a path of its own, the way OpenCode resolves it."""
-    share = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    return share / "opencode" / os.environ.get("OPENCODE_DB", "opencode.db")
+    return _data_dir() / os.environ.get("OPENCODE_DB", "opencode.db")
+
+
+def _query(conversation, columns, where, order):
+    """Read `columns` of `conversation`'s `session_message` rows from the readable database holding
+    its copy updated last (`session_v2.time_updated`), among every `*.db` file in OpenCode's data
+    folder and the one `$OPENCODE_DB` names, in one query per database so no delete splits lookup
+    from read."""
+    if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
+        return None
+    # A second login on OpenCode ("Build it", owner, 30 Nov 2026; "Obvisouly the account should
+    # switch if another has usage remaining. This should happen as fast as possible.", 19 Nov
+    # 2026; "All should work the same way with ak.", 26 Nov 2026) is a database of its own.
+    # Measured on OpenCode 2.4.3, 1 Dec 2026, with a loopback provider and two API keys: a
+    # process sends with its database's active login (two `--standalone` seats on two
+    # `OPENCODE_DB` files each sent with their own at once); no flag, env var or config field
+    # picks a login per process, and `opencode auth switch` changes it for every process on that
+    # database; `opencode session export <id>` into `opencode session import` keeps the id so
+    # `--session <id>` resumes it on that database's login (an existing id is refused with
+    # "Session already exists", so a fresher copy goes in after `opencode session delete`).
+    # Moving a seat therefore leaves copies of one session across databases while only the copy
+    # the seat runs on moves on, and readers outside the seat do not have its `$OPENCODE_DB`.
+    # Picking by `session_v2.time_updated` uses what OpenCode itself records rather than the
+    # seat's recorded account, which names the new login before the seat runs there and would
+    # couple readers to the adapter's database naming.
+    from . import rows, unread
+    named, extra, failed = database(), [], None
+    plain = f"SELECT {columns} FROM session_message m WHERE m.session_id = ? AND {where} ORDER BY {order}"
+    try:
+        with os.scandir(_data_dir()) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".db"):
+                    continue
+                try:
+                    if not stat.S_ISREG(os.stat(entry.path).st_mode):
+                        continue
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    pass
+                extra.append(Path(entry.path))
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as exc:
+        try:
+            unread(exc)
+        except OSError as err:
+            failed = err
+    candidates = list(dict.fromkeys([named, *sorted(extra)]))
+    if len(candidates) == 1 and failed is None:
+        return rows(named, plain, conversation)
+    joined = (f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
+              f" LEFT JOIN session_message m ON m.session_id = s.id AND {where}"
+              f" WHERE s.id = ? ORDER BY {order}")
+    best = None
+    for path in candidates:
+        try:
+            found = rows(path, joined, conversation)
+        except OSError as exc:
+            failed = failed or exc
+            continue
+        if found:
+            updated = found[0][0]
+            if ((type(updated) is int or (isinstance(updated, float) and math.isfinite(updated)))
+                    and (best is None or updated > best[0])):
+                best = (updated, [row[2:] for row in found if row[1] is not None])
+    if best is not None:
+        return best[1]
+    try:
+        found = rows(named, plain, conversation)
+    except OSError as exc:
+        raise failed or exc
+    if not found and failed is not None:
+        raise failed
+    return found
 
 
 def idle_conversations(before):
@@ -309,12 +388,8 @@ def _session_rows(conversation):
     each user and assistant row as (its type, when it was written in milliseconds, its data, and
     an assistant row's parts beside it -- text, reasoning, tool calls).  None where there is
     none."""
-    from . import rows
-    if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
-        return None
-    found = rows(database(),
-                 "SELECT type, time_created, data FROM session_message WHERE session_id = ?"
-                 " AND type IN ('user', 'assistant') ORDER BY seq", conversation)
+    found = _query(conversation, "m.type, m.time_created, m.data",
+                   "m.type IN ('user', 'assistant')", "m.seq")
     if found is None:
         return None
     read = []
@@ -389,12 +464,7 @@ def running(record, cwd, conversation):
     """The model and effort of that session's latest answer: OpenCode records them on each
     (`model`, its `variant` the effort, `default` where none was set), so `/model` typed in the
     seat shows at its next answer -- one that failed too, sent to the model just picked."""
-    from . import rows
-    if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
-        return None
-    found = rows(database(), "SELECT time_created, data FROM session_message"
-                 " WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1",
-                 conversation)
+    found = _query(conversation, "m.time_created, m.data", "m.type = 'assistant'", "m.seq DESC LIMIT 1")
     try:
         created, data = found[0]
         model = json.loads(data)["model"]
@@ -415,12 +485,8 @@ def last_request(record, cwd, conversation):
     # `time_created` in milliseconds (read on 2.4.2, 30 Nov 2026, a turn of one tool call:
     # `user` at 0 ms, `assistant` at 45 ms updated at 22 465 ms when the step ended, `assistant`
     # at 22 490 ms, `idle` at 25 805 ms).
-    from . import rows, seconds
-    if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
-        return None
-    found = rows(database(), "SELECT time_created FROM session_message"
-                 " WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1",
-                 conversation)
+    from . import seconds
+    found = _query(conversation, "m.time_created", "m.type = 'assistant'", "m.seq DESC LIMIT 1")
     return seconds(found[0][0]) if found else None
 
 
@@ -433,12 +499,8 @@ def error(record, cwd, conversation):
     -- which no model's answer is and no terminal width wraps.  One that names its wait
     (`retryAfterMs`, from the row's own stamp: 2.2.3's free limit) says when, as
     `turns.try_again_at` reads it."""
-    from . import rows
-    if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
-        return None
-    found = rows(database(), "SELECT type, time_created, data FROM session_message"
-                 " WHERE session_id = ? AND type IN ('user', 'idle') ORDER BY seq DESC LIMIT 1",
-                 conversation)
+    found = _query(conversation, "m.type, m.time_created, m.data",
+                   "m.type IN ('user', 'idle')", "m.seq DESC LIMIT 1")
     if not found:
         return None
     kind, created, data = found[0]
