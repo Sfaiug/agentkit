@@ -31,7 +31,8 @@ from . import LAUNCHER, issued
 # a planner response's answer -- its thinking (3) and tool calls (7) are fields beside that.
 # A question card `ask_question` put up keeps its answer in its own step (`answers`), and a
 # compaction, one more model call, its usage in its own (`seat_token_usage`).
-USER, MODEL, CARD, COMPACTION = 14, 15, 132, 23
+USER, MODEL, ERROR, CARD, COMPACTION = 14, 15, 17, 132, 23
+FAILED = 3                    # `steps.status` of a refusal step (`refused_at`)
 # how `executor_metadata` says an execution ended: completed, in an error, or cancelled
 EXECUTION_ENDED = (4, 1, 2)
 WORDS = {USER: ("user", 19, 2), MODEL: ("model", 20, 1)}
@@ -489,6 +490,24 @@ def last_request(record, cwd, conversation):
                                   " WHERE step_type IN (?, ?) ORDER BY idx DESC LIMIT 1",
                            USER, MODEL)
     return timestamp(field(found[0][1], 1)) if found and found[0][0] == MODEL else None
+
+
+def refused_at(record, cwd, conversation):
+    """(began, ended) of that conversation's last `USER` step and of the refusal step (`ERROR`,
+    status `FAILED`) that is its last step after it, each dated by `metadata` field 1; None where
+    the last step is no such refusal, either moment cannot be read, or there is no store."""
+    # A turn refused for quota ends in a step of step_type 17 with status 3 (83 such steps in
+    # 69 real conversations, 2 to 26 Nov 2026), dated at metadata field 1 like `USER` (14).
+    from . import rows
+    found = store(conversation)
+    found = found and rows(
+        found, "SELECT s.step_type, s.status, s.metadata,"
+        " (SELECT u.metadata FROM steps u WHERE u.step_type = ? AND u.idx < s.idx"
+        " ORDER BY u.idx DESC LIMIT 1) FROM steps s ORDER BY s.idx DESC LIMIT 1", USER)
+    if not found or found[0][:2] != (ERROR, FAILED):
+        return None
+    began, ended = timestamp(field(found[0][3], 1)), timestamp(field(found[0][2], 1))
+    return (began, ended) if None not in (began, ended) else None
 
 
 def steps(conversation, *kinds):

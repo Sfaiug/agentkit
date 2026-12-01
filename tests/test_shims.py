@@ -11,12 +11,10 @@ import os
 import sys
 from pathlib import Path
 import unittest
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, SOCKET, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
 from fixtures.shims import Shims
 
 # The real rsync behind the shim says whose call it ran.
@@ -33,7 +31,9 @@ class Installed(unittest.TestCase):
 
     def test_the_launch_leaves_the_shims_and_no_seat_of_its_own(self):
         self.assertTrue((self.shims.dir / "tmux").is_file())
-        self.assertNotEqual(self.home.tmux("has-session", "-t", "=shimseat").code, 0)
+        left = self.home.run("tmux", "-L", SOCKET, "has-session", "-t", "=shimseat",
+                             env=self.shims.launch)
+        self.assertNotEqual(left.code, 0, "the launch's seat is still open on its own server")
 
     def test_a_command_finds_its_shim_and_the_homes_tool_behind_it(self):
         self.shims.fake("gh", code=4, out="answered")
@@ -65,21 +65,14 @@ class LaunchServer(unittest.TestCase):
         # seat's pane, in a flag or in TMUX.
         home = Home()
         self.addCleanup(home.close)
-        ran = []
-
-        def terminal(*args, env=None, **kwargs):
-            ran.append(env or {})
-            return Terminal(*args, env=env, **kwargs)
-
-        with mock.patch("fixtures.shims.Terminal", terminal):
-            Shims(home)
+        launch = Shims(home).launch
         for server in (SOCKET, "default"):
             started = home.tmux("new-session", "-d", "-s", "acme", "sleep 3600", server=server)
             self.assertEqual(started.code, 0, started.err)
         own = f"{home.tmux_dir}/tmux-{os.getuid()}/{SOCKET}"
         for asks, env in (([], {}), (["-L", SOCKET], {}), (["-S", own], {}),
                           ([], {"TMUX": f"{own},1,0"})):
-            listed = home.run("tmux", *asks, "list-sessions", "-F", "#S", env={**ran[0], **env})
+            listed = home.run("tmux", *asks, "list-sessions", "-F", "#S", env={**launch, **env})
             self.assertNotIn("acme", listed.out.splitlines(), (asks, env))
 
 

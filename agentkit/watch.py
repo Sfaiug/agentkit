@@ -1841,6 +1841,20 @@ def recorded_error_at(harness, name):
         return None, None
 
 
+def recorded_refusal_at(harness, name):
+    """(began, ended) of a conversation ending on a refusal step after its last owner step, or
+    None where the plugin does not say or the conversation does not end on one."""
+    record = config.session_record(name) if name else None
+    if not record:
+        return None
+    plugin = orch.harness_plugin(harness)
+    cwd = record.get("cwd")
+    try:
+        return plugin.refused_at(record, cwd, plugin.conversation(record, cwd))
+    except OSError:
+        return None
+
+
 def limit_ended(harness, name):
     """When that seat's harness ended its latest turn for a spent subscription -- told the model
     to wrap up, so it stopped without a refusal -- on a job its plan does not prove done; None
@@ -5903,10 +5917,26 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         """Whether this turn's failure is confirmed after a prompt stamped after `since` (and
         `line`, when given, is that failure): from a `failed` hook fact with words where the
         manifest marks one, else from the error record's own end moment where the plugin keeps
-        one."""
+        one, else from the plugin's `refused_at` turn and refusal moments."""
         if since is None:
             return False
         if not orch.harness_plugin(harness).keeps_errors:
+            if not marked_events(harness, "failed"):
+                # A harness keeping no error record and marking no `failed` event has neither a
+                # hook fact nor an error record to clear the move's mark, so without reading its
+                # store's turn and refusal moments (`refused_at`) a refusal on the login moved to
+                # waits until the mark is given up after `MIDTURN_TRIES`.  Seen on the installed
+                # ak, 30 Nov 2026, a real `agy` 1.5.20 seat on three logins, a loopback server
+                # refusing the first two: the first login parked and the seat moved about 1.7 s
+                # after the prompt; the second login refused at about 2.8 s; nothing more until
+                # the mark was given up after its `MIDTURN_TRIES`, and the second login parked
+                # and the seat moved to the third only at the third tick, about 253 s after the
+                # prompt.  The owner, 19 Nov 2026: "Obvisouly the account should switch if
+                # another has usage remaining. This should happen as fast as possible."; of
+                # every harness, 26 Nov 2026: "All should work the same way with ak."
+                span = recorded_refusal_at(harness, name)
+                began, ended = (_stamp(span[0]), _stamp(span[1])) if span else (None, None)
+                return bool(began is not None and ended is not None and since < began < ended)
             if reading is None:
                 return False
             words, when, prompt = failed_turn() if reading is ... else reading
@@ -5947,7 +5977,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if not (isinstance(standing, dict) and standing.get("account")):
             return True
         mark_at = _stamp(standing.get("at"))
-        if not orch.harness_plugin(harness).keeps_errors:
+        if not orch.harness_plugin(harness).keeps_errors and marked_events(harness, "failed"):
             # A harness keeping no error record has no record that could still hold the previous
             # login's refusal: the `failed` fact is this turn's own, and `failure` reads its
             # words as the error; the reading that clears the mark stands for this pass.  The

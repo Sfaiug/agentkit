@@ -1019,6 +1019,13 @@ class Harness:
         hook = self._hook("last_request")
         return hook(record, cwd, conversation) if hook else None
 
+    def refused_at(self, record, cwd, conversation):
+        """(began, ended) of a conversation ending on a refusal step after its last owner step,
+        in seconds since the epoch (moment), or None where its harness's plugin does not say or
+        the conversation does not end on one."""
+        hook = self._hook("refused_at")
+        return hook(record, cwd, conversation) if hook else None
+
     def holds(self, record):
         """The type of each piece of background work that seat's harness says it runs now, in
         `held_work`'s terms, or None where it cannot be asked: its last Stop's list stands."""
