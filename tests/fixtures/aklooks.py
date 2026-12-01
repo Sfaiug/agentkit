@@ -33,9 +33,10 @@ def looks(capture):
             if code is None:
                 break
             at = code.end()
-            parts = (code.group(1) or "0").split(";")
+            # each number as tmux would write it: a program's raw bytes may say 44 as `044`, 0 as ``
+            parts = [str(int(part or 0)) for part in code.group(1).split(";")]
             while parts:
-                part = parts.pop(0) or "0"
+                part = parts.pop(0)
                 if part == "0":
                     attributes, colour = set(), {"38": None, "48": None}
                 elif part in ATTRIBUTES:
