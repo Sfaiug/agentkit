@@ -123,7 +123,7 @@ class HomesPageSaysHowManySessionsItCarries(unittest.TestCase):
         before = self.config.read_bytes()
         self.term.keys("Enter")
         self.term.wait("› builds and reviews")
-        self.term.keys("Down", "Down")
+        self.term.keys("Down", "Down", "Down")
         on_row = self.term.wait("› sessions at once")
         keys = next(line for line in reversed(on_row.splitlines()) if line.strip())
         self.assertNotIn("⏎", keys)

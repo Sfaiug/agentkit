@@ -1,9 +1,8 @@
 """The home's page on `c`, Machines begins with its `builds and reviews` mark, on while the top
 of config.toml's `work` holds `turns` (machines.work).  Space or Enter flips it as a listed
 machine's mark is flipped and saves the top's `work`: off leaves `["tests"]` and the row `○ off`,
-then dim when builds and reviews still run here; on leaves both words, tests too where the file
-had them off, as the page has no mark of their own.  The home's `runs` mark on the Machines list
-follows.
+then dim when builds and reviews still run here; on adds `turns` alone, leaving tests as they
+were.  The home's `runs` mark on the Machines list follows.
 
 Black-box: AK_BIN runs under a terminal in a temporary HOME with an invented machine.
 """
@@ -74,7 +73,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
         self.assertNotIn("work", cfg["machines"]["acme-linux"])
         # its words as dim as the off mark once the highlight and the mark's flip are past
         self.term.keys("Down")
-        self.term.wait("› runs at once")
+        self.term.wait("› tests")
         self.term.wait(self.drawn_alike)
         self.term.keys("Escape")
         self.listed("○ runs ● tests")
@@ -89,7 +88,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
         self.term.keys("Escape", "Escape", "Escape")
         self.assertEqual(self.term.exit_code(), 0)
 
-    def test_on_takes_tests_too(self):
+    def test_on_leaves_tests_as_they_were(self):
         akconfig.write(self.home, ["fable"], settings={"work": []})
         self.term = Terminal(self.home, page="config_machines", size=(120, 40),
                              env={"NO_COLOR": "1"})
@@ -97,9 +96,9 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
         self.term.keys("Enter")
         self.term.wait(lambda screen: "› builds and reviews ○ off" in " ".join(screen.split()))
         self.flipped("● on")
-        self.assertEqual(akconfig.read(self.home)["work"], ["turns", "tests"])
+        self.assertEqual(akconfig.read(self.home)["work"], ["turns"])
         self.term.keys("Escape")
-        self.listed("● runs ● tests")
+        self.listed("● runs ○ tests")
         self.term.keys("Escape")
         self.assertEqual(self.term.exit_code(), 0)
 
