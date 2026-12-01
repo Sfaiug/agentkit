@@ -110,6 +110,9 @@ def kept():
     try:
         seen = os.stat(path)
     except OSError:
+        # no menu has read a terminal's background yet: black's until one has.  A listing or a
+        # bar never asks the terminal itself, whose answer could land at a shell prompt as stray
+        # characters; the owner, 30 Nov 2026, asked whether they should: "Leave it"
         return BLACK
     stamp = (path, seen.st_ino, seen.st_mtime_ns, seen.st_size)
     if _KEPT[0] != stamp:

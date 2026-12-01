@@ -5079,6 +5079,9 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     wait.  No verbs is nothing to run, and the terminal stays."""
     if not verbs:
         return ""
+    # the terminal is theirs, their own lines on it, never an ak screen with a moving rule over
+    # them: an installer that asks something (a password, a yes) is seen asking.  The owner,
+    # 30 Nov 2026, asked whether an install should wait under that rule as ak's waits do: "Leave it"
     keyboard.give()
     if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
         # a screen of their own: the screen given back still shows the last sign-in's lines
