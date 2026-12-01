@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
-from test_key_a_card_counting_on_eight_rows_is_drawn_once import COUNTING, NAME, QUESTION
+from test_key_a_card_counting_on_eight_rows_is_drawn_once import ANSI, COUNTING, NAME, QUESTION
 from test_key_restart_says_restarting import lines
 
 COUNTED = "No runs stop with it"     # the held run's record let go empty: none of the seat's
@@ -58,17 +58,17 @@ class CountMovesTheRule(unittest.TestCase):
         new.write_text(repr(seconds))
         new.replace(self.clock)
 
-    def rule(self):
-        return self.menu.screen(colours=True).rstrip("\n").split("\n")[1]
+    def coloured(self):
+        """The screen's rows, colours and all, from one read: the rule is the second."""
+        return self.menu.screen(colours=True).split("\n")
 
     def wait_rule(self, holds, why, bound=10):
-        """Row 2's coloured cells once `holds` them."""
+        """The screen's rows (`coloured`) once `holds` them."""
         deadline = time.monotonic() + bound
-        while not holds(rule := self.rule()):
-            self.assertLess(time.monotonic(), deadline,
-                            f"{why}; screen:\n{self.menu.screen(colours=True)!r}")
+        while not holds(rows := self.coloured()):
+            self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{rows!r}")
             time.sleep(0.05)
-        return rule
+        return rows
 
     def card(self, screen):
         shown = lines(screen)
@@ -79,22 +79,28 @@ class CountMovesTheRule(unittest.TestCase):
         shown = self.menu.wait(lambda screen: QUESTION in screen and COUNTING in screen)
         card, chars = self.card(shown), lines(shown)[1]
         self.assertEqual(chars, "─" * len(chars))
-        still = self.rule()             # the clock stands before motion.WAIT
+        still = self.coloured()[1]
+        self.at(1000.1)                 # the count's clock stands before motion.WAIT
+        for _ in range(10):             # frames come on: none lights the rule
+            self.assertEqual(self.coloured()[1], still, "the rule lit before motion.WAIT")
+            time.sleep(0.05)
 
         self.at(1000.5)
-        first = self.wait_rule(lambda rule: rule != still, "rule did not light past motion.WAIT")
+        first = self.wait_rule(lambda rows: rows[1] != still,
+                               "rule did not light past motion.WAIT")[1]
         self.assertEqual(lines(self.menu.screen())[1], chars)
         self.assertEqual(self.card(self.menu.screen()), card)
 
         self.at(1001.0)
-        second = self.wait_rule(lambda rule: rule != first, "rule did not move on")
+        second = self.wait_rule(lambda rows: rows[1] != first, "rule did not move on")[1]
         self.assertNotEqual(second, still)
         self.assertEqual(lines(self.menu.screen())[1], chars)
         self.assertEqual(self.card(self.menu.screen()), card)
 
         self.release()
-        self.menu.wait(lambda screen: COUNTED in screen and COUNTING not in screen)
-        self.wait_rule(lambda rule: rule == still, "rule not still once the count landed")
+        landed = self.wait_rule(lambda rows: COUNTED in ANSI.sub("", "\n".join(rows)),
+                                "the count never landed")
+        self.assertEqual(landed[1], still, "the rule lit beside the landed count")
 
 
 if __name__ == "__main__":

@@ -1960,7 +1960,8 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
 
 
 def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=True,
-         records=None, groups=None, clock=None, updating=None, pointing=True, doing=None):
+         records=None, groups=None, clock=None, updating=None, pointing=True, doing=None,
+         fetched=None):
     """The menu at rest, and (page, pages) as drawn.
 
     The frame is the header (`agentkit` at the left, the clock at the right),
@@ -2007,7 +2008,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     makes (`born`) and the card `ask` draws (`asked`) come up as a page's rows do.  Their
     first frame goes out in the draw's own write, at the clock's phase, so nothing jumps when
     the screen is drawn over.  While a popup's content fades in, the whole screen is handed to
-    it, to come up out of the background (`motion.Clock.rise`).
+    it, to come up out of the background (`motion.Clock.rise`).  `fetched` says since when what
+    the screen shows is being fetched -- the runs a card counts -- or None: the rule under the
+    header glides (`motion.fetching`), from that first frame too.
 
     `doing` is a job the menu waits on with no key read: the screen is written at rest, its
     header naming it (`terminal.doing`), and `drawn["titled"]` says whether it has a header of
@@ -2366,6 +2369,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                 breathe = (lambda now, grow=growing[0], until=growing[1], breathe=breathe:
                            grow(now) if now < until else breathe(now))
             clock.start([cell], breathe)
+        if fetched is not None and not compact:     # a compact screen has no rule
+            motion.fetching(clock, fetched)
         moved = clock.frame()
     if doing:
         terminal.doing(doing, not compact)
@@ -7776,15 +7781,14 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     runs, counted = Fetch(lambda: len(transitions.seat_runs(own))), [False]
                     runs.join(motion.FRAME)
 
-                    def means():
+                    def means():      # the count once its thread is done, so card and rule agree
                         counted[0] = not runs.is_alive()
-                        return stop_means(runs.got.get("answer"))
+                        return stop_means(runs.got.get("answer") if counted[0] else None)
 
                     def around(card, keys):   # the menu around the card, drawn again on a resize
                         draw(cfg, found, keys, page, cursor, drawn, ask=(own, card),
-                             look=False, groups=groups, clock=clock)
-                        if not counted[0] and drawn["titled"]:   # a compact screen has no rule
-                            motion.fetching(clock, runs.began)
+                             look=False, groups=groups, clock=clock,
+                             fetched=None if counted[0] else runs.began)
                         return drawn["ask"]
                     ask = asking(clock, around, lambda: None if counted[0] else runs.is_alive)
                     if not ask(STOP_ASK.format(own), means, "Stop"):
