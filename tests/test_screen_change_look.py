@@ -227,7 +227,8 @@ class Screen(unittest.TestCase):
         # starts a look and each is one capture
         record = self.root / ".agentkit" / config.seat_state_path("acme").relative_to(config.HOME)
         record.parent.mkdir(parents=True)
-        record.write_text(json.dumps({"word_from": ["at_prompt", "prompt.composer", ""]}))
+        reading = ["at_prompt", "prompt.composer", ""]
+        record.write_text(json.dumps({"word_from": reading, "looked_from": reading}))
 
     def run_seat(self, **draw):
         env = {key: value for key, value in os.environ.items()

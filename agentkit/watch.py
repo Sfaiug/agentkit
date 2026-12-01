@@ -3045,6 +3045,7 @@ def announce_state(session, cfg=None, look=False, **facts):
     """
     name = session["name"]
     on_look = facts.pop("on_look", None)
+    looked = facts.pop("looked", False)
     with announcing(name):
         if look:
             facts["harness"], facts["live"] = look_at(session, cfg=cfg, **({"saw": on_look} if on_look is not None else {}))
@@ -3059,10 +3060,11 @@ def announce_state(session, cfg=None, look=False, **facts):
         if (previous.get("word") != answer["word"] or previous.get("reason") != answer["reason"]
                 or (previous.get("unsent") or "") != answer.get("unsent", "")
                 or previous.get("word_since") != answer["since"]
-                or previous.get("word_from") != decided):
+                or previous.get("word_from") != decided
+                or looked and previous.get("looked_from") != decided):
             seat_write(name, word=answer["word"], reason=answer["reason"],
                        unsent=answer.get("unsent", ""), word_since=answer["since"],
-                       word_from=decided)
+                       word_from=decided, **({"looked_from": decided} if looked else {}))
         statusbar.redress(session, answer, cfg=cfg, records=facts.get("records"),
                           mine=facts.get("mine"))
         if previous.get("word") != answer["word"]:
@@ -3194,7 +3196,8 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
                 isinstance(refused, dict) and refused.get("line") == line and refused.get("handled"))
 
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
-                            on_look=check_refusal if harness and not failed and not asked else None)
+                            on_look=check_refusal if harness and not failed and not asked else None,
+                            looked=True)
     if ask_pass:
         seat_pass.ask(name)
         start_tick()
@@ -3209,7 +3212,8 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
         if stop_nudge(session, harness, pane_text(session), notify.last(name),
                       menu_mod.run_records() if records is None else records, False,
                       lambda _: None):
-            answer = announce_state(session, cfg=cfg, look=True, number=number, records=records)
+            answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
+                                    looked=True)
     return answer
 
 
@@ -4152,16 +4156,33 @@ def asking(name, harness, pane):
     return _decided_state(name, harness, pane) == "asking"
 
 
+# Other readers (`ak orch why`, `ak orch list`, the menu, the tick) publish `word_from` through
+# `announce_state(look=True)` without running the seat's own look (`dismiss`, `check_refusal`):
+# when one publishes a new reading before the wrapper settles, checking `word_from` alone leaves
+# `unseen` false and the seat waits up to three minutes for the next tick.  Measured on the
+# installed ak, 1 Dec 2026, a real Codex 0.172.0 seat with two logins, a loopback server refusing
+# the first, `ak orch why` run four times a second: the refusal was drawn at P+1.93 s, `ak orch
+# why` published its reading at P+1.95 to P+2.02, the wrapper checked the screen 13 times from
+# P+2.72 to P+61.3 with `unseen` false each time and nothing asked or parked for 61 s; without
+# `ak orch why`, the wrapper's look asked at P+3.23, the first login was parked at P+4.05 and the
+# seat ran on the second login by P+5.49.  The owner, 19 Nov 2026: "Obvisouly the account should
+# switch if another has usage remaining. This should happen as fast as possible."; of Claude
+# Code's limit menu, the same day: "Should always pick stop and wait for limit to reset"; of every
+# harness, 26 Nov 2026: "All should work the same way with ak."  So `hook_look` also records
+# `looked_from`, and a pane is unseen where its reading differs from either `word_from` or
+# `looked_from`.
 def unseen(launched, harness, pane):
-    """Does that pane read otherwise than the seat's published word was decided from, whoever
-    published it?  Read as a look reads it (`observed`), writing nothing."""
+    """Does that pane read otherwise than what the seat's published word was decided from
+    (`word_from`) or what the seat's own look last acted on (`looked_from`)?  Read as a look reads
+    it (`observed`), writing nothing."""
     try:
         name = config.resolve_session(launched)
         previous = seat_read(name)
         found = observed(name, harness, pane, previous, time.time())
     except (config.Error, OSError):
         return False
-    return word_from(found) != previous.get("word_from")
+    reading = word_from(found)
+    return reading != previous.get("word_from") or reading != previous.get("looked_from")
 
 
 def _decided_state(name, harness, pane):
