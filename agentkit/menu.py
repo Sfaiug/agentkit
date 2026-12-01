@@ -3998,7 +3998,8 @@ def company_list(cfg, title):
     models on, or off where all are on, each change saved at once (models_listed).  `a`, or
     ⏎ or a click on `+ add a company`, adds one all on (company_add).  Esc drops each company
     left with none on from `companies`, and all its releases from `models_off`.  What to say,
-    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock)."""
+    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and comes
+    up anew once an add holds."""
     title, here, column, top, note, acted = f"{title} · models", None, 0, 0, "", False
     fetch, clock = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True)
     fetch.join(motion.FRAME)
@@ -4056,6 +4057,8 @@ def company_list(cfg, title):
                 # all on: the models the add page drew, and those a lineup landing since lists
                 note = models_listed(cfg, [*yours, added], off - seen - set(makers.get(added, ())))
                 here, column = ("company", added), 0
+                if not note:
+                    clock = motion.Clock(page=True)
         elif act in ("left", "right"):
             column = max(0, min(column + (1 if act == "right" else -1), len(models)))
         elif act == "space" and models:
@@ -7204,7 +7207,8 @@ def show_features(checkout, dry_run=False):
     The rows are the project's `list` as last answered (`switches`), asked again every TICK
     while the screen is open and drawn within STIR of landing, so the screen never waits on
     it; while it is asked the rule glides, where colour moves, and it is drawn within a frame
-    of landing.  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
+    of landing, a list whose features changed bringing the screen up anew on a fresh clock
+    (motion.Clock).  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
     click flips a mark by calling the project's `set` at once, off the drawing thread, and
     blinks its cell (`blink`), the rule gliding the same way, and draws the row it answers with,
     a mark it changed filling or
@@ -7215,7 +7219,7 @@ def show_features(checkout, dry_run=False):
     here, column, top, note, clock = None, 0, 0, "", motion.Clock(page=True)
     keys = terminal.keys("esc back", space="mark", enter=None)
 
-    flip = flipped = None   # the `set` asked from here, till its answer is drawn, and its mark
+    flip = flipped = drawn = None   # the `set` asked from here, its mark, and the rows last drawn
 
     def fetched():      # when the `set` or else the list now going was asked, till it lands
         entry = _SWITCHES[str(checkout)]
@@ -7231,6 +7235,11 @@ def show_features(checkout, dry_run=False):
                 clock.touch(flipped)  # refused: the mark shakes
         features = _SWITCHES[str(checkout)]["rows"]
         rows = [("feature", row["id"]) for row in features or ()]
+        if features is not None:
+            if drawn is not None and rows != drawn:
+                seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
+                clock.seen, clock.touched = seen, touched
+            drawn = rows
         here = here if here in rows else rows[0] if rows else None
         moves = []
         body, places = (features_body(features, None if terminal.away() else here[1], column,
