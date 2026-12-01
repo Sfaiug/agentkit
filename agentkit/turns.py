@@ -151,20 +151,36 @@ def role_base(dirname):
     return match.group(1) if match else dirname
 
 
+def _prefixed_dirs(parent, prefix):
+    """Subdirectories of `parent` whose name starts with `prefix`, skipping unreadable ones."""
+    try:
+        entries = list(parent.iterdir())
+    except OSError:
+        return []
+    found = []
+    # Match the literal prefix before statting: a model alias can hold glob characters
+    # (`[`, `?`, `*`), and an unrelated inaccessible entry must not abort the scan.
+    for path in entries:
+        if not path.name.startswith(prefix):
+            continue
+        try:
+            if path.is_dir():
+                found.append(path)
+        except OSError:
+            continue
+    return found
+
+
 def attempt_dirs(round_dir, name):
     """Out dirs for one role, the first attempt first."""
     rd, prefix, found = Path(round_dir), f"{name}-attempt", []
     base = rd / name
-    if base.is_dir():
-        found.append((1, base))
     try:
-        # literal prefix, never glob: a configured model alias may hold `[`, `*` or `?`
-        entries = list(rd.iterdir())
+        if base.is_dir():
+            found.append((1, base))
     except OSError:
-        entries = []
-    for path in entries:
-        if not path.name.startswith(prefix) or not path.is_dir():
-            continue
+        pass
+    for path in _prefixed_dirs(rd, prefix):
         suffix = path.name[len(prefix):]
         # 0 to 9 alone, as role_base reads it: isdigit takes a `²`, which int refuses
         if suffix.isascii() and suffix.isdigit():
@@ -176,14 +192,7 @@ def attempt_dirs(round_dir, name):
 def call_dirs(out):
     """`out` and any `-retry*` siblings beside it, `out` first and retries sorted."""
     out = Path(out)
-    prefix = f"{out.name}-retry"
-    try:
-        # literal prefix, never glob: a configured model alias may hold `[`, `*` or `?`
-        retries = sorted(path for path in out.parent.iterdir()
-                         if path.name.startswith(prefix) and path.is_dir())
-    except OSError:
-        retries = []
-    return [out, *retries]
+    return [out, *sorted(_prefixed_dirs(out.parent, f"{out.name}-retry"))]
 
 
 def session_of(directory):
