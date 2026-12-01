@@ -2,7 +2,8 @@
 
 Only the declared `tests:` line itself (edge whitespace aside) is refused by `ak plan add` as
 the whole suite and moved to landing; a prefix before `|`, `2>&1`, `&&`, `||` or `;` is accepted
-by `ak plan add` and runs in every round of a run that lands.
+by `ak plan add` and runs in every round of a run that lands. So is a command in other words
+that may run the same tests (`gitcall.is_suite`).
 """
 
 import json
@@ -36,6 +37,10 @@ CASES = (
     ("tee",
      "scripts/test.sh 2>&1 | tee LOG",
      "scripts/test.sh",
+     {}),
+    ("other words",
+     "npm run ci",
+     "npm test",
      {}),
 )
 
