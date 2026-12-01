@@ -1219,15 +1219,19 @@ console.log(JSON.stringify(refused));
 
         write(first, 1000, "old", "mimo-v2.6-pro", 2000, "err-old")
         write(second, 5000, "new", "mimo-v2.6-flash", 6000, "err-new", extra=(("ses_onlysecond", None, 100),))
-        (folder / "corrupt.db").write_text("not a sqlite database")
+        (folder / "backup.db").mkdir()
         env = {k: v for k, v in self.env.items() if k not in ("XDG_DATA_HOME", "OPENCODE_DB")}
         with patch.dict(os.environ, env, clear=True):
-            self.assertEqual(opencode.said({}, None, sid),
-                             [{"who": "user", "text": "prompt-new"}, {"who": "model", "text": "reply-new"}])
-            self.assertEqual((list(opencode.user_messages({}, None, sid)), list(opencode.answers({}, None, sid))[0]["answer"],
-                              opencode.running({}, None, sid), opencode.last_request({}, None, sid),
-                              "err-new" in opencode.error({}, None, sid), opencode.idle_conversations(10)),
-                             ([{"at": 1.0, "text": "prompt-new"}], "new", ("mimo/mimo-v2.6-flash", "high", 6.0), 6.0, True, [sid]))
+            with harness.strictly():
+                self.assertEqual(opencode.said({}, None, "ses_absent"), [])
+            (folder / "corrupt.db").write_text("not a sqlite database")
+            self.assertEqual((opencode.said({}, None, sid), list(opencode.user_messages({}, None, sid)),
+                              list(opencode.answers({}, None, sid))[0]["answer"], opencode.running({}, None, sid),
+                              opencode.last_request({}, None, sid), "err-new" in opencode.error({}, None, sid),
+                              opencode.idle_conversations(10)),
+                             ([{"who": "user", "text": "prompt-new"}, {"who": "model", "text": "reply-new"}],
+                              [{"at": 1.0, "text": "prompt-new"}], "new", ("mimo/mimo-v2.6-flash", "high", 6.0),
+                              6.0, True, [sid]))
             with harness.strictly():
                 self.assertEqual(opencode.said({}, None, sid)[0]["text"], "prompt-new")
                 with self.assertRaises(OSError):
@@ -1238,11 +1242,9 @@ console.log(JSON.stringify(refused));
             os.environ["OPENCODE_DB"] = str(third)
             with harness.strictly():
                 self.assertEqual((opencode.last_request({}, None, sid), opencode.said({}, None, sid)[0]["text"]), (6.0, "prompt-new"))
-            third.unlink()
-            write(third, 9000, "third", "mimo-v2.6-pro", 8000, "err-third")
+            third.unlink(); write(third, 9000, "third", "mimo-v2.6-pro", 8000, "err-third")
             self.assertEqual((opencode.last_request({}, None, sid), "err-third" in opencode.error({}, None, sid)), (8.0, True))
-            os.environ["OPENCODE_DB"] = ""
-            self.assertEqual(opencode.idle_conversations(10), [])
+            os.environ["OPENCODE_DB"] = ""; self.assertEqual(opencode.idle_conversations(10), [])
 
 
 if __name__ == "__main__":

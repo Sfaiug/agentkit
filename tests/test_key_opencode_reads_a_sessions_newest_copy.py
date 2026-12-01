@@ -20,9 +20,9 @@ from test_key_an_opencode_turn_is_dated_by_its_last_model_step import AFTER, BEF
 
 @unittest.skipUnless(NODE, "no node installed")
 class OpencodeReadsASessionsNewestCopy(unittest.TestCase):
-    park = dated.AnOpencodeTurnIsDatedByItsLastModelStep.park
-    parked = dated.AnOpencodeTurnIsDatedByItsLastModelStep.parked
-    drive = dated.AnOpencodeTurnIsDatedByItsLastModelStep.drive
+    park, parked, drive = (dated.AnOpencodeTurnIsDatedByItsLastModelStep.park,
+                           dated.AnOpencodeTurnIsDatedByItsLastModelStep.parked,
+                           dated.AnOpencodeTurnIsDatedByItsLastModelStep.drive)
 
     def setUp(self):
         self.home = home = Home()
@@ -37,9 +37,7 @@ class OpencodeReadsASessionsNewestCopy(unittest.TestCase):
         for db in self.dbs:
             with closing(sqlite3.connect(db)) as conn, conn:
                 conn.executescript(SCHEMA)
-                conn.execute(
-                    "INSERT INTO session_v2 VALUES (?, 'prj_acme', NULL, 'acme', '/acme', '2.4.3', 0, 0)",
-                    (SID,))
+                conn.execute("INSERT INTO session_v2 VALUES (?, 'prj_acme', NULL, 'acme', '/acme', '2.4.3', 0, 0)", (SID,))
 
     def ran(self, first, second):
         """Write `(updated, step_after)` into `opencode.db` and `opencode-second.db`, park the
@@ -61,18 +59,15 @@ class OpencodeReadsASessionsNewestCopy(unittest.TestCase):
         self.drive(events[1:])
 
     def test_a_newer_copy_in_a_second_database_unparks_the_login(self):
-        self.ran((BEFORE, False), (LATER, True))
-        self.assertFalse(self.parked())
+        self.ran((BEFORE, False), (LATER, True)); self.assertFalse(self.parked())
 
     def test_swapping_the_two_databases_unparks_from_opencode_db(self):
-        self.ran((LATER, True), (BEFORE, False))
-        self.assertFalse(self.parked())
+        self.ran((LATER, True), (BEFORE, False)); self.assertFalse(self.parked())
 
     def test_an_older_copy_with_a_step_after_the_parking_does_not_unpark(self):
         for pair in (((BEFORE, True), (LATER, False)), ((LATER, False), (BEFORE, True))):
             with self.subTest(pair=pair):
-                self.ran(*pair)
-                self.assertTrue(self.parked())
+                self.ran(*pair); self.assertTrue(self.parked())
 
 
 if __name__ == "__main__":

@@ -308,7 +308,7 @@ def _query(conversation, columns, where, order):
     from . import rows
     named = database()
     plain = f"SELECT {columns} FROM session_message m WHERE m.session_id = ? AND {where} ORDER BY {order}"
-    candidates = list(dict.fromkeys([named, *sorted(_data_dir().glob("*.db"))]))
+    candidates = list(dict.fromkeys([named, *(p for p in sorted(_data_dir().glob("*.db")) if os.path.isfile(p))]))
     if len(candidates) == 1:
         return rows(named, plain, conversation)
     joined = (f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
@@ -329,9 +329,13 @@ def _query(conversation, columns, where, order):
             best = (updated, [row[2:] for row in found if row[1] is not None])
     if best is not None:
         return best[1]
-    if failed is not None:
+    try:
+        found = rows(named, plain, conversation)
+    except OSError as exc:
+        raise failed or exc
+    if not found and failed is not None:
         raise failed
-    return rows(named, plain, conversation)
+    return found
 
 
 def idle_conversations(before):
