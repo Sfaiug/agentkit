@@ -4,9 +4,11 @@ Claude Code 2.1.322 answers `/model <id>` with a card in its composer's place wh
 conversation's prompt cache may be warm, and `/effort <level>` with the same card titled `Change
 effort level?` where the change misses that cache; `1` takes the move and its composer comes
 back.  On 10 Nov 2026 `a apply to all sessions` left every seat it moved in place on that card
-until the owner answered each by hand.  ak answers it for a `switch` line of its own whose Enter
-went, and a card it typed no such line for is the owner's own move, which it leaves alone.  A
-move made from the menu is tests/test_key_a_move_is_in_without_a_tick.py's.
+until the owner answered each by hand; 2.1.333 draws `Enter to confirm · Esc to cancel` under its
+options, which on 1 Dec 2026 left fifteen moved seats on it the same way.  ak answers it for a
+`switch` line of its own whose Enter went, and a card it typed no such line for is the owner's
+own move, which it leaves alone.  A move made from the menu is
+tests/test_key_a_move_is_in_without_a_tick.py's.
 
 Black-box: `AK_BIN`, as `ak watch` ticks (tests/fixtures/akbin.py), the seat's pane
 tests/fixtures/akpane.py drawing that card after the line that raises it until `1` arrives, then
@@ -28,6 +30,8 @@ MODEL, EFFORT = "/model claude-fable-5-1", "/effort xhigh"
 CARD = "claude-switch-model-card-pane.txt"
 EFFORT_CARD = (FIXTURES / CARD).read_text(encoding="utf-8").replace(
     "Switch model?", "Change effort level?")
+# ... and as 2.1.333 draws it, its hint under the options
+HINTED = (FIXTURES / CARD).read_text(encoding="utf-8") + "   Enter to confirm · Esc to cancel\n"
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
@@ -73,6 +77,21 @@ class ASwitchLineSConfirmationIsAnswered(unittest.TestCase):
 
     def test_the_change_effort_level_card_is_answered_the_same_way(self):
         seat = self.seat({"/effort ": EFFORT_CARD}, model="fable")
+        self.standing(seat, EFFORT)
+        self.owe(seat, (EFFORT, True))
+        self.tick()
+        self.assertEqual(seat.typed(), EFFORT + "\r1")
+
+    def test_the_card_drawn_with_its_hint_under_the_options_gets_yes_too(self):
+        seat = self.seat({"/model ": HINTED}, model="fable")
+        self.standing(seat, MODEL)
+        self.owe(seat, (MODEL, True), (EFFORT, False))
+        self.tick()
+        self.assertEqual(seat.typed(), MODEL + "\r1" + EFFORT + "\r")
+
+    def test_the_change_effort_level_card_drawn_with_its_hint_gets_yes_too(self):
+        seat = self.seat({"/effort ": HINTED.replace("Switch model?", "Change effort level?")},
+                         model="fable")
         self.standing(seat, EFFORT)
         self.owe(seat, (EFFORT, True))
         self.tick()
