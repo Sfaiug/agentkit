@@ -51,7 +51,8 @@ renew = ["env", "-u", "CLAUDE_CODE_OAUTH_TOKEN", "AK_RUN_ROLE=worker", "claude",
 [switch]
 model = "/model {model}"
 effort = "/effort {effort}"
-asks = '^ +(?:Switch model|Change effort level)\?\n(?:.*\n)*? *❯? *1\. .+\n *❯? *2\. .+'
+# 2.1.333 draws its hint under the options; 2.1.322 drew none
+asks = '^ +(?:Switch model|Change effort level)\?\n(?:.*\n)*? *❯? *1\. .+\n *❯? *2\. .+(?:\n+ *Enter to confirm · Esc to cancel)?'
 yes = ["1"]
 midturn = true
 
