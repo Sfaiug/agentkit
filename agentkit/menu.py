@@ -795,7 +795,8 @@ def fade_out(clock, rows):
                 return
             due = max(0, step + motion.FRAME - time.monotonic())
     finally:
-        terminal.drop_keys()
+        if terminal.taken():
+            terminal.drop_keys()
 
 
 def blink(cells):

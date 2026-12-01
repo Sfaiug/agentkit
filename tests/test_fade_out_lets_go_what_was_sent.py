@@ -78,6 +78,16 @@ class FadeOutLetsGoWhatWasSent(unittest.TestCase):
         self.assertEqual(self.fade(rows=(5,)), terminal.Key("char", "k"))     # none standing
         self.assertEqual(self.frames, 0)
 
+    def test_an_untaken_pipe_is_left_alone(self):
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, write_fd)
+        piped = os.fdopen(read_fd, "r")
+        self.addCleanup(piped.close)
+        os.write(write_fd, b"q")
+        with patch.object(sys, "stdin", piped), patch.object(terminal, "_TAKEN", None):
+            self.assertEqual(self.fade(), terminal.Key("char", "q"))
+        self.assertEqual(self.frames, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
