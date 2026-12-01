@@ -8,6 +8,7 @@ or an exhausted provider shows.
 
 import json
 import time
+from pathlib import Path
 
 from . import config, matrix, record, transitions, turns, update
 
@@ -626,6 +627,25 @@ def note_handover(state, before, why, rnd, to=None, reason="dry"):
     history.append({"from": before, "to": before if to is None else to, "reason": reason,
                     "model": before, "rounds": list(range(took_over, rnd + 1)), "why": why})
     state["exec_session"] = None
+
+
+def handed_from(run_dir, state, before=None):
+    """The model the round being built was taken from, while its open worker turn is still the
+    one the handover found: `before`, recorded from here as `exec_handed` with that round and
+    turn, else the one recorded there; a record a later turn or round has answered is dropped.
+    The builder taking over starts its own conversation, told another model began the round
+    (`prompts.HANDOVER`), however often the run is cut off before its first turn starts."""
+    rnd = len(state.get("round_summaries") or []) + 1
+    latest = turns.latest_worker_turn(Path(run_dir) / f"round-{rnd}")
+    at = {"round": rnd, "turn": latest.name if latest else None}
+    if before:
+        state["exec_handed"] = {"before": before, **at}
+        return before
+    pending = state.get("exec_handed")
+    if isinstance(pending, dict) and all(pending.get(key) == value for key, value in at.items()):
+        return pending.get("before")
+    state.pop("exec_handed", None)
+    return None
 
 
 def next_executor(cfg, providers, dry, reviewer, log, repo=None, workers=None, reviewers=None,

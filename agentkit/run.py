@@ -38,7 +38,7 @@ from .roundloop import (Loop, check_fix_on_tip, note, pin_checkout, pinned_head,
 from .handback import (announce, announce_safely, clear_delivery, join_session_project,
     launch_line, printed_at_launch, reap, record_result, redress_seat, settle_delivered_line, stamp_origin,
     start_followups, task_project, write_result)
-from .staffing import (barred_refusal, best_pair, collect_usage, head_writers,
+from .staffing import (barred_refusal, best_pair, collect_usage, handed_from, head_writers,
     note_handover, pick_models, ready_order, refuse_outside_group,
     refuse_unready, replace_reviewer, resume_models, reviewer_order, run_refusal, run_workers,
     refusal_backoff, same_model, started_round)
@@ -48,7 +48,7 @@ from .transitions import (change_budget, change_on, replacement_refusal,
     invalidate_saved_pass, judged_in_integration, landing_line, launched_session, leaves_line, needs_recovery, over_lineage, park_error, park_exhausted, PR_PARTS,
     queued, report_config, rescope, rescoped, review_pass, review_providers, round_budget, run_kind, run_session, runs_on, seat_lines, settled,
     stands_on_dependency)
-from .prompts import (HANDOVER, done_when_block, fix_body, fixer_words, overridden_section,
+from .prompts import (done_when_block, fix_body, fixer_words, overridden_section,
     placed, plan_context, saved_findings, without_followups)
 from .turns import (Blocked, Dead, Exhausted, Killed, NotNeeded, QuotaDry, _scope_units,
     answered, scope_is_real,
@@ -460,20 +460,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                                 "was to review its own work")
                         else:
                             executor, reviewer = better
-            nxt = len(state.get("round_summaries") or []) + 1
-            latest = turns.latest_worker_turn(Path(run_dir) / f"round-{nxt}")
-            turn = latest.name if latest else None
-            if handed:
-                # A second interruption before the replacement starts its turn must still
-                # see the handover on the open attempt that triggered it.
-                state["exec_handed"] = {"before": handed, "round": nxt, "turn": turn}
-            else:
-                pending = state.get("exec_handed")
-                if (isinstance(pending, dict) and pending.get("round") == nxt
-                        and pending.get("turn") == turn):
-                    handed = pending.get("before")
-                elif "exec_handed" in state:
-                    state.pop("exec_handed", None)
+            handed = handed_from(run_dir, state, handed)
         replace_reviewer(state, reviewer)
     elif (preset_exec and not opts["--exec"] and not opts["--review"]
           and not usage.unready(cfg, preset_exec, providers)):
@@ -512,7 +499,7 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                           self_review=same_model(cfg, executor, reviewer)))
 
     # Recover an interrupted probe before reading the checkout's suite and worker rules.
-    lp = Loop(cfg, run_dir, state, opts, log, wt, body, cmds, "", handed=bool(handed))
+    lp = Loop(cfg, run_dir, state, opts, log, wt, body, cmds, "", handed=handed)
     target = state.get("target") or state.get("base")
     cmds = round_commands(cmds, wt, target, scratch=state.get("scratch"), landing=not state.get("no_merge"))
     every, once = taskfile.group_commands(cmds)
@@ -530,10 +517,6 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         context += ("\nThe loop runs these once at landing on the commit to be merged; "
                     "do not run them yourself:\n"
                     + "\n".join(f"  $ {c}" for c in once))
-    if handed:
-        # a handover on resume is the same handover as one mid-round, and the model taking over
-        # is owed the same note: the round it is joining was already started by another
-        context = f"{HANDOVER.format(before=handed)}\n\n{context}"
     lp.body, lp.cmds, lp.context = body, cmds, context
     lp.every, lp.once = every, once
     try:

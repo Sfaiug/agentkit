@@ -17,7 +17,7 @@ import (
 )
 
 // handoverNote opens a turn taking over a round another model began, Python's prompts.HANDOVER.
-const handoverNote = "## Another model started this round\n%s began this round and its provider's window ran out mid-way, so the work is yours from here. The checkout is the same one it was working in and may carry uncommitted edits of its own: read them, keep what is right, and finish the task below as if it were round one."
+const handoverNote = "## Another model started this round\n%s began this round and the work is yours from here. The checkout is the same one it was working in and may carry uncommitted edits of its own: read them, keep what is right, and finish the task below as if it were round one."
 
 // refusing is a read with the providers that refused this piece of work out of it: handing the work
 // back to one of those is how a handover becomes a circle.
