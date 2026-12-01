@@ -24,7 +24,7 @@ import os, sys
 machine = os.path.join({machines!r}, sys.argv[-2])
 if not os.path.isdir(machine):
     sys.exit(255)
-os.execve("/bin/bash", ["bash", "-c", sys.argv[-1]],
+os.execve("/bin/bash", ["bash", "-c", sys.argv[-1].replace("/sys/class/power_supply", f"{{machine}}/power_supply")],
           {{"HOME": f"{{machine}}/home", "PATH": f"{{machine}}/bin:/usr/bin:/bin"}})
 """
 
