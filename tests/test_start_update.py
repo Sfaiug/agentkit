@@ -73,7 +73,9 @@ menu.Live.probe = lambda *args, **_kw: False
 terminal.sense = lambda: None
 
 def parent(name):
-    print(f"<{name} {os.getpid()}>", flush=True)
+    # Not print: maintenance says this from the menu's daemon thread, and one taking stdout's
+    # lock as the menu exits dies holding it, so Python's last flush aborts the exit.
+    os.write(1, f"<{name} {os.getpid()}>\n".encode())
 watch.resume_after_boot = lambda *args, **_kw: parent("boot")
 orch.maintenance = lambda *args, **_kw: parent("maintenance")
 macbridge.start_background = lambda: parent("bridge")
