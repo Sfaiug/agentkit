@@ -68,11 +68,9 @@ class ApplyToAllListsItsSessions(unittest.TestCase):
         self.term.wait("a apply to all sessions")
 
     def asked(self):
-        """`a`: the page as its card asks, under its header and rule."""
+        """`a`: the page as its card asks."""
         self.term.keys("a")
-        shown = lines(self.term.wait("› ✓ Keep"))
-        self.assertRegex(shown[0], r"^agentkit · config · apply to all sessions +\d\d:\d\d$")
-        return shown[2:]
+        return lines(self.term.wait("› ✓ Keep"))
 
     def records(self):
         return {name: {key: record.get(key) for key in ROLES} for name, record in (
@@ -81,7 +79,9 @@ class ApplyToAllListsItsSessions(unittest.TestCase):
 
     def test_the_card_asks_over_each_models_sessions_and_apply_gives_them_the_defaults(self):
         self.up()
-        self.assertEqual(self.asked()[:len(PAGE)], PAGE)
+        shown = self.asked()
+        self.assertRegex(shown[0], r"^agentkit · config · apply to all sessions +\d\d:\d\d$")
+        self.assertEqual(shown[2:2 + len(PAGE)], PAGE)
         self.term.keys("Down", "Enter")
         deadline = time.monotonic() + 30
         while any((record["orchestrator"], record["efforts"].get("fable", {}).get("effort"))
