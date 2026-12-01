@@ -802,15 +802,17 @@ def reopen_slept(cfg, log):
         config.update_session(name, asleep=None)
 
 
-def relaunched(name, harness, line, at, boot=None, account=False):
+def relaunched(name, harness, line, at, boot=None, account=False, launched=None):
     """Mark the line a seat relaunched at `at` goes on with, for `continue_turns`; `account`
     marks a move to another account, whose line the same tick types.
 
-    Where its harness took the line as its first prompt (`orch.takes_line`) the mark only
-    waits for that prompt; elsewhere the tick types it once the TUI is listening.
+    Where its harness took the line as its first prompt (`orch.takes_line`, or `launched`
+    when given) the mark only waits for that prompt; elsewhere the tick types it once the TUI
+    is listening.
     """
+    took = orch.takes_line(harness) if launched is None else bool(launched)
     seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "name": name, "line": line,
-                              **({"launched": True} if orch.takes_line(harness) else {}),
+                              **({"launched": True} if took else {}),
                               **({"account": True} if account else {})})
 
 
@@ -5787,12 +5789,17 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
 
 
 def _resume_on(cfg, name, log, account, continuing, still=None):
-    """Resume that seat's conversation on `account`, told what the move cut (`cut_off`)."""
+    """Resume that seat's conversation on `account`, told what the move cut (`cut_off`), as its
+    first prompt where its harness takes one (`orch.takes_line`), else typed after."""
     at, line = time.time(), cut_off(cfg, name, bool(continuing))[1]
+    harness = seat_model(cfg, name)[0]
+    record = config.session_records().get(config.resolve_session(name)) or {}
+    moved = (account or config.DEFAULT_ACCOUNT) != (record.get("account") or config.DEFAULT_ACCOUNT)
+    takes = orch.takes_line(harness, move=moved)
     resumed = orch.resume(cfg, name, log=log, hand_over=False, account=account, still=still,
-                          line=line)
+                          line=line if takes else None)
     if line and resumed == "resumed":
-        relaunched(name, seat_model(cfg, name)[0], line, at, account=True)
+        relaunched(name, harness, line, at, account=True, launched=takes)
 
 
 def field_empty(harness, pane):

@@ -31,6 +31,11 @@ unswitched = ["${CODEX_HOME:-~/.codex}/AGENTS.md", "~/.codex-$AGENTKIT_ACCOUNT/A
 seat_env = ["AGENTKIT_CODEX_RECEIPT", "AGENTKIT_CODEX_CAPTURE"]
 # `interactive` hands $AGENTKIT_FIRST_PROMPT to the TUI as its first prompt, fresh or resumed
 first_prompt = true
+# Measured on Codex 0.172.0 (30 Nov 2026): resuming a thread whose last turn ended on 429
+# usage_limit_reached drew the thread in 1.1 s with an empty composer and sent no first prompt
+# in 20 s (answered sent in 4.2 s, HTTP 400 in 1.7 s), while a line typed into that composer
+# sent every time; so a seat moved to another login takes no first prompt and is typed its line.
+first_prompt_on_move = false
 
 # The line its prompt takes to move its conversation to another model or effort, `{model}` the
 # id `interactive` passes as -m (`orch.switch_lines`): Codex 0.166.0 takes both in one, an
