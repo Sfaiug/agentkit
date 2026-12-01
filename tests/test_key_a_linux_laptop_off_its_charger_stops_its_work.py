@@ -74,6 +74,7 @@ class ALinuxLaptopOffItsChargerStopsItsWork(unittest.TestCase):
         args, marker = ("run", "k", "acme:1", "ak-k-1-1", "2", "512", "acme", "1/1", "", "", "", "true"), self.root / "state/up-ak-k-1-1"
         self.put({"BAT0": {**BAT, "status": "Discharging"}})
         self.assertEqual(subprocess.run(self.box(*args), env=self.env, capture_output=True, timeout=30).returncode, 251)
+        self.assertFalse(marker.exists())
         self.put({"BAT0": {**BAT, "status": "Charging"}, "AC": ON})
         proc = subprocess.Popen(self.box(*args), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(proc.kill)
@@ -81,6 +82,7 @@ class ALinuxLaptopOffItsChargerStopsItsWork(unittest.TestCase):
         while not marker.exists() and time.monotonic() < deadline:
             self.assertIsNone(proc.poll(), "run exited before the container came up")
             time.sleep(0.05)
+        self.assertTrue(marker.exists())
         (self.root / "supplies/AC/online").write_text("0\n")
         (self.root / "supplies/BAT0/status").write_text("Discharging\n")
         out, err = proc.communicate(timeout=30)
