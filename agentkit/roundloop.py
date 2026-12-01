@@ -248,8 +248,7 @@ def continuation(lp):
 
 def record_disputes(lp, out):
     """A provider handover must not lose disputes already accepted during the turn."""
-    out = Path(out)
-    for directory in (out, *out.parent.glob(f"{out.name}-retry*")):
+    for directory in turns.call_dirs(out):
         submitted = hand_in.read(directory / hand_in.FILE)
         if submitted is not None and submitted.disputes:
             path = str(directory / hand_in.FILE)

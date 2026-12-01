@@ -111,7 +111,7 @@ def written_answer(out, text):
     is what makes the answer and the file the same thing.
     """
     out = Path(out)
-    directories = sorted([out, *out.parent.glob(f"{out.name}-retry*")],
+    directories = sorted(turns.call_dirs(out),
                          key=lambda path: (path.stat().st_mtime_ns if path.exists() else 0, path.name),
                          reverse=True)
     for directory in directories:
