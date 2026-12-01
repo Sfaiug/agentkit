@@ -743,6 +743,11 @@ def load():
     # each table of [models], offered or not, as adding its provider's table offers one that was
     # not; the name's repr, as a quoted key may hold a line break
     for name in model_entries(cfg):
+        # turns.py reads a turn's folder (`executor-<model>`) as one path component: a '/' puts
+        # it inside another model's, and no path holds a NUL
+        if "/" in name or "\0" in name:
+            raise Error(f"{path}: [models.{name!r}] needs another name: a name may not hold "
+                        "'/' or a NUL")
         if RETRY_OR_ATTEMPT.search(name):
             raise Error(f"{path}: [models.{name!r}] needs another name: a name may not start "
                         "with 'retry' or hold '-retry', nor be 'attempt<n>' or end in "

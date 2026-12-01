@@ -152,11 +152,13 @@ class ModelNames(Sandbox):
 
     def test_a_name_made_from_a_label_is_one_load_takes(self):
         (config.HOME / config.CONFIG_NAME).write_text(BETA)
-        for label in ("Beta Retry", "Retry", "Retrying Beta 2", "Beta Attempt2", "Attempt 2"):
+        for label in ("Beta Retry", "Retry", "Retrying Beta 2", "Beta Attempt2", "Attempt 2",
+                      "Lab/Beta", "Beta/", "Be\0ta"):
             config.add_model(config.load(), config.model_entry(
                 "claude", label.lower(), label, effort="high", provider="acme"), label)
         self.assertEqual(list(config.load()["models"]),
-                         ["beta", "beta-2", "model", "beta-3", "beta-4", "attempt"])
+                         ["beta", "beta-2", "model", "beta-3", "beta-4", "attempt", "lab-beta",
+                          "beta-5", "be-ta"])
 
     def test_glob_characters_in_model_name_keep_attempts_and_retries(self):
         # Also place a decoy `beta1` beside each alias: an unescaped glob like `beta[1]` or
