@@ -771,9 +771,21 @@ CRON_MATCH='#+[[:space:]]*agentkit[[:space:]]+watch([[:space:]]|$)'
 # of the quotes as \%, where no backslash of the path's comes right before it
 cron_word() { local word=${1//\'/\'\\\'\'}; word=${word//%/\'\\%\'}; printf "'%s'" "$word"; }
 # In a container, and under WSL2 without systemd, cron installs and nothing starts it, so a tick
-# in the crontab never runs; every Linux names each process in /proc/<pid>/comm.
+# in the crontab never runs.  Every Linux names each process in /proc/<pid>/comm, the name and a
+# newline, where a name may hold a newline of its own; this shell reads them all, as no program
+# handed thousands of paths, or one starting with a hyphen, would.
+cron_runs() {
+  local file name
+  for file in "${AK_PROC:-/proc}"/[0-9]*/comm; do
+    name=${file%/comm}; name=${name##*/}
+    [[ $name = *[!0-9]* ]] && continue
+    name=; IFS= read -rd '' name 2>/dev/null <"$file" || true
+    case $name in $'cron\n' | $'crond\n') return 0 ;; esac
+  done
+  return 1
+}
 cron_said() {
-  if [ "$OS" = Darwin ] || grep -qxE 'crond?' "${AK_PROC:-/proc}"/[0-9]*/comm 2>/dev/null; then
+  if [ "$OS" = Darwin ] || cron_runs; then
     echo "server: $1"
   else
     note "cron is not running here, so nothing runs ak watch; start it (sudo service cron start) and have it start with this machine"

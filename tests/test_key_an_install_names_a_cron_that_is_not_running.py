@@ -19,20 +19,22 @@ NOTE = ("note: cron is not running here, so nothing runs ak watch; start it "
         "(sudo service cron start) and have it start with this machine\n")
 WRITTEN = "server: ak watch runs every three minutes from cron\n"
 THERE = "server: the ak watch cron is already installed\n"
+# no cron among them: a name holding a line `cron`, and a folder that is not a process's
+HOST = {"1": "systemd\n", "2": "anacron\n", "3": "worker\ncron\n", "4-old": "cron\n"}
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
 class Cron(unittest.TestCase):
-    def installs(self, *comms):
-        """A server install writing the tick, then one finding it, on a host running `comms`."""
+    def installs(self, running={}):
+        """A server install writing the tick, then one finding it, on HOST running `running` too."""
         home = Home()
         self.addCleanup(home.close)
         installer.prepare(home)
         installer.own_home(home)
         proc = home.root / "proc"
-        for pid, comm in enumerate(("systemd", "anacron", *comms), 1):
-            (proc / str(pid)).mkdir(parents=True)
-            (proc / str(pid) / "comm").write_text(f"{comm}\n")
+        for folder, comm in {**HOST, **running}.items():
+            (proc / folder).mkdir(parents=True)
+            (proc / folder / "comm").write_text(comm)
         home.env["AK_PROC"] = str(proc)
         done = installer.run(home, "--server"), installer.run(home)
         for each in done:
@@ -49,7 +51,7 @@ class Cron(unittest.TestCase):
     def test_with_cron_running_the_server_line_is_said_and_no_note(self):
         for comm in ("cron", "crond"):
             with self.subTest(comm):
-                written, there = self.installs(comm)
+                written, there = self.installs({"9": f"{comm}\n"})
                 self.assertIn(WRITTEN, written.out)
                 self.assertIn(THERE, there.out)
                 for done in (written, there):
