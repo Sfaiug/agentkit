@@ -46,12 +46,14 @@ class Shims:
         # what its seat's open and stop start in the background (`ak orch front`, `ak orch ended`,
         # `ak seat-look`) may call tmux after this returns, by any server's name or none, and one
         # that met a server of the Home's, new and still empty, would make it exit (`server
-        # exited unexpectedly`).
+        # exited unexpectedly`).  Its seat is on the one server there its tmux takes by path, a
+        # seat's pane's way to its own.
         own = tempfile.mkdtemp(prefix="launch-", dir=home.tmux_dir)
         tmux = Path(own, "tmux")
         tmux.write_text((home.bin / "tmux").read_text().replace(str(home.tmux_dir), own))
         tmux.chmod(0o755)
-        launch = {"PATH": os.pathsep.join([own, home.env["PATH"]]), "TMUX_TMPDIR": own}
+        launch = {"PATH": os.pathsep.join([own, home.env["PATH"]]), "TMUX_TMPDIR": own,
+                  "AGENTKIT_TMUX_SOCKET": SOCKET}
         term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus", env=launch)
         deadline = time.monotonic() + 60
         # a seat is open once the person's terminal is in it, or the launch has ended
