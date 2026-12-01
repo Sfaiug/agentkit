@@ -471,6 +471,39 @@ class SelfReviewLast(unittest.TestCase):
                 allow_self=False, writers=["broken"]),
                 ("mist", "nova"))
 
+    def test_a_recovery_pick_weighs_only_reviewers_independent_of_earlier_writers(self):
+        models = {
+            "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
+            "nova": {"harness": "claude", "model": "nova-2", "effort": "high", "provider": "dune"},
+            "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high", "provider": "basin"},
+            "sand": {"harness": "opencode", "model": "sand-3", "effort": "high",
+                     "provider": "vale", "mode": "payg"},
+            "broken": {"harness": "codex", "model": "broken-1", "effort": "high",
+                       "provider": "birch"},
+        }
+        workers, reviewers = ["bolt", "mist", "nova"], ["bolt", "nova", "sand"]
+        cfg = {"models": models,
+               "providers": {n: {} for n in ("dune", "basin", "vale", "birch")},
+               "defaults": {"orchestrator": "bolt", "workers": workers, "reviewers": reviewers}}
+        providers = {n: {"meters": [{"name": "weekly", "used": 10, "pace": -40,
+                                     "window_secs": 604800, "resets_at": time.time() + 302400}]}
+                     for n in cfg["providers"]}
+        state = {"run_id": "widgets", "step": "executor", "executor": "bolt",
+                 "reviewer": "nova", "workers": workers, "reviewers": reviewers}
+        lineup = [{"maker": maker, "yours": [{k: models[name][k] for k in ("harness", "model")}]}
+                  for name, maker in (("bolt", "Dune"), ("nova", "Elm"), ("sand", "Elm"))]
+        with patch.object(staffing.matrix, "listed", return_value=(lineup, {})), \
+                patch.object(staffing, "collect_usage", return_value=providers):
+            resume = {**state, "refusal_retry": {"model": "bolt", "at": time.time() + 900}}
+            self.assertEqual(staffing.resume_models(cfg, providers, resume), ("mist", "nova"))
+            staffing.handover_executor(state, cfg, "stalled")
+            self.assertEqual((state["executor"], state["reviewer"]), ("mist", "nova"))
+            self.assertEqual(staffing.next_executor(
+                cfg, providers, {"birch"}, "nova", None,
+                workers=["broken", "mist", "nova"], reviewers=reviewers,
+                allow_self=False, writers=["bolt", "broken"]),
+                ("mist", "nova"))
+
 
 if __name__ == "__main__":
     unittest.main()
