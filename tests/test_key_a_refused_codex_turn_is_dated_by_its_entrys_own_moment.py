@@ -8,12 +8,19 @@ over as tests/test_key_a_codex_refusal_on_the_login_moved_to_is_settled.py build
 over its own.
 """
 
-import json, sys, unittest
+import json, math, sys, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, boxable
 import test_key_a_codex_refusal_on_the_login_moved_to_is_settled as settled
+
+
+def refusal(stamp, after):
+    whole = int(stamp)
+    ms = math.floor((stamp - whole) * 1000)
+    target = (ms + 1000) // 2 if after else ms // 2
+    return settled.refused("turn-2", settled.LIMIT, whole + (target + 0.5) / 1000)
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
@@ -25,7 +32,7 @@ class ARefusedCodexTurnIsDatedByItsEntrysOwnMoment(unittest.TestCase):
     moved = settled.ACodexRefusalOnTheLoginMovedToIsSettled.moved
 
     def pin_prompt(self):
-        # Hold the prompt at .500 of a whole second past the move so +-0.300 s stays inside it.
+        # Hold the prompt at .500 of a whole second past the move so both sides stay inside it.
         stop = self.home.path / ".agentkit/state/stop-acme.json"
         saved = json.loads(stop.read_text(encoding="utf-8"))
         saved["turn"] = int(saved["turn"]) + 1.5
@@ -35,14 +42,14 @@ class ARefusedCodexTurnIsDatedByItsEntrysOwnMoment(unittest.TestCase):
     def test_a_refusal_stamped_after_the_prompt_in_its_whole_second_moves_to_the_third(self):
         seat, rollout = self.moved()
         self.prompt(seat)
-        settled.append(rollout, *settled.refused("turn-2", settled.LIMIT, self.pin_prompt() + 0.3))
+        settled.append(rollout, *refusal(self.pin_prompt(), after=True))
         self.tick()
         self.assertEqual(self.state(), ({"default": True, "second": True, "third": False}, "third"))
 
     def test_a_refusal_stamped_before_the_prompt_in_its_whole_second_parks_nothing_more(self):
         seat, rollout = self.moved()
         self.prompt(seat)
-        settled.append(rollout, *settled.refused("turn-2", settled.LIMIT, self.pin_prompt() - 0.3))
+        settled.append(rollout, *refusal(self.pin_prompt(), after=False))
         self.tick()
         self.assertEqual(self.state(), ({"default": True, "second": False, "third": False}, "second"))
 
