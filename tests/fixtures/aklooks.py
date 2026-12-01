@@ -17,6 +17,7 @@ SGR = re.compile(r"\x1b\[([0-9;]*)m")
 ATTRIBUTES = {"1", "2", "3", "4", "5", "7", "8", "9"}
 OFF = {"22": {"1", "2"}, "23": {"3"}, "24": {"4"}, "25": {"5"}, "27": {"7"}, "28": {"8"},
        "29": {"9"}}
+BACKGROUNDS = {str(n) for n in (*range(40, 48), *range(100, 108))}    # the basic and bright ones
 
 
 def looks(capture):
@@ -48,7 +49,7 @@ def looks(capture):
                     colour[part[0] + "8"] = None
                 elif int(part) in (*range(30, 38), *range(90, 98)):
                     colour["38"] = part
-                elif int(part) in (*range(40, 48), *range(100, 108)):
+                elif part in BACKGROUNDS:
                     colour["48"] = part
         lines.append(line)
     return lines
@@ -74,7 +75,7 @@ def look(lines, text, on=None):
 def ink(shown):
     """A look's text, its colour and attributes, whatever it is on: the highlight's row stands on
     the selection (tests/test_key_one_highlight.py)."""
-    return {part for part in shown if not part.startswith("48")}
+    return {part for part in shown if not part.startswith("48") and part not in BACKGROUNDS}
 
 
 def colours(lines):
