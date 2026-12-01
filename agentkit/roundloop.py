@@ -1434,6 +1434,10 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         # writer's lab is left out beside them, so only then are the meters read; once for both
         # reads, so one with room without the writers is picked beside them unless one of
         # another lab is (`ready_order`), or a lineup refreshed between the reads leaves it out.
+        # Two refills of another lab's reviewer go unseen, as the owner chose on 1 Dec 2026
+        # ("Leave it"): a top-up ahead of its reset, until its harness's next usage probe
+        # (`usage`'s `probe_every`); and one after the resume's pick, as a review entered
+        # again keeps that pick through the checks the resume runs first.
         providers = meters()
         if lp.reviewer in ready_reviewers(providers=providers, log=None):
             offered = ready_reviewers(writers, providers, log=None)

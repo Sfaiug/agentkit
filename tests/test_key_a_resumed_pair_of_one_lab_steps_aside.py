@@ -9,6 +9,8 @@ run is interrupted, every window refills, and `ak run resume` goes on:
   from nova to bolt as `own-lab`;
 - nova killed in its done-when, after it answered: nova stays and dart reviews.
 
+A pair of one lab that a handover left stays as it is (the owner, 1 Dec 2026: "Leave it").
+
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, staged
 as tests/test_key_a_resumed_self_review_weighs_earlier_writers.py stages its interruption.
 """

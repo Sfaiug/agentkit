@@ -420,7 +420,9 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                     # is ready: its own model, then its own lab, reviews only as the last
                     # choice (the owner, 18 and 22 Nov 2026).  A pair a handover left stays:
                     # that handover kept out the builder it took the work from, and weighing
-                    # the pair anew would hand the work straight back.
+                    # the pair anew would hand the work straight back.  The owner, 1 Dec 2026,
+                    # asked whether to leave that pair of one lab where a pair of two could run
+                    # again, after three builds that stepped it aside failed review: "Leave it".
                     # Once the round has no builder turn left to run (`reviewer`, `done-when`,
                     # or a saved `review_pending`), only the reviewer moves: the work is
                     # already its author's, and handing it over would record the review
