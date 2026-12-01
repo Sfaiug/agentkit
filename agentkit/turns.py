@@ -146,7 +146,8 @@ def free_dir(lp, name):
 
 def role_base(dirname):
     """The role directory name without an `-attemptN` suffix."""
-    match = re.fullmatch(r"(.+)-attempt([0-9]+)", dirname)
+    # DOTALL: a model's name may hold a line break, and its attempt is its turn all the same
+    match = re.fullmatch(r"(.+)-attempt([0-9]+)", dirname, re.DOTALL)
     return match.group(1) if match else dirname
 
 

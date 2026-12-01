@@ -4,7 +4,8 @@ A turn's folder carries its model's name (`executor-<model>`), a retry of it end
 and a later attempt in `-attempt<n>`, and the readers in turns.py tell them apart by those words
 alone.  config.load refuses each name they would take for one of another turn's, in one line
 whatever the name holds and before the config offers its table, and no name they read as its own
-model's, nor a key of `[models]` that is no table; and a name ak makes from a model's label
+model's, nor a key of `[models]` that is no table, whose latest attempt and retry the readers
+resume; and a name ak makes from a model's label
 (config.short_name) is never one it refuses, whatever the label says.
 
 Offline: a throwaway HOME, and a round whose folders are made by hand.
@@ -28,10 +29,10 @@ BETA = ('[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\npro
 MISREAD = ("retry", "retry1", "retrying", "beta-retry", "beta-retry1", "beta-retry-fast",
            "attempt2", "beta-attempt2", "beta-attempt007", "beta\n-retry", "beta\u2028-retry")
 # Each read as its own model's turn, however near one of those it is written: an attempt's
-# number is the digits free_dir writes, 0 to 9 and no other.
+# number is the digits free_dir writes, 0 to 9 and no other; the last holds a line break.
 OWN = ("attempt", "attempt-2", "beta-attempt", "beta-attempt2x", "beta-attempt2\n",
        "beta-attempt²", "beta-attempt٢", "beta-attempt+2", "reattempt2", "retr", "betaretry",
-       "beta_retry")
+       "beta_retry", "beta\nblue")
 
 
 class ModelNames(Sandbox):
@@ -63,6 +64,18 @@ class ModelNames(Sandbox):
                 self.assertIn(name, config.load()["models"])
                 self.assertEqual(turns.open_worker(round_dir),
                                  (f"executor-{name}", "fresh", None))
+
+    def test_each_reader_resumes_the_latest_attempt_s_retry_of_each_name_its_own(self):
+        for name in OWN:
+            round_dir = self.named(name)
+            for role, reader in (("executor", turns.open_worker), ("reviewer", turns.open_review)):
+                with self.subTest(name=name, role=role):
+                    for suffix in ("", "-attempt2", "-attempt2-retry1"):
+                        (round_dir / f"{role}-{name}{suffix}").mkdir(exist_ok=True)
+                        (round_dir / f"{role}-{name}{suffix}" / "session_id").write_text(
+                            f"sid{suffix}")
+                    self.assertEqual(reader(round_dir),
+                                     (f"{role}-{name}", "resume", "sid-attempt2-retry1"))
 
     def test_load_refuses_a_table_by_its_name_before_the_config_offers_it(self):
         # the first is offered as soon as another model's add takes its provider in
