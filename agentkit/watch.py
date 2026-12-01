@@ -2566,7 +2566,9 @@ def observed(name, harness, pane, previous, at, *, saw=None):
     # capture that failed says nothing of it.  So are its harness's login words (`login`),
     # which `stall_mark` leaves to the tick.
     blank, at_prompt = not pane.strip(), found["state"] == "at_prompt"
-    said = recorded_error(harness, name) if saw is not None and at_prompt and (not blank or found["authority"]) else ...
+    said = (recorded_error(harness, name)
+            if saw is not None and (orch.harness_plugin(harness).keeps_errors
+                                    or at_prompt and (not blank or found["authority"])) else ...)
     found["stall"] = (previous.get("stall") if blank else
                       stall_mark(harness, pane, name, lambda _: None, recorded=said) if at_prompt else None)
     found["login"] = (previous.get("login") if blank else
@@ -3141,18 +3143,29 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
             asked = True
     # A harness whose manifest marks no `failed` event ends a refused turn with no hook, so the
     # look when its screen rests would otherwise wait for the next tick (up to three minutes).
-    # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
-    # remaining. This should happen as fast as possible."; of every harness, 26 Nov 2026: "All
-    # should work the same way with ak."  Read the last turn's error from this look's own
-    # observation as `seat_account` reads it (the error record where `keeps_errors`, else the
-    # screen stall), and ask the tick for a pass on an unhandled usage refusal.
+    # Measured on a 0.172.0 harness, 30 Nov 2026 (loopback server answering 429, every hook name
+    # its parser knows registered): `UserPromptSubmit` and `PreModelRequest` fired before the
+    # request, nothing in the 26 s after the refusal (no `Stop`, no `notify`), while its rollout
+    # took `event_msg/task_complete` with its refusal error within 0.2 s; on a real 0.172.0 seat
+    # with #4489 (same day, two logins with room, no tick run), the refusal drew 0.38 s after
+    # the prompt and left the seat `working` with no asking for 61 s because its last hook fact
+    # stayed the prompt.  The owner, 19 Nov 2026: "Obvisouly the account should switch if
+    # another has usage remaining. This should happen as fast as possible."; of every harness,
+    # 26 Nov 2026: "All should work the same way with ak."  Read the last turn's error from this
+    # look's own observation as `seat_account` reads it: where `keeps_errors`, in whatever state
+    # the look read the seat (the record says the turn ended; a prompt hook with no `Stop` after
+    # it cannot say it did not); else from the screen stall only at an authoritative prompt.
+    # Ask the tick for a pass on an unhandled usage refusal.
     ask_pass = False
 
     def check_refusal(looked_harness, found, looked_pane, said):
         nonlocal ask_pass
-        if looked_harness != harness or found.get("state") != "at_prompt" or not found.get("authority"):
+        if looked_harness != harness:
             return
         with suppress(config.Error):
+            if (not orch.harness_plugin(looked_harness).keeps_errors
+                    and (found.get("state") != "at_prompt" or not found.get("authority"))):
+                return
             line, outcome, _ = _turn_failure(looked_harness, name, looked_pane, recorded=said)
             refused = seat_read(name).get("usage_refusal")
             ask_pass = outcome in (SPENT, LIMITED) and not (

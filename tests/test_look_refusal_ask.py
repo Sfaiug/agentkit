@@ -39,7 +39,7 @@ class LookRefusalAsk(unittest.TestCase):
         watch.seat_write("herdr", usage_refusal={"line": SPENT, "at": 1.0})
         self.assertEqual(self.look("gemini", STALL), ({"herdr"}, 1))
         watch.seat_write("herdr", usage_refusal=None)
-        for pane in ("antigravity-working-pane.txt", "antigravity-dialog-pane.txt", "antigravity-draft-pane.txt", "antigravity-prompt-pane.txt"):
+        for pane in ("antigravity-working-pane.txt", "antigravity-dialog-pane.txt", "antigravity-draft-pane.txt", "antigravity-prompt-pane.txt", SPENT, STALL.replace("? for shortcuts", "esc to cancel  ")):
             self.assertEqual(self.look("gemini", pane), (set(), 0), pane)
         self.seat.seat["exited"] = True
         self.assertEqual(self.look("gemini", STALL), (set(), 0))
@@ -55,7 +55,12 @@ class LookRefusalAsk(unittest.TestCase):
             watch.seat_write("herdr", usage_refusal={"line": limit, "at": 1.0, "handled": True})
             self.assertEqual(self.look("astra", "codex-prompt-pane.txt"), (set(), 0))
             watch.seat_write("herdr", usage_refusal=None)
-            self.assertEqual(self.look("astra", ""), (set(), 0))
+            self.assertEqual(self.look("astra", ""), ({"herdr"}, 1))
+            self.seat.hook("UserPromptSubmit")
+            self.assertEqual(self.look("astra", "codex-working-pane.txt"), ({"herdr"}, 1))
+            watch.seat_write("herdr", usage_refusal={"line": limit, "at": 1.0, "handled": True})
+            self.assertEqual(self.look("astra", "codex-working-pane.txt"), (set(), 0))
+            watch.seat_write("herdr", usage_refusal=None)
         with patch.object(watch, "recorded_error", return_value=""):
             self.assertEqual(self.look("astra", "codex-limit-refusal-pane.txt"), (set(), 0))
         self.assertEqual(self.look("gemini", "antigravity-prompt-pane.txt", (watch.statusbar, "redress", lambda *_a, **_kw: setattr(self.seat.pane, "return_value", STALL))), (set(), 0))
@@ -64,8 +69,9 @@ class LookRefusalAsk(unittest.TestCase):
         entry = json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "error": {"message": limit}}}) + "\n"
         rollout.write_text("")
         with patch.object(codex, "transcript", return_value=str(rollout)):
-            self.assertEqual(self.look("astra", "codex-prompt-pane.txt", (watch, "ask_kept_back", lambda *_a, **_kw: rollout.write_text(entry))), (set(), 0))
-            self.assertEqual(self.look("astra", "codex-prompt-pane.txt", (watch, "ask_kept_back", lambda *_a, **_kw: rollout.rename(aside))), ({"herdr"}, 1))
+            self.assertEqual(self.look("astra", "codex-working-pane.txt", (watch, "ask_kept_back", lambda *_a, **_kw: rollout.write_text(entry))), (set(), 0))
+            self.assertEqual(self.look("astra", "codex-working-pane.txt", (watch, "ask_kept_back", lambda *_a, **_kw: rollout.rename(aside))), ({"herdr"}, 1))
+        config.hook_facts_path("herdr").unlink(missing_ok=True)
 
 if __name__ == "__main__":
     unittest.main()
