@@ -6342,9 +6342,11 @@ def dismiss(session, harness):
     such screen.  As `_asks` says yes: under the seat's send lock, on the pane tmux pins it to
     (`pinned`), the rule's key goes there only while a read there again finds that same rule and
     its terminal holds no input unread, which would reach the screen first; then reads, for
-    DISMISS_WAIT at most, wait for one tmux gave, not blank, to find no such rule.  Never on a
-    closed seat, whose pane still shows what its harness drew last, nor on a legacy one: ak types
-    nothing on the owner's own server.  Return whether a rule's key was sent."""
+    DISMISS_WAIT at most, wait for one tmux gave, not blank, to find no such rule, answering any
+    other such rule drawn in its place the same way (each rule at most once a call, restarting
+    the wait).  Never on a closed seat, whose pane still shows what its harness drew last, nor
+    on a legacy one: ak types nothing on the owner's own server.  Return whether a rule's key
+    was sent."""
     if (not any(rule["answer"] for rule in screen(harness)["rules"]) or session.get("legacy")
             or any(session.get(key) for key in orch.CLOSED)):
         return False
@@ -6364,16 +6366,37 @@ def dismiss(session, harness):
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
         return False      # unpinned, `=name:` is whichever pane the owner selects next
     with notify.session_lock(session["name"]):
-        if drawn()[1] is not seen or pane_unread(session) or orch.tmux_out(
-                "send-keys", "-t", _pane(session), seen["answer"],
-                socket=orch.seat_socket(session))[0]:
-            return False
-        deadline = time.monotonic() + DISMISS_WAIT
-        while (left := deadline - time.monotonic()) > 0:
-            if drawn(left) == (True, None):
-                break
-            time.sleep(max(0, min(SENT_POLL, deadline - time.monotonic())))
-        return True
+        sent = []
+        while seen is not None:
+            if drawn()[1] is not seen or pane_unread(session) or orch.tmux_out(
+                    "send-keys", "-t", _pane(session), seen["answer"],
+                    socket=orch.seat_socket(session))[0]:
+                return bool(sent)
+            sent.append(seen)
+            seen = None
+            # A dismissed dialog can draw another answerable rule in its place: Codex 0.172.0
+            # refused at a workspace spend cap draws `Request increase?`, then `Approaching rate
+            # limits` (`asking.limit`) on its Escape.  Measured on 2ddb06785, 1 Dec 2026 (real
+            # Codex 0.172.0 seat, two logins, loopback spend-cap refusal, no rig tick; times from
+            # prompt): dialog at 1.1 s, Escape at 2.35 s, chooser at 2.42 s, `needs you` at 7.55 s
+            # after DISMISS_WAIT, tick's Escape at 7.70 s, login parked at 8.29 s; answering the
+            # chooser here: dialog at 2.05 s, Escape at 2.85 s, chooser's Escape at 3.39 s, gone
+            # at 3.46 s, `needs you` never published, seat moved at 6.0 s.  The owner, 19 Nov 2026:
+            # "seems like a bug in ak, where this shows needs you even through its just asking what
+            # I want to do. Should always pick stop and wait for limit to reset" and "Obvisouly the
+            # account should switch if another has usage remaining. This should happen as fast as
+            # possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
+            deadline = time.monotonic() + DISMISS_WAIT
+            while (left := deadline - time.monotonic()) > 0:
+                shown, rule = drawn(left)
+                if shown:
+                    if rule is None:
+                        return True
+                    if all(past is not rule for past in sent):
+                        seen = rule
+                        break
+                time.sleep(max(0, min(SENT_POLL, deadline - time.monotonic())))
+        return bool(sent)
 
 
 def settle_account(cfg, session, log, records=None):
