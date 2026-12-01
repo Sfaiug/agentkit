@@ -523,9 +523,11 @@ KILLED = {-15: "SIGTERM", -9: "SIGKILL"}   # worker exits by signal, as `subproc
 
 
 # When a refusal says to come back: Codex prints `Try again at Oct 12th, 2026 11:39 PM` in this
-# machine's own timezone, and a 429 body carries the same moment as an ISO timestamp (after
-# `try again at` or `resets at`).  A clock time with no date is not read: on its own it could be
-# minutes ago or a week off, and the meters answer that better than a guess would.
+# machine's own timezone, a 429 body carries an ISO timestamp (after `try again at`, `try again
+# on` or `resets at`), and agy names how long (`Resets in 51m38s.`, 7 Oct 2026; `Resets in
+# 8m16s.`, 2 Nov 2026), read only as `resets in <length>.` before whitespace or end when neither
+# moment form is found.  A clock time with no date is not read: on its own it could be minutes
+# ago or a week off, and the meters answer that better than a guess would.
 TRY_AGAIN_LEAD = r"(?:try again (?:at|on)|\bresets at)\s+"
 TRY_AGAIN_ISO = re.compile(TRY_AGAIN_LEAD +
                            r"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?"
@@ -535,6 +537,10 @@ TRY_AGAIN_ISO = re.compile(TRY_AGAIN_LEAD +
 TRY_AGAIN_NAMED = re.compile(TRY_AGAIN_LEAD + r"([A-Za-z]{3,9})\.?\s+(\d{1,2})"
                              r"(?:st|nd|rd|th)?,?\s+(\d{4})(?:\s+at)?,?\s+(\d{1,2}):(\d{2})"
                              r"(?::\d{2})?\s*([AaPp])?\.?[Mm]?\.?", re.I)
+
+
+TRY_AGAIN_IN = re.compile(
+    r"\bresets in (?=[0-9])(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?\.(?=\s|$)", re.I)
 
 
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
@@ -896,6 +902,22 @@ def ran_dry(code, said, harness, refusal=False):
     return word if outcome in (SPENT, LIMITED) else None
 
 
+def _try_again_in(said):
+    match = TRY_AGAIN_IN.search(said)
+    if not match:
+        return None
+    try:
+        hours, minutes, seconds = (int(part) if part else 0 for part in match.groups())
+        span = hours * 3600 + minutes * 60 + seconds
+        if not span:
+            return None
+        until = time.time() + span
+        datetime.fromtimestamp(until)
+        return until
+    except (OverflowError, ValueError, OSError):
+        return None
+
+
 def try_again_at(said):
     """The moment a refusal named as the one to come back at, as an epoch, or None."""
     said = terminal.ANSI.sub("", said)
@@ -907,7 +929,7 @@ def try_again_at(said):
             return None
     match = TRY_AGAIN_NAMED.search(said)
     if not match:
-        return None
+        return _try_again_in(said)
     month, day, year, hour, minute, half = match.groups()
     if month[:3].lower() not in MONTHS:
         return None
