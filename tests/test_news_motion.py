@@ -100,6 +100,8 @@ class Menu(Sandbox):
                 (terminal, "Keyboard", Keyboard),
                 (terminal, "sense", lambda: None),     # a taken keyboard's, no real terminal's
                 (terminal, "width", lambda *args: 100),
+                # blink waits on terminal.sent while the fake clock stands still unless it ticks
+                (terminal, "sent", lambda timeout=0: bool(self.sleep(max(0, timeout)))),
                 (menu, "time", clock), (motion, "time", clock)):
             self.stack.enter_context(patch.object(target, name, fake))
         self.addCleanup(setattr, terminal, "_ASKED", False)
