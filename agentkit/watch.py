@@ -4361,16 +4361,21 @@ def _wait_sent(session, harness, text):
     return False
 
 
+_UNREAD_TIMEOUT = threading.local()     # tighter ceiling when called inside a timed wait (`dismiss`)
+
+
 def pane_unread(session):
     """Unread input on either tty; a terminal that cannot be asked keeps the old behavior.
 
     A wrapper can drain the pane's tty while its harness reads nothing from the inner one.
     Ask the kernel without taking those bytes, on the same pane and server we type into.
     """
+    bound = getattr(_UNREAD_TIMEOUT, "value", None)
     try:
         rc, paths = orch.tmux_out("display-message", "-p", "-t", _pane(session),
                                   "#{pane_tty}\t#{" + orch.INPUT_TTY_OPTION + "}",
-                                  socket=orch.seat_socket(session), timeout=5)
+                                  socket=orch.seat_socket(session),
+                                  timeout=5 if bound is None else min(5, bound))
     except (OSError, ValueError, AttributeError):
         return False
     if rc != 0:
@@ -6365,15 +6370,34 @@ def dismiss(session, harness):
     session = pinned(session)
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
         return False      # unpinned, `=name:` is whichever pane the owner selects next
-    def send(rule):
-        return (drawn()[1] == rule and not pane_unread(session)
-                and not orch.tmux_out("send-keys", "-t", _pane(session), rule["answer"],
-                                      socket=orch.seat_socket(session))[0])
+    sent = []
+
+    def send(rule, deadline=None):
+        def left():
+            return None if deadline is None else deadline - time.monotonic()
+
+        if (budget := left()) is not None and budget <= 0:
+            return False
+        if drawn(budget)[1] != rule:
+            return False
+        if (budget := left()) is not None and budget <= 0:
+            return False
+        prev = getattr(_UNREAD_TIMEOUT, "value", None)
+        _UNREAD_TIMEOUT.value = budget
+        try:
+            unread = pane_unread(session)
+        finally:
+            _UNREAD_TIMEOUT.value = prev
+        if unread or (budget := left()) is not None and budget <= 0:
+            return False
+        # Record before invoking tmux: a killed or timed-out client can still have queued the key.
+        sent.append(rule)
+        return not orch.tmux_out("send-keys", "-t", _pane(session), rule["answer"],
+                                 socket=orch.seat_socket(session), timeout=budget)[0]
 
     with notify.session_lock(session["name"]):
         if not send(seen):
             return False
-        sent = [seen]
         # A dismissed dialog can draw another answerable rule in its place: Codex 0.172.0
         # refused at a workspace spend cap draws `Request increase?`, then `Approaching rate
         # limits` (`asking.limit`) on its Escape.  Measured on 2ddb06785, 1 Dec 2026 (real
@@ -6392,11 +6416,11 @@ def dismiss(session, harness):
             if shown:
                 if rule is None:
                     break
-                if rule not in sent and send(rule):
-                    sent.append(rule)
+                if rule not in sent and send(rule, deadline):
                     deadline = time.monotonic() + DISMISS_WAIT
                     continue
-            time.sleep(max(0, min(SENT_POLL, deadline - time.monotonic())))
+            if (wait := deadline - time.monotonic()) > 0:
+                time.sleep(min(SENT_POLL, wait))
         return True
 
 
