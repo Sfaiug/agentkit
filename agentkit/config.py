@@ -742,8 +742,8 @@ def load():
         raise Error(f"{path}: no [models.*] entry names a provider with a [providers.*] table")
     # each table of [models], offered or not, as adding its provider's table offers one that was
     # not; the name's repr, as a quoted key may hold a line break
-    for name, entry in cfg["models"].items():
-        if isinstance(entry, dict) and RETRY_OR_ATTEMPT.search(name):
+    for name in model_entries(cfg):
+        if RETRY_OR_ATTEMPT.search(name):
             raise Error(f"{path}: [models.{name!r}] needs another name: a name may not start "
                         "with 'retry' or hold '-retry', nor be 'attempt<n>' or end in "
                         "'-attempt<n>'")
@@ -834,6 +834,12 @@ def _work_in(cfg):
                             "number of 1 or more")
 
 
+def model_entries(cfg):
+    """Every `[models.*]` table in `cfg`, in file order -- skipping non-table keys under
+    `[models]`."""
+    return {name: entry for name, entry in cfg["models"].items() if isinstance(entry, dict)}
+
+
 def offered(cfg):
     """Every model the config offers, each under its harness: each one can orchestrate, and
     each can work.
@@ -843,8 +849,8 @@ def offered(cfg):
     this order -- a harness where its first model is in the file, its models in file order
     under it -- so a model added last still sits with its harness's others on every screen.
     """
-    names = [name for name, entry in cfg["models"].items()
-             if isinstance(entry, dict) and isinstance(entry.get("harness"), str)
+    names = [name for name, entry in model_entries(cfg).items()
+             if isinstance(entry.get("harness"), str)
              and isinstance(entry.get("provider"), str) and entry["provider"] in cfg["providers"]]
     harnesses = dict.fromkeys(cfg["models"][name]["harness"] for name in names)
     return [name for harness in harnesses for name in names
@@ -865,8 +871,8 @@ def remove_provider(cfg, name):
     if not left:
         raise Error(f"{name} is the last provider with a model; add another before removing it")
     del cfg["providers"][name]
-    for model in [model for model, entry in cfg["models"].items()
-                  if isinstance(entry, dict) and entry.get("provider") == name]:
+    for model in [model for model, entry in model_entries(cfg).items()
+                  if entry.get("provider") == name]:
         del cfg["models"][model]
     if "defaults" in cfg:
         cfg["defaults"] = passed_over(cfg["defaults"], cfg)
@@ -3041,8 +3047,8 @@ def harness_providers(cfg, harness):
 
 def provider_harness(cfg, provider):
     """The harness of the first model of a provider -- that adapter owns its usage call."""
-    for name, entry in cfg["models"].items():
-        if entry.get("provider") == provider:
+    for name, entry in model_entries(cfg).items():
+        if entry.get("provider") == provider and isinstance(entry.get("harness"), str):
             return entry["harness"], name
     raise Error(f"~/.agentkit/config.toml: [providers.{provider}] has no model")
 

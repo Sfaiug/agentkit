@@ -155,7 +155,7 @@ def harnesses(cfg=None):
     """
     cfg = config.load() if cfg is None else cfg
     found = {}
-    for entry in cfg["models"].values():
+    for entry in config.model_entries(cfg).values():
         name = entry.get("harness")
         if not isinstance(name, str) or name in found:
             continue
