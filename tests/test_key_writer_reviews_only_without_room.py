@@ -94,6 +94,47 @@ def launched(done):
                  if word.startswith(("executor=", "reviewer=")))
 
 
+def fixed_on_landing(case, models, reviewers, *flags):
+    """opus builds while astra's window is spent, the review passes, and the line's check of it
+    is cut off; checked again once astra's window reset, the suite is red, the fixer fixes, and
+    the fix's re-review on the run's resume goes as `reviewers` and `flags` make it."""
+    over = time.time() + SHORTAGE
+    # the line's suite holds the work until it is cut off, then judges it: a check reads
+    # HOME as it was when its box was built
+    suite = ("if [ -f $HOME/cut ]; then test ! -f bad.txt; "
+             "else until [ -f $HOME/cut ]; do sleep 0.1; done; false; fi")
+    work = {**fakeadapter.WORK, "write": {"retry.txt": "hello\n", "bad.txt": "stale\n"}}
+    fix = {"sh": "git rm -q bad.txt", "commit": "remove bad.txt",
+           "final": "## Summary\nremoved bad.txt", "hand_in": [["done"]]}
+    home = staged(case, models, reviewers,
+                  {"codex": [meter(100, over, HOURS), meter(10, time.time() + 86400)]},
+                  files={"AGENTS.md": f"---\nhealth: none\ntests: {suite}\n---\n# widgets\n"},
+                  claude=[work, "pass", fix], codex="pass")
+    GitHub(home).grant(case.rig.slug, "WRITE")
+    first = threading.Thread(target=home.ak, args=(
+        "run", str(taskfile.write(home, case.rig.path)), *flags), kwargs={"timeout": 300})
+    first.start()
+    until_true(lambda: running(home, suite))
+    case.run_dir = taskfile.only_run(home)
+    case.landing = record(case.run_dir)
+    # cut off as a restart cuts a run off: every process the Home runs ends at once, one
+    # that ended since the scan found it and one started before its parent was killed too
+    while strays := _strays(home.root, home.tmux_dir):
+        for pid in strays:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    first.join()
+    home.write("cut", "")
+    until_true(lambda: time.time() > over + 1)
+    case.checked = home.ak("run", "--lander", case.landing["waiting_on"]["line"], timeout=300)
+    # the red wakes the run, which the line checks again once fixed, then merges
+    until_true(lambda: record(case.run_dir).get("state") not in ("waiting", "running", "queued"),
+               bound=300)
+    case.state = record(case.run_dir)
+
+
 class ShortageEndsBeforeReview(unittest.TestCase):
     """astra is spent at launch, so opus is to review its own work; astra's window resets
     while opus builds."""
@@ -128,42 +169,7 @@ class ResumeAfterPassedReview(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        over = time.time() + SHORTAGE
-        # the line's suite holds the work until it is cut off, then judges it: a check reads
-        # HOME as it was when its box was built
-        suite = ("if [ -f $HOME/cut ]; then test ! -f bad.txt; "
-                 "else until [ -f $HOME/cut ]; do sleep 0.1; done; false; fi")
-        work = {**fakeadapter.WORK, "write": {"retry.txt": "hello\n", "bad.txt": "stale\n"}}
-        fix = {"sh": "git rm -q bad.txt", "commit": "remove bad.txt",
-               "final": "## Summary\nremoved bad.txt", "hand_in": [["done"]]}
-        home = staged(cls, ["opus", "astra"], ["opus", "astra"],
-                      {"codex": [meter(100, over, HOURS), meter(10, time.time() + 86400)]},
-                      files={"AGENTS.md": f"---\nhealth: none\ntests: {suite}\n---\n# widgets\n"},
-                      claude=[work, "pass", fix], codex="pass")
-        GitHub(home).grant(cls.rig.slug, "WRITE")
-        first = threading.Thread(target=home.ak, args=(
-            "run", str(taskfile.write(home, cls.rig.path)), "--review", "opus"),
-            kwargs={"timeout": 300})
-        first.start()
-        until_true(lambda: running(home, suite))
-        cls.run_dir = taskfile.only_run(home)
-        cls.landing = record(cls.run_dir)
-        # cut off as a restart cuts a run off: every process the Home runs ends at once, one
-        # that ended since the scan found it and one started before its parent was killed too
-        while strays := _strays(home.root, home.tmux_dir):
-            for pid in strays:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        first.join()
-        home.write("cut", "")
-        until_true(lambda: time.time() > over + 1)
-        cls.checked = home.ak("run", "--lander", cls.landing["waiting_on"]["line"], timeout=300)
-        # the red wakes the run, which the line checks again once fixed, then merges
-        until_true(lambda: record(cls.run_dir).get("state") not in ("waiting", "running",
-                                                                    "queued"), bound=300)
-        cls.state = record(cls.run_dir)
+        fixed_on_landing(cls, ["opus", "astra"], ["opus", "astra"], "--review", "opus")
 
     def test_the_writer_reviewed_it_and_it_passed_before_the_cut_in_line(self):
         self.assertEqual(self.landing["round_summaries"][-1]["verdict"], "PASS")
