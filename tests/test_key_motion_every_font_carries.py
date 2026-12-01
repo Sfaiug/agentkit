@@ -97,7 +97,8 @@ class MotionEveryFontCarries(unittest.TestCase):
         (menu.blink) holds its characters as drawn, every cell on the accent its `›` is drawn in,
         until the clock moves: that alone moves the clock past the blink; any other line, a
         partial accent or the highlight settling under the key among them, is waited past."""
-        drawn, deadline = self.line(self.term.screen(colours=True), name), time.monotonic() + 30
+        drawn = self.line(self.term.screen(colours=True, blank=True), name)
+        deadline = time.monotonic() + 30
         accent = next((f"48{part[2:]}" for part in drawn[0][1] if part.startswith("38;")), None)
 
         def is_half(screen):
@@ -106,12 +107,12 @@ class MotionEveryFontCarries(unittest.TestCase):
                     and marked(highlighted(screen, name)) == (empty, "■"))
 
         self.term.keys("Space")
-        while not is_half(screen := self.term.screen(colours=True)):
+        while not is_half(screen := self.term.screen(colours=True, blank=True)):
             line = self.line(screen, name)
             if (line and all(accent in look for _, look in line)
                     and aklooks.plain(line) == aklooks.plain(drawn)):
                 self.at(self.now + 10)
-                while not is_half(self.term.screen(colours=True)):
+                while not is_half(self.term.screen(colours=True, blank=True)):
                     assert time.monotonic() < deadline, f"{name}'s mark never halved after its blink"
                     time.sleep(0.05)
                 return
