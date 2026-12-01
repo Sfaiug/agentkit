@@ -17,23 +17,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import config  # noqa: E402
 
+ACME = '[providers.acme]\nmode = "subscription"\n'
 BETA = ('[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "acme"\n\n'
-        '[providers.acme]\nmode = "subscription"\n')
+        + ACME)
 
 
 class OnePathComponent(Sandbox):
-    def holding(self, name, provider="acme"):
-        """The config file with beta and a model called `name` on `provider`."""
+    def holding(self, name, provider="acme", beside=BETA):
+        """The config file with `beside` and a model called `name` on `provider`."""
         (config.HOME / config.CONFIG_NAME).write_text(
-            f'{BETA}\n[models.{json.dumps(name)}]\nharness = "claude"\nmodel = "beta"\n'
+            f'{beside}\n[models.{json.dumps(name)}]\nharness = "claude"\nmodel = "beta"\n'
             f'effort = "high"\nprovider = "{provider}"\n')
 
     def test_load_refuses_a_name_holding_a_slash_or_a_nul_in_one_line_naming_it(self):
-        # zeta has no table: the name is refused before an add offers it
+        # zeta has no table: the name is refused before an add offers it, the last case with
+        # no model offered at all
         for name in ("beta/", "lab/beta", "be\0ta"):
-            for provider in ("acme", "zeta"):
-                with self.subTest(name=name, provider=provider):
-                    self.holding(name, provider)
+            for provider, beside in (("acme", BETA), ("zeta", BETA), ("zeta", ACME)):
+                with self.subTest(name=name, provider=provider, beside=beside):
+                    self.holding(name, provider, beside)
                     with self.assertRaises(config.Error) as refused:
                         config.load()
                     self.assertEqual(str(refused.exception),

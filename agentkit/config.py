@@ -737,9 +737,6 @@ def load():
         if not isinstance(cfg.get(key), dict):
             raise Error(f"{path}: missing [{key}] table")
     drop_bare_free(cfg)     # one an older removal of its last model left behind
-    names = offered(cfg)
-    if not names:
-        raise Error(f"{path}: no [models.*] entry names a provider with a [providers.*] table")
     # each table of [models], offered or not, as adding its provider's table offers one that was
     # not; the name's repr, as a quoted key may hold a line break
     for name in model_entries(cfg):
@@ -752,6 +749,9 @@ def load():
             raise Error(f"{path}: [models.{name!r}] needs another name: a name may not start "
                         "with 'retry' or hold '-retry', nor be 'attempt<n>' or end in "
                         "'-attempt<n>'")
+    names = offered(cfg)
+    if not names:
+        raise Error(f"{path}: no [models.*] entry names a provider with a [providers.*] table")
     tiers = cfg.pop("tiers", None)
     if isinstance(tiers, dict):
         if "pace_margin" in tiers:
