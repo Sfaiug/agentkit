@@ -244,6 +244,17 @@ lines = 8
 at_composer = true
 row = '^>$'
 
+# agy 1.5 lists five of the commands a turn left running at most, then `↓ N more` (1.5.21,
+# captured), which pushes the empty composer above the eight rows the rule before reads.  That
+# shape is read only whole and ending the screen: a wider read finds an older composer above a
+# typed line, and agy draws its panels (`/model`, `/tasks`) under the composer.
+[[rule]]
+id = "prompt.composer"
+state = "at_prompt"
+lines = 10
+row = '^>$'
+rows = '^─+\n>\n─+(?:\n *● \[\d\d:\d\d:\d\d\] .+ running)+\n *↓ \d+ more\n─+\Z'
+
 # Text on the `>` row itself is read after `prompt.composer`, so a fresh seat's muted hint,
 # which that rule reads as empty, is never a draft.
 [[rule]]
