@@ -7237,7 +7237,8 @@ def show_features(checkout, dry_run=False):
         rows = [("feature", row["id"]) for row in features or ()]
         if features is not None:
             if drawn is not None and rows != drawn:
-                clock = motion.Clock(page=True)
+                seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
+                clock.seen, clock.touched = seen, touched
             drawn = rows
         here = here if here in rows else rows[0] if rows else None
         moves = []

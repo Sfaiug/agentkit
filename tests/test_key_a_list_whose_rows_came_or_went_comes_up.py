@@ -51,7 +51,6 @@ class ComesUp:
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class FeaturesListComesUp(ComesUp, unittest.TestCase):
-    calls = features_screen.FeaturesScreen.calls
     leave = features_screen.FeaturesScreen.leave
 
     @classmethod
@@ -78,15 +77,19 @@ class FeaturesListComesUp(ComesUp, unittest.TestCase):
         first = settled(self.term, "Fast mode")
         past = self.comes_up(first, "Fast mode", rest=1)
 
-        seen = len(self.calls())
-        self.at(self.now + machines.PAST)   # another `list`, answering the same features
-        self.when(lambda _: len(self.calls()) > seen)
-        again = settled(self.term, "Fast mode")
-        self.assertEqual(again[1:], past[1:])
+        # the same feature ids in order (one renamed so the test waits for that answer's draw)
+        self.home.write("acme-features/features.json",
+                        [*features_screen.ROWS, {**ADDED, "name": "Fast lane"}])
+        self.at(self.now + machines.PAST)
+        again = settled(self.term, "Fast lane")
+        row = machines.row_of(again, "Fast lane")
+        self.assertEqual(again[1:row], past[1:row])
+        self.assertEqual(again[row + 1:], past[row + 1:])
+        self.assertEqual([look for _, look in again[row]], [look for _, look in past[row]])
 
         self.home.write("acme-features/features.json", features_screen.ROWS)
         self.at(self.now + machines.PAST)
-        gone = settled(self.term, lambda screen: "Dark mode" in screen and "Fast mode" not in screen)
+        gone = settled(self.term, lambda screen: "Dark mode" in screen and "Fast lane" not in screen)
         self.comes_up(gone, "Dark mode", rest=1)
         self.leave(self.term, "3 hidden features")
 
