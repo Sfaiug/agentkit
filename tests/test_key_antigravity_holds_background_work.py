@@ -30,6 +30,13 @@ CONVERSATION = "0b9c6f4e-1d2a-4c3b-8e5f-6a7b8c9d0e1f"
 TRAY = "antigravity-background-pane.txt"            # a `sleep 45` running under the composer
 EMPTY = "antigravity-bracketed-label-pane.txt"      # the same seat at its prompt, no list
 NARROW = "antigravity-narrow-pane.txt"              # at 40 columns: the footer names no list
+RULE_1_5 = "─" * 40
+EMPTY_1_5 = f"  STARTED\n{RULE_1_5}\n>\n{RULE_1_5}\n"
+TRAY_1_5 = (f"{EMPTY_1_5}"
+            "  ● [14:54:48] sleep 900 running\n"
+            "  ● [14:54:47] sleep 900 running\n"
+            "  ● [14:54:47] sleep 900 running\n"
+            f"{RULE_1_5}\n")
 BOOT_FILE = Path("/proc/sys/kernel/random/boot_id")
 
 
@@ -119,6 +126,21 @@ class AntigravityHoldsBackgroundWork(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         line, = self.lines()
         self.assertIn("background work: shell", line)
+
+    def test_an_agy_1_5_seat_holds_the_commands_it_lists(self):
+        seat = self.seat(TRAY_1_5)
+        self.assertEqual(self.tick(seat, 97), "default")
+        self.assertEqual(self.lines(), [])
+        seat.show(EMPTY_1_5)
+        self.assertEqual(self.tick(seat, 97), "second")
+        self.assertEqual(self.lines(), [None])
+        killed = self.home.tmux("kill-session", "-t", f"={seat.name}")
+        self.assertEqual(killed.code, 0, killed.err)
+        seat = self.seat(TRAY_1_5)
+        self.assertEqual(self.tick(seat, 100), "second")
+        first, second = self.lines()
+        self.assertIsNone(first)
+        self.assertIn("background work: shell", second)
 
 
 if __name__ == "__main__":
