@@ -3385,6 +3385,13 @@
   },
   {
    "harness": "codex",
+   "key": "rule asking.increase rows",
+   "pattern": "^  Usage limit reached\\n  Request a limit increase from your owner.*(?:\\n  .*)?increase\\?\\n(?:› |  )1\\. Yes \\(y\\)\\n(?:› |  )2\\. No \\(default\\) \\(n\\)\\n  enter select · esc back\\Z",
+   "flags": "m",
+   "matches": []
+  },
+  {
+   "harness": "codex",
    "key": "rule asking.chooser newest",
    "pattern": "(?i)press enter to|^enter confirm · ",
    "flags": "",
