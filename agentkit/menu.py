@@ -763,7 +763,9 @@ def fade_out(clock, rows):
     holds a row that has gone.  It hides reading them as they stand (terminal.standing), what
     moves on them too, settling the clock, mixing text and highlight backgrounds into the
     screen's, the frame loop, ending at once on a resize meanwhile without reading a key, and
-    doing nothing where nothing can move (`motion.movable`)."""
+    doing nothing where nothing can move (`motion.movable`).  What was sent while it faded,
+    keys and clicks alike, is let go however it ends (terminal.drop_keys): it was aimed at
+    rows that are going, and the screen after it would read it at rows moved under it."""
     if not motion.movable():
         return
     terminal.asked_again()          # a resize the last draw answered is none meanwhile
@@ -773,23 +775,27 @@ def fade_out(clock, rows):
     clock.settle()
     clock.clear()
     began, size, shown, due = motion.moment(), (terminal.width(), terminal.height()), {}, 0
-    while not terminal.resized(due):
-        now, step = motion.moment(), time.monotonic()
-        done, amount = now >= began + motion.LEAVES, motion.eased((now - began) / motion.LEAVES)
-        out = ""
-        for row, parts in leaving:
-            text = "".join(f"\033[{row};{column}H{terminal.fade(part, amount, backs=True)}"
-                           for column, part in ([] if done else parts)) or f"\033[{row};1H\033[K"
-            if shown.get(row) != text:
-                shown[row] = text
-                out += text
-        if terminal.resized(0) or (terminal.width(), terminal.height()) != size:
-            return                  # resized, by a signal or not: no frame at the old layout
-        terminal.over(out)
-        if done:
-            clock.last = time.monotonic()
-            return
-        due = max(0, step + motion.FRAME - time.monotonic())
+    try:
+        while not terminal.resized(due):
+            now, step = motion.moment(), time.monotonic()
+            done, amount = now >= began + motion.LEAVES, motion.eased((now - began) / motion.LEAVES)
+            out = ""
+            for row, parts in leaving:
+                text = "".join(f"\033[{row};{column}H{terminal.fade(part, amount, backs=True)}"
+                               for column, part in ([] if done else parts))
+                text = text or f"\033[{row};1H\033[K"
+                if shown.get(row) != text:
+                    shown[row] = text
+                    out += text
+            if terminal.resized(0) or (terminal.width(), terminal.height()) != size:
+                return              # resized, by a signal or not: no frame at the old layout
+            terminal.over(out)
+            if done:
+                clock.last = time.monotonic()
+                return
+            due = max(0, step + motion.FRAME - time.monotonic())
+    finally:
+        terminal.drop_keys()
 
 
 def blink(cells):

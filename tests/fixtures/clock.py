@@ -23,5 +23,7 @@ class Clock:
 
 def standing(home, variable, at):
     """Stand at `at` Unix seconds the clock of every program the Home `home` runs whose module
-    reads its time from the file `variable` names, as `AK_ROUND_CLOCK`."""
-    home.env[variable] = str(home.write(f"clocks/{variable}", str(at)))
+    reads its time from the file `variable` names, as `AK_ROUND_CLOCK`: again, it moves it, the
+    file swapped whole, which a program reading it meanwhile never reads part written."""
+    new = home.write(f"clocks/{variable}.new", str(at))
+    home.env[variable] = str(new.replace(new.with_suffix("")))

@@ -3,7 +3,7 @@
 card under it stand as they were, each in an ink and background between its own and the screen's
 background, `beta`'s row as it was; past it no line names `theta` and `beta` has its row.  What
 still moves -- the card coming up, its highlight -- leaves from where it stood; a key typed
-meanwhile is read after; a resize the card answered ends nothing, one meanwhile the fade at once.
+meanwhile is let go; a resize the card answered ends nothing, one meanwhile the fade at once.
 At 8 colours nothing fades.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) on the
@@ -159,7 +159,7 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
                 for text in ("Remove theta", "✓ Keep", "× Remove"):
                     self.assertEqual(look(shown, text), look(before, text), text)
 
-    def test_a_key_typed_meanwhile_is_read_after_and_a_resize_ends_it_at_once(self):
+    def test_a_key_typed_meanwhile_is_let_go_and_a_resize_ends_it_at_once(self):
         before = self.removing({"COLORTERM": "truecolor"}, "resized")
         theta = self.row(before, "theta")
         self.term.wait(self.begun)
@@ -169,7 +169,10 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
         self.at(PICKED + LEAVES * 3 / 4)
         self.shows(lambda rows: self.leaving(rows, before, "theta") and rows[theta] != mid[theta])
         self.term.resize(90, 30)        # the clock never passes LEAVES
-        self.term.wait(lambda screen: "esc leave" in screen and "past sessions" not in screen)
+        self.term.wait(lambda screen: "theta" not in screen and KEYS in screen)
+        self.term.keys("x")             # read after the Escape, had it been kept
+        asked = self.term.wait(lambda screen: "Remove beta" in screen or "esc leave" in screen)
+        self.assertIn("Remove beta", asked)
         self.assertFalse((self.home.path / ".agentkit/state/session-theta.json").exists())
 
     def test_at_eight_colours_the_first_screen_after_the_pick_has_no_theta(self):
