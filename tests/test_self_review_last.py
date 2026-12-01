@@ -417,6 +417,60 @@ class SelfReviewLast(unittest.TestCase):
         self.assertEqual(takers(None)[1:], ({}, []))
         self.assertEqual(takers(None, ["acme-two"])[2], ["acme-one"])
 
+    def test_a_spent_builder_alone_does_not_narrow_the_live_reviewer_filter(self):
+        cfg = {
+            "defaults": {"orchestrator": "mist", "workers": ["mist", "sand", "bolt"],
+                         "reviewers": ["mist", "nova"]},
+            "providers": {"dune": {}, "vale": {}},
+            "models": {
+                "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
+                "sand": {"harness": "claude", "model": "sand-3", "effort": "high",
+                         "provider": "dune", "mode": "payg"},
+                "nova": {"harness": "claude", "model": "claude-nova-2", "effort": "high",
+                         "provider": "dune"},
+                "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high", "provider": "vale"},
+            },
+        }
+        week = {"name": "weekly", "used": 10, "window_secs": 604800,
+                "resets_at": time.time() + 86400}
+        providers = {
+            "dune": {"meters": [week, {**week, "used": 100, "name": "weekly_scoped", "scope": "nova"}]},
+            "vale": {"meters": [{**week, "used": 100}]},
+        }
+        with patch.object(staffing.matrix, "listed", return_value=([], {})):
+            self.assertEqual(run.pick_models(cfg, providers, None, None, self.logs.append,
+                                             quiet=True, workers=["mist", "sand", "bolt"],
+                                             reviewers=["mist", "nova"]),
+                             ("sand", "mist"))
+
+    def test_a_payg_excluded_reviewer_does_not_block_a_transient_handover(self):
+        cfg = {
+            "defaults": {"orchestrator": "broken", "workers": ["broken", "mist", "nova"],
+                         "reviewers": ["nova", "sand", "bolt"]},
+            "providers": {"dune": {}, "vale": {}, "basin": {}},
+            "models": {
+                "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
+                "nova": {"harness": "claude", "model": "claude-nova-2", "effort": "high",
+                         "provider": "dune"},
+                "sand": {"harness": "claude", "model": "sand-3", "effort": "high",
+                         "provider": "dune", "mode": "payg"},
+                "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high", "provider": "vale"},
+                "broken": {"harness": "codex", "model": "broken-1", "effort": "high",
+                           "provider": "basin"},
+            },
+        }
+        providers = {
+            name: {"meters": [{"name": "weekly", "used": used, "window_secs": 604800,
+                               "resets_at": time.time() + 86400}]}
+            for name, used in (("dune", 10), ("vale", 100), ("basin", 10))
+        }
+        with patch.object(staffing.matrix, "listed", return_value=([], {})):
+            self.assertEqual(staffing.next_executor(
+                cfg, providers, {"basin"}, "nova", None,
+                workers=["broken", "mist", "nova"], reviewers=["nova", "sand", "bolt"],
+                allow_self=False, writers=["broken"]),
+                ("mist", "nova"))
+
 
 if __name__ == "__main__":
     unittest.main()
