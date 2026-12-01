@@ -7,13 +7,16 @@ nothing the launch leaves running reaches the Home's server, as a call that leav
 still empty makes it exit.
 """
 
+import os
 import sys
 from pathlib import Path
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, SOCKET, Home
 from fixtures.akseat import Seat
+from fixtures.akterm import Terminal
 from fixtures.shims import Shims
 
 # The real rsync behind the shim says whose call it ran.
@@ -57,20 +60,27 @@ class Installed(unittest.TestCase):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class LaunchServer(unittest.TestCase):
     def test_what_the_launch_leaves_running_never_reaches_the_homes_server(self):
-        # What the launch started in the background may call tmux once Shims returns, by a
-        # server the launch's own calls named, asked here through the Home's tmux, which takes no
-        # path but its own server's; a command's own `-L` or `-S` (select-pane's, capture-pane's)
-        # names no server there is, and lists nothing.
-        home = Home(tmux_log=True)
+        # What the launch starts in the background may call tmux once Shims returns, in the
+        # environment the launch ran in: by no server's name, ak's, or the path tmux gives a
+        # seat's pane, in a flag or in TMUX.
+        home = Home()
         self.addCleanup(home.close)
-        Shims(home)
-        self.assertEqual(home.tmux("new-session", "-d", "-s", "acme", "sleep 3600").code, 0)
-        named = {pair for call in home.calls("tmux") for pair in zip(call, call[1:])
-                 if pair[0] in ("-L", "-S")}
-        self.assertTrue(named)
-        for server in named:
-            listed = home.run("tmux", *server, "list-sessions", "-F", "#S")
-            self.assertNotIn("acme", listed.out.splitlines(), server)
+        ran = []
+
+        def terminal(*args, env=None, **kwargs):
+            ran.append(env or {})
+            return Terminal(*args, env=env, **kwargs)
+
+        with mock.patch("fixtures.shims.Terminal", terminal):
+            Shims(home)
+        for server in (SOCKET, "default"):
+            started = home.tmux("new-session", "-d", "-s", "acme", "sleep 3600", server=server)
+            self.assertEqual(started.code, 0, started.err)
+        own = f"{home.tmux_dir}/tmux-{os.getuid()}/{SOCKET}"
+        for asks, env in (([], {}), (["-L", SOCKET], {}), (["-S", own], {}),
+                          ([], {"TMUX": f"{own},1,0"})):
+            listed = home.run("tmux", *asks, "list-sessions", "-F", "#S", env={**ran[0], **env})
+            self.assertNotIn("acme", listed.out.splitlines(), (asks, env))
 
 
 if __name__ == "__main__":

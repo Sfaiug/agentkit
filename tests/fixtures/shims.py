@@ -28,8 +28,9 @@ so a seat's call reaches ak's server by its name, `-L SOCKET`.
 import os
 import shlex
 import sys
+import tempfile
 import time
-import uuid
+from pathlib import Path
 
 from .akbin import LOG, SOCKET
 from .akterm import Terminal
@@ -41,25 +42,21 @@ class Shims:
     def __init__(self, home, name="shimseat"):
         self.home = home
         self.dir = home.path / ".agentkit" / "bin"
-        # The launch runs on a server given to it alone: what its seat's open and stop start in
-        # the background (`ak orch front`, `ak orch ended`, `ak seat-look`) may call tmux after
-        # this returns, and one that met the Home's server, new and still empty, would make it
-        # exit (`server exited unexpectedly`).  Its tmux is the Home's, held to that server by
-        # the path tmux gives a seat's pane, as the Home's is to its own.
-        server = f"launch-{uuid.uuid4().hex[:8]}"
-        sockets = home.tmux_dir / f"tmux-{os.getuid()}"
-        held = home.root / server
-        held.mkdir()
-        home_tmux = (home.bin / "tmux").read_text()
-        (held / "tmux").write_text(home_tmux.replace(str(sockets / SOCKET), str(sockets / server)))
-        (held / "tmux").chmod(0o755)
-        launch = {"AGENTKIT_TMUX_SOCKET": server,
-                  "PATH": os.pathsep.join([str(held), home.env["PATH"]])}
+        # The launch's tmux is the Home's, held to a socket directory given to that launch alone:
+        # what its seat's open and stop start in the background (`ak orch front`, `ak orch ended`,
+        # `ak seat-look`) may call tmux after this returns, by any server's name or none, and one
+        # that met a server of the Home's, new and still empty, would make it exit (`server
+        # exited unexpectedly`).
+        own = tempfile.mkdtemp(prefix="launch-", dir=home.tmux_dir)
+        tmux = Path(own, "tmux")
+        tmux.write_text((home.bin / "tmux").read_text().replace(str(home.tmux_dir), own))
+        tmux.chmod(0o755)
+        launch = {"PATH": os.pathsep.join([own, home.env["PATH"]]), "TMUX_TMPDIR": own}
         term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus", env=launch)
         deadline = time.monotonic() + 60
         # a seat is open once the person's terminal is in it, or the launch has ended
-        while not (home.tmux("list-clients", "-t", f"={name}", server=server).out
-                   or term.status.exists()):
+        while not (home.run("tmux", "-L", SOCKET, "list-clients", "-t", f"={name}",
+                            env=launch).out or term.status.exists()):
             if time.monotonic() > deadline:
                 raise AssertionError(f"no seat {name} opened; the terminal shows:\n"
                                      f"{term.screen()}")
