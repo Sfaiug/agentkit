@@ -254,13 +254,16 @@ def tick_running():
     return None
 
 
+TICK_FOLLOW_ENV = "AK_TICK_FOLLOW"  # set on a tick started by an ending tick: starts no chain
+
+
 def _tick_env():
     """Ak's own environment for a tick started from a seat's look, free of seat variables."""
     env, home = versions.unpinned(owner.unmarked(config.owner_env())), os.path.normpath(str(Path.home()))
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
-               orch.CLIENT_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV}
+               orch.CLIENT_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV, TICK_FOLLOW_ENV}
     # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
     def matches(value, base, pat):
         return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))
@@ -288,12 +291,13 @@ def _tick_env():
     return env
 
 
-def start_tick():
+def start_tick(follow=False):
     """Start `ak watch` detached (`versions.installed_ak`, cron's program), in a session of its
     own outside the seat's terminal, scope and ak's frozen slice, appending to `log_path` in ak's
     environment.  The owner, 19 Nov 2026: "Obvisouly the account should switch if another has
     usage remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether to
     drop the switch at a dialog put away: "Restructure and build".
+    With `follow`, mark it (`TICK_FOLLOW_ENV`) so its own end starts no further tick.
     """
     try:
         ak = versions.installed_ak()
@@ -301,6 +305,8 @@ def start_tick():
             return
         config.ensure_dirs()
         env, cwd, out_path = _tick_env(), Path.home(), log_path()
+        if follow:
+            env[TICK_FOLLOW_ENV] = "1"
         cmd = [sys.executable, str(ak), "watch"]
         # Move out of the seat's scope when inside the user manager (no --slice: pause.paused
         # freezes ak's slice, while cron runs outside it).  Outside it, no seat scope holds us.
@@ -9532,6 +9538,20 @@ def local_passes(state, dry_run, log):
     )
 
 
+@contextmanager
+def _follow_asking(held, followed):
+    try:
+        yield
+    finally:
+        # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
+        # remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether to
+        # drop the switch at a dialog put away: "Restructure and build".  Once the lock is given
+        # back (even when an error unwinds it), an asking made past our last take gets one tick,
+        # marked so it starts no chain; one made after the release takes the lock itself.
+        if held is not None and not followed and seat_pass.standing():
+            start_tick(follow=True)
+
+
 def main(argv):
     if argv[:1] == ["--live"]:
         if len(argv) != 2 or Path(argv[1]).name != argv[1] or argv[1] in (".", ".."):
@@ -9601,9 +9621,10 @@ def main(argv):
                             line=f"🔴 ak ticks stopped ending · pid {pid} has held the lock "
                                  f"for {minutes} min", log=log)
             return 0
+    followed = held is not None and bool(os.environ.pop(TICK_FOLLOW_ENV, ""))
     # one reading of the process table for the whole tick: every seat it looks at is told
     # from a watcher loop by the same `ps`
-    with held if held is not None else nullcontext(), orch.one_reading():
+    with _follow_asking(held, followed), held if held is not None else nullcontext(), orch.one_reading():
         state, began, slowest = load_state(), time.time(), (0.0, "")
 
         def timed(name, step):
