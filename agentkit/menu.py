@@ -772,10 +772,10 @@ def fade_out(clock, rows):
     leaving = terminal.standing(rows)
     if not leaving:
         return
-    clock.settle()
-    clock.clear()
-    began, size, shown, due = motion.moment(), (terminal.width(), terminal.height()), {}, 0
     try:
+        clock.settle()
+        clock.clear()
+        began, size, shown, due = motion.moment(), (terminal.width(), terminal.height()), {}, 0
         while not terminal.resized(due):
             now, step = motion.moment(), time.monotonic()
             done, amount = now >= began + motion.LEAVES, motion.eased((now - began) / motion.LEAVES)

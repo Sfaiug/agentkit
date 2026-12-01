@@ -70,6 +70,14 @@ class FadeOutLetsGoWhatWasSent(unittest.TestCase):
             self.fade(fails)
         self.assertIsNone(terminal.read_key(0))
 
+        def clock_fails():
+            os.write(self.master, SENT)
+            raise OSError("the motion clock could not be read")
+        with patch.object(motion, "moment", side_effect=clock_fails):
+            with self.assertRaises(OSError):
+                menu.fade_out(motion.Clock(), [1])
+        self.assertIsNone(terminal.read_key(0))
+
     def test_nothing_is_let_go_where_nothing_fades(self):
         with patch.object(terminal, "colour_depth", lambda: 8):      # nothing movable
             os.write(self.master, b"k")
