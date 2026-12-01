@@ -7771,7 +7771,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 cursor = own
                 if word != "done":
                     # its runs are counted off the draw, so the card is up at once whatever
-                    # the disk; one counted within a frame is simply had, a later one drawn in
+                    # the disk; one counted within a frame is simply had, a later one drawn in,
+                    # the header's rule gliding till then as every wait's does
                     runs, counted = Fetch(lambda: len(transitions.seat_runs(own))), [False]
                     runs.join(motion.FRAME)
 
@@ -7782,6 +7783,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     def around(card, keys):   # the menu around the card, drawn again on a resize
                         draw(cfg, found, keys, page, cursor, drawn, ask=(own, card),
                              look=False, groups=groups, clock=clock)
+                        if not counted[0] and drawn["titled"]:   # a compact screen has no rule
+                            motion.fetching(clock, runs.began)
                         return drawn["ask"]
                     ask = asking(clock, around, lambda: None if counted[0] else runs.is_alive)
                     if not ask(STOP_ASK.format(own), means, "Stop"):
