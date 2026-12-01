@@ -770,6 +770,15 @@ CRON_MATCH='#+[[:space:]]*agentkit[[:space:]]+watch([[:space:]]|$)'
 # any other %, then hands it to sh: a path goes in as one single-quoted word, each % stepping out
 # of the quotes as \%, where no backslash of the path's comes right before it
 cron_word() { local word=${1//\'/\'\\\'\'}; word=${word//%/\'\\%\'}; printf "'%s'" "$word"; }
+# In a container, and under WSL2 without systemd, cron installs and nothing starts it, so a tick
+# in the crontab never runs; every Linux names each process in /proc/<pid>/comm.
+cron_said() {
+  if [ "$OS" = Darwin ] || grep -qxE 'crond?' "${AK_PROC:-/proc}"/[0-9]*/comm 2>/dev/null; then
+    echo "server: $1"
+  else
+    note "cron is not running here, so nothing runs ak watch; start it (sudo service cron start) and have it start with this machine"
+  fi
+}
 case "$ROLE" in
   client)
     printf '%s\n' "$ALIAS" >"$AK/state/server"
@@ -800,10 +809,10 @@ case "$ROLE" in
                  printf '%s\n' "$cron_line"; })
       if [ "$current" = "$wanted" ]; then
         rm -f -- "$AK/state/server"
-        echo "server: the ak watch cron is already installed"
+        cron_said "the ak watch cron is already installed"
       elif printf '%s\n' "$wanted" | crontab -; then
         rm -f -- "$AK/state/server"
-        echo "server: ak watch runs every three minutes from cron"
+        cron_said "ak watch runs every three minutes from cron"
       fi
     fi ;;
 esac
