@@ -3147,23 +3147,21 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
             pass    # unread, never no runs: each decision below reads, and fails, as alone
     # A turn its harness says failed settles its account before its word is told, as the tick
     # does: a spent subscription moves now, not at the next tick, and never reads `working`.
-    # It settles on the record and pane every later look reads, so it first waits (`RECORD_WAIT`
-    # at most) for the record to hold the words its hook heard and for the seat's pane to leave
-    # `working`: a harness may fire its failed hook before drawing the turn's end, making
-    # `seat_account` find the screen changed under its lock ("nor typing") and leave the refusal
-    # for a tick.  Measured on the installed ak (2ddb06785), 1 Dec 2026 (real seat, two logins,
-    # loopback server refusing both, six runs logged): in one, the second login's look read
-    # `working` 25 ms before the harness drew the refusal and the login waited 48 s for the rig's
-    # tick, while the other five parked within 0.1 s; one of six uninstrumented runs before that
-    # missed the first login's refusal the same way.  The owner, 19 Nov 2026: "Obvisouly the
-    # account should switch if another has usage remaining. This should happen as fast as
-    # possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
+    # It settles on the record and pane every later look reads, waiting `RECORD_WAIT` at most for
+    # the hook's words on record and the pane to leave `working`: a failed hook fired before the
+    # turn's end draws makes `seat_account` hit "nor typing" under its lock, leaving the refusal
+    # for a tick.  Measured on installed ak (2ddb06785), 1 Dec 2026 (real seat, two logins,
+    # loopback refusing both, six logged runs): one read `working` 25 ms before the refusal drew
+    # and waited 48 s for the tick (five parked within 0.1 s; one of six uninstrumented runs
+    # missed the first login the same way).  The owner, 19 Nov 2026: "Obvisouly the account
+    # should switch if another has usage remaining. This should happen as fast as possible."; of
+    # every harness, 26 Nov 2026: "All should work the same way with ak."
     failed = marked_events(harness, "failed")
+    until = time.monotonic() + RECORD_WAIT
     fact = hook_facts(name)
     settling = bool(failed and hook_state(harness, fact)[1] in failed)
     if settling:
         words = str(fact.get("text") or "").strip()
-        until = time.monotonic() + RECORD_WAIT
         while (left := until - time.monotonic()) > 0:
             if not words or recorded_error(harness, name, words=True) in (None, words):
                 if (left := until - time.monotonic()) <= 0:
@@ -3171,7 +3169,8 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
                 captured = pane_capture(session, timeout=left)
                 if captured is not None and screen_state(harness, captured)[0] != "working":
                     break
-            if (left := until - time.monotonic()) <= 0 or hook_facts(name) != fact:
+            if (until - time.monotonic() <= 0 or hook_facts(name) != fact
+                    or (left := until - time.monotonic()) <= 0):
                 break
             time.sleep(min(0.05, left))
     if settling and hook_facts(name) == fact:

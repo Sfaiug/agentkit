@@ -121,24 +121,26 @@ class LimitMovesAtOnce(unittest.TestCase):
         self.assertEqual(watch.seat_read(NAME)["word"], "out of usage")
         self.assertEqual(self.commands, [])
 
-    def test_screen_wait_retries_missing_capture_and_skips_a_replaced_fact(self):
+    def test_screen_wait_honours_deadline_missing_capture_and_replaced_fact(self):
         os.environ.update(TMUX="/tmp/acme-socket,1,0", TMUX_PANE="%1")
         working = (seats.REPO / "tests/fixtures/claude-working-pane.txt").read_text()
         self.fact("StopFailure")
-        frames, seen = [None, working, "❯"], []
-        clock = Clock(lambda dt: setattr(clock, "at", clock.at + dt))
+        frames, seen, sleeps = [None, working, "❯", working, working, "❯"], [], []
+        clock = Clock(lambda dt: (sleeps.append(clock.at), setattr(clock, "at", clock.at + dt)))
         clock.at, clock.monotonic = 0.0, lambda: clock.at
         cap = lambda _s, *, timeout=None: (seen.append(timeout), frames.pop(0))[1]
-        with patch.object(watch, "time", clock), patch.object(watch, "pane_capture", side_effect=cap), \
+        state, facts = watch.hook_state, watch.hook_facts
+        with patch.object(watch, "time", clock), patch.object(watch, "pane_capture", cap), \
                 patch.object(watch, "settle_account") as settle:
             watch.hook_look(NAME, records=[])
-            self.assertEqual((len(seen), settle.call_count), (3, 1))
-            self.assertTrue(0 < seen[-1] < seen[0] == watch.RECORD_WAIT)
-            settle.reset_mock()
-            frames = [working, "❯"]
+            with patch.object(watch, "hook_state", lambda *a: (setattr(clock, "at", clock.at + watch.RECORD_WAIT), state(*a))[1]):
+                watch.hook_look(NAME, records=[])
+            with patch.object(watch, "hook_facts", lambda n: (setattr(clock, "at", clock.at + (watch.RECORD_WAIT if len(seen) > 3 else 0)), facts(n))[1]):
+                watch.hook_look(NAME, records=[])
             clock.sleep = lambda dt: (setattr(clock, "at", clock.at + dt), self.fact("UserPromptSubmit"))
             watch.hook_look(NAME, records=[])
-            settle.assert_not_called()
+            self.assertEqual((len(seen), len(sleeps), settle.call_count, frames), (6, 2, 3, []))
+            self.assertTrue(0 < seen[2] < seen[0] == watch.RECORD_WAIT)
 
 
 if __name__ == "__main__":
