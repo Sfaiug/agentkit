@@ -1230,6 +1230,8 @@ console.log(JSON.stringify(refused));
                              ([{"at": 1.0, "text": "prompt-new"}], "new", ("mimo/mimo-v2.6-flash", "high", 6.0), 6.0, True, [sid]))
             with harness.strictly():
                 self.assertEqual(opencode.said({}, None, sid)[0]["text"], "prompt-new")
+                with self.assertRaises(OSError):
+                    opencode.said({}, None, "ses_onlyInCorrupt")
             with closing(sqlite3.connect(third)) as db, db:
                 db.executescript("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER);"
                                  f"INSERT INTO session_v2 VALUES ('{sid}', NULL, 9000);")

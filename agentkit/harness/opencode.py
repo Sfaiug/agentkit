@@ -283,10 +283,11 @@ def database():
     return _data_dir() / os.environ.get("OPENCODE_DB", "opencode.db")
 
 
-def _query(conversation, query):
-    """Run `query` for `conversation` on the readable database holding its copy updated last
-    (`session_v2.time_updated`), among every `*.db` file in OpenCode's data folder and the one
-    `$OPENCODE_DB` names, passing over any database whose lookup or query cannot be read."""
+def _query(conversation, columns, where, order):
+    """Read `columns` of `conversation`'s `session_message` rows from the readable database holding
+    its copy updated last (`session_v2.time_updated`), among every `*.db` file in OpenCode's data
+    folder and the one `$OPENCODE_DB` names, in one query per database so no delete splits lookup
+    from read."""
     if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
         return None
     # A second login on OpenCode ("Build it", owner, 30 Nov 2026; "Obvisouly the account should
@@ -306,32 +307,31 @@ def _query(conversation, query):
     # couple readers to the adapter's database naming.
     from . import rows
     named = database()
+    plain = f"SELECT {columns} FROM session_message m WHERE m.session_id = ? AND {where} ORDER BY {order}"
     candidates = list(dict.fromkeys([named, *sorted(_data_dir().glob("*.db"))]))
     if len(candidates) == 1:
-        return rows(named, query, conversation)
-    matched = []
+        return rows(named, plain, conversation)
+    joined = (f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
+              f" LEFT JOIN session_message m ON m.session_id = s.id AND {where}"
+              f" WHERE s.id = ? ORDER BY {order}")
+    best = failed = None
     for path in candidates:
         try:
-            found = rows(path, "SELECT time_updated FROM session_v2 WHERE id = ?", conversation)
-        except OSError:
-            continue
-        updated = found[0][0] if found else None
-        if type(updated) is int or (isinstance(updated, float) and math.isfinite(updated)):
-            matched.append((updated, path))
-    if not matched:
-        return rows(named, query, conversation)
-    failed = None
-    for _, path in sorted(matched, key=lambda item: item[0], reverse=True):
-        try:
-            found = rows(path, query, conversation)
+            found = rows(path, joined, conversation)
         except OSError as exc:
             failed = failed or exc
             continue
-        if found is not None:
-            return found
+        if not found:
+            continue
+        updated = found[0][0]
+        if ((type(updated) is int or (isinstance(updated, float) and math.isfinite(updated)))
+                and (best is None or updated > best[0])):
+            best = (updated, [row[2:] for row in found if row[1] is not None])
+    if best is not None:
+        return best[1]
     if failed is not None:
         raise failed
-    return None
+    return rows(named, plain, conversation)
 
 
 def idle_conversations(before):
@@ -364,9 +364,8 @@ def _session_rows(conversation):
     each user and assistant row as (its type, when it was written in milliseconds, its data, and
     an assistant row's parts beside it -- text, reasoning, tool calls).  None where there is
     none."""
-    found = _query(conversation,
-                   "SELECT type, time_created, data FROM session_message WHERE session_id = ?"
-                   " AND type IN ('user', 'assistant') ORDER BY seq")
+    found = _query(conversation, "m.type, m.time_created, m.data",
+                   "m.type IN ('user', 'assistant')", "m.seq")
     if found is None:
         return None
     read = []
@@ -441,8 +440,7 @@ def running(record, cwd, conversation):
     """The model and effort of that session's latest answer: OpenCode records them on each
     (`model`, its `variant` the effort, `default` where none was set), so `/model` typed in the
     seat shows at its next answer -- one that failed too, sent to the model just picked."""
-    found = _query(conversation, "SELECT time_created, data FROM session_message"
-                   " WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1")
+    found = _query(conversation, "m.time_created, m.data", "m.type = 'assistant'", "m.seq DESC LIMIT 1")
     try:
         created, data = found[0]
         model = json.loads(data)["model"]
@@ -464,8 +462,7 @@ def last_request(record, cwd, conversation):
     # `user` at 0 ms, `assistant` at 45 ms updated at 22 465 ms when the step ended, `assistant`
     # at 22 490 ms, `idle` at 25 805 ms).
     from . import seconds
-    found = _query(conversation, "SELECT time_created FROM session_message"
-                   " WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1")
+    found = _query(conversation, "m.time_created", "m.type = 'assistant'", "m.seq DESC LIMIT 1")
     return seconds(found[0][0]) if found else None
 
 
@@ -478,8 +475,8 @@ def error(record, cwd, conversation):
     -- which no model's answer is and no terminal width wraps.  One that names its wait
     (`retryAfterMs`, from the row's own stamp: 2.2.3's free limit) says when, as
     `turns.try_again_at` reads it."""
-    found = _query(conversation, "SELECT type, time_created, data FROM session_message"
-                   " WHERE session_id = ? AND type IN ('user', 'idle') ORDER BY seq DESC LIMIT 1")
+    found = _query(conversation, "m.type, m.time_created, m.data",
+                   "m.type IN ('user', 'idle')", "m.seq DESC LIMIT 1")
     if not found:
         return None
     kind, created, data = found[0]
