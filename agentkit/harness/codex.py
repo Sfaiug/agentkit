@@ -526,8 +526,16 @@ def error(record, cwd, conversation):
 
 
 def error_at(record, cwd, conversation):
-    """(error, completed_at) from the same `task_complete` entry `error` reads; the moment is
-    None where no error ends the record or that entry names no moment."""
+    """(error, moment) from the same `task_complete` entry `error` reads; the moment is the
+    entry's own `timestamp`, or None where no error ends the record or that entry names none."""
+    # Codex 0.172.0 writes `completed_at` in whole seconds and `timestamp` to the millisecond.
+    # Measured 1 Dec 2026 on a real Codex 0.172.0 seat across three logins (loopback refusing
+    # the first two in the same words): after moving at 1.26 s, the continue prompt stamped at
+    # 1796136851.551 and the second refusal landed at 1796136851.854 with `completed_at`
+    # 1796136851, so `failed_since` read 1796136851.551 < 1796136851 as false and never parked
+    # the second login or moved to the third in 240 s.  Owner, 19 Nov 2026: "Obvisouly the
+    # account should switch if another has usage remaining. This should happen as fast as
+    # possible."; 26 Nov 2026: "All should work the same way with ak."
     from . import last_entry, moment
 
     def turn(entry):
@@ -543,7 +551,7 @@ def error_at(record, cwd, conversation):
     failed = payload.get("error") if payload and payload.get("type") == "task_complete" else None
     message = failed.get("message") if isinstance(failed, dict) else None
     text = message.strip() if isinstance(message, str) else ""
-    return text, moment(payload.get("completed_at")) if text else None
+    return text, moment(entry.get("timestamp")) if text else None
 
 
 def running(record, cwd, conversation):
