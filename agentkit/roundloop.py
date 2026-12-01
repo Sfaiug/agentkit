@@ -1414,12 +1414,13 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             lp.save()
 
     writers = staffing.review_writers(lp.state)
-    if (not this_round and not named
+    if ((not this_round or "since" not in pending) and not named
             and any(staffing.pair_tier(lp.cfg, wrote, lp.reviewer) for wrote in writers)):
-        # A round's review begins as a fallback picks: one of a writer's lab gives way while a
-        # marked reviewer of another can run here with usage left.  Only where the round's
-        # record is new, so no turn of this review has run and nothing it handed in is lost: one
-        # entered again is reviewed as its resume picked (`resume_models`).  Only a reviewer of a
+        # A review begins as a fallback picks: one of a writer's lab gives way while a marked
+        # reviewer of another can run here with usage left.  Only where no turn of this review
+        # has run, so nothing it handed in is lost: its record is of an earlier round or holds
+        # no `since`, as a landing fix's re-review's before its first turn; one entered again is
+        # reviewed as its resume picked (`resume_models`).  Only a reviewer of a
         # writer's lab is left out beside them, so only then are the meters read; once for both
         # reads, so one with room without the writers is picked beside them unless one of
         # another lab is (`ready_order`), or a lineup refreshed between the reads leaves it out.
