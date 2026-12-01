@@ -30,9 +30,7 @@ class Installed(unittest.TestCase):
 
     def test_the_launch_leaves_the_shims_and_no_seat_of_its_own(self):
         self.assertTrue((self.shims.dir / "tmux").is_file())
-        asked = self.home.run("sh", "-c", 'exec tmux -L "$AGENTKIT_TMUX_SOCKET" has-session '
-                              "-t =shimseat", env=self.shims.launch)
-        self.assertNotEqual(asked.code, 0)
+        self.assertNotEqual(self.home.tmux("has-session", "-t", "=shimseat").code, 0)
 
     def test_a_command_finds_its_shim_and_the_homes_tool_behind_it(self):
         self.shims.fake("gh", code=4, out="answered")
@@ -59,15 +57,19 @@ class Installed(unittest.TestCase):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class LaunchServer(unittest.TestCase):
     def test_what_the_launch_leaves_running_never_reaches_the_homes_server(self):
-        # What the launch started in the background may call tmux once Shims returns, by the
-        # server its environment names, through the Home's tmux.
-        home = Home()
+        # What the launch started in the background may call tmux once Shims returns, by a
+        # server the launch's own calls named; a command's own `-L` or `-S` (select-pane's,
+        # capture-pane's) names no server there is, and lists nothing.
+        home = Home(tmux_log=True)
         self.addCleanup(home.close)
-        shims = Shims(home)
+        Shims(home)
         self.assertEqual(home.tmux("new-session", "-d", "-s", "acme", "sleep 3600").code, 0)
-        listed = home.run("sh", "-c", 'exec tmux -L "$AGENTKIT_TMUX_SOCKET" list-sessions -F "#S"',
-                          env=shims.launch)
-        self.assertNotIn("acme", listed.out.splitlines())
+        named = {pair for call in home.calls("tmux") for pair in zip(call, call[1:])
+                 if pair[0] in ("-L", "-S")}
+        self.assertTrue(named)
+        for server in named:
+            listed = home.run(REAL_TMUX, *server, "list-sessions", "-F", "#S")
+            self.assertNotIn("acme", listed.out.splitlines(), server)
 
 
 if __name__ == "__main__":

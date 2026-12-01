@@ -135,7 +135,15 @@ class Runner(unittest.TestCase):
         forgot = self.home.run("tmux", "has-session", "-t", "=beta",
                                env={"TMUX": f"{own.with_name('other')},1,0"})
         self.assertNotEqual(forgot.code, 0)
-        pid = int(self.home.tmux("display-message", "-p", "-t", "=acme", "#{pid}").out)
+        # as is the server the caller's environment names as ak's, where it names one
+        other = {"AGENTKIT_TMUX_SOCKET": "other", "TMUX": f"{own.with_name('other')},1,0"}
+        for asks in (["-S", str(own.with_name("other"))], []):
+            asked = self.home.run("tmux", *asks, "has-session", "-t", "=beta", env=other)
+            self.assertEqual(asked.code, 0, (asks, asked.err))
+        walked = self.home.run("tmux", "-S", f"{own.parent}/../../elsewhere", "list-sessions",
+                               env={"AGENTKIT_TMUX_SOCKET": "../../elsewhere"})
+        self.assertEqual(walked.code, 2, walked.err)
+        pid =int(self.home.tmux("display-message", "-p", "-t", "=acme", "#{pid}").out)
         self.home.close()
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)

@@ -36,8 +36,7 @@ from .akterm import Terminal
 
 
 class Shims:
-    """`name` is the seat opened to install them; it is stopped once they are in place.
-    `launch` is what its launch's environment holds over the Home's."""
+    """`name` is the seat opened to install them; it is stopped once they are in place."""
 
     def __init__(self, home, name="shimseat"):
         self.home = home
@@ -47,9 +46,8 @@ class Shims:
         # this returns, and one that met the Home's server, new and still empty, would make it
         # exit (`server exited unexpectedly`).
         server = f"launch-{uuid.uuid4().hex[:8]}"
-        self.launch = {"AGENTKIT_TMUX_SOCKET": server}
-        term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus",
-                        env=self.launch)
+        launch = {"AGENTKIT_TMUX_SOCKET": server}
+        term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus", env=launch)
         deadline = time.monotonic() + 60
         # a seat is open once the person's terminal is in it, or the launch has ended
         while not (home.tmux("list-clients", "-t", f"={name}", server=server).out
@@ -58,7 +56,7 @@ class Shims:
                 raise AssertionError(f"no seat {name} opened; the terminal shows:\n"
                                      f"{term.screen()}")
             time.sleep(0.05)
-        stopped = home.ak("orch", "stop", name, env=self.launch)
+        stopped = home.ak("orch", "stop", name, env=launch)
         assert stopped.code == 0, f"ak orch stop {name} exited {stopped.code}: {stopped.err}"
         term.exit_code()
         assert self.dir.is_dir(), f"opening a seat put no shims in {self.dir}"
