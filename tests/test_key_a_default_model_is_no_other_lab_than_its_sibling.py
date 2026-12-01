@@ -10,6 +10,8 @@ window has usage left:
   that puts mist first and in one that puts bolt first;
 - mist alone marked to review: mist reviews.
 
+On two providers the labs alone decide, a default's too (the owner, 1 Dec 2026: "Leave it").
+
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on the
 fixtures of tests/test_key_an_unlisted_model_is_of_its_familys_lab.py.
 """

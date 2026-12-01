@@ -6,7 +6,9 @@ to be the case if chosen models allow it."; 22 Nov: "Own lab reviews when spent"
 fable, of opus's lab, and astra, of another, are marked to review and none is named.  astra's
 window is spent until after round one, so fable reviews it and it passes; the line's check is
 red, the fixer fixes, and astra, its window reset, reviews the fix.  Black-box, staged as
-tests/test_key_writer_reviews_only_without_room.py's `ResumeAfterPassedReview`.
+tests/test_key_writer_reviews_only_without_room.py's `ResumeAfterPassedReview`.  A top-up
+ahead of a reset, and a refill after a resume's pick of a review entered again, go unseen
+(the owner, 1 Dec 2026: "Leave it").
 """
 
 import sys

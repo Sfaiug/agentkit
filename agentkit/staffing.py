@@ -519,6 +519,10 @@ def pair_tier(cfg, executor, reviewer, lineup=None):
     (tests/test_key_a_default_model_is_no_other_lab_than_its_sibling.py).  `lineup` is `lab`'s: a
     pick weighing several pairs reads it once.
 
+    On two providers `lab` alone decides, a default's too: the owner, 1 Dec 2026, asked whether
+    to leave that, "Leave it": only an unnamed default on a second provider meets it, and
+    naming the model in its entry avoids it.
+
     None when either name is unknown: no pick weighs a pair it cannot name.
     """
     if same_model(cfg, executor, reviewer):
