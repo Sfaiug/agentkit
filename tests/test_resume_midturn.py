@@ -350,6 +350,33 @@ class ResumeMidturn(unittest.TestCase):
         self.assertTrue((directory / "round-1" / "executor-attempt2" / "final.md").is_file())
         self.assertFalse(record.read_state(directory)["resume_notice"]["restarted"])
 
+    def test_execute_clears_and_saves_the_last_unwritten_mark_before_the_harness_runs(self):
+        directory = self.receipt(
+            "20260922-1316-unwritten",
+            executor="opus",
+            executor_history=[
+                {"from": "fable", "to": "astra", "reason": "dry",
+                 "model": "fable", "rounds": [1], "why": "ran dry", "unwritten": True},
+                {"from": "astra", "to": "opus", "reason": "dry",
+                 "model": "astra", "rounds": [1], "why": "ran dry", "unwritten": True},
+            ],
+        )
+        seen = []
+        real = turns.call_retrying
+
+        def capture(*args, **kwargs):
+            seen.append(record.read_state(directory)["executor_history"])
+            return real(*args, **kwargs)
+
+        with patch.object(turns, "call_retrying", side_effect=capture):
+            roundloop.execute(self.loop(directory.name), "executor", "original task text", "executor")
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0][0].get("unwritten"))
+        self.assertNotIn("unwritten", seen[0][-1])
+        saved = record.read_state(directory)["executor_history"]
+        self.assertTrue(saved[0].get("unwritten"))
+        self.assertNotIn("unwritten", saved[-1])
+
     def test_a_handed_resume_starts_a_fresh_conversation_on_an_open_turn(self):
         for handed in (True, False):
             with self.subTest(handed=handed):
