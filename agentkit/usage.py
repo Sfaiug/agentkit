@@ -2090,6 +2090,27 @@ class _Order(list):
         self.reads = reads
 
 
+def _candidates(cfg, providers, names, *, off=None):
+    """(candidates, reads, gates) for `names` in `config.offered`: models not off or spent,
+    payg left out while any subscription model is below pace (`margin`)."""
+    limit = margin(cfg)
+
+    def mode(name):
+        entry = config.model(cfg, name)
+        return (harness_plugin(entry["harness"]).mode(entry) or entry.get("mode")
+                or cfg["providers"][entry["provider"]].get("mode", "subscription"))
+
+    off = matrix.off(cfg) if off is None else off
+    reads = {n: _worker_reading(cfg, n, providers) for n in names if n not in off}
+    gates = {n: (True, matrix.OFF) if n in off else model_exhausted(cfg, n, reads[n])
+             for n in names}
+    candidates = [n for n in names if not gates[n][0]]
+    subs = [n for n in candidates if mode(n) != "payg"]
+    if any((pace := model_pace(cfg, n, reads[n])[0]) is None or pace <= limit for n in subs):
+        candidates = subs
+    return candidates, reads, gates
+
+
 def pick_order(cfg, providers, workers=None, *, role="executor", orchestrator=None, quiet=False,
                repo=None, skip=(), reviewers=None, draw=None):
     """The workers for a role in an order drawn from a text, the role and each one's name alone,
@@ -2119,30 +2140,11 @@ def pick_order(cfg, providers, workers=None, *, role="executor", orchestrator=No
     """
     offered = config.offered(cfg)
     tier_b = [n for n in marked(cfg, workers, role, reviewers) if n in offered and n not in skip]
-    limit = margin(cfg)
-
-    def mode(name):
-        entry = config.model(cfg, name)
-        return (harness_plugin(entry["harness"]).mode(entry) or entry.get("mode")
-                or cfg["providers"][entry["provider"]].get("mode", "subscription"))
-
-    off = matrix.off(cfg)
-    reads = {n: _worker_reading(cfg, n, providers) for n in tier_b if n not in off}
-
-    def pace(name):
-        return model_pace(cfg, name, reads[name])[0]
-
-    gates = {n: (True, matrix.OFF) if n in off else model_exhausted(cfg, n, reads[n])
-             for n in tier_b}
+    candidates, reads, gates = _candidates(cfg, providers, tier_b)
     if not quiet:
         for name, (exhausted, reason) in gates.items():
             if exhausted:
                 print(f"pick {role}: {name} excluded: {reason}", file=sys.stderr)
-    candidates = [n for n in tier_b if not gates[n][0]]
-    subs = [n for n in candidates if mode(n) != "payg"]
-    if any(pace(n) is None or pace(n) <= limit for n in subs):
-        candidates = subs
-    if not quiet:
         now = time.time()
         for name in candidates:
             budget, reason = model_budget(cfg, name, reads[name], now)

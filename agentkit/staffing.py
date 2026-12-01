@@ -70,15 +70,16 @@ def handover_executor(state, cfg, reason, dry=(), log=None):
         # before the pick reads them: the stalled one and a refused provider's keep nobody out
         skip = {current, *(n for n in known(cfg, workers)
                            if config.model(cfg, n)["provider"] in refused)}
-        order = ready_order(cfg, providers, workers, log, reviewers=reviewers,
-                            reviewed_by=None if off else review_list, skip=skip, draw=draw)
+        writers = head_writers(state)
         review_order = [] if off else ready_order(cfg, providers, review_list, role="reviewer",
                                                   draw=draw)
-        writers = head_writers(state)
+        fresh = [n for n in review_order if config.model(cfg, n)["provider"] not in refused]
+        live = None if off else _writer_floors(cfg, fresh or review_order, writers)
+        order = ready_order(cfg, providers, workers, log, reviewers=reviewers,
+                            reviewed_by=None if off else review_list, live_reviewers=live,
+                            skip=skip, draw=draw)
         pair = ((order[0], None) if off and order else
-                best_pair(cfg, order, [n for n in review_order
-                                      if config.model(cfg, n)["provider"] not in refused],
-                          writers=writers))
+                best_pair(cfg, order, fresh, writers=writers))
         if pair is None:
             pair = best_pair(cfg, order, review_order, writers=writers)
         if pair is not None:
@@ -104,8 +105,15 @@ def replace_reviewer(state, reviewer):
             state["review_pending"]["handed"] = True
 
 
+def _writer_floors(cfg, reviewers, writers):
+    """{reviewer: worst `pair_tier` beside `writers`} for the reviewers `best_pair` will weigh."""
+    earlier, (lineup, _) = known(cfg, writers), matrix.listed()
+    return {name: max((pair_tier(cfg, writer, name, lineup) for writer in earlier), default=0)
+            for name in reviewers}
+
+
 def ready_order(cfg, providers, workers=None, log=None, writers=None, reviewed_by=None,
-                skip=(), **kwargs):
+                skip=(), live_reviewers=None, **kwargs):
     """`usage.pick_order` over `takers`' list, less the names it leaves out.
 
     Every pick a run makes -- executor, reviewer, spare, handover, the fixer's -- comes
@@ -121,7 +129,8 @@ def ready_order(cfg, providers, workers=None, log=None, writers=None, reviewed_b
     role, reviewers = kwargs.get("role", "executor"), kwargs.get("reviewers")
     if skip:
         workers = [name for name in usage.marked(cfg, workers, role, reviewers) if name not in skip]
-    marks, skip, by_lab = _takers(cfg, providers, workers, role, reviewers, writers, reviewed_by)
+    marks, skip, by_lab = _takers(cfg, providers, workers, role, reviewers, writers, reviewed_by,
+                                  live_reviewers)
     order = usage.pick_order(cfg, providers, marks, skip=skip, **kwargs)
     if by_lab and not order:
         order = usage.pick_order(cfg, providers, by_lab, **kwargs)
@@ -151,14 +160,19 @@ def takers(cfg, providers, workers=None, role="executor", reviewers=None, writer
     of another out.  An executor's pick given `reviewed_by`, the reviewer marks of its run,
     leaves out the same way every executor with no reviewer of them at `pair_tier` 0 that is
     not off, unready or barred (and, with `writers`, at `pair_tier` 0 beside each of them too),
-    while another has one: the pick is the one a run marking only those executors gets.  A pick
+    while another has one: the pick is the one a run marking only those executors gets.  Where
+    `providers` hold meters, reviewers of them `usage._candidates` keeps (with usage left, payg
+    left out while a subscription reviewer is below pace) are tried first when at least one
+    builder they can review at `pair_tier` 0 itself has usage left (`not usage.model_exhausted`),
+    so a spent or payg-excluded reviewer of another lab keeps no builder of a third lab out
+    without narrowing the list to spent builders alone; otherwise all of them count.  A pick
     either rule leaves empty is made again of those it left out (`ready_order`).
     """
     return _takers(cfg, providers, workers, role, reviewers, writers, reviewed_by)[:2]
 
 
 def _takers(cfg, providers, workers=None, role="executor", reviewers=None, writers=None,
-            reviewed_by=None):
+            reviewed_by=None, live_reviewers=None):
     """`takers`' two, and the names its lab rule left out: of one reading, so whether the rule
     emptied a pick (`ready_order`) is told by the very call that made the pick's list."""
     from . import usage  # here, not at the top: usage imports staffing
@@ -188,8 +202,29 @@ def _takers(cfg, providers, workers=None, role="executor", reviewers=None, write
             reviews = [name for name in ready(reviewed_by)
                        if not barred_reviewer(cfg, name)
                        and all(pair_tier(cfg, writer, name, lineup) == 0 for writer in writers)]
-            far = [name for name in ready(workers)
-                   if any(pair_tier(cfg, name, reviewer, lineup) == 0 for reviewer in reviews)]
+            if not providers:
+                live = {}
+            elif live_reviewers is None:
+                live = {name: 0 for name in usage._candidates(cfg, providers, reviews, off=off)[0]}
+            else:
+                # recovery picks pass `{reviewer: writer_floor}` for the reviewers `best_pair`
+                # weighs, so narrowing matches its `(tier, own)` ranking
+                live = {name: live_reviewers[name] for name in reviews if name in live_reviewers}
+            builders = ready(workers)
+            live_builders = ([name for name in builders
+                              if not usage.model_exhausted(cfg, name, providers)[0]]
+                             if live else [])
+            best = min(((max(own, floor), own)
+                        for name in live_builders for reviewer, floor in live.items()
+                        if (own := pair_tier(cfg, name, reviewer, lineup)) is not None),
+                       default=None)
+            if best is not None and best[1] == 0:
+                far = [name for name in builders
+                       if any(pair_tier(cfg, name, reviewer, lineup) == 0 and floor <= best[0]
+                              for reviewer, floor in live.items())]
+            else:
+                far = [name for name in builders
+                       if any(pair_tier(cfg, name, reviewer, lineup) == 0 for reviewer in reviews)]
             why = f"a marked reviewer of another lab can review {', '.join(far)}"
         if far:
             by_lab = [name for name in ready(workers) if name not in far]
@@ -622,11 +657,14 @@ def next_executor(cfg, providers, dry, reviewer, log, repo=None, workers=None, r
 
     # before the picks read them: a refused subscription below pace keeps no payg one out
     workers, review_list = taking(workers), taking(review_list)
+    review_order = ([] if reviewer is False else
+                    ready_order(cfg, providers, review_list, role="reviewer", repo=repo))
+    live = None if reviewer is False else _writer_floors(cfg, review_order, writers)
     order = ready_order(cfg, providers, workers, log, repo=repo, reviewers=reviewers,
-                        reviewed_by=None if reviewer is False else review_list)
+                        reviewed_by=None if reviewer is False else review_list,
+                        live_reviewers=live)
     if reviewer is False and order:
         return order[0], None
-    review_order = ready_order(cfg, providers, review_list, role="reviewer", repo=repo)
     pair = best_pair(cfg, order, review_order, allow_self=allow_self, writers=writers)
     if pair is not None:
         return pair
@@ -781,12 +819,17 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
             and not usage.model_exhausted(cfg, executor, providers)[0]
             and not usage.unready(cfg, executor, providers))
 
-    def executors(log=None, reviewed_by=None):
+    as_launched = config.as_launched(cfg, state)
+    writers = head_writers(state)
+    live = _writer_floors(as_launched, review_order, writers)
+
+    def executors(log=None, reviewed_by=None, live_reviewers=None):
         return ready_order(cfg, providers, exec_list, log, quiet=True, repo=repo,
-                           reviewers=reviewers, reviewed_by=reviewed_by, skip=skip, draw=draw)
+                           reviewers=reviewers, reviewed_by=reviewed_by,
+                           live_reviewers=live_reviewers, skip=skip, draw=draw)
 
     # a pair picked anew takes its executor as a launch picking both roles does (`pick_models`)
-    order = executors(log, None if kept else review_list)
+    order = executors(log, None if kept else review_list, None if kept else live)
     if kept:
         if reviewer not in reviewer_order(cfg, executor, review_order):
             reviewer = None
@@ -799,8 +842,7 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
                            repo=repo, workers=group, reviewers=reviewers, draw=draw)
     # the tick hands the config of now: an earlier builder renamed since launch is weighed as the
     # model the run recorded, as its review reads it
-    pair = best_pair(config.as_launched(cfg, state), order, review_order,
-                     writers=head_writers(state))
+    pair = best_pair(as_launched, order, review_order, writers=writers)
     # a pair only that pick leaves out is waited for: its executor can run here, so nothing is
     # asked of the saved one; else, as before that pick, one the config dropped is refused by
     # name, and one whose harness cannot run where no pair is left

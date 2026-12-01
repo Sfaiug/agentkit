@@ -383,6 +383,164 @@ class SelfReviewLast(unittest.TestCase):
                                     None, self.cfg)
         self.assertIn("acme-one/acme-two self-reviewed", "\n".join(groups[0]))
 
+    def test_a_spent_reviewer_keeps_no_other_labs_builder_out(self):
+        self.cfg["providers"]["gamma"] = {"mode": "payg"}
+        self.cfg["models"]["gamma-one"] = {"harness": "test", "model": "gamma-one",
+                                           "effort": "high", "provider": "gamma"}
+        workers, reviewers = ["acme-one", "gamma-one"], ["acme-two", "beta-one"]
+
+        def takers(providers, reviewed_by=reviewers):
+            return staffing._takers(self.cfg, providers, workers, reviewers=reviewers,
+                                    reviewed_by=reviewed_by)
+
+        # beta-one spent: only acme-two has usage, so acme-one is left out and gamma-one builds
+        spent = self.meters(acme=10, beta=100)
+        _, skip, by_lab = takers(spent)
+        self.assertEqual(by_lab, ["acme-one"])
+        self.assertEqual(list(skip), ["acme-one"])
+        self.assertEqual(run.pick_models(self.cfg, spent, None, None, self.logs.append,
+                                         workers=workers, reviewers=reviewers),
+                         ("gamma-one", "acme-two"))
+
+        # beta-one's window open: both builders stay and acme-one (sub) builds, beta-one reviews
+        opened = self.meters(acme=10, beta=10)
+        _, skip, by_lab = takers(opened)
+        self.assertEqual((skip, by_lab), ({}, []))
+        self.assertEqual(run.pick_models(self.cfg, opened, None, None, self.logs.append,
+                                         workers=workers, reviewers=reviewers),
+                         ("acme-one", "beta-one"))
+
+        # acme-two spent too (or no meters): falls back to all marked reviewers of another lab
+        both_spent = self.meters(acme=100, beta=100)
+        self.assertEqual(takers(both_spent)[1:], ({}, []))
+        self.assertEqual(takers(both_spent, ["acme-two"])[2], ["acme-one"])
+        self.assertEqual(takers(None)[1:], ({}, []))
+        self.assertEqual(takers(None, ["acme-two"])[2], ["acme-one"])
+
+    def test_a_spent_builder_alone_does_not_narrow_the_live_reviewer_filter(self):
+        cfg = {
+            "defaults": {"orchestrator": "mist", "workers": ["mist", "sand", "bolt"],
+                         "reviewers": ["mist", "nova"]},
+            "providers": {"dune": {}, "vale": {}},
+            "models": {
+                "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
+                "sand": {"harness": "claude", "model": "sand-3", "effort": "high",
+                         "provider": "dune", "mode": "payg"},
+                "nova": {"harness": "claude", "model": "claude-nova-2", "effort": "high",
+                         "provider": "dune"},
+                "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high", "provider": "vale"},
+            },
+        }
+        week = {"name": "weekly", "used": 10, "window_secs": 604800,
+                "resets_at": time.time() + 86400}
+        providers = {
+            "dune": {"meters": [week, {**week, "used": 100, "name": "weekly_scoped", "scope": "nova"}]},
+            "vale": {"meters": [{**week, "used": 100}]},
+        }
+        with patch.object(staffing.matrix, "listed", return_value=([], {})):
+            self.assertEqual(run.pick_models(cfg, providers, None, None, self.logs.append,
+                                             quiet=True, workers=["mist", "sand", "bolt"],
+                                             reviewers=["mist", "nova"]),
+                             ("sand", "mist"))
+
+    def test_a_payg_excluded_reviewer_does_not_block_a_transient_handover(self):
+        cfg = {
+            "defaults": {"orchestrator": "broken", "workers": ["broken", "mist", "nova"],
+                         "reviewers": ["nova", "sand", "bolt"]},
+            "providers": {"dune": {}, "vale": {}, "basin": {}},
+            "models": {
+                "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
+                "nova": {"harness": "claude", "model": "claude-nova-2", "effort": "high",
+                         "provider": "dune"},
+                "sand": {"harness": "claude", "model": "sand-3", "effort": "high",
+                         "provider": "dune", "mode": "payg"},
+                "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high", "provider": "vale"},
+                "broken": {"harness": "codex", "model": "broken-1", "effort": "high",
+                           "provider": "basin"},
+            },
+        }
+        providers = {
+            name: {"meters": [{"name": "weekly", "used": used, "window_secs": 604800,
+                               "resets_at": time.time() + 86400}]}
+            for name, used in (("dune", 10), ("vale", 100), ("basin", 10))
+        }
+        with patch.object(staffing.matrix, "listed", return_value=([], {})):
+            self.assertEqual(staffing.next_executor(
+                cfg, providers, {"basin"}, "nova", None,
+                workers=["broken", "mist", "nova"], reviewers=["nova", "sand", "bolt"],
+                allow_self=False, writers=["broken"]),
+                ("mist", "nova"))
+
+    def test_a_recovery_pick_weighs_only_reviewers_independent_of_earlier_writers(self):
+        models = {
+            "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
+            "nova": {"harness": "claude", "model": "nova-2", "effort": "high", "provider": "dune"},
+            "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high", "provider": "basin"},
+            "sand": {"harness": "opencode", "model": "sand-3", "effort": "high",
+                     "provider": "vale", "mode": "payg"},
+            "broken": {"harness": "codex", "model": "broken-1", "effort": "high",
+                       "provider": "birch"},
+        }
+        workers, reviewers = ["bolt", "mist", "nova"], ["bolt", "nova", "sand"]
+        cfg = {"models": models,
+               "providers": {n: {} for n in ("dune", "basin", "vale", "birch")},
+               "defaults": {"orchestrator": "bolt", "workers": workers, "reviewers": reviewers}}
+        providers = {n: {"meters": [{"name": "weekly", "used": 10, "pace": -40,
+                                     "window_secs": 604800, "resets_at": time.time() + 302400}]}
+                     for n in cfg["providers"]}
+        state = {"run_id": "widgets", "step": "executor", "executor": "bolt",
+                 "reviewer": "nova", "workers": workers, "reviewers": reviewers}
+        lineup = [{"maker": maker, "yours": [{k: models[name][k] for k in ("harness", "model")}]}
+                  for name, maker in (("bolt", "Dune"), ("nova", "Elm"), ("sand", "Elm"))]
+        with patch.object(staffing.matrix, "listed", return_value=(lineup, {})), \
+                patch.object(staffing, "collect_usage", return_value=providers):
+            resume = {**state, "refusal_retry": {"model": "bolt", "at": time.time() + 900}}
+            self.assertEqual(staffing.resume_models(cfg, providers, resume), ("mist", "nova"))
+            staffing.handover_executor(state, cfg, "stalled")
+            self.assertEqual((state["executor"], state["reviewer"]), ("mist", "nova"))
+            self.assertEqual(staffing.next_executor(
+                cfg, providers, {"birch"}, "nova", None,
+                workers=["broken", "mist", "nova"], reviewers=reviewers,
+                allow_self=False, writers=["bolt", "broken"]),
+                ("mist", "nova"))
+
+    def test_a_recovery_reviewer_of_an_earlier_builders_lab_still_prefers_another_labs_builder(self):
+        models = {
+            "acme-one": {"harness": "claude", "model": "acme-one-1", "effort": "high",
+                         "provider": "acme"},
+            "acme-two": {"harness": "claude", "model": "acme-two-1", "effort": "high",
+                         "provider": "acme"},
+            "gamma-one": {"harness": "opencode", "model": "gamma-one-1", "effort": "high",
+                          "provider": "gamma", "mode": "payg"},
+            "beta-one": {"harness": "codex", "model": "beta-one-1", "effort": "high",
+                         "provider": "beta"},
+            "former": {"harness": "codex", "model": "former-1", "effort": "high",
+                       "provider": "delta"},
+        }
+        workers = ["former", "acme-one", "gamma-one"]
+        cfg = {"models": models,
+               "providers": {n: {} for n in ("acme", "gamma", "beta", "delta")},
+               "defaults": {"orchestrator": "former", "workers": workers}}
+        providers = {n: {"meters": [{"name": "weekly", "used": used, "pace": used - 50,
+                                     "window_secs": 604800, "resets_at": time.time() + 302400}]}
+                     for n, used in (("acme", 10), ("gamma", 10), ("beta", 100), ("delta", 10))}
+        lineup = [{"maker": "Acme", "yours": [{"harness": "codex", "model": "former-1"}]}]
+        with patch.object(staffing.matrix, "listed", return_value=(lineup, {})), \
+                patch.object(staffing, "collect_usage", return_value=providers):
+            for reviewer in ("acme-two", "acme-one"):
+                reviewers = [reviewer, "beta-one"]
+                state = {"run_id": "widgets", "step": "executor", "executor": "former",
+                         "reviewer": reviewer, "workers": workers, "reviewers": reviewers}
+                resume = {**state, "refusal_retry": {"model": "former", "at": time.time() + 900}}
+                self.assertEqual(staffing.resume_models(cfg, providers, resume),
+                                 ("gamma-one", reviewer))
+                staffing.handover_executor(state, cfg, "stalled")
+                self.assertEqual((state["executor"], state["reviewer"]), ("gamma-one", reviewer))
+                self.assertEqual(staffing.next_executor(
+                    cfg, providers, {"delta"}, reviewer, None,
+                    workers=workers, reviewers=reviewers, allow_self=False, writers=["former"]),
+                    ("gamma-one", reviewer))
+
 
 if __name__ == "__main__":
     unittest.main()
