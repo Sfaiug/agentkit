@@ -179,9 +179,11 @@ class TickHealth(unittest.TestCase):
         return source[start:source.index("\n# --- ", start + 1)]
 
     def install_cron(self, existing, root=None, repo=REPO):
-        """Run that block with a crontab shim, the home's paths under root and the checkout
-        repo; what the crontab holds afterwards, and what the installer said."""
+        """Run that block on a Linux whose cron runs, with a crontab shim, the home's paths under
+        root and the checkout repo; what the crontab holds afterwards, and what the installer said."""
         root = root or self.root
+        (root / "proc" / "1").mkdir(parents=True, exist_ok=True)
+        (root / "proc" / "1" / "comm").write_text("cron\n")
         binaries = root / "bin"
         binaries.mkdir(parents=True, exist_ok=True)
         table = root / "crontab.txt"
@@ -191,7 +193,8 @@ class TickHealth(unittest.TestCase):
                         f'if [ "$1" = "-l" ]; then cat {shlex.quote(str(table))}; '
                         f'else cat >{shlex.quote(str(table))}; fi\n')
         shim.chmod(0o755)
-        prelude = (f"set -euo pipefail\nROLE=server\nSANDBOX=0\nALIAS=\nAK={shlex.quote(str(root))}\n"
+        prelude = (f"set -euo pipefail\nOS=Linux\nAK_PROC={shlex.quote(str(root / 'proc'))}\n"
+                   f"ROLE=server\nSANDBOX=0\nALIAS=\nAK={shlex.quote(str(root))}\n"
                    f"REPO={shlex.quote(str(repo))}\nBIN={shlex.quote(str(binaries))}\n"
                    f"NPM_PREFIX={shlex.quote(str(root))}\n"
                    'have() { command -v "$1" >/dev/null 2>&1; }\nnote() { echo "$@"; }\n')
