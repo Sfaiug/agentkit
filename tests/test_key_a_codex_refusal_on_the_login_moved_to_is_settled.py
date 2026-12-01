@@ -100,9 +100,14 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
         home.write(".agentkit/state/gc.json", {"started_at": now})
         self.fake.answer("usage", json.dumps(readings["second"]))
         self.fake.answer("usage", json.dumps(readings["third"]), account="third")
+        # Reopen onto a draft so `switched turns` leaves the move's `midturn` mark standing
+        # (Codex takes no first prompt on a move and would otherwise type and clear it in this
+        # tick), then clear the draft before the next pass.
+        reopened = home.root / "panes" / "reopened.txt"
+        reopened.write_text((FIXTURES / "codex-draft-pane.txt").read_text(encoding="utf-8"),
+                            encoding="utf-8")
         self.fake.answer("interactive", shlex.join([
-            sys.executable, str(PANE), str(FIXTURES / "codex-prompt-pane.txt"),
-            f"{seat.typed_file}.reopened", "›"]))
+            sys.executable, str(PANE), str(reopened), f"{seat.typed_file}.reopened", "›"]))
         self.hooks = Hooks(home, "codex")
         # Stamp the first turn's prompt before the move so `no prompt since` tests `since < prompt`.
         self.fire("UserPromptSubmit", {"prompt": "go"})
@@ -110,8 +115,12 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
         self.assertEqual(self.state(), ({"default": True, "second": False, "third": False}, "second"))
         live = json.loads((home.path / ".agentkit/state/seat-acme.json").read_text())
         self.assertTrue((live.get("midturn") or {}).get("account"))
+        swap = reopened.with_suffix(".swap")
+        swap.write_text((FIXTURES / "codex-prompt-pane.txt").read_text(encoding="utf-8"),
+                        encoding="utf-8")
+        swap.replace(reopened)
         deadline = time.monotonic() + 30
-        while "›" not in seat.capture():
+        while "Ask Codex to do anything" not in seat.capture():
             self.assertLess(time.monotonic(), deadline, "reopened seat never drew its prompt")
             time.sleep(0.05)
         return seat, rollout
