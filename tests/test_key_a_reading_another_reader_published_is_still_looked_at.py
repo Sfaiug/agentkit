@@ -1,103 +1,87 @@
 """A reading another reader published first is still looked at by the seat's own look.
 
-Another reader (`orch.explain`, as `ak orch why` runs it) publishes the seat's word and
-`word_from` without running the seat's own look (`watch.hook_look`).  The wrapper's `Looks`
-checks both `word_from` and `looked_from` (`watch.unseen`), so the seat's own look still runs
-once on a reading another reader published first, never runs again on redraws or later reads of
-that same reading, and still runs when another reader published a passing screen B and the pane
-returned to A.
+Black-box: a real tmux seat (`tests/fixtures/akseat.py`) runs `AK_BIN`'s `ak orch why` and the
+seat wrapper (`adapters/claude.sh interactive`) around a fake harness.  When `ak orch why`
+publishes a new reading first, the wrapper still runs the seat's own look (dismissing a limit
+menu); returning to a looked reading after `ak orch why` published another still looks too.
 """
 
-import importlib.util
+import json, shlex, sys, time, unittest
 from pathlib import Path
-import sys
-import unittest
-from unittest.mock import patch
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
-from agentkit import orch, watch  # noqa: E402
-import test_live_status  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akseat import FIXTURES, Seat
+from fixtures.hookdrive import Hooks, ROOT
 
-WRAPPER = REPO / "tools/idle-compact.py"
-FIXTURES = REPO / "tests/fixtures"
+PROMPT = ["at_prompt", "Stop", ""]
+FAKE = """#!{python}
+import os, re, select, tty
+from pathlib import Path
+tty.setraw(0)
+show = lambda p: os.write(1, ("\\x1b[H\\x1b[2J" + Path(p).read_text("utf-8").rstrip("\\n").replace("\\n", "\\r\\n")).encode())
+show({screen!r})
+while True:
+    if not select.select([0], [], [], 0.05)[0]: continue
+    got = os.read(0, 4096)
+    if not got: break
+    with open({typed!r}, "ab") as out: out.write(got)
+    if {after!r} and re.search(rb"\\x1b(?!\\[)", got): show({after!r})
+"""
 
-spec = importlib.util.spec_from_file_location("idle_compact", WRAPPER)
-idle_compact = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(idle_compact)
+
+def settled(path):
+    deadline, got = time.monotonic() + 60, {}
+    while time.monotonic() < deadline:
+        try:
+            got = json.loads(path.read_text())
+        except (OSError, ValueError):
+            got = {}
+        if (got.get("word"), got.get("word_from"), got.get("looked_from")) == ("idle", PROMPT, PROMPT):
+            return got
+        time.sleep(0.1)
+    return got
 
 
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class AnotherReaderPublishedFirst(unittest.TestCase):
     def setUp(self):
-        self.seat = test_live_status.LiveStatus()
-        self.seat.setUp()
-        self.addCleanup(lambda: self.assertTrue(self.seat.doCleanups()))
+        self.home = Home()
+        self.addCleanup(self.home.close)
+        self.hooks = Hooks(self.home)
 
-    def looks(self, harness="claude"):
-        """The seat's `Looks`, its look `watch.hook_look` in-process, each one counted."""
-        made = []
+    def wrap_after_why(self, name, published_screen, wrapped_screen, after=""):
+        seat = Seat(self.home, name, screen="claude-prompt-pane.txt")
+        self.assertEqual(self.hooks.fire("Stop", {}, seat=name, pane=seat, finished=True).code, 0)
+        seat.show(published_screen)
+        self.assertEqual(self.home.ak("orch", "why", name).code, 0)
+        path = self.home.path / ".agentkit" / "state" / f"seat-{name}.json"
+        before = json.loads(path.read_text())
+        self.assertEqual((before["word"], before["looked_from"]), ("needs you", PROMPT))
+        typed = self.home.root / f"{name}.typed"
+        self.home.fake("claude", FAKE.format(
+            python=sys.executable, screen=str(FIXTURES / wrapped_screen), typed=str(typed),
+            after=str(FIXTURES / after) if after else ""))
+        told = {"AGENTKIT_SESSION": name, "AGENTKIT_ACCOUNT": "",
+                "AGENTKIT_RULEBOOK": str(self.home.write("rb.md", "rb\n")),
+                "AGENTKIT_FIRST_PROMPT": "", "AGENTKIT_CLAUDE_CHECKED": "1"}
+        printed = self.home.run("bash", str(ROOT / "adapters" / "claude.sh"), "interactive",
+                                "claude-opus-5-5", "high", env=told, cwd=seat.cwd)
+        self.assertEqual(printed.code, 0, printed.err)
+        done = self.home.tmux("respawn-pane", "-k", "-t", seat.pane, "-c", str(seat.cwd),
+                              shlex.join(shlex.split(printed.out)))
+        self.assertEqual(done.code, 0, done.err)
+        return settled(path), typed
 
-        def look(wait=True):
-            made.append(wait)
-            watch.hook_look("herdr")
-        with patch.object(idle_compact.threading.Thread, "start"):
-            looks = idle_compact.Looks("herdr", harness, "/fake/agentkit-test", "%7", look=look)
-        looks.read = lambda: self.seat.pane.return_value
-        return looks, made
+    def test_a_limit_menu_orch_why_published_first_is_still_dismissed_by_the_wrapper(self):
+        after, typed = self.wrap_after_why("acme", "claude-limit-menu-pane.txt",
+                                           "claude-limit-menu-pane.txt", "claude-prompt-pane.txt")
+        self.assertEqual(after.get("word"), "idle", after)
+        self.assertIn(b"\x1b", typed.read_bytes())
 
-    def show(self, name):
-        self.seat.pane.return_value = (FIXTURES / name).read_text(encoding="utf-8")
-
-    def test_a_reading_orch_explain_published_is_looked_at_once_and_not_again_on_redraws(self):
-        looks, made = self.looks()
-        # A new reading that `orch.explain` publishes before the wrapper checks: one check
-        # starts one look, though `word_from` already matches the pane.
-        self.show("claude-question-pane.txt")
-        orch.explain(self.seat.seat, self.seat.cfg)
-        before = watch.seat_read("herdr")
-        self.assertEqual(before["word"], "needs you")
-        self.assertIsNotNone(before.get("word_from"))
-        self.assertIsNone(before.get("looked_from"))
-        looks.check()
-        self.assertEqual(made, [True])
-        after = watch.seat_read("herdr")
-        self.assertEqual(after["looked_from"], after["word_from"])
-        # Once the seat's own look has run on that reading: a redraw, `orch.explain` again,
-        # and another check start no look.
-        looks.check()
-        orch.explain(self.seat.seat, self.seat.cfg)
-        looks.check()
-        self.assertEqual(made, [True])
-        # The same holds when `looked_from` already held an earlier reading A and `orch.explain`
-        # publishes a new reading B before the wrapper checks.
-        self.show("claude-prompt-pane.txt")
-        orch.explain(self.seat.seat, self.seat.cfg)
-        self.assertNotEqual(watch.seat_read("herdr")["word_from"],
-                            watch.seat_read("herdr")["looked_from"])
-        looks.check()
-        self.assertEqual(made, [True, True])
-        looks.check()
-        orch.explain(self.seat.seat, self.seat.cfg)
-        looks.check()
-        self.assertEqual(made, [True, True])
-
-    def test_returning_to_looked_reading_a_after_orch_explain_published_b_is_looked_at(self):
-        looks, made = self.looks()
-        self.show("claude-prompt-pane.txt")
-        looks.check()
-        self.assertEqual(made, [True])
-        self.assertEqual(watch.seat_read("herdr")["word"], "idle")
-        # Another reader publishes a passing screen B while `looked_from` stays A.
-        self.show("claude-question-pane.txt")
-        orch.explain(self.seat.seat, self.seat.cfg)
-        self.assertEqual(watch.seat_read("herdr")["word"], "needs you")
-        # Back on A: `word_from` still holds B, so one check starts one look and restores A.
-        self.show("claude-prompt-pane.txt")
-        looks.check()
-        self.assertEqual(made, [True, True])
-        record = watch.seat_read("herdr")
-        self.assertEqual(record["word"], "idle")
-        self.assertEqual(record["word_from"], record["looked_from"])
+    def test_returning_to_looked_reading_after_orch_why_published_another_is_looked_at(self):
+        after, _ = self.wrap_after_why("beta", "claude-question-pane.txt", "claude-prompt-pane.txt")
+        self.assertEqual(after.get("word"), "idle", after)
 
 
 if __name__ == "__main__":

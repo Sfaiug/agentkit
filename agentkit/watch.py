@@ -4160,17 +4160,16 @@ def asking(name, harness, pane):
 # `announce_state(look=True)` without running the seat's own look (`dismiss`, `check_refusal`):
 # when one publishes a new reading before the wrapper settles, checking `word_from` alone leaves
 # `unseen` false and the seat waits up to three minutes for the next tick.  Measured on the
-# installed ak, 1 Dec 2026, a real Codex 0.172.0 seat with two logins, a loopback server refusing
-# the first, `ak orch why` run four times a second: the refusal was drawn at P+1.93 s, `ak orch
-# why` published its reading at P+1.95 to P+2.02, the wrapper checked the screen 13 times from
-# P+2.72 to P+61.3 with `unseen` false each time and nothing asked or parked for 61 s; without
-# `ak orch why`, the wrapper's look asked at P+3.23, the first login was parked at P+4.05 and the
-# seat ran on the second login by P+5.49.  The owner, 19 Nov 2026: "Obvisouly the account should
-# switch if another has usage remaining. This should happen as fast as possible."; of Claude
-# Code's limit menu, the same day: "Should always pick stop and wait for limit to reset"; of every
-# harness, 26 Nov 2026: "All should work the same way with ak."  So `hook_look` also records
-# `looked_from`, and a pane is unseen where its reading differs from either `word_from` or
-# `looked_from`.
+# installed ak, 1 Dec 2026, a real 0.172.0 seat with two logins, a loopback server refusing the
+# first, `ak orch why` run four times a second: the refusal was drawn at P+1.93 s, `ak orch why`
+# published its reading at P+1.95 to P+2.02, the wrapper checked the screen 13 times from P+2.72
+# to P+61.3 with `unseen` false each time and nothing asked or parked for 61 s; without `ak orch
+# why`, the wrapper's look asked at P+3.23, the first login was parked at P+4.05 and the seat ran
+# on the second login by P+5.49.  The owner, 19 Nov 2026: "Obvisouly the account should switch if
+# another has usage remaining. This should happen as fast as possible."; of a limit menu, the same
+# day: "Should always pick stop and wait for limit to reset"; of every harness, 26 Nov 2026: "All
+# should work the same way with ak."  So `hook_look` also records `looked_from`, and a pane is
+# unseen where its reading differs from either `word_from` or `looked_from`.
 def unseen(launched, harness, pane):
     """Does that pane read otherwise than what the seat's published word was decided from
     (`word_from`) or what the seat's own look last acted on (`looked_from`)?  Read as a look reads
