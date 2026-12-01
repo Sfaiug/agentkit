@@ -780,7 +780,8 @@ cron_runs() {
     name=${file%/comm}; name=${name##*/}
     [[ $name = *[!0-9]* ]] && continue
     name=; IFS= read -rd '' name 2>/dev/null <"$file" || true
-    case $name in $'cron\n' | $'crond\n') return 0 ;; esac
+    # `[`, not `case`, compares exactly whatever shopt nocasematch a BASHOPTS turns on
+    if [ "$name" = $'cron\n' ] || [ "$name" = $'crond\n' ]; then return 0; fi
   done
   return 1
 }

@@ -19,8 +19,9 @@ NOTE = ("note: cron is not running here, so nothing runs ak watch; start it "
         "(sudo service cron start) and have it start with this machine\n")
 WRITTEN = "server: ak watch runs every three minutes from cron\n"
 THERE = "server: the ak watch cron is already installed\n"
-# no cron among them: a name holding a line `cron`, and a folder that is not a process's
-HOST = {"1": "systemd\n", "2": "anacron\n", "3": "worker\ncron\n", "4-old": "cron\n"}
+# no cron among them: a name holding a line `cron`, a folder that is not a process's, and a
+# `Cron`, which the installs' bash, told to match case blind, still tells apart
+HOST = {"1": "systemd\n", "2": "anacron\n", "3": "worker\ncron\n", "4-old": "cron\n", "5": "Cron\n"}
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
@@ -35,7 +36,7 @@ class Cron(unittest.TestCase):
         for folder, comm in {**HOST, **running}.items():
             (proc / folder).mkdir(parents=True)
             (proc / folder / "comm").write_text(comm)
-        home.env["AK_PROC"] = str(proc)
+        home.env.update(AK_PROC=str(proc), BASHOPTS="nocasematch")
         done = installer.run(home, "--server"), installer.run(home)
         for each in done:
             self.assertEqual(each.code, 0, each.out + each.err)
