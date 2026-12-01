@@ -23,12 +23,14 @@ WALL = re.compile(r"\d\d:\d\d")
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class APressThatChangesAValueFlashes(unittest.TestCase):
-    def opened(self, page, **settings):
+    def opened(self, page, models=None, **settings):
         """`page` at rest over a config with `settings`: what it shows; the accent, the `›`'s."""
         self.home = Home()
         self.addCleanup(self.home.close)
-        fakeadapter.install(self.home, claude="pass")
-        akconfig.write(self.home, {"fable": "claude"}, settings=settings)
+        models = models or {"fable": "claude"}
+        harnesses = {spec if isinstance(spec, str) else spec["harness"] for spec in models.values()}
+        self.fakes = fakeadapter.install(self.home, **dict.fromkeys(harnesses, "pass"))
+        akconfig.write(self.home, models, settings=settings)
         self.page, self.clock = page, self.home.root / "clock"
         self.at(1000)
         self.term = self.terminal()
@@ -59,14 +61,16 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
                 rows[0][wall.start():wall.end()] = [("#", frozenset())] * 5
             if test(rows):
                 return rows
-            self.assertLess(time.monotonic(), deadline, f"never so:\n{self.term.screen()}")
+            self.assertLess(time.monotonic(), deadline,
+                            f"never so:\n{(term or self.term).screen()}")
             time.sleep(0.05)
 
-    def settled(self):
+    def settled(self, term=None):
         """The screen at rest, the clock 10 s on: the page named whole, and so again."""
         self.at(self.now + 10)
-        name, was = f"config · {self.page[7:].replace('_', ' ')}", None
-        while (rows := self.shows(lambda rows: name in plain(rows[0]))) != was:
+        name = f"config · {self.page.removeprefix('config_').removesuffix('_page').replace('_', ' ')}"
+        was = None
+        while (rows := self.shows(lambda rows: name in plain(rows[0]), term)) != was:
             was = time.sleep(0.2) or rows
         return rows
 
@@ -77,14 +81,17 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
         self.shows(lambda rows: but(rows) == but(before) and all(
             self.accent in rows[row][cell][1] for cell in cells))
 
-    def past(self, row):
+    def past(self, row, reach=None):
         """The page opened afresh, the clock moved on at each look till the blink on `row` ends."""
         self.shows(lambda rows: self.at(self.now + 1) or all(
             self.accent not in look for _, look in rows[row]))
         self.at(self.now + 10)
         fresh = self.terminal()
-        self.at(self.now + 10)
-        return self.shows(lambda rows: rows == self.shows(lambda _: True, fresh))
+        if reach:
+            self.settled(fresh)
+            reach(fresh)
+        target = self.settled(fresh)
+        return self.shows(lambda rows: rows == target)
 
     def test_a_flipped_mark_blinks_its_row(self):
         first = self.opened("config_done_check")
