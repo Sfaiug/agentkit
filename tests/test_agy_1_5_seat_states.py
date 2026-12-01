@@ -149,12 +149,16 @@ class AgySeatStates(unittest.TestCase):
         tray3 = "\n".join([*running[:3], RULE])
         tray12 = "\n".join([*running, "  ↓ 7 more", RULE])
         quoted = "\n".join([composer("> quoted"), "  ● [12:00:00] fake running", RULE])
+        ruled = composer("> first line\n  ────────\n  second line")
         for label, screen, expected in (
                 ("empty composer", f"  STARTED\n{composer()}", []),
                 ("muted hint", composer(f"\x1b[38;5;111m>\x1b[39m \x1b[38;5;103m{hint}\x1b[39m"),
                  []),
                 ("single-line draft", composer("> unsent draft"), []),
                 ("multi-line draft", composer("> first line\n  second line"), []),
+                ("rule-shaped continuation", ruled, []),
+                ("rule-shaped continuation with running", f"{ruled}\n{running[0]}\n{RULE}",
+                 ["shell"]),
                 ("bare mark multi-line draft", composer(">\n  later text"), []),
                 ("three running", f"  STARTED\n{composer()}\n{tray3}", ["shell"] * 3),
                 ("five running and overflow", f"  STARTED\n{composer()}\n{tray12}", ["shell"] * 6),

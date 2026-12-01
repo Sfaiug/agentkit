@@ -123,8 +123,10 @@ draft = '''(?x)
 # `shell` in Claude's terms (`↓ N more` counts one, as recovery names only kinds of work).
 # On agy 1.3.5, read off the composer's closing rule, that list and the footer at rest; under
 # `esc to cancel` or a footer too narrow to name the model, nothing is evidence either way.
-# On agy 1.5, which draws no footer, read off the composer box and optional list ending the screen.
-held = '^─+(\n>.*(?:\n(?!─+$).*)*\n─+)?(?:\n(?P<shell>(?:● \[\d\d:\d\d:\d\d\] .+ running\n)+(?:↓ \d+ more\n)?)─+)?(?(1)\Z|\n(?!esc to cancel).*(?:/agents| · (?:low|medium|high|xhigh|max))(?: · \d+ task\(s\) · /tasks)?\Z)'
+# On agy 1.5, which draws no footer, read off the composer box and optional list ending the screen;
+# agy draws every rule at the pane's full width (`\1`), so shorter or wrapped `─` lines in a draft
+# stay inside the box instead of closing it.
+held = '^(─+)(\n>.*(?:\n(?!\1$).*)*\n\1)?(?:\n(?P<shell>(?:● \[\d\d:\d\d:\d\d\] .+ running\n)+(?:↓ \d+ more\n)?)\1)?(?(2)\Z|\n(?!esc to cancel).*(?:/agents| · (?:low|medium|high|xhigh|max))(?: · \d+ task\(s\) · /tasks)?\Z)'
 # A line taller than the composer scrolls in it, its last rows showing, and the prompt row says
 # how many are above (`> ↑ 13 more lines`, captured at 40 columns): never typed text.
 scrolled = '^(?:> ?)?[↑↓] \d+ more lines?$'

@@ -597,7 +597,7 @@
   {
    "harness": "antigravity",
    "key": "held",
-   "pattern": "^─+(\\n>.*(?:\\n(?!─+$).*)*\\n─+)?(?:\\n(?P<shell>(?:● \\[\\d\\d:\\d\\d:\\d\\d\\] .+ running\\n)+(?:↓ \\d+ more\\n)?)─+)?(?(1)\\Z|\\n(?!esc to cancel).*(?:/agents| · (?:low|medium|high|xhigh|max))(?: · \\d+ task\\(s\\) · /tasks)?\\Z)",
+   "pattern": "^(─+)(\\n>.*(?:\\n(?!\\1$).*)*\\n\\1)?(?:\\n(?P<shell>(?:● \\[\\d\\d:\\d\\d:\\d\\d\\] .+ running\\n)+(?:↓ \\d+ more\\n)?)\\1)?(?(2)\\Z|\\n(?!esc to cancel).*(?:/agents| · (?:low|medium|high|xhigh|max))(?: · \\d+ task\\(s\\) · /tasks)?\\Z)",
    "flags": "m",
    "matches": []
   },

@@ -23,6 +23,8 @@ func TestHeldIsTheBackgroundListUnderTheComposer(t *testing.T) {
 		{"1.5 none", "  STARTED\n" + rule + "\n>\n" + rule, []string{}, true},
 		{"1.5 muted hint", rule + "\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n" + rule, []string{}, true},
 		{"1.5 multi-line draft", rule + "\n> first line\n  second line\n" + rule, []string{}, true},
+		{"1.5 rule-shaped continuation", rule + "\n> first line\n  ────────\n  second line\n" + rule, []string{}, true},
+		{"1.5 rule-shaped continuation with running", rule + "\n> first line\n  ────────\n  second line\n" + rule + "\n  ● [14:54:48] sleep 900 running\n" + rule, []string{"shell"}, true},
 		{"1.5 three running", "  STARTED\n" + rule + "\n>\n" + rule + "\n  ● [14:54:48] sleep 900 running\n  ● [14:54:47] sleep 900 running\n  ● [14:54:47] sleep 900 running\n" + rule, []string{"shell", "shell", "shell"}, true},
 		{"1.5 overflow", rule + "\n>\n" + rule + "\n  ● [14:54:48] sleep 900 running\n  ● [14:54:47] sleep 900 running\n  ↓ 7 more\n" + rule, []string{"shell", "shell", "shell"}, true},
 		{"1.5 quoted list above composer", rule + "\n> quoted\n" + rule + "\n  ● [12:00:00] fake running\n" + rule + "\n  STARTED\n" + rule + "\n>\n" + rule, []string{}, true},
