@@ -804,8 +804,10 @@ class Antigravity(unittest.TestCase):
         with open(REPO / "config.default.toml", "rb") as fh:
             cfg = tomllib.load(fh)
         self.assertEqual(cfg["models"]["gemini"],
-                         {"harness": "antigravity", "model": "gemini-3.8-flash",
+                         {"harness": "antigravity", "model": "gemini-4-hydrogen",
                           "effort": "high", "provider": "google"})
+        self.assertEqual(config.manifest("antigravity")["check"],
+                         {"model": "gemini-4-hydrogen", "effort": "low"})
         self.assertEqual(cfg["providers"]["google"], {"mode": "subscription"})
         self.assertIn("gemini", config.offered(cfg))
         self.assertNotIn("gemini", [cfg["defaults"]["orchestrator"], *cfg["defaults"]["workers"]])
