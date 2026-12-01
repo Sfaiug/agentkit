@@ -151,8 +151,11 @@ def takers(cfg, providers, workers=None, role="executor", reviewers=None, writer
     of another out.  An executor's pick given `reviewed_by`, the reviewer marks of its run,
     leaves out the same way every executor with no reviewer of them at `pair_tier` 0 that is
     not off, unready or barred (and, with `writers`, at `pair_tier` 0 beside each of them too),
-    while another has one: the pick is the one a run marking only those executors gets.  A pick
-    either rule leaves empty is made again of those it left out (`ready_order`).
+    while another has one: the pick is the one a run marking only those executors gets.  Where
+    `providers` hold meters, reviewers of them with usage left (`not usage.model_exhausted`)
+    are tried first, so a spent reviewer of another lab keeps no builder of a third lab out;
+    where none of them can review any builder, all of them count.  A pick either rule leaves
+    empty is made again of those it left out (`ready_order`).
     """
     return _takers(cfg, providers, workers, role, reviewers, writers, reviewed_by)[:2]
 
@@ -188,8 +191,16 @@ def _takers(cfg, providers, workers=None, role="executor", reviewers=None, write
             reviews = [name for name in ready(reviewed_by)
                        if not barred_reviewer(cfg, name)
                        and all(pair_tier(cfg, writer, name, lineup) == 0 for writer in writers)]
-            far = [name for name in ready(workers)
-                   if any(pair_tier(cfg, name, reviewer, lineup) == 0 for reviewer in reviews)]
+            live = ([name for name in reviews
+                     if not usage.model_exhausted(cfg, name, providers)[0]]
+                    if providers else [])
+
+            def covered(by):
+                return [name for name in ready(workers)
+                        if any(pair_tier(cfg, name, reviewer, lineup) == 0 for reviewer in by)]
+
+            # a spent reviewer of another lab keeps no other lab's builder out while a live one can
+            far = covered(live) or covered(reviews)
             why = f"a marked reviewer of another lab can review {', '.join(far)}"
         if far:
             by_lab = [name for name in ready(workers) if name not in far]

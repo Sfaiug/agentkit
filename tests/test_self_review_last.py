@@ -383,6 +383,40 @@ class SelfReviewLast(unittest.TestCase):
                                     None, self.cfg)
         self.assertIn("acme-one/acme-two self-reviewed", "\n".join(groups[0]))
 
+    def test_a_spent_reviewer_keeps_no_other_labs_builder_out(self):
+        self.cfg["providers"]["gamma"] = {"mode": "payg"}
+        self.cfg["models"]["gamma-one"] = {"harness": "test", "model": "gamma-one",
+                                           "effort": "high", "provider": "gamma"}
+        workers, reviewers = ["acme-one", "gamma-one"], ["acme-two", "beta-one"]
+
+        def takers(providers, reviewed_by=reviewers):
+            return staffing._takers(self.cfg, providers, workers, reviewers=reviewers,
+                                    reviewed_by=reviewed_by)
+
+        # beta-one spent: only acme-two has usage, so acme-one is left out and gamma-one builds
+        spent = self.meters(acme=10, beta=100)
+        _, skip, by_lab = takers(spent)
+        self.assertEqual(by_lab, ["acme-one"])
+        self.assertEqual(list(skip), ["acme-one"])
+        self.assertEqual(run.pick_models(self.cfg, spent, None, None, self.logs.append,
+                                         workers=workers, reviewers=reviewers),
+                         ("gamma-one", "acme-two"))
+
+        # beta-one's window open: both builders stay and acme-one (sub) builds, beta-one reviews
+        opened = self.meters(acme=10, beta=10)
+        _, skip, by_lab = takers(opened)
+        self.assertEqual((skip, by_lab), ({}, []))
+        self.assertEqual(run.pick_models(self.cfg, opened, None, None, self.logs.append,
+                                         workers=workers, reviewers=reviewers),
+                         ("acme-one", "beta-one"))
+
+        # acme-two spent too (or no meters): falls back to all marked reviewers of another lab
+        both_spent = self.meters(acme=100, beta=100)
+        self.assertEqual(takers(both_spent)[1:], ({}, []))
+        self.assertEqual(takers(both_spent, ["acme-two"])[2], ["acme-one"])
+        self.assertEqual(takers(None)[1:], ({}, []))
+        self.assertEqual(takers(None, ["acme-two"])[2], ["acme-one"])
+
 
 if __name__ == "__main__":
     unittest.main()
