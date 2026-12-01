@@ -1,0 +1,128 @@
+"""`a apply to all sessions` on new seats' `c` asks its card over a page of the sessions it changes,
+under the model each runs now.
+
+The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions except
+certain ones"; of two designs they picked every session listed, grouped by the model it runs now
+(the ticks to keep some out come next).  `a` opens `config · apply to all sessions`: the card's
+question, its restart sentence, `✓ Keep` lit and `× Apply`, over a line per model with its count
+of sessions and a row per seat under it.  `× Apply` gives every seat new seats' models and
+efforts and `c` is back; Esc and `✓ Keep` go back to `c`, every seat as it was.  A seat's name
+too wide for its line wraps within it.
+Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
+seats as ak leaves them (tests/fixtures/akseat.py), their harnesses the fakes of
+tests/fixtures/fakeadapter.py; this test fails against `/bin/false`.
+"""
+
+import json
+import sys
+from pathlib import Path
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig, fakeadapter
+from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akseat import Seat
+from fixtures.akterm import SERVER, Terminal
+from test_key_defaults_apply_to_all import CALM, KEYS, MODELS, ROLES, key_line, lines
+
+# listed by name, so acme-docs, on Astra, comes between the two on Fable
+SEATS = {"acme-api": {"model": "fable", "record": CALM},
+         "acme-docs": {"model": "astra", "screen": "codex-prompt-pane.txt",
+                       "record": {"workers": ["astra"], "reviewers": ["astra"],
+                                  "efforts": {"astra": {"effort": "low"}}}},
+         "acme-web": {"model": "fable", "record": {
+             "workers": ["opus"], "reviewers": ["fable"],
+             "efforts": {"fable": {"effort": "max"}, "opus": {"effort": "low"}}}}}
+PAGE = ["",
+        "  Give new seats' models and efforts to 3 sessions?",
+        "  acme-docs restarts on Fable 5.1 at xhigh.",
+        "› ✓ Keep",
+        "  × Apply",
+        "",
+        "  Fable 5.1  2 sessions",
+        "    acme-api",
+        "    acme-web",
+        "  6 Astra    1 session",
+        "    acme-docs"]
+WIDE = "acme-checkout-flow-for-the-mobile-app-v2"     # 40 characters
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class ApplyToAllListsItsSessions(unittest.TestCase):
+    def setUp(self):
+        self.home = Home()
+        self.addCleanup(self.home.close)
+        self.fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
+        self.config = akconfig.write(self.home, MODELS, workers=["fable"], reviewers=["astra"])
+        self.given = self.config.read_text()
+
+    def up(self, seats=SEATS, size=(100, 30)):
+        """`c` over `seats`, from the ak screen in a terminal of `size`."""
+        self.seats = {name: Seat(self.home, name, **seat) for name, seat in seats.items()}
+        self.term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
+        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
+                        "sleep 86400", server=SERVER)
+        self.term.wait("c config")
+        self.term.keys("c")
+        self.term.wait("a apply to all sessions")
+
+    def asked(self):
+        """`a`: the page as its card asks, under its header and rule."""
+        self.term.keys("a")
+        shown = lines(self.term.wait("› ✓ Keep"))
+        self.assertRegex(shown[0], r"^agentkit · config · apply to all sessions +\d\d:\d\d$")
+        return shown[2:]
+
+    def records(self):
+        return {name: {key: record.get(key) for key in ROLES} for name, record in (
+            (name, json.loads((self.home.path / f".agentkit/state/session-{name}.json")
+                              .read_text())) for name in self.seats)}
+
+    def test_the_card_asks_over_each_models_sessions_and_apply_gives_them_the_defaults(self):
+        self.up()
+        self.assertEqual(self.asked()[:len(PAGE)], PAGE)
+        self.term.keys("Down", "Enter")
+        deadline = time.monotonic() + 30
+        while any((record["orchestrator"], record["efforts"].get("fable", {}).get("effort"))
+                  != ("fable", "xhigh") for record in self.records().values()):
+            self.assertLess(time.monotonic(), deadline, "a seat never moved to fable at xhigh")
+            time.sleep(0.2)
+        self.term.wait(lambda screen: key_line(screen) == KEYS)
+        for name, record in self.records().items():
+            with self.subTest(seat=name):
+                self.assertEqual((record["workers"], record["reviewers"],
+                                  record["efforts"]["astra"]["review_effort"]),
+                                 (["fable"], ["astra"], "medium"))
+        self.assertEqual(self.seats["acme-web"].wait_lines(1), ["/effort xhigh"])
+        self.assertEqual(self.seats["acme-api"].lines(), [])
+        while not self.fakes["claude"].calls("interactive"):
+            self.assertLess(time.monotonic(), deadline, "acme-docs never launched again")
+            time.sleep(0.1)
+        [launched] = self.fakes["claude"].calls("interactive")
+        self.assertEqual((launched["env"]["AGENTKIT_SESSION"], *launched["argv"][:2]),
+                         ("acme-docs", "claude-fable-5-1", "xhigh"))
+        self.assertEqual(self.config.read_text(), self.given)
+
+    def test_esc_and_keep_go_back_to_c_with_every_seat_as_it_was(self):
+        self.up()
+        before = self.records()
+        for key in ("Escape", "Enter"):
+            with self.subTest(key=key):
+                self.asked()
+                self.term.keys(key)
+                self.term.wait(lambda screen: key_line(screen) == KEYS
+                               and "  × Apply" not in lines(screen))
+                self.assertEqual(self.records(), before)
+                self.assertEqual([seat.lines() for seat in self.seats.values()], [[]] * 3)
+                self.assertEqual(self.config.read_text(), self.given)
+
+    def test_a_seat_named_wider_than_its_line_keeps_to_its_own_row(self):
+        self.up({WIDE: {"model": "fable", "record": CALM}}, size=(40, 30))
+        shown = self.asked()
+        at = shown.index("  Fable 5.1  1 session")
+        self.assertEqual(shown[at + 1:at + 4], [f"    {WIDE[:36]}", f"    {WIDE[36:]}", ""])
+
+
+if __name__ == "__main__":
+    unittest.main()

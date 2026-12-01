@@ -4801,7 +4801,9 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
             continue
         try:
             if act == "a" and fresh:
-                refused = apply_defaults(cfg, ask, clock)
+                clock.forget()            # another screen: the matrix back from it replays nothing
+                # back, the matrix as this draw left it, its note where the card would be
+                refused = apply_defaults(cfg, lambda: around(note_lines(told), keys), clock)
                 continue
             if act == "r" and advice:     # a record that will not read has nobody to take it
                 clock.forget()            # another screen: the matrix back from it replays nothing
@@ -5714,7 +5716,7 @@ class Anew(str):
 
 
 @terminal.clicks_its_own
-def config_page(name, page, move=True):
+def config_page(name, page, move=True, ask=None):
     """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each,
     or with a note of the row's own after, said instead of the page's while the row is pointed,
     and lines of its own after that, drawn under the rows, ↓ and ↑ paging them as a tall row's
@@ -5743,7 +5745,10 @@ def config_page(name, page, move=True):
     blinking after a pick that said and drew nothing, unless it was the one marked in a list of
     a single pick; or an act's word,
     Enter or a click calling `pick()`, "" doing nothing.  Esc closes the list.  What a call
-    returns is said under the rows, over the note, until the next key."""
+    returns is said under the rows, over the note, until the next key.
+    With `ask`, (question, meaning, answer), the page comes up with the one card asking it
+    (terminal.confirm, `asking`), its lines above the rows that fit under them, which nothing
+    pages while it asks, and closes on its answer: whether `answer` was picked."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
     rows, listed = [], []              # the page and open list's choices, as last asked
     clock = motion.Clock(page=True)   # it comes up as `c` does, and its marks move as `c`'s
@@ -5777,6 +5782,16 @@ def config_page(name, page, move=True):
     def who(rows):
         keys = [label[1] if isinstance(label, tuple) else label for label, *_ in rows]
         return [(key, keys[:number].count(key)) for number, key in enumerate(keys)]
+
+    def around(card, keys):           # the card's lines over the page, then its note
+        rows, note = page()
+        body, _ = page_body([(("row", number), shown(label), value)
+                             for number, (label, value, *_) in enumerate(rows)])
+        under = note_lines(note)
+        room = max(1, page_room(under, keys, card))
+        return framed(clock, title, [*card, *body[:room], *under], 0, card, keys)
+    if ask:
+        return asking(clock, around)(*ask)
     while True:
         was = who(rows)[here[1]] if rows else None
         rows, note = page()
@@ -6918,23 +6933,21 @@ def defaults_saved(cfg, selected, changed, before):
     return note
 
 
-def apply_defaults(cfg, ask, clock=None):
+def apply_defaults(cfg, back, clock=None):
     """`a` on a fresh window's `c`: every listed seat with a record but the weekly audit's takes
     [defaults]'s executors and reviewers and the entries' efforts for the models it then runs,
-    once `Apply` is picked on the card `ask` asks on (asking), which names each seat
-    that restarts; one not running [defaults]'s orchestrator at its entry's effort then moves to
-    it at that effort (orch.switch_orchestrator), the only way a seat's orchestrator effort
+    once `Apply` is picked on the card asked over a page of them (config_page), which names each
+    seat that restarts; one not running [defaults]'s orchestrator at its entry's effort then moves
+    to it at that effort (orch.switch_orchestrator), the only way a seat's orchestrator effort
     changes, so a move refused or failed leaves its record on the one its harness runs, its
     other changes kept.  Listed: it has a row on the main screen, gone from tmux
     too.  Each one's bar names what it took at once (handback.redress_seat).  Before each is
-    changed, the header counts it and the rule fills by those done (terminal.counting), and once
-    the count has gone through the last session, `clock` sweeps the header's rule once
-    (motion.Clock.sweep).  config.toml is not written.  What to say under the rows (said_once):
+    changed, `back()` having drawn `c` again, its header counts it and the rule fills by those
+    done (terminal.counting), and once the count has gone through the last session, `clock`
+    sweeps the header's rule once (motion.Clock.sweep).  config.toml is not written.  What to say under the rows (said_once):
     {each reason a seat was refused for: the seats it held}, in the order the seats are listed,
     a reason no seat holds said alone."""
     from . import audit     # here, not at the top: audit imports this module
-    if clock is not None:
-        clock.swept = None
     defaults, records = cfg["defaults"], config.session_records()
     skip = config.resolve_session(audit.NAME)
     seats = {s["name"]: records[s["name"]] for s in orch.listing(reconcile=False)
@@ -6945,13 +6958,26 @@ def apply_defaults(cfg, ask, clock=None):
     effort = config.efforts_of(cfg["models"][lead])["effort"]
     moving = [name for name, record in seats.items() if record.get("orchestrator") != lead
               or config.at_efforts(cfg, record)["models"][lead]["effort"] != effort]
-    count = f"{len(seats)} session{'s' * (len(seats) > 1)}"
     restarts = [name for name in moving if not orch.switch_lines(cfg, name, lead, effort)]
     means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
              f"{config.model_name(cfg, lead)} at {effort}." if restarts
              else "No session restarts.")
-    if not ask(APPLY_ASK.format(count), means, APPLY_ANSWER):
+
+    def sessions(names):
+        return f"{len(names)} session{'s' * (len(names) > 1)}"
+    # The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions
+    # except certain ones": each seat under the model the main screen names it running now
+    by = {}
+    for name in seats:
+        selection = selection_of(cfg, name)
+        by.setdefault(config.model_name(cfg, selection["orchestrator"] if selection else "-"),
+                      []).append(name)
+    rows = [row for model, names in by.items()
+            for row in ((model, sessions(names), None), *((None, name, None) for name in names))]
+    if not config_page("apply to all sessions", lambda: (rows, ""),
+                       ask=(APPLY_ASK.format(sessions(seats)), means, APPLY_ANSWER)):
         return {}
+    back()
     runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
     taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
     providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
