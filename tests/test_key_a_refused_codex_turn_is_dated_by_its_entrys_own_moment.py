@@ -16,16 +16,6 @@ from fixtures.akbin import REAL_TMUX, boxable
 import test_key_a_codex_refusal_on_the_login_moved_to_is_settled as settled
 
 
-def refusal(stamp, after):
-    whole = int(stamp)
-    frac = stamp - whole
-    at = (whole + (frac + 1) / 2 if frac < 0.99 else stamp + 0.01) if after else (
-        whole + frac / 2 if frac > 0.01 else stamp - 0.01)
-    started, done = settled.refused("turn-2", settled.LIMIT, at)
-    done["payload"]["completed_at"] = whole
-    return started, done
-
-
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
 class ARefusedCodexTurnIsDatedByItsEntrysOwnMoment(unittest.TestCase):
     state = settled.ACodexRefusalOnTheLoginMovedToIsSettled.state
@@ -34,20 +24,25 @@ class ARefusedCodexTurnIsDatedByItsEntrysOwnMoment(unittest.TestCase):
     prompt = settled.ACodexRefusalOnTheLoginMovedToIsSettled.prompt
     moved = settled.ACodexRefusalOnTheLoginMovedToIsSettled.moved
 
-    def prompt_stamp(self):
-        return json.loads((self.home.path / ".agentkit/state/stop-acme.json").read_text())["turn"]
+    def pin_prompt(self):
+        # Hold the prompt at .500 of a whole second past the move so +-0.300 s stays inside it.
+        stop = self.home.path / ".agentkit/state/stop-acme.json"
+        saved = json.loads(stop.read_text(encoding="utf-8"))
+        saved["turn"] = int(saved["turn"]) + 1.5
+        stop.write_text(json.dumps(saved) + "\n", encoding="utf-8")
+        return saved["turn"]
 
     def test_a_refusal_stamped_after_the_prompt_in_its_whole_second_moves_to_the_third(self):
         seat, rollout = self.moved()
         self.prompt(seat)
-        settled.append(rollout, *refusal(self.prompt_stamp(), after=True))
+        settled.append(rollout, *settled.refused("turn-2", settled.LIMIT, self.pin_prompt() + 0.3))
         self.tick()
         self.assertEqual(self.state(), ({"default": True, "second": True, "third": False}, "third"))
 
     def test_a_refusal_stamped_before_the_prompt_in_its_whole_second_parks_nothing_more(self):
         seat, rollout = self.moved()
         self.prompt(seat)
-        settled.append(rollout, *refusal(self.prompt_stamp(), after=False))
+        settled.append(rollout, *settled.refused("turn-2", settled.LIMIT, self.pin_prompt() - 0.3))
         self.tick()
         self.assertEqual(self.state(), ({"default": True, "second": False, "third": False}, "second"))
 
