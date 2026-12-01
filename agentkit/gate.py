@@ -2008,7 +2008,8 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
 def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, log=None,
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
-              raw=None, absent=None, lacked=None, used=None, known=(), **kwargs):
+              raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
+              known=(), **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -2042,7 +2043,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
     `raw` receives each piece's process exits by share, before checking coverage of `only`.
     `absent`, a list, gets with `shard` and `only` the tests the run named as not there where it
     passed what its tree holds (`passes_what_it_holds`), and none otherwise; `lacked`, a list,
-    those it named as not there and not as run, however it ended.
+    those of `only` it named as not there and not as run, however it ended; `seen` and `missing`,
+    lists, all tests it named as run (`AK_RAN`) and those it named as not there and not as run.
     Every piece gets `times`, the file times recorded as the suite starts (`_record`), in the
     file AK_TIMES names: a record another suite changes meanwhile would cut a later piece's share
     differently.
@@ -2089,6 +2091,10 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                          and passes_what_it_holds(code, only, ran, failed, gone) else [])
         if lacked is not None and only is not None:
             lacked[:] = [test for test in only if test in gone and test not in ran]
+        if seen is not None and ran is not None:
+            seen[:] = ran
+        if missing is not None and gone is not None:
+            missing[:] = [test for test in gone if test not in ran]
         if named is not None and code > 0:
             named.extend(failed)
         if ran is not None:
@@ -2772,9 +2778,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     its file exists and no change fixes one its file lost; where that leaves none, no re-run goes,
     as a go of none would end green on nothing: the first go's red row stands, and where it passed
     all else its tree holds (`passes_what_it_holds`), which is none, the go is neither pass nor
-    fail, the list answering None where nothing else failed.  Otherwise, where the first go was not
-    killed and named failed tests (`AK_FAILED`) that are among those left or a part of one
-    (`<test>::...` or `<test>#...`), the re-run is handed just those, as named.  Its `flaky:`
+    fail, the list answering None where nothing else failed.  Otherwise, where the first go ran to
+    its own ending (`ran_to_end`), ran every test left (`AK_RAN`) and named failed tests
+    (`AK_FAILED`) among them or a part of one (`<test>::...` or `<test>#...`), the re-run is
+    handed just those, as named, keeping a test whole where any failed part of it was named as not
+    there and not as run (`AK_NOT_THERE`).  Its `flaky:`
     record names what the first go lacked, and no lacked part is a flaky test: a first go that
     named no other failure and passed all else its tree holds (`passes_what_it_holds`) leaves
     none, as a follow-up could fix nothing.  A lander's check runs without it: it reads a red go
@@ -2820,7 +2828,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             rest = silence - (window or 0)
             how = "failed"
             handed = only
-            lacked = [] if chosen else None
+            lacked, seen, missing = ([], [], []) if chosen else (None, None, None)
             flake = True        # a red go then a green one
             raw = {} if exits is not None or timings is not None else None
             while True:
@@ -2844,7 +2852,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         only=handed, confirmed=reds, flaky=flakes, named=named,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
-                        absent=held, lacked=lacked, used=ended, known=known, blamed=blamed)
+                        absent=held, lacked=lacked, seen=seen, missing=missing, used=ended,
+                        known=known, blamed=blamed)
                     ended["exit"] = None if killed else code
                     end = progress.tell()
                 go = left - (deadline - time.monotonic())
@@ -2876,10 +2885,17 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                if chosen and handed and not killed:
-                    handed = [test for test in first if any(
-                        test == item or test.startswith((f"{item}::", f"{item}#"))
-                        for item in handed)] or handed
+                if (chosen and handed and not killed and ran_to_end(code)
+                        and all(item in seen for item in handed)):
+                    def part(test, item):
+                        return test == item or test.startswith((f"{item}::", f"{item}#"))
+                    narrow = []
+                    for item in handed:
+                        if parts := [test for test in first if part(test, item)]:
+                            narrow.extend([item] if any(
+                                part(test, miss) for test in parts for miss in missing) else parts)
+                    if narrow:
+                        handed = list(dict.fromkeys(narrow))
             if exits is not None:
                 exits.extend(raw.values())
             if left <= 0 and first_span is None:

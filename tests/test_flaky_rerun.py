@@ -297,49 +297,50 @@ class FlakyRerun(unittest.TestCase):
 
     def test_a_red_chosen_go_runs_again_just_the_tests_it_named_failed(self):
         # A red chosen go hands its second go only the handed tests (or parts of them) it named
-        # failed; naming none of them, or running without `chosen`, hands the whole set again.
-        q = shlex.quote
+        # failed, once every handed test ran; missing failed parts keep their file whole.
+        q, seen, goes = shlex.quote, self.root / "seen", self.root / "goes.txt"
+
+        def run(body, only=("a", "b"), chosen=True):
+            seen.unlink(missing_ok=True)
+            goes.write_text("")
+            (self.root / "suite.sh").write_text(
+                f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n{body}\n')
+            flaky = []
+            ok, text = gate.run_done_when(["exec bash suite.sh"], self.root,
+                                          self.run_dir / "donewhen.log", set(), limit=30,
+                                          run_dir=self.run_dir, shard="1/1", only=list(only),
+                                          flaky=flaky, chosen=chosen)
+            return ok, text, flaky, [line.split() for line in goes.read_text().splitlines()]
+
         for failed, chosen, second in (("a", True, ["a"]), ("b::case", True, ["b::case"]),
                                        ("b#block", True, ["b#block"]), ("", True, ["a", "b"]),
                                        ("c", True, ["a", "b"]), ("a", False, ["a", "b"])):
             with self.subTest(failed=failed, chosen=chosen):
-                seen, goes = self.root / "seen", self.root / "goes.txt"
-                seen.unlink(missing_ok=True)
-                goes.write_text("")
                 label = failed or "unknown"
-                (self.root / "suite.sh").write_text(
-                    f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n'
-                    'cp "$AK_ONLY" "$AK_RAN"\n'
-                    f'if test ! -f {q(str(seen))}; then\n'
-                    f'  touch {q(str(seen))}\n'
-                    + (f'  echo {q(failed)} >"$AK_FAILED"\n' if failed else "")
-                    + f'  echo "FAIL: {label}"\n  exit 1\nfi\n')
-                flaky = []
-                ok, text = gate.run_done_when(["exec bash suite.sh"], self.root,
-                                              self.run_dir / "donewhen.log", set(), limit=30,
-                                              run_dir=self.run_dir, shard="1/1", only=["a", "b"],
-                                              flaky=flaky, chosen=chosen)
-                self.assertEqual([line.split() for line in goes.read_text().splitlines()],
-                                 [["a", "b"], second])
+                ok, text, flaky, handed = run(
+                    f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch '
+                    f'{q(str(seen))}; ' + (f'echo {q(failed)} >"$AK_FAILED"; ' if failed else "")
+                    + f'echo "FAIL: {label}"; exit 1; fi', chosen=chosen)
+                self.assertEqual(handed, [["a", "b"], second])
                 self.assertTrue(ok, text)
                 self.assertEqual(flaky, [failed] if failed else [])
-                _, excerpt = self.evidence(text, "exec bash suite.sh")
-                self.assertIn(f"FAIL: {label}", excerpt)
+                self.assertIn(f"FAIL: {label}", self.evidence(text, "exec bash suite.sh")[1])
         # Failing again on the narrowed second go decides the check red with no flaky record.
-        goes.write_text("")
-        (self.root / "suite.sh").write_text(
-            f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n'
-            'cp "$AK_ONLY" "$AK_RAN"; echo a >"$AK_FAILED"; exit 1\n')
-        flaky = []
-        ok, text = gate.run_done_when(["exec bash suite.sh"], self.root,
-                                      self.run_dir / "donewhen.log", set(), limit=30,
-                                      run_dir=self.run_dir, shard="1/1", only=["a", "b"],
-                                      flaky=flaky, chosen=True)
-        self.assertFalse(ok, text)
-        self.assertEqual([line.split() for line in goes.read_text().splitlines()],
-                         [["a", "b"], ["a"]])
-        self.assertEqual(flaky, [])
+        ok, text, flaky, handed = run('cp "$AK_ONLY" "$AK_RAN"; echo a >"$AK_FAILED"; exit 1')
+        self.assertEqual((ok, handed, flaky), (False, [["a", "b"], ["a"]], []))
         self.assertNotIn("flaky:", text)
+        # Stopping before every handed test ran (fail-fast) hands the whole set again so `b` runs.
+        ok, text, _, handed = run(
+            f'if test ! -f {q(str(seen))}; then touch {q(str(seen))}; echo a >"$AK_RAN"; '
+            'echo a >"$AK_FAILED"; exit 1; fi\ncp "$AK_ONLY" "$AK_RAN"; '
+            'grep -qx b "$AK_ONLY" && { echo b >"$AK_FAILED"; exit 1; }')
+        self.assertEqual((ok, handed), (False, [["a", "b"], ["a", "b"]]))
+        # A failed part named in AK_NOT_THERE keeps its file whole instead of selecting that part.
+        ok, text, _, handed = run(
+            f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch {q(str(seen))}; '
+            'echo a::gone >"$AK_NOT_THERE"; printf "a::gone\\nb\\n" >"$AK_FAILED"; exit 1; fi\n'
+            '! grep -qx a::gone "$AK_ONLY"', only=("a", "b", "c"))
+        self.assertEqual((ok, handed), (True, [["a", "b", "c"], ["a", "b"]]))
 
 
 if __name__ == "__main__":
