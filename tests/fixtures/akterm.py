@@ -41,7 +41,7 @@ with closing(terminal.Keyboard()) as keyboard:
     if keyboard.take():
         terminal.sense()
     show = getattr(menu, {page!r})
-    show(config.load(), *([keyboard] if len(inspect.signature(show).parameters) > 1 else ()))
+    show(config.load(), *([keyboard] if "keyboard" in inspect.signature(show).parameters else ()))
 """
 
 
