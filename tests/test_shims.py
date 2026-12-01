@@ -2,15 +2,13 @@
 
 A shim test holds only if tests/fixtures/shims.py has a seat's launch install the shims and runs
 a command as a seat's shell would: its name found on the seat's PATH, the shim first and the
-Home's own tool behind it, with the seat's name, a worker's role, or neither; and only if the
-launch's server is gone by then, as a call that meets it on its way out fails.
+Home's own tool behind it, with the seat's name, a worker's role, or neither; and only if
+nothing the launch leaves running reaches the Home's server, as a call that leaves it new and
+still empty makes it exit.
 """
 
-import os
-import socket
 import sys
 from pathlib import Path
-import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,7 +30,9 @@ class Installed(unittest.TestCase):
 
     def test_the_launch_leaves_the_shims_and_no_seat_of_its_own(self):
         self.assertTrue((self.shims.dir / "tmux").is_file())
-        self.assertNotEqual(self.home.tmux("has-session", "-t", "=shimseat").code, 0)
+        asked = self.home.run("sh", "-c", 'exec tmux -L "$AGENTKIT_TMUX_SOCKET" has-session '
+                              "-t =shimseat", env=self.shims.launch)
+        self.assertNotEqual(asked.code, 0)
 
     def test_a_command_finds_its_shim_and_the_homes_tool_behind_it(self):
         self.shims.fake("gh", code=4, out="answered")
@@ -58,28 +58,16 @@ class Installed(unittest.TestCase):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class LaunchServer(unittest.TestCase):
-    def test_no_call_after_meets_it_on_its_way_out(self):
-        # Its last session stopped, the server exits, and a call that reaches it meanwhile fails
-        # with `server exited unexpectedly`.  A client held a second past the stop keeps it up,
-        # as a loaded host does: the shims are in only once nothing listens there.
+    def test_what_the_launch_leaves_running_never_reaches_the_homes_server(self):
+        # What the launch started in the background may call tmux once Shims returns, by the
+        # server its environment names, through the Home's tmux.
         home = Home()
         self.addCleanup(home.close)
-        path = str(home.tmux_dir / f"tmux-{os.getuid()}" / SOCKET)
-        hold, ak = socket.socket(socket.AF_UNIX), home.ak
-        self.addCleanup(hold.close)
-
-        def stop(*args, **kwargs):
-            if args[:2] != ("orch", "stop"):
-                return ak(*args, **kwargs)
-            hold.connect(path)
-            done = ak(*args, **kwargs)
-            threading.Timer(1, hold.close).start()
-            return done
-
-        home.ak = stop
-        Shims(home)
-        with socket.socket(socket.AF_UNIX) as call:
-            self.assertRaises((ConnectionRefusedError, FileNotFoundError), call.connect, path)
+        shims = Shims(home)
+        self.assertEqual(home.tmux("new-session", "-d", "-s", "acme", "sleep 3600").code, 0)
+        listed = home.run("sh", "-c", 'exec tmux -L "$AGENTKIT_TMUX_SOCKET" list-sessions -F "#S"',
+                          env=shims.launch)
+        self.assertNotIn("acme", listed.out.splitlines())
 
 
 if __name__ == "__main__":

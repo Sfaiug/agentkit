@@ -3,11 +3,10 @@
 A seat finds ak's shims first on its PATH, in `~/.agentkit/bin` (tmux, gh, git, scp, rsync,
 sftp), where ak puts them when a seat opens.  `Shims` opens one as a person does, from a
 terminal, so they are the build's own, then stops that seat: the shims stay, and no seat of the
-launch's, nor its server, is left.  `run` is a command a seat runs, its name found on the seat's
-PATH: the shims first, then the Home's own, so the real tool behind a shim is the Home's real
-tmux, held to the Home's servers, or a fake.  Judge a shim by its exit code, what it printed, and
-whether the real tool ran: what tmux holds and each pane received, or a fake's calls
-(`home.calls`).
+launch's is left.  `run` is a command a seat runs, its name found on the seat's PATH: the shims
+first, then the Home's own, so the real tool behind a shim is the Home's real tmux, held to the
+Home's servers, or a fake.  Judge a shim by its exit code, what it printed, and whether the real
+tool ran: what tmux holds and each pane received, or a fake's calls (`home.calls`).
 
     from fixtures.akbin import SOCKET, Home
     from fixtures.akseat import Seat
@@ -30,32 +29,38 @@ import os
 import shlex
 import sys
 import time
+import uuid
 
-from .akbin import LOG, _wait_gone
+from .akbin import LOG
 from .akterm import Terminal
 
 
 class Shims:
-    """`name` is the seat opened to install them; it is stopped once they are in place."""
+    """`name` is the seat opened to install them; it is stopped once they are in place.
+    `launch` is what its launch's environment holds over the Home's."""
 
     def __init__(self, home, name="shimseat"):
         self.home = home
         self.dir = home.path / ".agentkit" / "bin"
-        term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus")
+        # The launch runs on a server given to it alone: what its seat's open and stop start in
+        # the background (`ak orch front`, `ak orch ended`, `ak seat-look`) may call tmux after
+        # this returns, and one that met the Home's server, new and still empty, would make it
+        # exit (`server exited unexpectedly`).
+        server = f"launch-{uuid.uuid4().hex[:8]}"
+        self.launch = {"AGENTKIT_TMUX_SOCKET": server}
+        term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus",
+                        env=self.launch)
         deadline = time.monotonic() + 60
         # a seat is open once the person's terminal is in it, or the launch has ended
-        while not (home.tmux("list-clients", "-t", f"={name}").out or term.status.exists()):
+        while not (home.tmux("list-clients", "-t", f"={name}", server=server).out
+                   or term.status.exists()):
             if time.monotonic() > deadline:
                 raise AssertionError(f"no seat {name} opened; the terminal shows:\n"
                                      f"{term.screen()}")
             time.sleep(0.05)
-        server = home.tmux("display-message", "-p", "#{pid}").out.strip()
-        stopped = home.ak("orch", "stop", name)
+        stopped = home.ak("orch", "stop", name, env=self.launch)
         assert stopped.code == 0, f"ak orch stop {name} exited {stopped.code}: {stopped.err}"
         term.exit_code()
-        # Its last session gone, the server exits, and the next call that reached it meanwhile
-        # would fail with `server exited unexpectedly`; once it is gone that call starts another.
-        _wait_gone(int(server) if server.isdigit() else None)
         assert self.dir.is_dir(), f"opening a seat put no shims in {self.dir}"
 
     def env(self, seat="acme", env=None):
