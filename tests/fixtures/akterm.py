@@ -32,7 +32,7 @@ CONF = "set -g status off\nset -g default-terminal xterm-256color\nset -g exit-e
 # colours, which the Home's NO_COLOR turns off for its piped runs.
 KEEP = 'trap : INT; env -u TMUX -u TMUX_PANE -u NO_COLOR "$@"; echo $? >"$0"; exec sleep 86400'
 # A page of Python ak's menu by itself, as the menu runs one: painted, on a keyboard it has taken.
-PAGE = """import sys
+PAGE = """import inspect, sys
 sys.path.insert(0, {repo!r})
 from contextlib import closing
 from agentkit import config, menu, terminal
@@ -40,7 +40,8 @@ terminal.screens()
 with closing(terminal.Keyboard()) as keyboard:
     if keyboard.take():
         terminal.sense()
-    menu.{page}(config.load())
+    show = getattr(menu, {page!r})
+    show(config.load(), *([keyboard] if len(inspect.signature(show).parameters) > 1 else ()))
 """
 
 

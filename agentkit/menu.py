@@ -5738,7 +5738,9 @@ def config_page(name, page, move=True):
     opens and again after each pick, so a reading that moves underneath never moves the
     highlight onto another choice.
     `mark` is a mark's state, Space or a click calling `pick()` and the list staying open,
-    Enter closing it, first picking the highlighted choice unless `several`; or an act's word,
+    Enter closing it, first picking the highlighted choice unless `several`, the choice's line
+    blinking after a pick that said and drew nothing, unless it was the one marked in a list of
+    a single pick; or an act's word,
     Enter or a click calling `pick()`, "" doing nothing.  Esc closes the list.  What a call
     returns is said under the rows, over the note, until the next key."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
@@ -5834,8 +5836,15 @@ def config_page(name, page, move=True):
         elif not (act == "space" and space or act == "enter" and enter):
             continue
         elif len(here) == 3:
+            mark, up = listed[here[2]][2], terminal.on_screen()
             if act == "space" or enter != "close":
                 said = listed[here[2]][1]() or ""
+                # its mark moved by what it was as drawn, the list not asked again for it: one of
+                # several flips, one of a single pick becomes it unless it was; a pick that said
+                # or drew something (a wait, a sign-in) blinks nothing
+                if (mark is False or mark is True and opened[2]) and not said \
+                        and terminal.on_screen() == up:
+                    blink(held_cells(places, here))
             if act == "enter" and space:
                 here, opened = here[:2], None
             else:
