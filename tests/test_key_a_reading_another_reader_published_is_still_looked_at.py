@@ -4,27 +4,28 @@ Black-box: a real tmux seat (`tests/fixtures/akseat.py`) runs `AK_BIN`'s `ak orc
 seat wrapper (`adapters/claude.sh interactive`) around a fake Claude.  When `ak orch why`
 publishes a limit menu before the wrapper checks, the wrapper's look still puts it away (Escape
 is typed into the pane) and the seat's word reads `idle` from the prompt drawn after; returning
-to a looked prompt after `ak orch why` published a question restores `idle` too.
+to a looked prompt after `ak orch why` published a question restores `idle` too.  The whole file
+runs in one box (`rerun_boxed`) so a tick started by dismissal cannot reach the host's /tmp.
 """
 
+import fcntl
 import json
 from pathlib import Path
-import re
 import shlex
 import sys
 import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akbin import REAL_TMUX, Home, rerun_boxed
 from fixtures.akseat import FIXTURES, Seat
 from fixtures.hookdrive import Hooks, ROOT
 
 BOUND = 60      # seconds any look may take on a loaded host
 # Draws `screen` in place without clearing first (the pane already holds it), records every byte
-# typed into it, and on Escape draws `after` when given.
+# typed into it, and on Escape alone draws `after` when given.
 FAKE = """#!{python}
-import os, re, select, tty
+import os, select, tty
 from pathlib import Path
 tty.setraw(0)
 draw = lambda p, prefix="": os.write(
@@ -38,7 +39,7 @@ while True:
         break
     with open({typed!r}, "ab") as out:
         out.write(got)
-    if {after!r} and re.search(rb"\\x1b(?!\\[)", got):
+    if {after!r} and got == b"\\x1b":
         draw({after!r}, "\\x1b[H\\x1b[2J")
 """
 PREDRAW = (
@@ -66,7 +67,10 @@ def typed_bytes(path):
 class AnotherReaderPublishedFirst(unittest.TestCase):
     def setUp(self):
         self.home = Home()
-        self.addCleanup(self.home.close)
+        # Hold the tick lock so a tick started by dismissal exits at once: this key tests the look.
+        lock = (self.home.path / ".agentkit/state/watch.tick.lock").open("a+")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(lambda: (self.home.close(), lock.close()))
         self.hooks = Hooks(self.home)
 
     def wait_until(self, check, describe):
@@ -112,7 +116,7 @@ class AnotherReaderPublishedFirst(unittest.TestCase):
         path, typed = self.wrap_after_why("acme", "claude-limit-menu-pane.txt",
                                           "claude-limit-menu-pane.txt", "claude-prompt-pane.txt")
         self.wait_until(
-            lambda: seat_word(path) == "idle" and bool(re.search(rb"\x1b(?!\[)", typed_bytes(typed))),
+            lambda: seat_word(path) == "idle" and typed_bytes(typed) == b"\x1b",
             lambda: (f"wrapper never dismissed limit menu: word={seat_word(path)!r}, "
                      f"typed={typed_bytes(typed)!r}"),
         )
@@ -126,4 +130,5 @@ class AnotherReaderPublishedFirst(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_boxed()
     unittest.main()
