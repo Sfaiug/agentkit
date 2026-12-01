@@ -1205,9 +1205,9 @@ console.log(JSON.stringify(refused));
                 "status": "completed", "input": {"questions": [{"question": "Pick?", "options": [{"label": tag}]}]},
                 "metadata": {"answers": [[tag]]}}}
             with closing(sqlite3.connect(path)) as db, db:
-                db.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER)")
-                db.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT,"
-                           " type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)")
+                db.executescript("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER);"
+                                 "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT,"
+                                 " type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);")
                 db.executemany("INSERT INTO session_v2 VALUES (?, ?, ?)", ((sid, None, updated), *extra))
                 db.executemany("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)", [
                     ("m1", sid, "user", 1, 1000, 1000, json.dumps({"text": f"prompt-{tag}"})),
@@ -1215,28 +1215,32 @@ console.log(JSON.stringify(refused));
                         "model": {"providerID": "mimo", "id": model, "variant": "high"},
                         "content": [{"type": "text", "text": f"reply-{tag}"}, card]})),
                     ("m3", sid, "idle", 3, req_ms + 1000, req_ms + 1000, json.dumps({
-                        "outcome": "failed", "error": {"type": "provider.error", "status": 500, "message": err}})),
-                ])
+                        "outcome": "failed", "error": {"type": "provider.error", "status": 500, "message": err}}))])
 
         write(first, 1000, "old", "mimo-v2.6-pro", 2000, "err-old")
         write(second, 5000, "new", "mimo-v2.6-flash", 6000, "err-new", extra=(("ses_onlysecond", None, 100),))
         (folder / "corrupt.db").write_text("not a sqlite database")
-        env = {k: v for k, v in self.env.items() if k != "XDG_DATA_HOME"} | {"OPENCODE_DB": ""}
+        env = {k: v for k, v in self.env.items() if k not in ("XDG_DATA_HOME", "OPENCODE_DB")}
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(opencode.said({}, None, sid),
                              [{"who": "user", "text": "prompt-new"}, {"who": "model", "text": "reply-new"}])
-            self.assertEqual(list(opencode.user_messages({}, None, sid)), [{"at": 1.0, "text": "prompt-new"}])
-            self.assertEqual(list(opencode.answers({}, None, sid))[0]["answer"], "new")
-            self.assertEqual(opencode.running({}, None, sid), ("mimo/mimo-v2.6-flash", "high", 6.0))
-            self.assertEqual(opencode.last_request({}, None, sid), 6.0)
-            self.assertIn("err-new", opencode.error({}, None, sid))
-            self.assertEqual(opencode.idle_conversations(10), [sid])
-            with self.assertRaises(OSError), harness.strictly():
-                opencode.said({}, None, sid)
-            write(third, 9000, "third", "mimo-v2.6-pro", 8000, "err-third")
+            self.assertEqual((list(opencode.user_messages({}, None, sid)), list(opencode.answers({}, None, sid))[0]["answer"],
+                              opencode.running({}, None, sid), opencode.last_request({}, None, sid),
+                              "err-new" in opencode.error({}, None, sid), opencode.idle_conversations(10)),
+                             ([{"at": 1.0, "text": "prompt-new"}], "new", ("mimo/mimo-v2.6-flash", "high", 6.0), 6.0, True, [sid]))
+            with harness.strictly():
+                self.assertEqual(opencode.said({}, None, sid)[0]["text"], "prompt-new")
+            with closing(sqlite3.connect(third)) as db, db:
+                db.executescript("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER);"
+                                 f"INSERT INTO session_v2 VALUES ('{sid}', NULL, 9000);")
             os.environ["OPENCODE_DB"] = str(third)
-            self.assertEqual(opencode.last_request({}, None, sid), 8.0)
-            self.assertIn("err-third", opencode.error({}, None, sid))
+            with harness.strictly():
+                self.assertEqual((opencode.last_request({}, None, sid), opencode.said({}, None, sid)[0]["text"]), (6.0, "prompt-new"))
+            third.unlink()
+            write(third, 9000, "third", "mimo-v2.6-pro", 8000, "err-third")
+            self.assertEqual((opencode.last_request({}, None, sid), "err-third" in opencode.error({}, None, sid)), (8.0, True))
+            os.environ["OPENCODE_DB"] = ""
+            self.assertEqual(opencode.idle_conversations(10), [])
 
 
 if __name__ == "__main__":
