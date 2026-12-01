@@ -340,6 +340,8 @@ class FlakyRerun(unittest.TestCase):
         for names, code, second in ((["a::gone"], 1, ["a", "b", "c"]), (["a::gone", "b"], 1, ["b"]),
                                     (["a::gone", "a::real"], 1, ["a::real"]),
                                     (["a::gone", "a::real", "b"], 1, ["a::real", "b"]),
+                                    (["a::gone", "a::gone::sub"], 1, ["a::gone::sub"]),
+                                    (["a::gone", "a::gone#sub"], 1, ["a::gone#sub"]),
                                     (["a"], 128, ["a"])):
             with self.subTest(names=names, code=code):
                 ok, text, _, handed = run(

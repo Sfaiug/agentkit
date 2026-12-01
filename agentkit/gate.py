@@ -2885,10 +2885,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
                 if chosen and handed and not killed and all(item in seen for item in handed):
-                    def part(test, item):
-                        return test == item or test.startswith((f"{item}::", f"{item}#"))
-                    handed = [test for test in first if any(part(test, item) for item in handed)
-                              and not any(part(test, miss) for miss in missing)] or handed
+                    handed = [test for test in first if test not in missing and any(
+                        test == item or test.startswith((f"{item}::", f"{item}#"))
+                        for item in handed)] or handed
             if exits is not None:
                 exits.extend(raw.values())
             if left <= 0 and first_span is None:
