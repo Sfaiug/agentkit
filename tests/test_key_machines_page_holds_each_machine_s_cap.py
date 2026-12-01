@@ -46,7 +46,7 @@ class MachinesPageHoldsEachMachinesCap(unittest.TestCase):
         self.term.keys("Enter")
         self.term.wait(lambda screen: "config · machines · this one" in screen
                        and "› builds and reviews" in screen and "esc back" in screen)
-        self.term.keys("Down")                # under the home's builds and reviews mark
+        self.term.keys("Down", "Down")        # under the home's builds and reviews and tests marks
         return self.term.wait("› runs at once")
 
     def save(self, typed, shown):
@@ -135,7 +135,7 @@ class MachinesPageHoldsEachMachinesCap(unittest.TestCase):
                              env={"NO_COLOR": "1"})
         self.term.wait(lambda screen: "config · machines" in screen and "› this one" in screen
                        and "esc back" in screen)
-        self.term.keys("Enter", "Down")
+        self.term.keys("Enter", "Down", "Down")
         self.term.wait("› runs at once")
         for typed in ("", "0"):
             with self.subTest(typed=typed):

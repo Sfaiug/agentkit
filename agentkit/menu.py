@@ -6424,12 +6424,11 @@ def machine_label(name, names, taken=()):
 
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's cap on runs at once (runs_row) under its work
-    marks (mark_row), the home's `builds and reviews` alone, its `tests` written by hand, and
-    over how many sessions it carries at once (carried.value), then its last 24 hours
-    (machine_hours) and last 7 days (machine_work).  Each machine that copies this one
-    (standby.copies) is said on the row of the first listed machine but the home whose last
-    reading names its host (machine_value), one machine one row, else under them on a row of its
-    own; why they cannot be read under the rows.  One whose record says it takes over ends its
+    marks (mark_row), the home's over how many sessions it carries at once (carried.value), then
+    its last 24 hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
+    this one (standby.copies) is said on the row of the first listed machine but the home whose
+    last reading names its host (machine_value), one machine one row, else under them on a row of
+    its own; why they cannot be read under the rows.  One whose record says it takes over ends its
     machine's page with the row that makes it home (home_rows), and its own row opens a page of
     that row alone, else nothing.
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
@@ -6548,10 +6547,8 @@ def config_machines(cfg):
             before = copy.deepcopy(cfg)
             work = machines.work(name, cfg)
             table = cfg if home else cfg.setdefault("machines", {}).setdefault(name, {})
-            # on, the home takes tests too: its page has no mark to give them back
-            table["work"] = (["turns", "tests"] if home and word not in work else
-                             [item for item in ("turns", "tests")
-                              if (item in work) != (item == word)])
+            table["work"] = [item for item in ("turns", "tests")
+                             if (item in work) != (item == word)]
             if table["work"] != machines.work(name, cfg):
                 cfg.clear()
                 cfg.update(before)
@@ -6569,6 +6566,8 @@ def config_machines(cfg):
             config.load()       # as on Machines' own page
             return [mark_row(machines.HERE, "turns", "builds and reviews",
                              "runs here only when no other machine takes it"),
+                    mark_row(machines.HERE, "tests", "tests",
+                             "run here only when no other machine takes them"),
                     runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
                     ("sessions at once", sessions, None), ("last 24 hours", hours, None),
                     ("last 7 days", week, None)], ""
