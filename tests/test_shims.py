@@ -2,20 +2,21 @@
 
 A shim test holds only if tests/fixtures/shims.py has a seat's launch install the shims and runs
 a command as a seat's shell would: its name found on the seat's PATH, the shim first and the
-Home's own tool behind it, with the seat's name, a worker's role, or neither; and only if the
-launch's server is gone by then, as a call that meets it on its way out fails.
+Home's own tool behind it, with the seat's name, a worker's role, or neither; and only if
+nothing the launch leaves running reaches the Home's server, as a call that leaves it new and
+still empty makes it exit.
 """
 
 import os
-import socket
 import sys
 from pathlib import Path
-import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, SOCKET, Home
 from fixtures.akseat import Seat
+from fixtures.akterm import Terminal
 from fixtures.shims import Shims
 
 # The real rsync behind the shim says whose call it ran.
@@ -58,28 +59,28 @@ class Installed(unittest.TestCase):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class LaunchServer(unittest.TestCase):
-    def test_no_call_after_meets_it_on_its_way_out(self):
-        # Its last session stopped, the server exits, and a call that reaches it meanwhile fails
-        # with `server exited unexpectedly`.  A client held a second past the stop keeps it up,
-        # as a loaded host does: the shims are in only once nothing listens there.
+    def test_what_the_launch_leaves_running_never_reaches_the_homes_server(self):
+        # What the launch starts in the background may call tmux once Shims returns, in the
+        # environment the launch ran in: by no server's name, ak's, or the path tmux gives a
+        # seat's pane, in a flag or in TMUX.
         home = Home()
         self.addCleanup(home.close)
-        path = str(home.tmux_dir / f"tmux-{os.getuid()}" / SOCKET)
-        hold, ak = socket.socket(socket.AF_UNIX), home.ak
-        self.addCleanup(hold.close)
+        ran = []
 
-        def stop(*args, **kwargs):
-            if args[:2] != ("orch", "stop"):
-                return ak(*args, **kwargs)
-            hold.connect(path)
-            done = ak(*args, **kwargs)
-            threading.Timer(1, hold.close).start()
-            return done
+        def terminal(*args, env=None, **kwargs):
+            ran.append(env or {})
+            return Terminal(*args, env=env, **kwargs)
 
-        home.ak = stop
-        Shims(home)
-        with socket.socket(socket.AF_UNIX) as call:
-            self.assertRaises((ConnectionRefusedError, FileNotFoundError), call.connect, path)
+        with mock.patch("fixtures.shims.Terminal", terminal):
+            Shims(home)
+        for server in (SOCKET, "default"):
+            started = home.tmux("new-session", "-d", "-s", "acme", "sleep 3600", server=server)
+            self.assertEqual(started.code, 0, started.err)
+        own = f"{home.tmux_dir}/tmux-{os.getuid()}/{SOCKET}"
+        for asks, env in (([], {}), (["-L", SOCKET], {}), (["-S", own], {}),
+                          ([], {"TMUX": f"{own},1,0"})):
+            listed = home.run("tmux", *asks, "list-sessions", "-F", "#S", env={**ran[0], **env})
+            self.assertNotIn("acme", listed.out.splitlines(), (asks, env))
 
 
 if __name__ == "__main__":
