@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
+sys.path[:0] = [str(REPO), str(REPO / "tests")]
 from fixtures.sandbox import account_home
 from agentkit import config, gate, gitcall, host, prompts, turns
 from agentkit import record as run_record
@@ -294,6 +294,62 @@ class FlakyRerun(unittest.TestCase):
         ok, text = gate.run_done_when(["exit 7"], self.root, self.run_dir / "donewhen.log", set(),
                                       limit=30, absent=["gone"])
         self.assertIs(ok, False, text)
+
+    def test_a_red_chosen_go_runs_again_just_the_tests_it_named_failed(self):
+        # A red chosen go hands its second go only the handed tests (or parts of them) it named
+        # failed, once every handed test ran; failed parts named in AK_NOT_THERE are left out.
+        q, seen, goes = shlex.quote, self.root / "seen", self.root / "goes.txt"
+
+        def run(body, only=("a", "b"), chosen=True):
+            seen.unlink(missing_ok=True)
+            goes.write_text("")
+            (self.root / "suite.sh").write_text(
+                f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n{body}\n')
+            flaky = []
+            ok, text = gate.run_done_when(["exec bash suite.sh"], self.root,
+                                          self.run_dir / "donewhen.log", set(), limit=30,
+                                          run_dir=self.run_dir, shard="1/1", only=list(only),
+                                          flaky=flaky, chosen=chosen)
+            return ok, text, flaky, [line.split() for line in goes.read_text().splitlines()]
+
+        for failed, chosen, second in (("a", True, ["a"]), ("b::case", True, ["b::case"]),
+                                       ("b#block", True, ["b#block"]), ("", True, ["a", "b"]),
+                                       ("c", True, ["a", "b"]), ("a", False, ["a", "b"])):
+            with self.subTest(failed=failed, chosen=chosen):
+                label = failed or "unknown"
+                ok, text, flaky, handed = run(
+                    f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch '
+                    f'{q(str(seen))}; ' + (f'echo {q(failed)} >"$AK_FAILED"; ' if failed else "")
+                    + f'echo "FAIL: {label}"; exit 1; fi', chosen=chosen)
+                self.assertEqual(handed, [["a", "b"], second])
+                self.assertTrue(ok, text)
+                self.assertEqual(flaky, [failed] if failed else [])
+                self.assertIn(f"FAIL: {label}", self.evidence(text, "exec bash suite.sh")[1])
+        # Failing again on the narrowed second go decides the check red with no flaky record.
+        ok, text, flaky, handed = run('cp "$AK_ONLY" "$AK_RAN"; echo a >"$AK_FAILED"; exit 1')
+        self.assertEqual((ok, handed, flaky), (False, [["a", "b"], ["a"]], []))
+        self.assertNotIn("flaky:", text)
+        # Stopping before every handed test ran (fail-fast) hands the whole set again so `b` runs.
+        ok, text, _, handed = run(
+            f'if test ! -f {q(str(seen))}; then touch {q(str(seen))}; echo a >"$AK_RAN"; '
+            'echo a >"$AK_FAILED"; exit 1; fi\ncp "$AK_ONLY" "$AK_RAN"; '
+            'grep -qx b "$AK_ONLY" && { echo b >"$AK_FAILED"; exit 1; }')
+        self.assertEqual((ok, handed), (False, [["a", "b"], ["a", "b"]]))
+        # Failed parts named in AK_NOT_THERE are left out, falling back to the whole set if none
+        # remain; any positive exit (128 included) after running every handed test still narrows.
+        for names, code, second in ((["a::gone"], 1, ["a", "b", "c"]), (["a::gone", "b"], 1, ["b"]),
+                                    (["a::gone", "a::real"], 1, ["a::real"]),
+                                    (["a::gone", "a::real", "b"], 1, ["a::real", "b"]),
+                                    (["a::gone", "a::gone::sub"], 1, ["a::gone::sub"]),
+                                    (["a::gone", "a::gone#sub"], 1, ["a::gone#sub"]),
+                                    (["a"], 128, ["a"])):
+            with self.subTest(names=names, code=code):
+                ok, text, _, handed = run(
+                    f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch '
+                    f'{q(str(seen))}; echo a::gone >"$AK_NOT_THERE"; printf "%s\\n" '
+                    f'{" ".join(map(q, names))} >"$AK_FAILED"; exit {code}; fi',
+                    only=("a", "b", "c"))
+                self.assertEqual((ok, handed), (True, [["a", "b", "c"], second]), text)
 
 
 if __name__ == "__main__":
