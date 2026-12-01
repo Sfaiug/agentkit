@@ -5730,13 +5730,12 @@ def config_page(name, page, move=True, ask=None):
     which draws it anew on a fresh clock.  A page whose rows are all gone closes.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
-    flipping it, optionally a third item, a field Enter opens, or `flip` again, Enter flipping
-    it too; a step, ("step", near, take), ← and → calling `take(near(-1))` and
+    flipping it; a step, ("step", near, take), ← and → calling `take(near(-1))` and
     `take(near(1))`, nothing where `near` gives None, an
     end, and the lit row's value drawn `◂ value ▸`, each arrow where it moves; a list,
     (choices, several), Enter or a click opening it under the row, coming up there
     (motion.fading), the highlight on the first choice marked; or a field, Enter or a click
-    calling it with `draw`,
+    calling it with `draw` -- `(field, word)` naming `word` on the key line instead of `open` --
     which draws the page with lines under the row and returns the screen row of the first, as
     terminal.field takes it.  `choices()` gives (value, pick, mark) each, asked as the list
     opens and again after each pick, so a reading that moves underneath never moves the
@@ -5765,8 +5764,9 @@ def config_page(name, page, move=True, ask=None):
         act = rows[row[1]][2]
         if act is None or kind(act) == "step":
             return None, None
-        return (("mark", None if len(act) == 2 else "mark" if act[2] is act[1] else "open")
-                if kind(act) == "mark" else (None, "open"))
+        if kind(act) == "mark":
+            return "mark", None
+        return None, act[1] if isinstance(act, tuple) and isinstance(act[1], str) else "open"
 
     def stepping(value, near):        # a lit step's value, an arrow each side it moves to
         left, right = ("◂", "▸") if terminal.utf8() else ("<", ">")
@@ -5869,11 +5869,11 @@ def config_page(name, page, move=True, ask=None):
                 listed = opened[1]()
                 # a login's list asked again can be shorter: the highlight stays on a choice
                 here = (*here[:2], min(here[2], max(0, len(listed) - 1)))
-        elif act == "space" or enter == "mark":     # a mark of the page's own
+        elif act == "space":                        # a mark of the page's own
             said = rows[here[1]][2][1]() or ""
             if not said:                            # its every line, as wide as it was drawn
                 blink(held_cells(places, here))
-        elif isinstance(rows[here[1]][2], tuple) and not space:
+        elif isinstance(rows[here[1]][2], tuple) and isinstance(rows[here[1]][2][1], bool):
             opened = (here[1], *rows[here[1]][2])
             clock.forget()            # what it asks may draw a screen: the page back is up
             listed = opened[1]()
@@ -5898,7 +5898,7 @@ def config_page(name, page, move=True, ask=None):
                 first, room = matrix_page(body, {end: ("lines", [])}, "lines", top, said, keys)
                 terminal.frame(title, [*body[first:first + room], *said], keys)
                 return 3 + end - first
-            field = rows[at][2][2] if space else rows[at][2]
+            field = rows[at][2][0] if isinstance(rows[at][2], tuple) else rows[at][2]
             said = field(draw)
             if isinstance(said, Anew):
                 clock = motion.Clock(page=True)
@@ -6564,11 +6564,11 @@ def config_machines(cfg):
                 if cfg.pop("home", None) != found:      # it named another, or none: now this one
                     cfg["home"] = found
                 return _saved(cfg, cfg, before)
-            label, said = (("becoming the home", "once it is steady · Enter takes that back")
-                           if cfg.get("home") == found else
-                           ("make this the home",
-                            "home moves here once it is steady, about half an hour"))
-            return (label, "home"), [(said, "dim")], pick
+            label, said, word = (("becoming the home", "once it is steady · Enter takes that back",
+                                  "take back") if cfg.get("home") == found else
+                                 ("make this the home",
+                                  "home moves here once it is steady, about half an hour", "pick"))
+            return (label, "home"), [(said, "dim")], (pick, word)
         return [row(found) for found in takers()]
 
     # the keys of the table whose number this one's row last drew, where its field saves: a
@@ -6577,8 +6577,8 @@ def config_machines(cfg):
 
     def mark_row(name, word, label, *said):
         """`label`, on where `name`'s work (machines.work) holds `word`, else off and `said` dim.
-        Space flips `word` in its table's `work`, the home's the top of cfg's, where Enter does
-        too, and refuses a flip machines.work does not read back (a Mac's builds)."""
+        Space flips `word` in its table's `work`, the home's the top of cfg's, and refuses a flip
+        machines.work does not read back (a Mac's builds)."""
         home = name == machines.HERE
 
         def flip():
@@ -6595,7 +6595,7 @@ def config_machines(cfg):
         held = word in machines.work(name, cfg)
         return (label, [(on, "accent") if held else (off, "dim"), ("on" if held else "off", None),
                         *((words, "dim") for words in said if not held)],
-                ("mark", flip, flip) if home else ("mark", flip))
+                ("mark", flip))
 
     def home_page(sessions, hours, week):
         def page():

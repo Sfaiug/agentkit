@@ -1,5 +1,5 @@
 """The home's page on `c`, Machines begins with its `builds and reviews` mark, on while the top
-of config.toml's `work` holds `turns` (machines.work).  Space or Enter flips it as a listed
+of config.toml's `work` holds `turns` (machines.work).  Space flips it as a listed
 machine's mark is flipped and saves the top's `work`: off leaves `["tests"]` and the row `○ off`,
 then dim when builds and reviews still run here; on adds `turns` alone, leaving tests as they
 were.  The home's `runs` mark on the Machines list follows.
@@ -80,7 +80,7 @@ class TheHomesBuildsAndReviewsCanBeSwitchedOff(unittest.TestCase):
 
         self.term.keys("Enter")
         self.term.wait(lambda screen: "› builds and reviews ○ off" in " ".join(screen.split()))
-        on = self.flipped("● on", "Enter")
+        on = self.flipped("● on")
         self.assertNotIn(OFF, on)
         self.assertEqual(akconfig.read(self.home)["work"], ["turns", "tests"])
         self.term.keys("Escape")
