@@ -74,7 +74,7 @@ def handover_executor(state, cfg, reason, dry=(), log=None):
         review_order = [] if off else ready_order(cfg, providers, review_list, role="reviewer",
                                                   draw=draw)
         fresh = [n for n in review_order if config.model(cfg, n)["provider"] not in refused]
-        live = None if off else _independent_reviewers(cfg, fresh or review_order, writers)
+        live = None if off else _writer_floors(cfg, fresh or review_order, writers)
         order = ready_order(cfg, providers, workers, log, reviewers=reviewers,
                             reviewed_by=None if off else review_list, live_reviewers=live,
                             skip=skip, draw=draw)
@@ -105,11 +105,11 @@ def replace_reviewer(state, reviewer):
             state["review_pending"]["handed"] = True
 
 
-def _independent_reviewers(cfg, reviewers, writers):
-    """Those of `reviewers` at `pair_tier` 0 beside every known earlier builder in `writers`."""
+def _writer_floors(cfg, reviewers, writers):
+    """{reviewer: worst `pair_tier` beside `writers`} for the reviewers `best_pair` will weigh."""
     earlier, (lineup, _) = known(cfg, writers), matrix.listed()
-    return [name for name in reviewers
-            if all(pair_tier(cfg, writer, name, lineup) == 0 for writer in earlier)]
+    return {name: max((pair_tier(cfg, writer, name, lineup) for writer in earlier), default=0)
+            for name in reviewers}
 
 
 def ready_order(cfg, providers, workers=None, log=None, writers=None, reviewed_by=None,
@@ -203,24 +203,28 @@ def _takers(cfg, providers, workers=None, role="executor", reviewers=None, write
                        if not barred_reviewer(cfg, name)
                        and all(pair_tier(cfg, writer, name, lineup) == 0 for writer in writers)]
             if not providers:
-                live = []
+                live = {}
             elif live_reviewers is None:
-                live = usage._candidates(cfg, providers, reviews, off=off)[0]
+                live = {name: 0 for name in usage._candidates(cfg, providers, reviews, off=off)[0]}
             else:
-                # recovery picks pass the reviewers `best_pair` can actually pair at tier 0
-                allowed = set(live_reviewers)
-                live = [name for name in reviews if name in allowed]
-
-            def covered(by):
-                return [name for name in ready(workers)
-                        if any(pair_tier(cfg, name, reviewer, lineup) == 0 for reviewer in by)]
-
-            # a spent or payg-excluded reviewer keeps no other lab's builder out while a kept
-            # reviewer can review a builder that itself has usage left
-            live_far = covered(live)
-            far = (live_far if any(not usage.model_exhausted(cfg, name, providers)[0]
-                                   for name in live_far)
-                   else covered(reviews))
+                # recovery picks pass `{reviewer: writer_floor}` for the reviewers `best_pair`
+                # weighs, so narrowing matches its `(tier, own)` ranking
+                live = {name: live_reviewers[name] for name in reviews if name in live_reviewers}
+            builders = ready(workers)
+            live_builders = ([name for name in builders
+                              if not usage.model_exhausted(cfg, name, providers)[0]]
+                             if live else [])
+            best = min(((max(own, floor), own)
+                        for name in live_builders for reviewer, floor in live.items()
+                        if (own := pair_tier(cfg, name, reviewer, lineup)) is not None),
+                       default=None)
+            if best is not None and best[1] == 0:
+                far = [name for name in builders
+                       if any(pair_tier(cfg, name, reviewer, lineup) == 0 and floor <= best[0]
+                              for reviewer, floor in live.items())]
+            else:
+                far = [name for name in builders
+                       if any(pair_tier(cfg, name, reviewer, lineup) == 0 for reviewer in reviews)]
             why = f"a marked reviewer of another lab can review {', '.join(far)}"
         if far:
             by_lab = [name for name in ready(workers) if name not in far]
@@ -655,7 +659,7 @@ def next_executor(cfg, providers, dry, reviewer, log, repo=None, workers=None, r
     workers, review_list = taking(workers), taking(review_list)
     review_order = ([] if reviewer is False else
                     ready_order(cfg, providers, review_list, role="reviewer", repo=repo))
-    live = None if reviewer is False else _independent_reviewers(cfg, review_order, writers)
+    live = None if reviewer is False else _writer_floors(cfg, review_order, writers)
     order = ready_order(cfg, providers, workers, log, repo=repo, reviewers=reviewers,
                         reviewed_by=None if reviewer is False else review_list,
                         live_reviewers=live)
@@ -817,7 +821,7 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
 
     as_launched = config.as_launched(cfg, state)
     writers = head_writers(state)
-    live = _independent_reviewers(as_launched, review_order, writers)
+    live = _writer_floors(as_launched, review_order, writers)
 
     def executors(log=None, reviewed_by=None, live_reviewers=None):
         return ready_order(cfg, providers, exec_list, log, quiet=True, repo=repo,

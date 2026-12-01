@@ -504,6 +504,43 @@ class SelfReviewLast(unittest.TestCase):
                 allow_self=False, writers=["bolt", "broken"]),
                 ("mist", "nova"))
 
+    def test_a_recovery_reviewer_of_an_earlier_builders_lab_still_prefers_another_labs_builder(self):
+        models = {
+            "acme-one": {"harness": "claude", "model": "acme-one-1", "effort": "high",
+                         "provider": "acme"},
+            "acme-two": {"harness": "claude", "model": "acme-two-1", "effort": "high",
+                         "provider": "acme"},
+            "gamma-one": {"harness": "opencode", "model": "gamma-one-1", "effort": "high",
+                          "provider": "gamma", "mode": "payg"},
+            "beta-one": {"harness": "codex", "model": "beta-one-1", "effort": "high",
+                         "provider": "beta"},
+            "former": {"harness": "codex", "model": "former-1", "effort": "high",
+                       "provider": "delta"},
+        }
+        workers = ["former", "acme-one", "gamma-one"]
+        cfg = {"models": models,
+               "providers": {n: {} for n in ("acme", "gamma", "beta", "delta")},
+               "defaults": {"orchestrator": "former", "workers": workers}}
+        providers = {n: {"meters": [{"name": "weekly", "used": used, "pace": used - 50,
+                                     "window_secs": 604800, "resets_at": time.time() + 302400}]}
+                     for n, used in (("acme", 10), ("gamma", 10), ("beta", 100), ("delta", 10))}
+        lineup = [{"maker": "Acme", "yours": [{"harness": "codex", "model": "former-1"}]}]
+        with patch.object(staffing.matrix, "listed", return_value=(lineup, {})), \
+                patch.object(staffing, "collect_usage", return_value=providers):
+            for reviewer in ("acme-two", "acme-one"):
+                reviewers = [reviewer, "beta-one"]
+                state = {"run_id": "widgets", "step": "executor", "executor": "former",
+                         "reviewer": reviewer, "workers": workers, "reviewers": reviewers}
+                resume = {**state, "refusal_retry": {"model": "former", "at": time.time() + 900}}
+                self.assertEqual(staffing.resume_models(cfg, providers, resume),
+                                 ("gamma-one", reviewer))
+                staffing.handover_executor(state, cfg, "stalled")
+                self.assertEqual((state["executor"], state["reviewer"]), ("gamma-one", reviewer))
+                self.assertEqual(staffing.next_executor(
+                    cfg, providers, {"delta"}, reviewer, None,
+                    workers=workers, reviewers=reviewers, allow_self=False, writers=["former"]),
+                    ("gamma-one", reviewer))
+
 
 if __name__ == "__main__":
     unittest.main()
