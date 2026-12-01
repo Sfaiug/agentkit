@@ -148,6 +148,45 @@ class AntigravitySeatStates(unittest.TestCase):
                          "Runacme-fixendedPASSandmerged;itsresultisin~/fix-api/result.md,andthenext"
                          "taskoftheplanwaitsforyourwordbeforeitstarts.")
 
+    def test_a_resting_seat_under_five_listed_commands_reads_at_its_prompt(self):
+        # agy 1.5.21 at 240x50, twelve running: five listed and `↓ 7 more` (captured, 1 Dec 2026)
+        rule = "─" * 240
+
+        def box(row=">"):
+            return f"{rule}\n{row}\n{rule}"
+        listed = "\n".join([*(f"  ● [14:49:3{second}] make acme running" for second in "76655"),
+                            "  ↓ 7 more", rule])
+        tail = watch.pane_tail(f"  STARTED\n{box()}\n{listed}")
+        self.assertEqual(watch.screen_state("antigravity", tail),
+                         ("at_prompt", "prompt.composer", ">"))
+        self.assertEqual(watch.composer_draft("antigravity", tail), "")
+        self.assertEqual(watch.screen_holds("antigravity", tail), ["shell"] * 6)
+        model = "\n".join([
+            box(), "Switch Model", "  Search:", "  Acme Neon", "> Acme Argon (current)",
+            "  Acme Opus", "  Effort  ◂      ●━━━━━━━━━━●━━━━━━━━━━◉──────────",
+            "                low      medium      high       xhigh",
+            "Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back"])
+        tasks = "\n".join([
+            box(), "Tasks", "Agent Backgrounded", "> ● [14:49:37] make acme",
+            "  ● [14:49:36] make acme", "  ● [14:49:31] make acme",
+            "Keyboard: ↑/↓ Navigate  ←/→ Page  enter View output  k Kill Task  x Remove Task From List"])
+        for label, screen, reading in (
+                ("under a turn", f"⢿  Executing a 15-second delay command …\n{box()}\n{listed}",
+                 ("working", "working.spinner")),
+                ("a typed line", f"  STARTED\n{box('> check logs')}\n{listed}",
+                 ("draft", "draft.typed")),
+                # agy draws its panels under the composer box
+                ("/model open", model, (None, "")),
+                ("/tasks open", tasks, (None, "")),
+                # nor the shape off agy's own: a rule of another width, or nothing more
+                ("short opening rule", f"{rule[:80]}\n>\n{rule}\n{listed}", (None, "")),
+                ("short closing rule", f"{rule}\n>\n{rule[:80]}\n{listed}", (None, "")),
+                ("short last rule", f"{box()}\n{listed[:-160]}", (None, "")),
+                ("zero more", f"{box()}\n{listed.replace('↓ 7', '↓ 0')}", (None, ""))):
+            with self.subTest(label):
+                self.assertEqual(watch.screen_state("antigravity", watch.pane_tail(screen))[:2],
+                                 reading)
+
     def test_a_draft_says_its_own_words_never_the_footer_or_key_hint(self):
         # the owner reads it under the seat's row; the model footer and the chooser's key hint
         # read there before

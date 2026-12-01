@@ -37,7 +37,8 @@ from .akterm import Terminal
 
 
 class Shims:
-    """`name` is the seat opened to install them; it is stopped once they are in place."""
+    """`name` is the seat opened to install them; it is stopped once they are in place.
+    `launch` is the environment it ran in, whose tmux reaches only the launch's own servers."""
 
     def __init__(self, home, name="shimseat"):
         self.home = home
@@ -52,18 +53,19 @@ class Shims:
         tmux = Path(own, "tmux")
         tmux.write_text((home.bin / "tmux").read_text().replace(str(home.tmux_dir), own))
         tmux.chmod(0o755)
-        launch = {"PATH": os.pathsep.join([own, home.env["PATH"]]), "TMUX_TMPDIR": own,
-                  "AGENTKIT_TMUX_SOCKET": SOCKET}
-        term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus", env=launch)
+        self.launch = {"PATH": os.pathsep.join([own, home.env["PATH"]]), "TMUX_TMPDIR": own,
+                       "AGENTKIT_TMUX_SOCKET": SOCKET}
+        term = Terminal(home, "orch", name, "--model", "opus", "--workers", "opus",
+                        env=self.launch)
         deadline = time.monotonic() + 60
         # a seat is open once the person's terminal is in it, or the launch has ended
         while not (home.run("tmux", "-L", SOCKET, "list-clients", "-t", f"={name}",
-                            env=launch).out or term.status.exists()):
+                            env=self.launch).out or term.status.exists()):
             if time.monotonic() > deadline:
                 raise AssertionError(f"no seat {name} opened; the terminal shows:\n"
                                      f"{term.screen()}")
             time.sleep(0.05)
-        stopped = home.ak("orch", "stop", name, env=launch)
+        stopped = home.ak("orch", "stop", name, env=self.launch)
         assert stopped.code == 0, f"ak orch stop {name} exited {stopped.code}: {stopped.err}"
         term.exit_code()
         assert self.dir.is_dir(), f"opening a seat put no shims in {self.dir}"

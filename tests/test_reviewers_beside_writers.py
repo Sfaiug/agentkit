@@ -33,7 +33,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
-from agentkit import config, staffing, turns, usage
+from agentkit import config, record, run, staffing, turns, usage
 
 
 def meters(**used):
@@ -298,6 +298,110 @@ class ReplacementBesideEarlierBuilders(Sandbox):
         self.cfg["models"]["renamed"] = self.cfg["models"].pop("a1")
         self.assertEqual(staffing.resume_models(self.cfg, self.providers, state, skip=("d1",)),
                          ("c1", "b1"))
+
+    def test_head_writers_leaves_out_a_marked_unwritten_replacement(self):
+        # Marked entry leaves out its `to` and the executor while it names the same model.
+        state = {"executor": "b1",
+                 "executor_history": [{"from": "a1", "to": "b1", "unwritten": True}]}
+        self.assertEqual(staffing.head_writers(state), ["a1"])
+        # Without the mark, both count.
+        self.assertEqual(staffing.head_writers(
+            {"executor": "b1", "executor_history": [{"from": "a1", "to": "b1"}]}), ["b1", "a1"])
+        # An executor other than the marked entry's `to` still counts.
+        self.assertEqual(staffing.head_writers(
+            {"executor": "c1",
+             "executor_history": [{"from": "a1", "to": "b1", "unwritten": True}]}), ["c1", "a1"])
+        # The next entry's `from` is also left out where it names the same model (marked or not).
+        self.assertEqual(staffing.head_writers(
+            {"executor": "c1",
+             "executor_history": [{"from": "a1", "to": "b1", "unwritten": True},
+                                  {"from": "b1", "to": "c1"}]}), ["c1", "a1"])
+        self.assertEqual(staffing.head_writers(
+            {"executor": "c1",
+             "executor_history": [{"from": "a1", "to": "b1", "unwritten": True},
+                                  {"from": "b1", "to": "c1", "unwritten": True}]}), ["a1"])
+        self.assertEqual(staffing.head_writers(
+            {"executor": "c1",
+             "executor_history": [{"from": "a1", "to": "b1", "unwritten": True},
+                                  {"from": "a2", "to": "c1"}]}), ["c1", "a1", "a2"])
+        # The same model still counts where an unmarked entry names it.
+        self.assertEqual(staffing.head_writers(
+            {"executor": "b1",
+             "executor_history": [{"from": "b1", "to": "a1"},
+                                  {"from": "a1", "to": "b1", "unwritten": True}]}), ["b1", "a1"])
+        self.assertEqual(staffing.head_writers(
+            {"executor": "b1",
+             "executor_history": [{"from": "a1", "to": "b1", "unwritten": True},
+                                  {"from": "b1", "to": "c1"},
+                                  {"from": "c1", "to": "b1"}]}), ["b1", "a1", "c1"])
+        # `note_handover` marks only when asked.
+        recorded = {}
+        staffing.note_handover(recorded, "a1", "ran dry", 1, to="b1", unwritten=True)
+        self.assertTrue(recorded["executor_history"][-1].get("unwritten"))
+        staffing.note_handover(recorded, "b1", "ran dry", 1, to="c1")
+        self.assertNotIn("unwritten", recorded["executor_history"][-1])
+
+    def test_a_later_resume_while_unwritten_stands_gives_the_review_to_the_replacements_lab(self):
+        # With a1 -> b1 marked and b1 unable to run, b2 (b1's lab) is independent of a1 and
+        # takes the review ahead of a2 (a1's lab); unmarked, both tie at tier 1 and a2 wins.
+        base = {"step": "executor", "executor": "b1", "reviewer": "a2",
+                "workers": ["b1", "c1"], "reviewers": ["a2", "b2"]}
+        unmarked = {**base, "executor_history": [{"from": "a1", "to": "b1", "reason": "dry"}]}
+        marked = {**base, "executor_history": [{"from": "a1", "to": "b1", "reason": "dry",
+                                                "unwritten": True}]}
+        self.assertEqual(staffing.resume_models(self.cfg, self.providers, unmarked, skip=("b1",)),
+                         ("c1", "a2"))
+        self.assertEqual(staffing.resume_models(self.cfg, self.providers, marked, skip=("b1",)),
+                         ("c1", "b2"))
+
+    def test_a_review_only_resume_ranks_against_head_writers_alone(self):
+        # With only a1 in head_writers (a1 -> b1 marked), b2 keeps its draw position ahead of
+        # c2 in both review-only resume_models and reviewable_models, and an ongoing review by
+        # b1 is kept rather than treated as self-review and handed to c2.
+        self.cfg["models"]["c2"] = {**self.cfg["models"]["c1"], "model": "c2-1"}
+        for marked, expected_pick, expected_ongoing in (
+                (True, "b2", ("b1", False)),
+                (False, "c2", ("c2", True))):
+            with self.subTest(marked=marked):
+                history = [{"from": "a1", "to": "b1", **({"unwritten": True} if marked else {})}]
+                directory = config.RUNS / f"review-probe-{int(marked)}"
+                directory.mkdir()
+                task = directory / "task.md"
+                task.write_text("---\nrepo: none\nrounds: 1\n---\n# Acme review\n\n"
+                                "## Done when\n```bash\ntrue\n```\n")
+                state = {"run_id": directory.name, "task": str(task), "title": "Acme review",
+                         "state": "interrupted", "step": "reviewer", "executor": "b1",
+                         "reviewer": "a2", "workers": ["a1", "b1", "c1"],
+                         "reviewers": ["a2", "b2", "c2"], "review_pending": {"round": 1},
+                         "executor_history": history, "round_summaries": [], "rounds": 1,
+                         "no_merge": True, "scratch": True, "worktree": str(self.root),
+                         "repo": None, "base": None, "branch": None, "base_sha": None,
+                         "verdict": None}
+                writers = staffing.review_writers(state)
+                self.assertEqual(
+                    staffing.resume_models(self.cfg, self.providers, state, skip=("b1",))[1],
+                    expected_pick)
+                self.assertEqual(
+                    staffing.reviewable_models(self.cfg, self.providers, state["reviewers"],
+                                               10000, executor="b1", writers=writers)[0][0],
+                    expected_pick)
+                state.update(reviewer="b1", reviewers=["b1", "c2"],
+                             review_pending={"round": 1, "since": "earlier-attempt"})
+                record.save_state(directory, state)
+                opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                        "--no-merge": True, "--no-worktree": True, "--bg": False}
+                with patch.object(run, "collect_usage", return_value=self.providers), \
+                        patch.object(run, "rounds") as rounds, \
+                        patch.object(run, "write_result"), \
+                        patch.object(run.worktrees, "settle_run"):
+                    result = run.loop(self.cfg, directory, task, opts, lambda _: None, prior=state)
+                rounds.assert_called_once()
+                self.assertEqual((result["reviewer"], bool(result["review_pending"].get("handed"))),
+                                 expected_ongoing)
+        # When the saved reviewer actually wrote the head (a1) while b1 is unwritten,
+        # better_reviewer picks b2 ahead of c2 without demoting b1's lab.
+        self.assertEqual(staffing.better_reviewer(self.cfg, ["b2", "c2"], ["a1"], "a1"), "b2")
+        self.assertIsNone(staffing.better_reviewer(self.cfg, ["b1", "c2"], ["a1"], "b1"))
 
 
 class UnlistedModelLab(Sandbox):

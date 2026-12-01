@@ -458,12 +458,38 @@ def reviewer_order(cfg, writers, order):
     return [name for _, name in sorted(tiered, key=lambda each: each[0])]
 
 
+def better_reviewer(cfg, reviewers, writers, than):
+    """The first reviewer of `reviewers` whose worst `pair_tier` beside `writers` is lower than
+    `than`'s, else None: a resume whose round has already answered trades its reviewer only for
+    a more independent one (`run.loop`)."""
+    ordered = reviewer_order(cfg, writers, reviewers)
+    if not ordered or not known(cfg, than):
+        return None
+    floors = _writer_floors(cfg, [ordered[0], than], writers)
+    return ordered[0] if floors[ordered[0]] < floors[than] else None
+
+
 def head_writers(state):
     """Every model that wrote part of the head a review judges: a seat's own PR's orchestrator,
     the executor or fixer of the moment, and every model a turn was handed from or to
-    (`executor_history`), so none of them is the first choice to review it."""
-    names = [state.get("own_orchestrator") if state.get("own_pr") else None, state.get("executor"),
-             *(entry.get(key) for entry in state.get("executor_history") or [] for key in ("from", "to"))]
+    (`executor_history`), so none of them is the first choice to review it.
+
+    A marked handover entry (`unwritten`, written by a resume before the replacement runs a
+    turn) leaves out what it put in place: its `to`, the next entry's `from` where it names
+    the same model, and the executor while the last entry is marked and names it as its `to`.
+    The same model still counts where an unmarked entry names it."""
+    history = [entry for entry in state.get("executor_history") or [] if isinstance(entry, dict)]
+    last = history[-1] if history else None
+    executor = state.get("executor")
+    names = [state.get("own_orchestrator") if state.get("own_pr") else None,
+             None if last and last.get("unwritten") and last.get("to") == executor else executor]
+    prev = None
+    for entry in history:
+        if not (prev and prev.get("unwritten") and prev.get("to") == entry.get("from")):
+            names.append(entry.get("from"))
+        if not entry.get("unwritten"):
+            names.append(entry.get("to"))
+        prev = entry
     return list(dict.fromkeys(name for name in names if name))
 
 
@@ -608,7 +634,7 @@ def started_round(run_dir, state):
     return max([*started, len(state.get("round_summaries") or [])], default=0)
 
 
-def note_handover(state, before, why, rnd, to=None, reason="dry"):
+def note_handover(state, before, why, rnd, to=None, reason="dry", unwritten=False):
     """Record in run.json which model held which rounds, and why the work changed hands.
 
     Two models that shared a round both held it: a handover mid-round is what this is, so the
@@ -625,6 +651,9 @@ def note_handover(state, before, why, rnd, to=None, reason="dry"):
     status line reads `from` where `model` is missing and `reason` where `why` is, and the
     rounds here start at the round being handed over, crediting the outgoing model with
     only the round it plainly held rather than every round since the run began.
+
+    `unwritten` marks an entry written at a resume before the model it puts in place has run
+    a turn: `head_writers` leaves that model out until `roundloop.execute` clears the mark.
     """
     history = state.setdefault("executor_history", [])
     last = history[-1] if history else None
@@ -634,8 +663,11 @@ def note_handover(state, before, why, rnd, to=None, reason="dry"):
         took_over = rnd
     else:
         took_over = 1
-    history.append({"from": before, "to": before if to is None else to, "reason": reason,
-                    "model": before, "rounds": list(range(took_over, rnd + 1)), "why": why})
+    entry = {"from": before, "to": before if to is None else to, "reason": reason,
+             "model": before, "rounds": list(range(took_over, rnd + 1)), "why": why}
+    if unwritten:
+        entry["unwritten"] = True
+    history.append(entry)
     state["exec_session"] = None
 
 
@@ -833,16 +865,10 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
     review_order = (ready_reviewers(failed) if failed else []) or ready_reviewers()
     executor, reviewer = state.get("executor"), state.get("reviewer")
     if not needs:
-        order = reviewer_order(cfg, executor, review_order) if executor else review_order
+        order = reviewer_order(cfg, review_writers(state), review_order)
         if order:
             return executor, reviewer if reviewer in order else order[0]
         raise turns.QuotaDry("no eligible reviewer; waiting for review")
-    # A saved builder that cannot run is replaced here even where its round's answer is in and
-    # only its checks are left, so that review names the replacement beside an answer it did
-    # not write (`head_writers` still holds the author).  Left so, 30 Nov 2026: keeping the
-    # author until a builder turn comes due parks a run on a signed-out builder while another
-    # is ready, and handing over at that turn failed five review rounds on what an
-    # interruption between the record and the turn's folder leaves behind.
     # one the config no longer defines (`config.as_launched`) is none to keep, and is refused by
     # that name below unless the run waits
     kept = (known(cfg, executor) and executor not in skip
@@ -945,11 +971,10 @@ def reviewable_models(cfg, providers, workers, now, executor=None, writers=None)
     """(model, provider) pairs that can review now, in pick order.
 
     The reviewer's half of `executable_models`, under the same rule: kept by the
-    pick order, budget above zero with nothing unknown about it.  Legality against the
-    saved executor is checked too -- a spare the policy forbids beside this executor is
-    no reviewer to resume for, and the loop would only park the run again.  Without an
-    executor the legality check has nothing to check against, so every available model
-    counts.  `writers` narrow the pick as `ready_order`'s do.
+    pick order, budget above zero with nothing unknown about it.  `writers`, where given,
+    narrow the pick (`ready_order`) and order it (`reviewer_order`) against who wrote the
+    head; without `writers`, `executor` is ordered against, and with neither every
+    available model counts.
     """
     try:
         order = ready_order(cfg, providers, workers=workers, role="reviewer",
@@ -957,8 +982,9 @@ def reviewable_models(cfg, providers, workers, now, executor=None, writers=None)
     except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
     reads = getattr(order, "reads", {})
-    if executor:
-        order = reviewer_order(cfg, executor, order)
+    against = executor if writers is None else writers
+    if against:
+        order = reviewer_order(cfg, against, order)
     return _budgeted(cfg, providers, order, reads, now)
 
 
