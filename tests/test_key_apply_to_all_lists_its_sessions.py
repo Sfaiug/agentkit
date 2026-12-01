@@ -7,7 +7,8 @@ certain ones"; of two designs they picked every session listed, grouped by the m
 question, its restart sentence, `✓ Keep` lit and `× Apply`, over a line per model with its count
 of sessions and a row per seat under it.  `× Apply` gives every seat new seats' models and
 efforts and `c` is back; Esc and `✓ Keep` go back to `c`, every seat as it was.  A seat's name
-too wide for its line wraps within it.
+too wide for its line wraps within it, and a screen too short shows the rows that fit whole.
+Two entries reading alike are two models, and `-` stands only for a record naming none.
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
 seats as ak leaves them (tests/fixtures/akseat.py), their harnesses the fakes of
 tests/fixtures/fakeadapter.py; this test fails against `/bin/false`.
@@ -122,6 +123,28 @@ class ApplyToAllListsItsSessions(unittest.TestCase):
         shown = self.asked()
         at = shown.index("  Fable 5.1  1 session")
         self.assertEqual(shown[at + 1:at + 4], [f"    {WIDE[:36]}", f"    {WIDE[36:]}", ""])
+        # the card from the screen's first row on, over the rows that fit whole, or none
+        for height, under in ((15, ["", "  Fable 5.1  1 session", ""]), (12, ["", ""])):
+            self.term.resize(40, height)
+            shown = lines(self.term.wait(
+                lambda screen: lines(screen)[7:8 + len(under)] == ["  × Apply", *under]))
+            self.assertTrue(shown[0].startswith("agentkit · "), shown)
+
+    def test_entries_reading_alike_are_two_models_and_a_dash_no_entry(self):
+        akconfig.write(self.home, {**MODELS, **{
+            name: {"harness": "claude", "model": model} for name, model in (
+                ("early", "claude-nova-7-1-20251101"), ("late", "claude-nova-7-1-20251201"),
+                ("-", "claude-nova-8-0"), ("", "claude-nova-9-0"))}},
+            workers=["fable"], reviewers=["astra"])
+        self.up({name: {"model": model, "record": {**CALM, "created": 123}} for name, model in (
+            ("acme-a", "early"), ("acme-b", "-"), ("acme-c", "late"), ("acme-d", ""),
+            ("acme-e", ["unreadable"]))})
+        shown = self.asked()
+        self.assertEqual([line.split() for line in shown[shown.index("  × Apply") + 2:][:10]],
+                         [line.split() for line in (
+                             "Nova 7.1 1 session", "acme-a", "Nova 8.0 1 session", "acme-b",
+                             "Nova 7.1 1 session", "acme-c", "Nova 9.0 1 session", "acme-d",
+                             "- 1 session", "acme-e")])
 
 
 if __name__ == "__main__":
