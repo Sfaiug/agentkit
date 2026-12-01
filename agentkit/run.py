@@ -413,9 +413,14 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                 log(f"handing executor to {executor}: {handed} "
                     + ("ran dry" if spent else gone))
             else:
-                if reviewer is not None and same_model(cfg, executor, reviewer):
-                    # A saved self-review steps aside when a better pair is ready: its own
-                    # model reviews only as the last choice, never while another pair runs.
+                reason = "self-review" if same_model(cfg, executor, reviewer) else "own-lab"
+                if reviewer is not None and (reason == "self-review"
+                                             or not state.get("executor_history")):
+                    # A saved self-review, or the launch's pair, steps aside when a better pair
+                    # is ready: its own model, then its own lab, reviews only as the last
+                    # choice (the owner, 18 and 22 Nov 2026).  A pair a handover left stays:
+                    # that handover kept out the builder it took the work from, and weighing
+                    # the pair anew would hand the work straight back.
                     # Once the round has no builder turn left to run (`reviewer`, `done-when`,
                     # or a saved `review_pending`), only the reviewer moves: the work is
                     # already its author's, and handing it over would record the review
@@ -445,19 +450,21 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                                                   repo=repo, reviewers=reviewers,
                                                   writers=writers, reviewed_by=review_order,
                                                   quiet=True, skip=backoff))
-                        better = best_pair(as_launched, exec_order, review_order, writers=writers)
+                        better = best_pair(as_launched, exec_order, review_order,
+                                           writers=writers, than=(executor, reviewer))
                     except (config.Error, OSError, ValueError, KeyError, TypeError,
                             AttributeError):
                         better = None
-                    if better is not None and not same_model(cfg, *better):
+                    if better is not None:
                         if better[0] != executor:
                             handed = executor
                             executor, reviewer = better
-                            note_handover(state, handed, "self-review",
+                            note_handover(state, handed, reason,
                                           started_round(run_dir, state), to=executor,
-                                          reason="self-review")
-                            log(f"handing executor to {executor}: {handed} "
-                                "was to review its own work")
+                                          reason=reason)
+                            log(f"handing executor to {executor}: {handed} was to "
+                                + ("review its own work" if reason == "self-review"
+                                   else "be reviewed by its own lab"))
                         else:
                             executor, reviewer = better
             handed = handed_from(run_dir, state, handed)

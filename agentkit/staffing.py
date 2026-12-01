@@ -536,7 +536,7 @@ def pair_tier(cfg, executor, reviewer, lineup=None):
     return 0
 
 
-def best_pair(cfg, executors, reviewers, allow_self=True, writers=()):
+def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None):
     """The pair every automatic pick takes: tier first, then executor order, then reviewer.
 
     Both lists are already in pick order (`usage.pick_order`), so the first pair in tier
@@ -550,6 +550,9 @@ def best_pair(cfg, executors, reviewers, allow_self=True, writers=()):
     the executor and each of them; ties within a tier prefer the pair's own lower `pair_tier`
     before the draw, so a non-self pair still beats a saved self-review when only a past
     writer can review.
+
+    With `than`, a pair, the best pair only where its own `pair_tier` is lower than `than`'s,
+    else None: a resume trades the pair it kept only for a better one (`run.loop`).
     """
     best, key, (lineup, _) = None, None, matrix.listed()
     earlier = known(cfg, writers)
@@ -564,6 +567,9 @@ def best_pair(cfg, executors, reviewers, allow_self=True, writers=()):
             found = (tier, own, ei, ri)
             if key is None or found < key:
                 key, best = found, (executor, reviewer)
+    if than is not None and (key is None or (bar := pair_tier(cfg, *than, lineup)) is None
+                             or key[1] >= bar):
+        return None
     return best
 
 

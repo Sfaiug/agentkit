@@ -408,6 +408,39 @@ class RoleGroups(unittest.TestCase):
                              prior=dict(lp.state))
         self.assertEqual((state["executor"], state["reviewer"]), ("alpha", "beta"))
 
+    def test_best_pair_beats_than_only_below_its_tier(self):
+        with patch.object(matrix, "listed", return_value=([], {})):
+            def pick(than):
+                return staffing.best_pair(self.cfg, ["alpha", "beta"], ["seat"], than=than)
+            self.assertEqual(pick(("alpha", "seat")), ("beta", "seat"))
+            self.assertIsNone(pick(("beta", "seat")))
+
+    def test_resume_weighs_a_pair_of_one_lab_only_where_no_handover_left_it(self):
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+
+        def resumed(history):
+            lp = self.loop("alpha", "seat", ["alpha", "beta"])
+            lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
+                            reviewers=["seat"], executor_history=history)
+            task = lp.run_dir / "task.md"
+            task.write_text("---\nrepo: none\nrounds: 1\n---\n# Resume\n\n"
+                            "## Done when\n```bash\ntrue\n```\n")
+            with patch.object(run, "rounds"), \
+                    patch.object(gc, "disk_pressure", return_value=False), \
+                    patch.object(matrix, "listed", return_value=([], {})), \
+                    patched_on_both(run, staffing, "collect_usage",
+                                    return_value=self.providers()), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                run_record.save_state(lp.run_dir, lp.state)
+                state = run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
+                                 prior=dict(lp.state))
+            return state["executor"], state["reviewer"]
+
+        self.assertEqual(resumed([]), ("beta", "seat"))
+        self.assertEqual(resumed([{"from": "beta", "to": "alpha", "reason": "dry"}]),
+                         ("alpha", "seat"))
+
     def test_resume_with_pending_review_keeps_executor_and_repicks_reviewer(self):
         lp = self.loop("alpha", "alpha", ["alpha", "beta"])
         lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
