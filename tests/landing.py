@@ -1,7 +1,8 @@
-"""Run the static checks, then both landing parts and the gate's contract together, keeping
-progress live and outputs separate. Each test that fails is named in the file AK_FAILED names;
-with AK_ONLY set only the tests its file lists run, whatever the share (suite_shares.listed),
-each named in the file AK_RAN names, smoke.sh's blocks as `tests/smoke.sh#<check>`."""
+"""Run the static checks in the first share, then both landing parts and the gate's contract
+together, keeping progress live and outputs separate. Each test that fails is named in the file
+AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever the share
+(suite_shares.listed), each named in the file AK_RAN names, smoke.sh's blocks as
+`tests/smoke.sh#<check>`."""
 
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import tempfile
 import time
 
 from suite_shares import (SMOKE, STATIC_CHECKS, go_left_out, listed, name_failed, python_left_out,
-                          smoke_share)
+                          shard, smoke_share)
 
 # A landing runs no live check (tests/live.sh does), whatever mode it was started in.
 os.environ.pop("AGENTKIT_SMOKE_LIVE", None)
@@ -49,11 +50,15 @@ def status(code):
     return 128 - code if code < 0 else code
 
 
-# A red static check ends the share in seconds, not after its whole run and the re-run alone.
-# All of them run, so one landing names every one that fails, but Go's build where the change
-# can alter no claim of Go's.
+# The static checks read the whole checkout, so every share would find the same: the first runs
+# them alone, as does a run of listed tests, one share (the owner, 1 Dec 2026, "One piece only":
+# run by every share, they took 1.5% of each check's machine time).  A red one ends its share in
+# seconds, not after its whole run and the re-run alone; the other shares run on.  All of them
+# run, so one landing names every one that fails, but Go's build where the change can alter no
+# claim of Go's.
+first = shard()[0] == 1
 codes = {check: subprocess.call(part(sys.executable, check), stderr=subprocess.STDOUT)
-         for check in (f"tests/{name}.py" for name in STATIC_CHECKS)}
+         for check in (f"tests/{name}.py" for name in STATIC_CHECKS) if first}
 if failed := [check for check, code in codes.items() if code]:
     name_failed(failed)
     sys.exit(status(codes[failed[0]]))

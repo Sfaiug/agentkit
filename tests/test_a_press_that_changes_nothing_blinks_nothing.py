@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_hover import DOWN, ESC, RIGHT, Screens, at, menu, no_frame_passes, run
+from test_hover import DOWN, ESC, RIGHT, Screens, at, menu, no_frame_passes, run, terminal, texts
 from test_key_features_screen import ROWS
 
 
@@ -45,6 +45,40 @@ class APressThatChangesNothingBlinksNothing(Screens):
         (cells,), _ = blinked.call_args
         self.assertEqual([cell[0] for cell in cells], [row])
 
+
+    def test_picking_the_model_already_picked_blinks_nothing(self):
+        with patch.object(menu, "blink") as blinked, no_frame_passes():
+            run(lambda: menu.config_done_check(self.cfg), b"", DOWN, b"\r", b"\r", ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            screens = run(lambda: menu.config_done_check(self.cfg),
+                          b"", DOWN, b"\r", DOWN, b"\r", ESC)[1]
+        self.assertEqual(blinked.call_count, 1)
+        (cells,), _ = blinked.call_args
+        row = next(number for screen in screens
+                   for number, line in enumerate(texts(screen), 1) if line.startswith("›   ○ "))
+        self.assertEqual([cell[0] for cell in cells], [row])
+
+    def catalog(self, pick, marked=lambda: False, asked=lambda: None):
+        """`Models`, a list of several of one choice, `Bolt`, whose pick is `pick`, Space on it:
+        what `blink` was given.  `asked()` runs each time the list is asked."""
+        def choices():
+            asked()
+            return [([("■" if marked() else "□", "dim"), ("Bolt", None)], pick, marked())]
+        with patch.object(menu, "blink") as blinked, no_frame_passes():
+            run(lambda: menu.config_page("catalog", lambda: ([("Models", "", (choices, True))], "")),
+                b"", b"\r", b" ", ESC, ESC)
+        return blinked.call_args_list
+
+    def test_a_pick_that_says_something_or_draws_a_screen_blinks_nothing(self):
+        self.assertEqual(self.catalog(lambda: "the config needs one model"), [])
+        saved = []
+
+        def drawing():          # a screen of its own, which the list asked again puts back
+            saved.extend((terminal.on_screen(), terminal._SPOTS))
+            terminal.frame("catalog wait", ["  asking Acme"])
+        self.assertEqual(self.catalog(drawing, asked=lambda: saved and terminal.show(*saved)), [])
+        on = []
+        self.assertEqual(len(self.catalog(lambda: on.append(1), lambda: bool(on))), 1)
 
 def load_tests(loader, tests, pattern):
     """Only this file's own cases: Screens' own run in tests/test_hover.py."""

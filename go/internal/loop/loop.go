@@ -64,7 +64,10 @@ var ErrStopped = errors.New("a run a stop ended")
 const followEvery = 200 * time.Millisecond
 
 // landerAgain is how often a terminal following a run parked in its line starts its lander again.
-var landerAgain = time.Minute
+const landerAgain = time.Minute
+
+// followClock and followSleep are the time a terminal following a run keeps, a test's own in a test.
+var followClock, followSleep = time.Now, time.Sleep
 
 // errStop is a run a stop landed on: the record says so, and nothing is written over it.
 var errStop = errors.New("the run was stopped")
@@ -174,11 +177,14 @@ func Follow(dir string, offset int64, out, errOut io.Writer) int {
 // look before each look at it, and answers its record then, nil for none.  Its lander is started
 // again now and then, counted from the driver's leaving, as Python's job_await does.
 func Await(dir string, look func()) *run.Object {
-	asked := time.Now()
+	// the first look that found the driver gone, zero while it lives: the driver started a lander
+	// as it left, and one started before that holds the line's lock checks the same pass beside it
+	var asked time.Time
 	for {
 		look()
 		record, _ := run.Read(dir)
-		if record == nil || !run.ProcessActive(record) && !parkedInLine(record) {
+		active := record != nil && run.ProcessActive(record)
+		if record == nil || !active && !parkedInLine(record) {
 			// the process a record names writes it before it ends, as a driver parking in its line
 			// and a resume starting the next driver do, so it can end between that read and this
 			// check: only a record unchanged since says its process is gone
@@ -188,13 +194,15 @@ func Await(dir string, look func()) *run.Object {
 			continue
 		}
 		switch {
-		case run.ProcessActive(record):
-			asked = time.Now()
-		case parkedInLine(record) && time.Since(asked) >= landerAgain:
-			asked = time.Now()
+		case active:
+			asked = time.Time{}
+		case asked.IsZero():
+			asked = followClock()
+		case followClock().Sub(asked) >= landerAgain:
+			asked = followClock()
 			startLine(filepath.Join(run.Runs(), landingLine(record)), io.Discard)
 		}
-		time.Sleep(followEvery)
+		followSleep(followEvery)
 	}
 }
 

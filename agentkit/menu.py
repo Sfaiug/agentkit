@@ -811,8 +811,9 @@ def blink(cells):
                     for row in dict.fromkeys(row for row, _, _ in cells))
     if terminal.resized(0) or (terminal.width(), terminal.height()) != size:
         return                      # resized, by a signal or not: no frame at the old layout
+    # its start read before it shows: a clock moved by one who saw it is moved past its start
+    began = motion.moment()
     terminal.over(frame)
-    began = motion.moment()         # once written, however long writing took
     while motion.moment() < began + motion.FADE and not terminal.sent(motion.FRAME):
         pass
     terminal.resized(0)
@@ -1960,7 +1961,8 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
 
 
 def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=True,
-         records=None, groups=None, clock=None, updating=None, pointing=True, doing=None):
+         records=None, groups=None, clock=None, updating=None, pointing=True, doing=None,
+         fetched=None):
     """The menu at rest, and (page, pages) as drawn.
 
     The frame is the header (`agentkit` at the left, the clock at the right),
@@ -2007,7 +2009,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     makes (`born`) and the card `ask` draws (`asked`) come up as a page's rows do.  Their
     first frame goes out in the draw's own write, at the clock's phase, so nothing jumps when
     the screen is drawn over.  While a popup's content fades in, the whole screen is handed to
-    it, to come up out of the background (`motion.Clock.rise`).
+    it, to come up out of the background (`motion.Clock.rise`).  `fetched` says since when what
+    the screen shows is being fetched -- the runs a card counts -- or None: the rule under the
+    header glides (`motion.fetching`), from that first frame too.
 
     `doing` is a job the menu waits on with no key read: the screen is written at rest, its
     header naming it (`terminal.doing`), and `drawn["titled"]` says whether it has a header of
@@ -2366,6 +2370,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                 breathe = (lambda now, grow=growing[0], until=growing[1], breathe=breathe:
                            grow(now) if now < until else breathe(now))
             clock.start([cell], breathe)
+        if fetched is not None and not compact:     # a compact screen has no rule
+            motion.fetching(clock, fetched)
         moved = clock.frame()
     if doing:
         terminal.doing(doing, not compact)
@@ -3993,7 +3999,8 @@ def company_list(cfg, title):
     models on, or off where all are on, each change saved at once (models_listed).  `a`, or
     ⏎ or a click on `+ add a company`, adds one all on (company_add).  Esc drops each company
     left with none on from `companies`, and all its releases from `models_off`.  What to say,
-    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock)."""
+    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and comes
+    up anew once an add holds."""
     title, here, column, top, note, acted = f"{title} · models", None, 0, 0, "", False
     fetch, clock = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True)
     fetch.join(motion.FRAME)
@@ -4051,6 +4058,8 @@ def company_list(cfg, title):
                 # all on: the models the add page drew, and those a lineup landing since lists
                 note = models_listed(cfg, [*yours, added], off - seen - set(makers.get(added, ())))
                 here, column = ("company", added), 0
+                if not note:
+                    clock = motion.Clock(page=True)
         elif act in ("left", "right"):
             column = max(0, min(column + (1 if act == "right" else -1), len(models)))
         elif act == "space" and models:
@@ -5074,6 +5083,9 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     wait.  No verbs is nothing to run, and the terminal stays."""
     if not verbs:
         return ""
+    # the terminal is theirs, their own lines on it, never an ak screen with a moving rule over
+    # them: an installer that asks something (a password, a yes) is seen asking.  The owner,
+    # 30 Nov 2026, asked whether an install should wait under that rule as ak's waits do: "Leave it"
     keyboard.give()
     if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
         # a screen of their own: the screen given back still shows the last sign-in's lines
@@ -5727,7 +5739,9 @@ def config_page(name, page, move=True):
     opens and again after each pick, so a reading that moves underneath never moves the
     highlight onto another choice.
     `mark` is a mark's state, Space or a click calling `pick()` and the list staying open,
-    Enter closing it, first picking the highlighted choice unless `several`; or an act's word,
+    Enter closing it, first picking the highlighted choice unless `several`, the choice's line
+    blinking after a pick that said and drew nothing, unless it was the one marked in a list of
+    a single pick; or an act's word,
     Enter or a click calling `pick()`, "" doing nothing.  Esc closes the list.  What a call
     returns is said under the rows, over the note, until the next key."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
@@ -5823,8 +5837,15 @@ def config_page(name, page, move=True):
         elif not (act == "space" and space or act == "enter" and enter):
             continue
         elif len(here) == 3:
+            mark, up = listed[here[2]][2], terminal.on_screen()
             if act == "space" or enter != "close":
                 said = listed[here[2]][1]() or ""
+                # its mark moved by what it was as drawn, the list not asked again for it: one of
+                # several flips, one of a single pick becomes it unless it was; a pick that said
+                # or drew something (a wait, a sign-in) blinks nothing
+                if (mark is False or mark is True and opened[2]) and not said \
+                        and terminal.on_screen() == up:
+                    blink(held_cells(places, here))
             if act == "enter" and space:
                 here, opened = here[:2], None
             else:
@@ -7196,7 +7217,8 @@ def show_features(checkout, dry_run=False):
     The rows are the project's `list` as last answered (`switches`), asked again every TICK
     while the screen is open and drawn within STIR of landing, so the screen never waits on
     it; while it is asked the rule glides, where colour moves, and it is drawn within a frame
-    of landing.  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
+    of landing, a list whose features changed bringing the screen up anew on a fresh clock
+    (motion.Clock).  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
     click flips a mark by calling the project's `set` at once, off the drawing thread, and
     blinks its cell (`blink`), the rule gliding the same way, and draws the row it answers with,
     a mark it changed filling or
@@ -7207,7 +7229,7 @@ def show_features(checkout, dry_run=False):
     here, column, top, note, clock = None, 0, 0, "", motion.Clock(page=True)
     keys = terminal.keys("esc back", space="mark", enter=None)
 
-    flip = flipped = None   # the `set` asked from here, till its answer is drawn, and its mark
+    flip = flipped = drawn = None   # the `set` asked from here, its mark, and the rows last drawn
 
     def fetched():      # when the `set` or else the list now going was asked, till it lands
         entry = _SWITCHES[str(checkout)]
@@ -7223,6 +7245,11 @@ def show_features(checkout, dry_run=False):
                 clock.touch(flipped)  # refused: the mark shakes
         features = _SWITCHES[str(checkout)]["rows"]
         rows = [("feature", row["id"]) for row in features or ()]
+        if features is not None:
+            if drawn is not None and rows != drawn:
+                seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
+                clock.seen, clock.touched = seen, touched
+            drawn = rows
         here = here if here in rows else rows[0] if rows else None
         moves = []
         body, places = (features_body(features, None if terminal.away() else here[1], column,
@@ -7771,17 +7798,19 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 cursor = own
                 if word != "done":
                     # its runs are counted off the draw, so the card is up at once whatever
-                    # the disk; one counted within a frame is simply had, a later one drawn in
+                    # the disk; one counted within a frame is simply had, a later one drawn in,
+                    # the header's rule gliding till then as every wait's does
                     runs, counted = Fetch(lambda: len(transitions.seat_runs(own))), [False]
                     runs.join(motion.FRAME)
 
-                    def means():
+                    def means():      # the count once its thread is done, so card and rule agree
                         counted[0] = not runs.is_alive()
-                        return stop_means(runs.got.get("answer"))
+                        return stop_means(runs.got.get("answer") if counted[0] else None)
 
                     def around(card, keys):   # the menu around the card, drawn again on a resize
                         draw(cfg, found, keys, page, cursor, drawn, ask=(own, card),
-                             look=False, groups=groups, clock=clock)
+                             look=False, groups=groups, clock=clock,
+                             fetched=None if counted[0] else runs.began)
                         return drawn["ask"]
                     ask = asking(clock, around, lambda: None if counted[0] else runs.is_alive)
                     if not ask(STOP_ASK.format(own), means, "Stop"):

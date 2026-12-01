@@ -3,8 +3,10 @@
 The owner (10 Nov 2026): "in any terminal, on any operating system, ak should always look the
 same."  A terminal borrows a character its font lacks from another font, at another size, and
 few carry `▣`, `◉` or Braille: so half way, a mark set on `c` is its full shape in the ink its
-open one has -- `□`, a dim `■`, `■` -- and one cleared goes the same way back; and the spinner
-beside what ak waits on turns through the quadrants a terminal draws itself, `▖▘▝▗`.
+open one has -- `□`, a dim `■`, `■` -- and one cleared goes the same way back, each after the
+blink of its line where the press blinks it (tests/test_key_a_choice_taken_blinks_its_line.py);
+and the spinner beside what ak waits on turns through the quadrants a terminal draws itself,
+`▖▘▝▗`.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) with its
 colours, its harnesses the fakes of tests/fixtures/fakeadapter.py, Claude Code's catalog held
@@ -22,7 +24,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig, fakeadapter
+from fixtures import akconfig, aklooks, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
@@ -33,16 +35,21 @@ LISTED = re.compile(r"(?m)^› +([□■]) (.+?) *$")    # the highlight on one 
 SGR = r"\x1b\[[\d;]*m"
 
 
-def marked(screen, name):
-    """The highlighted mark beside the model `name` on a screen captured in colour, or None: the
-    escapes tmux writes before it, which say what changes from the plain space before it in
-    every form a mark is drawn in, then the mark."""
+def highlighted(screen, name):
+    """The highlighted line of the model `name` on a screen captured in colour, or ""."""
     for line in screen.splitlines():
         plain = re.sub(SGR, "", line).rstrip()
         if plain.startswith("› ") and plain.endswith(" " + name):
-            found = re.search(rf"((?:{SGR})*) ?([□■])", line)
-            return found and found.groups()
-    return None
+            return line
+    return ""
+
+
+def marked(line):
+    """The mark on a model's highlighted `line`, or None: the escapes tmux writes before it, which
+    say what changes from the plain space before it in every form a mark is drawn in, then the
+    mark."""
+    found = re.search(rf"((?:{SGR})*) ?([□■])", line)
+    return found and found.groups()
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -78,10 +85,44 @@ class MotionEveryFontCarries(unittest.TestCase):
     def shows(self, name, test):
         """The highlighted mark beside `name`, as `marked` reads it, once `test` holds of it."""
         deadline = time.monotonic() + 30
-        while not ((got := marked(self.term.screen(colours=True), name)) and test(*got)):
+        while not ((got := marked(highlighted(self.term.screen(colours=True), name)))
+                   and test(*got)):
             assert time.monotonic() < deadline, f"{name}'s mark never passed; it is {got!r}"
             time.sleep(0.05)
         return got
+
+    def halved(self, name, empty):
+        """Space on `name`, its mark read half way while the clock stands: `■` in `empty`, its
+        open one's ink, never on the blink's accent.  A press that blinks the line first
+        (menu.blink) holds its characters as drawn, every cell on the accent its `›` is drawn in,
+        until the clock moves: that alone moves the clock past the blink; any other line, a
+        partial accent or the highlight settling under the key among them, is waited past."""
+        drawn = self.line(self.term.screen(colours=True, blank=True), name)
+        deadline = time.monotonic() + 30
+        accent = next((f"48{part[2:]}" for part in drawn[0][1] if part.startswith("38;")), None)
+
+        def is_half(screen):
+            line = self.line(screen, name)
+            return (bool(line) and all(accent not in look for _, look in line)
+                    and marked(highlighted(screen, name)) == (empty, "■"))
+
+        self.term.keys("Space")
+        while not is_half(screen := self.term.screen(colours=True, blank=True)):
+            line = self.line(screen, name)
+            if (line and all(accent in look for _, look in line)
+                    and aklooks.plain(line) == aklooks.plain(drawn)):
+                self.at(self.now + 10)
+                while not is_half(self.term.screen(colours=True, blank=True)):
+                    assert time.monotonic() < deadline, f"{name}'s mark never halved after its blink"
+                    time.sleep(0.05)
+                return
+            assert time.monotonic() < deadline, f"{name}'s line never blinked nor halved"
+            time.sleep(0.05)
+
+    def line(self, screen, name):
+        """The highlighted line of the model `name`, as aklooks.looks reads `screen`, or None."""
+        return next((line for line in aklooks.looks(screen)
+                     if highlighted(aklooks.plain(line), name)), None)
 
     def assertNothingBorrowed(self):
         out = self.raw.read_bytes().decode("utf-8", "replace")
@@ -106,13 +147,11 @@ class MotionEveryFontCarries(unittest.TestCase):
                 lambda screen, at=on[2]: (found := LISTED.search(screen)) and found[2] != at))
         empty, _ = self.shows(on[2], lambda ink, mark: mark == "□")
 
-        self.term.keys("Space")         # half way while the clock stands
-        self.shows(on[2], lambda ink, mark: (ink, mark) == (empty, "■"))
+        self.halved(on[2], empty)
         self.at(self.now + 10)
         full, _ = self.shows(on[2], lambda ink, mark: mark == "■" and ink != empty)
 
-        self.term.keys("Space")
-        self.shows(on[2], lambda ink, mark: (ink, mark) == (empty, "■"))
+        self.halved(on[2], empty)
         self.at(self.now + 10)
         self.shows(on[2], lambda ink, mark: (ink, mark) == (empty, "□"))
         self.assertNothingBorrowed()

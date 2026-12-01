@@ -143,6 +143,52 @@ class AgySeatStates(unittest.TestCase):
                 tail = "\n".join([SPINNER, *controls])
                 self.assertEqual(watch.screen_state("antigravity", tail)[:2], expected)
 
+    def test_footerless_held_reads_the_composer_and_background_list_at_the_bottom(self):
+        hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+        running = [f"  ● [14:54:4{n}] sleep 900 running" for n in range(5)]
+        tray3 = "\n".join([*running[:3], RULE])
+        tray12 = "\n".join([*running, "  ↓ 7 more", RULE])
+        quoted = "\n".join([composer("> quoted"), "  ● [12:00:00] fake running", RULE])
+        ruled = composer("> first line\n  ────────\n  second line")
+        for label, screen, expected in (
+                ("empty composer", f"  STARTED\n{composer()}", []),
+                ("muted hint", composer(f"\x1b[38;5;111m>\x1b[39m \x1b[38;5;103m{hint}\x1b[39m"),
+                 []),
+                ("single-line draft", composer("> unsent draft"), []),
+                ("multi-line draft", composer("> first line\n  second line"), []),
+                ("rule-shaped continuation", ruled, []),
+                ("rule-shaped continuation with running", f"{ruled}\n{running[0]}\n{RULE}",
+                 ["shell"]),
+                ("bare mark multi-line draft", composer(">\n  later text"), []),
+                ("three running", f"  STARTED\n{composer()}\n{tray3}", ["shell"] * 3),
+                ("five running and overflow", f"  STARTED\n{composer()}\n{tray12}", ["shell"] * 6),
+                ("more-background-draft capture", pane("more-background-draft"), ["shell"] * 5),
+                ("1.5-working capture", pane("1.5-working"), []),
+                ("quoted list above empty composer", f"{quoted}\n  STARTED\n{composer()}", []),
+                ("quoted list above running composer",
+                 f"{quoted}\n  STARTED\n{composer()}\n{running[0]}\n{RULE}", ["shell"]),
+                # other last rows are unread
+                ("no composer box", f"  STARTED\n{RULE}\n{running[0]}\n{RULE}", None),
+                ("non-running status", f"{composer()}\n  ● [14:54:48] sleep 900 done\n{RULE}", None),
+                ("overflow without running row", f"{composer()}\n  ↓ 7 more\n{RULE}", None),
+                ("two overflow rows", f"{composer()}\n{running[0]}\n  ↓ 7 more\n  ↓ 1 more\n{RULE}",
+                 None),
+                ("unclosed list", f"{composer()}\n{running[0]}", None),
+                ("scrolled-off tall draft", "\n".join([*(f"  acme row {n}" for n in range(20)), RULE]),
+                 None),
+                ("footerless chooser", "\n".join(pane("chooser").rstrip().splitlines()[:-1]), None),
+                ("footerless trust dialog", "\n".join(pane("dialog").rstrip().splitlines()[:-1]), None),
+                # agy 1.3.5 footered screens still read as on main
+                ("1.3.5 background", pane("background"), ["shell"]),
+                ("1.3.5 background draft", pane("background-draft"), ["shell"]),
+                ("1.3.5 idle", pane("bracketed-label"), []),
+                ("1.3.5 tall draft", pane("tall-line"), []),
+                ("1.3.5 narrow", pane("narrow"), None),
+                ("1.3.5 working", pane("working"), None)):
+            with self.subTest(label=label):
+                self.assertEqual(watch.screen_holds("antigravity", watch.pane_tail(screen)),
+                                 expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

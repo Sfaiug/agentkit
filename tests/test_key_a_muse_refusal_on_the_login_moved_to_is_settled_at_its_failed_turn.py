@@ -11,6 +11,7 @@ as tests/test_key_muse_tells_ak_of_a_failed_turn.py builds one, on a two-login `
 room on both logins, each event heard in its pane through the adapter's `hook`, no tick run.
 """
 
+import fcntl
 import json
 from pathlib import Path
 import sys
@@ -19,7 +20,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akbin import BOXED, REAL_TMUX, Home, rerun_boxed
 from fixtures.akterm import Terminal
 from test_key_muse_hooks import FIXTURES, settings
 from test_key_muse_tells_ak_of_a_failed_turn import WITH_FAILURE, fire, install_fake, refusal
@@ -42,7 +43,7 @@ def ready(home, argv, term, name="acme", marker="❯"):
         time.sleep(0.05)
 
 
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+@unittest.skipUnless(BOXED and REAL_TMUX, "no tmux, or no bwrap able to box the test here")
 class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
     def parked(self, home):
         done = home.ak("usage", "--json")
@@ -53,6 +54,10 @@ class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
     def moved(self, home, reopened="muse-prompt-pane.txt", marker="❯"):
         """Seat acme on `default`, both `meta` logins with room; its first refusal parks
         `default` and reopens the seat on `second` under its `midturn` `account` mark."""
+        # Hold the tick lock so a tick started by the look exits at once: this key tests the look.
+        lock = (home.path / ".agentkit/state/watch.tick.lock").open("a+")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(lock.close)
         akconfig.write(home, ["spark"], providers={"meta": {
             "mode": "subscription", "usage_model": "spark", "usage_effort": "minimal",
             "accounts": ["default", "second"]}})
@@ -120,4 +125,5 @@ class AMuseRefusalOnTheLoginMovedToIsSettledAtItsFailedTurn(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_boxed()
     unittest.main()
