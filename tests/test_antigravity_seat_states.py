@@ -177,7 +177,12 @@ class AntigravitySeatStates(unittest.TestCase):
                  ("draft", "draft.typed")),
                 # agy draws its panels under the composer box
                 ("/model open", model, (None, "")),
-                ("/tasks open", tasks, (None, ""))):
+                ("/tasks open", tasks, (None, "")),
+                # nor the shape off agy's own: a rule of another width, or nothing more
+                ("short opening rule", f"{rule[:80]}\n>\n{rule}\n{listed}", (None, "")),
+                ("short closing rule", f"{rule}\n>\n{rule[:80]}\n{listed}", (None, "")),
+                ("short last rule", f"{box()}\n{listed[:-160]}", (None, "")),
+                ("zero more", f"{box()}\n{listed.replace('↓ 7', '↓ 0')}", (None, ""))):
             with self.subTest(label):
                 self.assertEqual(watch.screen_state("antigravity", watch.pane_tail(screen))[:2],
                                  reading)

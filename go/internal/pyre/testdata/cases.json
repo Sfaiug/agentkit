@@ -1630,7 +1630,7 @@
   {
    "harness": "antigravity",
    "key": "rule prompt.composer rows",
-   "pattern": "^─+\\n>\\n─+(?:\\n *● \\[\\d\\d:\\d\\d:\\d\\d\\] .+ running)+\\n *↓ \\d+ more\\n─+\\Z",
+   "pattern": "^(─+)\\n>\\n\\1(?:\\n *● \\[\\d\\d:\\d\\d:\\d\\d\\] .+ running)+\\n *↓ [1-9]\\d* more\\n\\1\\Z",
    "flags": "m",
    "matches": []
   },
