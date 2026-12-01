@@ -271,11 +271,15 @@ signatures = [
   "usage limit",
   "429 Too Many Requests",
 ]
-refusals = ["at capacity", "rate limit", "usage limit", "insufficient_quota",
-            "try a different model", "429 Too Many Requests",
+# Workspace-member refusals measured on Codex 0.172.0 (30 Nov 2026, 429 usage_limit_reached):
+# "You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend
+# cap to continue." and "Your workspace is out of credits. Ask your workspace owner to refill in
+# order to continue."
+refusals = ["at capacity", "rate limit", "usage limit", "spend cap", "out of credits",
+            "insufficient_quota", "try a different model", "429 Too Many Requests",
             "500", "502", "503", "504", "Internal server error", "overloaded", "529"]
-quotas = ["rate limit", "usage limit", "429 Too Many Requests", "429", "insufficient_quota",
-          "insufficient quota"]
+quotas = ["rate limit", "usage limit", "spend cap", "out of credits", "429 Too Many Requests",
+          "429", "insufficient_quota", "insufficient quota"]
 # `terminal` is the event log's terminal record kind: a refused turn ends with `turn.failed`,
 # which is the harness speaking about the run whether or not its kind names a failure.
 terminal = "turn.failed"
