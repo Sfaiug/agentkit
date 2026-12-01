@@ -121,6 +121,25 @@ class LimitMovesAtOnce(unittest.TestCase):
         self.assertEqual(watch.seat_read(NAME)["word"], "out of usage")
         self.assertEqual(self.commands, [])
 
+    def test_screen_wait_retries_missing_capture_and_skips_a_replaced_fact(self):
+        os.environ.update(TMUX="/tmp/acme-socket,1,0", TMUX_PANE="%1")
+        working = (seats.REPO / "tests/fixtures/claude-working-pane.txt").read_text()
+        self.fact("StopFailure")
+        frames, seen = [None, working, "❯"], []
+        clock = Clock(lambda dt: setattr(clock, "at", clock.at + dt))
+        clock.at, clock.monotonic = 0.0, lambda: clock.at
+        cap = lambda _s, *, timeout=None: (seen.append(timeout), frames.pop(0))[1]
+        with patch.object(watch, "time", clock), patch.object(watch, "pane_capture", side_effect=cap), \
+                patch.object(watch, "settle_account") as settle:
+            watch.hook_look(NAME, records=[])
+            self.assertEqual((len(seen), settle.call_count), (3, 1))
+            self.assertTrue(0 < seen[-1] < seen[0] == watch.RECORD_WAIT)
+            settle.reset_mock()
+            frames = [working, "❯"]
+            clock.sleep = lambda dt: (setattr(clock, "at", clock.at + dt), self.fact("UserPromptSubmit"))
+            watch.hook_look(NAME, records=[])
+            settle.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
