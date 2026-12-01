@@ -1819,6 +1819,20 @@ def recorded_error(harness, name, words=False):
         return None
 
 
+def recorded_error_at(harness, name):
+    """(error, when) from the same error entry `recorded_error` reads: `when` is None where no
+    error ends the record, the record names no moment, or the harness keeps no record to read."""
+    record = config.session_record(name) if name else None
+    plugin = orch.harness_plugin(harness)
+    if not record or not plugin.keeps_errors:
+        return None, None
+    cwd = record.get("cwd")
+    try:
+        return plugin.error_at(record, cwd, plugin.conversation(record, cwd))
+    except OSError:
+        return None, None
+
+
 def limit_ended(harness, name):
     """When that seat's harness ended its latest turn for a spent subscription -- told the model
     to wrap up, so it stopped without a refusal -- on a job its plan does not prove done; None
@@ -5840,8 +5854,10 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         return words, when, prompted_at(name)
 
     def failed_since(since, line=..., reading=...):
-        """Whether a `failed` hook fact with words, heard after a prompt stamped after `since`,
-        confirms this turn's failure (and `line`, when given, is that failure)."""
+        """Whether this turn's failure is confirmed after a prompt stamped after `since` (and
+        `line`, when given, is that failure): from a `failed` hook fact with words where the
+        manifest marks one, else from the error record's own end moment where the plugin keeps
+        one."""
         if since is None:
             return False
         if not orch.harness_plugin(harness).keeps_errors:
@@ -5850,6 +5866,19 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             words, when, prompt = failed_turn() if reading is ... else reading
             return bool(words and prompt > 0 and since < prompt < when
                         and (line is ... or line == words))
+        if not marked_events(harness, "failed"):
+            # A harness whose manifest marks no `failed` event ends a refused turn with no hook
+            # (measured on 0.172.0, 30 Nov 2026, every hook name its parser knows registered:
+            # nothing fired in the 26 s after a spent-login refusal).  Without reading its
+            # record's own end moment (`error_at`), a seat whose login moved to is spent too
+            # stands on it under the move's mark until a tick's `switched turns` takes the mark
+            # off and a later tick's `seat health` runs.  The owner, 19 Nov 2026: "Obvisouly the
+            # account should switch if another has usage remaining. This should happen as fast as
+            # possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
+            text, ended = recorded_error_at(harness, name)
+            ended, prompt = _stamp(ended), prompted_at(name)
+            return bool(text and ended is not None and prompt > 0 and since < prompt < ended
+                        and (line is ... or text == line))
         words, when, prompt = failed_turn()
         return bool(words and prompt > 0 and since < prompt < when
                     and recorded_error(harness, name, words=True) == words
