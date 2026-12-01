@@ -726,7 +726,7 @@ class Phone(Sandbox):
                                              # every worker added
         # each by its full name, as much of it as a phone's screen holds
         for title, steps in (("Fable", ("Up", "Up")), ("Spark", ("Down",) * 3),
-                             ("Grok", ("Down",)), ("3.8", ("Down",)),
+                             ("Grok", ("Down",)), ("4 Hyd", ("Down",)),
                              ("MiMo", ("Down",))):
             phone.keys(*steps, "Space")
             screen = self.picked(phone, title, "○■□")   # executing, not reviewing

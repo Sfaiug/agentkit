@@ -34,7 +34,7 @@ class AntigravityLiveLabelFollowed(unittest.TestCase):
         }, providers={"google": {"mode": "subscription", "accounts": ["default", "acme"]}})
         home.write(".agentkit/state/listings/antigravity/default.json", {"models": [
             {"id": "acme-incomplete", "efforts": ["none"]},
-            {"id": "acme-flash", "label": "3.8 Flash", "efforts": ["high"]},
+            {"id": "acme-flash", "label": "4 Hydrogen", "efforts": ["high"]},
             {"id": "gpt-oss-120b", "label": "GPT-OSS 120B Preview", "efforts": ["medium"]},
             {"id": "gemini-3.7-flash", "label": "Gemini 3.7 Flash",
              "efforts": ["low", "medium", "high"]},
@@ -98,9 +98,9 @@ class AntigravityLiveLabelFollowed(unittest.TestCase):
         # an effort change when absent from the held catalog.
         render("Gemini 4 Argon (Low)", "low")
         wait_for("argon", "low")
-        render("Gemini 3.8 Flash (High)", "high")
+        render("Gemini 4 Hydrogen (High)", "high")
         wait_for("gemini", "high")
-        render("Gemini 3.8 Flash (Low)", "low")
+        render("Gemini 4 Hydrogen (Low)", "low")
         wait_for("gemini", "low")
         self.assertEqual(akconfig.read(home)["models"], before_models)
 

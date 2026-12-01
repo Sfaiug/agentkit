@@ -93,12 +93,12 @@ class EffortCells(unittest.TestCase):
     def test_each_model_has_a_cell_a_level_full_to_its_effort_and_its_word_after(self):
         screen = Screen(self, workers=list(FULL))
         lines = screen.frame()
-        # Claude's five, Codex's and Muse's six, Grok's four, Gemini Flash's three and MiMo's
-        # two, each full to its effort in the shipped default
+        # Claude's five, Codex's and Muse's six, Grok's and Gemini's four and MiMo's two,
+        # each full to its effort in the shipped default
         for name, effort, cells in (
                 ("fable", "xhigh", "━━━━─"), ("opus", "xhigh", "━━━━─"),
                 ("astra", "xhigh", "━━━━──"), ("spark", "xhigh", "━━━━━─"),
-                ("grok", "xhigh", "━━━━"), ("gemini", "high", "━━━"), ("mimo", "high", "━━")):
+                ("grok", "xhigh", "━━━━"), ("gemini", "high", "━━━─"), ("mimo", "high", "━━")):
             with self.subTest(name=name):
                 self.assertEqual(row(lines, name)[1].split()[-2:], [cells, effort])
                 self.assertEqual(filled(screen, name), cells.count("━"))
@@ -170,7 +170,7 @@ class EffortCells(unittest.TestCase):
         screen = Screen(self, workers=list(FULL), env={"LANG": "C", "LC_ALL": ""})
         lines = screen.frame()
         self.assertEqual(row(lines, "opus")[1].split()[-2:], ["====-", "xhigh"])
-        self.assertEqual(row(lines, "gemini")[1].split()[-2:], ["===", "high"])
+        self.assertEqual(row(lines, "gemini")[1].split()[-2:], ["===-", "high"])
         self.assertEqual(row(lines, "haiku")[1].split()[-1], "xhigh")
         self.assertNotIn("=", row(lines, "haiku")[1])
         screen.leave()
