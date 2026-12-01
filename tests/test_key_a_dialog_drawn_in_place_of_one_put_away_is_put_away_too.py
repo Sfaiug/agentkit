@@ -46,9 +46,8 @@ while True:
         typed += got
         with open(sys.argv[2], "ab") as keep:
             keep.write(got)
-        for _ in re.finditer(rb"\x1b(?!\[)", got):
-            if steps:
-                screen = steps.pop(0)
+        if re.search(rb"\x1b(?!\[)", got) and steps:
+            screen = steps.pop(0)
 """
 
 
