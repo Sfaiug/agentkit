@@ -40,10 +40,9 @@ FAILURE_LINE = re.compile(r"^(?:FAIL(?:ED)?|ERROR|not ok)\b")
 
 
 HANDOVER = ("## Another model started this round\n"
-            "{before} began this round and its provider's window ran out mid-way, so the work is "
-            "yours from here. The checkout is the same one it was working in and may carry "
-            "uncommitted edits of its own: read them, keep what is right, and finish the task "
-            "below as if it were round one.")
+            "{before} began this round and the work is yours from here. The checkout is the same "
+            "one it was working in and may carry uncommitted edits of its own: read them, keep "
+            "what is right, and finish the task below as if it were round one.")
 
 
 def plan_context(seat):

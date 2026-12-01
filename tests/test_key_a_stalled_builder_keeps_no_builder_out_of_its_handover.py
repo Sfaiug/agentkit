@@ -23,38 +23,48 @@ from fixtures.gitrig import Rig
 from test_key_stall_ladder import hang, record, silent_for, tick, until
 
 
+def stage(cls, models, steps, *launch):
+    """nova hangs twice and the second tick hands its build over: on `cls`, the Home, the fakes
+    by harness, the run's directory and its record at launch, after that tick and once the run
+    passed or hung a third time.  `models` is akconfig's, every one but dash marked to build, in
+    its order; `steps(hung)` the fakes' steps by harness, `hung` the turn that hangs; `launch`
+    the launch's own arguments."""
+    cls.home = home = Home()
+    cls.addClassCleanup(home.close)
+    rig = Rig(home, "widgets")
+    akconfig.write(home, models, workers=[name for name in models if name != "dash"],
+                   reviewers=["dash"])
+    turn, silent = hang(home)
+    cls.fakes = fakeadapter.install(home, **steps(turn))
+    week = {"name": "weekly", "used": 10, "resets_at": int(time.time()) + 86400,
+            "window_secs": 604800}
+    for fake in cls.fakes.values():
+        fake.answer("usage", json.dumps({"meters": [week], "error": None}))
+    loop = home.spawn("run", str(taskfile.write(home, rig.path)), "--no-merge", *launch)
+    until("nova's first turn went silent", lambda: silent() == 1, running=loop)
+    cls.run_dir = run_dir = taskfile.only_run(home)
+    cls.addClassCleanup(home.ak, "run", "stop", run_dir.name)
+    # each turn writes what it names: a box's copy of /run links to the host's own files
+    (run_dir / "link").symlink_to(home.root / "adapters" / "entered")
+    cls.launched = record(run_dir)
+    silent_for(run_dir, 22)
+    tick(home)
+    until("nova's next turn went silent", lambda: silent() == 2)
+    silent_for(run_dir, 22)
+    tick(home)
+    cls.resumed = record(run_dir)
+    # on nova again, the resumed run hangs a third time
+    until("the resumed run passed or hung",
+          lambda: record(run_dir)["state"] == "pass" or silent() == 3, bound=300)
+    cls.state = record(run_dir)
+
+
 @unittest.skipUnless(REAL_TMUX and BOXED, "no tmux, or no bwrap able to box the test here")
 class StalledBuilderHandsOver(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = home = Home()
-        cls.addClassCleanup(home.close)
-        rig = Rig(home, "widgets")
-        akconfig.write(home, {"nova": "claude", "bolt": "codex", "dash": "codex"},
-                       workers=["nova", "bolt"], reviewers=["dash"])
-        turn, silent = hang(home)
-        cls.fakes = fakeadapter.install(home, claude=turn, codex=["work", "pass"])
-        week = {"name": "weekly", "used": 10, "resets_at": int(time.time()) + 86400,
-                "window_secs": 604800}
-        for fake in cls.fakes.values():
-            fake.answer("usage", json.dumps({"meters": [week], "error": None}))
-        loop = home.spawn("run", str(taskfile.write(home, rig.path)), "--no-merge")
-        until("nova's first turn went silent", lambda: silent() == 1, running=loop)
-        cls.run_dir = run_dir = taskfile.only_run(home)
-        cls.addClassCleanup(home.ak, "run", "stop", run_dir.name)
-        # each turn writes what it names: a box's copy of /run links to the host's own files
-        (run_dir / "link").symlink_to(home.root / "adapters" / "entered")
-        cls.launched = record(run_dir)
-        silent_for(run_dir, 22)
-        tick(home)
-        until("nova's next turn went silent", lambda: silent() == 2)
-        silent_for(run_dir, 22)
-        tick(home)
-        cls.resumed = record(run_dir)
-        # on nova again, the resumed run hangs a third time
-        until("the resumed run passed or hung",
-              lambda: record(run_dir)["state"] == "pass" or silent() == 3, bound=300)
-        cls.state = record(run_dir)
+        stage(cls, {"nova": "claude", "bolt": "codex", "dash": "codex"},
+              lambda hung: {"claude": hung, "codex": ["work", "pass"]})
 
     def test_nova_builds_at_launch_and_dash_reviews(self):
         self.assertEqual((self.launched["executor"], self.launched["reviewer"]), ("nova", "dash"))

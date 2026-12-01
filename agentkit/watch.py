@@ -7467,12 +7467,16 @@ def recover_runs(cfg=None, dry_run=False, log=print, now=None):
                     if kind == "worker":
                         # A stuck reviewer is the loop's own fallback to replace, not the
                         # executor: only a worker turn hands over.
+                        before = state.get("executor")
                         try:
                             new = staffing.handover_executor(
                                 state, cfg, "stalled", log=lambda line: _note_run(run_dir, line))
                         except (config.Error, OSError, ValueError, KeyError, TypeError,
                                 AttributeError):
                             new = None
+                        if new:
+                            # the resume below reads this handover as it reads its own
+                            staffing.handed_from(run_dir, state, before)
                         action = f"resumed with handover to {new}" if new else "resumed"
                     entry = {"time": now, "round": rnd, "step": step, "action": action}
                     # reap leaves this killed loop alone; the resume below adopts it

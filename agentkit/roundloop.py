@@ -38,7 +38,7 @@ class Loop:
     run picks up.
     """
 
-    def __init__(self, cfg, run_dir, state, opts, log, wt, body, cmds, context, *, handed=False):
+    def __init__(self, cfg, run_dir, state, opts, log, wt, body, cmds, context, *, handed=None):
         self.cfg = config.at_efforts(cfg, state)    # each turn at the efforts it launched with
         self.run_dir, self.state, self.opts, self.log = run_dir, state, opts, log
         path = run_dir / "task.md"
@@ -56,8 +56,8 @@ class Loop:
         self.artifacts = set(state.get("artifacts", ()))
         self.rnd = len(state["round_summaries"])
         self.scratch = bool(state.get("scratch"))
-        # Whether this resume took the work from another builder; not saved, read by `execute`.
-        self.handed = bool(handed)
+        # The builder this resume took the work from, if any; not saved, read by `execute`.
+        self.handed = handed
         # Keep the launch limits on resume; older receipts and review-only runs get defaults.
         self.done_when_limit = 3600 * state.get("ceiling_hours", run_record.CEILING_HOURS)
         self.turn_limit = 60 * state.get("silence_minutes", run_record.SILENCE_MINUTES)
@@ -1078,7 +1078,8 @@ def execute(lp, role, text, name):
     if previous is not None and previous != turns.latest_worker_turn(rd):
         # A newer worker attempt already superseded this one, so it is not open to resume.
         kind, sid, previous = None, None, None
-    if kind == "resume" and (getattr(lp, "handed", False)
+    handed = getattr(lp, "handed", None)
+    if kind == "resume" and (handed
                              or (previous is not None
                                  and not turns.attempt_matches(previous, lp.cfg, lp.executor))):
         # This resume took the round from another builder, so the open turn's
@@ -1086,7 +1087,15 @@ def execute(lp, role, text, name):
         kind = "fresh"
     if previous is not None:
         record_disputes(lp, previous)
-    out, body, dry = turns.free_dir(lp, name), text, set()
+    out, dry = turns.free_dir(lp, name), set()
+    # Every other model taking this round over is told the model that began it, and a later
+    # round is its own: a model whose turn never ran began nothing.
+    began = handed
+
+    def told():
+        return (f"{prompts.HANDOVER.format(before=began)}\n\n{text}"
+                if began and not staffing.same_model(lp.cfg, began, lp.executor) else text)
+    body = told()
 
     def handover(detail):
         return staffing.hand_executor(lp, "transient", detail, dry)
@@ -1149,11 +1158,10 @@ def execute(lp, role, text, name):
             raise
         except turns.CannotRun as broken:
             # Another provider, the way a spent window goes; with nobody left, the run is
-            # blocked on the harness's own line.  The turn never ran, so it left nothing
-            # for the next model to be told about.
+            # blocked on the harness's own line.
             if staffing.hand_executor(lp, "cannot run", broken.detail, dry) is None:
                 raise
-            body = text
+            body = told()
             out = turns.free_dir(lp, f"{name}-{lp.executor}")
             continue
         except turns.RanDry as refused:
@@ -1168,13 +1176,15 @@ def execute(lp, role, text, name):
                                + ("retrying in ten minutes. " if lp.state.get("refusal_retry")
                                   else "resume when a meter refills. ") +
                                f"See {out}*/stderr.log")
-            body = f"{prompts.HANDOVER.format(before=before)}\n\n{text}"
+            began = began or before
+            body = told()
             out = turns.free_dir(lp, f"{name}-{lp.executor}")
             continue
-        except turns.TransientHandover as handed:
+        except turns.TransientHandover as moved:
             # hand_executor already moved the role inside the callback; the new model
             # joins a round another started, in a fresh out dir on a fresh session.
-            body = f"{prompts.HANDOVER.format(before=handed.before)}\n\n{text}"
+            began = began or moved.before
+            body = told()
             out = turns.free_dir(lp, f"{name}-{lp.executor}")
             continue
         finally:
@@ -1185,7 +1195,7 @@ def execute(lp, role, text, name):
             lp.log(f"WARN {role} {turns.killed_word(code) or f'exited {code}'}; "
                    f"see {out / 'stderr.log'}")
         transitions.drop_error_retry(lp.state, episode=True)
-        lp.handed = False
+        lp.handed = None
         lp.state.pop("exec_handed", None)
         lp.save()
         return worker_result(lp, summary, out)
