@@ -23,6 +23,7 @@ A worker turn's tokens by type are its session's totals, which history counts th
 """
 
 import json
+import math
 import os
 import re
 import shutil
@@ -272,11 +273,42 @@ def mode(entry):
     return "subscription" if plan else "payg"
 
 
-def database():
-    """opencode.db, which keeps every session: $OPENCODE_DB, a name under OpenCode's data folder
-    or a path of its own, the way OpenCode resolves it."""
+def database(conversation=None):
+    """The database `$OPENCODE_DB` names (default `opencode.db` under OpenCode's data folder), or
+    with `conversation`, the one holding its copy updated last (`session_v2.time_updated`) among
+    every `*.db` file in OpenCode's data folder and `$OPENCODE_DB`."""
     share = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-    return share / "opencode" / os.environ.get("OPENCODE_DB", "opencode.db")
+    folder = share / "opencode"
+    named = folder / (os.environ.get("OPENCODE_DB") or "opencode.db")
+    if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
+        return named
+    # A second login on OpenCode ("Build it", owner, 30 Nov 2026; "Obvisouly the account should
+    # switch if another has usage remaining. This should happen as fast as possible.", 19 Nov
+    # 2026; "All should work the same way with ak.", 26 Nov 2026) is a database of its own.
+    # Measured on OpenCode 2.4.3, 1 Dec 2026, with a loopback provider and two API keys: a
+    # process sends with its database's active login (two `--standalone` seats on two
+    # `OPENCODE_DB` files each sent with their own at once); no flag, env var or config field
+    # picks a login per process, and `opencode auth switch` changes it for every process on that
+    # database; `opencode session export <id>` into `opencode session import` keeps the id so
+    # `--session <id>` resumes it on that database's login (an existing id is refused with
+    # "Session already exists", so a fresher copy goes in after `opencode session delete`).
+    # Moving a seat therefore leaves copies of one session across databases while only the copy
+    # the seat runs on moves on, and readers outside the seat do not have its `$OPENCODE_DB`.
+    # Picking by `session_v2.time_updated` uses what OpenCode itself records rather than the
+    # seat's recorded account, which names the new login before the seat runs there and would
+    # couple readers to the adapter's database naming.
+    candidates = list(dict.fromkeys([named, *sorted(folder.glob("*.db"))]))
+    if len(candidates) == 1:
+        return named
+    from . import rows
+    best = None
+    for path in candidates:
+        found = rows(path, "SELECT time_updated FROM session_v2 WHERE id = ?", conversation)
+        updated = found[0][0] if found else None
+        if ((type(updated) is int or (isinstance(updated, float) and math.isfinite(updated)))
+                and (best is None or updated > best[0])):
+            best = (updated, path)
+    return best[1] if best is not None else named
 
 
 def idle_conversations(before):
@@ -312,7 +344,7 @@ def _session_rows(conversation):
     from . import rows
     if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
         return None
-    found = rows(database(),
+    found = rows(database(conversation),
                  "SELECT type, time_created, data FROM session_message WHERE session_id = ?"
                  " AND type IN ('user', 'assistant') ORDER BY seq", conversation)
     if found is None:
@@ -392,7 +424,7 @@ def running(record, cwd, conversation):
     from . import rows
     if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
         return None
-    found = rows(database(), "SELECT time_created, data FROM session_message"
+    found = rows(database(conversation), "SELECT time_created, data FROM session_message"
                  " WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1",
                  conversation)
     try:
@@ -418,7 +450,7 @@ def last_request(record, cwd, conversation):
     from . import rows, seconds
     if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
         return None
-    found = rows(database(), "SELECT time_created FROM session_message"
+    found = rows(database(conversation), "SELECT time_created FROM session_message"
                  " WHERE session_id = ? AND type = 'assistant' ORDER BY seq DESC LIMIT 1",
                  conversation)
     return seconds(found[0][0]) if found else None
@@ -436,7 +468,7 @@ def error(record, cwd, conversation):
     from . import rows
     if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
         return None
-    found = rows(database(), "SELECT type, time_created, data FROM session_message"
+    found = rows(database(conversation), "SELECT type, time_created, data FROM session_message"
                  " WHERE session_id = ? AND type IN ('user', 'idle') ORDER BY seq DESC LIMIT 1",
                  conversation)
     if not found:
