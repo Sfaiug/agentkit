@@ -811,8 +811,9 @@ def blink(cells):
                     for row in dict.fromkeys(row for row, _, _ in cells))
     if terminal.resized(0) or (terminal.width(), terminal.height()) != size:
         return                      # resized, by a signal or not: no frame at the old layout
+    # its start read before it shows: a clock moved by one who saw it is moved past its start
+    began = motion.moment()
     terminal.over(frame)
-    began = motion.moment()         # once written, however long writing took
     while motion.moment() < began + motion.FADE and not terminal.sent(motion.FRAME):
         pass
     terminal.resized(0)

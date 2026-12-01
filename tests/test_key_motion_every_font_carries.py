@@ -24,7 +24,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig, fakeadapter
+from fixtures import akconfig, aklooks, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
@@ -93,16 +93,26 @@ class MotionEveryFontCarries(unittest.TestCase):
 
     def halved(self, name, empty):
         """Space on `name`, its mark read half way while the clock stands: `■` in `empty`, its
-        open one's ink.  A press that blinks the line holds it as drawn until the clock moves
-        (menu.blink), so a line moved with no half mark moves the clock past its blink."""
-        drawn, deadline = highlighted(self.term.screen(colours=True), name), time.monotonic() + 30
+        open one's ink.  A press that blinks the line first (menu.blink) holds its characters as
+        drawn on the accent its `›` is drawn in until the clock moves: that alone moves the clock
+        past the blink; any other line, the highlight settling under the key among them, is
+        waited past."""
+        drawn, deadline = self.line(self.term.screen(colours=True), name), time.monotonic() + 30
+        accent = next((f"48{part[2:]}" for part in drawn[0][1] if part.startswith("38;")), None)
         self.term.keys("Space")
-        while (line := highlighted(self.term.screen(colours=True), name)) in ("", drawn):
-            assert time.monotonic() < deadline, f"{name}'s line never moved"
+        while marked(highlighted(screen := self.term.screen(colours=True), name)) != (empty, "■"):
+            line = self.line(screen, name)
+            if line and accent in line[0][1] and aklooks.plain(line) == aklooks.plain(drawn):
+                self.at(self.now + 10)
+                break
+            assert time.monotonic() < deadline, f"{name}'s line never blinked nor halved"
             time.sleep(0.05)
-        if marked(line) != (empty, "■"):
-            self.at(self.now + 10)
         self.shows(name, lambda ink, mark: (ink, mark) == (empty, "■"))
+
+    def line(self, screen, name):
+        """The highlighted line of the model `name`, as aklooks.looks reads `screen`, or None."""
+        return next((line for line in aklooks.looks(screen)
+                     if highlighted(aklooks.plain(line), name)), None)
 
     def assertNothingBorrowed(self):
         out = self.raw.read_bytes().decode("utf-8", "replace")
