@@ -404,6 +404,28 @@ class SeatErrorRecord(unittest.TestCase):
             watch.seat_account(self.cfg, self.seat, "codex", "openai", self.pane, False, self.lines.append)
         self.assertEqual((self.marked, moved.called), ([], False))
 
+    def test_antigravity_refused_at_reads_only_a_failed_last_refusal_step(self):
+        from test_key_a_running_antigravity_turn_unparks_its_login import MODEL, USER, step
+        from test_key_an_antigravity_refusal_on_the_login_moved_to_is_settled import ERROR, append_steps, row
+        config.save_session(self.cfg, "fix-api-gem", "gemini", ["gemini"], {
+            "cwd": str(self.root), "conversation": "conv-gem", "id_source": "launcher"})
+        db = self.root / ".gemini/antigravity-cli/conversations/conv-gem.db"
+        self.assertIsNone(watch.recorded_refusal_at("antigravity", "fix-api-gem"))
+        self.assertIsNone(watch.recorded_refusal_at("claude", "fix-api-gem"))
+        append_steps(db, row(USER, 100), row(ERROR, 110), row(USER, 200), row(ERROR, 210))
+        self.assertEqual(watch.recorded_refusal_at("antigravity", "fix-api-gem"), (200.0, 210.0))
+        for label, write in (
+                ("status_not_3", lambda: append_steps(db, row(USER, 100), row(ERROR, 110, status=2))),
+                ("model_last", lambda: append_steps(db, row(USER, 100), row(MODEL, 110))),
+                ("no_user", lambda: append_steps(db, row(ERROR, 110))),
+                ("null_meta", lambda: append_steps(db, (USER, 3, None, b""), row(ERROR, 110))),
+                ("bad_stamp", lambda: append_steps(db, row(USER, 100), (ERROR, 3, step(ERROR, 1 << 64)[1], b""))),
+                ("corrupt", lambda: db.write_bytes(b"not sqlite"))):
+            with self.subTest(case=label):
+                db.unlink(missing_ok=True)
+                write()
+                self.assertIsNone(watch.recorded_refusal_at("antigravity", "fix-api-gem"))
+
 
 if __name__ == "__main__":
     unittest.main()
