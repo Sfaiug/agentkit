@@ -27,6 +27,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import urllib.parse
 import uuid
@@ -305,28 +306,47 @@ def _query(conversation, columns, where, order):
     # Picking by `session_v2.time_updated` uses what OpenCode itself records rather than the
     # seat's recorded account, which names the new login before the seat runs there and would
     # couple readers to the adapter's database naming.
-    from . import rows
-    named = database()
+    from . import rows, unread
+    named, extra, failed = database(), [], None
     plain = f"SELECT {columns} FROM session_message m WHERE m.session_id = ? AND {where} ORDER BY {order}"
-    candidates = list(dict.fromkeys([named, *(p for p in sorted(_data_dir().glob("*.db")) if os.path.isfile(p))]))
-    if len(candidates) == 1:
+    try:
+        with os.scandir(_data_dir()) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".db"):
+                    continue
+                try:
+                    if not stat.S_ISREG(os.stat(entry.path).st_mode):
+                        continue
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    pass
+                extra.append(Path(entry.path))
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as exc:
+        try:
+            unread(exc)
+        except OSError as err:
+            failed = err
+    candidates = list(dict.fromkeys([named, *sorted(extra)]))
+    if len(candidates) == 1 and failed is None:
         return rows(named, plain, conversation)
     joined = (f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
               f" LEFT JOIN session_message m ON m.session_id = s.id AND {where}"
               f" WHERE s.id = ? ORDER BY {order}")
-    best = failed = None
+    best = None
     for path in candidates:
         try:
             found = rows(path, joined, conversation)
         except OSError as exc:
             failed = failed or exc
             continue
-        if not found:
-            continue
-        updated = found[0][0]
-        if ((type(updated) is int or (isinstance(updated, float) and math.isfinite(updated)))
-                and (best is None or updated > best[0])):
-            best = (updated, [row[2:] for row in found if row[1] is not None])
+        if found:
+            updated = found[0][0]
+            if ((type(updated) is int or (isinstance(updated, float) and math.isfinite(updated)))
+                    and (best is None or updated > best[0])):
+                best = (updated, [row[2:] for row in found if row[1] is not None])
     if best is not None:
         return best[1]
     try:

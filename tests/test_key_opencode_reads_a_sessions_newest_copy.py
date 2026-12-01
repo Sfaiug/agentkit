@@ -20,19 +20,17 @@ from test_key_an_opencode_turn_is_dated_by_its_last_model_step import AFTER, BEF
 
 @unittest.skipUnless(NODE, "no node installed")
 class OpencodeReadsASessionsNewestCopy(unittest.TestCase):
-    park, parked, drive = (dated.AnOpencodeTurnIsDatedByItsLastModelStep.park,
-                           dated.AnOpencodeTurnIsDatedByItsLastModelStep.parked,
-                           dated.AnOpencodeTurnIsDatedByItsLastModelStep.drive)
+    park = dated.AnOpencodeTurnIsDatedByItsLastModelStep.park
+    parked = dated.AnOpencodeTurnIsDatedByItsLastModelStep.parked
+    drive = dated.AnOpencodeTurnIsDatedByItsLastModelStep.drive
 
     def setUp(self):
-        self.home = home = Home()
-        self.addCleanup(home.close)
+        self.home = home = Home(); self.addCleanup(home.close)
         akconfig.write(home, ["mimo"], providers={"mimo": {"mode": "subscription"}})
         fakeadapter.install(home, opencode="pass")
         home.write(".agentkit/state/session-acme.json", {
             "orchestrator": "mimo", "workers": ["mimo"], "conversation": SID, "cwd": str(home.path)})
-        folder = home.path / ".local/share/opencode"
-        folder.mkdir(parents=True)
+        folder = home.path / ".local/share/opencode"; folder.mkdir(parents=True)
         self.dbs = (folder / "opencode.db", folder / "opencode-second.db")
         for db in self.dbs:
             with closing(sqlite3.connect(db)) as conn, conn:
@@ -40,10 +38,7 @@ class OpencodeReadsASessionsNewestCopy(unittest.TestCase):
                 conn.execute("INSERT INTO session_v2 VALUES (?, 'prj_acme', NULL, 'acme', '/acme', '2.4.3', 0, 0)", (SID,))
 
     def ran(self, first, second):
-        """Write `(updated, step_after)` into `opencode.db` and `opencode-second.db`, park the
-        login between `BEFORE` and `AFTER`, and deliver the answered turn's Stop."""
-        events = turn_events()
-        self.drive(events[:1])
+        events = turn_events(); self.drive(events[:1])
         turn = json.loads((self.home.path / ".agentkit/state/stop-acme.json").read_text())["turn"]
         ms = lambda offset: int((turn + offset) * 1000)
         for db, (updated, after_step) in zip(self.dbs, (first, second)):
@@ -55,8 +50,7 @@ class OpencodeReadsASessionsNewestCopy(unittest.TestCase):
                 conn.execute("UPDATE session_v2 SET time_updated = ? WHERE id = ?", (ms(updated), SID))
                 conn.execute("DELETE FROM session_message")
                 conn.executemany("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
-        self.park(turn + MARKED)
-        self.drive(events[1:])
+        self.park(turn + MARKED); self.drive(events[1:])
 
     def test_a_newer_copy_in_a_second_database_unparks_the_login(self):
         self.ran((BEFORE, False), (LATER, True)); self.assertFalse(self.parked())

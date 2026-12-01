@@ -1206,16 +1206,12 @@ console.log(JSON.stringify(refused));
                 "metadata": {"answers": [[tag]]}}}
             with closing(sqlite3.connect(path)) as db, db:
                 db.executescript("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER);"
-                                 "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT,"
-                                 " type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);")
+                                 "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);")
                 db.executemany("INSERT INTO session_v2 VALUES (?, ?, ?)", ((sid, None, updated), *extra))
                 db.executemany("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)", [
                     ("m1", sid, "user", 1, 1000, 1000, json.dumps({"text": f"prompt-{tag}"})),
-                    ("m2", sid, "assistant", 2, req_ms, req_ms, json.dumps({
-                        "model": {"providerID": "mimo", "id": model, "variant": "high"},
-                        "content": [{"type": "text", "text": f"reply-{tag}"}, card]})),
-                    ("m3", sid, "idle", 3, req_ms + 1000, req_ms + 1000, json.dumps({
-                        "outcome": "failed", "error": {"type": "provider.error", "status": 500, "message": err}}))])
+                    ("m2", sid, "assistant", 2, req_ms, req_ms, json.dumps({"model": {"providerID": "mimo", "id": model, "variant": "high"}, "content": [{"type": "text", "text": f"reply-{tag}"}, card]})),
+                    ("m3", sid, "idle", 3, req_ms + 1000, req_ms + 1000, json.dumps({"outcome": "failed", "error": {"type": "provider.error", "status": 500, "message": err}}))])
 
         write(first, 1000, "old", "mimo-v2.6-pro", 2000, "err-old")
         write(second, 5000, "new", "mimo-v2.6-flash", 6000, "err-new", extra=(("ses_onlysecond", None, 100),))
@@ -1225,20 +1221,13 @@ console.log(JSON.stringify(refused));
             with harness.strictly():
                 self.assertEqual(opencode.said({}, None, "ses_absent"), [])
             (folder / "corrupt.db").write_text("not a sqlite database")
-            self.assertEqual((opencode.said({}, None, sid), list(opencode.user_messages({}, None, sid)),
-                              list(opencode.answers({}, None, sid))[0]["answer"], opencode.running({}, None, sid),
-                              opencode.last_request({}, None, sid), "err-new" in opencode.error({}, None, sid),
-                              opencode.idle_conversations(10)),
-                             ([{"who": "user", "text": "prompt-new"}, {"who": "model", "text": "reply-new"}],
-                              [{"at": 1.0, "text": "prompt-new"}], "new", ("mimo/mimo-v2.6-flash", "high", 6.0),
-                              6.0, True, [sid]))
+            self.assertEqual((opencode.said({}, None, sid), list(opencode.user_messages({}, None, sid)), list(opencode.answers({}, None, sid))[0]["answer"], opencode.running({}, None, sid), opencode.last_request({}, None, sid), "err-new" in opencode.error({}, None, sid), opencode.idle_conversations(10)),
+                             ([{"who": "user", "text": "prompt-new"}, {"who": "model", "text": "reply-new"}], [{"at": 1.0, "text": "prompt-new"}], "new", ("mimo/mimo-v2.6-flash", "high", 6.0), 6.0, True, [sid]))
             with harness.strictly():
                 self.assertEqual(opencode.said({}, None, sid)[0]["text"], "prompt-new")
-                with self.assertRaises(OSError):
-                    opencode.said({}, None, "ses_onlyInCorrupt")
+                self.assertRaises(OSError, opencode.said, {}, None, "ses_onlyInCorrupt")
             with closing(sqlite3.connect(third)) as db, db:
-                db.executescript("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER);"
-                                 f"INSERT INTO session_v2 VALUES ('{sid}', NULL, 9000);")
+                db.executescript(f"CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, time_updated INTEGER); INSERT INTO session_v2 VALUES ('{sid}', NULL, 9000);")
             os.environ["OPENCODE_DB"] = str(third)
             with harness.strictly():
                 self.assertEqual((opencode.last_request({}, None, sid), opencode.said({}, None, sid)[0]["text"]), (6.0, "prompt-new"))
