@@ -9,7 +9,7 @@ family = "Gemini"
 maker = "Google"
 
 [check]
-model = "gemini-3.8-flash"
+model = "gemini-4-hydrogen"
 effort = "low"
 
 # agy 1.2.13 has no switch for its global GEMINI.md and AGENTS.md, in ~/.gemini and ~/.gemini/config,

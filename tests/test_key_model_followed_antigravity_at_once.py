@@ -42,7 +42,7 @@ class ModelFollowedAntigravityAtOnce(unittest.TestCase):
         term.wait(seat.name)
         done = home.ak("orch", "why", seat.name)
         self.assertEqual(done.code, 0, done.err)
-        term.wait("3.8 Flash high")
+        term.wait("4 Hydrogen high")
 
         def render(conversation, label, effort):
             done = home.run("sh", "-c", command, cwd=seat.cwd, env=env, input=json.dumps({

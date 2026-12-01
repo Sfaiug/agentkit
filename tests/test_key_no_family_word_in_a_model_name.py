@@ -99,10 +99,10 @@ class NoFamilyWord(unittest.TestCase):
     def test_the_models_screen_names_what_a_harness_lists_without_its_maker_s_word(self):
         for harness, listing in LISTED.items():
             self.fakes[harness].answer("models", listing)
-        # after Antigravity's listed ones the config's 3.8 Flash, which it does not list
+        # after Antigravity's listed ones the config's 4 Hydrogen, which it does not list
         self.assertEqual(self.models_screen(),
                          (["Codex's own model", "6.1 Sol", "6 Astra"],
-                          ["4 Argon", "GPT-OSS 120B", "3.8 Flash"], ["sol"]))
+                          ["4 Argon", "GPT-OSS 120B", "4 Hydrogen"], ["sol"]))
 
     def test_the_models_screen_names_what_a_table_answers_without_its_maker_s_word(self):
         codex, agy, filed = self.models_screen()      # the fakes list nothing: the tables answer

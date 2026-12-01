@@ -80,7 +80,7 @@ provider = "xai"
 
 [models.gemini]
 harness = "antigravity"
-model = "gemini-3.8-flash"
+model = "gemini-4-hydrogen"
 effort = "high"
 provider = "google"
 
