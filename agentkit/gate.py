@@ -2778,11 +2778,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     its file exists and no change fixes one its file lost; where that leaves none, no re-run goes,
     as a go of none would end green on nothing: the first go's red row stands, and where it passed
     all else its tree holds (`passes_what_it_holds`), which is none, the go is neither pass nor
-    fail, the list answering None where nothing else failed.  Otherwise, where the first go ran to
-    its own ending (`ran_to_end`), ran every test left (`AK_RAN`) and named failed tests
-    (`AK_FAILED`) among them or a part of one (`<test>::...` or `<test>#...`), the re-run is
-    handed just those, as named, keeping a test whole where any failed part of it was named as not
-    there and not as run (`AK_NOT_THERE`).  Its `flaky:`
+    fail, the list answering None where nothing else failed.  Otherwise, where the first go was not
+    killed, ran every test left (`AK_RAN`) and named failed tests (`AK_FAILED`) among them or a
+    part of one (`<test>::...` or `<test>#...`) not named as not there and not as run
+    (`AK_NOT_THERE`), the re-run is handed just those, as named.  Its `flaky:`
     record names what the first go lacked, and no lacked part is a flaky test: a first go that
     named no other failure and passed all else its tree holds (`passes_what_it_holds`) leaves
     none, as a follow-up could fix nothing.  A lander's check runs without it: it reads a red go
@@ -2885,17 +2884,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                if (chosen and handed and not killed and ran_to_end(code)
-                        and all(item in seen for item in handed)):
+                if chosen and handed and not killed and all(item in seen for item in handed):
                     def part(test, item):
                         return test == item or test.startswith((f"{item}::", f"{item}#"))
-                    narrow = []
-                    for item in handed:
-                        if parts := [test for test in first if part(test, item)]:
-                            narrow.extend([item] if any(
-                                part(test, miss) for test in parts for miss in missing) else parts)
-                    if narrow:
-                        handed = list(dict.fromkeys(narrow))
+                    handed = [test for test in first if any(part(test, item) for item in handed)
+                              and not any(part(test, miss) for miss in missing)] or handed
             if exits is not None:
                 exits.extend(raw.values())
             if left <= 0 and first_span is None:

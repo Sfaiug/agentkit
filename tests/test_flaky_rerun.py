@@ -297,7 +297,7 @@ class FlakyRerun(unittest.TestCase):
 
     def test_a_red_chosen_go_runs_again_just_the_tests_it_named_failed(self):
         # A red chosen go hands its second go only the handed tests (or parts of them) it named
-        # failed, once every handed test ran; missing failed parts keep their file whole.
+        # failed, once every handed test ran; failed parts named in AK_NOT_THERE are left out.
         q, seen, goes = shlex.quote, self.root / "seen", self.root / "goes.txt"
 
         def run(body, only=("a", "b"), chosen=True):
@@ -335,12 +335,19 @@ class FlakyRerun(unittest.TestCase):
             'echo a >"$AK_FAILED"; exit 1; fi\ncp "$AK_ONLY" "$AK_RAN"; '
             'grep -qx b "$AK_ONLY" && { echo b >"$AK_FAILED"; exit 1; }')
         self.assertEqual((ok, handed), (False, [["a", "b"], ["a", "b"]]))
-        # A failed part named in AK_NOT_THERE keeps its file whole instead of selecting that part.
-        ok, text, _, handed = run(
-            f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch {q(str(seen))}; '
-            'echo a::gone >"$AK_NOT_THERE"; printf "a::gone\\nb\\n" >"$AK_FAILED"; exit 1; fi\n'
-            '! grep -qx a::gone "$AK_ONLY"', only=("a", "b", "c"))
-        self.assertEqual((ok, handed), (True, [["a", "b", "c"], ["a", "b"]]))
+        # Failed parts named in AK_NOT_THERE are left out, falling back to the whole set if none
+        # remain; any positive exit (128 included) after running every handed test still narrows.
+        for names, code, second in ((["a::gone"], 1, ["a", "b", "c"]), (["a::gone", "b"], 1, ["b"]),
+                                    (["a::gone", "a::real"], 1, ["a::real"]),
+                                    (["a::gone", "a::real", "b"], 1, ["a::real", "b"]),
+                                    (["a"], 128, ["a"])):
+            with self.subTest(names=names, code=code):
+                ok, text, _, handed = run(
+                    f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch '
+                    f'{q(str(seen))}; echo a::gone >"$AK_NOT_THERE"; printf "%s\\n" '
+                    f'{" ".join(map(q, names))} >"$AK_FAILED"; exit {code}; fi',
+                    only=("a", "b", "c"))
+                self.assertEqual((ok, handed), (True, [["a", "b", "c"], second]), text)
 
 
 if __name__ == "__main__":
