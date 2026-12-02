@@ -329,6 +329,39 @@ def open_review(round_dir):
     return best[2], kind, sid
 
 
+def _retry_order(out, path):
+    if path == out:
+        return (0, 0, "")
+    suffix = path.name[len(out.name) + len("-retry"):]
+    return (1, int(suffix), "") if suffix.isascii() and suffix.isdigit() else (2, 0, suffix)
+
+
+def latest_hand_in(round_dir, names):
+    """Newest call dir holding an intact hand-in file among `names` (retries included), else None."""
+    raw_rd = Path(round_dir)
+    try:
+        rd = raw_rd.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    best = None
+    for index, name in enumerate(names):
+        if not isinstance(name, str) or not name or "\x00" in name or Path(name).is_absolute():
+            continue
+        try:
+            resolved = (rd / name).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if resolved == rd or not resolved.is_relative_to(rd):
+            continue
+        out = raw_rd / resolved.relative_to(rd)
+        for path in call_dirs(out):
+            if hand_in.read(path / hand_in.FILE, strict=True) is not None:
+                key = (index, _retry_order(out, path))
+                if best is None or key > best[0]:
+                    best = (key, path)
+    return best[1] if best is not None else None
+
+
 def review_turn(round_dir, session, since=""):
     """The round's latest reviewer turn on `session`, unless it is the one named `since`.
 
@@ -875,7 +908,8 @@ def harness_said(out_dir, text, harness, failures_only=False):
     terminal = watch.terminal(harness)
     parts = [] if failures_only or handed_in or answered(text) else [text]
     for path in sorted(out_dir.glob("*")):
-        if path.name in NOT_HARNESS or path.name == ANSWER or not path.is_file():
+        if (path.name in NOT_HARNESS or path.name == ANSWER
+                or path.name.startswith(f".{hand_in.FILE}.") or not path.is_file()):
             continue
         chunk = tail(path)
         if path.suffix == ".jsonl":
@@ -981,7 +1015,7 @@ def note_turn_meters(cfg, name, out_dir, account):
 
 def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit=None,
                   fresh_body=None, resume_note=None, handover=None, previous=None, findings=None,
-                  base=None, checks=None, where=lambda _checkout: ""):
+                  base=None, checks=None, where=lambda _checkout: "", carry_records=False):
     """worker.call, retried while the harness keeps dying on the provider instead of the task.
 
     Returns (code, text, session, dead): `dead` stays False -- a transient answer is resumed
@@ -1065,7 +1099,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         account = usage.account(cfg, entry["provider"], model=name)[0]
         began = time.time()
         named = env if account is None else {**env, **config.account_env(account)}
-        if session and session == last_sid and last_dir is not None:
+        if last_dir is not None and (carry_records or (session and session == last_sid)):
             named = {**named, hand_in.CONTINUE: str(last_dir / hand_in.FILE)}
         try:
             with gitcall.reviewer_checkout(workspace, target, log) if role in (
@@ -1084,7 +1118,11 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         finally:
             memory_cap_note(run_dir, log)     # however the turn ended
         note_turn_meters(cfg, name, target, account)
-        last_dir, last_sid = target, result[2] or session
+        if carry_records:
+            if hand_in.read(target / hand_in.FILE, strict=True) is not None:
+                last_dir = target
+        else:
+            last_dir, last_sid = target, result[2] or session
         return result
 
     def swapped(code, killed, session):

@@ -206,32 +206,46 @@ class Review:
         return "\n\n".join(parts) + "\n"
 
 
-def read(path):
+def read(path, *, strict=False):
     """None means a stub never reached worker.call; an empty turn still needs a closing."""
     path = Path(path)
-    if not path.exists():
-        return None
+    bad = None if strict else Review([])
     try:
+        if not (path.is_file() if strict else path.exists()):
+            return None
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         if not rows or rows[0].get("kind") != "turn":
-            return Review([])
+            return bad
         records = rows[1:]
         role = rows[0].get("role", "reviewer")
         allowed = (("finding", "follow-up", "concede", "done") if role.startswith("reviewer")
                    else ("dispute", *CLOSING) if role.startswith("fixer") else CLOSING)
         if any(row.get("kind") not in allowed for row in records):
-            return Review([])
+            return bad
         for row in records:
             if row["kind"] in ("blocked", "not-needed", "concede"):
                 if not isinstance(row.get("why"), str) or not row["why"].strip():
-                    return Review([])
+                    return bad
             if row["kind"] not in CLOSING:
                 item_text(row)
         if any(row["kind"] in CLOSING for row in records[:-1]):
-            return Review([])
+            return bad
         return Review(records, rows[0].get("findings", []), rows[0].get("disputes", []))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return Review([])
+        return bad
+
+
+def _write_rows(path, rows):
+    """Atomically replace `path` via a sibling temp file so short writes or kills leave it intact."""
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{FILE}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(row) + "\n" for row in rows))
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def start(out_dir, workspace, previous=None, role="reviewer", findings=None, checks=None):
@@ -249,7 +263,7 @@ def start(out_dir, workspace, previous=None, role="reviewer", findings=None, che
         rows[0]["checks"] = checks
     if review:
         rows += [row for row in review.records if row["kind"] not in CLOSING]
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    _write_rows(path, rows)
     return str(path)
 
 
@@ -270,7 +284,12 @@ def checked_site(site, workspace, quote=None):
     return root, path, line
 
 
-def checked(argv, workspace, role="reviewer", findings=(), disputes=()):
+def _proof(row):
+    ev = row.get("evidence") or {}
+    return ("run", ev["run"]) if "run" in ev else ("quote", ev["quote"]) if "quote" in ev else None
+
+
+def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=()):
     reviewing = role.startswith("reviewer")
     if argv and argv[0] == "concede":
         if not reviewing:
@@ -349,6 +368,16 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=()):
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
+    proof = ("quote", flags["--quote"]) if "--quote" in flags else ("run", flags["--run"])
+    # Upholding a dispute needs a proven finding even if a predecessor left a follow-up with the same proof.
+    upholds = (kind == "finding" and "--run" in flags
+               and any(d["path"] == name and line in d["lines"] for d in disputes))
+    dup_kinds = ("finding",) if upholds else ("finding", "follow-up")
+    if kind in ("finding", "follow-up") and any(
+            row.get("kind") in dup_kinds
+            and (row.get("path"), row.get("line"), _proof(row)) == (name, line, proof)
+            for row in records):
+        raise config.Error(f"{name}:{line} with that proof is handed in already")
     if "--quote" in flags:
         evidence = {"quote": flags["--quote"]}
     else:
@@ -490,15 +519,17 @@ def main(argv):
     if not path or not Path(path).is_file():
         raise config.Error("hand-in needs an active worker turn; use it from the worker's shell")
     try:
-        with Path(path).open("r+", encoding="utf-8") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-            rows = [json.loads(line) for line in fh]
+        channel = Path(path)
+        lock = os.open(channel.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            rows = [json.loads(line) for line in channel.read_text(encoding="utf-8").splitlines()]
             if not rows or rows[0].get("kind") != "turn":
                 raise config.Error("the worker turn's record file is invalid; ask the loop to retry")
             if any(row.get("kind") in CLOSING for row in rows):
                 raise config.Error("this turn is already closed; hand in records before done, blocked or not-needed")
             row = checked(argv, rows[0]["workspace"], rows[0].get("role", "reviewer"),
-                          rows[0].get("findings", []), rows[0].get("disputes", []))
+                          rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:])
             if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):
                 check_disputes(rows[0], rows[1:])
             if row["kind"] == "done" and not rows[0].get("role", "reviewer").startswith("reviewer"):
@@ -510,7 +541,13 @@ def main(argv):
                                        + '\nFix the cause or hand in `ak hand-in blocked "why"`.')
                 if rows[0].get("role", "").startswith("fixer"):
                     check_fixer_proofs(rows[0], rows[1:])
-            fh.write(json.dumps(row) + "\n")
+            key = (row.get("path"), row.get("line"), _proof(row))
+            kept = [r for r in rows[1:] if not (
+                row["kind"] == "finding" and r.get("kind") == "follow-up"
+                and (r.get("path"), r.get("line"), _proof(r)) == key)]
+            _write_rows(channel, [rows[0], *kept, row])
+        finally:
+            os.close(lock)
     except (OSError, ValueError, KeyError, AttributeError) as exc:
         raise config.Error("cannot hand in this record: " + " ".join(str(exc).split())) from None
     return 0
