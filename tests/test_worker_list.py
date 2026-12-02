@@ -14,6 +14,7 @@ from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdo
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -22,8 +23,8 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, hand_in, host, notify, run, staffing, status, turns, usage, watch
-from agentkit import record
+from agentkit import (config, gitcall, hand_in, host, matrix, notify, record, roundloop,
+                      run, staffing, status, turns, usage, watch, worker)
 from fixtures.hand_in import submitting
 
 
@@ -559,6 +560,136 @@ class WorkerList(unittest.TestCase):
                                           "reason": "Re-review after the final check."}
             run.review(lp, "Review the work.", None, "")
         self.assertEqual(turns, [0, 0])
+
+    def _git_repo(self, lp):
+        lp.scratch = lp.state["scratch"] = False
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=acme", "-c", "user.email=acme@example.com", *args],
+                cwd=lp.wt, text=True).strip()
+
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        lp.state["base_sha"] = git("rev-parse", "HEAD")
+        (lp.wt / "api.py").write_text("value = 1\n")
+        git("add", "api.py")
+        git("commit", "-qm", "build")
+        lp.validation = gitcall.commit_identity(lp.wt)
+        return git
+
+    def test_landing_re_review_after_done_without_final_md_receives_changed_diff(self):
+        lp = self.loop("alpha", "beta", ["alpha"])
+        lp.state["reviewers"] = ["beta"]
+        git = self._git_repo(lp)
+        calls = []
+
+        def fake_turn(cfg, name, body, workspace, out, role, session, env=None, **_kw):
+            calls.append((name, session, body))
+            out.mkdir(exist_ok=True)
+            sid = session or "beta-session"
+            (out / "session_id").write_text(sid)
+            (out / "events.jsonl").write_text('{"type": "complete"}\n')
+            channel = hand_in.start(out, workspace, (env or {}).get(hand_in.CONTINUE), role=role)
+            with patch.dict(os.environ, {hand_in.ENV: channel}):
+                hand_in.main(["done"])
+            return 0, "", sid, False, False
+
+        record.save_state(lp.run_dir, lp.state)
+        with patch.object(matrix, "listed", return_value=([], {})), \
+                patch.object(staffing, "collect_usage", return_value=self.providers()), \
+                patch.object(worker, "turn", side_effect=fake_turn):
+            self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
+            self.assertEqual(turns.open_turn(lp.round_dir, "reviewer"), (None, None))
+            (lp.wt / "api.py").write_text("value = 2\n")
+            git("commit", "-qam", "landing fix")
+            lp.validation = gitcall.commit_identity(lp.wt)
+            roundloop.pending_review(lp, "Re-review after the final check.")
+            self.assertEqual(roundloop.review(lp, "Fixed at landing.", True, "", record=False), "PASS")
+
+        self.assertEqual([(m, s) for m, s, _ in calls], [("beta", None), ("beta", "beta-session")])
+        self.assertIn("+value = 2", calls[1][2])
+        self.assertNotIn("Continue this turn and finish it", calls[1][2])
+        self.assertIsNone(lp.state.get("resume_notice"))
+
+    def test_landing_re_review_resumes_its_own_cut_off_turn_and_keeps_pending_done_open(self):
+        lp = self.loop("alpha", "beta", ["alpha"])
+        lp.state["reviewers"] = ["beta"]
+        git = self._git_repo(lp)
+        calls = []
+
+        def fake_turn(cfg, name, body, workspace, out, role, session, env=None, **_kw):
+            calls.append((name, session, body))
+            out.mkdir(exist_ok=True)
+            sid = session or "beta-session"
+            (out / "session_id").write_text(sid)
+            (out / "events.jsonl").write_text('{"type": "complete"}\n')
+            channel = hand_in.start(out, workspace, (env or {}).get(hand_in.CONTINUE), role=role)
+            with patch.dict(os.environ, {hand_in.ENV: channel}):
+                hand_in.main(["done"])
+            return 0, "", sid, False, False
+
+        record.save_state(lp.run_dir, lp.state)
+        with patch.object(matrix, "listed", return_value=([], {})), \
+                patch.object(staffing, "collect_usage", return_value=self.providers()), \
+                patch.object(worker, "turn", side_effect=fake_turn):
+            self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
+            (lp.wt / "api.py").write_text("value = 2\n")
+            git("commit", "-qam", "landing fix")
+            lp.validation = gitcall.commit_identity(lp.wt)
+            # Simulate a landing re-review whose own attempt was killed after handing in done.
+            roundloop.pending_review(lp, "Re-review after the final check.")
+            lp.state["review_pending"]["since"] = str(lp.round_dir / "reviewer")
+            cut = lp.round_dir / "reviewer-attempt2"
+            cut.mkdir()
+            (cut / "session_id").write_text("beta-session")
+            (cut / "pending").touch()
+            channel = hand_in.start(cut, lp.wt, role="reviewer")
+            with patch.dict(os.environ, {hand_in.ENV: channel}):
+                hand_in.main(["done"])
+            self.assertEqual(turns.open_turn(lp.round_dir, "reviewer"), ("resume", "beta-session"))
+            self.assertEqual(roundloop.review(lp, "Fixed at landing.", True, "", record=False), "PASS")
+
+        self.assertIn("Continue this turn and finish it", calls[1][2])
+        self.assertEqual(calls[1][1], "beta-session")
+
+    def test_landing_re_review_replacement_ignores_stale_open_dir_from_earlier_review(self):
+        lp = self.loop("alpha", "seat", ["alpha"])
+        lp.state["reviewers"] = ["seat", "beta"]
+        git = self._git_repo(lp)
+        calls = []
+
+        def fake_turn(cfg, name, body, workspace, out, role, session, env=None, **_kw):
+            calls.append((name, session, body))
+            out.mkdir(exist_ok=True)
+            sid = session or f"{name}-session"
+            (out / "session_id").write_text(sid)
+            (out / "events.jsonl").write_text('{"type": "complete"}\n')
+            channel = hand_in.start(out, workspace, (env or {}).get(hand_in.CONTINUE), role=role)
+            with patch.dict(os.environ, {hand_in.ENV: channel}):
+                hand_in.main(["done"])
+            return 0, "", sid, False, False
+
+        record.save_state(lp.run_dir, lp.state)
+        with patch.object(matrix, "listed", return_value=([], {})), \
+                patch.object(worker, "turn", side_effect=fake_turn):
+            with patch.object(staffing, "collect_usage", return_value=self.providers(b=100)):
+                self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
+            # An unfinished/refused reviewer-beta directory left over from the earlier review.
+            stale = lp.round_dir / "reviewer-beta"
+            stale.mkdir()
+            (stale / "session_id").write_text("stale-beta-session")
+            (stale / "pending").touch()
+            (lp.wt / "api.py").write_text("value = 2\n")
+            git("commit", "-qam", "landing fix")
+            lp.validation = gitcall.commit_identity(lp.wt)
+            roundloop.pending_review(lp, "Re-review after the final check.")
+            with patch.object(staffing, "collect_usage", return_value=self.providers(b=10)):
+                self.assertEqual(roundloop.review(lp, "Fixed at landing.", True, "", record=False), "PASS")
+
+        self.assertEqual([(m, s) for m, s, _ in calls], [("seat", None), ("beta", None)])
+        self.assertIn("+value = 2", calls[1][2])
+        self.assertNotIn("Continue this turn and finish it", calls[1][2])
 
     def test_a_tick_no_run_waits_on_asks_no_harness(self):
         # asking runs each harness's `auth`: a pass with nothing to pick asks nobody

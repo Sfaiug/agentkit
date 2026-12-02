@@ -221,14 +221,16 @@ def latest_turn(round_dir, name):
 def open_turn(round_dir, name):
     """`(resume|fresh, session)` when this role's latest attempt never finished.
 
-    A missing `final.md`, a pending call or a refusal has not answered. A recorded
-    session is resumed; without one a fresh turn is needed. An answered attempt is
-    `(None, None)`, whether or not it handed in a closing.
+    A turn with neither `final.md` nor a closing hand-in, a pending call or a refusal
+    has not answered. A recorded session is resumed; without one a fresh turn is needed.
+    An answered attempt is `(None, None)`, whether or not it handed in a closing.
     """
     latest = latest_turn(round_dir, name)
     if latest is None:
         return None, None
-    if (latest / "final.md").exists() and not (latest / "pending").exists():
+    submitted = hand_in.read(latest / hand_in.FILE)
+    answered = (latest / "final.md").exists() or (submitted is not None and submitted.closing is not None)
+    if answered and not (latest / "pending").exists():
         # Harnesses write refusals to final.md too; only an answer ends the turn.
         code, text = box.returncode(latest, 0), read_answer(latest / "final.md") or ""
         harness = tail(latest / "harness").strip()

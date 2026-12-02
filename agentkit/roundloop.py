@@ -1420,8 +1420,12 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         writers = staffing.head_writers(lp.state)
         return [n for n in names if not any(staffing.same_model(lp.cfg, wrote, n) for wrote in writers)]
 
+    replaced = False
+
     def replace_reviewer(reviewer):
         """Put `reviewer` in place of the current one, saved with the handover marked."""
+        nonlocal replaced
+        replaced = True
         staffing.replace_reviewer(lp.state, reviewer)
         lp.reviewer, lp.review_sid = lp.state["reviewer"], lp.state["review_session"]
         lp.save()
@@ -1492,12 +1496,18 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # Earlier finding replays have finished cleaning the run's scope before this check starts.
     proof = start_check() if start_check else None
     ask = None      # where the answer that gave no verdict is, for the call asking once more
+    # The open attempt is read once, before free_dir creates the next directory: a reviewer
+    # just put in place, a fallback in this loop, or the turn `since` marks from an earlier
+    # completed review is never a host-ended turn of this review.
+    latest = None if replaced else turns.latest_turn(rd, name)
+    if latest is None or str(latest) == since:
+        turn_kind, turn_sid = None, None
+    else:
+        turn_kind, turn_sid = turns.open_turn(rd, name)
     while True:
         if not lp.executor and not lp.state.get("review_pr"):
             raise config.Error("task review requires a recorded executor")
         exec_provider, review_provider = transitions.review_providers(lp.cfg, lp.executor, lp.reviewer)
-        # The open attempt is read before free_dir creates the next directory.
-        turn_kind, turn_sid = turns.open_turn(rd, name)
         out = turns.free_dir(lp, name)
         body = rbody if lp.review_sid else rbody_whole
         asked_body, note, resume = body, None, {}
@@ -1508,7 +1518,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             lp.review_sid = turn_sid
             note = {"at": time.time(), "role": "reviewer", "restarted": False}
             lp.state["resume_notice"] = note
-            resume = {"fresh_body": rbody_whole, "resume_note": note, "previous": turns.latest_turn(rd, name)}
+            resume = {"fresh_body": rbody_whole, "resume_note": note, "previous": latest}
         elif turn_kind == "fresh":
             asked_body = rbody_whole
             lp.review_sid = None
@@ -1521,6 +1531,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             resume.update(previous=turns.latest_hand_in(rd, review_turns), carry_records=True)
             review_turns.append(str(out.relative_to(rd)))
             lp.save()
+        turn_kind, turn_sid = None, None
         why, ending = "died on API/transport errors", turns.Exhausted
         model = lp.reviewer     # a fallback below moves on from it before its tokens are read
         reviewed = config.model(lp.cfg, model)
