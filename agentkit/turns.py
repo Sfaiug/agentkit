@@ -221,16 +221,14 @@ def latest_turn(round_dir, name):
 def open_turn(round_dir, name):
     """`(resume|fresh, session)` when this role's latest attempt never finished.
 
-    A turn with neither `final.md` nor a closing hand-in, a pending call or a refusal
-    has not answered. A recorded session is resumed; without one a fresh turn is needed.
-    An answered attempt is `(None, None)`, whether or not it handed in a closing.
+    A missing `final.md`, a pending call or a refusal has not answered. A recorded
+    session is resumed; without one a fresh turn is needed. An answered attempt is
+    `(None, None)`, whether or not it handed in a closing.
     """
     latest = latest_turn(round_dir, name)
     if latest is None:
         return None, None
-    submitted = hand_in.read(latest / hand_in.FILE)
-    answered = (latest / "final.md").exists() or (submitted is not None and submitted.closing is not None)
-    if answered and not (latest / "pending").exists():
+    if (latest / "final.md").exists() and not (latest / "pending").exists():
         # Harnesses write refusals to final.md too; only an answer ends the turn.
         code, text = box.returncode(latest, 0), read_answer(latest / "final.md") or ""
         harness = tail(latest / "harness").strip()
@@ -302,7 +300,7 @@ def open_worker(round_dir, name=""):
     return (name, kind, sid) if kind else (None, None, None)
 
 
-def open_review(round_dir):
+def open_review(round_dir, skip=()):
     """`(name, kind, session)` of the latest reviewer attempt, or three Nones.
 
     A review that fell back to another model writes under `reviewer-<model>`, so the
@@ -310,16 +308,19 @@ def open_review(round_dir):
     alone: a fallback cut off mid-turn would otherwise start its review over. Retries
     belong to that same attempt. Its name stays after it answers: the verdict may
     still be pending, and a finished fallback supersedes an earlier refusal.
+    Directories named in `skip` belong to an earlier review in this round and are ignored.
     """
     rd = Path(round_dir)
     if not rd.is_dir():
         return None, None, None
     best = None
-    for path in rd.glob("reviewer*"):
-        if not path.is_dir() or "-retry" in path.name:
+    for path in _prefixed_dirs(rd, "reviewer"):
+        if "-retry" in path.name or path.name in skip:
             continue
         base = role_base(path.name)
         latest = latest_turn(rd, base)
+        if latest is None or latest.name in skip:
+            continue
         try:
             mtime = latest.stat().st_mtime_ns
         except OSError:
