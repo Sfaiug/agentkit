@@ -119,7 +119,7 @@ class LaunchCarriesNewestOpenCodeSession(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.data / "opencode-second.db")) as c, c: c.execute("INSERT INTO session_message VALUES ('m_bad', ?, 'user', 2, 102, 102, CAST(X'FF' AS TEXT))", (ROOT,))
         proc = self.run_turn(); self.assertEqual((proc.returncode, self.last_run()["msgs"]), (0, ["old root"]), proc.stderr)
         self.seed_pair(second_rows=[(ROOT, None, "/gone/old", 100, 2000, "new root"), (CHILD, None, "/gone/old", 110, 2000, "new child")])
-        with contextlib.closing(sqlite3.connect(self.data / "opencode-second.db")) as c, c: c.execute("INSERT INTO session_message VALUES ('m_sys', ?, 'system', 2, 112, 112, CAST(X'FF' AS TEXT))", (CHILD,))
+        with contextlib.closing(sqlite3.connect(self.data / "opencode-second.db")) as c, c: c.execute("INSERT INTO session_message VALUES ('m_sys', ?, 'system', 2, 112, 112, CAST(X'FF' AS TEXT))", (CHILD,)); c.execute("UPDATE session_message SET seq = CAST(X'FF' AS TEXT) WHERE session_id = ?", (CHILD,))
         proc = self.run_turn(); self.assertEqual((proc.returncode, self.last_run()["msgs"]), (0, ["new root"]), proc.stderr)
     def test_utf16_stray_late_symlink_cdpath_and_workspace_modules(self):
         self.seed_pair(second_rows=[]); (self.data / "opencode-second.db").unlink()

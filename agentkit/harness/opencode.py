@@ -378,7 +378,7 @@ def _read_db(path, sql, *args, missing_ok=False, stream=False):
     except FileNotFoundError: return ([] if not stream else None, None) if missing_ok else (None, f"{path} not found")
     except (OSError, sqlite3.Error) as exc: return None, str(exc)
 def _read_updated(path, session, columns=_SESSION_QUERY[0], where=_SESSION_QUERY[1]):
-    return _read_db(path, f"SELECT s.time_updated, m.session_id, m.seq, {columns} FROM session_v2 s"
+    return _read_db(path, f"SELECT s.time_updated, m.session_id, {columns}, m.seq IS NULL FROM session_v2 s"
                     f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} WHERE s.id = ?", session, stream=True)
 def _read_subtree(path, session, missing_ok=False):
     found, err = _read_db(path, _SUBTREE, session, missing_ok=missing_ok)
