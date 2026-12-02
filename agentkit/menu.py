@@ -3694,7 +3694,9 @@ def your_runs_screen(cfg, session, selected, held, providers):
     (config_effort) where the model is marked, else with the mark it puts on, in the mark's own
     write (flip_mark).  A model config.toml then offers no more, or holds off (matrix.off), or an
     effort it does not take as a step reads them (efforts_now), or as the save reads it, is
-    refused naming it, nothing applied, and one marked so since is left so.  Once taken, the page
+    refused naming it, nothing applied, and one marked so since is left so.  One taken that said
+    nothing and drew no card or wait blinks the row pressed as drawn (`blink`), but on the
+    orchestrator drawn or in use, where it does nothing (same_orchestrator).  Once taken, the page
     counts for the team as it now is, the history read once, and the highlight stays on its row,
     kept though no task or use holds it, but on a row of no effort recorded moves to its model's
     row in use, if any.  ←/→ and h/l on such a row step its model in that role one level down or
@@ -3878,7 +3880,10 @@ def _your_runs(cfg, session, selected, held, providers):
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
             marks_read(cfg, session, selected)
             marked = orch.role_texts(selected, name, "●○■□")[column] in "●■"
-            note = refused(cfg)
+            note, screen = refused(cfg), terminal.on_screen()
+            # a row in use flips its mark as drawn, which on the orchestrator does nothing; one
+            # with an effort to set never reaches that: its model in use there is marked
+            same = not effort and same_orchestrator(drawn, selected, name, column)
             try:
                 # a row not in use: its effort set as its cell on `c` sets it where its model is
                 # marked, else put on with the mark; any other row: its mark flipped as drawn
@@ -3893,6 +3898,10 @@ def _your_runs(cfg, session, selected, held, providers):
             except Changed:     # another window saved config.toml since it was read
                 cfg = holding(cfg)
                 note = refused(cfg) or CHANGED
+            # blink lights the screen up, the row pressed as drawn: none once a card or a wait
+            # was drawn over it
+            if not note and not same and terminal.on_screen() == screen:
+                blink(held_cells(places, here))
             cfg = holding(cfg)      # as saved, or as another window left them, as `c` reads them
             marks_read(cfg, session, selected)
             mine, rows = team({here[0]: [row]})
@@ -4003,7 +4012,8 @@ def company_list(cfg, title):
     benchmark scores, until Esc, reading the boards as it opens (matrix.refresh).
     ↑/↓ move between companies, ←/→ between a company's name and
     its models; Space or a click marks the model pointed at on or off, and on a name all its
-    models on, or off where all are on, each change saved at once (models_listed).  `a`, or
+    models on, or off where all are on, each change saved at once (models_listed), the cell
+    pressed blinking where that said nothing (`blink`).  `a`, or
     ⏎ or a click on `+ add a company`, adds one all on (company_add).  Esc drops each company
     left with none on from `companies`, and all its releases from `models_off`.  What to say,
     or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and comes
@@ -4073,6 +4083,8 @@ def company_list(cfg, title):
             # a model alone, or on a name all of its company's: all on turn off, else all on
             slugs = set(models if column == 0 else models[column - 1:column])
             note = models_listed(cfg, yours, off - slugs if off & slugs else off | slugs)
+            if not note:        # every press changes which are off
+                blink(held_cells(places, here, column))
 
 
 @terminal.clicks_its_own
