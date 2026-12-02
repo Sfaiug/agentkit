@@ -251,7 +251,8 @@ def write(path, rows):
 
 
 def start(out_dir, workspace, previous=None, role="reviewer", findings=None, checks=None):
-    """A resumed session keeps its records, but completion belongs to this call alone."""
+    """The call this one continues (`previous`) hands on its records, but completion belongs
+    to this call alone."""
     path = Path(out_dir).resolve() / FILE
     review = read(previous) if previous else None
     handed = (json.loads(Path(findings).read_text()) if findings
