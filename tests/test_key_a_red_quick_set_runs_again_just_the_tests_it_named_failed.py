@@ -34,7 +34,8 @@ class ARedQuickSetRunsAgainJustTheTestsItNamedFailed(unittest.TestCase):
 
     def test_a_red_chosen_go_hands_its_second_go_only_the_failed_test_and_merges(self):
         line = self.line(OK, **{"suite.sh": HANDED, FLAKY: FAIL_ONCE})
-        line.home.write(".agentkit/state/test-times-0123456789ab.json", {FLAKY: 1, OK: 1})
+        line.home.write(".agentkit/state/test-times-0123456789ab.json",
+                        {FLAKY: 1, OK: 1, "t/slow.sh": 3})
         with contextlib.closing(sqlite3.connect(line.home.path / ".agentkit/history.db")) as db, db:
             db.execute("INSERT INTO test_reds (run_id, kind, tree, test, flaky, at) "
                        "VALUES ('fix-0', 'landing', 'tree', ?, 0, ?)", (FLAKY, time.time()))
