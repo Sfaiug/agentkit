@@ -4361,16 +4361,21 @@ def _wait_sent(session, harness, text):
     return False
 
 
+_UNREAD_TIMEOUT = threading.local()     # tighter ceiling when called inside a timed wait (`dismiss`)
+
+
 def pane_unread(session):
     """Unread input on either tty; a terminal that cannot be asked keeps the old behavior.
 
     A wrapper can drain the pane's tty while its harness reads nothing from the inner one.
     Ask the kernel without taking those bytes, on the same pane and server we type into.
     """
+    bound = getattr(_UNREAD_TIMEOUT, "value", None)
     try:
         rc, paths = orch.tmux_out("display-message", "-p", "-t", _pane(session),
                                   "#{pane_tty}\t#{" + orch.INPUT_TTY_OPTION + "}",
-                                  socket=orch.seat_socket(session), timeout=5)
+                                  socket=orch.seat_socket(session),
+                                  timeout=5 if bound is None else min(5, bound))
     except (OSError, ValueError, AttributeError):
         return False
     if rc != 0:
@@ -6342,9 +6347,11 @@ def dismiss(session, harness):
     such screen.  As `_asks` says yes: under the seat's send lock, on the pane tmux pins it to
     (`pinned`), the rule's key goes there only while a read there again finds that same rule and
     its terminal holds no input unread, which would reach the screen first; then reads, for
-    DISMISS_WAIT at most, wait for one tmux gave, not blank, to find no such rule.  Never on a
-    closed seat, whose pane still shows what its harness drew last, nor on a legacy one: ak types
-    nothing on the owner's own server.  Return whether a rule's key was sent."""
+    DISMISS_WAIT at most, wait for one tmux gave, not blank, to find no such rule, answering any
+    other such rule drawn in its place the same way (each rule at most once a call, restarting
+    the wait).  Never on a closed seat, whose pane still shows what its harness drew last, nor
+    on a legacy one: ak types nothing on the owner's own server.  Return whether a rule's key
+    was sent."""
     if (not any(rule["answer"] for rule in screen(harness)["rules"]) or session.get("legacy")
             or any(session.get(key) for key in orch.CLOSED)):
         return False
@@ -6363,16 +6370,57 @@ def dismiss(session, harness):
     session = pinned(session)
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
         return False      # unpinned, `=name:` is whichever pane the owner selects next
-    with notify.session_lock(session["name"]):
-        if drawn()[1] is not seen or pane_unread(session) or orch.tmux_out(
-                "send-keys", "-t", _pane(session), seen["answer"],
-                socket=orch.seat_socket(session))[0]:
+    sent = []
+
+    def send(rule, deadline=None):
+        def left():
+            return None if deadline is None else deadline - time.monotonic()
+
+        if (budget := left()) is not None and budget <= 0:
             return False
+        if drawn(budget)[1] != rule:
+            return False
+        if (budget := left()) is not None and budget <= 0:
+            return False
+        prev = getattr(_UNREAD_TIMEOUT, "value", None)
+        _UNREAD_TIMEOUT.value = budget
+        try:
+            unread = pane_unread(session)
+        finally:
+            _UNREAD_TIMEOUT.value = prev
+        if unread or (budget := left()) is not None and budget <= 0:
+            return False
+        # Record before invoking tmux: a killed or timed-out client can still have queued the key.
+        sent.append(rule)
+        return not orch.tmux_out("send-keys", "-t", _pane(session), rule["answer"],
+                                 socket=orch.seat_socket(session), timeout=budget)[0]
+
+    with notify.session_lock(session["name"]):
+        if not send(seen):
+            return False
+        # A dismissed dialog can draw another answerable rule in its place: a 0.172.0 harness
+        # refused at a workspace spend cap draws `Request increase?`, then `Approaching rate
+        # limits` (`asking.limit`) on its Escape.  Measured on 2ddb06785, 1 Dec 2026 (real
+        # 0.172.0 seat, two logins, loopback spend-cap refusal, no rig tick; times from prompt):
+        # dialog at 1.1 s, Escape at 2.35 s, chooser at 2.42 s, `needs you` at 7.55 s after
+        # DISMISS_WAIT, tick's Escape at 7.70 s, login parked at 8.29 s; answering it here:
+        # dialog at 2.05 s, Escape at 2.85 s, chooser's Escape at 3.39 s, gone at 3.46 s,
+        # `needs you` never published, seat moved at 6.0 s.  The owner, 19 Nov 2026:
+        # "seems like a bug in ak, where this shows needs you even through its just asking what
+        # I want to do. Should always pick stop and wait for limit to reset" and "Obvisouly the
+        # account should switch if another has usage remaining. This should happen as fast as
+        # possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
         deadline = time.monotonic() + DISMISS_WAIT
         while (left := deadline - time.monotonic()) > 0:
-            if drawn(left) == (True, None):
-                break
-            time.sleep(max(0, min(SENT_POLL, deadline - time.monotonic())))
+            shown, rule = drawn(left)
+            if shown:
+                if rule is None:
+                    break
+                if rule not in sent and send(rule, deadline):
+                    deadline = time.monotonic() + DISMISS_WAIT
+                    continue
+            if (wait := deadline - time.monotonic()) > 0:
+                time.sleep(min(SENT_POLL, wait))
         return True
 
 
