@@ -489,14 +489,14 @@ usage)
                               else 2592000 end))
       | select(length > 0)' 2>/dev/null || true
   }
-  # plan_probe <header>: the console's two calls with that header, each via a fresh pipe so
-  # nothing of the key ever lands on disk or in curl's argv and the second call still reads it.
-  # Prints one line: `meters <json>` when both answers parse, else `expired`,
-  # `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
+  # plan_probe <header>: the console's two calls with that header, each via a fresh pipe with
+  # curl -q first (ignoring .curlrc) so nothing of the key lands on disk or in curl's argv and
+  # the second call still reads it.  Prints one line: `meters <json>` when both answers parse,
+  # else `expired`, `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
   # credentials is ever printed, only the outcome.  The detail call runs only
   # when the usage call answered 200: one credential, one verdict.
   plan_probe() {
-    uresp=$(curl -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/usage" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    uresp=$(curl -q -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/usage" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
     ucode=${uresp##*$'\n'}; ubody=${uresp%$'\n'*}
     case "$ucode" in
       200) ;;
@@ -504,7 +504,7 @@ usage)
       401|403) printf 'expired\n'; return 0 ;;
       *) printf 'http %s usage\n' "$ucode"; return 0 ;;
     esac
-    dresp=$(curl -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/detail" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    dresp=$(curl -q -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/detail" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
     dcode=${dresp##*$'\n'}; dbody=${dresp%$'\n'*}
     [ "$dcode" = 200 ] || { printf 'http %s detail\n' "${dcode:-000}"; return 0; }
     meters=$(tokenplan_meters "$ubody" "$dbody")
@@ -795,16 +795,18 @@ models)
   # in, and how long it waits.  Settings, keys among them, never leave jq.
   # Named accounts (measured on OpenCode 2.4.3, 1 Dec 2026, sealed box, loopback provider,
   # dummy keys): `opencode models --standalone` lists `provider/model` ids for that DB's logins
-  # beside config's and OpenCode's own (neither when none is stored), while `api model.list` /
-  # `provider.list --standalone` list none and non-`--standalone` binds the shared service to
-  # that DB; filter to `$AGENTKIT_PROVIDER` and pass ids alone to catalog.py.
+  # beside config's, env's and OpenCode's own (neither DB model when none is stored), while
+  # `api model.list` / `provider.list --standalone` list none and non-`--standalone` binds the
+  # shared service to that DB; keep only providers with a credential stored in `$OPENCODE_DB`
+  # so config/env keys never leak, and pass ids alone to catalog.py.
   if [ -n "$ACCOUNT" ]; then
-    program opencode && raw=$(opencode models --standalone 2>/dev/null) || exit 1
-    set -f; set -- $PROVIDERS; set +f; listed=()
+    set -f; set -- $PROVIDERS; set +f; keep=(); listed=()
+    for w in "$@"; do store_key "$w" && keep+=("$w"); done
+    [ ${#keep[@]} -gt 0 ] && raw=$(opencode models --standalone 2>/dev/null) || exit 1
     while IFS= read -r line; do
       line=${line%$'\r'}; case "$line" in *$'\t'*) continue ;; */*) ;; *) continue ;; esac
       p=${line%%/*}; [ -n "$p" ] && [ -n "${line#*/}" ] || continue
-      for w in "$@"; do [ "$p" = "$w" ] && { listed+=("$line"); break; }; done
+      for w in "${keep[@]}"; do [ "$p" = "$w" ] && { listed+=("$line"); break; }; done
     done <<<"$raw"
     [ ${#listed[@]} -gt 0 ] || exit 1
     exec python3 "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/tools/catalog.py" opencode "${listed[@]}"

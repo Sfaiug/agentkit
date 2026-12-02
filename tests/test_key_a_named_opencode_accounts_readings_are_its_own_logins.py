@@ -22,21 +22,21 @@ try: creds = json.loads((data / db_name).read_text(encoding="utf-8"))
 except (FileNotFoundError, ValueError): creds = {}
 try: cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
 except (FileNotFoundError, ValueError): cfg = {}
+env_p = [p for p, k in (("deepseek", "DEEPSEEK_API_KEY"), ("mimo", "MIMO_API_KEY")) if os.environ.get(k)]
 if pos[:2] == ["auth", "list"]:
-    env_p = [p for p, k in (("deepseek", "DEEPSEEK_API_KEY"), ("mimo", "MIMO_API_KEY")) if os.environ.get(k)]
     print(json.dumps([{"id": p, "name": p.title(), "connections": [*([{"type": "credential", "id": f"cred_{p}", "label": p.title(), "method": "key"}] if p in creds else []), *([{"type": "env", "name": f"{p.upper()}_API_KEY"}] if p in env_p else [])]} for p in dict.fromkeys([*creds, *env_p])]))
 elif pos[:2] == ["auth", "export"]: print(json.dumps([{"id": f"cred_{p}", "integrationID": p, "label": p, "active": True, "value": {"type": "key", "key": k}} for p, k in creds.items()]))
 elif pos[:1] == ["models"]:
     table = {"deepseek": ["deepseek/deepseek-chat", "deepseek/local alias"], "mimo": ["mimo/mimo-v2.6-pro"]}
     cfg_p = {*(cfg.get("provider") or {}), *(cfg.get("providers") or {})}
-    print("\\n".join(["opencode/big-pickle", *(m for p in dict.fromkeys([*creds, *(x for x in cfg_p if x == "mimo")]) for m in table.get(p, ()))]))
+    print("\\n".join(["opencode/big-pickle", *(m for p in dict.fromkeys([*creds, *cfg_p, *env_p]) for m in table.get(p, ()))]))
 elif pos[:2] in (["api", "model.list"], ["api", "provider.list"]): print('{"data":[]}')
 else: sys.stderr.write(f"fake opencode: {args}\\n"); sys.exit(2)
 """
 FAKE_CURL = """#!/bin/sh
-url=""; hf=""; prev=""
+first=${1:-}; url=""; hf=""; prev=""
 for a in "$@"; do [ "$prev" = "-H" ] && case "$a" in @*) hf=${a#@};; esac; case "$a" in https://*) url=$a;; esac; prev=$a; done
-hdr=$([ -n "$hf" ] && cat "$hf" || true); [ -n "${FAKE_CURL_LOG:-}" ] && printf '%s|%s\\n' "$url" "$hdr" >>"$FAKE_CURL_LOG"
+hdr=$([ -n "$hf" ] && cat "$hf" || true); [ -n "${FAKE_CURL_LOG:-}" ] && printf '%s|%s|%s\\n' "$first" "$url" "$hdr" >>"$FAKE_CURL_LOG"
 [ "$hdr" = "Authorization: Bearer ${FAKE_ACCEPT_KEY:-}" ] || { printf '{"code":401}\\n401\\n'; exit 0; }
 case "$url" in */tokenPlan/usage) cat "$FAKE_USAGE_BODY"; printf '\\n200\\n';; */tokenPlan/detail) cat "$FAKE_DETAIL_BODY"; printf '\\n200\\n';; *) printf '\\n404\\n';; esac
 """
@@ -79,15 +79,19 @@ class NamedOpencodeReadings(unittest.TestCase):
         ok, denied = json.loads(self.run_adapter("usage", env=env).stdout), json.loads(self.run_adapter("usage", env={**env, "FAKE_ACCEPT_KEY": "other"}).stdout)
         self.assertEqual((ok["provider"], ok["error"], "none" in ok, [(m["name"], m["used"]) for m in ok["meters"]]), ("mimo", None, False, [("plan", 6.0), ("compensation", 5.0), ("month", 34.8)]))
         self.assertEqual((denied["meters"], denied["error"], "401" in denied["none"], "shared browser" in denied["none"]), ([], None, True, False))
+        self.assertTrue(all(ln.startswith("-q|") for ln in self.curl_log.read_text(encoding="utf-8").splitlines()))
         self.assertFalse(called.exists()); self.assert_all_standalone()
 
     def test_models_deepseek_and_catalog_fallback(self):
-        (self.cfg_dir / "opencode.json").write_text(json.dumps({"provider": {"mimo": {"options": {"apiKey": "usual-mimo"}}}}), encoding="utf-8")
+        (self.cfg_dir / "opencode.json").write_text(json.dumps({"provider": {"deepseek": {"options": {"apiKey": "usual-ds"}}, "mimo": {"options": {"apiKey": "usual-mimo"}}}}), encoding="utf-8")
         self.write_db("opencode.db", {"deepseek": "usual-db-ds"})
-        empty = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek"}); self.assertEqual((empty.returncode, empty.stdout), (1, ""))
-        self.write_db("opencode-second.db", {"deepseek": "second-ds", "mimo": "second-mimo"})
-        ds, mm = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek"}), self.run_adapter("models", env={"AGENTKIT_PROVIDER": "mimo"})
+        empty = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "env-ds"})
+        self.assertEqual((empty.returncode, empty.stdout), (1, ""))
+        self.write_db("opencode-second.db", {"deepseek": "second-ds"})
+        ds = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek mimo", "MIMO_API_KEY": "env-mimo"})
         self.assertEqual((ds.returncode, [l.split("\t") for l in ds.stdout.splitlines()]), (0, [["deepseek/deepseek-chat", "deepseek/deepseek-chat", ""], ["deepseek/local alias", "deepseek/local alias", ""]]))
+        self.write_db("opencode-second.db", {"deepseek": "second-ds", "mimo": "second-mimo"})
+        mm = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "mimo"})
         self.assertEqual((mm.returncode, [l.split("\t") for l in mm.stdout.splitlines()]), (0, [["mimo/mimo-v2.6-pro", "MiMo V2.6 Pro", "none high"]]))
         self.assert_all_standalone()
 
