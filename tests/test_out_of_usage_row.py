@@ -41,7 +41,7 @@ class Login:
     def __init__(self, ok):
         self.ok = ok
 
-    def seat_auth(self, account):
+    def seat_auth(self, account, provider=None):
         return account in self.ok, "" if account in self.ok else "expired login"
 
 

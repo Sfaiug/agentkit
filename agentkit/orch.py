@@ -2655,7 +2655,7 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
             if (session and session.get("legacy")) or not resumable(record):
                 raise config.Error(f"{name}: cannot change accounts without an owned conversation")
             if account != (record.get("account") or config.DEFAULT_ACCOUNT):
-                ok, why = harness_plugin(harness).seat_auth(account)
+                ok, why = harness_plugin(harness).seat_auth(account, provider)
                 if ok is not True:
                     raise config.Error(f"{name}: {account} cannot open a seat: {why}")
         homed = ({} if config.lists(cfg, provider, record.get("home_account"))
@@ -4664,7 +4664,7 @@ def _switch_plan(cfg, name, model, providers, effort=None, in_place=None):
     if new_provider != old_provider or not config.lists(cfg, new_provider, account):
         account, (ok, why) = listed_login(cfg, model, providers)
     else:
-        ok, why = harness_plugin(harness).seat_auth(account)
+        ok, why = harness_plugin(harness).seat_auth(account, new_provider)
     if ok is False:
         from . import watch   # here, not at the top: watch imports this module
         try:    # the adapter's line, whole, for whoever debugs it; the owner reads plain words
@@ -4688,11 +4688,11 @@ def listed_login(cfg, model, providers):
                           or {}) if accounts else []
     first = None
     for account in [*order, *(a for a in accounts if a not in order)]:
-        said = plugin.seat_auth(account)
+        said = plugin.seat_auth(account, entry["provider"])
         if said[0] is True:
             return account, said
         first = first or (account, said)
-    return first or (None, plugin.seat_auth(None))
+    return first or (None, plugin.seat_auth(None, entry["provider"]))
 
 
 def _one_line(exc):
@@ -5115,7 +5115,7 @@ def opening_account(cfg, model, providers, prompting):
         cfg, model, {provider: readings[a]})[0])
     harness = harness_plugin(config.model(cfg, model)["harness"])
     account = next((a for a in [*order, *(a for a in accounts if a not in order)]
-                    if harness.seat_auth(a)[0] is True), None)
+                    if harness.seat_auth(a, provider)[0] is True), None)
     if account is None and prompting and config.DEFAULT_ACCOUNT in accounts:
         account = config.DEFAULT_ACCOUNT   # an owner can open the usual login to sign in
     if account is None:
