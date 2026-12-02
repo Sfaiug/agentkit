@@ -402,7 +402,7 @@ interactive)
     fi
   done
   # The pane does not inherit the adapter's fallback PATH, and may inherit a named account's OPENCODE_DB.
-  printf 'python3 %q --harness opencode -- env -u OPENCODE_DB OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto%s\n' \
+  printf 'env -u OPENCODE_DB python3 %q --harness opencode -- env OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto%s\n' \
       "$REPO/tools/idle-compact.py" "$OWN_RULES_OFF" "$rules" "'${binary//$sq/$sq\\$sq$sq}'" "$resume" "$first" ;;
 variants)
   [ $# -ge 1 ] || { echo "opencode.sh variants needs <model>" >&2; exit 2; }
