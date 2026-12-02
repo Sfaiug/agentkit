@@ -30,17 +30,23 @@ AFTER = ["Your team now has no task yet", "",
          HEADS[2], CRUX_HIGH, crux("□", "medium", NOW), "", *NOTE_100]
 
 
+def stepped():
+    """A Home over the team now's 24 tasks, crux taking low, medium and high."""
+    home = home_of([("now", 24, 18, {})])
+    fakes = fakeadapter.install(home, claude="pass", codex="pass")
+    fakes["codex"].answer("models", "crux-2\tCrux 2\tlow medium high\n")
+    fakes["codex"].manifest.write_text(fakes["codex"].manifest.read_text().replace(
+        "[catalog]\n", '[catalog]\n"crux-2" = { efforts = ["low", "medium", "high"] }\n', 1))
+    return home
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsEffortSteps(unittest.TestCase):
     def setUp(self):
-        """`r your runs` on `c` over the team now's 24 tasks, crux taking low, medium and high,
-        on 100 by 30 cells, the highlight on crux's row at medium."""
-        self.home = home_of([("now", 24, 18, {})])
+        """`r your runs` on `c` over `stepped`'s home on 100 by 30 cells, the highlight on crux's
+        row at medium."""
+        self.home = stepped()
         self.addCleanup(self.home.close)
-        fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
-        fakes["codex"].answer("models", "crux-2\tCrux 2\tlow medium high\n")
-        fakes["codex"].manifest.write_text(fakes["codex"].manifest.read_text().replace(
-            "[catalog]\n", '[catalog]\n"crux-2" = { efforts = ["low", "medium", "high"] }\n', 1))
         self.term = Terminal(self.home, size=(100, 30), env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
