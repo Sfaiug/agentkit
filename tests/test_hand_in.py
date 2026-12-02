@@ -489,14 +489,16 @@ sys.exit(row.get("code", 0))
             (rd / name).mkdir(parents=True)
             hand_in.start(rd / name, self.workspace)
         # a line cut short, a line nested past the parser, and headers no call can continue from:
-        # a dispute is handed with a site and one or more int lines (`moved_lines`)
-        disputed = '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py",%s}]}\n'
+        # a dispute is handed with a path, an int line and one or more int lines (`moved_lines`)
+        disputed = '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","line":1,"lines":%s}]}\n'
         for unreadable in ('{"kind":"turn"}\n{"kind":', "[" * 100000, '{"kind":"turn","findings":null}\n',
-                           *(disputed % site for site in ('"lines":[1]', '"line":true,"lines":[1]', *(
-                               f'"line":1,"lines":{lines}' for lines in ("null", "[]", '["1"]', "[null]", "[true]"))))):
+                           '{"kind":"turn","disputes":[{"kind":"dispute","line":1,"lines":[1]}]}\n',
+                           '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","lines":[1]}]}\n',
+                           '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","line":true,"lines":[1]}]}\n',
+                           *(disputed % lines for lines in ("null", "[]", '["1"]', "[null]", "[true]"))):
             (rd / "reviewer-spark" / hand_in.FILE).write_text(unreadable)
             self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-retry10")
-        (rd / "reviewer-spark" / hand_in.FILE).write_text(disputed % '"line":1,"lines":[1,2]')
+        (rd / "reviewer-spark" / hand_in.FILE).write_text(disputed % "[1,2]")
         self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-spark")
         (rd / "reviewer" / f"{hand_in.STAGING}cut").write_text("Usage limit reached\n")
         self.assertEqual(turns.harness_said(rd / "reviewer", "", "claude"), "")
