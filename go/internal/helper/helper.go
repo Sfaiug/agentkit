@@ -30,6 +30,7 @@ import (
 	"agentkit/internal/config"
 	"agentkit/internal/gitcall"
 	"agentkit/internal/harness"
+	"agentkit/internal/machines"
 )
 
 // The machine's exits, as mac.sh and piece.sh give them: ssh's own failure, history the parcel
@@ -354,7 +355,7 @@ func remote(ctx context.Context, alias, verb string, args ...string) *exec.Cmd {
 func Line(verb string, args ...string) string {
 	linux, _ := carried.ReadFile("linux.sh")
 	mac, _ := carried.ReadFile("mac.sh")
-	return commandhelp.ShellJoin(append([]string{"bash", "-c", string(linux) + string(mac), "mac.sh", verb}, args...))
+	return commandhelp.ShellJoin(append([]string{"bash", "-c", machines.Probe() + string(linux) + string(mac), "mac.sh", verb}, args...))
 }
 
 // programs are the harness programs this host has, which piece.sh stands in for there.

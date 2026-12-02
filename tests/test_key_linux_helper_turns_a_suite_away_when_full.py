@@ -78,7 +78,9 @@ class LinuxHelperTurnsASuiteAway(unittest.TestCase):
                 tar.addfile(info, io.BytesIO(data))
 
     def helper(self, verb, *args):
-        script = (TOOLS / "linux.sh").read_text() + (TOOLS / "mac.sh").read_text()
+        script = ((TOOLS.parent / "machine.sh").read_text()
+                  + (TOOLS / "linux.sh").read_text() + (TOOLS / "mac.sh").read_text())
+        script = script.replace("/sys/class/power_supply", str(self.machine / "power_supply"))
         return subprocess.run(
             ["bash", "-c", script, "mac.sh", verb, *args], input=self.parcel.getvalue(),
             capture_output=True, timeout=60,
