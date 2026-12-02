@@ -32,24 +32,21 @@ TURN = "▖▘▝▗"
 SPIN = 0.1      # seconds each of the spinner's glyphs shows (motion.SPIN)
 BORROWED = re.compile("[▣◉\u2800-\u28ff]")     # the old half marks, and every Braille cell
 LISTED = re.compile(r"(?m)^› +([□■]) (.+?) *$")    # the highlight on one of a harness's models
-SGR = r"\x1b\[[\d;]*m"
 
 
 def highlighted(screen, name):
-    """The highlighted line of the model `name` on a screen captured in colour, or ""."""
-    for line in screen.splitlines():
-        plain = re.sub(SGR, "", line).rstrip()
-        if plain.startswith("› ") and plain.endswith(" " + name):
-            return line
-    return ""
+    """The highlighted line of the model `name` on a screen captured in colour, as aklooks.looks
+    reads it, or []."""
+    return next((line for line in aklooks.looks(screen)
+                 if (found := LISTED.fullmatch(aklooks.plain(line))) and found[2] == name), [])
 
 
-def marked(line):
-    """The mark on a model's highlighted `line`, or None: the escapes tmux writes before it, which
-    say what changes from the plain space before it in every form a mark is drawn in, then the
-    mark."""
-    found = re.search(rf"((?:{SGR})*) ?([□■])", line)
-    return found and found.groups()
+def marked(screen, name):
+    """The mark on the model `name`'s highlighted line and the ink of its own cell, as (ink, mark),
+    or None: tmux may set that ink with any escape before it, the padding's own among them."""
+    line = highlighted(screen, name)
+    found = LISTED.fullmatch(aklooks.plain(line))
+    return found and (aklooks.ink(line[found.start(1)][1]), found[1])
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -85,7 +82,7 @@ class MotionEveryFontCarries(unittest.TestCase):
     def shows(self, name, test):
         """The highlighted mark beside `name`, as `marked` reads it, once `test` holds of it."""
         deadline = time.monotonic() + 30
-        while not ((got := marked(highlighted(self.term.screen(colours=True), name)))
+        while not ((got := marked(self.term.screen(colours=True), name))
                    and test(*got)):
             assert time.monotonic() < deadline, f"{name}'s mark never passed; it is {got!r}"
             time.sleep(0.05)
@@ -97,18 +94,18 @@ class MotionEveryFontCarries(unittest.TestCase):
         (menu.blink) holds its characters as drawn, every cell on the accent its `›` is drawn in,
         until the clock moves: that alone moves the clock past the blink; any other line, a
         partial accent or the highlight settling under the key among them, is waited past."""
-        drawn = self.line(self.term.screen(colours=True, blank=True), name)
+        drawn = highlighted(self.term.screen(colours=True, blank=True), name)
         deadline = time.monotonic() + 30
         accent = next((f"48{part[2:]}" for part in drawn[0][1] if part.startswith("38;")), None)
 
         def is_half(screen):
-            line = self.line(screen, name)
+            line = highlighted(screen, name)
             return (bool(line) and all(accent not in look for _, look in line)
-                    and marked(highlighted(screen, name)) == (empty, "■"))
+                    and marked(screen, name) == (empty, "■"))
 
         self.term.keys("Space")
         while not is_half(screen := self.term.screen(colours=True, blank=True)):
-            line = self.line(screen, name)
+            line = highlighted(screen, name)
             if (line and all(accent in look for _, look in line)
                     and aklooks.plain(line) == aklooks.plain(drawn)):
                 self.at(self.now + 10)
@@ -118,11 +115,6 @@ class MotionEveryFontCarries(unittest.TestCase):
                 return
             assert time.monotonic() < deadline, f"{name}'s line never blinked nor halved"
             time.sleep(0.05)
-
-    def line(self, screen, name):
-        """The highlighted line of the model `name`, as aklooks.looks reads `screen`, or None."""
-        return next((line for line in aklooks.looks(screen)
-                     if highlighted(aklooks.plain(line), name)), None)
 
     def assertNothingBorrowed(self):
         out = self.raw.read_bytes().decode("utf-8", "replace")
