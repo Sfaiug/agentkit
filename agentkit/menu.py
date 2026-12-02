@@ -3975,23 +3975,25 @@ def companies_body(makers, yours, off, at=None, column=0, moves=None):
     cell, `column` of the row `at` (its name 0), is lit (terminal.toggle).  Last, `+ add a
     company`; each mark and its move (motion.toggled) goes on `moves`."""
     room, (on, out) = terminal.layout_width(), "■□" if terminal.utf8() else "#-"
+    # the last column a cell reaches: its space after may go past the row, but not the `]` a
+    # cell lit without colour ends in (terminal.toggle)
+    edge = room + bool(terminal.colour_depth())
     shown = [maker for maker in yours if maker in makers]
-    label = min(max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0), room - 3)
+    label = min(max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0), edge - 3)
     lines, places = [], {}
     for maker in shown:
         row, parts = ("company", maker), [[" ", []]]
         widest = max((terminal.cells(terminal.plain(name)) for name in makers[maker].values()),
                      default=0)
-        # each cell whole within the row, as lit without colour it ends in `]` (terminal.toggle):
-        # the models' first column after a space, the name's cell and one, or under the name
-        beside = label + 4 + widest + 3 <= room
+        # the models' first column: after a space, the name's cell and one, or under the name
+        beside = label + 4 + widest + 3 <= edge
         start = label + 4 if beside else 2
         texts = [(terminal.cut(maker or UNKNOWN, label), None),
-                 *((f"{out if slug in off else on} {terminal.cut(name, room - start - 3)}",
+                 *((f"{out if slug in off else on} {terminal.cut(name, edge - start - 3)}",
                     "dim" if slug in off else "accent") for slug, name in makers[maker].items())]
         for number, (text, kind) in enumerate(texts):
             first, width = terminal.cells(parts[-1][0]) + 1, terminal.cells(text) + 2
-            if number and (first + width - 1 > room or number == 1 and not beside):
+            if number and (first + width - 1 > edge or number == 1 and not beside):
                 parts.append([" " * (start - 1), []])
                 first = start
             parts[-1][0] += terminal.toggle(text, width, kind, row == at and number == column)
@@ -4001,9 +4003,11 @@ def companies_body(makers, yours, off, at=None, column=0, moves=None):
                               motion.toggled(text[0], 3, kind, row == at, first)))
             parts[-1][1].append((first, first + width - 1, number))
         for number, (line, cells) in enumerate(parts):
-            # a space it ends in goes: from its cell too, so it is clicked and blinks
-            # (held_cells) where it is drawn
+            # the spaces after the last cell past the room go (above), styled as they are: from
+            # its cell too, so it is clicked and blinks (held_cells) where it is drawn
             line = line.rstrip()
+            for _ in range(terminal.cells(line) - room):
+                line = re.sub(r" ((?:\x1b\[[\d;]*m)*)$", r"\1", line)
             places[len(lines)] = (row, [(first, min(last, terminal.cells(line)), number)
                                         for first, last, number in cells])
             lines.append(terminal.highlight(line, not number, band=False) if row == at else line)
