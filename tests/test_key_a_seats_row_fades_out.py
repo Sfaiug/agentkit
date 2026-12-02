@@ -178,8 +178,13 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
     def test_at_eight_colours_the_first_screen_after_the_pick_has_no_theta(self):
         self.removing({"TERM": "xterm", "COLORTERM": ""})
         self.term.wait(lambda screen: "theta" not in screen and KEYS in screen)
-        self.assertNotIn("theta", self.updates()[0])
-        self.assertIn("beta", self.updates()[0])
+        # pipe-pane may lag the pane; skip the `removing theta` wait frame and its spinner ticks
+        self.term.wait(lambda _: any(KEYS in update for update in self.updates()))
+        updates = self.updates()
+        self.assertFalse(any("Remove theta" in update for update in updates), updates)
+        shown = next(update for update in updates if KEYS in update)
+        self.assertNotIn("theta", shown)
+        self.assertIn("beta", shown)
 
 
 if __name__ == "__main__":

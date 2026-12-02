@@ -6674,14 +6674,14 @@ def config_machines(cfg):
                     ("last 7 days", week, None)], ""
         return page
 
-    def work_page(name, week):
+    def work_page(name, hours, week):
         def page():
             cap = machines.max_runs(name, cfg)
             config.load()       # as on Machines' own page
             return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
                     runs_row(("machines", name), cap),
-                    ("last 24 hours", machine_hours(name), None),
+                    ("last 24 hours", hours, None),
                     ("last 7 days", week, None), *home_rows(name)], ""
         return page
 
@@ -6696,13 +6696,21 @@ def config_machines(cfg):
         return open_page
 
     def opens(name, label):
+        def read():
+            now = time.time()
+            return (carried.value(now) if name == machines.HERE else None,
+                    machine_hours(name), machine_work(name, now))
+
         def open_page(draw):
             # the history and readings read once as the page opens, as `Limits` reads it
-            now = time.time()
-            week = machine_work(name, now)
+            try:
+                sessions, hours, week = waited(read, f"config · machines · {label}",
+                                               doing=f"reading {label}'s history")
+            except Back:
+                return ""
             config_page(f"machines · {label}",
-                        home_page(carried.value(now), machine_hours(name), week)
-                        if name == machines.HERE else work_page(name, week))
+                        home_page(sessions, hours, week) if name == machines.HERE
+                        else work_page(name, hours, week))
             return ""
         return open_page
 
@@ -7507,7 +7515,7 @@ def past_body(past, at=None, room=None, said=None, now=None):
 def show_past(cfg, found, dry_run=False, keyboard=None):
     """`past sessions`, `p` (`past_body`): a digit, Enter or a click reopens one (`open_session`),
     True said; `x` asks (`terminal.confirm`) before `remove_seat`.  A dry run draws it once."""
-    here, clock, said, top = None, motion.Clock(page=True), {}, 0
+    here, clock, said, top, note = None, motion.Clock(page=True), {}, 0, ""
     for session in found:
         clock.touch(("bar", session["name"]))     # news once, as the screen opens
     while True:
@@ -7532,8 +7540,11 @@ def show_past(cfg, found, dry_run=False, keyboard=None):
                 choice = terminal.ask("Remove", names[0], names, read=read,
                                       numbers=[number for number, _ in past])
                 if choice:
-                    remove_seat(choice, dry_run)
-                    found = [session for session in found if session["name"] != choice]
+                    failed = remove_seat(choice, dry_run)
+                    if isinstance(failed, str) and failed:
+                        pause(failed, keys)
+                    else:
+                        found = [session for session in found if session["name"] != choice]
             else:
                 pause(f"not a key: {line!r}", keys)
             continue
@@ -7550,11 +7561,12 @@ def show_past(cfg, found, dry_run=False, keyboard=None):
         first = page_mark(page, len(turns)) if len(turns) > 1 else None
         act, row, _column, top = matrix_key("past sessions", body, places,
                                             [("row", name) for name in names], ("row", here),
-                                            top, "", keys, clock=clock, moves=moves, lead=first)
+                                            top, note, keys, clock=clock, moves=moves, lead=first)
         top = top if row[1] == here else 0      # another row is another body, from its start
         here = row[1]
         if act is None:
             continue              # a resize or the pointer: drawn again
+        note = ""
         if act == "back":
             return
         if act in ("left", "right"):
@@ -7590,18 +7602,28 @@ def show_past(cfg, found, dry_run=False, keyboard=None):
             if asking(clock, around)(f"Remove {here} from past sessions?",
                                      "It can no longer be reopened.", "Remove"):
                 fade_out(clock, leaving)
-                keyboard.give()       # the stop says what it did where it can be read
                 clock.forget()        # another screen: the page back from it is drawn as it is
-                remove_seat(here, dry_run)
-                keyboard.take()
-                found = [session for session in found if session["name"] != here]
+                failed = waited(lambda: remove_seat(here, dry_run), "past sessions",
+                                doing=f"removing {here}", back=False)
+                if isinstance(failed, str) and failed:
+                    note = failed
+                else:
+                    found = [session for session in found if session["name"] != here]
 
 
 def remove_seat(name, dry_run):
     """The past screen's `x`: the owner's, as `x` on the main screen is (`Live.stop`), so a seat
-    the menu is over refuses no other seat's removal; a refusal waits there as a notice."""
-    subprocess.run(teardown(name, dry_run), cwd=config.REPO, env=config.owner_env(),
-                   stdin=subprocess.DEVNULL)
+    the menu is over refuses no other seat's removal; a refusal waits there as a notice.
+    Returns "" when the removal finishes, else the last line it wrote."""
+    try:
+        done = subprocess.run(teardown(name, dry_run), cwd=config.REPO, env=config.owner_env(),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace")
+    except OSError as exc:
+        return str(exc)
+    if not done.returncode:
+        return ""
+    return (done.stdout.strip().splitlines() or [f"could not remove {name}"])[-1].strip()
 
 
 def page_mark(page, pages, arrows=True, needs=(False, False)):

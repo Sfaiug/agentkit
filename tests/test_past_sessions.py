@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from test_close_and_info import ENTER, Menu
 from test_hover import played, texts
-from agentkit import menu, orch, terminal
+from agentkit import menu, motion, orch, terminal
 
 CFG = {"fixture": True}            # handed through to the opening, and read by nothing here
 DAYS = ("today", "yesterday", "this week", "earlier")
@@ -148,7 +148,7 @@ class Keys(unittest.TestCase):
             stack.enter_context(patch.object(orch, "checkout_of", lambda repo, **_kw: Path(repo)))
             stack.enter_context(patch.object(terminal, "read_key", read_key))
             stack.enter_context(patch.multiple(terminal, _UP=None, _SPOTS={}, _ASKED=False,
-                                               _TAKEN=Mock(again=(None, None))))
+                                               _TAKEN=Mock(again=(None, None), fd=None)))
             removed = stack.enter_context(patch.object(menu, "remove_seat"))
             stack.enter_context(redirect_stdout(out))
             menu.show_past(CFG, seats, keyboard=Mock())
@@ -223,6 +223,49 @@ class Keys(unittest.TestCase):
     def test_1_then_2_reopens_row_12(self):
         seats = [dict(name=f"fix-api-{n}", repo="/x/acme", closed=NOW - n) for n in range(1, 13)]
         self.assertEqual(self.drive(seats, [("char", "1"), ("char", "2")])[1], ["fix-api-12"])
+
+    def test_a_failed_removal_says_its_last_line_under_the_list_back(self):
+        cmd = [sys.executable, "-c",
+               "import sys; print('first line', flush=True); "
+               "print('disk full', file=sys.stderr); sys.exit(1)"]
+        with patch.object(menu, "teardown", return_value=cmd):
+            self.assertEqual(menu.remove_seat("fix-api", False), "disk full")
+        with patch.object(menu, "teardown", return_value=[sys.executable, "-c", "print('removed fix-api')"]):
+            self.assertEqual(menu.remove_seat("fix-api", False), "")
+        with patch.object(menu, "teardown", return_value=[sys.executable, "-c", "raise SystemExit(1)"]):
+            self.assertEqual(menu.remove_seat("fix-api", False), "could not remove fix-api")
+        seats = [dict(name=f"fix-api-{n}", repo="/x/acme", closed=NOW - n) for n in range(1, 3)]
+        out, reads = io.StringIO(), []
+        steps = iter([
+            lambda _s: terminal.Key("char", "x"),
+            click("× Remove"),
+            lambda _s: terminal.Key("down"),
+            lambda _s: terminal.Key("esc"),
+        ])
+
+        def read_key(timeout=None, wake=None):
+            screen = texts(played(out.getvalue(), 24))
+            reads.append(screen)
+            return next(steps)(screen)
+        with ExitStack() as stack:
+            for obj, name, value in ((terminal, "colour_depth", 0), (terminal, "utf8", True),
+                                     (terminal, "width", 100), (terminal, "height", 24),
+                                     (orch, "listed", {}), (menu, "seat_progress", (0, 0)),
+                                     (menu, "past_said", ("", ""))):
+                stack.enter_context(patch.object(obj, name, return_value=value))
+            stack.enter_context(patch.object(orch, "checkout_of", lambda repo, **_kw: Path(repo)))
+            stack.enter_context(patch.object(terminal, "read_key", read_key))
+            stack.enter_context(patch.multiple(terminal, _UP=None, _SPOTS={}, _ASKED=False,
+                                               _TAKEN=Mock(again=(None, None), fd=None)))
+            stack.enter_context(patch.object(motion, "FRAME", 60.0))
+            stack.enter_context(patch.object(menu, "teardown", return_value=cmd))
+            stack.enter_context(redirect_stdout(out))
+            menu.show_past(CFG, seats, keyboard=Mock())
+        back = "\n".join(reads[2])
+        self.assertIn("fix-api-1", back)
+        self.assertIn("disk full", back)
+        self.assertNotIn("first line", back)
+        self.assertNotIn("disk full", "\n".join(reads[3]))
 
 
 if __name__ == "__main__":
