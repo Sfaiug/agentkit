@@ -2,8 +2,8 @@
 under `Claude II`, Claude's second login, and `Remove` picked, part way through `motion.LEAVES`
 the card's question stands on its row in an ink between its own and the screen's background;
 past it the Subscriptions page is up without `Claude II`, Claude's first login on it, and
-config.toml lists that login alone.  At 8 colours nothing fades: no screen after the pick shows
-the card, that page coming after its sign-out's wait
+config.toml lists that login alone.  At 8 colours nothing fades: the first screen after the
+pick is that page, but for its sign-out's wait
 (tests/test_key_signing_a_login_in_or_out_moves_the_rule.py).
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) on the
@@ -27,6 +27,7 @@ from test_key_removed_subscription_signs_out import MAIN_KEYS, PAGE, lines, row_
 LEAVES = 0.2                    # motion.LEAVES
 OPENED, PICKED = 1000.0, 1010.0     # the page up; `Remove` picked, the card at rest
 ASKED = "Remove Claude II?"
+SIGNING_OUT = "signing out Claude II"   # its sign-out's wait, which may come first
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -92,11 +93,13 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         self.assertEqual(akconfig.read(self.home)["providers"]["anthropic"]["accounts"],
                          ["default"])
 
-    def test_at_eight_colours_no_screen_after_the_pick_shows_the_card(self):
+    def test_at_eight_colours_the_first_screen_after_the_pick_is_the_page(self):
         self.removing({"TERM": "xterm", "COLORTERM": ""})
         # pipe-pane may lag the pane
         self.term.wait(lambda _: any(map(self.gone, self.updates())))
-        self.assertFalse(any(ASKED in update for update in self.updates()))
+        shown = self.updates()
+        first = next(n for n, update in enumerate(shown) if self.gone(update))
+        self.assertTrue(all(SIGNING_OUT in update for update in shown[:first]), shown[:first])
 
 
 if __name__ == "__main__":

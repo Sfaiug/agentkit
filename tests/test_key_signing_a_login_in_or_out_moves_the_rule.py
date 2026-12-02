@@ -87,7 +87,7 @@ class SigningALoginInOrOutMovesTheRule(unittest.TestCase):
         self.term.wait(lambda _: any(removed.ASKED in update for update in self.updates()))
         began = removed.PICKED + removed.LEAVES + 0.05
         self.at(began)
-        self.waits(began, "signing out Claude II")
+        self.waits(began, removed.SIGNING_OUT)
         self.let_go(self.held)
         self.term.wait("+ add a subscription")
         self.at(began + 5)            # past the page's rise back up
