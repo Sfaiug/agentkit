@@ -282,8 +282,9 @@ def lines(own, cfg, room, paid, at=None):
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
     after its column's name, wrapped between two of them.  The lines, and each row's as
     menu.matrix_page reads them, {line: ((role, its number in `own[role]`), cells)}, its first
-    line's cells its mark (MARK) and every line's the row around it (as menu.page_body's); row
-    `at` is highlighted, every line of it (`highlighted`)."""
+    line's cells its mark (MARK) and the row after it, every other line's the row around it (as
+    menu.page_body's), so the row's cells are all of it where a press blinks them
+    (menu.held_cells); row `at` is highlighted, every line of it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
     said = [f"{team['live']} of {tasks} tasks went live", *(
         [f"{per_live(team)} per task live", f"{per_live(team, ['waiting'])} of it waiting",
@@ -309,7 +310,8 @@ def lines(own, cfg, room, paid, at=None):
             kind = "accent" if own[role][number]["in_use"] else "dim"
             row = [terminal.styled(first[0], kind) + first[1:], *rest]
             places.update((len(shown) + line, ((role, number), [
-                *[(1, 1, MARK)] * (line == 0), (1, room, None)])) for line in range(len(row)))
+                *[(1, 1, MARK)] * (line == 0), (1 + (line == 0), room, None)]))
+                for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
     shown += ["", *(terminal.styled(line, "muted")
                     for line in menu.packed(note(own, cfg, paid), terminal.separator(), room))]
