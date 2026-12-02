@@ -38,7 +38,7 @@ from .roundloop import (Loop, check_fix_on_tip, note, pin_checkout, pinned_head,
 from .handback import (announce, announce_safely, clear_delivery, join_session_project,
     launch_line, printed_at_launch, reap, record_result, redress_seat, settle_delivered_line, stamp_origin,
     start_followups, task_project, write_result)
-from .staffing import (barred_refusal, best_pair, better_reviewer, collect_usage, handed_from,
+from .staffing import (best_pair, better_reviewer, collect_usage, handed_from,
     head_writers, note_handover, pick_models, ready_order, refuse_outside_group,
     refuse_unready, replace_reviewer, resume_models, reviewer_order, run_refusal, run_workers,
     refusal_backoff, same_model, started_round)
@@ -2991,8 +2991,8 @@ def review_pr_round(cfg, run_dir, url, opts, log):
         reviewer = opts["--review"]
     elif preset_rev or order:
         reviewer = preset_rev or order[0]
-    elif barred := barred_refusal(cfg, reviewers or config.reviewers(cfg)):
-        raise config.Error(barred)
+    elif refusal := run_refusal(cfg, providers, None, False, None, reviewers):
+        raise config.Error(refusal)     # off, barred, gone or unready: no refill staffs it
     else:
         # only the review is left, whatever step a fixer turn wrote down before it: the run
         # waits for a reviewer, not for its fixer's window (`staffing.resume_needs_executor`)
