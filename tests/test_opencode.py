@@ -16,10 +16,12 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
@@ -121,6 +123,7 @@ class OpenCode(unittest.TestCase):
     # and `asked-hdr`, under $HOME/fake beside the temp HOME.
     FAKE_CURL = """#!/bin/sh
 dir="$HOME/fake"
+printf '%s %s %s\\n' "${1:-}" "${2:-}" "${3:-}" >>"$dir/asked-curl-argv"
 url=""; hf=""; prev=""
 for a in "$@"; do
   case "$a" in
@@ -681,6 +684,95 @@ cat "$dir/bridge-eval"
                          ["https://platform.xiaomimimo.com/api/v1/tokenPlan/usage",
                           "https://platform.xiaomimimo.com/api/v1/tokenPlan/detail"])
         self.assertIn("Authorization: Bearer tp-dummy", self.asked_headers())
+        self.assertEqual((self.home / "fake" / "asked-curl-argv").read_text().splitlines(),
+                         ["--no-verbose --libcurl /dev/null"] * 2)
+
+    def test_usage_usual_login_keeps_curlrc_proxy_without_writing_diagnostics(self):
+        # The usual login keeps legitimate .curlrc settings such as a proxy,
+        # while suppressing curl diagnostics that could persist the MiMo key.
+        self.assertIsNotNone(shutil.which("curl"), "curl is required")
+        self.write_config("tp-dummy-usual")
+        seen = []
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        port = listener.getsockname()[1]
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                with conn:
+                    conn.settimeout(2)
+                    try:
+                        seen.append(conn.recv(1024).decode("latin-1", "replace").splitlines()[0])
+                    except (OSError, IndexError):
+                        pass
+                    try:
+                        conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    except OSError:
+                        pass
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(listener.close)
+        for name, line, must_not_exist in (
+            ("libcurl", 'libcurl = "{out}"\n', True),
+            ("trace", 'trace = "{out}"\n', True),
+            ("trace-ascii", 'trace-ascii = "{out}"\n', True),
+            ("verbose-stderr", 'verbose\nstderr = "{out}"\n', False),
+        ):
+            with self.subTest(diagnostic=name):
+                seen.clear()
+                out = self.home / f"diag-{name}.out"
+                out.unlink(missing_ok=True)
+                (self.home / ".curlrc").write_text(
+                    f'proxy = "http://127.0.0.1:{port}"\n' + line.format(out=out))
+                proc = self.adapter("usage", stdin=subprocess.DEVNULL)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                usage = json.loads(proc.stdout)
+                self.assertEqual((usage["provider"], usage["meters"], usage["error"]),
+                                 ("mimo", [], None))
+                self.assertIn("unreachable", usage["none"])
+                self.assertTrue(any(req.startswith("CONNECT platform.xiaomimimo.com:443 ")
+                                    for req in seen), seen)
+                if must_not_exist:
+                    self.assertFalse(out.exists(), f"{name} created {out}")
+                elif out.exists():
+                    self.assertNotIn("tp-dummy-usual", out.read_text(errors="replace"))
+
+    def test_usage_usual_login_falls_back_when_curl_lacks_libcurl_option(self):
+        # Curl built with --disable-libcurl-option exits 2 before connecting when
+        # passed --libcurl (printing to stdout too when .curlrc sets stderr = "-");
+        # the usual probe drops --libcurl while keeping --no-verbose.
+        self.write_config("tp-dummy")
+        self.fake_curl()
+        no_libcurl = self.FAKE_CURL.replace(
+            'dir="$HOME/fake"\n',
+            'dir="$HOME/fake"\nfor a in "$@"; do case "$a" in --libcurl|--libcurl=*) '
+            'printf "curl: option --libcurl: is unknown\\n"; exit 2 ;; esac; done\n',
+            1,
+        )
+        (self.bin / "curl").write_text(no_libcurl)
+        (self.bin / "curl").chmod(0o755)
+        self.answer("tokenPlan_usage", 200,
+                    (FIXTURES / "mimo-tokenplan-usage.json").read_text())
+        self.answer("tokenPlan_detail", 200,
+                    (FIXTURES / "mimo-tokenplan-detail.json").read_text())
+        proc = self.adapter("usage", stdin=subprocess.DEVNULL)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        usage = json.loads(proc.stdout)
+        self.assertEqual([(m["name"], m["used"], m["resets_at"], m["window_secs"])
+                          for m in usage["meters"]],
+                         self.plan_meters())
+        self.assertNotIn("none", usage)
+        self.assertEqual(self.asked_urls(),
+                         ["https://platform.xiaomimimo.com/api/v1/tokenPlan/usage",
+                          "https://platform.xiaomimimo.com/api/v1/tokenPlan/detail"])
+        self.assertEqual((self.home / "fake" / "asked-curl-argv").read_text().splitlines(),
+                         ["--no-verbose -s -m"] * 2)
 
     def test_usage_prefers_the_browser_session_over_the_key(self):
         # Both sources would answer: the browser session wins and the key is
