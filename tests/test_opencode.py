@@ -821,17 +821,18 @@ cat "$dir/bridge-eval"
         self.assertIn("did not list how mimo signs in", proc.stderr)
 
     # --- accounts ------------------------------------------------------------
-    def test_a_named_account_is_refused_by_every_verb(self):
-        # A login of its own would be a database of its own, conversations and all: every verb
-        # for `second` says so in one line, and neither opencode nor the usual key is asked.
+    def test_a_named_account_is_refused_by_every_other_verb(self):
+        # Only login, logout, auth and forget act in an account's database; every other verb
+        # for `second` refuses it in one line, and neither opencode nor the usual key is asked.
         self.write_config("tp-dummy")
         named = {"AGENTKIT_ACCOUNT": "second", "STUB_ARGV_LOG": str(self.argv_log)}
         out = self.root / "out"
         prompt = self.root / "prompt.md"
         prompt.write_text("say hello\n")
         for args in (("run", "mimo/mimo-v2.6-pro", "high", str(self.root), str(prompt), str(out)),
-                     ("interactive", "mimo/mimo-v2.6-pro", "high"), ("usage",), ("install",),
-                     ("login",), ("auth",), ("auth", "seat"), ("hooks",), ("models",)):
+                     ("interactive", "mimo/mimo-v2.6-pro", "high"), ("variants", "mimo/mimo-v2.6-pro"),
+                     ("usage",), ("install",), ("lend", str(self.root / "lent")),
+                     ("hooks",), ("models",), ("providers",)):
             with self.subTest(args=args):
                 proc = self.adapter(*args, env=named, stdin=subprocess.DEVNULL)
                 said = (proc.stdout + proc.stderr).splitlines()
