@@ -453,21 +453,22 @@ cat "$dir/bridge-eval"
         self.assertNotIn("none", out)
 
     def test_usage_escapes_special_provider_names_in_json(self):
-        providers = ('acme"dev', 'acme\\dev', 'acme"\b\f\t\n\r\x01\x1f\\é\n')
+        providers = ('acme"dev', 'acme\\dev', 'acme\\"dev', 'acme"\b\f\t\n\r\x01\x1f\\é\n')
         for provider in providers:
             with self.subTest(provider=provider):
-                # Refusal path must emit valid JSON even with no PATH.
-                proc = subprocess.run(
-                    ["/bin/bash", ADAPTER, "usage"], capture_output=True, text=True,
-                    env={"HOME": "/dev/null", "PATH": "/nonexistent", "LC_ALL": "C",
-                         "AGENTKIT_ACCOUNT": "second", "AGENTKIT_PROVIDER": provider,
-                         "XDG_DATA_HOME": "relative"},
-                )
-                self.assertEqual((proc.returncode, proc.stderr), (0, ""))
-                refused = json.loads(proc.stdout)
-                self.assertEqual((refused["provider"], refused["meters"]), (provider, []))
-                self.assertIsInstance(refused["error"], str)
-                self.assertNotIn("none", refused)
+                # Refusal path must emit valid JSON with no PATH, including under BASH_COMPAT=4.2.
+                for extra in ({}, {"BASH_COMPAT": "4.2"}):
+                    proc = subprocess.run(
+                        ["/bin/bash", ADAPTER, "usage"], capture_output=True, text=True,
+                        env={"HOME": "/dev/null", "PATH": "/nonexistent", "LC_ALL": "C",
+                             "AGENTKIT_ACCOUNT": "second", "AGENTKIT_PROVIDER": provider,
+                             "XDG_DATA_HOME": "relative", **extra},
+                    )
+                    self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+                    refused = json.loads(proc.stdout)
+                    self.assertEqual((refused["provider"], refused["meters"]), (provider, []))
+                    self.assertIsInstance(refused["error"], str)
+                    self.assertNotIn("none", refused)
                 # Usual login: missing login error path.
                 (self.cfgdir / "opencode.json").unlink(missing_ok=True)
                 miss = self.adapter("usage", env={"AGENTKIT_PROVIDER": provider,

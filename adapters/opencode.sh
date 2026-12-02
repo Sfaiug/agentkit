@@ -59,13 +59,21 @@ PROVIDERS=${AGENTKIT_PROVIDER:-}
 # Encode $1 as a JSON string literal in pure bash so `usage` stays valid JSON with no PATH.
 json_str() {
   local LC_ALL=C s=${1:-}
-  s=${s//\\/\\\\}; s=${s//\"/\\\"}
-  s=${s//$'\b'/\\b}; s=${s//$'\f'/\\f}; s=${s//$'\n'/\\n}; s=${s//$'\r'/\\r}; s=${s//$'\t'/\\t}
-  case "$s" in *[$'\001'-$'\037']*)
+  case "$s" in *\\*|*'"'*|*[$'\001'-$'\037']*)
     local out="" i c h
     for ((i = 0; i < ${#s}; i++)); do
       c=${s:i:1}
-      case "$c" in [$'\001'-$'\037']) printf -v h '\\u%04x' "'$c"; out+=$h ;; *) out+=$c ;; esac
+      case "$c" in
+        \\) out+='\\' ;;
+        '"') out+='\"' ;;
+        $'\b') out+='\b' ;;
+        $'\f') out+='\f' ;;
+        $'\n') out+='\n' ;;
+        $'\r') out+='\r' ;;
+        $'\t') out+='\t' ;;
+        [$'\001'-$'\037']) printf -v h '\\u%04x' "'$c"; out+=$h ;;
+        *) out+=$c ;;
+      esac
     done
     s=$out ;;
   esac
