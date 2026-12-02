@@ -7308,6 +7308,15 @@ def _list_switches(checkout, entry):
         entry["error"] = "" if rows is not None else why or "list answered no list"
 
 
+def _feature_state(row):
+    """What a feature row shows on screen: (id, name, you_mark, everyone_mark), each mark None
+    for `—`, True for `●`, False for `○`."""
+    everyone = bool(row.get("everyone"))
+    return (row["id"], str(row.get("name") or row["id"]),
+            None if row.get("you_switchable") is False else everyone or bool(row.get("you")),
+            everyone)
+
+
 def features_body(rows, at=None, column=0, moves=None):
     """A project's switches' lines, and where its features sit on them: {line: (row, cells)}.
 
@@ -7320,32 +7329,31 @@ def features_body(rows, at=None, column=0, moves=None):
     """
     room, utf = terminal.layout_width(), terminal.utf8()
     on, off, fixed = ("●", "○", "—") if utf else ("*", ".", "-")
+    glyph = {True: on, False: off, None: fixed}
     widths = [terminal.cells(head) for head in FEATURES_HEADS]
-    names = {row["id"]: str(row.get("name") or row["id"]) for row in rows}
-    label = min(max(terminal.cells(name) for name in names.values()),
+    states = [_feature_state(row) for row in rows]
+    label = min(max(terminal.cells(name) for _, name, *_ in states),
                 max(1, room - 2 - sum(2 + width for width in widths)))
     lines = [terminal.styled((" " * (2 + label) + "".join(
         "  " + terminal.pad(head, width) for head, width in zip(FEATURES_HEADS, widths))).rstrip(),
         "dim")]
     places = {}
-    for row in rows:
-        everyone = bool(row.get("everyone"))
-        texts = (fixed if row.get("you_switchable") is False
-                 else on if everyone or row.get("you") else off, on if everyone else off)
-        shown = terminal.cut(names[row["id"]], label)
+    for feature, name, you, everyone in states:
+        texts = (glyph[you], glyph[everyone])
+        shown = terminal.cut(name, label)
         line = "  " + shown + " " * (label - terminal.cells(shown))
         cells, first = [], 2 + label + 1
         for number, (text, width) in enumerate(zip(texts, widths)):
             kind = "dim" if text in (off, fixed) else ("accent", "ok")[number]
-            line += "  " + terminal.toggle(text, width, kind, at == row["id"] and number == column)
+            line += "  " + terminal.toggle(text, width, kind, at == feature and number == column)
             if moves is not None:
-                moves.append((len(lines), ("mark", row["id"], number), text, motion.toggled(
-                    text, width, kind, at == row["id"], first + 2)))
+                moves.append((len(lines), ("mark", feature, number), text, motion.toggled(
+                    text, width, kind, at == feature, first + 2)))
             cells.append((first + 2, first + 1 + width, number))
             first += 2 + width
-        places[len(lines)] = (("feature", row["id"]), cells)
+        places[len(lines)] = (("feature", feature), cells)
         line = line.rstrip()
-        lines.append(terminal.highlight(line, band=False) if at == row["id"] else line)
+        lines.append(terminal.highlight(line, band=False) if at == feature else line)
     return lines, places
 
 
@@ -7380,12 +7388,6 @@ def features_flip(checkout, feature, column, *, row=None):
         entry["rows"] = [answer if row["id"] == feature else row for row in entry["rows"]]
         entry["set"] = time.monotonic()
     return ""
-
-
-def _feature_state(row):
-    """What a feature row shows on screen: its id, name and switch state."""
-    return (row["id"], str(row.get("name") or row["id"]), bool(row.get("you")),
-            bool(row.get("everyone")), row.get("you_switchable") is False)
 
 
 def _feature_gone_alone(before, after, placed):
