@@ -8,6 +8,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import clock
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
@@ -31,8 +32,10 @@ SHOWN = ("10:00", "09:00", time.strftime("%a 15:30", time.localtime(SEATS["add-d
          time.strftime("%-d %b", time.localtime(SEATS["old-search"])))
 
 
-def opened(test):
-    """The four seats of acme closed, fix-api's plan 3 of 4 done, and the past screen up."""
+def opened(test, held=None, **env):
+    """The four seats of acme closed, fix-api's plan 3 of 4 done, and the past screen up, in a
+    terminal with `env` added; with `held`, its motion clock (AK_MOTION_CLOCK) stands at 0 until
+    the screen is drawn, then at `held`, past its coming up."""
     home = Home()
     test.addClassCleanup(home.close)
     checkout = home.path / "code/acme"
@@ -48,10 +51,15 @@ def opened(test):
     home.write(".agentkit/state/plan-fix-api.md", "- [x] Ship the docs site. Then the search.\n"
                "- [x] Fix a typo\n- [x] Add a test\n- [ ] Search\n")
     home.write("adapters/claude.sh", ADAPTER).chmod(0o755)
+    if held is not None:
+        clock.standing(home, "AK_MOTION_CLOCK", 0.0)
     menu = Terminal(home, size=(100, 30), env={"AGENTKIT_ADAPTER_DIR": home.path / "adapters",
-                                               "TZ": TZ})
+                                               "TZ": TZ, **env})
     menu.wait(lambda screen: "p past" in screen)
     menu.keys("p")
+    if held is not None:
+        menu.wait(KEYS)
+        clock.standing(home, "AK_MOTION_CLOCK", held)
     return home, menu, menu.wait(lambda screen: KEYS in screen and "3 of 4" in screen
                                  and screen.startswith("agentkit · past sessions"))
 
