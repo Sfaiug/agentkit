@@ -60,11 +60,31 @@ refuse() {
   [ "${1:-}" = usage ] && { printf '{"provider":"%s","meters":[],"error":"unknown: %s"}\n' "${PROVIDERS%% *}" "$2"; exit 0; }
   echo "$2" >&2; exit 1
 }
-DATADIR="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
+plain_path() {
+  local LC_ALL=C
+  case "$1" in /*) ;; *) return 1 ;; esac
+  case "$1/" in */./*|*/../*|*[![:print:]]*) return 1 ;; esac
+}
+DATA_BASE=${XDG_DATA_HOME:-${HOME:+$HOME/.local/share}}
+DATADIR="$DATA_BASE/opencode"
 ACCOUNT=${AGENTKIT_ACCOUNT:-}
 if [ -n "$ACCOUNT" ]; then
   case "$ACCOUNT" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*)
     refuse "${1:-}" "opencode: account name refused; only letters, digits, _ and - are allowed" ;; esac
+  # A named OpenCode account (owner, 19 Nov 2026: "Obvisouly the account should switch if another
+  # has usage remaining. This should happen as fast as possible."; 26 Nov 2026: "All should work
+  # the same way with ak."; 30 Nov 2026: "Build it") requires adapter and OpenCode to agree on
+  # the data folder.  Read from OpenCode 2.4.3's own code, 2 Dec 2026: its data folder is
+  # `path.join(XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "opencode")` and its
+  # database `path.resolve(<data folder>, OPENCODE_DB)` -- lexical joins where `..` after a
+  # symlink collapses while the shell follows the symlink first, and relative paths follow cwd.
+  # Five rounds of review of the named OpenCode login task, 2 Dec 2026, found them apart on
+  # relative paths, symlink+`..`, and resolving dropped trailing CR/LF (risking reading one DB's
+  # login while running on another's, importing legacy auth.json, replacing a session with an
+  # older copy, or `forget` deleting another account's DB).  ak's lesson: refuse an input nobody
+  # uses plainly, never re-creating another system's semantics (each resolution tried differed
+  # from OpenCode's on some input); where plain, use the folder as written without resolving it.
+  plain_path "$DATA_BASE" || refuse "${1:-}" "opencode: account $ACCOUNT refused; OpenCode's data folder must be a plain absolute path (no . or .. components, printable ASCII only)"
   [ -e "$DATADIR/auth.json" ] && refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"
   case "${1:-}" in
     login|logout|auth|forget|usage|models) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
