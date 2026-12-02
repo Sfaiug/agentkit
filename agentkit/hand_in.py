@@ -232,12 +232,19 @@ def read(path, *, strict=False):
                 item_text(row)
         if any(row["kind"] in CLOSING for row in records[:-1]):
             return bad
-        # what the turn was handed, which a call continuing it takes on (`start`)
-        handed = rows[0].get("findings", []), rows[0].get("disputes", [])
-        if not all(isinstance(part, list) and all(isinstance(row, dict) and "kind" in row
-                                                  for row in part) for part in handed):
+        findings, disputes = rows[0].get("findings", []), rows[0].get("disputes", [])
+        if not isinstance(findings, list) or not isinstance(disputes, list):
             return bad
-        return Review(records, *handed)
+        # what the turn was handed is handed on to a call continuing it (`start`), so it and the
+        # records read in the shape the loop and `checked` write them: a site `dispute_answers`
+        # keys an answer by, and a dispute with the lines its answer may sit on
+        if not all(isinstance(row["path"], str) and isinstance(row["line"], int)
+                   for row in findings + disputes + records if row["kind"] not in CLOSING):
+            return bad
+        if not all(isinstance(row["lines"], list)
+                   for row in findings + disputes if row["kind"] == "dispute"):
+            return bad
+        return Review(records, findings, disputes)
     # a line nested past Python's recursion limit is one json cannot parse either
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return bad
