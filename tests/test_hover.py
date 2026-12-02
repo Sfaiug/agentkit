@@ -691,7 +691,7 @@ class MainMenu(unittest.TestCase):
         self.assertLessEqual(menu.text().count("<drawing") - drawn, 1)
         menu.leave()
         self.assertEqual(termios.tcgetattr(menu.slave), menu.before)
-        self.assertIn("\x1b[?1006l\x1b[?1003l", menu.text().rsplit("\x1b[J", 1)[-1])
+        self.assertIn("\x1b[?1006l\x1b[?1003l", menu.written().rsplit("\x1b[J", 1)[-1])
 
     def test_the_pointer_moves_the_highlight_while_a_digit_waits_for_a_second(self):
         menu = Menu(self, [f"seat-{n:02d}" for n in range(1, 13)])

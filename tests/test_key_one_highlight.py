@@ -488,17 +488,24 @@ class OneHighlight(unittest.TestCase):
             self.assertTrue(sums[0] > sums[1] > 0, sums)
 
     def test_a_meter_under_a_card_is_nothing_the_pointer_lands_on(self):
-        # `a` asks before every session takes a new window's marks: the pointer on ChatGPT's
-        # meter is off its card's answers, as on a row there, so Enter only lights Apply again
-        self.config()
-        self.term.keys("a")
+        # Space on 6 Astra's orchestrator mark on acme's own `c` asks before acme restarts on
+        # it: the pointer on ChatGPT's meter is off its card's answers, as on a row there, so
+        # Enter only lights Restart again
+        self.term = Terminal(self.home, "attach", "--overlay", size=(WIDTH, 40),
+                             env={"AGENTKIT_SESSION": "acme", "COLORTERM": "truecolor"})
+        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
+                        "sleep 86400", server=SERVER)
+        self.term.wait("esc leave")
+        self.term.keys("c")
+        self.term.wait("› Fable 5.1")
+        self.term.keys("Down", "Space")
         self.term.wait("› ✓ Keep")
         self.term.keys("Down")
-        shown = self.rest(lambda shown: starts(shown, "› × Apply"))
+        shown = self.rest(lambda shown: starts(shown, "› × Restart"))
         self.term.type(point(*self.row(shown, "ChatGPT")))
-        self.rest(lambda shown: starts(shown, "  × Apply"))
+        self.rest(lambda shown: starts(shown, "  × Restart"))
         self.term.keys("Enter")
-        self.rest(lambda shown: starts(shown, "› × Apply"))
+        self.rest(lambda shown: starts(shown, "› × Restart"))
 
     def test_in_sixteen_colours_a_seat_has_its_mark_alone(self):
         self.assertEqual(grounds(self.main(TERM="xterm-16color")), {None})

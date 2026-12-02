@@ -1,8 +1,8 @@
 """A card's answer fades where the highlight left it only while the card is up: `a apply to all
-sessions` on `c` asks on a card at the page's foot, and `✓ Keep` answered, the page's key line
-comes back on that answer's row with nothing fading over it -- part way through `motion.LEAVES`
-every row but the one the highlight comes back to stands as it does at rest -- while on the card,
-the highlight moved from `✓ Keep` to `× Apply`, `✓ Keep` still fades.  The owner, 10 Nov 2026:
+sessions` on `c` asks on a card over a page of the sessions it changes, and `✓ Keep` answered,
+`c` comes back with nothing fading over that answer's row -- part way through `motion.LEAVES`
+every row stands as it does at rest -- while on the card, the highlight moved from `✓ Keep` to
+`× Apply`, `✓ Keep` still fades.  The owner, 10 Nov 2026:
 "Every single page must be color consistent, and also while you are at it make it animation
 consistent."
 
@@ -72,18 +72,20 @@ class AClosedCardsAnswerDoesNotFade(unittest.TestCase):
             reads.append(settled(self.term, shown))
         return reads[1:]
 
-    def test_keep_answered_the_page_fades_nothing_over_its_row(self):
+    def test_keep_answered_c_fades_nothing_over_its_row(self):
         self.term.keys("Enter")
-        # the header's HH:MM is the wall's clock, which no motion clock holds
-        during, after = ([[("0" if n == 0 and char.isdigit() else char, cell) for char, cell in row]
-                          for n, row in enumerate(rows)]
-                         for rows in self.leaving(lambda screen: key_line(screen) == KEYS))
-        self.assertEqual(plain(after[self.keep]).rstrip(), KEYS)
-        lit, = (n for n, line in enumerate(after) if "›" in plain(line))
-        for n, (row, rested) in enumerate(zip(during, after)):
-            if n != lit:
-                with self.subTest(row=plain(rested).rstrip()):
-                    self.assertEqual(row, rested)
+        reads = []
+        for moment in (ASKED + LEAVES / 2, REST):
+            self.at(moment)
+            # the header's HH:MM is the wall's clock, which no motion clock holds
+            reads.append([[("0" if n == 0 and char.isdigit() else char, cell) for char, cell in row]
+                          for n, row in enumerate(settled(
+                              self.term, lambda screen: key_line(screen) == KEYS))])
+        during, after = reads
+        self.assertNotEqual(plain(after[self.keep]), plain(self.card[self.keep]))
+        for row, rested in zip(during, after):
+            with self.subTest(row=plain(rested).rstrip()):
+                self.assertEqual(row, rested)
 
     def test_on_the_card_the_answer_left_still_fades(self):
         self.term.keys("Down")

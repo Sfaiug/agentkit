@@ -335,8 +335,9 @@ class FlakyRerun(unittest.TestCase):
             'echo a >"$AK_FAILED"; exit 1; fi\ncp "$AK_ONLY" "$AK_RAN"; '
             'grep -qx b "$AK_ONLY" && { echo b >"$AK_FAILED"; exit 1; }')
         self.assertEqual((ok, handed), (False, [["a", "b"], ["a", "b"]]))
-        # Failed parts named in AK_NOT_THERE are left out, falling back to the whole set if none
-        # remain; any positive exit (128 included) after running every handed test still narrows.
+        # Failed parts named in AK_NOT_THERE are left out, of the re-run and of the flaky tests,
+        # falling back to the whole set if none remain; any positive exit (128 included) after
+        # running every handed test still narrows.
         for names, code, second in ((["a::gone"], 1, ["a", "b", "c"]), (["a::gone", "b"], 1, ["b"]),
                                     (["a::gone", "a::real"], 1, ["a::real"]),
                                     (["a::gone", "a::real", "b"], 1, ["a::real", "b"]),
@@ -344,12 +345,13 @@ class FlakyRerun(unittest.TestCase):
                                     (["a::gone", "a::gone#sub"], 1, ["a::gone#sub"]),
                                     (["a"], 128, ["a"])):
             with self.subTest(names=names, code=code):
-                ok, text, _, handed = run(
+                ok, text, flaky, handed = run(
                     f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch '
                     f'{q(str(seen))}; echo a::gone >"$AK_NOT_THERE"; printf "%s\\n" '
                     f'{" ".join(map(q, names))} >"$AK_FAILED"; exit {code}; fi',
                     only=("a", "b", "c"))
                 self.assertEqual((ok, handed), (True, [["a", "b", "c"], second]), text)
+                self.assertEqual(flaky, [name for name in names if name != "a::gone"], text)
 
 
 if __name__ == "__main__":
