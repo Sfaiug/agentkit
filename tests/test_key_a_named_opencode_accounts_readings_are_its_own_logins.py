@@ -45,9 +45,12 @@ case "$url" in */tokenPlan/usage) cat "$FAKE_USAGE_BODY"; printf '\\n200\\n';; *
 
 class NamedOpencodeReadings(unittest.TestCase):
     def setUp(self):
-        base = next((d for d in (os.environ.get("TMPDIR", ""), tempfile.gettempdir(), "/tmp", "/var/tmp", str(REPO))
-                     if d.startswith("/") and not {".", ".."}.intersection(d.split("/")) and all(32 <= ord(c) <= 126 and c != ":" for c in d) and os.path.isdir(d) and os.access(d, os.W_OK | os.X_OK)), None)
-        self.tmp = tempfile.TemporaryDirectory(prefix="ak-test-oc-read-", dir=base); self.addCleanup(self.tmp.cleanup)
+        for d in (os.environ.get("TMPDIR", ""), tempfile.gettempdir(), "/tmp", "/var/tmp", str(REPO)):
+            if d.startswith("/") and len(d) < 3500 and not {".", ".."}.intersection(d.split("/")) and all(32 <= ord(c) <= 126 and c != ":" for c in d):
+                try: self.tmp = tempfile.TemporaryDirectory(prefix="ak-test-oc-read-", dir=d); break
+                except OSError: pass
+        else: self.tmp = tempfile.TemporaryDirectory(prefix="ak-test-oc-read-")
+        self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name); self.home = self.root / "home"
         self.data, self.cfg_dir, self.bin = self.home / ".local/share/opencode", self.home / ".config/opencode", self.root / "bin"
         for d in (self.data, self.cfg_dir, self.bin): d.mkdir(parents=True)

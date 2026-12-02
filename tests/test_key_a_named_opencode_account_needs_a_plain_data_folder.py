@@ -24,12 +24,10 @@ if sys.argv[1:3] == ["auth", "list"]:
 
 def plain_tempdir(prefix):
     for d in (os.environ.get("TMPDIR", ""), tempfile.gettempdir(), "/tmp", "/var/tmp", str(REPO)):
-        if d.startswith("/") and not {".", ".."}.intersection(d.split("/")) and all(32 <= ord(c) <= 126 and c != ":" for c in d):
+        if d.startswith("/") and len(d) < 3500 and not {".", ".."}.intersection(d.split("/")) and all(32 <= ord(c) <= 126 and c != ":" for c in d):
             try: return tempfile.TemporaryDirectory(prefix=prefix, dir=d)
             except OSError: pass
     return tempfile.TemporaryDirectory(prefix=prefix)
-
-
 def snapshot(root):
     items = {}
     for cur, dirs, files in os.walk(root):
@@ -39,8 +37,6 @@ def snapshot(root):
                 ("link", st.st_mode, st.st_mtime_ns, os.readlink(p)) if p.is_symlink()
                 else (("dir", st.st_mode, st.st_mtime_ns) if p.is_dir() else ("file", st.st_mode, st.st_mtime_ns, p.read_bytes())))
     return items
-
-
 class NamedOpencodeAccountPlainDataFolder(unittest.TestCase):
     def setUp(self):
         self.tmp = plain_tempdir("ak-test-oc-path-"); self.addCleanup(self.tmp.cleanup)
