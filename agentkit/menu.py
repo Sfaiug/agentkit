@@ -3998,7 +3998,8 @@ def companies_body(makers, yours, off, at=None, column=0, moves=None):
         for number, (line, cells) in enumerate(parts):
             places[len(lines)] = (row, cells)
             # the space after a cell at the edge goes, styled as it is: drawn, it would wrap
-            line = terminal.columns(line, 1, room) if terminal.cells(line) > room else line.rstrip()
+            line = (re.sub(r".((?:\x1b\[[\d;]*m)*)$", r"\1", line) if terminal.cells(line) > room
+                    else line.rstrip())
             lines.append(terminal.highlight(line, not number, band=False) if row == at else line)
     places[len(lines)] = (ADD_COMPANY, [])
     lines.append(terminal.highlight("  + add a company") if at == ADD_COMPANY
