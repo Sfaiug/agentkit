@@ -1260,6 +1260,10 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     pending = lp.state.get("review_pending") or {}
     since = pending["since"] if "since" in pending else str(
         turns.review_turn(lp.dir("reviewer").parent, lp.review_sid) or "")
+    # the reviewer turns this review took from `free_dir`, kept as `since` is: each turn of it
+    # starts from the newest hand-in file among them, whatever its session.  A record holding
+    # `since` without them was begun before they were kept, and goes on as it began.
+    review_turns = pending.get("turns") if "since" in pending else []
     # the commit the last review judged (`delta_from`, written by every review) and its findings,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
@@ -1273,6 +1277,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     lp.state.update(verdict=None, review=None,
                     review_pending={"round": lp.rnd, "summary": summary, "since": since,
                                     "earlier": earlier, "failed": failed,
+                                    **({"turns": review_turns} if review_turns is not None else {}),
                                     **({"handed": True} if handed else {}),
                                     **({"passed_head_sha": passed_head} if passed_head else {})})
     if not record:
@@ -1512,6 +1517,10 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         else:
             # a conversation that cannot resume after all starts fresh on the whole change
             resume = {"previous": turns.review_turn(rd, lp.review_sid, since), "fresh_body": rbody_whole}
+        if review_turns is not None:
+            resume.update(previous=turns.latest_hand_in(rd, review_turns), carry_records=True)
+            review_turns.append(str(out.relative_to(rd)))
+            lp.save()
         why, ending = "died on API/transport errors", turns.Exhausted
         model = lp.reviewer     # a fallback below moves on from it before its tokens are read
         reviewed = config.model(lp.cfg, model)

@@ -834,9 +834,11 @@ class FollowupEvidence(unittest.TestCase):
                              before=before if before is not None else f"base {self.base}")
 
     def test_followup_only_reviews_replay_the_proof_and_accept_real_base_commits_or_quotes(self):
-        # three defects, one per form of --before: one defect handed in thrice is kept once
-        self.assertEqual(self.review(*(self.followup(before=before, what=f"old defect {n}") for n, before in
-                                     enumerate((self.base, f"base {self.base[:7]}: old defect", "old_bug = True")))),
+        # three defects, one per form of --before, each with its own proof: the same proof at the
+        # same site is handed in once (`hand_in.checked`)
+        self.assertEqual(self.review(*(self.followup(before=before, what=f"old defect {n}", command=f"{self.fails} {n}")
+                                       for n, before in enumerate((self.base, f"base {self.base[:7]}: old defect",
+                                                                    "old_bug = True")))),
                          "PASS")
         self.assertEqual(len(self.lp.state["followups"]), 3)
         self.assertEqual(self.lp.state["notes"], [])
@@ -855,7 +857,7 @@ class FollowupEvidence(unittest.TestCase):
         self.lp.state["base_sha"] = self.base
         run.git(self.wt, "checkout", "-q", "ak/fix-api")
         before = (ancestor, f"base {ancestor[:7]}: old defect", "old-base")
-        self.assertEqual(self.review(*(self.followup(before=text, what=f"old defect {n}")
+        self.assertEqual(self.review(*(self.followup(before=text, what=f"old defect {n}", command=f"{self.fails} {n}")
                                        for n, text in enumerate(before)),
                                      self.followup(before=self.head)), "PASS")
         self.assertEqual(len(self.lp.state["followups"]), len(before))
@@ -881,7 +883,8 @@ class FollowupEvidence(unittest.TestCase):
     def test_before_must_name_a_commit_in_base_history_or_a_quote_in_its_file(self):
         before = ("base deadbeef", f"base {self.head}", 'mode = "branch"',
                   "invented quote", "reviewer_only = True")
-        self.assertEqual(self.review(*(self.followup(before=text, site="api.py:1") for text in before),
+        self.assertEqual(self.review(*(self.followup(before=text, site="api.py:1", command=f"{self.fails} {n}")
+                                       for n, text in enumerate(before)),
                                      edits={"api.py": "reviewer_only = True\n"}), "PASS")
         self.assertEqual(self.lp.state["followups"], [])
         self.assertEqual(len(self.lp.state["notes"]), len(before))
