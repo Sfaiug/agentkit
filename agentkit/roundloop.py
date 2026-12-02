@@ -1264,9 +1264,9 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
     earlier = prompts.earlier_findings(lp)
-    # who could not finish this round's review, and whether a reviewer took it over from
-    # outside it (`staffing.replace_reviewer`), kept across parks as `since` is: none is
-    # asked again in this round, and a new round starts with nobody failed or handed
+    # who could not finish this round's review, and whether another reviewer took it over
+    # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
+    # this round, and a new round starts with nobody failed or handed
     this_round = pending.get("round") == lp.rnd
     failed = pending.get("failed", []) if this_round else []
     handed = this_round and pending.get("handed", False)
@@ -1415,6 +1415,13 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         writers = staffing.head_writers(lp.state)
         return [n for n in names if not any(staffing.same_model(lp.cfg, wrote, n) for wrote in writers)]
 
+    def replace_reviewer(reviewer):
+        """Put `reviewer` in place of the current one, saved with the handover marked."""
+        staffing.replace_reviewer(lp.state, reviewer)
+        lp.reviewer, lp.review_sid = lp.state["reviewer"], lp.state["review_session"]
+        lp.save()
+        return f"reviewer-{lp.reviewer}"
+
     # read as the review is entered, before the writer gives way below: a round begun on the
     # reviewer the launch named begins as on main, and one a handover picked in its place not
     named = lp.reviewer == (lp.state.get("launch_opts") or {}).get("--review")
@@ -1424,9 +1431,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         offered = independent(ready_reviewers())
         if offered:
             lp.log(f"reviewer {offered[0]} has room: {lp.reviewer} does not review its own work")
-            lp.reviewer, lp.review_sid = offered[0], None
-            name = f"reviewer-{lp.reviewer}"
-            lp.save()
+            name = replace_reviewer(offered[0])
 
     writers = staffing.review_writers(lp.state)
     if ((not this_round or "since" not in pending) and not named
@@ -1451,9 +1456,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             if lp.reviewer not in offered:
                 lp.log(f"reviewer {offered[0]} reviews this round: the pick left out "
                        f"{lp.reviewer}")
-                lp.reviewer, lp.review_sid = offered[0], None
-                name = f"reviewer-{lp.reviewer}"
-                lp.save()
+                name = replace_reviewer(offered[0])
 
     def fall_back(reason, out, allow_self=True, ending=turns.Exhausted):
         """The path a dry, twice-silent or twice-transient reviewer takes: next one, else Exhausted.
@@ -1477,11 +1480,10 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         if not offered:
             raise ending(f"reviewer {lp.reviewer} {reason} and no eligible reviewer is left "
                             f"to review; waiting for review. See {out}*/stderr.log")
-        lp.reviewer, lp.review_sid = offered[0], None
-        lp.save()
+        out_name = replace_reviewer(offered[0])
         transitions.review_providers(lp.cfg, exec_for_rule, lp.reviewer)
         lp.log(f"WARN reviewer fell back to {lp.reviewer}")
-        return f"reviewer-{lp.reviewer}"
+        return out_name
     # Earlier finding replays have finished cleaning the run's scope before this check starts.
     proof = start_check() if start_check else None
     ask = None      # where the answer that gave no verdict is, for the call asking once more
