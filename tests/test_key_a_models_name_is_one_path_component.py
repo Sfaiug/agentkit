@@ -4,7 +4,8 @@ A turn's folder carries its model's name (`reviewer-<model>`), and turns.py read
 as one component of its round: `reviewer-lab/beta` would sit inside `reviewer-lab`, and no path
 holds a NUL.  A command reading the config refuses such a name, exit 2 and one line naming it,
 before the config offers its table, and takes a name holding neither.  Black-box: the program
-`AK_BIN` names runs from outside through tests/fixtures/akbin.py.
+`AK_BIN` names runs from outside through tests/fixtures/akbin.py, on the board fixture, so no
+board is asked over the network.
 """
 
 import json
@@ -14,6 +15,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home  # noqa: E402
+from fixtures.akboards import ENV, boards  # noqa: E402
 
 ACME = '[providers.acme]\nmode = "subscription"\n'
 BETA = ('[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "acme"\n\n'
@@ -25,6 +27,7 @@ class OnePathComponent(unittest.TestCase):
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
+        cls.home.write(".agentkit/state/boards.json", boards())
         cls.config = cls.home.path / ".agentkit" / "config.toml"
 
     def models(self, name, provider="acme", beside=BETA):
@@ -33,7 +36,7 @@ class OnePathComponent(unittest.TestCase):
         self.config.write_text(
             f'{beside}\n[models.{json.dumps(name)}]\nharness = "claude"\nmodel = "beta"\n'
             f'effort = "high"\nprovider = "{provider}"\n')
-        return self.home.ak("models", "--json")
+        return self.home.ak("models", "--json", env=ENV)
 
     def test_a_name_holding_a_slash_or_a_nul_is_refused_in_one_line_naming_it(self):
         # zeta has no table: the name is refused before an add offers it, the last case with
