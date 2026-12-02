@@ -822,8 +822,8 @@ cat "$dir/bridge-eval"
 
     # --- accounts ------------------------------------------------------------
     def test_a_named_account_is_refused_by_every_other_verb(self):
-        # Only login, logout, auth and forget act in an account's database; every other verb
-        # for `second` refuses it in one line, and neither opencode nor the usual key is asked.
+        # Only login, logout, auth, forget, usage and models act in an account's database;
+        # every other verb for `second` refuses it in one line without calling opencode.
         self.write_config("tp-dummy")
         named = {"AGENTKIT_ACCOUNT": "second", "STUB_ARGV_LOG": str(self.argv_log)}
         out = self.root / "out"
@@ -831,19 +831,12 @@ cat "$dir/bridge-eval"
         prompt.write_text("say hello\n")
         for args in (("run", "mimo/mimo-v2.6-pro", "high", str(self.root), str(prompt), str(out)),
                      ("interactive", "mimo/mimo-v2.6-pro", "high"), ("variants", "mimo/mimo-v2.6-pro"),
-                     ("usage",), ("install",), ("lend", str(self.root / "lent")),
-                     ("hooks",), ("models",), ("providers",)):
+                     ("install",), ("lend", str(self.root / "lent")),
+                     ("hooks",), ("providers",)):
             with self.subTest(args=args):
                 proc = self.adapter(*args, env=named, stdin=subprocess.DEVNULL)
                 said = (proc.stdout + proc.stderr).splitlines()
-                self.assertEqual(len(said), 1, said)
-                if args == ("usage",):   # a failed probe, in the shape every probe answers
-                    self.assertEqual(proc.returncode, 0)
-                    answer = json.loads(said[0])
-                    self.assertEqual((answer["provider"], answer["meters"]), ("mimo", []))
-                    said = [answer["error"]]
-                else:
-                    self.assertEqual(proc.returncode, 1)
+                self.assertEqual((proc.returncode, len(said)), (1, 1), said)
                 self.assertIn("account second refused", said[0])
         self.assertFalse(self.argv_log.exists())
         self.assertFalse(out.exists())
@@ -853,7 +846,7 @@ cat "$dir/bridge-eval"
         unnamed = {k: v for k, v in {**self.env, **named}.items() if k != "AGENTKIT_PROVIDER"}
         proc = subprocess.run([ADAPTER, "usage"], capture_output=True, text=True, env=unnamed)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("account second refused", json.loads(proc.stdout)["error"])
+        self.assertIn("no provider named", json.loads(proc.stdout)["error"])
         # `default` is the empty name, and the usual login is today's
         proc = self.adapter("auth", env={"AGENTKIT_ACCOUNT": ""})
         self.assertEqual(proc.returncode, 0, proc.stderr)
