@@ -6398,14 +6398,14 @@ def dismiss(session, harness):
     with notify.session_lock(session["name"]):
         if not send(seen):
             return False
-        # A dismissed dialog can draw another answerable rule in its place: Codex 0.172.0
+        # A dismissed dialog can draw another answerable rule in its place: a 0.172.0 harness
         # refused at a workspace spend cap draws `Request increase?`, then `Approaching rate
         # limits` (`asking.limit`) on its Escape.  Measured on 2ddb06785, 1 Dec 2026 (real
-        # Codex 0.172.0 seat, two logins, loopback spend-cap refusal, no rig tick; times from
-        # prompt): dialog at 1.1 s, Escape at 2.35 s, chooser at 2.42 s, `needs you` at 7.55 s
-        # after DISMISS_WAIT, tick's Escape at 7.70 s, login parked at 8.29 s; answering the
-        # chooser here: dialog at 2.05 s, Escape at 2.85 s, chooser's Escape at 3.39 s, gone
-        # at 3.46 s, `needs you` never published, seat moved at 6.0 s.  The owner, 19 Nov 2026:
+        # 0.172.0 seat, two logins, loopback spend-cap refusal, no rig tick; times from prompt):
+        # dialog at 1.1 s, Escape at 2.35 s, chooser at 2.42 s, `needs you` at 7.55 s after
+        # DISMISS_WAIT, tick's Escape at 7.70 s, login parked at 8.29 s; answering it here:
+        # dialog at 2.05 s, Escape at 2.85 s, chooser's Escape at 3.39 s, gone at 3.46 s,
+        # `needs you` never published, seat moved at 6.0 s.  The owner, 19 Nov 2026:
         # "seems like a bug in ak, where this shows needs you even through its just asking what
         # I want to do. Should always pick stop and wait for limit to reset" and "Obvisouly the
         # account should switch if another has usage remaining. This should happen as fast as
