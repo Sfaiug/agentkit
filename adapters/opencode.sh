@@ -70,6 +70,13 @@ if [ -n "$ACCOUNT" ]; then
     login|logout|auth|forget|usage|models) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
     *) refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage and models take an account" ;;
   esac
+else
+  # A seat on a named account runs with OPENCODE_DB in its environment, and every command it
+  # starts inherits it; for the usual login, drop any inherited OPENCODE_DB so OpenCode reads its
+  # default database rather than an account's ("Build it", owner, 30 Nov 2026; "Obvisouly the
+  # account should switch if another has usage remaining. This should happen as fast as
+  # possible.", 19 Nov 2026; "All should work the same way with ak.", 26 Nov 2026).
+  unset OPENCODE_DB
 fi
 # bash's `command -v` and `type -P` fall back to a non-executable file on PATH when none can run
 program() { [ -x "$(type -P "$1")" ]; }
@@ -394,8 +401,8 @@ interactive)
       rm -f -- "$tmp" 2>/dev/null || true
     fi
   done
-  # The pane does not inherit the adapter's fallback PATH.
-  printf 'python3 %q --harness opencode -- env OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto%s\n' \
+  # The pane does not inherit the adapter's fallback PATH, and may inherit a named account's OPENCODE_DB.
+  printf 'python3 %q --harness opencode -- env -u OPENCODE_DB OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto%s\n' \
       "$REPO/tools/idle-compact.py" "$OWN_RULES_OFF" "$rules" "'${binary//$sq/$sq\\$sq$sq}'" "$resume" "$first" ;;
 variants)
   [ $# -ge 1 ] || { echo "opencode.sh variants needs <model>" >&2; exit 2; }
