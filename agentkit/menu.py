@@ -5183,14 +5183,22 @@ def sign_in(cfg, keyboard, picked):
     """`picked`'s login, its subscription as (provider, account, label), made afresh on the
     terminal, its `→ log in again` (`subscription_acts`): its harness's `login again`
     (`logins.harness`), and the menu back as soon as that ends, one that failed once what it
-    said has been read.  One that finished is asked its end at once (`logins.renewed`), so the
-    menu comes back with its meter grey.  What to say under the screen, or ""."""
+    said has been read.  One that finished is asked its end at once (_renewed), so the menu
+    comes back with its meter grey.  What to say under the screen, or ""."""
     provider, account, label = picked
     if _adapter_verbs(keyboard, logins.harness(cfg, provider), ("login again",), label, account,
                       provider):
         return f"{label}'s sign-in did not finish"
-    logins.renewed(cfg, provider, account or config.DEFAULT_ACCOUNT)
+    _renewed(cfg, provider, account or config.DEFAULT_ACCOUNT, label)
     return ""
+
+
+def _renewed(cfg, provider, account, label):
+    """`provider`'s `account` login, read `label`, just made or made again in ak, asked its end
+    (logins.renewed) under a wait no key leaves (waited): the page drawn before the answer would
+    have no owner or plan for its line."""
+    waited(lambda: logins.renewed(cfg, provider, account), f"config · {label}",
+           doing=f"asking {label}'s login", back=False)
 
 
 def _add_subscription(cfg, keyboard, provider, listed, picked):
@@ -5324,8 +5332,8 @@ def config_remove_provider(cfg, picked):
     config.remove_provider takes a provider's table, its models and their places in
     [defaults], and with its table goes its meter; a subscription leaves only the provider's
     `accounts`.  Once saved, the subscription that went is signed out on this machine
-    (_signed_out).  The last provider is refused without asking.  What to say under the
-    screen, or "".
+    (_signed_out) under a wait no key leaves (waited).  The last provider is refused without
+    asking.  What to say under the screen, or "".
     """
     (name, account, label), title = picked, f"config · {picked[2]}"
     # a provider listing no subscription has its usual login alone
@@ -5351,8 +5359,9 @@ def config_remove_provider(cfg, picked):
             cfg["providers"][name]["accounts"].remove(account)
     except (config.Error, OSError) as exc:
         return str(exc)
-    # no `waited`: its Esc would drop what a sign-out that failed says
-    return _saved(cfg, cfg, before) or _signed_out(harness, name, account, label)
+    # no key leaves it: its Esc would drop what a sign-out that failed says
+    return _saved(cfg, cfg, before) or waited(lambda: _signed_out(harness, name, account, label),
+                                              title, doing=f"signing out {label}", back=False)
 
 
 def _signed_out(harness, provider, account, label):
@@ -5444,7 +5453,7 @@ def config_subscriptions(cfg, keyboard, number=None):
     under its meter on the ak screen gives them (`fitting`), then a line: whose login it is and
     its plan (login_notes; one ending as ending_note says it, amber), resets with no room beside
     its meter, then its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
-    running one, the key line naming it.  One an act adds is asked whose it is (logins.renewed),
+    running one, the key line naming it.  One an act adds is asked whose it is (_renewed),
     then pointed at.  It comes up as `c` does as it opens, and the pointed row's lines come up
     under it as the line under the menu's highlighted row does; back from an act after which a
     login listed before it is listed no more, it comes up anew on a fresh clock; back from any
@@ -5631,10 +5640,11 @@ def _subscriptions(cfg, keyboard, whose):
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
             said = (acts[on]() if here[0] == "sub"
                     else config_add_provider(cfg, keyboard)) or ""
-            after = signed(usage_rows(cfg))
+            rows = usage_rows(cfg)
+            after = signed(rows)
             added = [number for number, login in enumerate(after, 1) if login not in before]
             for number in added:      # whose login it is, for its line, then coming up on draw
-                logins.renewed(cfg, *after[number - 1])
+                _renewed(cfg, *after[number - 1], rows[number - 1][1])
                 clock.touch(("added", after[number - 1]))
             if added:
                 here = ("sub", added[0])

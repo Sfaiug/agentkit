@@ -109,10 +109,10 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{term.screen(colours=True)!r}")
             time.sleep(0.05)
 
-    def assert_waiting(self, screen, head):
+    def assert_waiting(self, screen, head, doing=DOING):
         shown = lines(screen)
         self.assertRegex(shown[0], rf"^{re.escape(head)} +\d\d:\d\d$")
-        self.assertTrue(any(DOING in line for line in shown[2:]), screen)
+        self.assertTrue(any(doing in line for line in shown[2:]), screen)
         self.assertNotIn("esc back", screen)
 
     def verify_page(self, open_page, head, ready, dropped):
