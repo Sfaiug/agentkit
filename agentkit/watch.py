@@ -3284,9 +3284,25 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
                     and (found.get("state") != "at_prompt" or not found.get("authority"))):
                 return
             line, outcome, _ = _turn_failure(looked_harness, name, looked_pane, recorded=said)
+            if outcome not in (SPENT, LIMITED):
+                return
             refused = seat_read(name).get("usage_refusal")
-            ask_pass = outcome in (SPENT, LIMITED) and not (
-                isinstance(refused, dict) and refused.get("line") == line and refused.get("handled"))
+            # A provider refuses every spent login in the same words where it names no time, so
+            # the handled line holds the look back only while no prompt has gone in after its
+            # `at`; the pass it asks for (`seat_account`) decides.  Measured on the installed ak,
+            # 1 Dec 2026, a real 0.172.0 seat on three logins, a loopback server refusing the
+            # first two in the same words: the seat moved to the second, ak typed the continue
+            # line (stamped as a prompt), the second login refused it, and the look read the
+            # refusal and asked nothing (a tick ran only because the harness then drew its limit
+            # chooser and the look that put it away started one; without that, cron's next tick,
+            # up to three minutes later).  The owner, 19 Nov 2026: "Obvisouly the account should
+            # switch if another has usage remaining. This should happen as fast as possible.";
+            # of every harness, 26 Nov 2026: "All should work the same way with ak."
+            handled = (isinstance(refused, dict) and refused.get("line") == line
+                       and refused.get("handled"))
+            handled_at = _stamp(refused.get("at")) if handled else None
+            ask_pass = not handled or (
+                handled_at is not None and prompted_at(name) > max(handled_at, 0))
 
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
                             on_look=check_refusal if harness and not failed and not asked else None,
