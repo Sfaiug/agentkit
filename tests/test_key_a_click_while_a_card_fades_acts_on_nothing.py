@@ -32,8 +32,9 @@ GONE = PICKED + LEAVES + 0.05       # past the card's fade
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class AClickWhileACardFadesActsOnNothing(unittest.TestCase):
-    to, removing, gone = (login.ARemovedLoginFadesOut.to, login.ARemovedLoginFadesOut.removing,
-                          login.ARemovedLoginFadesOut.gone)
+    to, on_card, removing, gone = (
+        login.ARemovedLoginFadesOut.to, login.ARemovedLoginFadesOut.on_card,
+        login.ARemovedLoginFadesOut.removing, login.ARemovedLoginFadesOut.gone)
     at, updates = seats.ARemovedPastSessionFadesOut.at, seats.ARemovedPastSessionFadesOut.updates
 
     def click(self, column, row):
@@ -76,6 +77,8 @@ class AClickWhileACardFadesActsOnNothing(unittest.TestCase):
         keep = next(n for n, line in enumerate(before) if "✓ Keep" in plain(line))
         self.click_while_fading(ASKED, plain(before[keep]).index("✓") + 1, keep + 1)
         self.at(GONE)
+        self.term.wait(lambda screen: "+ add a subscription" in screen or "⏎ add" in screen)
+        self.at(GONE + 1.0)             # past the Subscriptions page's rise back up
         shown = self.term.wait(lambda screen: self.gone(screen)
                                or "add a subscription" in title(screen))
         self.assertEqual(title(shown), PAGE)
