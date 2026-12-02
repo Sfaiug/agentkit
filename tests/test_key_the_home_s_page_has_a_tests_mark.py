@@ -79,7 +79,7 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
         self.term.keys("Space")
         self.on_row("builds and reviews ○ off")
         self.assertEqual(akconfig.read(self.home)["work"], [])
-        self.term.keys("Down", "Enter")
+        self.term.keys("Down", "Space")
         self.on_row("tests ● on")
         self.assertEqual(akconfig.read(self.home)["work"], ["tests"])
         self.term.keys("Escape")
