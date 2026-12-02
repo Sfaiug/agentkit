@@ -7647,6 +7647,35 @@ def resume_waiting_login(dry_run=False, log=print, now=None):
                 pass
 
 
+def _continue_with(cfg, providers, state, own, *roles):
+    """(role, lists) run `state` may resume on, in turn: its own (None, {}), then each of
+    `roles` alone, once in the run's life, rebound to the continue-with marks of the seat it was
+    launched from, or of [defaults] for a run of none, as they stand now, less the role's own
+    (`own`) and any the config no longer offers.  The other role's list is written as its own,
+    so reviewers that followed the builders stay those they were.  A role none of whose own a
+    launch would staff it from (`staffing.pair_refusal`'s rule: off, barred, gone, or none
+    marked, as reviewers of a run reviewing nothing) waits on no usage, so has nothing to
+    continue from; a seat with no record, or one that will not read, nothing to continue with."""
+    yield None, {}
+    if state.get("job_id"):
+        return  # its job holds its task for usage (job.py) and settles its run, as ever
+    continued = state.get("continued") or []
+    try:
+        seat = transitions.launched_session(state)
+        held = (config.load_session(cfg, seat, required=False) or {}) if seat else cfg["defaults"]
+    except config.Error:
+        return
+    offered = config.offered(cfg)
+    table = held.get("continue_with") or {}
+    for role in roles:
+        marks = [name for name in table.get(role, ()) if name in offered and name not in own[role]]
+        waits = any(name in offered and not usage.unready(cfg, name, providers)
+                    and not (role == "reviewers" and staffing.barred_reviewer(cfg, name))
+                    for name in own[role])
+        if waits and marks and role not in continued:
+            yield role, {**own, role: marks, "continued": [*continued, role]}
+
+
 def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=print,
                      now=None):
     """Resume `exhausted` runs whose window refilled or whose reviewer is back, silently.
@@ -7655,9 +7684,10 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
     already read: a run whose worktree is gone is left for an explicit resume, with a
     WARN, however dry every provider is; a run whose worktree still exists is resumed
     when the resume's own pick finds a worker that can execute again, or, off a dead
-    reviewer, when an eligible reviewer can review again.  The resume is the one the command runs
-    (`ak run resume <id> --bg`, detached, never waited on), handing over to that
-    worker when the saved executor is still dry.  One log line per resume:
+    reviewer, when an eligible reviewer can review again -- where none of its own can, on its
+    role's continue-with marks where one of those can (`_continue_with`).  The resume is the
+    one the command runs (`ak run resume <id> --bg`, detached, never waited on), handing over
+    to that worker when the saved executor is still dry.  One log line per resume:
     `resumed <id>: <provider> window refilled`.  Retry metadata goes on disk before
     the child owns the run, so a start that fails is retried on a later tick -- at
     most once per RESUME_EVERY per run, as a WARN -- and a run whose resume never
@@ -7725,35 +7755,58 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
                             f"{wt or '(none)'} is gone; leaving it for an explicit resume")
                     continue
                 saved = state.get("executor")
+                bound, review_bound = config.role_groups(
+                    cfg, staffing.run_workers(cfg, state), state.get("reviewers"))
+                bound = bound if bound is not None else workers
+                review_bound = review_bound if review_bound is not None else bound
+                own = {"workers": bound, "reviewers": review_bound}
                 if not staffing.resume_needs_executor(state):
                     if (transport and isinstance(last, (int, float)) and not isinstance(last, bool)
                             and 0 <= now - last < transitions.ERROR_RETRY_CAP):
                         continue  # re-resumed within the hour: a dead reviewer gets an
                         # hour like an error, not a reviewer turn every ten minutes
-                    bound, review_bound = config.role_groups(
-                        cfg, staffing.run_workers(cfg, state), state.get("reviewers"))
-                    bound = bound if bound is not None else workers
-                    review_bound = review_bound if review_bound is not None else bound
-                    reviewers = staffing.reviewable_models(
-                        cfg, providers, review_bound, now, executor=saved,
-                        writers=staffing.review_writers(state))
-                    if not reviewers:
+                    for role, moved in _continue_with(cfg, providers, state, own, "reviewers"):
+                        reviewers = staffing.reviewable_models(
+                            cfg, providers, {**own, **moved}["reviewers"], now, executor=saved,
+                            writers=staffing.review_writers(state))
+                        if reviewers:
+                            break
+                    else:
                         continue
                     chosen, reviewer = saved, None
                     why = f"reviewer {reviewers[0][0]} eligible again"
                 else:
-                    try:
-                        chosen, reviewer = staffing.resume_models(
-                            cfg, providers, state, skipped.append, workers=workers,
-                            skip=staffing.refusal_backoff(state, now))
-                    except turns.QuotaDry:
+                    backoff = staffing.refusal_backoff(state, now)
+                    for role, moved in _continue_with(cfg, providers, state, own,
+                                                     "workers", "reviewers"):
+                        try:
+                            # a saved builder the rebound builders leave out is none to keep
+                            chosen, reviewer = staffing.resume_models(
+                                cfg, providers, {**state, **moved}, skipped.append,
+                                workers=workers,
+                                skip=(*backoff, saved) if role == "workers" else backoff)
+                            break
+                        except turns.QuotaDry:
+                            pass
+                    else:
                         continue
                     why = f"{config.model(cfg, chosen)['provider']} window refilled"
+                if role:
+                    why = (f"{role} continue with {', '.join(moved[role])}: none of "
+                           f"{', '.join(own[role])} can run now")
                 if dry_run:
                     log(f"would resume {run_dir.name}: {why}")
                     continue
                 for line in skipped:
                     _note_run(run_dir, line)
+                if role:
+                    # The owner, 1 Dec 2026, of the model marks of every role: "I want the
+                    # following main models, but if out of usage, then continue with the
+                    # following model/s".  Rebound here alone, so every later pick reads the
+                    # run's one list as ever: it stays on them to its end, and a later wait
+                    # waits on them as on its own.
+                    _note_run(run_dir, why)
+                    state.update(moved)
                 if chosen != saved:
                     state.setdefault("executor_history", []).append(
                         {"at": now, "from": saved, "to": chosen, "reason": "dry"})

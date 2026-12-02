@@ -796,6 +796,8 @@ def load():
                 or len(set(reviewers)) != len(reviewers)):
             raise Error(f"{path}: [defaults].reviewers must list distinct model names "
                         f"(got {reviewers!r})")
+    if "continue_with" in defaults:
+        _check_continue_with(f"{path}: [defaults].continue_with", defaults["continue_with"])
     # [defaults] may name a model removed since by hand: passed over here, as a default nobody
     # named is, and the first model takes a place it empties, so a seat can still start with
     # Enter.
@@ -1912,6 +1914,17 @@ def check_stop_owner(owner):
             raise Error(f"owned by seat {owner}; a seat stops only its own runs")
 
 
+def _check_continue_with(where, table):
+    """Refuse a `continue_with` that is not a table of lists of distinct model names, as
+    `workers` is refused: what each role continues with once out of usage
+    (`watch._continue_with`), which passes over a name the config no longer offers.  No value
+    is printed: a huge int has no repr."""
+    if not isinstance(table, dict) or any(
+            not isinstance(names, list) or any(not isinstance(name, str) for name in names)
+            or len(set(names)) != len(names) for names in table.values()):
+        raise Error(f"{where} must be a table of lists of distinct model names")
+
+
 def _validate_session(cfg, name, data, prune=False):
     if not isinstance(data, dict):
         raise Error(f"{session_path(name)}: expected a JSON object")
@@ -1952,6 +1965,8 @@ def _validate_session(cfg, name, data, prune=False):
         if len(set(listed)) != len(listed):
             raise Error(f"{session_path(name)}: {role} contains duplicates")
         groups[role] = listed
+    if "continue_with" in data:
+        _check_continue_with(f"{session_path(name)}: continue_with", data["continue_with"])
     if prune:
         if left:
             normalized = {"orchestrator": orchestrator, **groups}
