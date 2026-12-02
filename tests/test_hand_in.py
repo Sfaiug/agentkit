@@ -488,8 +488,10 @@ sys.exit(row.get("code", 0))
         for name in ("reviewer", "reviewer-retry9", "reviewer-retry10", "reviewer-spark"):
             (rd / name).mkdir(parents=True)
             hand_in.start(rd / name, self.workspace)
-        (rd / "reviewer-spark" / hand_in.FILE).write_text('{"kind":"turn"}\n{"kind":')
-        self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-retry10")
+        # a line cut short, a header no call can continue from, a line nested past the parser
+        for unreadable in ('{"kind":"turn"}\n{"kind":', '{"kind":"turn","findings":null}\n', "[" * 100000):
+            (rd / "reviewer-spark" / hand_in.FILE).write_text(unreadable)
+            self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-retry10")
         (rd / "reviewer" / f"{hand_in.STAGING}cut").write_text("Usage limit reached\n")
         self.assertEqual(turns.harness_said(rd / "reviewer", "", "claude"), "")
 
