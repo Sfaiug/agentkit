@@ -5657,18 +5657,23 @@ def opened_line(told, texts, on, room):
                    if texts[index] == on), line), cells) for line, cells in lines]
 
 
+# Each mark a page's value may lead with, as UTF-8 draws it and as ASCII does.
+MARKS = {*motion.HALF, "#", "-", "*", "."}
+
+
 def page_body(rows, at=None, moves=None):
     """The lines of a page `c` opens and the row each is, {line: (row, cells)}: of `rows`,
     (row, label, value) each, its label and then its value, lined up past the widest label
-    beside a value as `c`'s own rows are, or with no label a choice of a list opened under the
-    row above it, indented as `add a subscription`'s are.  A value is
+    beside a value as `c`'s own rows are, or with no label indented under the row above it, as
+    a choice of a list opened there is and `add a subscription`'s are.  A value is
     text, or parts: (text, kind) each -- or (text, kind, cell), its columns one of the line's
     cells, as matrix_key reads them -- a space apart, or a list of (text, kind) kept whole as one
     unit with a two-space gutter after it, wrapped at a word under itself as `c`'s
     own values are, never cut: one with a word too wide beside its label folds under it,
     indented as a choice, and so does one with a cell, kept whole, as `◂ 300 ▸` steps; `at` is
     the row lit, on the selection unless its cell is what is lit, and `moves` is handed each
-    mark leading a value (`■`, `□`, `●`, `○`) as config_body hands its own."""
+    mark leading a value (`■`, `□`, `●`, `○`) as config_body hands its own; the words after a
+    mark leading a value (MARKS) wrap beside it, never leaving it alone on its line."""
     room = terminal.layout_width()
     # a label may be a name read from a file, a provider's or a plan kept, holding a line break;
     # its spacing kept, as two names may differ only in it
@@ -5683,6 +5688,9 @@ def page_body(rows, at=None, moves=None):
         # the room beside the padded label, none or less where the widest label fills the line
         left, wrapped, used = room - terminal.cells(lead), [[]], 0
         parts, folded = [(value, None)] if isinstance(value, str) else value, False
+        mark = (value[0] if not isinstance(value, str) and value
+                and isinstance(value[0], tuple) and value[0][0] in MARKS else None)
+        hang = terminal.cells(mark[0]) + 1 if mark else 0       # its width, and the space after
         # what never parts across lines: each word, a mark-and-word list, and a value with a cell
         # whole, so an arrow stays beside what it steps
         celled = any(isinstance(part, tuple) and len(part) > 2 for part in parts)
@@ -5692,7 +5700,7 @@ def page_body(rows, at=None, moves=None):
                  else [word for part in parts for word in (
                      ["".join(text for text, _ in part)] if isinstance(part, list)
                      else part[0].split())])
-        if label is not None and any(terminal.cells(word) > left for word in whole):
+        if label is not None and any(terminal.cells(word) > left - hang for word in whole):
             # too wide beside the label: the value folds under it, never cut in a word, and so
             # does a label too wide for its line, wrapped at its words
             for number, part in enumerate(terminal.wrap(label, room - 2, spaced=True)):
@@ -5700,10 +5708,12 @@ def page_body(rows, at=None, moves=None):
                 lines.append(terminal.highlight(f"  {part}", number == 0, band=not celled)
                              if row == at else f"  {part}")
             lead, left, folded = "    ", max(1, room - 4), True
-        if (moves is not None and not isinstance(value, str) and value
-                and isinstance(value[0], tuple) and value[0][0] in motion.HALF):
-            moves.append((len(lines), ("mark", row), value[0][0], motion.toggled(
-                value[0][0], 3, value[0][1], row == at, terminal.cells(lead))))
+        if mark and mark[0] in motion.HALF and moves is not None:
+            moves.append((len(lines), ("mark", row), mark[0], motion.toggled(
+                mark[0], 3, mark[1], row == at, terminal.cells(lead))))
+        if mark:                      # the lead's: its words hang beside it
+            lead += (terminal.styled(*mark) if mark[1] else mark[0]) + " "
+            left, parts = left - hang, parts[1:]
         indent, gap = terminal.cells(lead), 0
         for part in parts:
             if isinstance(part, list):
@@ -5767,10 +5777,14 @@ def config_page(name, page, move=True, ask=None):
     blinking after a pick that said and drew nothing, unless it was the one marked in a list of
     a single pick; or an act's word,
     Enter or a click calling `pick()`, "" doing nothing.  Esc closes the list.  What a call
-    returns is said under the rows, over the note, until the next key.
-    With `ask`, (question, meaning, answer), the page comes up with the one card asking it
-    (terminal.confirm, `asking`), its lines above the rows that fit whole under them, which
-    nothing pages while it asks, and closes on its answer: whether `answer` was picked."""
+    returns is said under the rows, over the note, until the next key.  A row with no label is
+    drawn indented under the one above (page_body).
+    With `ask`, (word, card) -- `word()` Enter's word, None where Enter asks nothing, and
+    `card()` the (question, meaning, answer) of the one card (terminal.confirm, `asking`), read
+    each time it asks -- the page comes up with the card, its lines above the rows that fit
+    whole under them, which nothing pages while it asks, and Enter on a row of no Enter of its
+    own asks it again; it closes on `answer` picked, returning True, once `card()` read again
+    reads as the card answered, else asks it again as it reads now."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
     rows, listed = [], []              # the page and open list's choices, as last asked
     clock = motion.Clock(page=True)   # it comes up as `c` does, and its marks move as `c`'s
@@ -5814,8 +5828,15 @@ def config_page(name, page, move=True, ask=None):
         if (fit := max(0, page_room(under, keys, card))) < room:    # a row not whole: none of it
             room = min(line for line, (row, _) in places.items() if row == places[fit][0])
         return framed(clock, title, [*card, *body[:room], *under], 0, card, keys)
-    if ask:
-        return asking(clock, around)(*ask)
+    def answered():                   # what changed while it was up is never answered unread
+        card = ask[1]()
+        while asking(clock, around)(*card):
+            card, was = ask[1](), card
+            if card == was:
+                return True
+        return False
+    if ask and answered():
+        return True
     while True:
         was = who(rows)[here[1]] if rows else None
         rows, note = page()
@@ -5835,7 +5856,7 @@ def config_page(name, page, move=True, ask=None):
             drawn[opened[0] + 1:opened[0] + 1] = [(("row", opened[0], number), None, value)
                                                   for number, (value, _, _) in enumerate(listed)]
         # with a list open its choices are what the keys move through, else the rows
-        ids = [row for row, label, _ in drawn if (label is None) == bool(opened)]
+        ids = [row for row, _, _ in drawn if (len(row) == 3) == bool(opened)]
         moves = []
         body, places = page_body(drawn, None if terminal.away() else here, moves)
         # an open list comes up under its row as the line under the menu's highlighted row does
@@ -5852,7 +5873,7 @@ def config_page(name, page, move=True, ask=None):
                       for number in range(len(under)))
         body, pointed = [*body, *under], here[1]
         space, enter = does(here)
-        keys = terminal.keys("esc back", space=space, enter=enter, move=move)
+        keys = terminal.keys("esc back", space=space, enter=enter or ask and ask[0](), move=move)
         below = note_lines("\n".join(filter(None, (said, note))))
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below)
@@ -5866,6 +5887,9 @@ def config_page(name, page, move=True, ask=None):
             if not opened:
                 return
             here, opened = ("row", opened[0]), None
+        elif act == "enter" and not enter and ask and ask[0]():     # the page's own question
+            if answered():
+                return True
         elif (act in ("left", "right") and len(here) == 2 and kind(rows[here[1]][2]) == "step"
               and not terminal.unseen()):      # unseen, it only brings the highlight back
             _, near, take = rows[here[1]][2]
@@ -6966,12 +6990,13 @@ def defaults_saved(cfg, selected, changed, before):
 def apply_defaults(cfg, back, clock=None):
     """`a` on a fresh window's `c`: every listed seat with a record but the weekly audit's takes
     [defaults]'s executors and reviewers and the entries' efforts for the models it then runs,
-    once `Apply` is picked on the card asked over a page of them (config_page), which names each
-    seat that restarts; one not running [defaults]'s orchestrator at its entry's effort then moves
-    to it at that effort (orch.switch_orchestrator), the only way a seat's orchestrator effort
-    changes, so a move refused or failed leaves its record on the one its harness runs, its
-    other changes kept.  Listed: it has a row on the main screen, gone from tmux
-    too.  Each one's bar names what it took at once (handback.redress_seat).  Before each is
+    each ticked on a page of them (config_page) once `Apply` is picked on the card asked over
+    it, which names each ticked seat that restarts; one not running [defaults]'s orchestrator
+    at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
+    way a seat's orchestrator effort changes, so a move refused or failed leaves its record on
+    the one its harness runs, its other changes kept.  Listed: it has a row on the main
+    screen, gone from tmux too.  Each one's bar names what it took at once
+    (handback.redress_seat).  Before each is
     changed, `back()` having drawn `c` again, its header counts it and the rule fills by those
     done (terminal.counting), and once the count has gone through the last session, `clock`
     sweeps the header's rule once (motion.Clock.sweep).  config.toml is not written.  What to
@@ -6980,34 +7005,70 @@ def apply_defaults(cfg, back, clock=None):
     from . import audit     # here, not at the top: audit imports this module
     defaults, records = cfg["defaults"], config.session_records()
     skip = config.resolve_session(audit.NAME)
-    seats = {s["name"]: records[s["name"]] for s in orch.listing(reconcile=False)
-             if not s.get("closed") and s["name"] in records and s["name"] != skip}
+    seats = [s["name"] for s in orch.listing(reconcile=False)
+             if not s.get("closed") and s["name"] in records and s["name"] != skip]
     if not seats:
         return {"no session to apply them to": []}
     lead = defaults["orchestrator"]
     effort = config.efforts_of(cfg["models"][lead])["effort"]
-    moving = [name for name, record in seats.items() if record.get("orchestrator") != lead
-              or config.at_efforts(cfg, record)["models"][lead]["effort"] != effort]
-    restarts = [name for name in moving if not orch.switch_lines(cfg, name, lead, effort)]
-    means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
-             f"{config.model_name(cfg, lead)} at {effort}." if restarts
-             else "No session restarts.")
 
     def sessions(names):
         return f"{len(names)} session{'s' * (len(names) > 1)}"
     # The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions
-    # except certain ones": each seat under the orchestrator it runs now, None where its record
-    # reads none, named as the main screen names it
-    by = {}
+    # except certain ones", for when "I have no usage remaining for one provider, but other
+    # providers are still running with usage in sessions, I want to keep them the same, but
+    # change the others."  Of two designs they picked every session ticked as the page opens,
+    # grouped by the model it runs now, the ones to keep unticked: each seat under the
+    # orchestrator its selection names, `-` where its record reads none, named as the main
+    # screen names it; a model's line ticked while its every seat is, Space there unticking
+    # them all, else ticking them all.
+    kept, by = set(), {}          # the seats unticked; {orchestrator: its seats}
     for name in seats:
         selection = selection_of(cfg, name)
         by.setdefault(None if selection is None else selection["orchestrator"], []).append(name)
-    rows = [row for model, names in by.items() for row in (
-        ("-" if model is None else config.model_name(cfg, model), sessions(names), None),
-        *((None, name, None) for name in names))]
-    if not config_page("apply to all sessions", lambda: (rows, ""),
-                       ask=(APPLY_ASK.format(sessions(seats)), means, APPLY_ANSWER)):
+    full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
+
+    def flip(names):
+        if kept.isdisjoint(names):
+            kept.update(names)
+        else:
+            kept.difference_update(names)
+
+    def row(label, names, word):
+        return (label, [(empty, "dim") if kept & set(names) else (full, "accent"), (word, None)],
+                ("mark", lambda: flip(names)))
+
+    def page():
+        return [line for model, names in by.items() for line in (
+            row("-" if model is None else config.model_name(cfg, model), names, sessions(names)),
+            *(row(None, [name], name) for name in names))], ""
+
+    def word():
+        return f"apply to {len(seats) - len(kept)}" if len(kept) < len(seats) else None
+
+    # {name: whether it moves} each seat ticked as the card was last read, by the name it goes
+    # by then and as its record read then -- a seat moves, ends or is renamed while the page is
+    # open -- one not running [defaults]'s orchestrator at its entry's effort moving: once
+    # answered it is read again (config_page), and Apply does what that reading says
+    asked = {}
+
+    def card():
+        records = config.session_records()
+        asked.clear()
+        for name in (config.resolve_session(name) for name in seats if name not in kept):
+            record = records.get(name)
+            asked[name] = record is not None and (
+                record.get("orchestrator") != lead
+                or config.at_efforts(cfg, record)["models"][lead]["effort"] != effort)
+        restarts = [name for name, moves in asked.items()
+                    if moves and not orch.switch_lines(cfg, name, lead, effort)]
+        means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
+                 f"{config.model_name(cfg, lead)} at {effort}." if restarts
+                 else "No session restarts.")
+        return APPLY_ASK.format(sessions(asked)), means, APPLY_ANSWER
+    if not config_page("apply to all sessions", page, ask=(word, card)):
         return {}
+    seats, moving = list(asked), [name for name, moves in asked.items() if moves]
     runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
     taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
     providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
