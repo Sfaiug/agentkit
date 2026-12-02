@@ -300,7 +300,7 @@ def open_worker(round_dir, name=""):
     return (name, kind, sid) if kind else (None, None, None)
 
 
-def open_review(round_dir):
+def open_review(round_dir, skip=()):
     """`(name, kind, session)` of the latest reviewer attempt, or three Nones.
 
     A review that fell back to another model writes under `reviewer-<model>`, so the
@@ -308,16 +308,19 @@ def open_review(round_dir):
     alone: a fallback cut off mid-turn would otherwise start its review over. Retries
     belong to that same attempt. Its name stays after it answers: the verdict may
     still be pending, and a finished fallback supersedes an earlier refusal.
+    Directories named in `skip` belong to an earlier review in this round and are ignored.
     """
     rd = Path(round_dir)
     if not rd.is_dir():
         return None, None, None
     best = None
-    for path in rd.glob("reviewer*"):
-        if not path.is_dir() or "-retry" in path.name:
+    for path in _prefixed_dirs(rd, "reviewer"):
+        if "-retry" in path.name or path.name in skip:
             continue
         base = role_base(path.name)
         latest = latest_turn(rd, base)
+        if latest is None or latest.name in skip:
+            continue
         try:
             mtime = latest.stat().st_mtime_ns
         except OSError:

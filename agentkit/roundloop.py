@@ -1255,15 +1255,26 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     on it.
     """
     passed_head = passed_review_head(lp.state)
+    rd = lp.dir("reviewer").parent
     # where this review began on its reviewer's session, kept from its first entry across
     # parks; a pending record that holds none was written before any turn of it ran
     pending = lp.state.get("review_pending") or {}
-    since = pending["since"] if "since" in pending else str(
-        turns.review_turn(lp.dir("reviewer").parent, lp.review_sid) or "")
+    this_round = pending.get("round") == lp.rnd
+    continuing_pending = this_round and "since" in pending
+    # A new landing re-review (or a new review after a saved verdict in this round) must never
+    # host-resume or inherit records from reviewer turns created by an earlier review here.
+    fresh_review = not continuing_pending and (
+        not record or pending.get("record") is False
+        or lp.state.get("verdict") is not None or lp.state.get("review") is not None)
+    since = pending["since"] if continuing_pending else str(
+        turns.review_turn(rd, lp.review_sid) or "")
     # the reviewer turns this review took from `free_dir`, kept as `since` is: each turn of it
     # starts from the newest hand-in file among them, whatever its session.  A record holding
     # `since` without them was begun before they were kept, and goes on as it began.
-    review_turns = pending.get("turns") if "since" in pending else []
+    review_turns = pending.get("turns") if continuing_pending else []
+    prior = (sorted(p.name for p in turns._prefixed_dirs(rd, "reviewer")) if fresh_review
+             else list(pending.get("prior") or ()) if continuing_pending else [])
+    saved_commit = pending.get("reviewed_commit") if continuing_pending else None
     # the commit the last review judged (`delta_from`, written by every review) and its findings,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
@@ -1271,13 +1282,14 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # who could not finish this round's review, and whether another reviewer took it over
     # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
     # this round, and a new round starts with nobody failed or handed
-    this_round = pending.get("round") == lp.rnd
     failed = pending.get("failed", []) if this_round else []
     handed = this_round and pending.get("handed", False)
     lp.state.update(verdict=None, review=None,
                     review_pending={"round": lp.rnd, "summary": summary, "since": since,
                                     "earlier": earlier, "failed": failed,
                                     **({"turns": review_turns} if review_turns is not None else {}),
+                                    **({"prior": prior} if prior else {}),
+                                    **({"reviewed_commit": saved_commit} if saved_commit else {}),
                                     **({"handed": True} if handed else {}),
                                     **({"passed_head_sha": passed_head} if passed_head else {})})
     if not record:
@@ -1337,6 +1349,21 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             checks = ("## Checks the executor changed\n```\n"
                       + "\n".join(stat.splitlines()[:-1]) + "\n```\n\n")
     identity = {} if lp.scratch else gitcall.commit_identity(lp.wt)
+    if not lp.scratch:
+        current_commit = {"base_sha": lp.base_sha, "head_sha": identity.get("head_sha"),
+                          "tree_sha": identity.get("tree_sha")}
+        if saved_commit and saved_commit != current_commit:
+            # The diff changed under an unfinished review (e.g. a rebase or conflict fix):
+            # no pre-change attempt may be host-resumed without sending the new diff, while
+            # `review_turns` keeps already-handed-in findings for `weigh_review` to re-prove.
+            prior = sorted(p.name for p in turns._prefixed_dirs(rd, "reviewer"))
+            if prior:
+                lp.state["review_pending"]["prior"] = prior
+            else:
+                lp.state["review_pending"].pop("prior", None)
+        lp.state["review_pending"]["reviewed_commit"] = current_commit
+        lp.save()
+    prior_set = set(prior)
     disputes = prompts.review_disputes(lp, identity.get("head_sha"))
     handed_disputes = [{"kind": "dispute", "path": row["path"], "line": row["line"],
                        "lines": list(prompts.moved_lines(lp, row["path"], row["line"], delta,
@@ -1392,8 +1419,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # A reviewer that took the review over writes in its own, so the attempt it continues
     # is only ever one it ran itself, never its predecessor's conversation.
     # The round is read off `dir`, which is what free_dir writes through.
-    rd = lp.dir("reviewer").parent
-    name = f"reviewer-{lp.reviewer}" if handed else turns.open_review(rd)[0] or "reviewer"
+    name = f"reviewer-{lp.reviewer}" if handed else turns.open_review(rd, skip=prior_set)[0] or "reviewer"
 
     def meters():
         try:
@@ -1420,8 +1446,12 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         writers = staffing.head_writers(lp.state)
         return [n for n in names if not any(staffing.same_model(lp.cfg, wrote, n) for wrote in writers)]
 
+    replaced = False
+
     def replace_reviewer(reviewer):
         """Put `reviewer` in place of the current one, saved with the handover marked."""
+        nonlocal replaced
+        replaced = True
         staffing.replace_reviewer(lp.state, reviewer)
         lp.reviewer, lp.review_sid = lp.state["reviewer"], lp.state["review_session"]
         lp.save()
@@ -1492,12 +1522,18 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # Earlier finding replays have finished cleaning the run's scope before this check starts.
     proof = start_check() if start_check else None
     ask = None      # where the answer that gave no verdict is, for the call asking once more
+    # The open attempt is read once, before free_dir creates the next directory: a reviewer
+    # just put in place, a fallback in this loop, or any turn predating this review (`prior`
+    # or `since`) is never a host-ended turn of this review.
+    latest = None if replaced else turns.latest_turn(rd, name)
+    if latest is None or latest.name in prior_set or str(latest) == since:
+        turn_kind, turn_sid = None, None
+    else:
+        turn_kind, turn_sid = turns.open_turn(rd, name)
     while True:
         if not lp.executor and not lp.state.get("review_pr"):
             raise config.Error("task review requires a recorded executor")
         exec_provider, review_provider = transitions.review_providers(lp.cfg, lp.executor, lp.reviewer)
-        # The open attempt is read before free_dir creates the next directory.
-        turn_kind, turn_sid = turns.open_turn(rd, name)
         out = turns.free_dir(lp, name)
         body = rbody if lp.review_sid else rbody_whole
         asked_body, note, resume = body, None, {}
@@ -1508,7 +1544,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             lp.review_sid = turn_sid
             note = {"at": time.time(), "role": "reviewer", "restarted": False}
             lp.state["resume_notice"] = note
-            resume = {"fresh_body": rbody_whole, "resume_note": note, "previous": turns.latest_turn(rd, name)}
+            resume = {"fresh_body": rbody_whole, "resume_note": note, "previous": latest}
         elif turn_kind == "fresh":
             asked_body = rbody_whole
             lp.review_sid = None
@@ -1516,11 +1552,15 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             lp.state["resume_notice"] = note
         else:
             # a conversation that cannot resume after all starts fresh on the whole change
-            resume = {"previous": turns.review_turn(rd, lp.review_sid, since), "fresh_body": rbody_whole}
+            prior_turn = turns.review_turn(rd, lp.review_sid, since)
+            if prior_turn is not None and prior_turn.name in prior_set:
+                prior_turn = None
+            resume = {"previous": prior_turn, "fresh_body": rbody_whole}
         if review_turns is not None:
             resume.update(previous=turns.latest_hand_in(rd, review_turns), carry_records=True)
             review_turns.append(str(out.relative_to(rd)))
             lp.save()
+        turn_kind, turn_sid = None, None
         why, ending = "died on API/transport errors", turns.Exhausted
         model = lp.reviewer     # a fallback below moves on from it before its tokens are read
         reviewed = config.model(lp.cfg, model)
