@@ -8,7 +8,9 @@ machine's ssh (`helper`) and the worker's watchdog, which streams an id.
 
 from contextlib import ExitStack
 import io
+import os
 from pathlib import Path
+import resource
 import sys
 import tarfile
 import tempfile
@@ -18,7 +20,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, gitcall, helper, machine_turn
+from agentkit import config, gitcall, hand_in, helper, machine_turn
 
 AWAY = SimpleNamespace(alias="acme", key="turn", image="acme", memory_mb=1024, repo="acme",
                        branch="main", default="main")
@@ -80,6 +82,48 @@ class ALostMachineKeepsTheConversationItHad(unittest.TestCase):
             "code": b"255", "back.bundle": b"", "out/session_id": b"received",
             "home/.acme/received.jsonl": b"whole\n"}), (255, False, "received"))
         self.assertEqual((self.home / ".acme/received.jsonl").read_text(), "whole\n")
+
+    def test_a_short_write_during_collection_leaves_channel_and_conversation_intact(self):
+        (self.root / "api.py").write_text("wrong answer\n")
+        out = self.root / "out"
+        out.mkdir()
+        channel = Path(hand_in.start(out, self.root))
+        with patch.dict(os.environ, {hand_in.ENV: str(channel)}):
+            hand_in.main(["finding", "api.py:1", "Wrong answer", "The response is wrong",
+                          "--run", "grep -qx 'correct answer' api.py"])
+        before = channel.read_bytes()
+        had = self.home / ".acme/had.jsonl"
+        had.write_bytes(b"original conversation\n")
+
+        def tar_reply(files):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tar:
+                for name, data in files.items():
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            return SimpleNamespace(returncode=0, stdout=buf.getvalue())
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (len(before) - 8, hard))
+            with patch.object(helper, "_remote", return_value=tar_reply({
+                    "code": b"0", "back.bundle": b"",
+                    "out/" + hand_in.FILE: before + b'{"kind":"done"}\n'})):
+                self.assertIsNone(machine_turn._home(AWAY, "acme", self.root, out, self.home))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (len(had.read_bytes()) - 4, hard))
+            with patch.object(helper, "_remote", return_value=tar_reply({
+                    "code": b"0", "back.bundle": b"", "out/session_id": b"had",
+                    "home/.acme/had.jsonl": b"replacement conversation that exceeds the limit\n"})):
+                self.assertIsNone(machine_turn._home(AWAY, "acme", self.root, out, self.home))
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+        self.assertEqual(channel.read_bytes(), before)
+        self.assertEqual(len(hand_in.read(channel).findings), 1)
+        self.assertEqual([p.name for p in out.iterdir() if p.name.startswith(".")], [])
+        self.assertEqual(had.read_bytes(), b"original conversation\n")
+        self.assertEqual([p.name for p in had.parent.iterdir() if p.name.startswith(".")], [])
 
 
 if __name__ == "__main__":
