@@ -89,7 +89,12 @@ class NamedOpencodeLoginDatabase(unittest.TestCase):
         self.assertEqual((json.loads((self.data / "opencode-second.db").read_text(encoding="utf-8")), usual.read_bytes(),
                           self.run_adapter("auth", env={"AGENTKIT_ACCOUNT": "second"}).returncode, self.run_adapter("auth").returncode), ({"mimo": ["cred_mimo"]}, before, 0, 1))
         for extra in ({"FAKE_LIST_RC": "2"}, {"FAKE_LIST_OUT": "not json"}, {"FAKE_LIST_OUT": '{"error":"down"}'}, {"FAKE_LIST_OUT": ""}, {"FAKE_LIST_NUL": "1"}, {"PATH": str(no_oc)}):
-            self.assertEqual(self.run_adapter("auth", env={"AGENTKIT_ACCOUNT": "second", **extra}).returncode, 2, extra)
+            bad_log = self.root / "bad-login.jsonl"; bad_log.unlink(missing_ok=True)
+            e = {"AGENTKIT_ACCOUNT": "second", "FAKE_CALLS_LOG": str(bad_log), **extra}
+            hl, tt = self.run_adapter("login", env=e), self.run_adapter("login", env=e, tty=True)
+            self.assertEqual((self.run_adapter("auth", env=e).returncode, hl.returncode, tt.returncode), (2, 2, 2), extra)
+            self.assertNotIn("not logged in", hl.stderr)
+            self.assertFalse(bad_log.exists() and any("login" in json.loads(ln)["argv"] for ln in bad_log.read_text(encoding="utf-8").splitlines()))
         usual.write_text(json.dumps({"mimo": ["cred_mimo"]}), encoding="utf-8")
         self.assertEqual((self.run_adapter("logout", env={"AGENTKIT_ACCOUNT": "second"}).returncode,
                           self.run_adapter("auth", env={"AGENTKIT_ACCOUNT": "second"}).returncode, self.run_adapter("auth").returncode), (0, 1, 0))

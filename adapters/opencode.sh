@@ -653,7 +653,11 @@ login)
   # named is OpenCode's own list of every provider it can log in to.
   program opencode || { echo "opencode.sh login: opencode is not installed" >&2; exit 2; }
   p=${PROVIDERS%% *}
-  [ "${1:-}" != again ] && logged_in "$p" && { echo "opencode: already logged in${p:+ to $p}"; exit 0; }
+  if [ "${1:-}" != again ]; then
+    logged_in "$p"; rc=$?
+    [ "$rc" -eq 0 ] && { echo "opencode: already logged in${p:+ to $p}"; exit 0; }
+    [ -n "$ACCOUNT" ] && [ "$rc" -eq 2 ] && { echo "opencode: could not read credentials from $OPENCODE_DB" >&2; exit 2; }
+  fi
   [ -t 0 ] || { [ -n "$ACCOUNT" ] \
     && echo "opencode: account $ACCOUNT is not logged in${p:+ to $p}; a terminal is required" >&2 \
     || echo "opencode: not logged in${p:+ to $p}; run \`opencode auth login${p:+ $p}\` in a terminal" >&2; exit 1; }
