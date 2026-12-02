@@ -36,38 +36,49 @@ class AFeatureGoneAloneFadesWhereItStood(list_comes_up.ComesUp, unittest.TestCas
     def setUp(self):
         list_comes_up.FeaturesListComesUp.setUp(self)
 
+    def _watch(self):
+        """Start capturing every synchronized update the terminal writes from here on."""
+        raw = self.home.root / "raw"
+        raw.write_bytes(b"")
+        self.home.tmux("pipe-pane", "-t", self.term.pane, f"cat >{raw}", server=SERVER)
+        return raw
+
+    def _fading(self, raw, name, other, since=0):
+        """Whether an update since byte `since` wrote `name`'s row without `other`'s."""
+        return any(name in update and other not in update for update in (
+            CSI.sub("", update) for update in UPDATE.findall(
+                raw.read_bytes()[since:].decode("utf-8", "replace"))))
+
+    def _assert_faded(self, mid_row, before_row, screen_back):
+        self.assertEqual(plain(mid_row), plain(before_row))
+        for (char, now_look), (_, rest_look) in zip(mid_row, before_row):
+            if char == " ":
+                continue
+            ink, _ = machines.inked((char, now_look))
+            rest, _ = machines.inked((char, rest_look))
+            self.assertTrue(ink not in (rest, screen_back) and all(
+                min(one) <= own <= max(one) for own, *one in zip(ink, rest, screen_back)),
+                (char, ink, rest, screen_back))
+
     def test_one_feature_gone_fades_out_where_it_stood_then_draws_at_rest(self):
         dark = machines.row_of(self.before, "Dark mode")
         beta = machines.row_of(self.before, "Beta search")
         fixed = machines.row_of(self.before, "Locked")
-        raw = self.home.root / "raw"
-        raw.write_bytes(b"")
-        self.home.tmux("pipe-pane", "-t", self.term.pane, f"cat >{raw}", server=SERVER)
+        screen_back = machines.inked(self.before[dark][0])[1]
+        raw = self._watch()
 
         self.home.write("acme-features/features.json",
                         [features_screen.ROWS[0], features_screen.ROWS[2]])
         asked = self.now + machines.PAST
         self.at(asked)
-
-        def begun():
-            return any("Beta search" in update and "Dark mode" not in update for update in (
-                CSI.sub("", update) for update in UPDATE.findall(
-                    raw.read_bytes().decode("utf-8", "replace"))))
-
-        self.term.wait(lambda screen: begun() or "Beta search" not in screen)
-        self.assertTrue(begun(), "removed feature never faded out")
+        self.term.wait(lambda screen: self._fading(raw, "Beta search", "Dark mode")
+                       or "Beta search" not in screen)
+        self.assertTrue(self._fading(raw, "Beta search", "Dark mode"),
+                        "removed feature never faded out")
 
         self.at(asked + LEAVES / 2)
         mid = self.when(lambda rows: len(rows) > beta and rows[beta] != self.before[beta])
-        self.assertEqual(plain(mid[beta]), plain(self.before[beta]))
-        for (char, now_look), (_, rest_look) in zip(mid[beta], self.before[beta]):
-            if char == " ":
-                continue
-            ink, back = machines.inked((char, now_look))
-            rest, _ = machines.inked((char, rest_look))
-            self.assertTrue(ink not in (rest, back) and all(
-                min(one) <= own <= max(one) for own, *one in zip(ink, rest, back)),
-                (char, ink, rest, back))
+        self._assert_faded(mid[beta], self.before[beta], screen_back)
         self.assertEqual(mid[dark], self.before[dark])
         self.assertEqual(mid[fixed], self.before[fixed])
 
@@ -82,7 +93,29 @@ class AFeatureGoneAloneFadesWhereItStood(list_comes_up.ComesUp, unittest.TestCas
         self.at(self.now + 1)               # past FADE, short of TICK: already at rest on first draw
         later = settled(self.term, "Locked")
         self.assertEqual(after[1:], later[1:])
-        self.leave(self.term, "2 hidden features")
+
+        # removing the highlighted feature too: its replacement highlight is at rest on first draw
+        since = raw.stat().st_size
+        self.home.write("acme-features/features.json", [features_screen.ROWS[2]])
+        asked = self.now + machines.PAST
+        self.at(asked)
+        self.term.wait(lambda screen: self._fading(raw, "Dark mode", "Locked", since)
+                       or "Dark mode" not in screen)
+        self.assertTrue(self._fading(raw, "Dark mode", "Locked", since),
+                        "highlighted removed feature never faded out")
+        self.at(asked + LEAVES / 2)
+        mid = self.when(lambda rows: len(rows) > dark and rows[dark] != later[dark])
+        self._assert_faded(mid[dark], later[dark], screen_back)
+        self.assertEqual(mid[beta], later[beta])
+
+        self.at(asked + LEAVES + 0.05)
+        sole = settled(self.term, lambda screen: "Locked" in screen and "Dark mode" not in screen)
+        self.assertEqual(machines.row_of(sole, "Locked"), dark)
+        self.assertTrue(all(ink != back for ink, back in map(machines.inked, sole[dark])))
+        self.at(self.now + 1)
+        rested = settled(self.term, "Locked")
+        self.assertEqual(sole[1:], rested[1:])
+        self.leave(self.term, "1 hidden feature")
 
     def test_two_features_gone_at_once_bring_the_screen_up_anew(self):
         self.home.write("acme-features/features.json", [features_screen.ROWS[0]])
@@ -91,6 +124,20 @@ class AFeatureGoneAloneFadesWhereItStood(list_comes_up.ComesUp, unittest.TestCas
                         and "Beta search" not in screen and "Locked" not in screen)
         self.comes_up(first, "Dark mode", rest=1)
         self.leave(self.term, "1 hidden feature")
+
+    def test_a_removal_with_a_surviving_feature_changed_brings_the_screen_up_anew(self):
+        raw = self._watch()
+        self.home.write("acme-features/features.json",
+                        [features_screen.ROWS[0], {**features_screen.ROWS[2], "name": "Frozen"}])
+        self.at(self.now + machines.PAST)
+        self.term.wait(lambda screen: self._fading(raw, "Beta search", "Dark mode")
+                       or ("Frozen" in screen and "Beta search" not in screen))
+        self.assertFalse(self._fading(raw, "Beta search", "Dark mode"),
+                         "removed feature faded despite a surviving feature changing")
+        first = settled(self.term, lambda screen: "Frozen" in screen
+                        and "Beta search" not in screen)
+        self.comes_up(first, "Frozen", rest=1)
+        self.leave(self.term, "2 hidden features")
 
 
 if __name__ == "__main__":

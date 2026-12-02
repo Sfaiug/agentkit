@@ -7382,14 +7382,21 @@ def features_flip(checkout, feature, column, *, row=None):
     return ""
 
 
-def _feature_gone_alone(drawn, rows, placed):
-    """The screen rows (from 1) `placed` held for the one feature `drawn` had that `rows` lacks,
-    the rest in the same order, else none."""
-    if len(drawn) != len(rows) + 1:
+def _feature_state(row):
+    """What a feature row shows on screen: its id, name and switch state."""
+    return (row["id"], str(row.get("name") or row["id"]), bool(row.get("you")),
+            bool(row.get("everyone")), row.get("you_switchable") is False)
+
+
+def _feature_gone_alone(before, after, placed):
+    """The screen rows (from 1) `placed` held for the one feature `before` had that `after`
+    lacks, every other feature standing as it was in the same order, else none."""
+    if len(before) != len(after) + 1:
         return []
-    for n, row in enumerate(drawn):
-        if drawn[:n] + drawn[n + 1:] == rows:
-            return sorted(at for at, (what, *_) in placed.items() if what == row)
+    for n, state in enumerate(before):
+        if before[:n] + before[n + 1:] == after:
+            return sorted(at for at, (what, *_) in placed.items()
+                          if what == ("feature", state[0]))
     return []
 
 
@@ -7432,17 +7439,19 @@ def show_features(checkout, dry_run=False):
         features = _SWITCHES[str(checkout)]["rows"]
         rows = [("feature", row["id"]) for row in features or ()]
         if features is not None:
-            if drawn is not None and rows != drawn:
+            states = [_feature_state(row) for row in features]
+            if drawn is not None and [state[0] for state in states] != [state[0] for state in drawn]:
                 leaving = ([] if setting or not clock.up
                            or clock.size != (terminal.width(), terminal.height())
-                           else _feature_gone_alone(drawn, rows, placed))
+                           else _feature_gone_alone(drawn, states, placed))
                 if leaving:
                     fade_out(clock, leaving)
+                    clock.hold()    # the highlight moves by news, not a key: drawn at rest
                     began = fetched()
                 else:
                     seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
                     clock.seen, clock.touched = seen, touched
-            drawn = rows
+            drawn = states
         here = here if here in rows else rows[0] if rows else None
         moves = []
         body, places = (features_body(features, None if terminal.away() else here[1], column,
