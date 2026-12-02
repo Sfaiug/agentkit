@@ -32,7 +32,8 @@ elif pos[:2] == ["session", "import"] and len(pos) >= 3:
         doc = json.loads(Path(pos[2]).read_text(encoding="utf-8")); info, msgs = doc["info"], doc["messages"]; sid, pid, created = info["id"], info.get("parentID"), info["time"]["created"]
         if not isinstance(msgs, list): raise ValueError("messages")
     except Exception: sys.exit(1)
-    if os.environ.get("FAKE_FAIL_IMPORT") == sid: sys.stderr.write("injected import error\\n"); sys.exit(1)
+    if os.environ.get("FAKE_FAIL_IMPORT") in (sid, f"{{db_name}}:{{sid}}"): sys.stderr.write("injected import error\\n"); sys.exit(1)
+    if os.environ.get("FAKE_DROP_IMPORT") in (sid, f"{{db_name}}:{{sid}}"): sys.exit(0)
     data.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(sqlite3.connect(db)) as c:
         c.executescript({SCHEMA!r})
@@ -54,7 +55,7 @@ elif pos[:1] == ["run"] or "--session" in args:
     if pos[:1] == ["run"]: print(json.dumps({{"type": "text", "sessionID": sid or "ses_new", "part": {{"messageID": "m1", "text": "ok"}}}}))
 else: sys.exit(2)
 """
-class LaunchCarriesNewestOpenCodeSession(unittest.TestCase):
+class CarryHarness(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix=".ak-test-oc-carry-", dir=REPO); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name); self.home, self.ws, self.out = self.root / "home", self.root / "work", self.root / "out"
@@ -88,6 +89,7 @@ class LaunchCarriesNewestOpenCodeSession(unittest.TestCase):
         self.assertEqual(self.last_run(), {"db": "opencode.db", "sid": ROOT, "cwd": str(self.ws), "msgs": ["new root"]})
         if before_second is not None: self.assertEqual(self.dump("opencode-second.db", True), before_second)
         if check_stream: self.assertTrue(any(json.loads(ln).get("type") == "text" and json.loads(ln).get("sessionID") == ROOT for ln in (self.out / "events.jsonl").read_text(encoding="utf-8").splitlines()))
+class LaunchCarriesNewestOpenCodeSession(CarryHarness):
     def test_run_carries_later_copy_with_child_and_grandchild(self):
         self.seed_pair(); before = self.dump("opencode-second.db", True); proc = self.run_turn(); self.assertEqual(proc.returncode, 0, proc.stderr); self.assert_carried_and_ran(before, check_stream=True)
         long_id = "ses_" + "a" * 252
@@ -106,11 +108,7 @@ class LaunchCarriesNewestOpenCodeSession(unittest.TestCase):
         self.assertEqual((proc.returncode, GRAND in proc.stderr, set(self.dump("opencode.db")), self.dump("opencode-second.db", True), self.last_run()), (0, True, {ROOT, CHILD}, before, {"db": "opencode.db", "sid": ROOT, "cwd": str(self.ws), "msgs": ["new root"]}), proc.stderr)
         self.seed_pair(); proc = self.run_turn(env={"FAKE_FAIL_IMPORT": CHILD}); self.assertEqual((proc.returncode, CHILD in proc.stderr, set(self.dump("opencode.db"))), (0, True, {ROOT}), proc.stderr)
         self.assertEqual(sum(a[:2] == ["session", "import"] for a in self.calls()), 2)
-    def test_only_copy_grandchild_or_bad_ids_refuse_without_deleting(self):
-        self.seed_pair(second_rows=[(ROOT, None, "/gone/old", 100, 2000, "new root"), (CHILD, ROOT, "/gone/old", 110, 2000, "new child")],
-                       launch_rows=[(ROOT, None, "/gone/a", 100, 1000, "old root"), (CHILD, ROOT, "/gone/a", 110, 1000, "old child"), (GRAND, CHILD, "/gone/a", 120, 1000, "only grand")])
-        before = self.dump("opencode.db", True); proc = self.run_turn()
-        self.assertEqual((proc.returncode, GRAND in proc.stderr, self.run_log.exists(), self.outputs_clean(), self.dump("opencode.db", True)), (1, True, False, True, before))
+    def test_bad_ids_or_unreadable_rows_refuse_without_deleting(self):
         for dbn, sql, args in (("opencode-second.db", "INSERT INTO session_v2 VALUES ('bad-id', ?, '/gone/old', 130, 2000)", (ROOT,)), ("opencode-second.db", "INSERT INTO session_v2 VALUES (CAST(X'FF' AS TEXT), ?, '/gone/old', 130, 2000)", (ROOT,)), ("opencode-second.db", "UPDATE session_v2 SET parent_id = 'ses_bad-parent' WHERE id = ?", (ROOT,)), ("opencode.db", "UPDATE session_v2 SET parent_id = 'ses_bad-parent' WHERE id = ?", (ROOT,)), ("opencode-second.db", "UPDATE session_message SET data = CAST(X'FF' AS TEXT) WHERE session_id = ?", (CHILD,))):
             self.seed_pair()
             with contextlib.closing(sqlite3.connect(self.data / dbn)) as c, c: c.execute(sql, args)

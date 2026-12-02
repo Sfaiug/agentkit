@@ -385,6 +385,16 @@ def _read_subtree(path, session, missing_ok=False):
     if err is not None: return None, f"could not read {path.name}: {err}"
     bad = [v for sid, pid, _ in found for v in ((sid,) if pid is None else (sid, pid)) if not (isinstance(v, str) and SESSION.fullmatch(v))]
     return (None, f"invalid session id {bad[0]!r} in {path.name}") if bad else (found, None)
+def _order_subtree(tree, root):
+    children = {}
+    for sid, pid, _ in tree:
+        if sid != root: children.setdefault(pid, []).append(sid)
+    ordered, parent_of, seen, queue = [], {}, {root}, [root]
+    while queue:
+        cur = queue.pop(0); ordered.append(cur)
+        for child in sorted(children.get(cur, ())):
+            if child not in seen: seen.add(child); parent_of[child] = cur; queue.append(child)
+    return ordered, parent_of
 def carry(session, binary, directory=None):
     """Carry `session` and those below it from the database `_query` reads it from into the launch
     database, without ever deleting a copy the source does not hold at least as new."""
@@ -414,14 +424,7 @@ def carry(session, binary, directory=None):
     tree, err = _read_subtree(src, session)
     if err is not None: return fail(session, err)
     if not any(sid == session for sid, _, _ in tree): return fail(session, f"session absent in {src.name}")
-    children = {}
-    for sid, pid, _ in tree:
-        if sid != session: children.setdefault(pid, []).append(sid)
-    ordered, parent_of, seen, queue = [], {}, {session}, [session]
-    while queue:
-        cur = queue.pop(0); ordered.append(cur)
-        for child in sorted(children.get(cur, ())):
-            if child not in seen: seen.add(child); parent_of[child] = cur; queue.append(child)
+    ordered, parent_of = _order_subtree(tree, session)
     launch_env = {**{k: v for k, v in os.environ.items() if k != "OPENCODE_CONFIG_CONTENT"},
                   "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_CONFIG_PROJECT_DISABLE": "1"}
     data, folder = _data_dir(), directory or os.getcwd()
@@ -446,12 +449,48 @@ def carry(session, binary, directory=None):
         taken, err = _read_subtree(launch, session, missing_ok=True)
         if err is not None: return fail(session, err)
         if taken:
+            taken_order, taken_parent = _order_subtree(taken, session)
+            taken_updated = {}
             for tid, _, tupd in taken:
+                prev = taken_updated.get(tid)
+                if tid not in taken_updated or not _finite(tupd) or (_finite(prev) and tupd > prev): taken_updated[tid] = tupd
+            missing = []
+            for tid in taken_order:
+                tupd = taken_updated[tid]
                 if tid in failed: return fail(session, f"not deleting older copy; {tid} export from {src.name} failed")
                 upd, serr = _read_updated(src, tid)
                 if serr is not None: return fail(session, f"could not read {src.name}: {serr}")
+                if upd is None and tid != session:
+                    held, herr = _read_db(src, "SELECT 1 FROM session_v2 WHERE id = ?", tid)
+                    if herr is not None: return fail(session, f"could not read {src.name}: {herr}")
+                    if not held:
+                        if not _finite(tupd): return fail(session, f"not deleting older copy; {tid} has no copy as new in {src.name}")
+                        missing.append(tid); continue
                 if not (_finite(tupd) and _finite(upd) and upd >= tupd):
                     return fail(session, f"not deleting older copy; {tid} has no copy as new in {src.name}")
+            # Copy out any session the delete would take that the source does not hold before deleting: a
+            # failed descendant import on a prior carry leaves its only copy in the DB the seat moved from,
+            # so moving back would exit 1 and stick the seat off that login ("Build it", owner, 30 Nov 2026;
+            # "Obvisouly the account should switch if another has usage remaining. This should happen as fast
+            # as possible.", 19 Nov 2026; "All should work the same way with ak.", 26 Nov 2026).  Measured on
+            # OpenCode 2.4.3 in a sealed box, 1 and 2 Dec 2026: `session import` keeps id and every message's
+            # time, stamps `time_updated` now, exits 1 if the parent is absent, exits 0 if the id is held, and
+            # adds the whole session or none.  Exporting, deleting and importing back into the launch DB was
+            # rejected: review of 2 Dec 2026 found a launch stopped between the delete and that import loses
+            # its only copy; putting it in the source first (parent before child) keeps it whole before delete.
+            for idx, tid in enumerate(missing):
+                exp = Path(stage) / f"copy-{idx}.json"
+                rc, out_err = run_oc(["session", "export", "--standalone", tid], launch_env, exp)
+                if rc != 0 or not exp.is_file() or exp.stat().st_size == 0:
+                    return fail(session, f"not deleting older copy; {tid} export from {launch.name} failed ({out_err or rc})")
+                rc, out_err = run_oc(["session", "import", "--standalone", "--directory", folder, str(exp)], src_env)
+                if rc != 0: return fail(session, f"not deleting older copy; {tid} import into {src.name} failed ({out_err or rc})")
+                upd, serr = _read_updated(src, tid)
+                if serr is not None: return fail(session, f"could not read {src.name}: {serr}")
+                if not (_finite(upd) and upd >= taken_updated[tid]):
+                    return fail(session, f"not deleting older copy; {tid} has no copy as new in {src.name}")
+                if tid not in exported and taken_parent[tid] in exported:
+                    ordered.append(tid); parent_of[tid] = taken_parent[tid]; exported[tid] = exp
             rc, out_err = run_oc(["session", "delete", "--standalone", session])
             if rc != 0: return fail(session, f"delete failed ({out_err or rc})")
         for sid in ordered:
