@@ -200,6 +200,8 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
                     lambda s: "› ✓ Keep" in SGR.sub("", s) and not lit_cells(s.splitlines()[1], border),
                     "second Apply card inherited the previous sweep")
                 term.keys(answer)
+                term.wait(lambda screen: "⏎ apply to 1" in key_line(screen))   # its page's Esc
+                term.keys("Escape")
                 self.wait_coloured(
                     term,
                     lambda s: "a apply to all sessions" in key_line(SGR.sub("", s))
@@ -216,6 +218,8 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         term.keys("a")
         term.wait(lambda screen: "› ✓ Keep" in lines(screen))
         term.keys("Enter")
+        term.wait(lambda screen: "⏎ apply to 1" in key_line(screen))       # its page's Esc
+        term.keys("Escape")
         term.wait(lambda screen: key_line(screen) == KEYS and "  × Apply" not in lines(screen))
         self.assertEqual(lit_cells(self.rule(term), border), {})
         self.at(began + SWEEP / 2)

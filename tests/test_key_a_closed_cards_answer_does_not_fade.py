@@ -1,8 +1,8 @@
 """A card's answer fades where the highlight left it only while the card is up: `a apply to all
 sessions` on `c` asks on a card over a page of the sessions it changes, and `✓ Keep` answered,
-`c` comes back with nothing fading over that answer's row -- part way through `motion.LEAVES`
-every row stands as it does at rest -- while on the card, the highlight moved from `✓ Keep` to
-`× Apply`, `✓ Keep` still fades.  The owner, 10 Nov 2026:
+the page's Esc brings `c` back with nothing fading over that answer's row -- part way through
+`motion.LEAVES` every row stands as it does at rest -- while on the card, the highlight moved
+from `✓ Keep` to `× Apply`, `✓ Keep` still fades.  The owner, 10 Nov 2026:
 "Every single page must be color consistent, and also while you are at it make it animation
 consistent."
 
@@ -74,6 +74,8 @@ class AClosedCardsAnswerDoesNotFade(unittest.TestCase):
 
     def test_keep_answered_c_fades_nothing_over_its_row(self):
         self.term.keys("Enter")
+        self.term.wait(lambda screen: "⏎ apply to 1" in key_line(screen))   # its page's Esc
+        self.term.keys("Escape")
         reads = []
         for moment in (ASKED + LEAVES / 2, REST):
             self.at(moment)

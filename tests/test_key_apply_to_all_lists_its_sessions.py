@@ -2,12 +2,13 @@
 under the model each runs now.
 
 The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions except
-certain ones"; of two designs they picked every session listed, grouped by the model it runs now
-(the ticks to keep some out come next).  `a` opens `config · apply to all sessions`: the card's
-question, its restart sentence, `✓ Keep` lit and `× Apply`, over a line per model with its count
-of sessions and a row per seat under it.  `× Apply` gives every seat new seats' models and
-efforts and `c` is back; Esc and `✓ Keep` go back to `c`, every seat as it was.  A seat's name
-too wide for its line wraps within it, and a screen too short shows the rows that fit whole.
+certain ones"; of two designs they picked every session listed, grouped by the model it runs now,
+each ticked (tests/test_key_apply_to_all_keeps_the_unticked_sessions.py unticks them).  `a`
+opens `config · apply to all sessions`: the card's question, its restart sentence, `✓ Keep` lit
+and `× Apply`, over a line per model with its count of sessions and a row per seat under it.
+`× Apply` gives every seat new seats' models and efforts and `c` is back; Esc and `✓ Keep` leave
+the page, whose Esc goes back to `c`, every seat as it was.  A seat's name too wide for its line
+wraps within it beside its mark, and a screen too short shows the rows that fit whole.
 Two entries reading alike are two models, and `-` stands only for a record naming none.
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
 seats as ak leaves them (tests/fixtures/akseat.py), their harnesses the fakes of
@@ -41,16 +42,17 @@ PAGE = ["",
         "› ✓ Keep",
         "  × Apply",
         "",
-        "  Fable 5.1  2 sessions",
-        "    acme-api",
-        "    acme-web",
-        "  6 Astra    1 session",
-        "    acme-docs"]
+        "  Fable 5.1  ■ 2 sessions",
+        "    ■ acme-api",
+        "    ■ acme-web",
+        "  6 Astra    ■ 1 session",
+        "    ■ acme-docs"]
+PAGE_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ apply to 3   esc back"
 WIDE = "acme-checkout-flow-for-the-mobile-app-v2"     # 40 characters
 
 
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class ApplyToAllListsItsSessions(unittest.TestCase):
+class Sessions(unittest.TestCase):
+    """`c` over seats in a person's terminal, and `a`'s page over them."""
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
@@ -78,6 +80,9 @@ class ApplyToAllListsItsSessions(unittest.TestCase):
             (name, json.loads((self.home.path / f".agentkit/state/session-{name}.json")
                               .read_text())) for name in self.seats)}
 
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class ApplyToAllListsItsSessions(Sessions):
     def test_the_card_asks_over_each_models_sessions_and_apply_gives_them_the_defaults(self):
         self.up()
         shown = self.asked()
@@ -112,6 +117,8 @@ class ApplyToAllListsItsSessions(unittest.TestCase):
             with self.subTest(key=key):
                 self.asked()
                 self.term.keys(key)
+                self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS)
+                self.term.keys("Escape")
                 self.term.wait(lambda screen: key_line(screen) == KEYS
                                and "  × Apply" not in lines(screen))
                 self.assertEqual(self.records(), before)
@@ -121,10 +128,10 @@ class ApplyToAllListsItsSessions(unittest.TestCase):
     def test_a_seat_named_wider_than_its_line_keeps_to_its_own_row(self):
         self.up({WIDE: {"model": "fable", "record": CALM}}, size=(40, 30))
         shown = self.asked()
-        at = shown.index("  Fable 5.1  1 session")
-        self.assertEqual(shown[at + 1:at + 4], [f"    {WIDE[:36]}", f"    {WIDE[36:]}", ""])
+        at = shown.index("  Fable 5.1  ■ 1 session")
+        self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", ""])
         # the card from the screen's first row on, over the rows that fit whole, or none
-        for height, under in ((15, ["", "  Fable 5.1  1 session", ""]), (12, ["", ""])):
+        for height, under in ((15, ["", "  Fable 5.1  ■ 1 session", ""]), (12, ["", ""])):
             self.term.resize(40, height)
             shown = lines(self.term.wait(
                 lambda screen: lines(screen)[7:8 + len(under)] == ["  × Apply", *under]))
@@ -142,9 +149,9 @@ class ApplyToAllListsItsSessions(unittest.TestCase):
         shown = self.asked()
         self.assertEqual([line.split() for line in shown[shown.index("  × Apply") + 2:][:10]],
                          [line.split() for line in (
-                             "Nova 7.1 1 session", "acme-a", "Nova 8.0 1 session", "acme-b",
-                             "Nova 7.1 1 session", "acme-c", "Nova 9.0 1 session", "acme-d",
-                             "- 1 session", "acme-e")])
+                             "Nova 7.1 ■ 1 session", "■ acme-a", "Nova 8.0 ■ 1 session",
+                             "■ acme-b", "Nova 7.1 ■ 1 session", "■ acme-c",
+                             "Nova 9.0 ■ 1 session", "■ acme-d", "- ■ 1 session", "■ acme-e")])
 
 
 if __name__ == "__main__":

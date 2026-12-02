@@ -74,6 +74,7 @@ class CAndACardShowTheTerminalsOwn(unittest.TestCase):
         self.rest((), "esc leave")
         self.assert_only_lit("c", self.rest(("c",), "› Fable 5.1"))
         self.assert_only_lit("a card over c", self.rest(("a",), "› ✓ Keep"))
+        self.rest(("Escape",), "⏎ apply to 1")      # the card goes, its page stays
         self.rest(("Escape",), "a apply")
         self.rest(("Down", "Down", "Down"), "› Subscriptions")     # past 6 Astra and Models
         self.rest(("Enter",), "› Claude")
