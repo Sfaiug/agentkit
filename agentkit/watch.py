@@ -6258,9 +6258,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # This should happen as fast as possible."; of every harness, 26 Nov 2026: "All should
         # work the same way with ak."
         current_seat = orch.find(name)
-        current_record = config.session_records().get(name)
         current_live = seat_read(name)
-        if (seat_closed_by_owner(name) or not current_record
+        if (seat_closed_by_owner(name)
+                or not (current_record := config.session_records().get(name))
                 or {k: v for k, v in current_record.items() if k not in orch.STAMP_KEYS}
                 != {k: v for k, v in record.items() if k not in orch.STAMP_KEYS}
                 or current_live.get("opened_at") != live.get("opened_at")
