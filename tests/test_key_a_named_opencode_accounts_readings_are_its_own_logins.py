@@ -88,7 +88,7 @@ class NamedOpencodeReadings(unittest.TestCase):
         self.write_db("opencode.db", {"deepseek": "usual-db-ds"})
         empty = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "env-ds"})
         self.assertEqual((empty.returncode, empty.stdout), (1, ""))
-        self.write_db("opencode-second.db", {"deepseek": "second-ds"}); list_log = self.root / "list.log"
+        self.write_db("opencode-second.db", {"deepseek": "second-ds", "other\nprovider": "other-key"}); list_log = self.root / "list.log"
         ds = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek mimo", "MIMO_API_KEY": "env-mimo", "FAKE_LIST_LOG": str(list_log)})
         self.assertEqual((ds.returncode, [l.split("\t") for l in ds.stdout.splitlines()], list_log.read_text(encoding="utf-8").splitlines()), (0, [["deepseek/deepseek-chat", "deepseek/deepseek-chat", ""], ["deepseek/local alias", "deepseek/local alias", ""]], ["opencode-second.db"]))
         self.write_db("opencode-second.db", {"deepseek": "second-ds", "mimo": "second-mimo"})

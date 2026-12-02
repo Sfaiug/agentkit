@@ -136,21 +136,21 @@ have_key() {
 # is a yes even where jq is missing; for a named account, only a `credential` connection stored
 # in its database counts (never an `env` connection), returning 2 when `auth list` or jq cannot
 # answer.
-# Provider ids with a `credential` connection stored in `$OPENCODE_DB` (never `env`), one per line;
-# 2 when `auth list` or jq cannot answer (direct pipe keeps NUL bytes for jq to reject).
+# Requested provider ids (or "yes" for any when none given) with a `credential` connection stored
+# in `$OPENCODE_DB` (never `env`); 2 when `auth list` or jq cannot answer (direct pipe keeps NULs).
 stored_providers() {
   program opencode && command -v jq >/dev/null || return 2
-  opencode auth list --standalone --format json 2>/dev/null | jq -rs '
+  opencode auth list --standalone --format json 2>/dev/null | jq -rs --args '
       if length == 1 and (.[0] | type == "array") then .[0] else error end
-      | .[] | select(any((.connections | if type == "array" then .[] else error end); .type == "credential"))
-      | .id | if type == "string" and (test("[\u0000\r\n]") | not) then . else error end' 2>/dev/null || return 2
+      | [.[] | select(any((.connections | if type == "array" then .[] else error end); .type == "credential"))
+          | select($ARGS.positional == [] or (.id | strings | IN($ARGS.positional[]))) | .id]
+      | if $ARGS.positional == [] then (if length > 0 then "yes" else empty end) else unique[] end' -- "$@" 2>/dev/null || return 2
 }
 
 store_key() {
   if [ -n "$ACCOUNT" ]; then
-    local ids id; ids=$(stored_providers) || return 2
-    while IFS= read -r id; do [ -n "$id" ] && { [ -z "${1:-}" ] || [ "$id" = "$1" ]; } && return 0; done <<<"$ids"
-    return 1
+    local got; got=$(stored_providers ${1:+"$1"}) || return 2
+    [ -n "$got" ]; return
   fi
   listed=$(program opencode \
     && opencode auth list --standalone --format json 2>/dev/null) || listed=""
@@ -807,9 +807,9 @@ models)
   # shared service to that DB; keep only providers with a credential stored in `$OPENCODE_DB`
   # so config/env keys never leak, and pass ids alone to catalog.py.
   if [ -n "$ACCOUNT" ]; then
-    ids=$(stored_providers) || exit 1
     set -f; set -- $PROVIDERS; set +f; keep=(); listed=()
-    while IFS= read -r id; do for w in "$@"; do [ -n "$id" ] && [ "$id" = "$w" ] && { keep+=("$id"); break; }; done; done <<<"$ids"
+    [ $# -gt 0 ] && ids=$(stored_providers "$@") || exit 1
+    while IFS= read -r id; do [ -n "$id" ] && keep+=("$id"); done <<<"$ids"
     [ ${#keep[@]} -gt 0 ] && raw=$(opencode models --standalone 2>/dev/null) || exit 1
     while IFS= read -r line; do
       line=${line%$'\r'}; case "$line" in *$'\t'*) continue ;; */*) ;; *) continue ;; esac
