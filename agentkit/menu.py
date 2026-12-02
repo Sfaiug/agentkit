@@ -4700,8 +4700,9 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     `Machines` reading it itself, brings them back saying why.
     Its role marks are that seat's models: Space or a
     click flips one (flip_mark), the orchestrator moving the seat once asked, the roles saved
-    to the record for the runs it launches next, the mark filling or emptying over two frames
-    and one refused shaking (motion.toggled).  With no `session` the marks are new seats',
+    to the record for the runs it launches next, a press that moved what the cell shows with
+    nothing said and no card or wait drawn blinking its cell (`blink`), the mark filling or
+    emptying over two frames and one refused shaking (motion.toggled).  With no `session` the marks are new seats',
     [defaults], what the next `n` starts from (defaults_mark), no open seat changing till a
     `fresh` window's -- one over no seat -- `a` gives them to every one, once asked
     (apply_defaults).
@@ -4839,26 +4840,36 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                 at = columns.index(column) + (1 if act == "right" else -1)
                 column = columns[min(max(at, 0), len(columns) - 1)]
             elif act == "space" and column < 3:
+                screen = terminal.on_screen()
+                same = same_orchestrator(as_drawn, selected, here[1], column)
                 note = flip_mark(cfg, session, selected, held, here[1], column, providers, ask,
                                  born)
                 if note:
                     clock.touch(("mark", here[1], column))    # refused: the mark shakes
+                elif not same and terminal.on_screen() == screen:
+                    blink(held_cells(places, here, column))
             elif act == "space" or isinstance(act, int):     # a role's effort
                 # a click on one of its cells takes that level, and one on its word, or the blank
                 # before it, steps it on as Space does; the row's other efforts stay as they
                 # are shown
                 role, key = list(config.ROLE_EFFORTS.items())[column - 3]
                 entry = config.at_efforts(cfg, as_drawn)["models"][here[1]]
+                before = entry.get(key, entry.get("effort", "?"))
                 hold, levels = effort_hold(selected, here[1], column), effort_levels(entry, cfg)
                 lead = next((last - first + 1 for row, cells in places.values() if row == here
                              for first, last, at in cells if at == column), 0) - terminal.cells(
-                    entry.get(key, entry.get("effort", "?")))
-                page = seat and (selected, held)
+                    before)
+                page, screen = seat and (selected, held), terminal.on_screen()
                 note = (config_effort(cfg, here[1], 0, to=levels[act], role=role, seat=page,
                                       hold=hold)
                         if isinstance(act, int) and act < min(lead, len(levels))
                         else config_effort(cfg, here[1], 1, wrap=True, role=role, seat=page,
                                            hold=hold))
+                if not note and terminal.on_screen() == screen:
+                    after = config.at_efforts(cfg, held_over(cfg, selected, held))["models"][
+                        here[1]]
+                    if after.get(key, after.get("effort", "?")) != before:
+                        blink(held_cells(places, here, column))
         except Changed:     # the page it was made on closed; the next pass reads the file
             note = CHANGED
         except config.Error as exc:     # a page reading config.toml mid-edit closed, and why
@@ -6879,6 +6890,12 @@ def for_selected(cfg, scope):
             else (NEW_SEATS, copy.deepcopy(cfg["defaults"]), ""))
 
 
+def same_orchestrator(drawn, selected, model, column):
+    """Whether `model`'s mark `column` is already the orchestrator as drawn or in use now, so a
+    press on it does nothing (flip_mark, config_matrix)."""
+    return not column and model in (drawn["orchestrator"], selected["orchestrator"])
+
+
 def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False,
               refused=lambda cfg: "", shown=None, effort=None):
     """Space on `model`'s mark `column` (orch.role_mark's) on `c` and on `your runs` alike, the
@@ -6890,14 +6907,14 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     drew others than `selected`: a model they use is taken out, one they do not put in, either
     left as it is if so already, a seat's or new seats' at `effort` for that role where given,
     written with the mark; on the orchestrator they draw, or the one in use now, it does
-    nothing and says nothing.  What to say under the rows, or ""."""
+    nothing and says nothing (same_orchestrator).  What to say under the rows, or ""."""
     # A mark is made at once and never held for the close: holding one failed review four times
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
     # whether to drop it: "Keep marks instant".
     if note := refused(cfg):
         return note
     drawn = held_over(cfg, shown or selected, held)
-    if not column and model in (drawn["orchestrator"], selected["orchestrator"]):
+    if same_orchestrator(drawn, selected, model, column):
         return ""
     if held and (note := apply_held(cfg, (session, selected), held, ask, providers)):
         return note

@@ -1,0 +1,89 @@
+"""A press on `c`'s model grid that changed what a cell shows blinks that cell while the clock
+stands: Space on the second model's worker mark (off), and → to its effort then Space, those
+cells on the accent, their characters and all else as before.  Past motion.FADE and what moves
+after, the grid matches one opened afresh at rest, the mark on and the effort one step on (the
+owner, 28 Nov 2026); presses that change nothing are held in
+tests/test_a_press_that_changes_nothing_blinks_nothing.py.
+Black-box (tests/fixtures/akterm.py): each screen whole from tmux, the clock in AK_MOTION_CLOCK."""
+
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akbin import REAL_TMUX
+from fixtures.aklooks import plain
+from fixtures.akterm import Terminal
+import test_key_a_press_that_changes_a_value_flashes as value_flashes
+
+
+def lit(row):
+    """The column indices on `row` whose background stands off its plain background."""
+    bg = lambda cell: next((part for part in cell[1] if part.startswith("48;")), None)
+    return [col for col, cell in enumerate(row) if bg(cell) != bg(row[0])]
+
+
+def cell_text(row):
+    """The characters of `row`'s highlighted cell (`lit`)."""
+    return "".join(row[col][0] for col in lit(row))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class APressOnTheModelGridBlinksItsCell(unittest.TestCase):
+    opened = value_flashes.APressThatChangesAValueFlashes.opened
+    at = value_flashes.APressThatChangesAValueFlashes.at
+    shows = value_flashes.APressThatChangesAValueFlashes.shows
+    settled = value_flashes.APressThatChangesAValueFlashes.settled
+    blinks = value_flashes.APressThatChangesAValueFlashes.blinks
+    past = value_flashes.APressThatChangesAValueFlashes.past
+
+    def terminal(self):
+        """`c` opened from the start screen on the held clock, moved to `self.move` if set."""
+        term = Terminal(self.home, size=(100, 30), env={
+            "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
+        term.wait("esc leave")
+        term.keys("c")
+        term.wait("esc back")
+        if getattr(self, "move", ()):
+            term.keys(*self.move)
+            self.shows(self.reached, term)
+        return term
+
+    def test_a_mark_and_an_effort_press_each_blink_their_cell(self):
+        self.move = ()
+        first = self.opened(models={"fable": "claude",
+                                    "opus": {"harness": "claude", "effort": "high"}},
+                            workers=["fable"])
+        opus = next(n for n, row in enumerate(first) if "Opus 5.5" in plain(row))
+
+        self.move = ("Down", "Right")
+        self.term.keys(*self.move)
+        self.shows(lambda rows: plain(rows[opus]).startswith("›") and "□" in cell_text(rows[opus]))
+        before = self.settled()
+        mark = lit(before[opus])
+        self.assertIn("□", cell_text(before[opus]))
+
+        self.reached = lambda rows: plain(rows[opus]).startswith("›") and "■" in cell_text(
+            rows[opus])
+        self.term.keys("Space")
+        self.blinks(before, opus, mark)
+        after = self.past(opus)
+        self.assertIn("■", cell_text(after[opus]))
+
+        self.move = ("Down", "Right", "Right")
+        self.term.keys("Right")
+        self.shows(lambda rows: "high" in cell_text(rows[opus]))
+        before = self.settled()
+        effort = lit(before[opus])
+        self.assertIn("high", cell_text(before[opus]))
+
+        self.reached = lambda rows: plain(rows[opus]).startswith("›") and "xhigh" in cell_text(
+            rows[opus])
+        self.term.keys("Space")
+        self.blinks(before, opus, effort)
+        after = self.past(opus)
+        self.assertIn("xhigh", cell_text(after[opus]))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
