@@ -237,11 +237,13 @@ def read(path, *, strict=False):
             return bad
         # what the turn was handed is handed on to a call continuing it (`start`), so it and the
         # records read in the shape the loop and `checked` write them: a site `dispute_answers`
-        # keys an answer by, and a dispute with the lines its answer may sit on
-        if not all(isinstance(row["path"], str) and isinstance(row["line"], int)
+        # keys an answer by, and a dispute with the lines its answer may sit on, one or more
+        # (`moved_lines`); a line is an int, never the bool json reads `true` as
+        if not all(isinstance(row["path"], str) and type(row["line"]) is int
                    for row in findings + disputes + records if row["kind"] not in CLOSING):
             return bad
-        if not all(isinstance(row["lines"], list)
+        if not all(isinstance(row["lines"], list) and row["lines"]
+                   and all(type(line) is int for line in row["lines"])
                    for row in findings + disputes if row["kind"] == "dispute"):
             return bad
         return Review(records, findings, disputes)
