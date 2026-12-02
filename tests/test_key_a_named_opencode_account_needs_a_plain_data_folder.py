@@ -27,23 +27,23 @@ def snapshot(root):
     for cur, dirs, files in os.walk(root):
         for name in sorted(dirs) + sorted(files):
             p = Path(cur) / name
+            st = os.lstat(p)
             items[str(p.relative_to(root))] = (
-                ("link", os.readlink(p)) if p.is_symlink()
-                else (("dir",) if p.is_dir() else ("file", p.read_bytes())))
+                ("link", st.st_mode, st.st_mtime_ns, os.readlink(p)) if p.is_symlink()
+                else (("dir", st.st_mode, st.st_mtime_ns) if p.is_dir()
+                      else ("file", st.st_mode, st.st_mtime_ns, p.read_bytes())))
     return items
 
 
 class NamedOpencodeAccountPlainDataFolder(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix=".ak-test-oc-path-", dir=REPO)
+        self.tmp = tempfile.TemporaryDirectory(prefix="ak-test-oc-path-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.tree, self.home, self.bin = self.root / "tree", self.root / "home", self.root / "bin"
-        for d in (self.tree, self.home, self.bin):
-            d.mkdir()
+        for d in (self.tree, self.home, self.bin): d.mkdir()
         fake = self.bin / "opencode"
-        fake.write_text(FAKE_OPENCODE, encoding="utf-8")
-        fake.chmod(0o755)
+        fake.write_text(FAKE_OPENCODE, encoding="utf-8"); fake.chmod(0o755)
         self.calls_log = self.root / "calls.jsonl"
         self.base_env = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin",
                          "LC_ALL": "C.UTF-8", "AGENTKIT_PROVIDER": "mimo",
@@ -84,7 +84,7 @@ class NamedOpencodeAccountPlainDataFolder(unittest.TestCase):
             ("relative-home", {"AGENTKIT_ACCOUNT": "second", "XDG_DATA_HOME": None, "HOME": "rel-home"}),
         ]
 
-        before = snapshot(self.tree)
+        before = snapshot(self.root)
         for label, extra in refused:
             for verb in VERBS:
                 with self.subTest(case=label, verb=verb):
@@ -101,9 +101,9 @@ class NamedOpencodeAccountPlainDataFolder(unittest.TestCase):
                         lines = proc.stderr.splitlines()
                         self.assertEqual(len(lines), 1, lines)
                         msg = lines[0].lower()
-                    self.assertTrue("data folder" in msg and "refused" in msg, msg)
+                    self.assertTrue("refused" in msg and "data folder must be a plain absolute path" in msg, msg)
         self.assertEqual(self.read_calls(), [])
-        self.assertEqual(snapshot(self.tree), before)
+        self.assertEqual(snapshot(self.root), before)
 
         plain_db = self.seed_db(self.tree / "plain" / "data")
         plain_env = {"AGENTKIT_ACCOUNT": "second", "XDG_DATA_HOME": f"{self.tree}/plain//data/"}

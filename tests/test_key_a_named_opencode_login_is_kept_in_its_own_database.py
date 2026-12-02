@@ -58,7 +58,7 @@ else: sys.stderr.write(f"fake opencode: {args}\\n"); sys.exit(2)
 
 class NamedOpencodeLoginDatabase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix=".ak-test-oc-acct-", dir=REPO); self.addCleanup(self.tmp.cleanup)
+        self.tmp = tempfile.TemporaryDirectory(prefix="ak-test-oc-acct-"); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name); self.home = self.root / "home"; self.home.mkdir()
         self.data, self.cfg = self.home / ".local/share/opencode", self.home / ".config/opencode/opencode.json"
         bin_dir = self.root / "bin"; bin_dir.mkdir(); fake = bin_dir / "opencode"

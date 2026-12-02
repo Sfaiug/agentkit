@@ -45,7 +45,7 @@ case "$url" in */tokenPlan/usage) cat "$FAKE_USAGE_BODY"; printf '\\n200\\n';; *
 
 class NamedOpencodeReadings(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix=".ak-test-oc-read-", dir=REPO); self.addCleanup(self.tmp.cleanup)
+        self.tmp = tempfile.TemporaryDirectory(prefix="ak-test-oc-read-"); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name); self.home = self.root / "home"
         self.data, self.cfg_dir, self.bin = self.home / ".local/share/opencode", self.home / ".config/opencode", self.root / "bin"
         for d in (self.data, self.cfg_dir, self.bin): d.mkdir(parents=True)
