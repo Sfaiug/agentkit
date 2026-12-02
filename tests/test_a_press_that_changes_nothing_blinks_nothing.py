@@ -90,18 +90,21 @@ class APressThatChangesNothingBlinksNothing(Screens):
         blinked.assert_called_once_with([(builder, 1, 1), (builder, 2, 100)])
 
     def test_space_on_a_company_refused_blinks_nothing(self):
-        listed = ({"Acme": {"acme-max-5": "Acme Max 5"}}, ["Acme"])
+        # on 40 cells its one model's name is as long as it is drawn: its cell reaches the edge
+        name = "Acme Extended Reasoning Ultra+"
+        listed = ({"Acme": {"acme-1": name}}, ["Acme"])
+        company = lambda *keys: run(lambda: menu.company_list(self.cfg, "your runs"), b"", *keys,
+                                    b" ", ESC, cols=40)[1]
         with patch.object(menu.matrix, "refresh"), \
                 patch.object(menu, "companies_listed", return_value=listed), \
                 patch.object(menu, "blink") as blinked, no_frame_passes():
             with patch.object(menu, "models_listed", return_value="config.toml changed"):
-                run(lambda: menu.company_list(self.cfg, "your runs"), b"", b" ", ESC)
+                company()
             self.assertEqual(blinked.call_args_list, [])
             with patch.object(menu, "models_listed", return_value=""):
-                acme = at(run(lambda: menu.company_list(self.cfg, "your runs"),
-                              b"", RIGHT, b" ", ESC)[1][0], "Acme Max 5")
-        # the model's cell: its mark, a space before it and one after its name
-        blinked.assert_called_once_with([(acme[1], acme[0] - 3, acme[0] + 10)])
+                acme = at(company(RIGHT)[0], name)
+        # the model's cell from the space before its mark to the edge, the space after it gone
+        blinked.assert_called_once_with([(acme[1], acme[0] - 3, 40)])
 
     def test_picking_the_model_already_picked_blinks_nothing(self):
         with patch.object(menu, "blink") as blinked, no_frame_passes():
