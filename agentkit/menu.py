@@ -3996,11 +3996,13 @@ def companies_body(makers, yours, off, at=None, column=0, moves=None):
                               motion.toggled(text[0], 3, kind, row == at, first)))
             parts[-1][1].append((first, first + width - 1, number))
         for number, (line, cells) in enumerate(parts):
-            places[len(lines)] = (row, cells)
-            # the spaces after the last cell go, styled as they are where they pass the terminal's
-            # edge: drawn, they would wrap (held_cells)
-            line = (re.sub(r"(?: |\x1b\[[\d;]*m)+$", lambda end: end[0].replace(" ", ""), line)
-                    if terminal.cells(line) > terminal.width() else line.rstrip())
+            # the spaces after the last cell past the room go (above), styled as they are: from
+            # its cell too, so it is clicked and blinks (held_cells) where it is drawn
+            line = line.rstrip()
+            for _ in range(terminal.cells(line) - room):
+                line = re.sub(r" ((?:\x1b\[[\d;]*m)*)$", r"\1", line)
+            places[len(lines)] = (row, [(first, min(last, terminal.cells(line)), number)
+                                        for first, last, number in cells])
             lines.append(terminal.highlight(line, not number, band=False) if row == at else line)
     places[len(lines)] = (ADD_COMPANY, [])
     lines.append(terminal.highlight("  + add a company") if at == ADD_COMPANY
