@@ -34,7 +34,7 @@ REMOTE = "b" * 32
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
 class ACodexSeatMovedToAnotherLoginIsTypedItsLine(unittest.TestCase):
-    def moved(self, harness):
+    def moved(self, harness, *, loading=False):
         """A seat on `harness` whose provider has logins `default` and `second`, both with room,
         its last turn refused for usage; run one tick and return (account, launch, typed lines)."""
         with Home() as home:
@@ -82,15 +82,27 @@ class ACodexSeatMovedToAnotherLoginIsTypedItsLine(unittest.TestCase):
                     )))
                 (home.path / ".claude-second").mkdir()
                 (home.path / ".claude-second/projects").symlink_to(home.path / ".claude/projects")
-            fake.answer("interactive", shlex.join([
-                sys.executable, str(PANE), str(seat.screen_file), str(seat.typed_file),
-                seat.composer]))
+            pane_cmd = [sys.executable, str(PANE), str(seat.screen_file), str(seat.typed_file),
+                        seat.composer]
+            if loading:
+                pane_cmd = [sys.executable, "-c",
+                            "import os, pathlib, sys; pathlib.Path(sys.argv[2]).write_text("
+                            "'Resuming thread...\\n'); os.execv(sys.executable, "
+                            "[sys.executable, *sys.argv[1:]])", *pane_cmd[1:]]
+            fake.answer("interactive", shlex.join(pane_cmd))
             done = home.tick()
             self.assertEqual(done.code, 0, done.out + done.err)
             account = json.loads(
                 (home.path / ".agentkit/state/session-acme.json").read_text()).get("account")
             launches = fake.calls("interactive")
             self.assertEqual(len(launches), 1, f"expected 1 launch, got {launches}")
+            if loading:
+                seat_file = home.path / ".agentkit/state/seat-acme.json"
+                first, marked = seat.lines(), json.loads(seat_file.read_text()).get("midturn")
+                seat.show("codex-prompt-pane.txt")
+                done = home.tick()
+                self.assertEqual(done.code, 0, done.out + done.err)
+                return account, first, marked, seat.lines(), json.loads(seat_file.read_text()).get("midturn")
             return account, launches[0], seat.lines()
 
     def test_a_codex_seat_moved_to_another_login_takes_no_first_prompt_and_is_typed_its_line(self):
@@ -99,6 +111,12 @@ class ACodexSeatMovedToAnotherLoginIsTypedItsLine(unittest.TestCase):
         self.assertEqual(launch["env"].get("AGENTKIT_ACCOUNT"), "second")
         self.assertEqual(launch["env"].get("AGENTKIT_FIRST_PROMPT"), "")
         self.assertEqual(typed, [ACCOUNT_LINE])
+
+    def test_a_codex_seat_without_a_composer_keeps_its_mark_and_is_typed_once_ready(self):
+        account, first, marked, after, cleared = self.moved("codex", loading=True)
+        self.assertEqual((account, first, cleared), ("second", [], None))
+        self.assertEqual([line for line in after if line != "/rename acme"], [ACCOUNT_LINE])
+        self.assertEqual(marked["line"], ACCOUNT_LINE)
 
     def test_a_claude_seat_moved_to_another_login_keeps_its_first_prompt_and_is_typed_nothing(self):
         account, launch, typed = self.moved("claude")

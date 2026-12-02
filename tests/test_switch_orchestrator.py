@@ -36,6 +36,7 @@ from agentkit.harness import codex as codex_plugin
 
 CONVERSATION = "d6fae368-678c-444e-8032-9c5c5338c84e"
 PROMPT = (REPO / "tests/fixtures/claude-prompt-pane.txt").read_text()   # what a capture shows
+CODEX_PROMPT = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
 
 ADAPTER = r'''#!/usr/bin/env bash
 set -uo pipefail
@@ -87,7 +88,7 @@ class Switch(Sandbox):
             path.chmod(0o755)
         self.stack.enter_context(patch.dict(
             os.environ, {"PATH": f"{self.bin}:{os.environ['PATH']}"}))
-        self.calls, self.fail, self.composer = [], set(), ""
+        self.calls, self.fail, self.composer, self.prompt = [], set(), "", PROMPT
         self.pid = None     # the pane's process, named
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.tmux))
         self.seat = {"name": "fix-api", "path": str(self.root), "created": 100,
@@ -125,10 +126,16 @@ class Switch(Sandbox):
             return 0, "%7"      # the session's pane, as tmux names it
         if self.pid and args[-1] == "#{pane_id}\t#{pane_pid}":
             return 0, f"%7\t{self.pid}"
+        if args[0] == "respawn-pane" and "fake-tui-codex" in self.calls[-1][-1]:
+            self.prompt = CODEX_PROMPT
         if args[0] == "send-keys":     # a typed line stands in the composer until its Enter
             self.composer = args[-1] if "-l" in args else ""
-        return 0, (PROMPT.replace("❯\xa0\n", f"❯\xa0{self.composer}\n")
-                   if args[0] == "capture-pane" else "")
+        if args[0] != "capture-pane":
+            return 0, ""
+        if self.prompt is CODEX_PROMPT:
+            return 0, (self.prompt.replace("› Ask Codex to do anything", f"› {self.composer}")
+                       if self.composer else self.prompt)
+        return 0, self.prompt.replace("❯\xa0\n", f"❯\xa0{self.composer}\n")
 
     def rulebook(self, name="fix-api"):
         return config.rulebook_path(name).read_text()
@@ -214,7 +221,8 @@ class Switch(Sandbox):
         with patch.object(watch.time, "sleep", side_effect=sleeps.append), \
                 patch.object(watch, "look_at", return_value=("codex", {})):
             watch.continue_turns(self.cfg, logs.append)
-        self.assertTrue(any(sleep > 9 for sleep in sleeps), sleeps)   # INBOX_WARMUP first
+        self.assertIn(watch.SENT_POLL, sleeps)       # prompt ready wait, not fixed INBOX_WARMUP
+        self.assertLess(sum(sleeps), watch.INBOX_WARMUP)
         self.assertIn(watch.KEY_GAP, sleeps)         # ... text and Enter go separately
         sent = [args for args in self.calls if args[0] == "send-keys"]
         self.assertEqual([args[1:] for args in sent],
