@@ -4640,7 +4640,7 @@ def note_lines(note):
 
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
-               over_places=None, lead=None, keyed=None):
+               over_places=None, lead=None, keyed=None, placed=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -4665,7 +4665,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     header glides (`motion.fetching`) and the read ends, None, once it lands.
     `clock` moves what `moves` -- (line, key, value, start) -- says is news (`motion.Clock.look`)
     on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
-    key is waited for; a key, not the pointer, ends them on their last frames.
+    key is waited for; a key, not the pointer, ends them on their last frames.  When `placed` is
+    given, it holds the screen's spots from that draw.
     """
     said = note_lines(note)
     below = [*under, *said]
@@ -4678,6 +4679,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                                              if top <= line < top + room else
                                              first + len(shown) + line - len(body)
                                              if line >= len(body) else None)))
+    if placed is not None:
+        placed.clear()
+        placed.update(spots or ())
     if began is not None:     # on the screen's own clock, so what else moves goes on with it
         clock = motion.fetching(clock or motion.Clock(), began)
     if clock is None or clock.wait() is None and began is None:    # nothing moves or lands
@@ -7304,6 +7308,15 @@ def _list_switches(checkout, entry):
         entry["error"] = "" if rows is not None else why or "list answered no list"
 
 
+def _feature_state(row):
+    """What a feature row shows on screen: (id, name, you_mark, everyone_mark), each mark None
+    for `—`, True for `●`, False for `○`."""
+    everyone = bool(row.get("everyone"))
+    return (row["id"], str(row.get("name") or row["id"]),
+            None if row.get("you_switchable") is False else everyone or bool(row.get("you")),
+            everyone)
+
+
 def features_body(rows, at=None, column=0, moves=None):
     """A project's switches' lines, and where its features sit on them: {line: (row, cells)}.
 
@@ -7316,32 +7329,31 @@ def features_body(rows, at=None, column=0, moves=None):
     """
     room, utf = terminal.layout_width(), terminal.utf8()
     on, off, fixed = ("●", "○", "—") if utf else ("*", ".", "-")
+    glyph = {True: on, False: off, None: fixed}
     widths = [terminal.cells(head) for head in FEATURES_HEADS]
-    names = {row["id"]: str(row.get("name") or row["id"]) for row in rows}
-    label = min(max(terminal.cells(name) for name in names.values()),
+    states = [_feature_state(row) for row in rows]
+    label = min(max(terminal.cells(name) for _, name, *_ in states),
                 max(1, room - 2 - sum(2 + width for width in widths)))
     lines = [terminal.styled((" " * (2 + label) + "".join(
         "  " + terminal.pad(head, width) for head, width in zip(FEATURES_HEADS, widths))).rstrip(),
         "dim")]
     places = {}
-    for row in rows:
-        everyone = bool(row.get("everyone"))
-        texts = (fixed if row.get("you_switchable") is False
-                 else on if everyone or row.get("you") else off, on if everyone else off)
-        shown = terminal.cut(names[row["id"]], label)
+    for feature, name, you, everyone in states:
+        texts = (glyph[you], glyph[everyone])
+        shown = terminal.cut(name, label)
         line = "  " + shown + " " * (label - terminal.cells(shown))
         cells, first = [], 2 + label + 1
         for number, (text, width) in enumerate(zip(texts, widths)):
             kind = "dim" if text in (off, fixed) else ("accent", "ok")[number]
-            line += "  " + terminal.toggle(text, width, kind, at == row["id"] and number == column)
+            line += "  " + terminal.toggle(text, width, kind, at == feature and number == column)
             if moves is not None:
-                moves.append((len(lines), ("mark", row["id"], number), text, motion.toggled(
-                    text, width, kind, at == row["id"], first + 2)))
+                moves.append((len(lines), ("mark", feature, number), text, motion.toggled(
+                    text, width, kind, at == feature, first + 2)))
             cells.append((first + 2, first + 1 + width, number))
             first += 2 + width
-        places[len(lines)] = (("feature", row["id"]), cells)
+        places[len(lines)] = (("feature", feature), cells)
         line = line.rstrip()
-        lines.append(terminal.highlight(line, band=False) if at == row["id"] else line)
+        lines.append(terminal.highlight(line, band=False) if at == feature else line)
     return lines, places
 
 
@@ -7378,6 +7390,18 @@ def features_flip(checkout, feature, column, *, row=None):
     return ""
 
 
+def _feature_gone_alone(before, after, placed):
+    """The screen rows (from 1) `placed` held for the one feature `before` had that `after`
+    lacks, every other feature standing as it was in the same order, else none."""
+    if len(before) != len(after) + 1:
+        return []
+    for n, state in enumerate(before):
+        if before[:n] + before[n + 1:] == after:
+            return sorted(at for at, (what, *_) in placed.items()
+                          if what == ("feature", state[0]))
+    return []
+
+
 @terminal.clicks_its_own
 def show_features(checkout, dry_run=False):
     """`agentkit · <project>`: its feature switches, flipped with the matrix's keys until Esc.
@@ -7385,8 +7409,9 @@ def show_features(checkout, dry_run=False):
     The rows are the project's `list` as last answered (`switches`), asked again every TICK
     while the screen is open and drawn within STIR of landing, so the screen never waits on
     it; while it is asked the rule glides, where colour moves, and it is drawn within a frame
-    of landing, a list whose features changed bringing the screen up anew on a fresh clock
-    (motion.Clock).  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
+    of landing, one feature gone alone fading out where it stood (`fade_out`) before the list
+    without it is drawn as it is, and any other change bringing the screen up anew on a fresh
+    clock (motion.Clock).  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
     click flips a mark by calling the project's `set` at once, off the drawing thread, and
     blinks its cell (`blink`), the rule gliding the same way, and draws the row it answers with,
     a mark it changed filling or
@@ -7398,6 +7423,7 @@ def show_features(checkout, dry_run=False):
     keys = terminal.keys("esc back", space="mark", enter=None)
 
     flip = flipped = drawn = None   # the `set` asked from here, its mark, and the rows last drawn
+    placed = {}                     # screen rows the last frame placed each feature on
 
     def fetched():      # when the `set` or else the list now going was asked, till it lands
         entry = _SWITCHES[str(checkout)]
@@ -7407,6 +7433,7 @@ def show_features(checkout, dry_run=False):
     while True:
         switches(checkout, TICK)
         began = fetched()       # looked at before what it lands in is read
+        setting = flip is not None
         if flip and not flip.is_alive():
             note, flip = flip.answer(), None
             if note:
@@ -7414,10 +7441,19 @@ def show_features(checkout, dry_run=False):
         features = _SWITCHES[str(checkout)]["rows"]
         rows = [("feature", row["id"]) for row in features or ()]
         if features is not None:
-            if drawn is not None and rows != drawn:
-                seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
-                clock.seen, clock.touched = seen, touched
-            drawn = rows
+            states = [_feature_state(row) for row in features]
+            if drawn is not None and [state[0] for state in states] != [state[0] for state in drawn]:
+                leaving = ([] if setting or not clock.up
+                           or clock.size != (terminal.width(), terminal.height())
+                           else _feature_gone_alone(drawn, states, placed))
+                if leaving:
+                    fade_out(clock, leaving)
+                    clock.hold()    # the highlight moves by news, not a key: drawn at rest
+                    began = fetched()
+                else:
+                    seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
+                    clock.seen, clock.touched = seen, touched
+            drawn = states
         here = here if here in rows else rows[0] if rows else None
         moves = []
         body, places = (features_body(features, None if terminal.away() else here[1], column,
@@ -7435,7 +7471,7 @@ def show_features(checkout, dry_run=False):
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
                                              "\n".join(said), keys, STIR, began=began,
                                              going=lambda: fetched() == began,
-                                             clock=clock, moves=moves)
+                                             clock=clock, moves=moves, placed=placed)
         column = column if clicked is None else clicked
         if act is None:
             continue                  # a resize, the pointer, or a look at whether it landed
