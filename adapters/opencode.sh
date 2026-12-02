@@ -510,7 +510,7 @@ usage)
     probe_call() {
       probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null)
       rc=$?
-      if [ -z "$ACCOUNT" ] && [ "$rc" -eq 2 ] && [ -z "$probe_out" ] \
+      if [ "$rc" -eq 2 ] && [ "${flags[1]:-}" = --libcurl ] \
           && ! curl -q --libcurl /dev/null --version >/dev/null 2>&1; then
         flags=(--no-verbose)
         probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null) || true

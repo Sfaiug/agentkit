@@ -745,12 +745,14 @@ cat "$dir/bridge-eval"
 
     def test_usage_usual_login_falls_back_when_curl_lacks_libcurl_option(self):
         # Curl built with --disable-libcurl-option exits 2 before connecting when
-        # passed --libcurl; the usual probe drops --libcurl while keeping --no-verbose.
+        # passed --libcurl (printing to stdout too when .curlrc sets stderr = "-");
+        # the usual probe drops --libcurl while keeping --no-verbose.
         self.write_config("tp-dummy")
         self.fake_curl()
         no_libcurl = self.FAKE_CURL.replace(
             'dir="$HOME/fake"\n',
-            'dir="$HOME/fake"\nfor a in "$@"; do case "$a" in --libcurl|--libcurl=*) exit 2 ;; esac; done\n',
+            'dir="$HOME/fake"\nfor a in "$@"; do case "$a" in --libcurl|--libcurl=*) '
+            'printf "curl: option --libcurl: is unknown\\n"; exit 2 ;; esac; done\n',
             1,
         )
         (self.bin / "curl").write_text(no_libcurl)
