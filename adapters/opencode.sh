@@ -112,10 +112,10 @@ if [ -n "$ACCOUNT" ]; then
   # from OpenCode's on some input); where plain, use the folder as written without resolving it.
   plain_path "$DATA_BASE" || refuse "${1:-}" "opencode: account $ACCOUNT refused; OpenCode's data folder must be a plain absolute path (no . or .. components, printable ASCII only)"
   no_legacy_auth() { [ ! -e "$DATADIR/auth.json" ] || refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"; }
-  no_legacy_auth "${1:-}"
   case "${1:-}" in
-    login|logout|auth|forget|usage|models|run|interactive) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
-    *) refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage, models, run and interactive take an account" ;;
+    run) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
+    login|logout|auth|forget|usage|models|interactive) no_legacy_auth "${1:-}"; export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
+    *) no_legacy_auth "${1:-}"; refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage, models, run and interactive take an account" ;;
   esac
 else
   # A seat on a named account runs with OPENCODE_DB in its environment, and every command it
@@ -288,7 +288,6 @@ repo_dir() {
 # review, 1 Dec 2026).
 require_account_login() {
   [ -n "$ACCOUNT" ] || return 0
-  no_legacy_auth
   local p="" got
   case "${1:-}" in */*) p=${1%%/*} ;; esac
   [ -n "$p" ] || { echo "opencode: model ${1:-} names no provider; refusing launch on $OPENCODE_DB" >&2; exit 1; }
@@ -312,6 +311,7 @@ run)
   REPO=$(repo_dir) && REPO=${REPO%$'\n'x} && [ -n "$REPO" ] || { echo "opencode.sh: cannot resolve repository" >&2; exit 2; }
   [ -d "$ws" ] || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
   CDPATH= cd -- "$ws" || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
+  [ -z "$ACCOUNT" ] || no_legacy_auth
   binary=$(type -P opencode) && [ -x "$binary" ] || { echo "opencode.sh: opencode is not installed" >&2; exit 2; }
   require_account_login "$model"
   mkdir -p -- "$out" || exit 2

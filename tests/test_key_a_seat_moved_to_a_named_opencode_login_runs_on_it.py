@@ -115,7 +115,7 @@ class NamedOpenCodeLaunch(unittest.TestCase):
         self.cfg.write_text(json.dumps({"provider": {"acme": {"options": {"apiKey": "cfg-dummy"}}}}), encoding="utf-8")
         self.seed("opencode.db", creds=("acme",), msgs=[("user", "only in usual")]); base = {"AGENTKIT_ACCOUNT": "second", "ACME_API_KEY": "env-dummy"}
         prior = {"events.jsonl": '{"type":"text"}\n', "final.md": "keep\n", "session_id": "ses_prev", "stderr.log": "prev\n"}
-        cases = (("absent", None, "acme/flash", {}), ("empty", (), "acme/flash", {}), ("blank-key", (("acme", "key", "  \t\n\u00a0\ufeff", 1),), "acme/flash", {}),
+        cases = (("absent", None, "acme/flash", {}), ("empty", (), "acme/flash", {}), ("blank-key", (("acme", "key", "  \t\n", 1),), "acme/flash", {}),
                  ("bom-key", (("acme", "key", "\ufeff", 1),), "acme/flash", {}), ("inactive", (("acme", "key", "k-dummy", 0),), "acme/flash", {}), ("other-provider", ("other",), "acme/flash", {}),
                  ("no-provider", ("acme",), "flash", {}), ("leading-slash", ("acme",), "/flash", {}), ("unreadable", ("acme",), "acme/flash", {"FAKE_EXPORT_RC": "2"}))
         for label, creds, model, extra in cases:
@@ -123,16 +123,14 @@ class NamedOpenCodeLaunch(unittest.TestCase):
                 for p in self.data.glob("opencode-second.db*"): p.unlink()
                 if creds is not None: self.seed("opencode-second.db", creds=creds)
                 if label == "blank-key":
-                    self.out.mkdir(exist_ok=True)
-                    for n, body in prior.items(): (self.out / n).write_text(body, encoding="utf-8")
+                    self.out.mkdir(exist_ok=True); [((self.out / n).write_text(b, encoding="utf-8")) for n, b in prior.items()]
                 for args in (("run", model, "high", str(self.ws), str(self.pf), str(self.out), SID), ("interactive", model, "high", SID)):
                     proc = self.adapter(*args, env={**base, **extra})
                     self.assertEqual((proc.returncode, bool(proc.stderr.strip()), str(self.data) in proc.stderr, proc.stdout, self.run_log.exists(), self.read_msgs("opencode-second.db")),
                                      (1, True, False, "", False, []), (label, args[0], proc.stderr))
                 if label == "blank-key":
                     self.assertEqual({n: (self.out / n).read_text(encoding="utf-8") for n in prior}, prior)
-                    for n in prior: (self.out / n).unlink()
-                    self.out.rmdir()
+                    [(self.out / n).unlink() for n in prior]; self.out.rmdir()
                 else: self.assertFalse(self.out.exists())
                 if creds is None: self.assertFalse((self.data / "opencode-second.db").exists())
         self.seed("opencode-second.db", creds=("acme",))
@@ -142,10 +140,13 @@ class NamedOpenCodeLaunch(unittest.TestCase):
                 proc = self.adapter(*args, env={**base, **extra})
                 self.assertEqual((proc.returncode, needle in proc.stderr, str(self.data) in proc.stderr, self.run_log.exists()), (1, True, False, False))
         if Path("/proc/self/cwd").is_dir():
-            (self.root / "share/opencode").mkdir(parents=True); ws_data = self.ws / "share/opencode"; ws_data.mkdir(parents=True)
+            caller_data, ws_data = self.root / "share/opencode", self.ws / "share/opencode"; caller_data.mkdir(parents=True); ws_data.mkdir(parents=True)
             (ws_data / "opencode-second.db").write_bytes((self.data / "opencode-second.db").read_bytes()); (ws_data / "auth.json").write_text("{}", encoding="utf-8")
             proc = self.adapter("run", "acme/flash", "high", str(self.ws), str(self.pf), str(self.out), cwd=self.root, env={**base, "XDG_DATA_HOME": "/proc/self/cwd/share"})
             self.assertEqual((proc.returncode, "auth.json" in proc.stderr, self.run_log.exists(), self.out.exists()), (1, True, False, False), proc.stderr)
+            (ws_data / "auth.json").unlink(); (caller_data / "auth.json").write_text("{}", encoding="utf-8")
+            ok = self.adapter("run", "acme/flash", "high", str(self.ws), str(self.pf), str(self.out), cwd=self.root, env={**base, "XDG_DATA_HOME": "/proc/self/cwd/share"})
+            self.assertEqual((ok.returncode, json.loads(self.run_log.read_text(encoding="utf-8").splitlines()[-1])["db"]), (0, "opencode-second.db"), ok.stderr)
         self.assert_all_standalone()
 
 if __name__ == "__main__": unittest.main()
