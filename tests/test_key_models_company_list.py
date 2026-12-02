@@ -175,8 +175,8 @@ class CompanyList(Opened):
         self.addCleanup(self.home.write, ".agentkit/state/boards.json", boards())
         _, shown = self.open(width=40, companies=["Acme", named])
         at = shown.index("›[Acme]")
-        self.assertEqual(shown[at:at + 5], ["›[Acme]", "  ■ Acme Max 5  ■ Acme Mid 5", f"  {named}",
-                                            "  ■ Dyne Ultra 4  ■ Dyne Lite 4 Mini",
+        self.assertEqual(shown[at:at + 5], ["›[Acme]", "  ■ Acme Max 5  ■ Acme Mid 5",
+                                            f"  {named}", "  ■ Dyne Ultra 4  ■ Dyne Lite 4 Mini",
                                             "  + add a company"])
 
     def test_a_count_too_long_for_its_line_goes_on_at_its_words(self):
