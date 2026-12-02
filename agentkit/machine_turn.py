@@ -309,6 +309,21 @@ def _parcel(tar, program, cwd, out_dir, env, home, lent, held):
                        or key in (RUN_MARKER, "HOME", "LANG", "SHELL", "TMPDIR")))
 
 
+def _replace(path, data):
+    """Replace `path` whole through a 0600 hidden staging file beside it: a reader sees the old
+    file or the whole new one, no glob matches the staging name, and a write cut short leaves
+    `path` as it was and nothing behind."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, staging = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name[:16]}.")
+    try:
+        with os.fdopen(fd, "wb") as part:
+            part.write(data)
+        os.replace(staging, path)
+    except BaseException:
+        Path(staging).unlink(missing_ok=True)
+        raise
+
+
 def _home(away, harness, cwd, out_dir, home):
     """(the turn's exit, the conversation it reported) once all its results came home before any
     applied, else None: its commits, HEAD moved to its last, the checkout made its left commit and
@@ -345,8 +360,7 @@ def _home(away, harness, cwd, out_dir, home):
             # the turn began
             if name.startswith("out/") and name not in ("out/events.jsonl", "out/stderr.log") \
                     and not (path.is_file() and path.read_bytes() == data):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
+                _replace(path, data)
         session = session_of(out_dir)
         globs = [place.split("/") for place in _conversation(harness, session)]
         real = Path(home).resolve()
@@ -357,11 +371,7 @@ def _home(away, harness, cwd, out_dir, home):
             if name.startswith("home/") and path.parent.resolve() == path.parent and any(
                     len(parts) >= len(place) and all(map(fnmatch.fnmatchcase, parts, place))
                     for place in globs):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                # 0600, and a name no glob matches: a reader sees the old file or the whole new one.
-                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".", delete=False) as part:
-                    part.write(data)
-                Path(part.name).replace(path)
+                _replace(path, data)
     except (OSError, subprocess.SubprocessError, tarfile.TarError, IndexError, KeyError,
             ValueError, config.Error):
         return None
