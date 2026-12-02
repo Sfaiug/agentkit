@@ -7015,6 +7015,8 @@ def apply_defaults(cfg, back, clock=None):
     def given(held):
         """`held`'s efforts at the entries', its orchestrator's own effort where it stands."""
         own = held.get("orchestrator")
+        if not isinstance(own, str):
+            own = None      # a hand-edited one that names no model: the move refuses it
         # its orchestrator's entry too, as before, but for the effort it runs at, which only a
         # move at another changes
         efforts = {**(held.get("efforts") or {}), **{

@@ -58,7 +58,8 @@ from .harness import LIMITED, SPENT, entries, load as harness_load, says
 from .host import boot_id     # `watch.boot_id`, which tests stand in for to play a reboot
 from .lifecycle import LIVE, WATCH, facts as hook_facts, held_work, state as hook_state
 
-INBOX_WARMUP = 10       # seconds a seat that was just started gets before it is typed into
+INBOX_WARMUP = 10       # seconds a seat just started gets before it is typed into; `continue_turns`
+                        # waits at most this long, going on once its prompt holds empty for SENT_POLL
 # what a seat reopened after its process died mid-turn is told, in a run's mid-turn words
 MIDTURN_LINE = ("Your process was ended, not by you, in the middle of a turn. "
                 "Continue that turn and finish it; do not start over.")
@@ -807,13 +808,60 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None)
     marks a move to another account, whose line the same tick types.
 
     Where its harness took the line as its first prompt (`orch.takes_line`, or `launched`
-    when given) the mark only waits for that prompt; elsewhere the tick types it once the TUI
-    is listening.
+    when given) the mark only waits for that prompt; elsewhere the tick types it once the
+    screen has read at its prompt with an empty composer for half a second (`INBOX_WARMUP`
+    at most).
     """
     took = orch.takes_line(harness) if launched is None else bool(launched)
     seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "name": name, "line": line,
                               **({"launched": True} if took else {}),
                               **({"account": True} if account else {})})
+
+
+def _wait_prompt(session, harness, wait):
+    """Wait up to `wait` seconds for `session` to read at its prompt with an empty composer
+    for half a second (SENT_POLL), polling at SENT_POLL."""
+    # Go on once the prompt holds empty for half a second rather than sleeping the full
+    # INBOX_WARMUP while the harness sits waiting.  Measured on installed ak (2ddb06785),
+    # 1 Dec 2026, on the two harnesses whose move types the line: the first read at its prompt
+    # with an empty composer at 1.5 s, was typed at 9.9 s and asked the second login at 10.9 s
+    # (the other at 9.8 s); waiting half a second at an empty prompt typed it at 2.4 s and
+    # asked the second login at 5.7 s (the other at 3.6 s), every line landing once.  The
+    # owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
+    # This should happen as fast as possible."; 26 Nov 2026: "All should work the same way
+    # with ak."
+    left, ready_for, last = wait, None, time.monotonic()
+
+    def advance(slept=0.0):
+        nonlocal left, ready_for, last
+        now = time.monotonic()
+        # Count faked sleeps too so a test stubbing `time.sleep` is not held for real time.
+        dt = max(slept, now - last)
+        last, left = now, left - dt
+        if ready_for is not None:
+            ready_for += dt
+
+    while left > 0:
+        try:
+            pane = ((pane_capture(session, timeout=left) if pane_text is _PANE_TEXT
+                     else pane_text(session)) or "") if harness else ""
+            ready = bool(harness and screen_state(harness, pane)[0] == "at_prompt"
+                         and composer_draft(harness, pane) == "")
+        except (config.Error, OSError):
+            ready = False
+        advance()
+        if ready:
+            if ready_for is None:
+                ready_for = 0.0
+            elif ready_for >= SENT_POLL:
+                return
+        else:
+            ready_for = None
+        if left <= 0:
+            return
+        step = min(SENT_POLL, left)
+        time.sleep(step)
+        advance(step)
 
 
 def prompted_at(name):
@@ -868,7 +916,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
         elif session and not session.get("exited"):
             wait = at + INBOX_WARMUP - time.time()
             if wait > 0:
-                time.sleep(min(wait, INBOX_WARMUP))   # the TUI has to be listening first
+                _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
             harness, found = look_at(session, cfg=cfg)
             if accounts and found.get("state") in ("draft", "asking"):
                 continue
@@ -1495,6 +1543,9 @@ def pinned(session):
 def pane_text(session):
     """The whole pane: output above the tail must reset the quiet clock too."""
     return pane_capture(session) or ""
+
+
+_PANE_TEXT = pane_text
 
 
 def pane_capture(session, *, timeout=None):
@@ -3147,18 +3198,33 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
             pass    # unread, never no runs: each decision below reads, and fails, as alone
     # A turn its harness says failed settles its account before its word is told, as the tick
     # does: a spent subscription moves now, not at the next tick, and never reads `working`.
-    # It settles on the record every later look reads, so it first waits for the words that
-    # record holds to be the ones its hook heard the turn fail on (`RECORD_WAIT`).
+    # It settles on the record and pane every later look reads, waiting `RECORD_WAIT` at most for
+    # the hook's words on record and the pane to leave `working`: a failed hook fired before the
+    # turn's end draws makes `seat_account` hit "nor typing" under its lock, leaving the refusal
+    # for a tick.  Measured on installed ak (2ddb06785), 1 Dec 2026 (real seat, two logins,
+    # loopback refusing both, six logged runs): one read `working` 25 ms before the refusal drew
+    # and waited 48 s for the tick (five parked within 0.1 s; one of six uninstrumented runs
+    # missed the first login the same way).  The owner, 19 Nov 2026: "Obvisouly the account
+    # should switch if another has usage remaining. This should happen as fast as possible."; of
+    # every harness, 26 Nov 2026: "All should work the same way with ak."
     failed = marked_events(harness, "failed")
-    fact = hook_facts(name)
-    words = str(fact.get("text") or "").strip() if hook_state(harness, fact)[1] in failed else ""
     until = time.monotonic() + RECORD_WAIT
-    while words and time.monotonic() < until:
-        error = recorded_error(harness, name, words=True)
-        if error is None or error == words:
-            break
-        time.sleep(0.05)
-    if hook_state(harness, hook_facts(name))[1] in failed:
+    fact = hook_facts(name)
+    settling = bool(failed and hook_state(harness, fact)[1] in failed)
+    if settling:
+        words = str(fact.get("text") or "").strip()
+        while (left := until - time.monotonic()) > 0:
+            if not words or recorded_error(harness, name, words=True) in (None, words):
+                if (left := until - time.monotonic()) <= 0:
+                    break
+                captured = pane_capture(session, timeout=left)
+                if captured is not None and screen_state(harness, captured)[0] != "working":
+                    break
+            if (until - time.monotonic() <= 0 or hook_facts(name) != fact
+                    or (left := until - time.monotonic()) <= 0):
+                break
+            time.sleep(min(0.05, left))
+    if settling and hook_facts(name) == fact:
         settle_account(cfg, session, note, records)
         # A harness whose resume takes no first prompt leaves an account move's mark without
         # `launched` for the tick's `switched turns` (`continue_turns`); a look that moved it
@@ -4295,16 +4361,21 @@ def _wait_sent(session, harness, text):
     return False
 
 
+_UNREAD_TIMEOUT = threading.local()     # tighter ceiling when called inside a timed wait (`dismiss`)
+
+
 def pane_unread(session):
     """Unread input on either tty; a terminal that cannot be asked keeps the old behavior.
 
     A wrapper can drain the pane's tty while its harness reads nothing from the inner one.
     Ask the kernel without taking those bytes, on the same pane and server we type into.
     """
+    bound = getattr(_UNREAD_TIMEOUT, "value", None)
     try:
         rc, paths = orch.tmux_out("display-message", "-p", "-t", _pane(session),
                                   "#{pane_tty}\t#{" + orch.INPUT_TTY_OPTION + "}",
-                                  socket=orch.seat_socket(session), timeout=5)
+                                  socket=orch.seat_socket(session),
+                                  timeout=5 if bound is None else min(5, bound))
     except (OSError, ValueError, AttributeError):
         return False
     if rc != 0:
@@ -6276,9 +6347,11 @@ def dismiss(session, harness):
     such screen.  As `_asks` says yes: under the seat's send lock, on the pane tmux pins it to
     (`pinned`), the rule's key goes there only while a read there again finds that same rule and
     its terminal holds no input unread, which would reach the screen first; then reads, for
-    DISMISS_WAIT at most, wait for one tmux gave, not blank, to find no such rule.  Never on a
-    closed seat, whose pane still shows what its harness drew last, nor on a legacy one: ak types
-    nothing on the owner's own server.  Return whether a rule's key was sent."""
+    DISMISS_WAIT at most, wait for one tmux gave, not blank, to find no such rule, answering any
+    other such rule drawn in its place the same way (each rule at most once a call, restarting
+    the wait).  Never on a closed seat, whose pane still shows what its harness drew last, nor
+    on a legacy one: ak types nothing on the owner's own server.  Return whether a rule's key
+    was sent."""
     if (not any(rule["answer"] for rule in screen(harness)["rules"]) or session.get("legacy")
             or any(session.get(key) for key in orch.CLOSED)):
         return False
@@ -6297,16 +6370,57 @@ def dismiss(session, harness):
     session = pinned(session)
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
         return False      # unpinned, `=name:` is whichever pane the owner selects next
-    with notify.session_lock(session["name"]):
-        if drawn()[1] is not seen or pane_unread(session) or orch.tmux_out(
-                "send-keys", "-t", _pane(session), seen["answer"],
-                socket=orch.seat_socket(session))[0]:
+    sent = []
+
+    def send(rule, deadline=None):
+        def left():
+            return None if deadline is None else deadline - time.monotonic()
+
+        if (budget := left()) is not None and budget <= 0:
             return False
+        if drawn(budget)[1] != rule:
+            return False
+        if (budget := left()) is not None and budget <= 0:
+            return False
+        prev = getattr(_UNREAD_TIMEOUT, "value", None)
+        _UNREAD_TIMEOUT.value = budget
+        try:
+            unread = pane_unread(session)
+        finally:
+            _UNREAD_TIMEOUT.value = prev
+        if unread or (budget := left()) is not None and budget <= 0:
+            return False
+        # Record before invoking tmux: a killed or timed-out client can still have queued the key.
+        sent.append(rule)
+        return not orch.tmux_out("send-keys", "-t", _pane(session), rule["answer"],
+                                 socket=orch.seat_socket(session), timeout=budget)[0]
+
+    with notify.session_lock(session["name"]):
+        if not send(seen):
+            return False
+        # A dismissed dialog can draw another answerable rule in its place: a 0.172.0 harness
+        # refused at a workspace spend cap draws `Request increase?`, then `Approaching rate
+        # limits` (`asking.limit`) on its Escape.  Measured on 2ddb06785, 1 Dec 2026 (real
+        # 0.172.0 seat, two logins, loopback spend-cap refusal, no rig tick; times from prompt):
+        # dialog at 1.1 s, Escape at 2.35 s, chooser at 2.42 s, `needs you` at 7.55 s after
+        # DISMISS_WAIT, tick's Escape at 7.70 s, login parked at 8.29 s; answering it here:
+        # dialog at 2.05 s, Escape at 2.85 s, chooser's Escape at 3.39 s, gone at 3.46 s,
+        # `needs you` never published, seat moved at 6.0 s.  The owner, 19 Nov 2026:
+        # "seems like a bug in ak, where this shows needs you even through its just asking what
+        # I want to do. Should always pick stop and wait for limit to reset" and "Obvisouly the
+        # account should switch if another has usage remaining. This should happen as fast as
+        # possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
         deadline = time.monotonic() + DISMISS_WAIT
         while (left := deadline - time.monotonic()) > 0:
-            if drawn(left) == (True, None):
-                break
-            time.sleep(max(0, min(SENT_POLL, deadline - time.monotonic())))
+            shown, rule = drawn(left)
+            if shown:
+                if rule is None:
+                    break
+                if rule not in sent and send(rule, deadline):
+                    deadline = time.monotonic() + DISMISS_WAIT
+                    continue
+            if (wait := deadline - time.monotonic()) > 0:
+                time.sleep(min(SENT_POLL, wait))
         return True
 
 

@@ -20,6 +20,8 @@
 #                                  signs in afresh over a login that still stands
 #                     logout       -> `opencode auth logout` of each login saved for the
 #                                  provider named, and of no other provider
+#                     forget       -> remove a named account's opencode-<account>.db (-wal, -shm);
+#                                  refuses the usual login
 #                     lend <home>  -> a copy of the config, with the keys OpenCode saved in it,
 #                                  where a turn with HOME=<home> reads it; prints nothing, as
 #                                  no renewal retires a key
@@ -36,21 +38,38 @@
 #                                  mode, then the rest with none, each taking `sign-in` or `key`
 #                     $AGENTKIT_PROVIDER names the providers a call is about, by OpenCode's own
 #                     ids (config.provider_env); none named is any provider with a login
-#                     $AGENTKIT_ACCOUNT naming one of the provider's `accounts` is refused by
-#                     every verb, in one line
+#                     $AGENTKIT_ACCOUNT names one of the provider's `accounts`: `login`, `logout`,
+#                     `auth` and `forget` act in its own `opencode-<account>.db` (`--standalone`),
+#                     and every other verb refuses it in one line
 set -uo pipefail
 PROVIDERS=${AGENTKIT_PROVIDER:-}
-# OpenCode 2.0.14 keeps its saved logins (the `credential` and `account` tables) in opencode.db,
-# the database its sessions live in, and the only ways to move that file -- OPENCODE_DB and
-# XDG_DATA_HOME -- move both: a login of an account's own would strand every conversation
-# begun on another.  OPENCODE_CONFIG_DIR moves the config's provider key and not that store,
-# so the usual login's saved credentials would still answer, and `opencode auth login` would
-# write into the usual one's.  A named account is refused rather than handed the usual login.
-if [ -n "${AGENTKIT_ACCOUNT:-}" ]; then
-  why="opencode: account $AGENTKIT_ACCOUNT refused; OpenCode keeps logins and sessions in one opencode.db, so a login of its own cannot resume a conversation"
-  # a usage probe fails in its own shape, which only an exit 0 keeps
-  [ "${1:-}" = usage ] && { printf '{"provider":"%s","meters":[],"error":"unknown: %s"}\n' "${PROVIDERS%% *}" "$why"; exit 0; }
-  echo "$why" >&2; exit 1
+# A second login on OpenCode ("Build it", owner, 30 Nov 2026; "Obvisouly the account should switch
+# if another has usage remaining. This should happen as fast as possible.", 19 Nov 2026; "All
+# should work the same way with ak.", 26 Nov 2026) lives in `opencode-<account>.db` in OpenCode's
+# data folder.  Measured on OpenCode 2.4.3, 1 Dec 2026 (sealed box, loopback provider, dummy keys):
+# two `--standalone` TUIs on two `OPENCODE_DB` databases each sent with its own login at once,
+# while `opencode auth switch` changes every process on its database and no flag, env var or config
+# picks one per process; a stored credential beats env/config keys (which fall back with none);
+# `auth list` shows env keys as type `env` beside stored `credential`; `opencode api ...` without
+# `--standalone` starts the shared service on that database for every caller after; and a DB
+# created while the data folder holds legacy `auth.json` is given that file's login as a stored
+# credential, leaving the file in place.  So named-account calls export `OPENCODE_DB` and run
+# `--standalone`, only stored `credential` connections count, bad names and a data folder holding
+# `auth.json` are refused before OpenCode runs, and other verbs refuse an account until later tasks.
+refuse() {
+  [ "${1:-}" = usage ] && { printf '{"provider":"%s","meters":[],"error":"unknown: %s"}\n' "${PROVIDERS%% *}" "$2"; exit 0; }
+  echo "$2" >&2; exit 1
+}
+DATADIR="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
+ACCOUNT=${AGENTKIT_ACCOUNT:-}
+if [ -n "$ACCOUNT" ]; then
+  case "$ACCOUNT" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*)
+    refuse "${1:-}" "opencode: account name refused; only letters, digits, _ and - are allowed" ;; esac
+  [ -e "$DATADIR/auth.json" ] && refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"
+  case "${1:-}" in
+    login|logout|auth|forget) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
+    *) refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth and forget take an account" ;;
+  esac
 fi
 # bash's `command -v` and `type -P` fall back to a non-executable file on PATH when none can run
 program() { [ -x "$(type -P "$1")" ]; }
@@ -77,9 +96,10 @@ cmd=${1:-}; shift 2>/dev/null || true
 
 # One of the background service's lists, $1, each entry cut to the fields jq $2 reads, so
 # settings, keys among them, never leave jq.  Lists asked at once while it starts can fail, so
-# each is asked alone, within 20 seconds where `timeout` is here.
+# each is asked alone, within 20 seconds where `timeout` is here.  For a named account it runs
+# `--standalone` so the shared service never opens the account's database.
 bound=""; command -v timeout >/dev/null && bound="timeout -k 1 20"
-ask() { $bound opencode api "$1" 2>/dev/null | jq -ce "[.data[] | $2]" 2>/dev/null; }
+ask() { $bound opencode api ${ACCOUNT:+--standalone} "$1" 2>/dev/null | jq -ce "[.data[] | $2]" 2>/dev/null; }
 # The sign-in an integration.list entry offers (2.2.7): the id of its first method that takes an
 # account's own login -- `oauth`, or `external`, one held elsewhere (an AWS profile) -- else null,
 # where its methods are a key's alone (`key`, `env`).  `login` names it to `opencode auth login`,
@@ -112,9 +132,20 @@ have_key() {
 # -- it boots a private server -- so the config check runs first and this only on its `no`.
 # `--standalone` is load-bearing: without it the call waits on the shared background service
 # instead of answering.  The list names every provider with a saved login, one
-# `"id": "<provider>"` each (2.0.24).  Matched as text, since a saved login is a yes even
-# where jq is missing.
+# `"id": "<provider>"` each (2.0.24).  Matched as text for the usual login, since a saved login
+# is a yes even where jq is missing; for a named account, only a `credential` connection stored
+# in its database counts (never an `env` connection), returning 2 when `auth list` or jq cannot
+# answer.
 store_key() {
+  if [ -n "$ACCOUNT" ]; then
+    program opencode && command -v jq >/dev/null || return 2
+    local ans
+    # Direct pipe keeps NUL bytes for jq to reject.
+    ans=$(opencode auth list --standalone --format json 2>/dev/null | jq -r --arg p "${1:-}" 'if type != "array" then error
+        elif any(.[]; ($p == "" or .id == $p) and any((.connections | if type == "array" then .[] else error end); .type == "credential"))
+        then "yes" else "no" end' 2>/dev/null) || return 2
+    [ "$ans" = yes ] && return 0; [ "$ans" = no ] && return 1; return 2
+  fi
   listed=$(program opencode \
     && opencode auth list --standalone --format json 2>/dev/null) || listed=""
   [ -n "${1:-}" ] && want="\"id\":\"$1\"" || want='"id":'
@@ -152,9 +183,10 @@ own_login() {
   jq -e --arg p "$1" 'index([$p])' <<<"$own" >/dev/null 2>&1
 }
 
-# A login for provider $1, or none needed: a key in the config, a saved one, OpenCode's own --
-# the service last, so a saved login answers even while the service does not.
-logged_in() { have_key "${1:-}" || store_key "${1:-}" || own_login "${1:-}"; }
+# A login for provider $1, or none needed: for a named account, a credential stored in its
+# database alone; otherwise a key in the config, a saved one, or OpenCode's own -- the service
+# last, so a saved login answers even while the service does not.
+logged_in() { [ -n "$ACCOUNT" ] && { store_key "${1:-}"; return; }; have_key "${1:-}" || store_key "${1:-}" || own_login "${1:-}"; }
 
 # The effort is OpenCode's model variant, `provider/model#variant` its `-m` spelling.  OpenCode
 # fails a turn handed a variant the model does not define (`Variant unavailable`) and merges
@@ -621,23 +653,33 @@ login)
   # named is OpenCode's own list of every provider it can log in to.
   program opencode || { echo "opencode.sh login: opencode is not installed" >&2; exit 2; }
   p=${PROVIDERS%% *}
-  [ "${1:-}" != again ] && logged_in "$p" && { echo "opencode: already logged in${p:+ to $p}"; exit 0; }
-  [ -t 0 ] || { echo "opencode: not logged in${p:+ to $p}; run \`opencode auth login${p:+ $p}\` in a terminal" >&2; exit 1; }
+  if [ "${1:-}" != again ]; then
+    logged_in "$p"; rc=$?
+    [ "$rc" -eq 0 ] && { echo "opencode: already logged in${p:+ to $p}"; exit 0; }
+    [ -n "$ACCOUNT" ] && [ "$rc" -eq 2 ] && { echo "opencode: could not read credentials from $OPENCODE_DB" >&2; exit 2; }
+  fi
+  [ -t 0 ] || { [ -n "$ACCOUNT" ] \
+    && echo "opencode: account $ACCOUNT is not logged in${p:+ to $p}; a terminal is required" >&2 \
+    || echo "opencode: not logged in${p:+ to $p}; run \`opencode auth login${p:+ $p}\` in a terminal" >&2; exit 1; }
   # A list that does not answer cannot say the provider takes only a key: no login rather
   # than the key prompt for a provider offered as a sign-in.
   method=""
   [ -z "$p" ] || method=$(ask integration.list "{id, method: $SIGN_IN}" \
     | jq -er --arg p "$p" '[.[] | select(.id == $p) | .method][0] // ""') || {
     echo "opencode: OpenCode did not list how $p signs in; no login started" >&2; exit 1; }
-  opencode auth login ${method:+--method "$method"} ${p:+"$p"} ;;
+  opencode auth login ${ACCOUNT:+--standalone} ${method:+--method "$method"} ${p:+"$p"} ;;
 logout)
   # 2.0.24 asks which credential, on a terminal, where none is named
   p=${PROVIDERS%% *}
   [ -n "$p" ] || exit 0
+  [ -n "$ACCOUNT" ] && [ ! -e "$DATADIR/$OPENCODE_DB" ] && exit 0
   listed=$(opencode auth list --standalone --format json) || exit 1
   ids=$(jq -r --arg p "$p" '.[] | select(.id == $p) | .connections[]
           | select(.type == "credential") | .id' <<<"$listed") || exit 1
   for id in $ids; do opencode auth logout --standalone "$p" "$id" || exit 1; done ;;
+forget)
+  [ -n "$ACCOUNT" ] || { echo "opencode.sh forget: the usual login is never forgotten" >&2; exit 2; }
+  rm -f -- "$DATADIR/$OPENCODE_DB" "$DATADIR/$OPENCODE_DB-wal" "$DATADIR/$OPENCODE_DB-shm" ;;
 auth)
   # Can a headless turn authenticate right now?  Exit 0 and say so, or exit 1 with one line
   # saying why not; anything else is no answer, and the caller carries on as before.  The
@@ -649,6 +691,12 @@ auth)
   set -f; set -- $PROVIDERS; set +f; [ $# -gt 0 ] || set -- ""
   said=""
   for p in "$@"; do
+    if [ -n "$ACCOUNT" ]; then
+      store_key "$p"; rc=$?
+      [ $rc -eq 0 ] && { said="${said:+$said; }a login for ${p:-a provider} is saved in $OPENCODE_DB"; continue; }
+      [ $rc -eq 2 ] && { echo "opencode: could not read credentials from $OPENCODE_DB" >&2; exit 2; }
+      echo "opencode: no login for ${p:-any provider} in $OPENCODE_DB" >&2; exit 1
+    fi
     have_key "$p"; rc=$?
     if [ $rc -eq 0 ]; then said="${said:+$said; }a key for ${p:-a provider} is configured in $CFG"
     elif store_key "$p"; then said="${said:+$said; }a login for ${p:-a provider} is saved in the auth store"
@@ -755,6 +803,6 @@ providers)
     echo "opencode: OpenCode did not list its providers" >&2; exit 1
   fi ;;
 *)
-  echo "usage: opencode.sh run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id] | opencode.sh usage | opencode.sh interactive <model> <effort> [session-id [new]] | opencode.sh variants <model> | opencode.sh install | opencode.sh login [again] | opencode.sh logout | opencode.sh lend <home> | opencode.sh auth [seat] | opencode.sh hooks | opencode.sh models | opencode.sh providers" >&2
+  echo "usage: opencode.sh run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id] | opencode.sh usage | opencode.sh interactive <model> <effort> [session-id [new]] | opencode.sh variants <model> | opencode.sh install | opencode.sh login [again] | opencode.sh logout | opencode.sh forget | opencode.sh lend <home> | opencode.sh auth [seat] | opencode.sh hooks | opencode.sh models | opencode.sh providers" >&2
   exit 2 ;;
 esac

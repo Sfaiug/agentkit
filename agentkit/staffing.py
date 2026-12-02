@@ -363,9 +363,13 @@ def pair_refusal(cfg, providers, workers, want_exec=None, want_review=None, revi
     nobody can give, and so is one whose every reviewer is barred from reviewing
     (`barred_reviewer`).  One runnable worker is enough to launch: it reviews its own work,
     marked self-reviewed.  Legacy explicit names remain unbound; only automatic candidates
-    fall back to the configured worker selection.
+    fall back to the configured worker selection.  `want_exec` False is a review alone, a pull
+    request's, which needs no worker: it stands on the reviewers its pick reads.
     """
     from . import usage  # here, not at the top: usage imports staffing
+    if want_exec is False:
+        # the list its pick reads, never the seat's marks as edited since the run saved its own
+        workers, reviewers = [], usage.marked(cfg, reviewers, "reviewer")
     listed, review_list = config.role_groups(cfg, workers, reviewers)
     bound_exec = listed is not None
     bound_review = review_list is not None or bound_exec
@@ -381,13 +385,13 @@ def pair_refusal(cfg, providers, workers, want_exec=None, want_review=None, revi
     if want_review:
         reviews = ([name for name in reviews if name == want_review]
                    if bound_review else [want_review])
-    if any(reviewer_order(cfg, name, reviews) for name in ready):
+    if want_exec is False and reviews or any(reviewer_order(cfg, name, reviews) for name in ready):
         return None
     if want_review is not False and (barred := barred_refusal(cfg, [want_review] if want_review else review_list)):
         return barred
     why = "; ".join(f"{name}: {reason}" for name, reason in skipped.items() if reason)
     missing = []
-    if not ready:
+    if not ready and want_exec is not False:
         missing.append(f"workers {', '.join(listed)}")
     if not reviews and want_review is not False:
         missing.append(f"reviewers {', '.join(review_list)}")
