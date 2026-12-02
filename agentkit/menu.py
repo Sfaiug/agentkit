@@ -3971,22 +3971,29 @@ def companies_body(makers, yours, off, at=None, column=0, moves=None):
     """The company list's lines and {line: (row, cells)}: each of `yours` with a listed model a
     line, its name, then each of those models (`makers`), `■` on in the accent, or `□` and dim
     where `off` holds it; where the width runs out they go on under the column where they
-    began.  The keys' cell, `column` of the row `at` (its name 0), is lit (terminal.toggle).
-    Last, `+ add a company`; each mark and its move (motion.toggled) goes on `moves`."""
+    began, and all under the name where one would not fit whole beside the names.  The keys'
+    cell, `column` of the row `at` (its name 0), is lit (terminal.toggle).  Last, `+ add a
+    company`; each mark and its move (motion.toggled) goes on `moves`."""
     room, (on, out) = terminal.layout_width(), "■□" if terminal.utf8() else "#-"
+    # the last column a cell reaches: its space after may go past the row, but not the `]` a
+    # cell lit without colour ends in (terminal.toggle)
+    edge = room + bool(terminal.colour_depth())
     shown = [maker for maker in yours if maker in makers]
-    label = max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0)
-    start = label + 4         # the models' first column: after a space, the name's cell and one
+    label = min(max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0), edge - 3)
     lines, places = [], {}
     for maker in shown:
         row, parts = ("company", maker), [[" ", []]]
-        texts = [(maker or UNKNOWN, None), *((f"{out if slug in off else on} "
-                                              f"{terminal.cut(name, room - start - 2)}",
-                                              "dim" if slug in off else "accent")
-                                             for slug, name in makers[maker].items())]
+        widest = max((terminal.cells(terminal.plain(name)) for name in makers[maker].values()),
+                     default=0)
+        # the models' first column: after a space, the name's cell and one, or under the name
+        beside = label + 4 + widest + 3 <= edge
+        start = label + 4 if beside else 2
+        texts = [(terminal.cut(maker or UNKNOWN, label), None),
+                 *((f"{out if slug in off else on} {terminal.cut(name, edge - start - 3)}",
+                    "dim" if slug in off else "accent") for slug, name in makers[maker].items())]
         for number, (text, kind) in enumerate(texts):
             first, width = terminal.cells(parts[-1][0]) + 1, terminal.cells(text) + 2
-            if number > 1 and first + width - 2 > room:      # its space after may go
+            if number and (first + width - 1 > edge or number == 1 and not beside):
                 parts.append([" " * (start - 1), []])
                 first = start
             parts[-1][0] += terminal.toggle(text, width, kind, row == at and number == column)

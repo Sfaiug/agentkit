@@ -4,8 +4,8 @@ company's, on or off, saved at once; Esc drops a company left with none on, its 
 a score too, and those releases from `models_off`, and the answer compares only what is on.  `a`,
 or ⏎ on `+ add a company`, where Space does nothing, lists the other companies with scores,
 strongest first, and ⏎ adds one all on.  On 40 cells a
-company's models go on under the column where they began, and a count too long for its line goes
-on at its words.
+company's models go on under the column where they began, or under its name where they would not
+fit whole beside the names, and a count too long for its line goes on at its words.
 
 Black-box: the program `AK_BIN` names in a terminal (tests/fixtures/akterm.py), over the
 invented boards and harnesses of tests/test_key_models_on.py, Dyne's two releases, the stronger
@@ -165,6 +165,18 @@ class CompanyList(Opened):
         _, shown = self.open(width=40, companies=["Acme", "Dyne"])
         at = shown.index("  Dyne  ■ Dyne Ultra 4")
         self.assertEqual(shown[at:at + 3], ["  Dyne  ■ Dyne Ultra 4", "        ■ Dyne Lite 4 Mini",
+                                            "  + add a company"])
+
+    def test_on_40_cells_models_with_no_room_beside_the_names_go_on_under_their_own(self):
+        held, named = boards(), "Dyne Research International"
+        for row in held["artificialanalysis.ai"]["rows"]:
+            row["maker"] = named if row["maker"] == "Dyne" else row["maker"]
+        self.home.write(".agentkit/state/boards.json", held)
+        self.addCleanup(self.home.write, ".agentkit/state/boards.json", boards())
+        _, shown = self.open(width=40, companies=["Acme", named])
+        at = shown.index("›[Acme]")
+        self.assertEqual(shown[at:at + 5], ["›[Acme]", "  ■ Acme Max 5  ■ Acme Mid 5",
+                                            f"  {named}", "  ■ Dyne Ultra 4  ■ Dyne Lite 4 Mini",
                                             "  + add a company"])
 
     def test_a_count_too_long_for_its_line_goes_on_at_its_words(self):
