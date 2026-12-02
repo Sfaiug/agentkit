@@ -3363,6 +3363,9 @@ def owns(record, conversation):
     return bool(conversation) and seat_conversation(record) == conversation and resumable(record)
 
 
+STAMP_KEYS = ("seen", "exited_since")   # the record keys `stamp` writes to date a sighting
+
+
 def stamp():
     """Start an exit-retention clock once; dead panes must not keep winding `seen`."""
     now = int(time.time())
