@@ -3,7 +3,8 @@
 Black-box (`AK_BIN`, tests/fixtures/akbin.py): a Codex seat beside a real `ak watch` held at
 `gh api user` (after seat health), holding the refusal's line as handled either before or after
 the `UserPromptSubmit` the test fires, with the rollout ending in that same line completed after
-the prompt.
+the prompt.  The whole file runs in one box (`rerun_boxed`), so any detached tick a look starts
+sweeps only this box's /tmp and reaches no host browser.
 """
 
 import json
@@ -12,11 +13,11 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import REAL_TMUX, boxable
+from fixtures.akbin import BOXED, REAL_TMUX, rerun_boxed
 import test_key_a_look_asks_for_a_seat_whose_record_ends_on_a_refusal as record_look
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux or bwrap to box a tick here")
+@unittest.skipUnless(BOXED and REAL_TMUX, "no tmux, or no bwrap able to box the test here")
 class ALookAsksForARefusalInHandledWordsAfterANewerPrompt(unittest.TestCase):
     codex_held_tick = record_look.ALookAsksForASeatWhoseRecordEndsOnARefusal.codex_held_tick
     tick_logs = record_look.ALookAsksForASeatWhoseRecordEndsOnARefusal.tick_logs
@@ -52,4 +53,5 @@ class ALookAsksForARefusalInHandledWordsAfterANewerPrompt(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_boxed()
     unittest.main()
