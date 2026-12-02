@@ -4,8 +4,8 @@ company's, on or off, saved at once; Esc drops a company left with none on, its 
 a score too, and those releases from `models_off`, and the answer compares only what is on.  `a`,
 or ⏎ on `+ add a company`, where Space does nothing, lists the other companies with scores,
 strongest first, and ⏎ adds one all on.  On 40 cells a
-company's models go on under the column where they began, its name cut where longer than half the
-row, and a count too long for its line goes on at its words.
+company's models go on under the column where they began, a long name cut to share the row with
+them, and a count too long for its line goes on at its words.
 
 Black-box: the program `AK_BIN` names in a terminal (tests/fixtures/akterm.py), over the
 invented boards and harnesses of tests/test_key_models_on.py, Dyne's two releases, the stronger
@@ -167,16 +167,16 @@ class CompanyList(Opened):
         self.assertEqual(shown[at:at + 3], ["  Dyne  ■ Dyne Ultra 4", "        ■ Dyne Lite 4 Mini",
                                             "  + add a company"])
 
-    def test_on_40_cells_a_name_longer_than_half_the_row_is_cut_before_its_models(self):
+    def test_on_40_cells_a_long_name_is_cut_to_share_the_row_with_its_models(self):
         held, named = boards(), "Dyne Research International"
         for row in held["artificialanalysis.ai"]["rows"]:
             row["maker"] = named if row["maker"] == "Dyne" else row["maker"]
         self.home.write(".agentkit/state/boards.json", held)
         self.addCleanup(self.home.write, ".agentkit/state/boards.json", boards())
         _, shown = self.open(width=40, companies=["Acme", named])
-        at = shown.index("  Dyne Research…    ■ Dyne Ultra 4")
-        self.assertEqual(shown[at:at + 3], ["  Dyne Research…    ■ Dyne Ultra 4",
-                                            "                    ■ Dyne Lite 4 Mini",
+        at = shown.index("  Dyne Research…     ■ Dyne Ultra 4")
+        self.assertEqual(shown[at:at + 3], ["  Dyne Research…     ■ Dyne Ultra 4",
+                                            "                     ■ Dyne Lite 4 Mini",
                                             "  + add a company"])
 
     def test_a_count_too_long_for_its_line_goes_on_at_its_words(self):
