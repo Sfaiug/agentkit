@@ -3969,21 +3969,22 @@ def models_listed(cfg, yours, off):
 
 def companies_body(makers, yours, off, at=None, column=0, moves=None):
     """The company list's lines and {line: (row, cells)}: each of `yours` with a listed model a
-    line, its name, then each of those models (`makers`), `■` on in the accent, or `□` and dim
-    where `off` holds it; where the width runs out they go on under the column where they
-    began.  The keys' cell, `column` of the row `at` (its name 0), is lit (terminal.toggle).
-    Last, `+ add a company`; each mark and its move (motion.toggled) goes on `moves`."""
+    line, its name, cut where longer than half the row, then each of those models (`makers`),
+    `■` on in the accent, or `□` and dim where `off` holds it; where the width runs out they go
+    on under the column where they began.  The keys' cell, `column` of the row `at` (its name
+    0), is lit (terminal.toggle).  Last, `+ add a company`; each mark and its move
+    (motion.toggled) goes on `moves`."""
     room, (on, out) = terminal.layout_width(), "■□" if terminal.utf8() else "#-"
     shown = [maker for maker in yours if maker in makers]
-    label = max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0)
+    label = min(max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0),
+                room // 2 - 4)
     start = label + 4         # the models' first column: after a space, the name's cell and one
     lines, places = [], {}
     for maker in shown:
         row, parts = ("company", maker), [[" ", []]]
-        texts = [(maker or UNKNOWN, None), *((f"{out if slug in off else on} "
-                                              f"{terminal.cut(name, room - start - 2)}",
-                                              "dim" if slug in off else "accent")
-                                             for slug, name in makers[maker].items())]
+        texts = [(terminal.cut(maker or UNKNOWN, label), None),
+                 *((f"{out if slug in off else on} {terminal.cut(name, room - start - 2)}",
+                    "dim" if slug in off else "accent") for slug, name in makers[maker].items())]
         for number, (text, kind) in enumerate(texts):
             first, width = terminal.cells(parts[-1][0]) + 1, terminal.cells(text) + 2
             if number > 1 and first + width - 2 > room:      # its space after may go
