@@ -277,9 +277,8 @@ def database():
 
 
 _SESSION_QUERY = ("m.type, m.time_created, m.data", "m.type IN ('user', 'assistant')", "m.seq")
-_SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id"
-            " FROM session_v2 s JOIN t ON s.parent_id = t.id)"
-            " SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
+_SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
+            " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
 def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
 def _same_file(a, b):
     try: return a == b or os.path.samefile(a, b)
@@ -341,6 +340,10 @@ def _query(conversation, columns, where, order, *, pick=False):
               f" WHERE s.id = ? ORDER BY {order}")
     best = None
     for path in candidates:
+        if pick:
+            updated, _ = _read_updated(path, conversation, columns, where)
+            if _finite(updated) and (best is None or updated > best[0]): best = (updated, path, None)
+            continue
         try:
             found = rows(path, joined, conversation)
         except OSError as exc:
@@ -349,9 +352,8 @@ def _query(conversation, columns, where, order, *, pick=False):
         if found:
             updated = found[0][0]
             if _finite(updated) and (best is None or updated > best[0]):
-                best = (updated, path, None if pick else [row[2:] for row in found if row[1] is not None])
-    if pick:
-        return best[1] if best is not None else None
+                best = (updated, path, [row[2:] for row in found if row[1] is not None])
+    if pick: return best[1] if best is not None else None
     if best is not None:
         return best[2]
     try:
@@ -363,22 +365,26 @@ def _query(conversation, columns, where, order, *, pick=False):
     return found
 
 
-def _read_db(path, sql, *args, missing_ok=False):
+def _read_db(path, sql, *args, missing_ok=False, stream=False):
     """Read `sql` from SQLite file `path` read-only, decoding text as SQLite gives it."""
     try:
         if not stat.S_ISREG(os.stat(path).st_mode): return None, f"{path} is not a regular file"
         with contextlib.closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as db:
-            return db.execute(sql, args).fetchall(), None
-    except FileNotFoundError: return ([], None) if missing_ok else (None, f"{path} not found")
+            cur = db.execute(sql, args)
+            if not stream: return cur.fetchall(), None
+            first = cur.fetchone()
+            for _ in cur: pass
+            return (first[0] if first is not None else None), None
+    except FileNotFoundError: return ([] if not stream else None, None) if missing_ok else (None, f"{path} not found")
     except (OSError, sqlite3.Error) as exc: return None, str(exc)
-
+def _read_updated(path, session, columns=_SESSION_QUERY[0], where=_SESSION_QUERY[1]):
+    return _read_db(path, f"SELECT s.time_updated, m.session_id, m.seq, {columns} FROM session_v2 s"
+                    f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} WHERE s.id = ?", session, stream=True)
 def _read_subtree(path, session, missing_ok=False):
     found, err = _read_db(path, _SUBTREE, session, missing_ok=missing_ok)
     if err is not None: return None, f"could not read {path.name}: {err}"
-    bad = [val for sid, pid, _ in found for val in ((sid,) if pid is None else (sid, pid))
-           if not (isinstance(val, str) and SESSION.fullmatch(val))]
+    bad = [v for sid, pid, _ in found for v in ((sid,) if pid is None else (sid, pid)) if not (isinstance(v, str) and SESSION.fullmatch(v))]
     return (None, f"invalid session id {bad[0]!r} in {path.name}") if bad else (found, None)
-
 def carry(session, binary, directory=None):
     """Carry `session` and those below it from the database `_query` reads it from into the launch
     database, without ever deleting a copy the source does not hold at least as new."""
@@ -440,17 +446,12 @@ def carry(session, binary, directory=None):
         taken, err = _read_subtree(launch, session, missing_ok=True)
         if err is not None: return fail(session, err)
         if taken:
-            ids, src_upd = list(dict.fromkeys(tid for tid, _, _ in taken)), {}
-            if (unexported := next((tid for tid in ids if tid in failed), None)) is not None:
-                return fail(session, f"not deleting older copy; {unexported} export from {src.name} failed")
-            for i in range(0, len(ids), 500):
-                chunk = ids[i:i + 500]
-                srows, serr = _read_db(src, f"SELECT s.id, s.time_updated, m.type, m.time_created, m.data FROM session_v2 s LEFT JOIN session_message m ON m.session_id = s.id WHERE s.id IN ({','.join('?' * len(chunk))}) ORDER BY m.seq", *chunk)
+            for tid, _, tupd in taken:
+                if tid in failed: return fail(session, f"not deleting older copy; {tid} export from {src.name} failed")
+                upd, serr = _read_updated(src, tid)
                 if serr is not None: return fail(session, f"could not read {src.name}: {serr}")
-                for sid, upd, *_ in srows:
-                    if _finite(upd) and (sid not in src_upd or upd > src_upd[sid]): src_upd[sid] = upd
-            unsafe = next((tid for tid, _, tupd in taken if not _finite(tupd) or tid not in src_upd or src_upd[tid] < tupd), None)
-            if unsafe is not None: return fail(session, f"not deleting older copy; {unsafe} has no copy as new in {src.name}")
+                if not (_finite(tupd) and _finite(upd) and upd >= tupd):
+                    return fail(session, f"not deleting older copy; {tid} has no copy as new in {src.name}")
             rc, out_err = run_oc(["session", "delete", "--standalone", session])
             if rc != 0: return fail(session, f"delete failed ({out_err or rc})")
         for sid in ordered:
@@ -459,12 +460,10 @@ def carry(session, binary, directory=None):
             rc, out_err = run_oc(["session", "import", "--standalone", "--directory", folder, str(exported[sid])])
             held, herr = _read_db(launch, "SELECT 1 FROM session_v2 WHERE id = ?", sid) if rc == 0 else ([], None)
             if rc != 0 or herr is not None or not held:
-                why = out_err or (herr if herr is not None else (rc if rc != 0 else "session absent after import"))
-                fail(sid, f"import failed ({why})")
+                fail(sid, f"import failed ({out_err or (herr if herr is not None else (rc if rc != 0 else 'session absent after import'))})")
                 if sid == session: return 1
                 failed.add(sid)
     return 0
-
 def _carry_cli(argv):
     session, binary, *rest = argv
     if (rc := carry(session, binary)) != 0 or not rest: return rc
