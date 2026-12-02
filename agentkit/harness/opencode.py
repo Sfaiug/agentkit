@@ -375,7 +375,8 @@ def _read_db(path, sql, *args, missing_ok=False):
 def _read_subtree(path, session, missing_ok=False):
     found, err = _read_db(path, _SUBTREE, session, missing_ok=missing_ok)
     if err is not None: return None, f"could not read {path.name}: {err}"
-    bad = [sid for sid, _, _ in found if not (isinstance(sid, str) and SESSION.fullmatch(sid))]
+    bad = [val for sid, pid, _ in found for val in ((sid,) if pid is None else (sid, pid))
+           if not (isinstance(val, str) and SESSION.fullmatch(val))]
     return (None, f"invalid session id {bad[0]!r} in {path.name}") if bad else (found, None)
 
 def carry(session, binary, directory=None):
@@ -402,7 +403,7 @@ def carry(session, binary, directory=None):
     # So we read two DBs alone (source `_query` picks and launch DB), carry the source's subtree via untimed OpenCode
     # calls, and delete the launch copy only when the source holds every session it takes at least as new right before.
     def fail(sid, why): print(f"opencode: could not carry {sid}: {why}", file=sys.stderr); return 1
-    launch, src = database(), _query(session, _SESSION_QUERY[0], _SESSION_QUERY[1], f"{_SESSION_QUERY[2]} LIMIT 1", pick=True)
+    launch, src = database(), _query(session, *_SESSION_QUERY, pick=True)
     if src is None or _same_file(src, launch): return 0
     tree, err = _read_subtree(src, session)
     if err is not None: return fail(session, err)
@@ -427,9 +428,9 @@ def carry(session, binary, directory=None):
         except OSError as exc: return 1, str(exc)
     with tempfile.TemporaryDirectory(prefix="ak-opencode-carry-") as stage:
         failed, exported = set(), {}
-        for sid in ordered:
+        for idx, sid in enumerate(ordered):
             if sid != session and parent_of[sid] in failed: failed.add(sid); continue
-            exp = Path(stage) / f"{sid}.json"
+            exp = Path(stage) / f"{idx}.json"
             rc, out_err = run_oc(["session", "export", "--standalone", sid], src_env, exp)
             if rc != 0 or not exp.is_file() or exp.stat().st_size == 0:
                 fail(sid, f"export from {src.name} failed ({out_err or rc})")
@@ -440,11 +441,13 @@ def carry(session, binary, directory=None):
         if err is not None: return fail(session, err)
         if taken:
             ids, src_upd = list(dict.fromkeys(tid for tid, _, _ in taken)), {}
+            if (unexported := next((tid for tid in ids if tid in failed), None)) is not None:
+                return fail(session, f"not deleting older copy; {unexported} export from {src.name} failed")
             for i in range(0, len(ids), 500):
                 chunk = ids[i:i + 500]
-                srows, serr = _read_db(src, f"SELECT id, time_updated FROM session_v2 WHERE id IN ({','.join('?' * len(chunk))})", *chunk)
+                srows, serr = _read_db(src, f"SELECT s.id, s.time_updated, m.type, m.time_created, m.data FROM session_v2 s LEFT JOIN session_message m ON m.session_id = s.id WHERE s.id IN ({','.join('?' * len(chunk))}) ORDER BY m.seq", *chunk)
                 if serr is not None: return fail(session, f"could not read {src.name}: {serr}")
-                for sid, upd in srows:
+                for sid, upd, *_ in srows:
                     if _finite(upd) and (sid not in src_upd or upd > src_upd[sid]): src_upd[sid] = upd
             unsafe = next((tid for tid, _, tupd in taken if not _finite(tupd) or tid not in src_upd or src_upd[tid] < tupd), None)
             if unsafe is not None: return fail(session, f"not deleting older copy; {unsafe} has no copy as new in {src.name}")

@@ -72,7 +72,7 @@ class LaunchCarriesNewestOpenCodeSession(unittest.TestCase):
     def dump(self, name, with_updated=False):
         if not (p := self.data / name).exists(): return {}
         with contextlib.closing(sqlite3.connect(f"{p.absolute().as_uri()}?mode=ro", uri=True)) as c:
-            return {s: ((pid, d, cr, upd) if with_updated else (pid, d, cr)) + ([(tc, json.loads(m)["text"]) for tc, m in c.execute("SELECT time_created, data FROM session_message WHERE session_id = ? ORDER BY seq", (s,))],)
+            return {s: ((pid, d, cr, upd) if with_updated else (pid, d, cr)) + ([(tc, tu, json.loads(m)["text"]) for tc, tu, m in c.execute("SELECT time_created, time_updated, data FROM session_message WHERE session_id = ? ORDER BY seq", (s,))],)
                     for s, pid, d, cr, upd in c.execute("SELECT id, parent_id, directory, time_created, time_updated FROM session_v2")}
     def seed_pair(self, launch_rows=None, second_rows=None):
         for p in (*self.data.glob("*.db*"), self.log, self.run_log, *(self.out / n for n in ("events.jsonl", "final.md", "session_id", "stderr.log"))): p.unlink(missing_ok=True)
@@ -80,16 +80,19 @@ class LaunchCarriesNewestOpenCodeSession(unittest.TestCase):
         self.seed("opencode.db", [(ROOT, None, "/gone/a", 100, 1000, "old root"), (CHILD, ROOT, "/gone/a", 110, 1000, "old child")] if launch_rows is None else launch_rows)
     def run_turn(self, env=None, sid=ROOT, adapter=ADAPTER): return subprocess.run(["/bin/bash", adapter, "run", "acme/flash", "high", str(self.ws), str(self.pf), str(self.out), sid], capture_output=True, text=True, env={**self.env, **(env or {})}, stdin=subprocess.DEVNULL)
     def print_interactive(self, cwd): return subprocess.run(["/bin/bash", ADAPTER, "interactive", "acme/flash", "high", ROOT], capture_output=True, text=True, cwd=cwd, stdin=subprocess.DEVNULL, env={**self.env, "AGENTKIT_RULEBOOK": str(self.rb)})
-    def calls(self): return [json.loads(ln)["argv"] for ln in self.log.read_text(encoding="utf-8").splitlines()]
+    def calls(self): return [json.loads(ln)["argv"] for ln in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
     def last_run(self): return json.loads(self.run_log.read_text(encoding="utf-8").splitlines()[-1])
     def outputs_clean(self): return all(not (p := self.out / n).exists() or p.read_text(encoding="utf-8") == "" for n in ("events.jsonl", "final.md", "session_id", "stderr.log"))
     def assert_carried_and_ran(self, before_second=None, check_stream=False):
-        self.assertEqual(self.dump("opencode.db"), {ROOT: (None, str(self.ws), 100, [(101, "new root")]), CHILD: (ROOT, str(self.ws), 110, [(111, "new child")]), GRAND: (CHILD, str(self.ws), 120, [(121, "new grand")])})
+        self.assertEqual(self.dump("opencode.db"), {ROOT: (None, str(self.ws), 100, [(101, 101, "new root")]), CHILD: (ROOT, str(self.ws), 110, [(111, 111, "new child")]), GRAND: (CHILD, str(self.ws), 120, [(121, 121, "new grand")])})
         self.assertEqual(self.last_run(), {"db": "opencode.db", "sid": ROOT, "cwd": str(self.ws), "msgs": ["new root"]})
         if before_second is not None: self.assertEqual(self.dump("opencode-second.db", True), before_second)
         if check_stream: self.assertTrue(any(json.loads(ln).get("type") == "text" and json.loads(ln).get("sessionID") == ROOT for ln in (self.out / "events.jsonl").read_text(encoding="utf-8").splitlines()))
     def test_run_carries_later_copy_with_child_and_grandchild(self):
         self.seed_pair(); before = self.dump("opencode-second.db", True); proc = self.run_turn(); self.assertEqual(proc.returncode, 0, proc.stderr); self.assert_carried_and_ran(before, check_stream=True)
+        long_id = "ses_" + "a" * 252
+        self.seed_pair(second_rows=[(long_id, None, "/gone/old", 100, 2000, "long new")], launch_rows=[(long_id, None, "/gone/a", 100, 1000, "long old")])
+        proc = self.run_turn(sid=long_id); self.assertEqual((proc.returncode, self.last_run()["sid"], self.last_run()["msgs"]), (0, long_id, ["long new"]), proc.stderr)
     def test_failed_session_import_or_delete_exits_1_clears_outputs_and_retry_carries(self):
         self.seed_pair(); before = self.dump("opencode-second.db", True); self.out.mkdir(parents=True, exist_ok=True)
         for name, body in (("events.jsonl", '{"type":"text","sessionID":"stale"}\n'), ("final.md", "stale\n"), ("session_id", "ses_acmeOld00"), ("stderr.log", "old err\n")): (self.out / name).write_text(body, encoding="utf-8")
@@ -102,16 +105,19 @@ class LaunchCarriesNewestOpenCodeSession(unittest.TestCase):
         self.seed_pair(); before = self.dump("opencode-second.db", True); proc = self.run_turn(env={"FAKE_FAIL_IMPORT": GRAND})
         self.assertEqual((proc.returncode, GRAND in proc.stderr, set(self.dump("opencode.db")), self.dump("opencode-second.db", True), self.last_run()), (0, True, {ROOT, CHILD}, before, {"db": "opencode.db", "sid": ROOT, "cwd": str(self.ws), "msgs": ["new root"]}), proc.stderr)
         self.seed_pair(); proc = self.run_turn(env={"FAKE_FAIL_IMPORT": CHILD}); self.assertEqual((proc.returncode, CHILD in proc.stderr, set(self.dump("opencode.db"))), (0, True, {ROOT}), proc.stderr)
-        self.assertFalse(any(a[:2] == ["session", "import"] and GRAND in a[-1] for a in self.calls()))
+        self.assertEqual(sum(a[:2] == ["session", "import"] for a in self.calls()), 2)
     def test_only_copy_grandchild_or_bad_ids_refuse_without_deleting(self):
         self.seed_pair(second_rows=[(ROOT, None, "/gone/old", 100, 2000, "new root"), (CHILD, ROOT, "/gone/old", 110, 2000, "new child")],
                        launch_rows=[(ROOT, None, "/gone/a", 100, 1000, "old root"), (CHILD, ROOT, "/gone/a", 110, 1000, "old child"), (GRAND, CHILD, "/gone/a", 120, 1000, "only grand")])
         before = self.dump("opencode.db", True); proc = self.run_turn()
         self.assertEqual((proc.returncode, GRAND in proc.stderr, self.run_log.exists(), self.outputs_clean(), self.dump("opencode.db", True)), (1, True, False, True, before))
-        for sql in ("INSERT INTO session_v2 VALUES ('bad-id', ?, '/gone/old', 130, 2000)", "INSERT INTO session_v2 VALUES (CAST(X'FF' AS TEXT), ?, '/gone/old', 130, 2000)"):
-            self.seed_pair(); before = self.dump("opencode.db", True)
-            with contextlib.closing(sqlite3.connect(self.data / "opencode-second.db")) as c, c: c.execute(sql, (ROOT,))
-            proc = self.run_turn(); self.assertEqual((proc.returncode, bool(proc.stderr.strip()), self.run_log.exists(), self.dump("opencode.db", True)), (1, True, False, before))
+        for dbn, sql, args in (("opencode-second.db", "INSERT INTO session_v2 VALUES ('bad-id', ?, '/gone/old', 130, 2000)", (ROOT,)), ("opencode-second.db", "INSERT INTO session_v2 VALUES (CAST(X'FF' AS TEXT), ?, '/gone/old', 130, 2000)", (ROOT,)), ("opencode-second.db", "UPDATE session_v2 SET parent_id = 'ses_bad-parent' WHERE id = ?", (ROOT,)), ("opencode.db", "UPDATE session_v2 SET parent_id = 'ses_bad-parent' WHERE id = ?", (ROOT,)), ("opencode-second.db", "UPDATE session_message SET data = CAST(X'FF' AS TEXT) WHERE session_id = ?", (CHILD,))):
+            self.seed_pair()
+            with contextlib.closing(sqlite3.connect(self.data / dbn)) as c, c: c.execute(sql, args)
+            before = self.dump("opencode.db", True); proc = self.run_turn(); self.assertEqual((proc.returncode, bool(proc.stderr.strip()), self.run_log.exists(), self.dump("opencode.db", True)), (1, True, False, before))
+        self.seed_pair()
+        with contextlib.closing(sqlite3.connect(self.data / "opencode-second.db")) as c, c: c.execute("INSERT INTO session_message VALUES ('m_bad', ?, 'user', 2, 102, 102, CAST(X'FF' AS TEXT))", (ROOT,))
+        proc = self.run_turn(); self.assertEqual((proc.returncode, self.last_run()["msgs"]), (0, ["old root"]), proc.stderr)
     def test_utf16_stray_late_symlink_cdpath_and_workspace_modules(self):
         self.seed_pair(second_rows=[]); (self.data / "opencode-second.db").unlink()
         self.seed("opencode-second.db", [(ROOT, None, "/gone/old", 100, 2000, "new root"), (CHILD, ROOT, "/gone/old", 110, 2000, "new child"), (GRAND, CHILD, "/gone/old", 120, 2000, "new grand")], encoding="UTF-16le")
@@ -127,7 +133,7 @@ class LaunchCarriesNewestOpenCodeSession(unittest.TestCase):
     def test_interactive_carries_when_run_not_when_printed(self):
         self.seed_pair(); before = self.dump("opencode-second.db", True); marks = [self.root / "ran-i-json", self.root / "ran-i-sqlite3"]
         for mod, mark in zip(("json.py", "sqlite3.py"), marks): (self.ws / mod).write_text(f"open({str(mark)!r}, 'w').write('x')\n", encoding="utf-8")
-        printed = self.print_interactive(self.root); self.assertEqual((printed.returncode, self.log.exists(), self.run_log.exists(), self.dump("opencode.db")[ROOT][3]), (0, False, False, [(101, "old root")]), printed.stderr)
+        printed = self.print_interactive(self.root); self.assertEqual((printed.returncode, self.log.exists(), self.run_log.exists(), self.dump("opencode.db")[ROOT][3]), (0, False, False, [(101, 101, "old root")]), printed.stderr)
         ran = subprocess.run(shlex.split(printed.stdout), capture_output=True, text=True, cwd=self.ws, env=self.env, stdin=subprocess.DEVNULL); self.assertEqual((ran.returncode, [m.exists() for m in marks]), (0, [False, False]), ran.stderr); self.assert_carried_and_ran(before)
     def test_newest_copy_in_launch_db_or_absent_makes_no_carry_calls(self):
         self.seed("opencode.db", [(ROOT, None, str(self.ws), 100, 3000, "latest"), (CHILD, ROOT, str(self.ws), 110, 3000, "latest child"), (GRAND, CHILD, str(self.ws), 120, 3000, "latest grand")])
