@@ -2,6 +2,8 @@
 
 Black-box (`AK_BIN`, tests/fixtures/akbin.py): an Antigravity seat beside a real `ak watch` held
 at `gh api user` (after seat health).  The look settles nothing; the released tick parks it.
+The whole file runs in one box (`rerun_boxed`), so any detached tick a look starts sweeps only
+this box's /tmp and reaches no host browser.
 """
 
 import json, shlex, socket, sys, time, unittest
@@ -9,14 +11,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import BOXED, REAL_TMUX, Home, rerun_boxed
 from fixtures.akseat import FIXTURES, PANE, Seat
 from fixtures.hookdrive import ROOT, _env
 from test_key_a_limit_menu_is_dismissed import FINE, PROXIES
 import test_key_a_tick_passes_over_a_seat_asked_for as passes
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux or bwrap to box a tick here")
+@unittest.skipUnless(BOXED and REAL_TMUX, "no tmux, or no bwrap able to box the test here")
 class ALookThatReadsARefusalAsksForItsSeat(unittest.TestCase):
     tick_logs = passes.ATickPassesOverASeatAskedFor.tick_logs
     finish = passes.ATickPassesOverASeatAskedFor.finish
@@ -44,7 +46,7 @@ class ALookThatReadsARefusalAsksForItsSeat(unittest.TestCase):
                   f'  : > {shlex.quote(str(waiting))}\n'
                   f'  while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.05; done\n'
                   '  printf \'{"login": "acme"}\\n\'\nelse printf \'{"items": []}\\n\'; fi\n')
-        proc = home.spawn("watch", boxed=True, env={"AK_HOST_READINGS": json.dumps(FINE)})
+        proc = home.spawn("watch", env={"AK_HOST_READINGS": json.dumps(FINE)})
         deadline = time.monotonic() + 60
         while not waiting.exists():
             self.assertIsNone(proc.poll(), f"watch exited {proc.returncode}:\n{self.tick_logs()}")
@@ -79,4 +81,5 @@ class ALookThatReadsARefusalAsksForItsSeat(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_boxed()
     unittest.main()
