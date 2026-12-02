@@ -776,6 +776,109 @@ class WorkerList(unittest.TestCase):
         self.assertIn("+value = 3", seen[-1])
         self.assertNotIn("Continue this turn and finish it", seen[-1])
 
+    def test_interrupted_landing_re_review_keeps_findings_across_rebase_and_unrelated_conflict(self):
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                lp = self.loop("alpha", "beta", ["alpha"])
+                lp.run_dir = self.root / f"run-keep-{int(conflict)}"
+                lp.wt = self.root / f"work-keep-{int(conflict)}"
+                lp.run_dir.mkdir()
+                lp.wt.mkdir()
+                lp.round_dir.mkdir()
+                lp.scratch = lp.state["scratch"] = False
+                lp.state.update(reviewers=["beta"], branch="feature", base="origin/main",
+                                worktree=str(lp.wt))
+                lp.target = "main"
+
+                def git(*args):
+                    return subprocess.check_output(
+                        ["git", "-c", "user.name=acme", "-c", "user.email=acme@example.com", *args],
+                        cwd=lp.wt, env={**os.environ, "GIT_EDITOR": "true"}, text=True).strip()
+
+                git("init", "-q", "-b", "feature")
+                git("config", "user.name", "acme")
+                git("config", "user.email", "acme@example.com")
+                if conflict:
+                    (lp.wt / "config.txt").write_text("baseline\n")
+                    git("add", "config.txt")
+                    git("commit", "-qm", "base")
+                else:
+                    git("commit", "-q", "--allow-empty", "-m", "base")
+                base = lp.state["base_sha"] = git("rev-parse", "HEAD")
+                (lp.wt / "api.py").write_text("value = 1\n")
+                git("add", "api.py")
+                git("commit", "-qm", "build")
+                lp.validation = gitcall.commit_identity(lp.wt)
+                calls = []
+
+                def fake_turn(cfg, name, body, workspace, out, role, session, env=None, **_kw):
+                    if role == "fixer":
+                        out.mkdir(exist_ok=True)
+                        (lp.wt / "config.txt").write_text("resolved\n")
+                        git("add", "config.txt")
+                        git("rebase", "--continue")
+                        channel = hand_in.start(out, workspace, role=role)
+                        with patch.dict(os.environ, {hand_in.ENV: channel}):
+                            hand_in.main(["done"])
+                        return 0, "Conflict resolved.", "fixer-session", False, False
+                    previous = (env or {}).get(hand_in.CONTINUE)
+                    calls.append((session, bool(previous), body))
+                    out.mkdir(exist_ok=True)
+                    sid = session or "beta-session"
+                    (out / "session_id").write_text(sid)
+                    (out / "events.jsonl").write_text('{"type": "complete"}\n')
+                    channel = hand_in.start(out, workspace, previous, role=role)
+                    with patch.dict(os.environ, {hand_in.ENV: channel}):
+                        if len(calls) == 2:
+                            hand_in.main(["finding", "api.py:1", "Value was changed to two",
+                                          "Landing must retain the required value of one",
+                                          "--run", "grep -qFx 'value = 1' api.py"])
+                            (out / "pending").touch()
+                            raise turns.Killed("host ended the review", sid)
+                        hand_in.main(["done"])
+                    answer = "I reviewed the build."
+                    (out / "final.md").write_text(answer)
+                    return 0, answer, sid, False, False
+
+                def verified(loop):
+                    loop.validation = gitcall.commit_identity(loop.wt)
+                    return True, ""
+
+                record.save_state(lp.run_dir, lp.state)
+                with patch.object(matrix, "listed", return_value=([], {})), \
+                        patch.object(staffing, "collect_usage", return_value=self.providers()), \
+                        patch.object(worker, "turn", side_effect=fake_turn), \
+                        patch.object(roundloop, "released_gate_turn", nullcontext), \
+                        patch.object(roundloop, "verify_work", side_effect=verified), \
+                        patch.object(roundloop, "fix_after_failed_review", return_value=False), \
+                        patch.object(gitcall, "fetch", return_value=(0, "")):
+                    self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
+                    (lp.wt / "api.py").write_text("value = 2\n")
+                    if conflict:
+                        (lp.wt / "config.txt").write_text("branch change\n")
+                    git("commit", "-qam", "landing fix")
+                    lp.validation = gitcall.commit_identity(lp.wt)
+                    roundloop.pending_review(lp, "Re-review after the final check.")
+                    with self.assertRaises(turns.Killed):
+                        roundloop.review(lp, "Landing fix.", True, "", record=False)
+
+                    git("checkout", "-qb", "target", base)
+                    if conflict:
+                        (lp.wt / "config.txt").write_text("target change\n")
+                        git("commit", "-qam", "advance target with a conflict")
+                    else:
+                        git("commit", "-q", "--allow-empty", "-m", "advance target")
+                    git("update-ref", "refs/remotes/origin/main", "HEAD")
+                    git("checkout", "-q", "feature")
+                    resumed = roundloop.Loop(lp.cfg, lp.run_dir, record.read_state(lp.run_dir), {},
+                                             self.logs.append, lp.wt, lp.body, [], lp.context)
+                    self.assertFalse(roundloop.integrate(resumed, "origin/main"))
+                    self.assertEqual(resumed.state["verdict"], "FAIL")
+
+                self.assertTrue(calls[-1][1])
+                self.assertIn("+value = 2", calls[-1][2])
+                self.assertNotIn("Continue this turn and finish it", calls[-1][2])
+
     def test_landing_re_review_resumes_its_own_cut_off_turn_and_keeps_pending_done_open(self):
         lp = self.loop("alpha", "beta", ["alpha"])
         lp.state["reviewers"] = ["beta"]

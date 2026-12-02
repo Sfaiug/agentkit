@@ -1349,20 +1349,14 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             checks = ("## Checks the executor changed\n```\n"
                       + "\n".join(stat.splitlines()[:-1]) + "\n```\n\n")
     identity = {} if lp.scratch else gitcall.commit_identity(lp.wt)
-    commit_changed = False
     if not lp.scratch:
         current_commit = {"base_sha": lp.base_sha, "head_sha": identity.get("head_sha"),
                           "tree_sha": identity.get("tree_sha")}
         if saved_commit and saved_commit != current_commit:
             # The diff changed under an unfinished review (e.g. a rebase or conflict fix):
-            # no earlier attempt in this round directory judged this commit.
-            commit_changed = True
-            since = str(turns.review_turn(rd, lp.review_sid) or "")
-            review_turns = []
+            # no pre-change attempt may be host-resumed without sending the new diff, while
+            # `review_turns` keeps already-handed-in findings for `weigh_review` to re-prove.
             prior = sorted(p.name for p in turns._prefixed_dirs(rd, "reviewer"))
-            failed, handed = [], False
-            lp.state["review_pending"].update(since=since, failed=failed, turns=review_turns)
-            lp.state["review_pending"].pop("handed", None)
             if prior:
                 lp.state["review_pending"]["prior"] = prior
             else:
@@ -1475,7 +1469,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             name = replace_reviewer(offered[0])
 
     writers = staffing.review_writers(lp.state)
-    if ((not this_round or "since" not in pending or commit_changed) and not named
+    if ((not this_round or "since" not in pending) and not named
             and any(staffing.pair_tier(lp.cfg, wrote, lp.reviewer) for wrote in writers)):
         # A review begins as a fallback picks: one of a writer's lab gives way while a marked
         # reviewer of another can run here with usage left.  Only where no turn of this review
@@ -2131,10 +2125,9 @@ def resolve_conflicts(lp, upstream, out, how, tip=None, *, recheck=True):
         return True
     # Keep the passed head for target probes; a provider wait also resumes as a
     # conflict round, outside the task budget.
-    passed_head = passed_review_head(lp.state)
-    lp.state["review_pending"] = {"round": lp.rnd, "summary": summary,
-                                  "reason": f"Re-review after {what}.", "record": False,
-                                  **({"passed_head_sha": passed_head} if passed_head else {})}
+    lp.state["review_pending"] = {**(lp.state.get("review_pending") or {}),
+                                  "round": lp.rnd, "summary": summary,
+                                  "reason": f"Re-review after {what}.", "record": False}
     lp.save()
     ok, dw_log = verify_work(lp)
     lp.log(f"done-when after the {how}: {'all passed' if ok else 'FAILED'}")
