@@ -497,13 +497,15 @@ usage)
   }
   # plan_probe <header>: the console's two calls with that header, each via a fresh pipe so
   # nothing of the key lands on disk or in curl's argv and the second call still reads it
-  # (named accounts pass `-q` first so `.curlrc` cannot persist the key; usual login keeps `.curlrc`).
+  # (named accounts pass `-q` first so `.curlrc` cannot persist the key; usual login keeps `.curlrc`
+  # for settings such as proxies while overriding verbose/trace and `--libcurl` diagnostics).
   # Prints one line: `meters <json>` when both answers parse, else `expired`,
   # `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
   # credentials is ever printed, only the outcome.  The detail call runs only
   # when the usage call answered 200: one credential, one verdict.
   plan_probe() {
-    uresp=$(curl ${ACCOUNT:+-q} -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/usage" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    local flags=(-q); [ -n "$ACCOUNT" ] || flags=(--no-verbose --libcurl /dev/null)
+    uresp=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/usage" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
     ucode=${uresp##*$'\n'}; ubody=${uresp%$'\n'*}
     case "$ucode" in
       200) ;;
@@ -511,7 +513,7 @@ usage)
       401|403) printf 'expired\n'; return 0 ;;
       *) printf 'http %s usage\n' "$ucode"; return 0 ;;
     esac
-    dresp=$(curl ${ACCOUNT:+-q} -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/detail" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    dresp=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/detail" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
     dcode=${dresp##*$'\n'}; dbody=${dresp%$'\n'*}
     [ "$dcode" = 200 ] || { printf 'http %s detail\n' "${dcode:-000}"; return 0; }
     meters=$(tokenplan_meters "$ubody" "$dbody")
