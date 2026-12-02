@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_hover import DOWN, ESC, RIGHT, Screens, at, menu, no_frame_passes, run, terminal, texts
+from test_hover import (
+    DOWN, ESC, RIGHT, Screens, at, config, menu, no_frame_passes, run, terminal, texts,
+)
 from test_key_features_screen import ROWS
 
 
@@ -45,6 +47,36 @@ class APressThatChangesNothingBlinksNothing(Screens):
         (cells,), _ = blinked.call_args
         self.assertEqual([cell[0] for cell in cells], [row])
 
+    def test_model_grid_presses_that_change_nothing_blink_nothing(self):
+        config.save(self.cfg)
+        grid = lambda *keys: run(lambda: menu.config_matrix(
+            self.cfg, None, "abc1234", None, dict(self.cfg["defaults"]), {}), *keys)[1]
+        with patch.object(menu, "blink") as blinked, no_frame_passes():
+            screens = grid(DOWN, b" ", ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            opus = at(screens[0], "Opus 5.5")[1]
+            # Opus's effort is xhigh (4th of 5): clicking that bar cell sets the level already set
+            bar = texts(screens[0])[opus - 1].index("━") + 1
+            click = f"\x1b[<0;{bar + 3};{opus}M\x1b[<0;{bar + 3};{opus}m".encode()
+            grid(click, ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # a step on a model of one effort changes nothing and blinks nothing
+            with patch.object(menu, "efforts_now", return_value=["xhigh"]):
+                grid(DOWN + RIGHT, b" ", ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # a seat's orchestrator press that draws its Restart card blinks nothing
+            with patch.object(menu.orch, "switch_orchestrator",
+                              side_effect=lambda *_, asked=None, **__: "" if asked(True) else None
+                              ) as switched:
+                run(lambda: menu.config_matrix(self.cfg, None, "abc1234", "fix-api",
+                                               dict(self.selected), {}), b" ", ESC, ESC)
+            switched.assert_called_once()
+            self.assertEqual(blinked.call_args_list, [])
+            fable = at(screens[0], "Fable 5.1")[1]
+            grid(RIGHT, b" ", ESC)
+        self.assertEqual(blinked.call_count, 1)
+        (cells,), _ = blinked.call_args
+        self.assertEqual([cell[0] for cell in cells], [fable])
 
     def test_picking_the_model_already_picked_blinks_nothing(self):
         with patch.object(menu, "blink") as blinked, no_frame_passes():

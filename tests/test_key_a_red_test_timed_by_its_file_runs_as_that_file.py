@@ -56,7 +56,7 @@ CUT = ': "$AK_SHARD"; python3 suite.py'
 # fewest runs it would follow other.sh; held.sh, first by its runs, holds the test the target is
 # red on now.
 TIMES = {"./tests/often.sh": 30, "./tests/quick.sh": 1, "./tests/other.sh": 30,
-         "./tests/held.sh": 1}
+         "./tests/held.sh": 1, "./tests/slow.sh": 70}
 # In a piece of 45 s: often.sh whole is too long for it, quick.sh whole fits.
 BOTH = {"./tests/held.sh": 1, "./tests/often.sh::stays_v1": 1, "./tests/often.sh": 60,
         "./tests/quick.sh::passes": 1, "./tests/quick.sh": 2}

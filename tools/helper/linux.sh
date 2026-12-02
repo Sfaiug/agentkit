@@ -3,7 +3,7 @@
 # each piece in a container, and at most half the machine to one suite.
 linux() {
   export LC_ALL=C    # `free` says what it reads in English
-  on_power() { :; }    # a rented machine has no battery
+  on_power() { local battery power; linux_power; }    # tools/machine.sh's power-supply read
   lock() { flock "$@"; }
   # given FIELD: the sum of HostConfig's FIELD over ak's running containers.
   given() {

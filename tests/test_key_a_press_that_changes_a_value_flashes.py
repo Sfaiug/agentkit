@@ -23,14 +23,14 @@ WALL = re.compile(r"\d\d:\d\d")
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class APressThatChangesAValueFlashes(unittest.TestCase):
-    def opened(self, page, models=None, **settings):
+    def opened(self, page=None, models=None, workers=None, **settings):
         """`page` at rest over a config with `settings`: what it shows; the accent, the `›`'s."""
         self.home = Home()
         self.addCleanup(self.home.close)
         models = models or {"fable": "claude"}
         harnesses = {spec if isinstance(spec, str) else spec["harness"] for spec in models.values()}
         self.fakes = fakeadapter.install(self.home, **dict.fromkeys(harnesses, "pass"))
-        akconfig.write(self.home, models, settings=settings)
+        akconfig.write(self.home, models, workers=workers, settings=settings)
         self.page, self.clock = page, self.home.root / "clock"
         self.at(1000)
         self.term = self.terminal()
@@ -68,7 +68,8 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
     def settled(self, term=None):
         """The screen at rest, the clock 10 s on: the page named whole, and so again."""
         self.at(self.now + 10)
-        name = f"config · {self.page.removeprefix('config_').removesuffix('_page').replace('_', ' ')}"
+        name = (f"config · {self.page.removeprefix('config_').removesuffix('_page').replace('_', ' ')}"
+                if self.page else "agentkit · config")
         was = None
         while (rows := self.shows(lambda rows: name in plain(rows[0]), term)) != was:
             was = time.sleep(0.2) or rows

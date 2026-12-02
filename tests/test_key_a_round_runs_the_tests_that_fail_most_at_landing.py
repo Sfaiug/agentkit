@@ -58,7 +58,7 @@ WORK = [
 CUT = ': "$AK_SHARD"; python3 suite.py'
 TIMES = {"./tests/often.sh": 30, "./tests/sometimes.sh": 30, "./tests/held.sh": 1,
          "./tests/repaired.sh": 1, "./tests/flaky.sh": 1, "./tests/old.sh": 1, "./tests/gone.sh": 1,
-         "./tests/parts.sh::removed": 1}
+         "./tests/parts.sh::removed": 1, "./tests/slow.sh": 70}
 EVERY = ("fix-a", "fix-b", "fix-c", "fix-d", "fix-e")
 # test: (the runs whose landing it was red in, days back, flaky)
 REDS = {"./tests/held.sh": (EVERY[:4], 1, 0),

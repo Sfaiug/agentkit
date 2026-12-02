@@ -2782,10 +2782,11 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     killed, ran every test left (`AK_RAN`) and named failed tests (`AK_FAILED`) among them or a
     part of one (`<test>::...` or `<test>#...`) not named as not there and not as run
     (`AK_NOT_THERE`), the re-run is handed just those, as named.  Its `flaky:`
-    record names what the first go lacked, and no lacked part is a flaky test: a first go that
-    named no other failure and passed all else its tree holds (`passes_what_it_holds`) leaves
-    none, as a follow-up could fix nothing.  A lander's check runs without it: it reads a red go
-    and a green one as a flake that blames nobody, and counts a part not there by that rule.
+    record names what the first go lacked, and nothing named as not there and not as run is a
+    flaky test: a first go that named no other failure and passed all else its tree holds
+    (`passes_what_it_holds`) leaves none, as a follow-up could fix nothing.  A lander's check
+    runs without it: it reads a red go and a green one as a flake that blames nobody, and counts
+    a part not there by that rule.
     """
     limit = 3600 * run_record.CEILING_HOURS if limit is None else limit
     silence = 60 * run_record.SILENCE_MINUTES if silence is None else silence
@@ -2875,17 +2876,19 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     how = f"was stopped after {window / 60:g} min of silence"
                     del reason[:], running[:]     # a stop of its second go is the one to name
                 first_span, first, named = (offset, end), named, []
+                if missing:
+                    # a test or part named as not there and not as run never ran: no flake
+                    first = [test for test in first if test not in missing]
                 if lacked:
                     handed = [test for test in only if test not in lacked]
                     if not handed:
                         break
-                    first = [test for test in first if test not in lacked]
                     how += f", lacking {' '.join(lacked)}"
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
                 if chosen and handed and not killed and all(item in seen for item in handed):
-                    handed = [test for test in first if test not in missing and any(
+                    handed = [test for test in first if any(
                         test == item or test.startswith((f"{item}::", f"{item}#"))
                         for item in handed)] or handed
             if exits is not None:

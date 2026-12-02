@@ -9,8 +9,8 @@ runs it.  Then those landing checks of the last WINDOW were red on, flakes aside
 runner that reports a file's seconds and names the test that failed (`tests/a.py::test_b`).  A
 name stands once, by the most runs one red of it stopped, the most first, as many as their
 recorded times fit in one piece of the suite: the median piece of the latest landing check that
-ran it whole, or the whole record for a suite that runs uncut or no landing ran whole in pieces
-yet.  A test taken by its own name whose file is taken too is not handed, as the file runs it;
+ran it whole, or its slowest entry's time for a suite that runs uncut or no landing ran whole in
+pieces yet.  A test taken by its own name whose file is taken too is not handed, as the file runs it;
 the piece a ceiling, its time goes to no other.  Left out are one the record
 times by neither name, one whose file is gone, and one the target is red on now by its landing
 line's record (`land.red_tests`), a file by a test of it, which no round can fix; one it was red
@@ -20,6 +20,7 @@ Nov these cost 2.0-2.5% of it and would have caught 62-67% of the reds a landing
 change, each of which ran its whole stack's suite again (16 Nov 2026).
 """
 
+from decimal import Decimal
 import os
 from pathlib import Path
 import time
@@ -68,20 +69,23 @@ def chosen(lp):
     held = {name for test in land.red_tests(deliver.turn_path(lp, lp.upstream), tree)
             for name in (test, test.partition("::")[0])}
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
-    # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, the
-    # whole.
-    left = piece if piece is not None and gate.names_shard(line) else sum(times.values())
+    # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
+    # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
+    # Decimal keeps decimal-second times (e.g. 10.1 + 30.2 in 40.3) from dropping an exact fit.
+    budget = Decimal(str(piece if piece is not None and gate.names_shard(line)
+                         else max(times.values())))
     runs = {}
     for test, red in reds.items():
         name = test if test in times else test.partition("::")[0]
         if red["landings"] and name in times:
             runs[name] = max(runs.get(name, 0), red["landings"])
-    taken = []
+    spent, taken = Decimal(0), []
     for name, _ in sorted(runs.items(), key=lambda item: (-item[1], item[0])):
         file = name.partition("::")[0]
-        if (times[name] <= left and name not in held and file not in tests
+        cost = Decimal(str(times[name]))
+        if (spent + cost <= budget and name not in held and file not in tests
                 and os.path.isfile(os.path.join(lp.wt, file))):
             taken.append(name)
-            left -= times[name]
+            spent += cost
     tests += [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
     return (line, tests) if tests else None

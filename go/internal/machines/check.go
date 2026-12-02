@@ -25,6 +25,9 @@ const kept = 3 * day // the checks "always on" is judged on; older ones go
 //go:embed machine.sh
 var probe string
 
+// Probe is tools/machine.sh, which helper.Line sends ahead of linux.sh for its `linux_power`.
+func Probe() string { return probe }
+
 // readings is what the probe says, in the order Python's READINGS keeps it, each read as its
 // type; an answer missing one is no answer.
 var readings = []struct {
