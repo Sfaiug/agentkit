@@ -3997,9 +3997,10 @@ def companies_body(makers, yours, off, at=None, column=0, moves=None):
             parts[-1][1].append((first, first + width - 1, number))
         for number, (line, cells) in enumerate(parts):
             places[len(lines)] = (row, cells)
-            # the space after a cell at the edge goes, styled as it is: drawn, it would wrap
-            line = (re.sub(r".((?:\x1b\[[\d;]*m)*)$", r"\1", line) if terminal.cells(line) > room
-                    else line.rstrip())
+            # the spaces after the last cell go, styled as they are where they pass the terminal's
+            # edge: drawn, they would wrap (held_cells)
+            line = (re.sub(r"(?: |\x1b\[[\d;]*m)+$", lambda end: end[0].replace(" ", ""), line)
+                    if terminal.cells(line) > terminal.width() else line.rstrip())
             lines.append(terminal.highlight(line, not number, band=False) if row == at else line)
     places[len(lines)] = (ADD_COMPANY, [])
     lines.append(terminal.highlight("  + add a company") if at == ADD_COMPANY
