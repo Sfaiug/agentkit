@@ -15,7 +15,26 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 from test_key_models_from_own_login import ticks
-from test_key_models_page_defaults import MAIN_KEYS, MARK_KEYS, key_line, lines
+from test_key_models_page_defaults import MAIN_KEYS, MARK_KEYS, OPEN_KEYS, key_line, lines
+
+MODELS_KEYS = "  ↑↓←→ move   ⏎ open   esc back"
+LIST_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ close   esc back"
+
+
+def marks(screen):
+    """The lines the highlight's mark starts, by number: one on a frame drawn whole."""
+    return [n for n, line in enumerate(lines(screen)) if line.startswith("› ")]
+
+
+def on_models(screen):
+    """Whether `Models` is drawn whole with no harness open: header, one highlight, key line."""
+    return (lines(screen)[0].startswith("agentkit · config · models")
+            and key_line(screen) == MODELS_KEYS and len(marks(screen)) == 1)
+
+
+def on_list(screen):
+    """Whether an open harness list is drawn whole: through its key line, with one highlight."""
+    return key_line(screen) == LIST_KEYS and len(marks(screen)) == 1
 
 
 def open_models(home, first_row):
@@ -23,37 +42,41 @@ def open_models(home, first_row):
     term = Terminal(home, size=(100, 30), env={"NO_COLOR": "1"})
     term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
     term.keys("c")
-    term.wait(lambda screen: key_line(screen) == MARK_KEYS and f"› {first_row}" in screen)
-    for _ in range(20):
-        shown = lines(term.screen())
-        if "› Models" in shown:
-            break
-        now = next(n for n, line in enumerate(shown) if line.startswith("› "))
-        term.keys("Down")
-        term.wait(lambda screen: lines(screen)[now] != shown[now])
-    else:
-        raise AssertionError("never reached Models")
+    # tmux can be captured mid-draw, so count Downs off one whole frame and wait for the whole
+    # `Models` frame (through its key line after `\033[J` clears `c`'s rows below it)
+    screen = term.wait(lambda screen: key_line(screen) == MARK_KEYS
+                       and f"› {first_row}" in screen and "  Models" in lines(screen)
+                       and len(marks(screen)) == 1)
+    shown = lines(screen)
+    passed = shown[marks(screen)[0] + 1:shown.index("  Models") + 1]
+    term.keys(*["Down" for line in passed if line[:2] == "  " and line[2:3] != " "])
+    term.wait(lambda screen: key_line(screen) == OPEN_KEYS
+              and "› Models" in lines(screen) and len(marks(screen)) == 1)
     term.keys("Enter")
-    term.wait(lambda screen: lines(screen)[0].startswith("agentkit · config · models"))
+    term.wait(on_models)
     return term
 
 
 def harness_ticks(term, row, ready):
     """Open `row` on `Models`, return its `■`/`□` lines once `ready` appears, and close it."""
-    for _ in range(20):
-        shown = lines(term.screen())
-        now = next(n for n, line in enumerate(shown) if line.startswith("› "))
-        if shown[now].startswith(f"› {row}"):
-            break
-        there = next(n for n, line in enumerate(shown) if line.startswith(f"  {row}"))
-        term.keys("Down" if there > now else "Up")
-        term.wait(lambda screen: lines(screen)[now] != shown[now])
-    else:
-        raise AssertionError(f"never reached {row}")
+    screen = term.wait(lambda screen: on_models(screen)
+                       and any(line.startswith((f"› {row}", f"  {row}"))
+                               for line in lines(screen)))
+    shown = lines(screen)
+    now = marks(screen)[0]
+    there = next(n for n, line in enumerate(shown) if line.startswith((f"› {row}", f"  {row}")))
+    if there != now:
+        step = "Down" if there > now else "Up"
+        between = shown[min(now, there):max(now, there) + 1]
+        term.keys(*[step for line in between if line[:2] == "  " and line[2:3] != " "])
+        term.wait(lambda screen: on_models(screen)
+                  and any(line.startswith(f"› {row}") for line in lines(screen)))
     term.keys("Enter")
-    listed = ticks(term.wait(lambda screen: ready in ticks(screen)))
+    # wait for the open list's key line at the bottom so every `■`/`□` row above it is drawn
+    listed = ticks(term.wait(lambda screen: on_list(screen) and ready in ticks(screen)))
     term.keys("Escape")
-    term.wait(lambda screen: any(line.startswith(f"› {row}") for line in lines(screen))
+    term.wait(lambda screen: on_models(screen)
+              and any(line.startswith(f"› {row}") for line in lines(screen))
               and "■" not in screen and "□" not in screen)
     return listed
 
@@ -112,11 +135,11 @@ class ModelsPageNewestRelease(unittest.TestCase):
                        workers=["bolt", "astra"])
         term = open_models(home, "Bolt 4.8")
         term.keys("Enter")
-        listed = ticks(term.wait(lambda screen: "■ Bolt 4.8" in ticks(screen)))
+        listed = ticks(term.wait(lambda screen: on_list(screen) and "■ Bolt 4.8" in ticks(screen)))
         self.assertEqual(listed, ["■ Bolt 4.8", "□ Bolt 5.5"])
         # Space takes the older configured release out, and it is no longer offered `□`
         term.keys("Space")
-        term.wait(lambda screen: ticks(screen) == ["□ Bolt 5.5"])
+        term.wait(lambda screen: on_list(screen) and ticks(screen) == ["□ Bolt 5.5"])
         self.assertNotIn("bolt", akconfig.read(home)["models"])
 
     def test_two_harnesses_listing_one_line_each_offer_their_own_newest(self):
