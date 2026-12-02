@@ -6247,9 +6247,22 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 and isinstance(began, (int, float)) and began > waiting["since"])
     with state_lock():
         # Slow meters must not undo a stop, rename, manual open or another launch.
+        # `orch.stamp` writes only sighting dates (`orch.STAMP_KEYS`) that no decision here reads;
+        # a tick's stamp landing between the read above and this lock used to make a failed turn's
+        # look give up with nothing recorded.  Measured on installed ak 97c87422a, 2 Dec 2026 (a
+        # real seat on two logins, a loopback server refusing both, every look's reads logged):
+        # 2 of 62 runs left the second login's refusal to a tick (parked 80 s after the prompt),
+        # the stamp landed within 30 ms of the second refusal's decision in 7 of 8 logged runs,
+        # and a stamp written between the read and the lock left it unhandled in 3 of 3 runs.  The
+        # owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
+        # This should happen as fast as possible."; of every harness, 26 Nov 2026: "All should
+        # work the same way with ak."
         current_seat = orch.find(name)
         current_live = seat_read(name)
-        if (seat_closed_by_owner(name) or config.session_records().get(name) != record
+        if (seat_closed_by_owner(name)
+                or not (current_record := config.session_records().get(name))
+                or {k: v for k, v in current_record.items() if k not in orch.STAMP_KEYS}
+                != {k: v for k, v in record.items() if k not in orch.STAMP_KEYS}
                 or current_live.get("opened_at") != live.get("opened_at")
                 or current_live.get("usage_wait") != waiting
                 or not moved_failed(current_live.get("midturn"), recorded)
