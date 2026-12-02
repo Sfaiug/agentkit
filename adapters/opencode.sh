@@ -228,15 +228,23 @@ turn_variants() {  # <model>: the document defining its variants for this turn
   printf '{"provider":{"%s":{"models":{"%s":{"variants":{%s}}}}}}' "$p" "${m%%#*}" "$v"
 }
 
+CARRY_PY='import sys; sys.argv[1] or sys.exit(2); sys.path.insert(0, sys.argv[1]); from agentkit.harness.opencode import _carry_cli; raise SystemExit(_carry_cli(sys.argv[2:]))'
+repo_dir() {
+  local s=${BASH_SOURCE[0]} d t
+  while [ -L "$s" ]; do case "$s" in */*) d=${s%/*}; d=${d:-/} ;; *) d=. ;; esac; d=$(CDPATH= cd -P -- "$d" && pwd && printf x) || return 1; t=$(readlink -- "$s" && printf x) || return 1; s=${t%$'\n'x}; case "$s" in /*) ;; *) s="${d%$'\n'x}/$s" ;; esac; done
+  case "$s" in */*) d=${s%/*}; d=${d:-/} ;; *) d=. ;; esac; CDPATH= cd -P -- "$d/.." && pwd && printf x
+}
+
 case "$cmd" in
 run)
   [ $# -ge 5 ] || { echo "opencode.sh run needs <model> <effort> <workspace> <prompt-file> <out-dir> [session-id]" >&2; exit 2; }
   model=$1 effort=$2 ws=$3 pf=$4 out=$5 sid=${6:-}
   mkdir -p -- "$out" || exit 2
-  out=$(cd -- "$out" && pwd) || exit 2
+  out=$(CDPATH= cd -- "$out" && pwd && printf x) || exit 2; out=${out%$'\n'x}
+  REPO=$(repo_dir) && REPO=${REPO%$'\n'x} && [ -n "$REPO" ] || { echo "opencode.sh: cannot resolve repository" >&2; exit 2; }
   [ -d "$ws" ] || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
-  program opencode || { echo "opencode.sh: opencode is not installed" >&2; exit 2; }
-  cd -- "$ws" || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
+  CDPATH= cd -- "$ws" || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
+  binary=$(type -P opencode) && [ -x "$binary" ] || { echo "opencode.sh: opencode is not installed" >&2; exit 2; }
   # the effort as the model's variant (turn_variants); a model already carrying one keeps it
   tagged="$model#$effort"
   case $model in *#*) tagged=$model;; esac
@@ -252,10 +260,11 @@ run)
   # filename.  `--session` continues that session; `--standalone` keeps the turn on a private
   # server rather than the shared background service.
   [ -r "$pf" ] || { echo "opencode.sh: cannot read $pf" >&2; exit 2; }
+  [ -z "$sid" ] || { rm -f -- "$out/events.jsonl" "$out/final.md" "$out/session_id" "$out/stderr.log" && python3 -I -c "$CARRY_PY" "$REPO" "$sid" "$binary"; } || exit 1
   msg="The full prompt is attached. Read it whole and follow it as your task: $pf"
   set -- run --standalone --auto --format json -m "$tagged" --title "$title"
   [ -n "$sid" ] && set -- "$@" --session "$sid"
-  opencode "$@" "$msg" --file "$pf" >"$out/events.jsonl" 2>"$out/stderr.log"
+  "$binary" "$@" "$msg" --file "$pf" >"$out/events.jsonl" 2>"$out/stderr.log"
   rc=$?
   # The turn's last message, as every other harness hands back: the text parts of the message
   # the last one belongs to, where a tool turn's earlier messages are narration between its
@@ -282,7 +291,7 @@ run)
   # the turn generated.  An export that fails leaves no line: that turn reports no tokens,
   # the way an unparsable stream does on every harness.
   if [ -n "$sid" ]; then
-    usage=$(opencode session export "$sid" --standalone 2>/dev/null | jq -c \
+    usage=$("$binary" session export "$sid" --standalone 2>/dev/null | jq -c \
         '{type: "result", sessionID: .info.id,
           usage: {input_tokens: (.info.tokens.input // 0),
                   output_tokens: ((.info.tokens.output // 0) + (.info.tokens.reasoning // 0)),
@@ -305,7 +314,7 @@ interactive)
   # idle-compact.py wraps the TUI, as every seat's, so the seat is looked at again when its
   # screen comes to rest, starts moving or opencode exits.  Headless `ak worker` runs are not
   # wrapped: they are not seats.
-  REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+  REPO=$(repo_dir) && REPO=${REPO%$'\n'x} && [ -n "$REPO" ] || { echo "opencode.sh: cannot resolve repository" >&2; exit 2; }
   # The orchestrator rulebook this launch is handed.  OpenCode 2.0.13 takes no --model, --agent
   # or instructions flag on its TUI: new sessions open on the build agent and the last-used
   # model.  All three are pinned per launch instead, as one layered config document in
@@ -402,8 +411,11 @@ interactive)
     fi
   done
   # The pane does not inherit the adapter's fallback PATH, and may inherit a named account's OPENCODE_DB.
-  printf 'env -u OPENCODE_DB python3 %q --harness opencode -- env OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto%s\n' \
-      "$REPO/tools/idle-compact.py" "$OWN_RULES_OFF" "$rules" "'${binary//$sq/$sq\\$sq$sq}'" "$resume" "$first" ;;
+  carry=""
+  [ -z "${3:-}" ] || carry=$(printf "python3 -I -c '%s' %s %s %s -- " "$CARRY_PY" \
+      "'${REPO//$sq/$sq\\$sq$sq}'" "'${3//$sq/$sq\\$sq$sq}'" "'${binary//$sq/$sq\\$sq$sq}'")
+  printf 'env -u OPENCODE_DB %spython3 %q --harness opencode -- env OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto%s\n' \
+      "$carry" "$REPO/tools/idle-compact.py" "$OWN_RULES_OFF" "$rules" "'${binary//$sq/$sq\\$sq$sq}'" "$resume" "$first" ;;
 variants)
   [ $# -ge 1 ] || { echo "opencode.sh variants needs <model>" >&2; exit 2; }
   turn_variants "$1"; echo ;;
@@ -846,7 +858,7 @@ models)
            (if .providerID == "mimo" then ""
             else [.variants[]?.id] | if length == 0 then "none" else join(" ") end end)]
         | join("\t")') && [ -n "$listed" ] || exit 1
-  REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+  REPO=$(repo_dir) && REPO=${REPO%$'\n'x} && [ -n "$REPO" ] || { echo "opencode.sh: cannot resolve repository" >&2; exit 2; }
   IFS=$'\n'; set -f   # one argument a line
   python3 "$REPO/tools/catalog.py" opencode $listed ;;
 providers)

@@ -22,15 +22,7 @@ whatever mode agentkit's config was given, and anything short of a plain token-p
 A worker turn's tokens by type are its session's totals, which history counts the growth of.
 """
 
-import json
-import math
-import os
-import re
-import shutil
-import stat
-import subprocess
-import urllib.parse
-import uuid
+import contextlib, json, math, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile, urllib.parse, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -284,11 +276,23 @@ def database():
     return _data_dir() / os.environ.get("OPENCODE_DB", "opencode.db")
 
 
-def _query(conversation, columns, where, order):
+_SESSION_QUERY = ("m.type, m.time_created, m.data", "m.type IN ('user', 'assistant')", "m.seq")
+_SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id"
+            " FROM session_v2 s JOIN t ON s.parent_id = t.id)"
+            " SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
+def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
+def _same_file(a, b):
+    try: return a == b or os.path.samefile(a, b)
+    except OSError:
+        try: return a.resolve() == b.resolve()
+        except (OSError, RuntimeError): return False
+
+
+def _query(conversation, columns, where, order, *, pick=False):
     """Read `columns` of `conversation`'s `session_message` rows from the readable database holding
     its copy updated last (`session_v2.time_updated`), among every `*.db` file in OpenCode's data
     folder and the one `$OPENCODE_DB` names, in one query per database so no delete splits lookup
-    from read."""
+    from read.  With `pick=True`, return that database's path (or None where none holds it)."""
     if not isinstance(conversation, str) or not SESSION.fullmatch(conversation):
         return None
     # A second login on OpenCode ("Build it", owner, 30 Nov 2026; "Obvisouly the account should
@@ -330,7 +334,7 @@ def _query(conversation, columns, where, order):
         except OSError as err:
             failed = err
     candidates = list(dict.fromkeys([named, *sorted(extra)]))
-    if len(candidates) == 1 and failed is None:
+    if not pick and len(candidates) == 1 and failed is None:
         return rows(named, plain, conversation)
     joined = (f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
               f" LEFT JOIN session_message m ON m.session_id = s.id AND {where}"
@@ -344,11 +348,12 @@ def _query(conversation, columns, where, order):
             continue
         if found:
             updated = found[0][0]
-            if ((type(updated) is int or (isinstance(updated, float) and math.isfinite(updated)))
-                    and (best is None or updated > best[0])):
-                best = (updated, [row[2:] for row in found if row[1] is not None])
+            if _finite(updated) and (best is None or updated > best[0]):
+                best = (updated, path, None if pick else [row[2:] for row in found if row[1] is not None])
+    if pick:
+        return best[1] if best is not None else None
     if best is not None:
-        return best[1]
+        return best[2]
     try:
         found = rows(named, plain, conversation)
     except OSError as exc:
@@ -356,6 +361,113 @@ def _query(conversation, columns, where, order):
     if not found and failed is not None:
         raise failed
     return found
+
+
+def _read_db(path, sql, *args, missing_ok=False):
+    """Read `sql` from SQLite file `path` read-only, decoding text as SQLite gives it."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode): return None, f"{path} is not a regular file"
+        with contextlib.closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as db:
+            return db.execute(sql, args).fetchall(), None
+    except FileNotFoundError: return ([], None) if missing_ok else (None, f"{path} not found")
+    except (OSError, sqlite3.Error) as exc: return None, str(exc)
+
+def _read_subtree(path, session, missing_ok=False):
+    found, err = _read_db(path, _SUBTREE, session, missing_ok=missing_ok)
+    if err is not None: return None, f"could not read {path.name}: {err}"
+    bad = [sid for sid, _, _ in found if not (isinstance(sid, str) and SESSION.fullmatch(sid))]
+    return (None, f"invalid session id {bad[0]!r} in {path.name}") if bad else (found, None)
+
+def carry(session, binary, directory=None):
+    """Carry `session` and those below it from the database `_query` reads it from into the launch
+    database, without ever deleting a copy the source does not hold at least as new."""
+    # Second OpenCode login ("Build it", owner, 30 Nov 2026; "Obvisouly the account should switch if another has usage
+    # remaining. This should happen as fast as possible.", 19 Nov 2026; "All should work the same way with ak.", 26 Nov
+    # 2026) keeps its own `opencode-<account>.db` (2.4.3 help/API, 2 Dec 2026: `opencode auth switch` sets one active
+    # login per DB; no `run` flag or `OPENCODE_` var picks another per launch, so sessions are carried).  Measured on
+    # OpenCode 2.4.3 in a sealed box, 1 and 2 Dec 2026: `session export <id>` writes one session (`info` with `parentID`
+    # and messages, not children), exits 1 if absent, and records its start in the DB it opens (review, 2 Dec 2026:
+    # waited 19 s under `BEGIN EXCLUSIVE`, then exited 0); `session import <file>` keeps id, creation and message times,
+    # stamps `session_v2.time_updated` now, uses cwd/`--directory`, is atomic (14 killed 30000-message imports left
+    # whole or none), exits 1 on missing parent, gone folder or partial export, and exits 0 ("Session already exists")
+    # on a held id (API 409); `session delete <id>` deletes the session and all below it (no CLI/API deletes one alone),
+    # exiting 1 if absent; `--session <id>` resumes from any folder even without children; host held 21 sessions on
+    # 2 Dec 2026 with none below them, so one call per session is fast enough.  Direct SQLite copy was rejected (65
+    # migrations by 2.4.3).  Seven attempts reviewed 1 and 2 Dec 2026 found: restoring a launch copy stamped it newer
+    # than the newest; source snapshots left logins on disk and locks added failure paths; cutting export short under
+    # lock failed valid carries; a separate pick differed from `_query`; post-import time checks and cleanups raced with
+    # other writers; deleting an older copy lost a child whose only copy it was when a subtree read failed, missed a row
+    # or was cut off; pre-carry stream events were lost before OpenCode started; searching all DBs for children hit
+    # conflicting parent trees (cycles, failed parents, unreadable DBs) and reading ids as bytes broke UTF-16 DBs.
+    # So we read two DBs alone (source `_query` picks and launch DB), carry the source's subtree via untimed OpenCode
+    # calls, and delete the launch copy only when the source holds every session it takes at least as new right before.
+    def fail(sid, why): print(f"opencode: could not carry {sid}: {why}", file=sys.stderr); return 1
+    launch, src = database(), _query(session, _SESSION_QUERY[0], _SESSION_QUERY[1], f"{_SESSION_QUERY[2]} LIMIT 1", pick=True)
+    if src is None or _same_file(src, launch): return 0
+    tree, err = _read_subtree(src, session)
+    if err is not None: return fail(session, err)
+    if not any(sid == session for sid, _, _ in tree): return fail(session, f"session absent in {src.name}")
+    children = {}
+    for sid, pid, _ in tree:
+        if sid != session: children.setdefault(pid, []).append(sid)
+    ordered, parent_of, seen, queue = [], {}, {session}, [session]
+    while queue:
+        cur = queue.pop(0); ordered.append(cur)
+        for child in sorted(children.get(cur, ())):
+            if child not in seen: seen.add(child); parent_of[child] = cur; queue.append(child)
+    launch_env = {**{k: v for k, v in os.environ.items() if k != "OPENCODE_CONFIG_CONTENT"},
+                  "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_CONFIG_PROJECT_DISABLE": "1"}
+    data, folder = _data_dir(), directory or os.getcwd()
+    src_env = {**launch_env, "OPENCODE_DB": src.name if src.parent == data else str(src)}
+    def run_oc(args, env=launch_env, out_path=None):
+        try:
+            with (open(out_path, "wb") if out_path is not None else contextlib.nullcontext()) as out:
+                proc = subprocess.run([binary, *args], stdin=subprocess.DEVNULL, stdout=out if out_path is not None else subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            return proc.returncode, (proc.stderr.decode("utf-8", errors="replace").strip() or ("" if out_path else proc.stdout.decode("utf-8", errors="replace").strip()))
+        except OSError as exc: return 1, str(exc)
+    with tempfile.TemporaryDirectory(prefix="ak-opencode-carry-") as stage:
+        failed, exported = set(), {}
+        for sid in ordered:
+            if sid != session and parent_of[sid] in failed: failed.add(sid); continue
+            exp = Path(stage) / f"{sid}.json"
+            rc, out_err = run_oc(["session", "export", "--standalone", sid], src_env, exp)
+            if rc != 0 or not exp.is_file() or exp.stat().st_size == 0:
+                fail(sid, f"export from {src.name} failed ({out_err or rc})")
+                if sid == session: return 1
+                failed.add(sid); continue
+            exported[sid] = exp
+        taken, err = _read_subtree(launch, session, missing_ok=True)
+        if err is not None: return fail(session, err)
+        if taken:
+            ids, src_upd = list(dict.fromkeys(tid for tid, _, _ in taken)), {}
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                srows, serr = _read_db(src, f"SELECT id, time_updated FROM session_v2 WHERE id IN ({','.join('?' * len(chunk))})", *chunk)
+                if serr is not None: return fail(session, f"could not read {src.name}: {serr}")
+                for sid, upd in srows:
+                    if _finite(upd) and (sid not in src_upd or upd > src_upd[sid]): src_upd[sid] = upd
+            unsafe = next((tid for tid, _, tupd in taken if not _finite(tupd) or tid not in src_upd or src_upd[tid] < tupd), None)
+            if unsafe is not None: return fail(session, f"not deleting older copy; {unsafe} has no copy as new in {src.name}")
+            rc, out_err = run_oc(["session", "delete", "--standalone", session])
+            if rc != 0: return fail(session, f"delete failed ({out_err or rc})")
+        for sid in ordered:
+            if sid in failed: continue
+            if sid != session and parent_of[sid] in failed: failed.add(sid); continue
+            rc, out_err = run_oc(["session", "import", "--standalone", "--directory", folder, str(exported[sid])])
+            held, herr = _read_db(launch, "SELECT 1 FROM session_v2 WHERE id = ?", sid) if rc == 0 else ([], None)
+            if rc != 0 or herr is not None or not held:
+                why = out_err or (herr if herr is not None else (rc if rc != 0 else "session absent after import"))
+                fail(sid, f"import failed ({why})")
+                if sid == session: return 1
+                failed.add(sid)
+    return 0
+
+def _carry_cli(argv):
+    session, binary, *rest = argv
+    if (rc := carry(session, binary)) != 0 or not rest: return rc
+    cmd = rest[1:] if rest[:1] == ["--"] else rest
+    try: os.execvp(cmd[0], cmd)
+    except OSError as exc: print(f"opencode: could not exec {cmd[0]}: {exc}", file=sys.stderr); return 127
 
 
 def idle_conversations(before):
@@ -388,8 +500,7 @@ def _session_rows(conversation):
     each user and assistant row as (its type, when it was written in milliseconds, its data, and
     an assistant row's parts beside it -- text, reasoning, tool calls).  None where there is
     none."""
-    found = _query(conversation, "m.type, m.time_created, m.data",
-                   "m.type IN ('user', 'assistant')", "m.seq")
+    found = _query(conversation, *_SESSION_QUERY)
     if found is None:
         return None
     read = []
