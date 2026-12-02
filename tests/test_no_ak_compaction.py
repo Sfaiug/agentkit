@@ -96,8 +96,9 @@ class Seat(unittest.TestCase):
         # reads, so a look at it is one capture and nothing more
         (state / "hook-acme.json").write_text(json.dumps(
             {"session": "acme", "event": "Stop", "kind": "", "text": "", "at": 1.0}))
+        reading = ["at_prompt", "prompt.composer", ""]
         (state / "seat-acme.json").write_text(json.dumps(
-            {"word_from": ["at_prompt", "prompt.composer", ""]}))
+            {"word_from": reading, "looked_from": reading}))
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("AGENTKIT_", "AK_", "IDLE_COMPACT_", "TMUX"))}
         self.env.update(HOME=str(self.root), PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}",

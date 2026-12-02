@@ -26,7 +26,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, watch  # noqa: E402
+from agentkit import config, orch, watch  # noqa: E402
 import test_live_status  # noqa: E402
 
 WRAPPER = REPO / "tools/idle-compact.py"
@@ -206,6 +206,26 @@ class Check(unittest.TestCase):
         with patch.dict(os.environ, {**seat, "AGENTKIT_SESSION": "../acme"}, clear=True):
             self.assertIsNone(idle_compact.seat_looks("claude"))
 
+    def test_a_reading_orch_explain_published_first_is_still_looked_at(self):
+        looks, made = self.looks()
+        for pane, want in (("claude-question-pane.txt", [True]),
+                           ("claude-prompt-pane.txt", [True, True])):
+            self.show(pane)
+            orch.explain(self.seat.seat, self.seat.cfg)
+            looks.check()
+            self.assertEqual(made, want)
+            looks.check()
+            orch.explain(self.seat.seat, self.seat.cfg)
+            looks.check()
+            self.assertEqual(made, want)
+        self.show("claude-question-pane.txt")
+        orch.explain(self.seat.seat, self.seat.cfg)
+        self.assertEqual(watch.seat_read("herdr")["word"], "needs you")
+        self.show("claude-prompt-pane.txt")
+        looks.check()
+        self.assertEqual(made, [True, True, True])
+        self.assertEqual(watch.seat_read("herdr")["word"], "idle")
+
 
 class Screen(unittest.TestCase):
     """The wrapper reads the pane each time the screen comes to rest or starts moving."""
@@ -227,7 +247,8 @@ class Screen(unittest.TestCase):
         # starts a look and each is one capture
         record = self.root / ".agentkit" / config.seat_state_path("acme").relative_to(config.HOME)
         record.parent.mkdir(parents=True)
-        record.write_text(json.dumps({"word_from": ["at_prompt", "prompt.composer", ""]}))
+        reading = ["at_prompt", "prompt.composer", ""]
+        record.write_text(json.dumps({"word_from": reading, "looked_from": reading}))
 
     def run_seat(self, **draw):
         env = {key: value for key, value in os.environ.items()
