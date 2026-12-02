@@ -6250,7 +6250,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # `orch.stamp` writes only sighting dates (`orch.STAMP_KEYS`) that no decision here reads;
         # a tick's stamp landing between the read above and this lock used to make a failed turn's
         # look give up with nothing recorded.  Measured on installed ak 97c87422a, 2 Dec 2026 (a
-        # real Muse seat on two logins, a loopback server refusing both, every look's reads logged):
+        # real seat on two logins, a loopback server refusing both, every look's reads logged):
         # 2 of 62 runs left the second login's refusal to a tick (parked 80 s after the prompt),
         # the stamp landed within 30 ms of the second refusal's decision in 7 of 8 logged runs,
         # and a stamp written between the read and the lock left it unhandled in 3 of 3 runs.  The
