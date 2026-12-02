@@ -24,6 +24,7 @@ try: cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
 except (FileNotFoundError, ValueError): cfg = {}
 env_p = [p for p, k in (("deepseek", "DEEPSEEK_API_KEY"), ("mimo", "MIMO_API_KEY")) if os.environ.get(k)]
 if pos[:2] == ["auth", "list"]:
+    if os.environ.get("FAKE_LIST_LOG"): open(os.environ["FAKE_LIST_LOG"], "a", encoding="utf-8").write(db_name + "\\n")
     print(json.dumps([{"id": p, "name": p.title(), "connections": [*([{"type": "credential", "id": f"cred_{p}", "label": p.title(), "method": "key"}] if p in creds else []), *([{"type": "env", "name": f"{p.upper()}_API_KEY"}] if p in env_p else [])]} for p in dict.fromkeys([*creds, *env_p])]))
 elif pos[:2] == ["auth", "export"]: print(json.dumps([{"id": f"cred_{p}", "integrationID": p, "label": p, "active": True, "value": {"type": "key", "key": k}} for p, k in creds.items()]))
 elif pos[:1] == ["models"]:
@@ -87,9 +88,9 @@ class NamedOpencodeReadings(unittest.TestCase):
         self.write_db("opencode.db", {"deepseek": "usual-db-ds"})
         empty = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "env-ds"})
         self.assertEqual((empty.returncode, empty.stdout), (1, ""))
-        self.write_db("opencode-second.db", {"deepseek": "second-ds"})
-        ds = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek mimo", "MIMO_API_KEY": "env-mimo"})
-        self.assertEqual((ds.returncode, [l.split("\t") for l in ds.stdout.splitlines()]), (0, [["deepseek/deepseek-chat", "deepseek/deepseek-chat", ""], ["deepseek/local alias", "deepseek/local alias", ""]]))
+        self.write_db("opencode-second.db", {"deepseek": "second-ds"}); list_log = self.root / "list.log"
+        ds = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "deepseek mimo", "MIMO_API_KEY": "env-mimo", "FAKE_LIST_LOG": str(list_log)})
+        self.assertEqual((ds.returncode, [l.split("\t") for l in ds.stdout.splitlines()], list_log.read_text(encoding="utf-8").splitlines()), (0, [["deepseek/deepseek-chat", "deepseek/deepseek-chat", ""], ["deepseek/local alias", "deepseek/local alias", ""]], ["opencode-second.db"]))
         self.write_db("opencode-second.db", {"deepseek": "second-ds", "mimo": "second-mimo"})
         mm = self.run_adapter("models", env={"AGENTKIT_PROVIDER": "mimo"})
         self.assertEqual((mm.returncode, [l.split("\t") for l in mm.stdout.splitlines()]), (0, [["mimo/mimo-v2.6-pro", "MiMo V2.6 Pro", "none high"]]))

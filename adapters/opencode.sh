@@ -136,15 +136,21 @@ have_key() {
 # is a yes even where jq is missing; for a named account, only a `credential` connection stored
 # in its database counts (never an `env` connection), returning 2 when `auth list` or jq cannot
 # answer.
+# Provider ids with a `credential` connection stored in `$OPENCODE_DB` (never `env`), one per line;
+# 2 when `auth list` or jq cannot answer (direct pipe keeps NUL bytes for jq to reject).
+stored_providers() {
+  program opencode && command -v jq >/dev/null || return 2
+  opencode auth list --standalone --format json 2>/dev/null | jq -rs '
+      if length == 1 and (.[0] | type == "array") then .[0] else error end
+      | .[] | select(any((.connections | if type == "array" then .[] else error end); .type == "credential"))
+      | .id | if type == "string" and (test("[\u0000\r\n]") | not) then . else error end' 2>/dev/null || return 2
+}
+
 store_key() {
   if [ -n "$ACCOUNT" ]; then
-    program opencode && command -v jq >/dev/null || return 2
-    local ans
-    # Direct pipe keeps NUL bytes for jq to reject.
-    ans=$(opencode auth list --standalone --format json 2>/dev/null | jq -r --arg p "${1:-}" 'if type != "array" then error
-        elif any(.[]; ($p == "" or .id == $p) and any((.connections | if type == "array" then .[] else error end); .type == "credential"))
-        then "yes" else "no" end' 2>/dev/null) || return 2
-    [ "$ans" = yes ] && return 0; [ "$ans" = no ] && return 1; return 2
+    local ids id; ids=$(stored_providers) || return 2
+    while IFS= read -r id; do [ -n "$id" ] && { [ -z "${1:-}" ] || [ "$id" = "$1" ]; } && return 0; done <<<"$ids"
+    return 1
   fi
   listed=$(program opencode \
     && opencode auth list --standalone --format json 2>/dev/null) || listed=""
@@ -489,14 +495,15 @@ usage)
                               else 2592000 end))
       | select(length > 0)' 2>/dev/null || true
   }
-  # plan_probe <header>: the console's two calls with that header, each via a fresh pipe with
-  # curl -q first (ignoring .curlrc) so nothing of the key lands on disk or in curl's argv and
-  # the second call still reads it.  Prints one line: `meters <json>` when both answers parse,
-  # else `expired`, `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
+  # plan_probe <header>: the console's two calls with that header, each via a fresh pipe so
+  # nothing of the key lands on disk or in curl's argv and the second call still reads it
+  # (named accounts pass `-q` first so `.curlrc` cannot persist the key; usual login keeps `.curlrc`).
+  # Prints one line: `meters <json>` when both answers parse, else `expired`,
+  # `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
   # credentials is ever printed, only the outcome.  The detail call runs only
   # when the usage call answered 200: one credential, one verdict.
   plan_probe() {
-    uresp=$(curl -q -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/usage" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    uresp=$(curl ${ACCOUNT:+-q} -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/usage" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
     ucode=${uresp##*$'\n'}; ubody=${uresp%$'\n'*}
     case "$ucode" in
       200) ;;
@@ -504,7 +511,7 @@ usage)
       401|403) printf 'expired\n'; return 0 ;;
       *) printf 'http %s usage\n' "$ucode"; return 0 ;;
     esac
-    dresp=$(curl -q -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/detail" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    dresp=$(curl ${ACCOUNT:+-q} -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/detail" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
     dcode=${dresp##*$'\n'}; dbody=${dresp%$'\n'*}
     [ "$dcode" = 200 ] || { printf 'http %s detail\n' "${dcode:-000}"; return 0; }
     meters=$(tokenplan_meters "$ubody" "$dbody")
@@ -800,8 +807,9 @@ models)
   # shared service to that DB; keep only providers with a credential stored in `$OPENCODE_DB`
   # so config/env keys never leak, and pass ids alone to catalog.py.
   if [ -n "$ACCOUNT" ]; then
+    ids=$(stored_providers) || exit 1
     set -f; set -- $PROVIDERS; set +f; keep=(); listed=()
-    for w in "$@"; do store_key "$w" && keep+=("$w"); done
+    while IFS= read -r id; do for w in "$@"; do [ -n "$id" ] && [ "$id" = "$w" ] && { keep+=("$id"); break; }; done; done <<<"$ids"
     [ ${#keep[@]} -gt 0 ] && raw=$(opencode models --standalone 2>/dev/null) || exit 1
     while IFS= read -r line; do
       line=${line%$'\r'}; case "$line" in *$'\t'*) continue ;; */*) ;; *) continue ;; esac
