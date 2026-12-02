@@ -54,11 +54,11 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
         done = self.home.ak("watch", boxed=True, env={"AK_HOST_READINGS": json.dumps(FINE)})
         self.assertEqual(done.code, 0, done.out + done.err)
 
-    def fire(self, event, payload):
-        fired = self.hooks.fire(event, payload, seat="acme", finished=True)
+    def fire(self, event, payload, pane=None):
+        fired = self.hooks.fire(event, payload, seat="acme", pane=pane, finished=True)
         self.assertEqual(fired.code, 0, fired)
 
-    def prompt(self):
+    def prompt(self, _seat=None):
         # Stamp the prompt without a pane look: a look before turn-2 lands sees the first login's
         # handled refusal after the new prompt and starts a detached tick that races `self.tick()`.
         line = self.fake.calls("interactive")[0]["env"].get("AGENTKIT_FIRST_PROMPT") or "go"
@@ -130,15 +130,15 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
     def test_a_refusal_on_the_moved_login_parks_it_and_moves_to_the_third(self):
         for words in (SECOND_LIMIT, LIMIT):
             with self.subTest(same_words=words == LIMIT):
-                _, rollout = self.moved()
-                self.prompt()
+                seat, rollout = self.moved()
+                self.prompt(seat)
                 append(rollout, *refused("turn-2", words, time.time() + 2))
                 self.tick()
                 self.assertEqual(self.state(), ({"default": True, "second": True, "third": False}, "third"))
 
     def test_the_first_logins_task_complete_still_ending_the_rollout_parks_nothing_more(self):
-        self.moved()
-        self.prompt()
+        seat, _ = self.moved()
+        self.prompt(seat)
         self.tick()
         self.assertEqual(self.state(), ({"default": True, "second": False, "third": False}, "second"))
 
