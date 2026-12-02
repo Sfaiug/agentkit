@@ -498,14 +498,26 @@ usage)
   # plan_probe <header>: the console's two calls with that header, each via a fresh pipe so
   # nothing of the key lands on disk or in curl's argv and the second call still reads it
   # (named accounts pass `-q` first so `.curlrc` cannot persist the key; usual login keeps `.curlrc`
-  # for settings such as proxies while overriding verbose/trace and `--libcurl` diagnostics).
+  # for settings such as proxies while overriding verbose/trace and, where curl supports it,
+  # `--libcurl` diagnostics).
   # Prints one line: `meters <json>` when both answers parse, else `expired`,
   # `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
   # credentials is ever printed, only the outcome.  The detail call runs only
   # when the usage call answered 200: one credential, one verdict.
   plan_probe() {
-    local flags=(-q); [ -n "$ACCOUNT" ] || flags=(--no-verbose --libcurl /dev/null)
-    uresp=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/usage" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    local flags=(-q) probe_out rc
+    [ -n "$ACCOUNT" ] || flags=(--no-verbose --libcurl /dev/null)
+    probe_call() {
+      probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null)
+      rc=$?
+      if [ -z "$ACCOUNT" ] && [ "$rc" -eq 2 ] && [ -z "$probe_out" ] \
+          && ! curl -q --libcurl /dev/null --version >/dev/null 2>&1; then
+        flags=(--no-verbose)
+        probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null) || true
+      fi
+    }
+    probe_call "$API/tokenPlan/usage" "$1"
+    uresp=$probe_out
     ucode=${uresp##*$'\n'}; ubody=${uresp%$'\n'*}
     case "$ucode" in
       200) ;;
@@ -513,7 +525,8 @@ usage)
       401|403) printf 'expired\n'; return 0 ;;
       *) printf 'http %s usage\n' "$ucode"; return 0 ;;
     esac
-    dresp=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/detail" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    probe_call "$API/tokenPlan/detail" "$1"
+    dresp=$probe_out
     dcode=${dresp##*$'\n'}; dbody=${dresp%$'\n'*}
     [ "$dcode" = 200 ] || { printf 'http %s detail\n' "${dcode:-000}"; return 0; }
     meters=$(tokenplan_meters "$ubody" "$dbody")

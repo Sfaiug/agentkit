@@ -743,6 +743,35 @@ cat "$dir/bridge-eval"
                 elif out.exists():
                     self.assertNotIn("tp-dummy-usual", out.read_text(errors="replace"))
 
+    def test_usage_usual_login_falls_back_when_curl_lacks_libcurl_option(self):
+        # Curl built with --disable-libcurl-option exits 2 before connecting when
+        # passed --libcurl; the usual probe drops --libcurl while keeping --no-verbose.
+        self.write_config("tp-dummy")
+        self.fake_curl()
+        no_libcurl = self.FAKE_CURL.replace(
+            'dir="$HOME/fake"\n',
+            'dir="$HOME/fake"\nfor a in "$@"; do case "$a" in --libcurl|--libcurl=*) exit 2 ;; esac; done\n',
+            1,
+        )
+        (self.bin / "curl").write_text(no_libcurl)
+        (self.bin / "curl").chmod(0o755)
+        self.answer("tokenPlan_usage", 200,
+                    (FIXTURES / "mimo-tokenplan-usage.json").read_text())
+        self.answer("tokenPlan_detail", 200,
+                    (FIXTURES / "mimo-tokenplan-detail.json").read_text())
+        proc = self.adapter("usage", stdin=subprocess.DEVNULL)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        usage = json.loads(proc.stdout)
+        self.assertEqual([(m["name"], m["used"], m["resets_at"], m["window_secs"])
+                          for m in usage["meters"]],
+                         self.plan_meters())
+        self.assertNotIn("none", usage)
+        self.assertEqual(self.asked_urls(),
+                         ["https://platform.xiaomimimo.com/api/v1/tokenPlan/usage",
+                          "https://platform.xiaomimimo.com/api/v1/tokenPlan/detail"])
+        self.assertEqual((self.home / "fake" / "asked-curl-argv").read_text().splitlines(),
+                         ["--no-verbose -s -m"] * 2)
+
     def test_usage_prefers_the_browser_session_over_the_key(self):
         # Both sources would answer: the browser session wins and the key is
         # never tried -- curl is never asked at all.
