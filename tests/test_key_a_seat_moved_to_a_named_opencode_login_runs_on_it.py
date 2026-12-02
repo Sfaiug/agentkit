@@ -115,8 +115,8 @@ class NamedOpenCodeLaunch(unittest.TestCase):
         self.cfg.write_text(json.dumps({"provider": {"acme": {"options": {"apiKey": "cfg-dummy"}}}}), encoding="utf-8")
         self.seed("opencode.db", creds=("acme",), msgs=[("user", "only in usual")]); base = {"AGENTKIT_ACCOUNT": "second", "ACME_API_KEY": "env-dummy"}
         prior = {"events.jsonl": '{"type":"text"}\n', "final.md": "keep\n", "session_id": "ses_prev", "stderr.log": "prev\n"}
-        cases = (("absent", None, "acme/flash", {}), ("empty", (), "acme/flash", {}), ("blank-key", (("acme", "key", "  \t\n", 1),), "acme/flash", {}),
-                 ("inactive", (("acme", "key", "k-dummy", 0),), "acme/flash", {}), ("other-provider", ("other",), "acme/flash", {}),
+        cases = (("absent", None, "acme/flash", {}), ("empty", (), "acme/flash", {}), ("blank-key", (("acme", "key", "  \t\n\u00a0\ufeff", 1),), "acme/flash", {}),
+                 ("bom-key", (("acme", "key", "\ufeff", 1),), "acme/flash", {}), ("inactive", (("acme", "key", "k-dummy", 0),), "acme/flash", {}), ("other-provider", ("other",), "acme/flash", {}),
                  ("no-provider", ("acme",), "flash", {}), ("leading-slash", ("acme",), "/flash", {}), ("unreadable", ("acme",), "acme/flash", {"FAKE_EXPORT_RC": "2"}))
         for label, creds, model, extra in cases:
             with self.subTest(case=label):
@@ -141,6 +141,11 @@ class NamedOpenCodeLaunch(unittest.TestCase):
             for args in (("run", "acme/flash", "high", str(self.ws), str(self.pf), str(self.out), SID), ("interactive", "acme/flash", "high", SID)):
                 proc = self.adapter(*args, env={**base, **extra})
                 self.assertEqual((proc.returncode, needle in proc.stderr, str(self.data) in proc.stderr, self.run_log.exists()), (1, True, False, False))
+        if Path("/proc/self/cwd").is_dir():
+            (self.root / "share/opencode").mkdir(parents=True); ws_data = self.ws / "share/opencode"; ws_data.mkdir(parents=True)
+            (ws_data / "opencode-second.db").write_bytes((self.data / "opencode-second.db").read_bytes()); (ws_data / "auth.json").write_text("{}", encoding="utf-8")
+            proc = self.adapter("run", "acme/flash", "high", str(self.ws), str(self.pf), str(self.out), cwd=self.root, env={**base, "XDG_DATA_HOME": "/proc/self/cwd/share"})
+            self.assertEqual((proc.returncode, "auth.json" in proc.stderr, self.run_log.exists(), self.out.exists()), (1, True, False, False), proc.stderr)
         self.assert_all_standalone()
 
 if __name__ == "__main__": unittest.main()

@@ -111,7 +111,8 @@ if [ -n "$ACCOUNT" ]; then
   # uses plainly, never re-creating another system's semantics (each resolution tried differed
   # from OpenCode's on some input); where plain, use the folder as written without resolving it.
   plain_path "$DATA_BASE" || refuse "${1:-}" "opencode: account $ACCOUNT refused; OpenCode's data folder must be a plain absolute path (no . or .. components, printable ASCII only)"
-  [ -e "$DATADIR/auth.json" ] && refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"
+  no_legacy_auth() { [ ! -e "$DATADIR/auth.json" ] || refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"; }
+  no_legacy_auth "${1:-}"
   case "${1:-}" in
     login|logout|auth|forget|usage|models|run|interactive) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
     *) refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage, models, run and interactive take an account" ;;
@@ -287,6 +288,7 @@ repo_dir() {
 # review, 1 Dec 2026).
 require_account_login() {
   [ -n "$ACCOUNT" ] || return 0
+  no_legacy_auth
   local p="" got
   case "${1:-}" in */*) p=${1%%/*} ;; esac
   [ -n "$p" ] || { echo "opencode: model ${1:-} names no provider; refusing launch on $OPENCODE_DB" >&2; exit 1; }
@@ -295,8 +297,8 @@ require_account_login() {
   got=$("$binary" auth export --standalone 2>/dev/null | jq -ers --arg p "$p" '
       if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
       | any(.[]; .integrationID == $p and .active == true and (.value | type == "object")
-          and ((.value.type == "key" and (.value.key | strings | test("[^[:space:]]")))
-               or (.value.type != "key" and (.value.type | strings | test("[^[:space:]]")))))
+          and ((.value.type == "key" and (.value.key | strings | test("[^[:space:]\ufeff]")))
+               or (.value.type != "key" and (.value.type | strings | test("[^[:space:]\ufeff]")))))
       | if . then "yes" else "" end' 2>/dev/null) || {
     echo "opencode: could not read credentials from $OPENCODE_DB" >&2; exit 1; }
   [ "$got" = yes ] || { echo "opencode: no login for $p in $OPENCODE_DB" >&2; exit 1; }
