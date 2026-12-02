@@ -1260,11 +1260,10 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     pending = lp.state.get("review_pending") or {}
     since = pending["since"] if "since" in pending else str(
         turns.review_turn(lp.dir("reviewer").parent, lp.review_sid) or "")
-    # Each reviewer turn directory opened for this review, so every later turn starts from
-    # its newest hand-in file whatever its session; a record holding `since` without `turns`
-    # was begun before this rule and goes on as on main.
-    review_turns = (list(pending["turns"]) if isinstance(pending.get("turns"), list)
-                    else None) if "since" in pending else []
+    # the reviewer turns this review took from `free_dir`, kept as `since` is: each turn of it
+    # starts from the newest hand-in file among them, whatever its session.  A record holding
+    # `since` without them was begun before they were kept, and goes on as it began.
+    review_turns = pending.get("turns") if "since" in pending else []
     # the commit the last review judged (`delta_from`, written by every review) and its findings,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
@@ -1519,12 +1518,8 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             # a conversation that cannot resume after all starts fresh on the whole change
             resume = {"previous": turns.review_turn(rd, lp.review_sid, since), "fresh_body": rbody_whole}
         if review_turns is not None:
-            resume["previous"] = turns.latest_hand_in(rd, review_turns)
-            resume["carry_records"] = True
-            rel = out.relative_to(rd).as_posix()
-            if rel in review_turns:
-                review_turns.remove(rel)
-            review_turns.append(rel)
+            resume.update(previous=turns.latest_hand_in(rd, review_turns), carry_records=True)
+            review_turns.append(str(out.relative_to(rd)))
             lp.save()
         why, ending = "died on API/transport errors", turns.Exhausted
         model = lp.reviewer     # a fallback below moves on from it before its tokens are read

@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import tempfile
@@ -481,21 +482,31 @@ sys.exit(row.get("code", 0))
                                         logs.append, fresh_body="Fresh", previous=prior, findings=findings,
                                         carry_records=carry)
                 self.assertEqual(seen, [("dead-sid", prior_file), (None, prior_file if carry else None)])
-        # Nested/normalized turn paths are found; truncated or inaccessible channels are skipped.
-        nested_rd = self.root / "nested/round-1"
-        good, broken = nested_rd / "reviewer-lab/../gamma", nested_rd / "reviewer-lab/gamma-attempt2"
-        good.mkdir(parents=True); broken.mkdir(parents=True)
-        hand_in.start(good, self.workspace)
-        (broken / hand_in.FILE).write_text('{"kind":"turn"}\n{"kind":')
-        (good / f".{hand_in.FILE}.tmp").write_text("Usage limit reached\n")
-        self.assertEqual(turns.harness_said(good, "", "claude"), "")
-        names = ["reviewer-lab/../gamma", "reviewer-lab/gamma-attempt2", "reviewer-loop", "bad\x00"]
-        (nested_rd / "reviewer-loop").symlink_to("reviewer-loop")
-        self.assertEqual(turns.latest_hand_in(nested_rd, names), nested_rd / "gamma")
-        real_stat = Path.stat
-        with patch.object(Path, "stat", lambda p, *a, **k: (_ for _ in ()).throw(PermissionError())
-                          if p == broken / hand_in.FILE else real_stat(p, *a, **k)):
-            self.assertEqual(turns.latest_hand_in(nested_rd, names), nested_rd / "gamma")
+        # the newest call is the last listed turn's latest retry whose channel reads, and a staging
+        # file beside a channel is never what its harness said
+        rd = self.root / "listed/round-1"
+        for name in ("reviewer", "reviewer-retry9", "reviewer-retry10", "reviewer-spark"):
+            (rd / name).mkdir(parents=True)
+            hand_in.start(rd / name, self.workspace)
+        (rd / "reviewer-spark" / hand_in.FILE).write_text('{"kind":"turn"}\n{"kind":')
+        self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-retry10")
+        (rd / "reviewer" / f"{hand_in.STAGING}cut").write_text("Usage limit reached\n")
+        self.assertEqual(turns.harness_said(rd / "reviewer", "", "claude"), "")
+
+    def test_a_write_cut_short_leaves_the_channel_as_it_was(self):
+        self.assertEqual(self.cli(*FINDING).returncode, 0)
+        before = self.file.read_bytes()
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        # Python ignores SIGXFSZ, so the write stops at the limit with an error
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len(before) + 8, hard))
+        try:
+            with patch.dict(os.environ, {hand_in.ENV: str(self.file)}), self.assertRaises(config.Error):
+                hand_in.main(["finding", "api.py:1", "first", "why", "--quote", "first line"])
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual([path.name for path in self.root.iterdir()
+                          if path.name.startswith(hand_in.STAGING)], [])
 
     def test_duplicate_finding_or_followup_is_refused_while_earlier_findings_stay_open(self):
         cmd = "touch proof-ran; exit 7"

@@ -190,9 +190,11 @@ def attempt_dirs(round_dir, name):
 
 
 def call_dirs(out):
-    """`out` and any `-retry*` siblings beside it, `out` first and retries sorted."""
+    """`out` and any `-retry<n>` siblings beside it, in the order they ran."""
     out = Path(out)
-    return [out, *sorted(_prefixed_dirs(out.parent, f"{out.name}-retry"))]
+    # `-retry10` ran after `-retry9`: a longer call number is a later call
+    return [out, *sorted(_prefixed_dirs(out.parent, f"{out.name}-retry"),
+                         key=lambda path: (len(path.name), path.name))]
 
 
 def session_of(directory):
@@ -329,37 +331,14 @@ def open_review(round_dir):
     return best[2], kind, sid
 
 
-def _retry_order(out, path):
-    if path == out:
-        return (0, 0, "")
-    suffix = path.name[len(out.name) + len("-retry"):]
-    return (1, int(suffix), "") if suffix.isascii() and suffix.isdigit() else (2, 0, suffix)
-
-
 def latest_hand_in(round_dir, names):
-    """Newest call dir holding an intact hand-in file among `names` (retries included), else None."""
-    raw_rd = Path(round_dir)
-    try:
-        rd = raw_rd.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-    best = None
-    for index, name in enumerate(names):
-        if not isinstance(name, str) or not name or "\x00" in name or Path(name).is_absolute():
-            continue
-        try:
-            resolved = (rd / name).resolve()
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if resolved == rd or not resolved.is_relative_to(rd):
-            continue
-        out = raw_rd / resolved.relative_to(rd)
-        for path in call_dirs(out):
+    """The newest call whose hand-in file `hand_in.read` can parse, among the turns `names`
+    lists in the order they began; None where none holds one."""
+    for name in reversed(names):
+        for path in reversed(call_dirs(Path(round_dir) / name)):
             if hand_in.read(path / hand_in.FILE, strict=True) is not None:
-                key = (index, _retry_order(out, path))
-                if best is None or key > best[0]:
-                    best = (key, path)
-    return best[1] if best is not None else None
+                return path
+    return None
 
 
 def review_turn(round_dir, session, since=""):
@@ -909,7 +888,7 @@ def harness_said(out_dir, text, harness, failures_only=False):
     parts = [] if failures_only or handed_in or answered(text) else [text]
     for path in sorted(out_dir.glob("*")):
         if (path.name in NOT_HARNESS or path.name == ANSWER
-                or path.name.startswith(f".{hand_in.FILE}.") or not path.is_file()):
+                or path.name.startswith(hand_in.STAGING) or not path.is_file()):
             continue
         chunk = tail(path)
         if path.suffix == ".jsonl":
@@ -1026,6 +1005,10 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     continues in a fresh conversation (`fresh_body` when the caller has the original prompt,
     otherwise the same one). The new session id replaces the old.
 
+    A call keeps the hand-in records of the call before it on its session (`previous` before
+    the first); with `carry_records`, a listed review's (`roundloop._review`), those of the
+    newest earlier call whose hand-in file reads, whatever its session.
+
     A turn killed for emitting no event for `limit` seconds is one of those retries: nothing
     judged it, so it is retried on the same session rather than scored, with the same waits.
 
@@ -1118,10 +1101,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         finally:
             memory_cap_note(run_dir, log)     # however the turn ended
         note_turn_meters(cfg, name, target, account)
-        if carry_records:
-            if hand_in.read(target / hand_in.FILE, strict=True) is not None:
-                last_dir = target
-        else:
+        if not carry_records or hand_in.read(target / hand_in.FILE, strict=True) is not None:
             last_dir, last_sid = target, result[2] or session
         return result
 

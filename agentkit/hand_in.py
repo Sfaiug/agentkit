@@ -15,6 +15,7 @@ import time
 from . import command_help, config
 
 FILE = "hand-in.jsonl"
+STAGING = f".{FILE}."     # a channel's next whole content, written beside it before it replaces it
 REPORT = "review.md"
 ENV = "AK_HAND_IN"
 CONTINUE = "AK_HAND_IN_CONTINUE"
@@ -207,11 +208,12 @@ class Review:
 
 
 def read(path, *, strict=False):
-    """None means a stub never reached worker.call; an empty turn still needs a closing."""
+    """None means a stub never reached worker.call, or with `strict` a file that cannot be
+    parsed; without it, that is an empty turn, which still needs a closing."""
     path = Path(path)
     bad = None if strict else Review([])
     try:
-        if not (path.is_file() if strict else path.exists()):
+        if not path.exists():
             return None
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         if not rows or rows[0].get("kind") != "turn":
@@ -235,16 +237,16 @@ def read(path, *, strict=False):
         return bad
 
 
-def _write_rows(path, rows):
-    """Atomically replace `path` via a sibling temp file so short writes or kills leave it intact."""
-    path = Path(path)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{FILE}.")
+def write(path, rows):
+    """Replace the channel `path` whole through a staging file beside it: a write cut short
+    leaves it as it was."""
+    fd, staging = tempfile.mkstemp(dir=Path(path).parent, prefix=STAGING)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write("".join(json.dumps(row) + "\n" for row in rows))
-        os.replace(tmp, path)
+        os.replace(staging, path)
     except BaseException:
-        Path(tmp).unlink(missing_ok=True)
+        Path(staging).unlink(missing_ok=True)
         raise
 
 
@@ -263,7 +265,7 @@ def start(out_dir, workspace, previous=None, role="reviewer", findings=None, che
         rows[0]["checks"] = checks
     if review:
         rows += [row for row in review.records if row["kind"] not in CLOSING]
-    _write_rows(path, rows)
+    write(path, rows)
     return str(path)
 
 
@@ -284,9 +286,10 @@ def checked_site(site, workspace, quote=None):
     return root, path, line
 
 
-def _proof(row):
-    ev = row.get("evidence") or {}
-    return ("run", ev["run"]) if "run" in ev else ("quote", ev["quote"]) if "quote" in ev else None
+def site_proof(row):
+    """A finding's or follow-up's site and the proof it was handed in with: two alike are one."""
+    evidence = row.get("evidence") or {}
+    return row.get("path"), row.get("line"), evidence.get("run"), evidence.get("quote")
 
 
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=()):
@@ -368,15 +371,14 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error(f"`{guard}` makes the command pass whatever the code does, so its replay "
                            "could call a defect fixed, or win a dispute, without testing anything; "
                            "write a command whose exit is the check's")
-    proof = ("quote", flags["--quote"]) if "--quote" in flags else ("run", flags["--run"])
-    # Upholding a dispute needs a proven finding even if a predecessor left a follow-up with the same proof.
-    upholds = (kind == "finding" and "--run" in flags
-               and any(d["path"] == name and line in d["lines"] for d in disputes))
-    dup_kinds = ("finding",) if upholds else ("finding", "follow-up")
-    if kind in ("finding", "follow-up") and any(
-            row.get("kind") in dup_kinds
-            and (row.get("path"), row.get("line"), _proof(row)) == (name, line, proof)
-            for row in records):
+    # A record held already, a predecessor's too, blocks once (`rescope_findings`). A finding
+    # upholding a dispute takes the place of a follow-up with its proof (`main`), since only a
+    # finding upholds one (`dispute_answers`).
+    upholds = kind == "finding" and "--run" in flags and any(
+        row["path"] == name and line in row["lines"] for row in disputes)
+    same = name, line, flags.get("--run"), flags.get("--quote")
+    if kind != "dispute" and any(site_proof(row) == same and not (
+            upholds and row.get("kind") == "follow-up") for row in records):
         raise config.Error(f"{name}:{line} with that proof is handed in already")
     if "--quote" in flags:
         evidence = {"quote": flags["--quote"]}
@@ -541,11 +543,10 @@ def main(argv):
                                        + '\nFix the cause or hand in `ak hand-in blocked "why"`.')
                 if rows[0].get("role", "").startswith("fixer"):
                     check_fixer_proofs(rows[0], rows[1:])
-            key = (row.get("path"), row.get("line"), _proof(row))
-            kept = [r for r in rows[1:] if not (
-                row["kind"] == "finding" and r.get("kind") == "follow-up"
-                and (r.get("path"), r.get("line"), _proof(r)) == key)]
-            _write_rows(channel, [rows[0], *kept, row])
+            # what `checked` let a finding hand in over a follow-up with its proof, it replaces
+            kept = [old for old in rows[1:] if row["kind"] != "finding"
+                    or old.get("kind") != "follow-up" or site_proof(old) != site_proof(row)]
+            write(channel, [rows[0], *kept, row])
         finally:
             os.close(lock)
     except (OSError, ValueError, KeyError, AttributeError) as exc:
