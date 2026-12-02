@@ -2,7 +2,8 @@
 `make this the home`, dim `home moves here once it is steady, about half an hour`: Enter writes
 `home = "HOST"` at the top of config.toml and the row reads `becoming the home`, dim `once it is
 steady · Enter takes that back`, whose Enter takes the line out; Enter on it once its record
-says `no` writes nothing.  A machine with no record, one whose record says `no`, and the home's
+says `no` writes nothing and says `HOST no longer takes over`, on Machines where the page held
+that row alone.  A machine with no record, one whose record says `no`, and the home's
 own page have no such row; a stand-in that is no listed machine opens a page of that row alone.
 
 Black-box: AK_BIN under a terminal in a temporary HOME with invented machines and recorded
@@ -31,6 +32,22 @@ def reading(name):
                                              "memory_mb": 8192, "free_mb": 4096, "load": 1}}
 
 
+def machine_page(term, downs, held=False):
+    """`term`'s ak, as it opens, on the page `downs` rows down `config · machines` opens, each
+    screen known by its title and rows; by its rows alone where its motion clock is `held`
+    (AK_MOTION_CLOCK), as no title then writes itself out."""
+    term.wait("esc leave")
+    term.keys("c")
+    term.wait(lambda screen: (held or "agentkit · config " in screen)
+              and "Machines" in screen and "esc back" in screen)
+    term.keys(*(["Down"] * 5))       # one model, then the fifth config row
+    term.wait("› Machines")
+    term.keys("Enter")
+    term.wait(lambda screen: (held or "config · machines" in screen)
+              and "+ add a machine" in screen)
+    term.keys(*(["Down"] * downs), "Enter")
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
     def setUp(self):
@@ -55,15 +72,7 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
         """The rows of the page `downs` rows down `config · machines` opens (shows)."""
         self.term = Terminal(self.home, "attach", "--overlay", size=(160, 40),
                              env={"NO_COLOR": "1", "AK_NOW": LATER})
-        self.term.wait("esc leave")
-        self.term.keys("c")
-        self.term.wait(lambda screen: "agentkit · config " in screen
-                       and "Machines" in screen and "esc back" in screen)
-        self.term.keys(*(["Down"] * 5))       # one model, then the fifth config row
-        self.term.wait("› Machines")
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: "config · machines" in screen and "+ add a machine" in screen)
-        self.term.keys(*(["Down"] * downs), "Enter")
+        machine_page(self.term, downs)
         return self.shows(f"config · machines · {title}", *rows)
 
     def shows(self, title, *rows):
@@ -100,7 +109,8 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
         self.assertEqual(self.home_lines(), [])
         self.told("acme-vm", "no")      # under the row as it was drawn
         self.term.keys("Enter")
-        self.term.wait(lambda screen: "make this the home" not in screen)
+        self.term.wait(lambda screen: "make this the home" not in screen
+                       and "acme-vm no longer takes over" in screen)
         self.assertEqual(self.home_lines(), [])
         self.leave()
 
@@ -116,6 +126,11 @@ class TheHomeIsPickedOnTheMachinesPage(unittest.TestCase):
         self.assertEqual(self.opened(3, "acme-mini", PICK), [PICK])
         self.term.keys("Enter")
         self.assertEqual(self.shows("acme-mini", PICKED), [PICKED])
+        self.assertEqual(self.home_lines(), [('home = "acme-mini"', True)])
+        self.told("acme-mini", "no")    # under the row as it was drawn
+        self.term.keys("Enter")
+        self.term.wait(lambda screen: "+ add a machine" in screen
+                       and "acme-mini no longer takes over" in screen)
         self.assertEqual(self.home_lines(), [('home = "acme-mini"', True)])
         self.leave()
 

@@ -829,10 +829,12 @@ def blink(cells):
 def held_cells(places, row, *columns):
     """`row`'s cells in `places` -- matrix_key's {line: (row, cells)} -- those of `columns`,
     or all of them where none is named, where the screen up holds them as a click there reads
-    them (terminal.held): [(screen row, first, last)] for `blink`, none of a line off the page
-    or wider than the terminal, clipped to its width."""
+    them (terminal.held), a line of none all of it as a click reads it (terminal.under):
+    [(screen row, first, last)] for `blink`, none of a line off the page or wider than the
+    terminal, clipped to its width."""
     lines, width = terminal.on_screen(), terminal.width()
-    cells = {cell for what, cells in places.values() if what == row for cell in cells
+    cells = {cell for what, cells in places.values() if what == row
+             for cell in cells or [(1, terminal.layout_width(), None)]
              if (not columns or cell[2] in columns) and cell[0] <= width}
     return [(at, first, min(last, width))
             for at in range(1, min(terminal.height(), len(lines)) + 1)
@@ -3701,11 +3703,12 @@ def your_runs_screen(cfg, session, selected, held, providers):
     kept though no task or use holds it, but on a row of no effort recorded moves to its model's
     row in use, if any.  ←/→ and h/l on such a row step its model in that role one level down or
     up among its efforts (efforts_now) from the row's effort (a row of none recorded: from the
-    one held), saved as on `c` (config_effort) and landing on its row at the new effort, kept
-    though no task or use holds it, stopping silently at either end or on a model config.toml no
-    longer offers.  Enter, or a click on `⏎ open`, on any row opens its model's own page
-    (`model_page`); `p` opens the company list; Esc goes back.  Its config is held as `c` holds
-    its own (holding), and what was held before is held again after."""
+    one held), saved as on `c` (config_effort), the row stepped blinking as Space's does, and
+    landing on its row at the new effort, kept though no task or use holds it, stopping silently
+    at either end or on a model config.toml no longer offers.  Enter, or a click on `⏎ open`, on
+    any row opens its model's own page (`model_page`); `p` opens the company list; Esc goes back.
+    Its config is held as `c` holds its own (holding), and what was held before is held again
+    after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3800,6 +3803,9 @@ def _your_runs(cfg, session, selected, held, providers):
         # only act on a highlighted row whose first line (mark and name) was in the last frame's body
         if past or not any(row == here and line == 0 for row, _, line in placed.values()):
             continue
+        # blink lights the screen up, the row pressed as drawn: none once a card or a wait was
+        # drawn over it
+        screen = terminal.on_screen()
         if delta := {"left": -1, "h": -1, "right": 1, "l": 1}.get(act, 0):
             if terminal.unseen():
                 continue
@@ -3819,7 +3825,8 @@ def _your_runs(cfg, session, selected, held, providers):
             marks_read(now, session, marks)
             shown = (config.at_efforts(now, held_over(now, marks, held))["models"][name]
                      if session else now["models"][name])
-            start = shown.get(key, shown.get("effort")) if row["effort"] is None else row["effort"]
+            held_now = shown.get(key, shown.get("effort"))     # as config_effort reads it
+            start = held_now if row["effort"] is None else row["effort"]
             if start in levels:
                 at = levels.index(start) + delta
                 to = levels[at] if 0 <= at < len(levels) else None
@@ -3847,6 +3854,9 @@ def _your_runs(cfg, session, selected, held, providers):
                     continue
                 outcome = CHANGED
             clock.settle()
+            # one onto the effort already held saves nothing: it only lands on that row
+            if not outcome and to != held_now and terminal.on_screen() == screen:
+                blink(held_cells(places, here))
             note, cfg = outcome, holding(now)
             marks_read(cfg, session, selected)
             mine, rows = team({role: [{"name": name, "effort": target}]})
@@ -3880,7 +3890,7 @@ def _your_runs(cfg, session, selected, held, providers):
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
             marks_read(cfg, session, selected)
             marked = orch.role_texts(selected, name, "●○■□")[column] in "●■"
-            note, screen = refused(cfg), terminal.on_screen()
+            note = refused(cfg)
             # a row in use flips its mark as drawn, which on the orchestrator does nothing; one
             # with an effort to set never reaches that: its model in use there is marked
             same = not effort and same_orchestrator(drawn, selected, name, column)
@@ -3898,8 +3908,6 @@ def _your_runs(cfg, session, selected, held, providers):
             except Changed:     # another window saved config.toml since it was read
                 cfg = holding(cfg)
                 note = refused(cfg) or CHANGED
-            # blink lights the screen up, the row pressed as drawn: none once a card or a wait
-            # was drawn over it
             if not note and not same and terminal.on_screen() == screen:
                 blink(held_cells(places, here))
             cfg = holding(cfg)      # as saved, or as another window left them, as `c` reads them
@@ -5791,9 +5799,11 @@ def config_page(name, page, move=True, ask=None):
     read with `c`'s keys until Esc, the key line saying what the arrows `move` (terminal.keys).
     It comes up as `c` does as it opens, its name writing itself out in the header
     (motion.Clock), and a mark leading a value fills or empties as it flips (motion.toggled),
-    after the row a press flipped it on, or the arrow one stepped a value through, blinks (blink);
-    one gone back to from a list or a field is drawn as it is, unless its act returns `Anew`,
-    which draws it anew on a fresh clock.  A page whose rows are all gone closes.
+    after the row a press flipped it on, or the arrow one stepped a value through, or the row
+    whose act's word Enter did, saying and drawing nothing, blinks (blink); one gone back to
+    from a list or a field is drawn as it is, unless its act returns `Anew`, which draws it
+    anew on a fresh clock.  A page whose rows are all gone closes, returning what was last said
+    under them.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
     flipping it; a step, ("step", near, take), ← and → calling `take(near(-1))` and
@@ -5875,7 +5885,7 @@ def config_page(name, page, move=True, ask=None):
         was = who(rows)[here[1]] if rows else None
         rows, note = page()
         if not rows:                  # every row gone, as a stand-in's page's may go
-            return
+            return said
         if not opened:                # a pick removed the last row: the highlight on the new last
             here = ("row", next((number for number, row in enumerate(who(rows)) if row == was),
                                  min(here[1], len(rows) - 1)))
@@ -5978,11 +5988,15 @@ def config_page(name, page, move=True, ask=None):
                 first, room = matrix_page(body, {end: ("lines", [])}, "lines", top, said, keys)
                 terminal.frame(title, [*body[first:first + room], *said], keys)
                 return 3 + end - first
-            field = rows[at][2][0] if isinstance(rows[at][2], tuple) else rows[at][2]
-            said = field(draw)
+            worded, up = isinstance(rows[at][2], tuple), terminal.on_screen()
+            said = (rows[at][2][0] if worded else rows[at][2])(draw)
             if isinstance(said, Anew):
                 clock = motion.Clock(page=True)
             said = said or ""
+            # an act of a word that said and drew nothing did it: every such act draws or
+            # says what keeps it from its word
+            if worded and not said and terminal.on_screen() == up:
+                blink(held_cells(places, here))
 
 
 # What `Models`, `Discord`, `Weekly audit` and `Done check` say under their rows.
@@ -6631,15 +6645,16 @@ def config_machines(cfg):
         else, `listed` None, `host` on a row of its own, from `cfg` and the record as each draw
         and Enter read them (the owner, 24 Nov 2026: "my mac mini should be main hub, I can pick
         this").  Enter writes `home = "HOST"` at the top of config.toml (standby._told), or takes
-        out the one naming it."""
+        out the one naming it, the row blinking (config_page); once the record no longer takes
+        over, it writes nothing and says so."""
         def takers():
             return [found for same, found, _, takes in stand_ins(machines.known())[0]
                     if takes in standby.OVER and same == listed and (listed or found == host)]
 
         def row(found):
             def pick(draw):
-                if found not in takers():     # its record no longer takes over: nothing drawn
-                    return ""
+                if found not in takers():     # said, or config_page would blink the row
+                    return f"{found} no longer takes over"
                 before = copy.deepcopy(cfg)
                 if cfg.pop("home", None) != found:      # it named another, or none: now this one
                     cfg["home"] = found
@@ -6708,8 +6723,7 @@ def config_machines(cfg):
             return home_rows(None, host), ""
 
         def open_page(draw):
-            config_page(f"machines · {host}", page)
-            return ""
+            return config_page(f"machines · {host}", page) or ""
         return open_page
 
     def opens(name, label):
