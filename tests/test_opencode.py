@@ -968,15 +968,12 @@ cat "$dir/bridge-eval"
 
     # --- accounts ------------------------------------------------------------
     def test_a_named_account_is_refused_by_every_other_verb(self):
-        # Only login, logout, auth, forget, usage and models act in an account's database;
-        # every other verb for `second` refuses it in one line without calling opencode.
+        # Only login, logout, auth, forget, usage, models, run and interactive act in an
+        # account's database; every other verb for `second` refuses it in one line without calling
+        # opencode.
         self.write_config("tp-dummy")
         named = {"AGENTKIT_ACCOUNT": "second", "STUB_ARGV_LOG": str(self.argv_log)}
-        out = self.root / "out"
-        prompt = self.root / "prompt.md"
-        prompt.write_text("say hello\n")
-        for args in (("run", "mimo/mimo-v2.6-pro", "high", str(self.root), str(prompt), str(out)),
-                     ("interactive", "mimo/mimo-v2.6-pro", "high"), ("variants", "mimo/mimo-v2.6-pro"),
+        for args in (("variants", "mimo/mimo-v2.6-pro"),
                      ("install",), ("lend", str(self.root / "lent")),
                      ("hooks",), ("providers",)):
             with self.subTest(args=args):
@@ -985,7 +982,6 @@ cat "$dir/bridge-eval"
                 self.assertEqual((proc.returncode, len(said)), (1, 1), said)
                 self.assertIn("account second refused", said[0])
         self.assertFalse(self.argv_log.exists())
-        self.assertFalse(out.exists())
         self.assertEqual([p.relative_to(self.home) for p in self.home.rglob("*") if p.is_file()],
                          [Path(".config/opencode/opencode.json")])
         # with no provider named, `usage` still answers in its own shape

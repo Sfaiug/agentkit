@@ -101,10 +101,9 @@ class SwitchLinesAreTheLaunchS(unittest.TestCase):
         self.assertEqual(self.switch("opencode", "high", "acme/m"), ["/ak-model acme/m high"])
         self.assertEqual(self.switch("opencode", "none", "acme/m"), [])
         self.assertEqual(self.switch("opencode", "high", "mimo/m"), [])
-        # one opencode.db holds every provider's login, so another provider's model is the same
-        # process's to run; Codex launches each subscription on its own
-        self.assertEqual(self.switch("opencode", "high", "beta/m", provider="beta"),
-                         ["/ak-model beta/m high"])
+        # both OpenCode and Codex launch each subscription on its own login, so another
+        # provider's model restarts the seat rather than switching in place
+        self.assertEqual(self.switch("opencode", "high", "beta/m", provider="beta"), [])
         self.assertEqual(self.switch("codex", "high", provider="beta"), [])
 
     def test_a_model_its_harness_picks_itself_restarts(self):
