@@ -5415,9 +5415,11 @@ def config_subscriptions(cfg, keyboard, number=None):
     its meter, then its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
     running one, the key line naming it.  One an act adds is asked whose it is (logins.renewed),
     then pointed at.  It comes up as `c` does as it opens, and the pointed row's lines come up
-    under it as the line under the menu's highlighted row does; back from what an act or an add
-    drew, it is drawn as it is, each login just added coming up with the lines it opens, and one a
-    reset was just spent on gliding to its new reading before a light crosses its bar (meter_lit).
+    under it as the line under the menu's highlighted row does; back from an act after which a
+    login listed before it is listed no more, it comes up anew on a fresh clock; back from any
+    other act or add, it is drawn as it is, each login just added coming up with the lines it
+    opens, and one a reset was just spent on gliding to its new reading before a light crosses its
+    bar (meter_lit).
     The act lit (`on`) is kept by what it is, so one going from under
     it lights nothing in its place, and is at rest while the pointer lights its row's own cell,
     the label, meter and share.  A meter glides to a new reading on its line as drawn here
@@ -5605,6 +5607,8 @@ def _subscriptions(cfg, keyboard, whose):
                 clock.touch(("added", after[number - 1]))
             if added:
                 here = ("sub", added[0])
+            if any(login not in after for login in before):
+                clock = motion.Clock(page=True)
 
 
 def opened_line(told, texts, on, room):

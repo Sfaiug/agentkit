@@ -35,9 +35,8 @@ class ARemovedLoginFadesOut(unittest.TestCase):
                           seats.ARemovedPastSessionFadesOut.shows,
                           seats.ARemovedPastSessionFadesOut.updates)
 
-    def removing(self, env):
-        """`Remove` picked on `Claude II`'s card in a terminal with `env`: the screen's looks as
-        the pick found them, at rest."""
+    def on_card(self, env):
+        """`Claude II`'s remove card open in a terminal with `env`, `Keep` lit."""
         self.home = Home()
         self.addCleanup(self.home.close)
         fakeadapter.install(self.home, claude="pass")
@@ -56,6 +55,11 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         self.to("Claude II")
         self.term.keys("Right", "Right", "Enter")          # `− remove`, last on its line
         self.term.wait("› ✓ Keep")
+
+    def removing(self, env):
+        """`Remove` picked on `Claude II`'s card in a terminal with `env`: the screen's looks as
+        the pick found them, at rest."""
+        self.on_card(env)
         self.term.keys("Down")
         self.term.wait("› × Remove")
         self.at(PICKED)
@@ -81,6 +85,8 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         self.shows(lambda rows: plain(rows[row]) == plain(before[row])
                    and between(rgb(look([rows[row]], ASKED)), ink, ground))
         self.at(PICKED + LEAVES + 0.05)
+        self.term.wait("+ add a subscription")
+        self.at(PICKED + LEAVES + 1.0)     # past the Subscriptions page's rise back up
         self.term.wait(self.gone)
         self.assertEqual(akconfig.read(self.home)["providers"]["anthropic"]["accounts"],
                          ["default"])
