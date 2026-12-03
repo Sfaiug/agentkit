@@ -35,8 +35,7 @@ echo began >>"$d/installs"
 while [ -e "$d/hold" ]; do sleep 0.01; done
 echo ended >>"$d/installs"
 """
-MANIFEST = """version = 1
-[update]
+MANIFEST = """[update]
 version = ["acme", "--version"]
 upgrade = ["acme", "upgrade"]
 revert = ["acme", "install", "{version}"]

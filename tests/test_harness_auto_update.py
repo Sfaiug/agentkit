@@ -31,8 +31,7 @@ from agentkit import config, orch, update, watch
 START = update.start   # the real starter, before a test stands in for it
 
 T = 1_000_000.0     # the first tick's clock
-MANIFEST = """version = 1
-[update]
+MANIFEST = """[update]
 version = ["acme", "--version"]
 upgrade = ["acme", "upgrade"]
 revert = ["acme", "install", "{version}"]

@@ -207,7 +207,7 @@ def install(home, **harnesses):
              AK]) + ' "$@"\n')
         fake.script.chmod(0o755)
         shipped = REPO / "adapters" / f"{harness}.toml"
-        text = shipped.read_text() if shipped.exists() else "version = 1\n"
+        text = shipped.read_text() if shipped.exists() else ""
         kept = "".join(re.findall(r"(?m)^(?:sessions|lent_for) = .*\n", text))
         text = re.sub(r"(?ms)^\[worker\]\n.*?(?=^\[|\Z)", "", text).rstrip()
         # read back as templates (`config.manifest_paths`), where `$$` is a dollar as written

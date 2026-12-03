@@ -316,7 +316,7 @@ class AuthWatch(unittest.TestCase):
         adapters = self.root / "adapters"
         adapters.mkdir(parents=True, exist_ok=True)
         (adapters / "new-harness.toml").write_text(
-            'version = 1\n[auth]\ntitle = "New harness"\n'
+            '[auth]\ntitle = "New harness"\n'
             'remedy = "run new-harness login"\nsignatures = ["Session login expired"]\n')
         with patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}):
             self.tick()

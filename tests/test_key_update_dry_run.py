@@ -46,7 +46,7 @@ class DryRun(unittest.TestCase):
         for name, update in {"echo": None, **MANIFESTS}.items():
             shutil.copy(FIXTURE / "echo.sh", self.adapters / f"{name}.sh")
             if update is not None:
-                (self.adapters / f"{name}.toml").write_text(f"version = 1\n{update}")
+                (self.adapters / f"{name}.toml").write_text(update)
         self.home.fake("gamma-cli", LOG.format(python=shlex.quote(sys.executable),
                                                log=shlex.quote(str(self.home.log("gamma-cli"))))
                        + "echo 2.1.0\n")
