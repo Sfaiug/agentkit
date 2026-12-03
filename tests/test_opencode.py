@@ -331,6 +331,47 @@ cat "$dir/bridge-eval"
                                       if word.startswith("OPENCODE_CONFIG_CONTENT=")).split("=", 1)[1])
             self.assertEqual((content["model"], content["provider"]), (model, defined["provider"]))
 
+    def test_variants_run_and_interactive_escape_special_provider_and_model_ids(self):
+        prompt = self.root / "prompt.md"
+        prompt.write_text("hi\n")
+        events = self.root / "events.jsonl"
+        events.write_text(EVENTS_OK)
+        off = {"none": {"extraBody": {"thinking": {"type": "disabled"}}},
+               "high": {"extraBody": {"thinking": {"type": "enabled"}}}}
+        cases = (
+            ('acme"dev', "flash", "", "high", {"none": {}}),
+            ("acme", 'flash"preview', "", "none", {"none": {}}),
+            ('acme\\dev', 'flash\\"preview', "#low", "high", {"none": {}}),
+            ('acme"\t\n\x01é', 'flash"\r\x1f\\é', "", "high", {"none": {}}),
+            ("mimo", 'mimo-v2.6"pro', "", "none", off),
+        )
+        for idx, (provider, model, suffix, effort, variants) in enumerate(cases):
+            spec = f"{provider}/{model}{suffix}"
+            tagged = spec if suffix else f"{spec}#{effort}"
+            defined = {"provider": {provider: {"models": {model: {"variants": variants}}}}}
+            with self.subTest(spec=spec):
+                for extra in ({}, {"BASH_COMPAT": "4.2"}):
+                    var = subprocess.run(
+                        ["/bin/bash", ADAPTER, "variants", spec], capture_output=True, text=True,
+                        env={"HOME": "/dev/null", "PATH": "/nonexistent", "LC_ALL": "C",
+                             "AGENTKIT_ACCOUNT": "", **extra},
+                    )
+                    self.assertEqual((var.returncode, var.stderr), (0, ""))
+                    self.assertEqual(json.loads(var.stdout), defined)
+                self.argv_log.unlink(missing_ok=True)
+                run = self.adapter("run", spec, effort, str(self.root),
+                                   str(prompt), str(self.root / f"out-special-{idx}"),
+                                   env={"STUB_EVENTS": str(events), "STUB_ARGV_LOG": str(self.argv_log),
+                                        "STUB_EXPORT": str(self.root / "missing.json")})
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(Path(f"{self.argv_log}.content").read_text()), defined)
+                seat = self.adapter("interactive", spec, effort)
+                self.assertEqual(seat.returncode, 0, seat.stderr)
+                self.assertTrue(seat.stdout.isascii(), seat.stdout)
+                content = json.loads(next(word for word in shlex.split(seat.stdout)
+                                          if word.startswith("OPENCODE_CONFIG_CONTENT=")).split("=", 1)[1])
+                self.assertEqual((content["model"], content["provider"]), (tagged, defined["provider"]))
+
     # --- interactive ---------------------------------------------------------
     def test_interactive_rulebook_is_byte_identical_to_claude(self):
         proc = self.adapter("interactive", "mimo/mimo-v2.6-pro", "high")

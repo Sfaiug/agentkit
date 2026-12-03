@@ -59,7 +59,7 @@ PROVIDERS=${AGENTKIT_PROVIDER:-}
 # connections count, `run` and `interactive` refuse before anything starts when the account's
 # database stores no login for the model's provider, bad names and a data folder holding
 # `auth.json` are refused before OpenCode runs, and every other verb refuses an account.
-# Encode $1 as a JSON string literal in pure bash so `usage` stays valid JSON with no PATH.
+# Encode $1 as a JSON string literal in pure bash so `usage` and `turn_variants` stay valid JSON with no PATH.
 json_str() {
   local LC_ALL=C s=${1:-}
   case "$s" in *\\*|*'"'*|*[$'\001'-$'\037']*)
@@ -273,9 +273,9 @@ logged_in() { [ -n "$ACCOUNT" ] && { store_key "${1:-}"; return; }; have_key "${
 # OpenCode reads this document only as it starts, so a seat moved to a variant defined here
 # restarts (`variants`), and one moved to any other switches in place.
 turn_variants() {  # <model>: the document defining its variants for this turn
-  p=${1%%/*} m=${1#*/} v='"none":{}'
+  local p=${1%%/*} m=${1#*/} v='"none":{}'
   [ "$p" = mimo ] && v='"none":{"extraBody":{"thinking":{"type":"disabled"}}},"high":{"extraBody":{"thinking":{"type":"enabled"}}}'
-  printf '{"provider":{"%s":{"models":{"%s":{"variants":{%s}}}}}}' "$p" "${m%%#*}" "$v"
+  printf '{"provider":{%s:{"models":{%s:{"variants":{%s}}}}}}' "$(json_str "$p")" "$(json_str "${m%%#*}")" "$v"
 }
 
 CARRY_PY='import sys; sys.argv[1] or sys.exit(2); sys.path.insert(0, sys.argv[1]); from agentkit.harness.opencode import _carry_cli; raise SystemExit(_carry_cli(sys.argv[2:]))'
