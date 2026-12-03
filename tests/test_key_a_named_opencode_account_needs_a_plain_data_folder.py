@@ -19,6 +19,9 @@ with open(os.environ["FAKE_CALLS_LOG"], "a", encoding="utf-8") as fh:
 if sys.argv[1:3] == ["auth", "list"]:
     print(json.dumps([{"id": "mimo", "name": "Mimo", "connections": [
         {"type": "credential", "id": "cred_mimo", "label": "Mimo", "method": "key"}]}]))
+elif sys.argv[1:3] == ["auth", "export"]:
+    print(json.dumps([{"id": "cred_mimo", "integrationID": "mimo", "label": "Mimo", "active": True,
+        "value": {"type": "key", "key": "key-dummy"}}]))
 """
 
 
