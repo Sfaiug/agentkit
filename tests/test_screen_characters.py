@@ -1,5 +1,5 @@
-"""A character terminal fonts do not carry is counted on any line of ak's code, Python's or Go's,
-and not where a character is not a screen's (docs/cli-design.md, Characters)."""
+"""A character terminal fonts do not carry is counted on any line of ak's code, and not where a
+character is not a screen's (docs/cli-design.md, Characters)."""
 
 import subprocess
 import tempfile
@@ -18,9 +18,8 @@ CARRIED = ["━━━╸───", "● working", "✓ done", "↑↓←→ mov
 class ScreenCharacters(unittest.TestCase):
     def test_only_a_borrowed_character_outside_its_home_counts(self):
         # a screen read and a harness manifest are its home; the adapter script beside it is not
-        files = {"agentkit/menu.py": BORROWED + CARRIED, "go/internal/menu/frame.go": BORROWED,
-                 "agentkit/watch.py": ["▰▰▱▱▱"], "adapters/acme.toml": ["▰▰▱▱▱"],
-                 "adapters/acme.sh": ["▰▰▱▱▱"]}
+        files = {"agentkit/menu.py": BORROWED + CARRIED, "agentkit/watch.py": ["▰▰▱▱▱"],
+                 "adapters/acme.toml": ["▰▰▱▱▱"], "adapters/acme.sh": ["▰▰▱▱▱"]}
         with tempfile.TemporaryDirectory(prefix="ak-characters-") as directory:
             repo = Path(directory)
             for name, lines in files.items():
@@ -31,8 +30,7 @@ class ScreenCharacters(unittest.TestCase):
             with patch.object(boundaries, "REPO", repo):
                 found = boundaries.outside(RULE)
         self.assertEqual(found, ["adapters/acme.sh:1:▰▰▱▱▱"] + [
-            f"{name}:{number}:{line}" for name in ("agentkit/menu.py", "go/internal/menu/frame.go")
-            for number, line in enumerate(BORROWED, 1)])
+            f"agentkit/menu.py:{number}:{line}" for number, line in enumerate(BORROWED, 1)])
 
 
 if __name__ == "__main__":
