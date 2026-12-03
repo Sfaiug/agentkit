@@ -1,4 +1,4 @@
-"""The printed seat command finds OpenCode outside the adapter's private PATH."""
+"""OpenCode launches find the installer's binary without shadowing PATH overrides."""
 
 from pathlib import Path
 import shlex
@@ -37,6 +37,42 @@ class OpenCodeLaunch(unittest.TestCase):
                                               text=True, timeout=10)
                     self.assertEqual(launched.returncode, 0, launched.stdout + launched.stderr)
                     self.assertEqual(launched.stdout.splitlines(), [label, "--standalone", "--auto"])
+
+    def test_run_resolves_relative_path_inside_workspace_before_fallback(self):
+        def plant(folder, label, mode=0o755):
+            folder.mkdir(parents=True, exist_ok=True)
+            fake = folder / "opencode"
+            fake.write_text(
+                f'#!/bin/sh\nprintf "%s\\n%s\\n" {label} "$PATH" > "$HOME/chosen"\n')
+            fake.chmod(mode)
+
+        cases = (
+            ("workspace_beats_fallback", (("workspace", 0o755),), "workspace", "wsbin:/usr/bin:/bin"),
+            ("caller_cwd_does_not_skip_fallback", (("caller", 0o755),), "fallback", None),
+            ("non_executable_workspace_falls_back", (("workspace", 0o644),), "fallback", None),
+            ("missing_workspace_entry_falls_back", (), "fallback", None),
+        )
+        for name, extras, expected, expected_path in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                workspace = root / "workspace"
+                workspace.mkdir()
+                plant(root / ".opencode/bin", "fallback")
+                for where, mode in extras:
+                    plant((workspace if where == "workspace" else root) / "wsbin", where, mode)
+                prompt = root / "prompt"
+                prompt.write_text("test prompt")
+                env = {"HOME": str(root), "PATH": "wsbin:/usr/bin:/bin"}
+                proc = subprocess.run(
+                    [str(REPO / "adapters/opencode.sh"), "run", "acme/flash", "none",
+                     str(workspace), str(prompt), str(root / "out")],
+                    env=env, cwd=root, stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                chosen, seen_path = (root / "chosen").read_text().splitlines()
+                self.assertEqual(chosen, expected)
+                if expected_path is not None:
+                    self.assertEqual(seen_path, expected_path)
 
 
 if __name__ == "__main__":
