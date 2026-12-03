@@ -5,7 +5,7 @@ agentkit's repository, and every other host takes only what passed there.  So a 
 `agentkit is live at <commit>` pushes that commit, unforced, to origin's branch `live`, and
 says `origin's live is at <commit>` once origin took it; a refusal is said nowhere and not
 tried again, and a `live` the commit is not ahead of stays.  Black-box: tests/fixtures/
-akinstall.py's Home, as tests/test_key_a_version_goes_live_built.py builds it, first under the
+akinstall.py's Home, as tests/test_key_update_ff.py builds it, first under the
 fixture's `ssh`, which refuses git's push, then under one that serves it (`PUSH`) beside the
 fetch; origin's `live` is read from its bare repository.  Each case pins every line the tick
 printed but a pass's timing, which host load alone decides; this test fails against `/bin/false`.
