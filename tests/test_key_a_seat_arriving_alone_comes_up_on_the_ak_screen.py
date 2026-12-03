@@ -43,12 +43,14 @@ class ASeatArrivingAloneComesUp(AkScreen, unittest.TestCase):
         self.shows(term, lambda rows: rows == looks(fresh.screen(colours=True)))
 
     def first(self):
-        """What the screen back wrote up to the end of the first update that has theta and delta,
-        or None before there is one."""
-        text = self.raw.read_bytes().decode("utf-8", "surrogateescape")
-        return next((text[:update.end()].encode("utf-8", "surrogateescape")
-                     for update in UPDATE.finditer(text)
-                     if all(name in CSI.sub("", update[1]) for name in ("theta", "delta"))), None)
+        """What the screen back wrote up to the end of the first update by which it has written
+        theta and delta, in one update or several, or None before then."""
+        text, written = self.raw.read_bytes().decode("utf-8", "surrogateescape"), ""
+        for update in UPDATE.finditer(text):
+            written += CSI.sub("", update[1])
+            if "theta" in written and "delta" in written:
+                return text[:update.end()].encode("utf-8", "surrogateescape")
+        return None
 
     def test_theta_started_as_a_fourth_seat_begins_comes_at_once(self):
         term = self.in_one_read(lambda: (self.seat("theta"), self.seat("delta")))
