@@ -1,5 +1,5 @@
 """The fake Codex opens a thread as the remote TUI on its own app server with nothing of ak beside
-it, as tests/test_go_keys.py runs the Codex keys in a copy of the checkout without agentkit/."""
+it."""
 import json
 import os
 from pathlib import Path

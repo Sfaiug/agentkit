@@ -1,16 +1,15 @@
 """A test file that names its failing parts is named `<file>::<part>` by tests/every_file.py, its
 re-run runs just those parts, each with the seconds it timed, and AK_ONLY listing one runs the file
 for that part alone, named as run only where a run named it failing or timed it, and as not there
-where the file names it so; the Go keys check given a claim's name runs it alone, and names it
-failing.
+where the file names it so.  A file's listed parts share runs of at most PIECE seconds, one past it
+alone.
 
 Offline: the real every_file.py runs on a temporary checkout of a stand-in noting each run's
-parts, with injected host readings; the real Go key files judge stand-in keys with AK_BIN set.
+parts, with injected host readings.
 """
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +18,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import suite_times
-from test_go_keys import SWITCHED
+import every_file
 
 # Notes the parts each run runs, all three without arguments; fix_api fails on the first
 # ACME_FAILING_RUNS runs and is named in the file FAILED_PARTS names, the others timed; a part it
@@ -44,16 +43,6 @@ sys.exit(bool(failing) or not set(parts) <= set(held))
 '''
 ACME, PART, WIDGET, GONE = (f"tests/test_acme.py::{part}"
                             for part in ("acme", "fix_api", "widget", "gone"))
-# A key that notes its run and fails where ACME_FAILS names it.
-KEY = '''import os, pathlib, unittest
-class Acme(unittest.TestCase):
-    def test_it(self):
-        name = pathlib.Path(__file__).stem
-        with open(os.environ["ACME_LOG"], "a") as fh:
-            fh.write(name + "\\n")
-        self.assertNotEqual(name, os.environ["ACME_FAILS"])
-unittest.main()
-'''
 
 
 class EveryFileRerunsAFilesNamedParts(unittest.TestCase):
@@ -122,25 +111,14 @@ class EveryFileRerunsAFilesNamedParts(unittest.TestCase):
         self.assertEqual((self.read("ran"), self.read("failed"), self.read("not-there")),
                          ([PART], [PART], [GONE]))
 
-    def test_the_go_keys_check_given_a_claims_name_runs_that_claim_alone(self):
-        for name in ("test_go_keys.py", "test_go_builds.py", "test_go.py", "suite_shares.py"):
-            shutil.copy(REPO / "tests" / name, self.root / "tests")
-        # what the copy switched as each claim's is takes from go/
-        for part in SWITCHED:
-            shutil.copytree(REPO / "go" / part, self.root / "go" / part, symlinks=True)
-        shutil.copy(REPO / "go/install.sh", self.root / "go")
-        keys = ("test_key_acme", "test_key_fix_api", "test_key_widget")
-        (self.root / "go/keys.txt").write_text("".join(f"{key} Acme\n" for key in keys))
-        for key in keys:
-            (self.root / "tests" / f"{key}.py").write_text(KEY)
-        done = subprocess.run(
-            [sys.executable, self.root / "tests/test_go_keys.py", "test_key_widget"],
-            env=dict(self.base, AK_BIN="/bin/true", ACME_LOG=str(self.root / "ran.log"),
-                     ACME_FAILS="test_key_widget", FAILED_PARTS=str(self.root / "parts")),
-            capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertEqual(self.read("ran.log"), ["test_key_widget"])
-        self.assertEqual(self.read("parts"), ["test_key_widget"])
+    def test_a_part_past_the_bound_runs_alone_and_the_others_still_share(self):
+        cost = {PART: every_file.PIECE + 1, ACME: 10, WIDGET: 10}
+        self.assertEqual([parts for _, parts, _ in every_file.runs(self.root, cost)],
+                         [["fix_api"], ["acme", "widget"]])
+        # suite_times keeps a part too short to measure as zero seconds.
+        cost = {PART: every_file.PIECE + 1, WIDGET: 0.0}
+        self.assertEqual([parts for _, parts, _ in every_file.runs(self.root, cost)],
+                         [["fix_api"], ["widget"]])
 
 
 if __name__ == "__main__":

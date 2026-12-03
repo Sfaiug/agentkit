@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """The rest of the `tests:` suite: every tests/test_*.py neither smoke.sh nor landing.py's
-static checks (STATIC_CHECKS) run, but those a whole run's change cannot alter: of Go's
-(suite_shares.go_left_out), and where the change is Go's alone, of Python's (python_left_out).
+static checks (STATIC_CHECKS) run.
 
 AGENTS.md runs this beside smoke.sh, so a file no task happened to list cannot go red on main
 unseen.  It is no part of smoke.sh.  Each test runs once, its file in a process of its own from the
@@ -13,8 +12,8 @@ waiting files can outnumber cores. Before each start it samples CPU pressure, ru
 at a time while it is high, and rereads host and cgroup headroom.
 The share is cut, and its files start longest first, by each test's last measured seconds,
 the record in the file AK_TIMES names (agentkit/suite_times.py), or one never measured by its size
-at the measured files' seconds per byte; a part, `<file>::<part>` (suite_shares.parts_of), at its
-file's measured parts' mean, its file's parts in as few runs as keep each within PIECE.
+at the measured files' seconds per byte; a part, `<file>::<part>`, at its file's measured parts'
+mean, its file's parts in as few runs as keep each within PIECE.
 A failing file, or one reporting no executed cases, is named as it ends and runs once more after
 the pool, alone, as does one stopped past STRETCH times the seconds the record gives its tests, at
 least LEAST, its own process alone, the parts it had not ended failing beside those it named
@@ -61,8 +60,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True   # another piece may be compiling the checkout
 sys.path.insert(0, str(REPO))
 from agentkit import guard, host, orch, record, suite_times
-from suite_shares import (HEADERS, LIVE_CHECKS, STATIC_CHECKS, go_left_out, listed, name_failed,
-                          parts_of, python_left_out, shard, shares)
+from suite_shares import HEADERS, LIVE_CHECKS, STATIC_CHECKS, listed, name_failed, shard, shares
 
 FILE_MEM_MB = 230   # reservation floor: the measured peak was 229 MB with children;
                     # bigger hosts fit more files, busier or smaller hosts fit fewer
@@ -296,13 +294,12 @@ def on_record():
 
 def costs(root, paths, times, only=None):
     """Each test's seconds by ID, of each file in `paths` the parts `only` (AK_ONLY) lists, else
-    those it is cut into (parts_of), else it whole: as the record, `times`, holds them, else a
-    file's size at the measured files' seconds a byte, a part at its file's measured parts' mean,
-    else alone."""
+    it whole: as the record, `times`, holds them, else a file's size at the measured files'
+    seconds a byte, a part at its file's measured parts' mean, else alone."""
     sizes, cost = {}, {}
     for path in paths:
         name = str(path.relative_to(root))
-        parts = asked_parts(only, name) or parts_of(root, name)
+        parts = asked_parts(only, name)
         if not parts:
             sizes[name] = path.stat().st_size
             continue
@@ -371,10 +368,7 @@ def main(root, others=None):
                               and (only is None or str(path.relative_to(root)) in files)),
                  times, only)
     if only is None:
-        # Exclude everything smoke runs, and what the change cannot alter, before dividing the
-        # rest, regardless of its piece.
-        left = go_left_out(root) | python_left_out(root)
-        cost = {test: seconds for test, seconds in cost.items() if test not in left}
+        # Exclude everything smoke runs before dividing the rest, regardless of its piece.
         owners = shares(cost, total)
         cost = {test: seconds for test, seconds in cost.items() if owners[test] == number}
     todo = runs(root, cost)
@@ -390,10 +384,13 @@ def main(root, others=None):
     installed = str(guard.shim_dir())
     env["PATH"] = os.pathsep.join(part for part in env.get("PATH", "").split(os.pathsep)
                                   if part != installed)
-    # Go caches builds under HOME, each file's fresh: cold, a Go keys piece's build is 2 CPU-min.
-    # Asking forks no telemetry sidecar ("2"): one outlives `go`, still writing in HOME as it goes.
-    env["GOCACHE"] = subprocess.run("go env GOCACHE", shell=True, text=True, capture_output=True,
-                                    env=dict(env, GO_TELEMETRY_CHILD="2")).stdout.strip()
+    # Go caches builds under HOME, each file's fresh: the files testing ak's support for users'
+    # Go projects build Go, so they share one cache. A path is bytes, any of them its own: only
+    # Go's line end is not. Asking forks no telemetry sidecar ("2"): one outlives `go`, still
+    # writing in HOME as it goes.
+    env["GOCACHE"] = os.fsdecode(subprocess.run(
+        "go env GOCACHE", shell=True, capture_output=True,
+        env=dict(env, GO_TELEMETRY_CHILD="2")).stdout.removesuffix(b"\n"))
     env["PYTHONPYCACHEPREFIX"] = pycache.name
     pending = iter(todo)
     path, parts, _ = next(pending, (None,) * 3)
