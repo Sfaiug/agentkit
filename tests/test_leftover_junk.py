@@ -52,7 +52,7 @@ class LeftoverJunk(unittest.TestCase):
                                  + ", ".join(sorted(junk)[:3])])
 
     def go_cache(self, repo, root):
-        """The files of a Go build cache at `root`, laid out as Go lays one out."""
+        """The files of a GOCACHE at `root`, laid out as Go lays one out."""
         names = [f"{root}3f/3f9a0c-a", f"{root}README", f"{root}trim.txt"]
         for name in names:
             (repo / name).parent.mkdir(parents=True, exist_ok=True)

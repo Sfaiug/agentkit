@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
 from agentkit import gitcall, history, round_tests, roundloop, suite_times, worker
 
-# Names a handed part ending `::gone` as not there and failed, as tests/every_file.py does, the
-# rest as run, timing each at 3 s, and exits 1 for a part not there.
+# Names a handed part ending `::gone` as not there and failed, the rest as run, timing each at
+# 3 s, and exits 1 for a part not there.
 SUITE = """grep -x '.*::gone' "$AK_ONLY" >"$AK_NOT_THERE"
 cp "$AK_NOT_THERE" "$AK_FAILED"
 grep -vx '.*::gone' "$AK_ONLY" >"$AK_RAN"

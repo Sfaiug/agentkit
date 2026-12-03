@@ -1,5 +1,5 @@
 """Each test's last measured seconds, per repository on this host: a file's, or a part's as its
-file timed it (`<file>::<part>`, tests/every_file.py).
+runner timed it (`<file>::<part>`).
 
 A suite's box throws its HOME writes away, so the times live in ak's state instead: every check,
 the lander's among them, keeps those its pieces printed (`passed`, wherever each piece ran), but a

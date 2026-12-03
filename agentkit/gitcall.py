@@ -775,7 +775,7 @@ def clone_borrowing(source, target, *how):
 
 
 def leftover_junk(wt, path):
-    """Whether `path` in `wt` is a test sandbox, a run lock, a dependency tree or a Go build cache.
+    """Whether `path` in `wt` is a test sandbox, a run lock, a dependency tree or a GOCACHE.
     Names match, not targets: a dependency symlink is junk even when Git ignores only directories."""
     parts = path.rstrip("/").split("/")
     return (parts[0].startswith(SANDBOX_PREFIX)
@@ -791,7 +791,7 @@ GO_CACHE_README = b"This directory holds cached build artifacts from the Go buil
 
 
 def go_build_cache(wt, path):
-    """Whether `path` is in a Go build cache in `wt`: below a directory holding the README Go
+    """Whether `path` is in a GOCACHE in `wt`: below a directory holding the README Go
     writes at a cache's root, that README included, the checkout's own root among them."""
     parts = path.split("/")
     for depth in range(len(parts)):

@@ -40,9 +40,7 @@ from pathlib import Path
 from .akbin import AK, REFUSE, SYSTEM
 from .akseat import Seat
 
-# The checkout the program is in, whose ignore rules stay at their own paths.
-PROGRAM = next((folder for folder in Path(AK).resolve().parents if (folder / ".git").exists()),
-               Path(AK).parents[1])
+PROGRAM = Path(AK).resolve().parents[1]
 INSTALL = '#!/bin/sh\n[ "$1" != --prepare ] || exit 0\necho installed >>"$HOME/installed"\n'
 ORIGIN = "git@github.com:acme/agentkit.git"
 # git fetches, and pushes, over ssh by running its last word on the far end, where the

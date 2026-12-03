@@ -106,11 +106,8 @@ class WorkOnAkItself(unittest.TestCase):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         cls.home.env["AK_HOST_READINGS"] = ROOMY
-        # named as the checkout the program is in, the nearest folder above it holding
-        # orchestrator.md: bin/ak's is one up
-        program = Path(AK).resolve()
-        checkout = next((folder.name for folder in program.parents if (folder / "orchestrator.md").is_file()),
-                        program.parents[1].name)
+        # named as the checkout the program is in, one folder above bin/ak's
+        checkout = Path(AK).resolve().parents[1].name
         own, acme = Rig(cls.home, checkout), Rig(cls.home, "acme")
         akconfig.write(cls.home, ["opus", "astra"])
         fakes = fakeadapter.install(cls.home, claude="work", codex="pass")

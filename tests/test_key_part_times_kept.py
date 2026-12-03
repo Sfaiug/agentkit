@@ -1,5 +1,5 @@
-"""A part of a test file keeps the seconds a check printed for it, `PASS  <file>::<part> (<s>s)`
-(tests/every_file.py), in the record that cuts the next suite while the checkout has the file;
+"""A part of a test file keeps the seconds a check printed for it, `PASS  <file>::<part> (<s>s)`,
+in the record that cuts the next suite while the checkout has the file;
 `ak run status --tests` lists it.  Black-box: `AK_BIN` runs through tests/fixtures/akbin.py, on
 a project from gitrig.py, with scripted harnesses from fakeadapter.py.
 """

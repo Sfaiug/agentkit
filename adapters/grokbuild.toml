@@ -21,24 +21,12 @@ workspace = ["AGENTS.md", "CLAUDE.md"]
 [launch]
 # `interactive` hands $AGENTKIT_FIRST_PROMPT to the TUI as its first prompt, fresh or resumed
 first_prompt = true
-# The rest is what the Go build's `interactive` prints and its `run` runs, as claude.toml's: a
-# seat's line is Go's wrapper, then `seat`'s words; a turn runs `turn`'s.  `--rules` hands it the
-# rulebook's text, appended to its system prompt; `--trust` opens it on the prompt, not on "do you
-# trust this directory?", whose default is "No, quit".
-# its own rules off: the instruction files it reads for Claude and Cursor (`grok inspect`)
+# its own rules off, as grokbuild.sh's seats and turns set them and a tick started from a seat
+# drops them (`watch._tick_env`): the instruction files it reads for Claude and Cursor
+# (`grok inspect`)
 off = ["GROK_CLAUDE_AGENTS_ENABLED=false", "GROK_CLAUDE_RULES_ENABLED=false",
        "GROK_CLAUDE_SKILLS_ENABLED=false", "GROK_CURSOR_RULES_ENABLED=false",
        "GROK_CURSOR_SKILLS_ENABLED=false"]
-seat = ["env", "{off}", "grok", "{conversation}", "--rules", "{rules}", "--trust", "--always-approve",
-        "--model", "{model}", "--reasoning-effort", "{effort}"]
-turn = ["env", "{off}", "grok", "--prompt-file", "{prompt}", "--model", "{model}",
-        "--reasoning-effort", "{effort}", "--always-approve", "--output-format",
-        "streaming-messages-json", "{conversation}"]
-resume = ["--resume", "{id}"]
-new = ["--session-id", "{id}"]
-# what the Go build's `login [again]` signs in with, on the login's own home; its `forget` takes
-# a named login's home and refusal ([login]) away
-login = ["grok", "login"]
 
 # The lines its prompt takes to move its conversation to another model or effort, `{model}` the
 # id `interactive` passes as --model (`orch.switch_lines`); Grok Build 1.0.46 takes both.
@@ -141,43 +129,12 @@ kinds = ["idle_prompt"]
 name = "PostToolUse"
 state = "working"
 
-# The login's home (`~` is HOME, joined as text, as grokbuild.sh's shell spells it): an
-# account's own where $AGENTKIT_ACCOUNT names one, else the one `env` names, else `usual`.  An
-# `env` that is an account's home (`drop`, its `*` any text) was handed down by that account's
-# seat, so a call naming no account drops it rather than spend that subscription.
+# The variable naming the login's home.  One holding an account's home (`drop`, `~` HOME and
+# `*` any text) was handed down by that account's seat, so a call naming no account drops it
+# rather than spend that subscription: grokbuild.sh's calls, and a tick (`watch._tick_env`).
 [account]
 env = "GROK_HOME"
-usual = "~/.grok"
-home = "~/.grok-{account}"
 drop = "~/.grok-*"
-# The rest is the Go build's.  A call on an account unsets the usual login's key, and a first
-# launch there shares the usual login's conversations and settings (`carry`: what the usual TOML
-# files lack of its own is carried into them first).  A seat's line names the account's login
-# (`line`), where `ak orch` looks for files the harness reads on its own ([instructions]).
-unset = ["XAI_API_KEY"]
-conversations = "sessions"
-settings = ["config.toml", "pager.toml"]
-carry = true
-line = true
-
-# What the Go build's `hooks` writes, as grokbuild.sh does until Go takes over.  The TUI reads
-# hooks only from its home's hooks/, so ak's are a file of its own there (`form`), written whole:
-# one group per event in this order, a matched one run only for the question, its answer and its
-# gate.  Grok also runs Claude's settings' hooks and drops only an identical (event, command)
-# pair, so these are the very commands claude.toml's are, or each would fire twice.
-[hooks.install]
-form = "file"
-settings = "{home}/hooks/agentkit.json"
-matchers = { PostToolUse = "ask_user_question", PreToolUse = "ask_user_question" }
-
-[hooks.install.events]
-UserPromptSubmit = ["seat-state.sh"]
-Stop = ["seat-state.sh", "orchestrator-stop.sh"]
-StopCancelled = ["seat-state.sh"]
-StopFailure = ["seat-state.sh"]
-Notification = ["seat-state.sh"]
-PostToolUse = ["seat-state.sh"]
-PreToolUse = ["orchestrator-stop.sh"]
 
 # The composer is grok's box: an empty `│ ❯` line, and the border underneath it carrying
 # the model, the effort and the permission mode.  The pattern matches the empty box only,
@@ -354,11 +311,3 @@ levels = ["low", "medium", "high", "xhigh"]
 "grok-4.7-build-fast" = { label = "Grok 4.7 Fast", efforts = ["low", "medium", "high", "xhigh"] }
 "grok-4.6" = { efforts = ["low", "medium", "high", "xhigh"] }
 "grok-4.5" = { efforts = ["low", "medium", "high"] }
-
-# How the Go build's `auth` reads the login, as adapters/grokbuild.sh does until Go takes over:
-# its `credentials`, and the digest `usage` writes down in `refused` of a key grok renewed that
-# the billing endpoint still refused.  Of two paths, the second, naming the account, is a named
-# login's.
-[login]
-credentials = ["${GROK_HOME:-~/.grok}/auth.json"]
-refused = ["~/.agentkit/state/grok-refused", "~/.agentkit/state/grok-refused-$AGENTKIT_ACCOUNT"]

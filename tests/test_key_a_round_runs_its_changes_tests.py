@@ -31,8 +31,8 @@ from fixtures.notes import Notes
 # timing each that passes as ak reads a time, running just those AK_ONLY lists where it is set
 # and naming them as run in AK_RAN.  A failing one is named after FAIL, as ak's runner names one,
 # and in upper case, so that no prompt reads it off the command.  A handed part ending `::removed`
-# its file no longer holds: as tests/every_file.py names one, not there (AK_NOT_THERE) and failed
-# (AK_FAILED), not run, and the run exits 1.
+# its file no longer holds is named not there (AK_NOT_THERE) and failed (AK_FAILED), not run, and
+# the run exits 1.
 SUITE = """import os, socket, subprocess, sys
 only = os.environ.get("AK_ONLY")
 tests = (open(only).read().split() if only else
