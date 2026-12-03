@@ -7676,18 +7676,20 @@ def show_past(cfg, found, dry_run=False, keyboard=None):
             if asking(clock, around)(f"Remove {here} from past sessions?",
                                      "It can no longer be reopened.", "Remove"):
                 fade_out(clock, leaving)
-                keyboard.give()       # the stop says what it did where it can be read
                 clock.forget()        # another screen: the page back from it is drawn as it is
-                remove_seat(here, dry_run)
-                keyboard.take()
+                waited(lambda: remove_seat(here, dry_run), "past sessions",
+                       doing=f"removing {here}", back=False)
                 found = [session for session in found if session["name"] != here]
 
 
 def remove_seat(name, dry_run):
     """The past screen's `x`: the owner's, as `x` on the main screen is (`Live.stop`), so a seat
-    the menu is over refuses no other seat's removal; a refusal waits there as a notice."""
+    the menu is over refuses no other seat's removal; a refusal waits there as a notice.  What
+    it did is printed where the screen is read a line at a time, never over one the keyboard
+    holds."""
+    said = subprocess.DEVNULL if terminal.taken() else None
     subprocess.run(teardown(name, dry_run), cwd=config.REPO, env=config.owner_env(),
-                   stdin=subprocess.DEVNULL)
+                   stdin=subprocess.DEVNULL, stdout=said, stderr=said)
 
 
 def page_mark(page, pages, arrows=True, needs=(False, False)):
