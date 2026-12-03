@@ -51,8 +51,8 @@ class AMacSHelperRunsAModelTurn(unittest.TestCase):
         self.mac = akmac.install(self.home)
         self.root = self.mac / "home/.agentkit-helper"
         place = self.root / "harness/acme-harness/1.0.0"; place.mkdir(parents=True)
-        program = place / "acme-harness"
-        program.write_text("#!/bin/sh\necho from-harness\n"); program.chmod(0o755)
+        (program := place / "acme-harness").write_text("#!/bin/sh\necho from-harness\n")
+        program.chmod(0o755)
         self.repo = self.home.root / "acme"; self.repo.mkdir()
         self.git("init", "-q"); self.git("commit", "-q", "--allow-empty", "-m", "start")
 
@@ -95,13 +95,10 @@ class AMacSHelperRunsAModelTurn(unittest.TestCase):
         turn = self.turn("k", "bash", "-c", TURN, "acme-turn", out, gate1, gate2, stdin=subprocess.PIPE)
         streams, first = [b"", b""], b"pre\nfrom-harness\n0123456789-long-before-cut\n"
         drain(turn, streams, lambda: streams[0] == first and streams[1] == b"begun\n")
-        self.assertIsNone(turn.poll())
-        gate1.touch()
+        self.assertIsNone(turn.poll()); gate1.touch()
         drain(turn, streams, lambda: streams[0] == first + b"cut\n")
-        self.assertIsNone(turn.poll())
-        gate2.touch()
-        drain(turn, streams, lambda: False)
-        turn.stdin.close()
+        self.assertIsNone(turn.poll()); gate2.touch()
+        drain(turn, streams, lambda: False); turn.stdin.close()
         self.assertEqual((turn.wait(timeout=30), streams, (self.root / "k/home/.cred").exists()),
                          (0, [first + b"cut\nend", b"begun\nended"], False))
         run, = map(json.loads, (self.mac / "container/runs.jsonl").read_text().splitlines())
@@ -131,9 +128,8 @@ class AMacSHelperRunsAModelTurn(unittest.TestCase):
         tail, real, done = self.mac / "bin/tail", self.mac / "bin/tail.real", self.home.root / "cut"
         tail.rename(real)
         tail.write_text(f'#!/bin/sh\nif [ ! -e "{done}" ] && [ "${{3##*/}}" = events.jsonl ]; then'
-                        f'\n  printf "%050d" 0 >"$3"\n  "{real}" "$@"; code=$?\n  : >"{done}"\n'
-                        f'  exit "$code"\nfi\nexec "{real}" "$@"\n')
-        tail.chmod(0o755)
+                        f'\n  printf "%050d" 0 >"$3"\n  "{real}" "$@"; code=$?; : >"{done}"'
+                        f'\n  exit "$code"\nfi\nexec "{real}" "$@"\n'); tail.chmod(0o755)
         cmd = 'until [ -e "$2" ]; do sleep 0.05; done; printf "%060d%s\\n" 0 after >>"$1/events.jsonl"'
         turn = self.turn("c", "bash", "-c", cmd, "acme-turn", self.home.root / "out", done)
         got, err = turn.communicate(timeout=30)
@@ -147,6 +143,4 @@ class AMacSHelperRunsAModelTurn(unittest.TestCase):
                           (self.mac / "caffeinate").exists(), (self.root / "b/home/.cred").exists()),
                          (251, False, False, False))
 
-
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()

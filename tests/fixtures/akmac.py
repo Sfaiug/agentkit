@@ -17,8 +17,12 @@ state = Path(__file__).resolve().parent.parent / "container"
 images, vms, words = state / "images", state / "vms", sys.argv[1:]
 if words[:2] == ["image", "inspect"]: sys.exit(not (images / words[2]).exists())
 elif words[0] == "list":
-    print(json.dumps([{"configuration": {"id": p.name, "resources": {"memoryInBytes": int(
-        p.read_text()) << 20}}, "status": {"state": "running"}} for p in vms.iterdir()]))
+    out = []
+    for p in vms.iterdir():
+        try: out.append({"configuration": {"id": p.name, "resources": {"memoryInBytes": int(
+            p.read_text()) << 20}}, "status": {"state": "running"}})
+        except (FileNotFoundError, ValueError): pass
+    print(json.dumps(out))
 elif words[0] == "build": (images / words[words.index("-t") + 1]).touch()
 elif words[0] == "run":
     flags, links, it = {}, {}, iter(words[1:])
@@ -38,13 +42,13 @@ elif words[0] == "run":
         else: binds += ["--bind", out, inn]
     text = re.sub(r"(?<![\w.-])/(in|out|mirror|harness|home/ak)\b", f"{root}/\\1",
                   (root / script[1:]).read_text())
-    (vms / flags["--name"]).write_text(flags["--memory"][:-1])
+    mem = root / "mem"; mem.write_text(flags["--memory"][:-1]); mem.replace(vms / flags["--name"])
     try:
         sys.exit(subprocess.run(["bwrap", "--dev-bind", "/", "/", *binds, "--", "bash", "-c", text,
                                  script, *args], env={
             "PATH": os.environ["PATH"], "HOME": f"{root}/home/ak", "TMPDIR": f"{root}/tmp",
             "container": "apple-container"}).returncode)
-    finally: (vms / flags["--name"]).unlink()
+    finally: (vms / flags["--name"]).unlink(missing_ok=True)
 """
 
 
