@@ -1969,6 +1969,7 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
     return [[line.rstrip() for line in block] for block in blocks]
 
 
+@look.one_look()
 def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=True,
          records=None, groups=None, clock=None, updating=None, pointing=True, doing=None,
          fetched=None):
@@ -2290,14 +2291,17 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         # grid with a share left fills from empty beside them, on through the draws until they
         # have -- the read that lands as it opens draws the screen again at once -- each from its
         # own start, until news moves it instead.
+        moment = motion.moment()
         if clock.grows is None:
-            began = motion.moment()
-            clock.grows = {name: began + n * motion.STAGGER for n, name in enumerate(bars)}
+            clock.grows = {name: moment + n * motion.STAGGER for n, name in enumerate(bars)}
             if grid and motion.movable():
-                clock.grows.update({key: began for key, shown in readings if shown and shown[0]})
-        for name, began in clock.grows.items():
-            if name in bars:
-                line(name, lambda cells: motion.growing(cells, began), (0, began, motion.GROW))
+                clock.grows.update({key: moment for key, shown in readings if shown and shown[0]})
+        for name, began in list(clock.grows.items()):
+            if isinstance(name, str):
+                if began + motion.GROW <= moment:
+                    clock.grows.pop(name, None)
+                elif name in bars:
+                    line(name, lambda cells: motion.growing(cells, began), (0, began, motion.GROW))
         # Older effects must not overwrite newer news at a shared cell.
         for key, shown, cell, lit in sorted(moves, key=lambda move: news.get(move[0], (0,))[0]):
             since, before = news.get(key, (None, None))

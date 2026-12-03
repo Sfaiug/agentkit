@@ -60,6 +60,16 @@ class GoneSeat(Sandbox):
                 statusbar.redress({"name": "gone"}, {"word": "idle", "reason": ""}, self.cfg)
                 self.assertEqual([args[0] for args in self.calls], ["list-sessions"])
 
+    def test_redressing_a_ghost_seat_formats_no_bar_and_calls_no_tmux(self):
+        with patch.object(statusbar, "_write", wraps=statusbar._write) as wrote:
+            statusbar.redress(orch.ghost("gone", {}), {"word": "needs you", "reason": ""}, self.cfg)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(wrote.call_count, 0)
+        # an exited seat still has a tmux session and still checks it
+        statusbar.redress({"name": "gone", "exited": True, "resumable": True},
+                          {"word": "idle", "reason": ""}, self.cfg)
+        self.assertEqual([args[0] for args in self.calls], ["list-sessions"])
+
     def test_a_live_seats_text_longer_than_a_message_is_told_in_pieces(self):
         for utf8 in (True, False):
             with self.subTest(utf8=utf8):

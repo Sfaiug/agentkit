@@ -379,7 +379,11 @@ def redress(session, answer, cfg=None, records=None, mine=None):
     user's own server, where nothing is written.
     """
     try:
-        if not orch.on_own_server(session):
+        # A legacy seat lives on the user's own server, and a seat gone from tmux has no bar to
+        # write: skip formatting its bar before `_tell` would discard it.
+        if (not orch.on_own_server(session)
+                or not session.get("exited")
+                and any(session.get(key) for key in ("resumable", "restart", "closed"))):
             return
         name = session["name"]
         cfg = config.load() if cfg is None else cfg
