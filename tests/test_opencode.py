@@ -341,6 +341,8 @@ cat "$dir/bridge-eval"
         cases = (
             ('acme"dev', "flash", "", "high", {"none": {}}),
             ("acme", 'flash"preview', "", "none", {"none": {}}),
+            ('acme "dev"', "flash", "", "low", {"none": {}}),
+            ("acme", 'flash "preview"', "", "low", {"none": {}}),
             ('acme\\dev', 'flash\\"preview', "#low", "high", {"none": {}}),
             ('acme"\t\n\x01é', 'flash"\r\x1f\\é', "", "high", {"none": {}}),
             ("mimo", 'mimo-v2.6"pro', "", "none", off),

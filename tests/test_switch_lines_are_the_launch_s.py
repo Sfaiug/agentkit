@@ -110,6 +110,29 @@ class SwitchLinesAreTheLaunchS(unittest.TestCase):
         self.assertNotIn("-m", self.launch("codex", "high", model=config.DEFAULT_MODEL))
         self.assertEqual(self.switch("codex", "high", model=config.DEFAULT_MODEL), [])
 
+    def test_opencode_restarts_for_ids_its_switch_command_cannot_parse(self):
+        for ref in ('acme"dev/flash', 'acme/flash"preview'):
+            self.assertEqual(self.switch("opencode", "low", ref), [f"/ak-model {ref} low"])
+        for ref, effort in (
+            ('acme "dev"/flash', "low"),
+            ('acme/flash "preview"', "low"),
+            ("acme/flash\tpreview", "low"),
+            ("acme/flash\npreview", "low"),
+            ("acme#1/flash", "low"),
+            ("acme/flash#", "low"),
+            ("flash", "low"),
+            ("acme/flash", "low now"),
+        ):
+            with self.subTest(ref=ref, effort=effort):
+                self.assertEqual(self.switch("opencode", effort, ref), [])
+        for provider, model in (('acme "dev"', "flash"), ("acme", 'flash "preview"')):
+            ref = f"{provider}/{model}"
+            [content] = [word.partition("=")[2] for word in self.launch("opencode", "low", ref)
+                         if word.startswith("OPENCODE_CONFIG_CONTENT=")]
+            doc = json.loads(content)
+            self.assertEqual(doc["model"], f"{ref}#low")
+            self.assertIn("none", doc["provider"][provider]["models"][model]["variants"])
+
 
 if __name__ == "__main__":
     unittest.main()

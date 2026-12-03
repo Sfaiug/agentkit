@@ -144,11 +144,20 @@ def forget(record):
 retire = forget   # the receipt is all a seat's launch keeps
 
 
+_SWITCH_BAD = re.compile(r"[\s\ufeff\x00-\x1f\x7f]")
+_SWITCH_MODEL = re.compile(r"[^/#]+/[^#]+(?:#.+)?")
+
+
 def switchable(model, effort):
     """Whether the running TUI can move to `model` at `effort` by `/ak-model`: not where the
-    variant a launch would run -- the id's own `#variant`, else the effort -- is one a launch
-    defines itself (adapters/opencode.sh `variants`), which OpenCode reads only as it starts.
-    An answer that cannot be read restarts too: a launch defines whatever it needs."""
+    id or effort is one `/ak-model` (hooks/opencode-seat) cannot parse, nor where the variant
+    a launch would run -- the id's own `#variant`, else the effort -- is one a launch defines
+    itself (adapters/opencode.sh `variants`), which OpenCode reads only as it starts.  An
+    answer that cannot be read restarts too: a launch defines whatever it needs."""
+    if (not isinstance(model, str) or not isinstance(effort, str) or not effort
+            or _SWITCH_BAD.search(model) or _SWITCH_BAD.search(effort)
+            or not _SWITCH_MODEL.fullmatch(model)):
+        return False
     try:
         done = config.run_adapter([str(config.adapter("opencode")), "variants", model], 10,
                                   env=config.child_env())
