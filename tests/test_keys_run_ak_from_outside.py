@@ -1,10 +1,9 @@
 """An answer key runs the program `AK_BIN` names from outside.  One that imports Python ak's own
-package, `agentkit`, answers for Python alone: `tests/test_go_keys.py` runs every key Go claims
-with agentkit/ taken out, so Go could never claim it.  A key fails here where an import statement,
-wherever it stands, imports agentkit in its own file or in a module under tests/ that one of its
-import statements loads, directly or through further such modules.  A key reaching the package
-another way, through importlib, `__import__`, exec, a child python3 or a folder it puts on its own
-sys.path, is left to that copy without agentkit/, once Go claims the key.
+package, `agentkit`, answers for Python alone, never for another build `AK_BIN` names.  A key
+fails here where an import statement, wherever it stands, imports agentkit in its own file or in a
+module under tests/ that one of its import statements loads, directly or through further such
+modules.  A key reaching the package another way, through importlib, `__import__`, exec, a child
+python3 or a folder it puts on its own sys.path, passes here unseen.
 Offline: the files of this checkout.
 """
 

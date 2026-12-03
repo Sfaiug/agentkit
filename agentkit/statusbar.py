@@ -194,7 +194,7 @@ def sessions():
     ours = [row for row in rows if not row[5:] or not row[5] or os.path.realpath(row[5]) == home]
     if rows and not ours:
         return None
-    return [row[:5] for row in ours if len(row) >= 5 and row[1] != orch.CONTROL]
+    return [row[:5] for row in ours if len(row) >= 5]
 
 
 def seats(listed=None):

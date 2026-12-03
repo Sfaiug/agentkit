@@ -8,12 +8,11 @@ unset, and a relative name is read from the checkout.  Nothing here imports agen
 The program sees an environment built from nothing, never the caller's: no `AK_*`, `AGENTKIT_*`,
 tmux or harness variable reaches it, so it is nobody's seat or run and can find no login, no user
 systemd manager and no repository above its HOME; notifications go nowhere; and `home.bin` leads
-PATH.  Only `AK_HANDOVER` passes, where the caller sets it: the file Go's hand-overs go on the end
-of, which tests/unclaimed.py gives each key it runs.  There a fake of each host tool in `REFUSED`
-logs its call and refuses it, so no test reaches GitHub, the live host, the owner's units or a
-harness unless it puts a fake of its own there with `home.fake`, nor, with AK_GO_ALONE=1, Python.
-`tmux` is the real one, held to a socket directory of this Home's own: judge it by its state
-through `home.tmux`, never by the commands ak sent it, which another build may send another way.
+PATH.  There a fake of each host tool in `REFUSED` logs its call and refuses it, so no test
+reaches GitHub, the live host, the owner's units or a harness unless it puts a fake of its own
+there with `home.fake`.  `tmux` is the real one, held to a socket directory of this Home's own:
+judge it by its state through `home.tmux`, never by the commands ak sent it, which another build
+may send another way.
 
     from fixtures.akbin import Home
     with Home() as home:
@@ -54,11 +53,9 @@ SYSTEM = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin")
 REAL_TMUX = shutil.which("tmux", path=os.pathsep.join(SYSTEM))
 
 # GitHub, the live host, the owner's units and crontab, desktop notices, the network, the
-# owner's Tailscale network and each harness's own login; with AK_GO_ALONE=1 Python too, as the
-# commit switching ak to Go runs none (tests/test_go_keys.py).
+# owner's Tailscale network and each harness's own login.
 REFUSED = ("gh", "ssh", "curl", "systemctl", "systemd-run", "loginctl", "journalctl", "crontab",
-           "notify-send", "tailscale", "claude", "codex", "muse", "grok", "opencode", "agy",
-           *(("python3", "python") if os.environ.get("AK_GO_ALONE") == "1" else ()))
+           "notify-send", "tailscale", "claude", "codex", "muse", "grok", "opencode", "agy")
 
 Done = namedtuple("Done", "code out err")
 
@@ -228,8 +225,6 @@ class Home:
             # a pick takes the marks as marked, never by the minute a run's id holds
             "AK_PICK_DRAW": "",
         }
-        if "AK_HANDOVER" in os.environ:
-            self.env["AK_HANDOVER"] = os.environ["AK_HANDOVER"]
 
     def __enter__(self):
         return self

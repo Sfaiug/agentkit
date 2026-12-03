@@ -227,6 +227,11 @@ sys.exit(every_file.main(every_file.Path(sys.argv[2])))
 
     def test_files_cover_the_rest_once_with_clean_separate_sandboxes(self):
         self.files()
+        # Go names a build cache whose path ends in a space; each file is handed it as named.
+        cache = "/var/tmp/acme cache "
+        (self.root / "go").write_text(f"#!/bin/sh\necho '{cache}'\n")
+        (self.root / "go").chmod(0o755)
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
         with ThreadPoolExecutor(3) as pool:
             procs = list(pool.map(self.run_files, ("1/3", "2/3", "3/3")))
         found, caches = [], set()
@@ -245,7 +250,7 @@ sys.exit(every_file.main(every_file.Path(sys.argv[2])))
         for row in found:
             self.assertEqual(row["home"], row["temp"])
             self.assertFalse(row["cache"].startswith(row["home"]))
-            self.assertTrue(row["go"] and not row["go"].startswith(row["home"]))
+            self.assertEqual(row["go"], cache)
             self.assertFalse(Path(row["cache"]).exists())
             socket = Path(row["temp"]) / "acme-fixture-12345678" / f"tmux-{os.getuid()}/agentkit-test"
             self.assertLessEqual(len(os.fsencode(socket.resolve())), 103)
