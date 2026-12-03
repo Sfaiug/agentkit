@@ -783,13 +783,18 @@ cron_word() { local word=${1//\'/\'\\\'\'}; word=${word//%/\'\\%\'}; printf "'%s
 # newline, where a name may hold a newline of its own; this shell reads them all, as no program
 # handed thousands of paths, or one starting with a hyphen, would.
 cron_runs() {
-  local file name
+  local file name state
   for file in "${AK_PROC:-/proc}"/[0-9]*/comm; do
     name=${file%/comm}; name=${name##*/}
     [[ $name = *[!0-9]* ]] && continue
     name=; IFS= read -rd '' name 2>/dev/null <"$file" || true
     # `[`, not `case`, compares exactly whatever shopt nocasematch a BASHOPTS turns on
-    if [ "$name" = $'cron\n' ] || [ "$name" = $'crond\n' ]; then return 0; fi
+    [ "$name" = $'cron\n' ] || [ "$name" = $'crond\n' ] || continue
+    # An exited cron keeps its name until its parent reaps it, and runs nothing: stat's state,
+    # after the name's last `) `, is then Z (zombie) or X (dead).
+    state=; IFS= read -rd '' state 2>/dev/null <"${file%comm}stat" || true
+    state=${state##*) }
+    [[ $state = [ZX]* ]] || return 0
   done
   return 1
 }

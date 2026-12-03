@@ -2,9 +2,10 @@
 
 In a container, and under WSL2 without systemd, the cron package installs and nothing starts it,
 so the tick in the crontab never runs.  Whether a `cron` or `crond` runs is read from the `comm`
-file of each numbered folder of `AK_PROC`: with neither, the install's `server:` line gives way
-to a note saying how to start cron, and the tick is written all the same.  Black-box: install.sh
-of the checkout `AK_BIN` names, run as tests/test_key_install_cron.py runs it.
+file of each numbered folder of `AK_PROC`, less those whose `stat` calls them a zombie: with
+neither, the install's `server:` line gives way to a note saying how to start cron, and the tick
+is written all the same.  Black-box: install.sh of the checkout `AK_BIN` names, run as
+tests/test_key_install_cron.py runs it.
 """
 
 import sys
@@ -33,9 +34,11 @@ class Cron(unittest.TestCase):
         installer.prepare(home)
         installer.own_home(home)
         proc = home.root / "proc"
-        for folder, comm in {**HOST, **running}.items():
+        for folder, comm in {**HOST, "6": "cron\n", **running}.items():
             (proc / folder).mkdir(parents=True)
             (proc / folder / "comm").write_text(comm)
+        # nor is a `cron` that has exited and that its parent has not reaped yet
+        (proc / "6" / "stat").write_text("6 (cron) Z 1 6 6 0 -1 4227084 0 0 0 0 0 0 0 0 20 0 1 0\n")
         home.env.update(AK_PROC=str(proc), BASHOPTS="nocasematch")
         done = installer.run(home, "--server"), installer.run(home)
         for each in done:
