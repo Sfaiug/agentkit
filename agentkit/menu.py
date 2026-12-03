@@ -829,10 +829,12 @@ def blink(cells):
 def held_cells(places, row, *columns):
     """`row`'s cells in `places` -- matrix_key's {line: (row, cells)} -- those of `columns`,
     or all of them where none is named, where the screen up holds them as a click there reads
-    them (terminal.held): [(screen row, first, last)] for `blink`, none of a line off the page
-    or wider than the terminal, clipped to its width."""
+    them (terminal.held), a line of none all of it as a click reads it (terminal.under):
+    [(screen row, first, last)] for `blink`, none of a line off the page or wider than the
+    terminal, clipped to its width."""
     lines, width = terminal.on_screen(), terminal.width()
-    cells = {cell for what, cells in places.values() if what == row for cell in cells
+    cells = {cell for what, cells in places.values() if what == row
+             for cell in cells or [(1, terminal.layout_width(), None)]
              if (not columns or cell[2] in columns) and cell[0] <= width}
     return [(at, first, min(last, width))
             for at in range(1, min(terminal.height(), len(lines)) + 1)
@@ -1967,6 +1969,7 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
     return [[line.rstrip() for line in block] for block in blocks]
 
 
+@look.one_look()
 def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=True,
          records=None, groups=None, clock=None, updating=None, pointing=True, doing=None,
          fetched=None):
@@ -2288,14 +2291,17 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         # grid with a share left fills from empty beside them, on through the draws until they
         # have -- the read that lands as it opens draws the screen again at once -- each from its
         # own start, until news moves it instead.
+        moment = motion.moment()
         if clock.grows is None:
-            began = motion.moment()
-            clock.grows = {name: began + n * motion.STAGGER for n, name in enumerate(bars)}
+            clock.grows = {name: moment + n * motion.STAGGER for n, name in enumerate(bars)}
             if grid and motion.movable():
-                clock.grows.update({key: began for key, shown in readings if shown and shown[0]})
-        for name, began in clock.grows.items():
-            if name in bars:
-                line(name, lambda cells: motion.growing(cells, began), (0, began, motion.GROW))
+                clock.grows.update({key: moment for key, shown in readings if shown and shown[0]})
+        for name, began in list(clock.grows.items()):
+            if isinstance(name, str):
+                if began + motion.GROW <= moment:
+                    clock.grows.pop(name, None)
+                elif name in bars:
+                    line(name, lambda cells: motion.growing(cells, began), (0, began, motion.GROW))
         # Older effects must not overwrite newer news at a shared cell.
         for key, shown, cell, lit in sorted(moves, key=lambda move: news.get(move[0], (0,))[0]):
             since, before = news.get(key, (None, None))
@@ -3701,11 +3707,12 @@ def your_runs_screen(cfg, session, selected, held, providers):
     kept though no task or use holds it, but on a row of no effort recorded moves to its model's
     row in use, if any.  ←/→ and h/l on such a row step its model in that role one level down or
     up among its efforts (efforts_now) from the row's effort (a row of none recorded: from the
-    one held), saved as on `c` (config_effort) and landing on its row at the new effort, kept
-    though no task or use holds it, stopping silently at either end or on a model config.toml no
-    longer offers.  Enter, or a click on `⏎ open`, on any row opens its model's own page
-    (`model_page`); `p` opens the company list; Esc goes back.  Its config is held as `c` holds
-    its own (holding), and what was held before is held again after."""
+    one held), saved as on `c` (config_effort), the row stepped blinking as Space's does, and
+    landing on its row at the new effort, kept though no task or use holds it, stopping silently
+    at either end or on a model config.toml no longer offers.  Enter, or a click on `⏎ open`, on
+    any row opens its model's own page (`model_page`); `p` opens the company list; Esc goes back.
+    Its config is held as `c` holds its own (holding), and what was held before is held again
+    after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
     try:
@@ -3800,6 +3807,9 @@ def _your_runs(cfg, session, selected, held, providers):
         # only act on a highlighted row whose first line (mark and name) was in the last frame's body
         if past or not any(row == here and line == 0 for row, _, line in placed.values()):
             continue
+        # blink lights the screen up, the row pressed as drawn: none once a card or a wait was
+        # drawn over it
+        screen = terminal.on_screen()
         if delta := {"left": -1, "h": -1, "right": 1, "l": 1}.get(act, 0):
             if terminal.unseen():
                 continue
@@ -3819,7 +3829,8 @@ def _your_runs(cfg, session, selected, held, providers):
             marks_read(now, session, marks)
             shown = (config.at_efforts(now, held_over(now, marks, held))["models"][name]
                      if session else now["models"][name])
-            start = shown.get(key, shown.get("effort")) if row["effort"] is None else row["effort"]
+            held_now = shown.get(key, shown.get("effort"))     # as config_effort reads it
+            start = held_now if row["effort"] is None else row["effort"]
             if start in levels:
                 at = levels.index(start) + delta
                 to = levels[at] if 0 <= at < len(levels) else None
@@ -3847,6 +3858,9 @@ def _your_runs(cfg, session, selected, held, providers):
                     continue
                 outcome = CHANGED
             clock.settle()
+            # one onto the effort already held saves nothing: it only lands on that row
+            if not outcome and to != held_now and terminal.on_screen() == screen:
+                blink(held_cells(places, here))
             note, cfg = outcome, holding(now)
             marks_read(cfg, session, selected)
             mine, rows = team({role: [{"name": name, "effort": target}]})
@@ -3880,7 +3894,7 @@ def _your_runs(cfg, session, selected, held, providers):
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
             marks_read(cfg, session, selected)
             marked = orch.role_texts(selected, name, "●○■□")[column] in "●■"
-            note, screen = refused(cfg), terminal.on_screen()
+            note = refused(cfg)
             # a row in use flips its mark as drawn, which on the orchestrator does nothing; one
             # with an effort to set never reaches that: its model in use there is marked
             same = not effort and same_orchestrator(drawn, selected, name, column)
@@ -3898,8 +3912,6 @@ def _your_runs(cfg, session, selected, held, providers):
             except Changed:     # another window saved config.toml since it was read
                 cfg = holding(cfg)
                 note = refused(cfg) or CHANGED
-            # blink lights the screen up, the row pressed as drawn: none once a card or a wait
-            # was drawn over it
             if not note and not same and terminal.on_screen() == screen:
                 blink(held_cells(places, here))
             cfg = holding(cfg)      # as saved, or as another window left them, as `c` reads them
@@ -3971,22 +3983,29 @@ def companies_body(makers, yours, off, at=None, column=0, moves=None):
     """The company list's lines and {line: (row, cells)}: each of `yours` with a listed model a
     line, its name, then each of those models (`makers`), `■` on in the accent, or `□` and dim
     where `off` holds it; where the width runs out they go on under the column where they
-    began.  The keys' cell, `column` of the row `at` (its name 0), is lit (terminal.toggle).
-    Last, `+ add a company`; each mark and its move (motion.toggled) goes on `moves`."""
+    began, and all under the name where one would not fit whole beside the names.  The keys'
+    cell, `column` of the row `at` (its name 0), is lit (terminal.toggle).  Last, `+ add a
+    company`; each mark and its move (motion.toggled) goes on `moves`."""
     room, (on, out) = terminal.layout_width(), "■□" if terminal.utf8() else "#-"
+    # the last column a cell reaches: its space after may go past the row, but not the `]` a
+    # cell lit without colour ends in (terminal.toggle)
+    edge = room + bool(terminal.colour_depth())
     shown = [maker for maker in yours if maker in makers]
-    label = max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0)
-    start = label + 4         # the models' first column: after a space, the name's cell and one
+    label = min(max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0), edge - 3)
     lines, places = [], {}
     for maker in shown:
         row, parts = ("company", maker), [[" ", []]]
-        texts = [(maker or UNKNOWN, None), *((f"{out if slug in off else on} "
-                                              f"{terminal.cut(name, room - start - 2)}",
-                                              "dim" if slug in off else "accent")
-                                             for slug, name in makers[maker].items())]
+        widest = max((terminal.cells(terminal.plain(name)) for name in makers[maker].values()),
+                     default=0)
+        # the models' first column: after a space, the name's cell and one, or under the name
+        beside = label + 4 + widest + 3 <= edge
+        start = label + 4 if beside else 2
+        texts = [(terminal.cut(maker or UNKNOWN, label), None),
+                 *((f"{out if slug in off else on} {terminal.cut(name, edge - start - 3)}",
+                    "dim" if slug in off else "accent") for slug, name in makers[maker].items())]
         for number, (text, kind) in enumerate(texts):
             first, width = terminal.cells(parts[-1][0]) + 1, terminal.cells(text) + 2
-            if number > 1 and first + width - 2 > room:      # its space after may go
+            if number and (first + width - 1 > edge or number == 1 and not beside):
                 parts.append([" " * (start - 1), []])
                 first = start
             parts[-1][0] += terminal.toggle(text, width, kind, row == at and number == column)
@@ -4068,6 +4087,8 @@ def company_list(cfg, title):
             lineup, found = matrix.listed()
             had = matrix.companies(cfg, lineup)
             on = {r["maker"] for r in lineup if r["release"] in found and r["release"] not in off}
+            # a company left with none on goes as its list closes, unfaded: nothing is on screen
+            # to fade (the owner, 2 Dec 2026, "Keep as built")
             gone = {r["maker"] for r in lineup if r["maker"] in had and r["maker"] not in on}
             return models_listed(cfg, [m for m in matrix.company_order(cfg, lineup) if m in had - gone],
                                  off - {row["release"] for row in lineup if row["maker"] in gone}
@@ -4625,7 +4646,7 @@ def note_lines(note):
 
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
-               over_places=None, lead=None, keyed=None):
+               over_places=None, lead=None, keyed=None, placed=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -4650,7 +4671,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     header glides (`motion.fetching`) and the read ends, None, once it lands.
     `clock` moves what `moves` -- (line, key, value, start) -- says is news (`motion.Clock.look`)
     on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
-    key is waited for; a key, not the pointer, ends them on their last frames.
+    key is waited for; a key, not the pointer, ends them on their last frames.  When `placed` is
+    given, it holds the screen's spots from that draw.
     """
     said = note_lines(note)
     below = [*under, *said]
@@ -4663,6 +4685,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
                                              if top <= line < top + room else
                                              first + len(shown) + line - len(body)
                                              if line >= len(body) else None)))
+    if placed is not None:
+        placed.clear()
+        placed.update(spots or ())
     if began is not None:     # on the screen's own clock, so what else moves goes on with it
         clock = motion.fetching(clock or motion.Clock(), began)
     if clock is None or clock.wait() is None and began is None:    # nothing moves or lands
@@ -5176,14 +5201,22 @@ def sign_in(cfg, keyboard, picked):
     """`picked`'s login, its subscription as (provider, account, label), made afresh on the
     terminal, its `→ log in again` (`subscription_acts`): its harness's `login again`
     (`logins.harness`), and the menu back as soon as that ends, one that failed once what it
-    said has been read.  One that finished is asked its end at once (`logins.renewed`), so the
-    menu comes back with its meter grey.  What to say under the screen, or ""."""
+    said has been read.  One that finished is asked its end at once (_renewed), so the menu
+    comes back with its meter grey.  What to say under the screen, or ""."""
     provider, account, label = picked
     if _adapter_verbs(keyboard, logins.harness(cfg, provider), ("login again",), label, account,
                       provider):
         return f"{label}'s sign-in did not finish"
-    logins.renewed(cfg, provider, account or config.DEFAULT_ACCOUNT)
+    _renewed(cfg, provider, account or config.DEFAULT_ACCOUNT, label)
     return ""
+
+
+def _renewed(cfg, provider, account, label):
+    """`provider`'s `account` login, read `label`, just made or made again in ak, asked its end
+    (logins.renewed) under a wait no key leaves (waited): the page drawn before the answer would
+    have no owner or plan for its line."""
+    waited(lambda: logins.renewed(cfg, provider, account), f"config · {label}",
+           doing=f"asking {label}'s login", back=False)
 
 
 def _add_subscription(cfg, keyboard, provider, listed, picked):
@@ -5317,8 +5350,8 @@ def config_remove_provider(cfg, picked):
     config.remove_provider takes a provider's table, its models and their places in
     [defaults], and with its table goes its meter; a subscription leaves only the provider's
     `accounts`.  Once saved, the subscription that went is signed out on this machine
-    (_signed_out).  The last provider is refused without asking.  What to say under the
-    screen, or "".
+    (_signed_out) under a wait no key leaves (waited).  The last provider is refused without
+    asking.  What to say under the screen, or "".
     """
     (name, account, label), title = picked, f"config · {picked[2]}"
     # a provider listing no subscription has its usual login alone
@@ -5344,8 +5377,9 @@ def config_remove_provider(cfg, picked):
             cfg["providers"][name]["accounts"].remove(account)
     except (config.Error, OSError) as exc:
         return str(exc)
-    # no `waited`: its Esc would drop what a sign-out that failed says
-    return _saved(cfg, cfg, before) or _signed_out(harness, name, account, label)
+    # no key leaves it: its Esc would drop what a sign-out that failed says
+    return _saved(cfg, cfg, before) or waited(lambda: _signed_out(harness, name, account, label),
+                                              title, doing=f"signing out {label}", back=False)
 
 
 def _signed_out(harness, provider, account, label):
@@ -5437,7 +5471,7 @@ def config_subscriptions(cfg, keyboard, number=None):
     under its meter on the ak screen gives them (`fitting`), then a line: whose login it is and
     its plan (login_notes; one ending as ending_note says it, amber), resets with no room beside
     its meter, then its acts (subscription_acts), ←/→ or the pointer moving, Enter or a click
-    running one, the key line naming it.  One an act adds is asked whose it is (logins.renewed),
+    running one, the key line naming it.  One an act adds is asked whose it is (_renewed),
     then pointed at.  It comes up as `c` does as it opens, and the pointed row's lines come up
     under it as the line under the menu's highlighted row does; back from an act after which a
     login listed before it is listed no more, it comes up anew on a fresh clock; back from any
@@ -5624,13 +5658,17 @@ def _subscriptions(cfg, keyboard, whose):
             clock.forget()            # a card or a sign-in: the page back is drawn as it is
             said = (acts[on]() if here[0] == "sub"
                     else config_add_provider(cfg, keyboard)) or ""
-            after = signed(usage_rows(cfg))
+            rows = usage_rows(cfg)
+            after = signed(rows)
             added = [number for number, login in enumerate(after, 1) if login not in before]
             for number in added:      # whose login it is, for its line, then coming up on draw
-                logins.renewed(cfg, *after[number - 1])
+                _renewed(cfg, *after[number - 1], rows[number - 1][1])
                 clock.touch(("added", after[number - 1]))
             if added:
                 here = ("sub", added[0])
+            # a login removed on its own card is never on screen as it goes, so the page comes
+            # up anew instead of fading its row: the owner, 2 Dec 2026, "Keep as built", the
+            # old page drawn back to fade it having put clicks a row off through five reviews
             if any(login not in after for login in before):
                 clock = motion.Clock(page=True)
 
@@ -5774,9 +5812,11 @@ def config_page(name, page, move=True, ask=None):
     read with `c`'s keys until Esc, the key line saying what the arrows `move` (terminal.keys).
     It comes up as `c` does as it opens, its name writing itself out in the header
     (motion.Clock), and a mark leading a value fills or empties as it flips (motion.toggled),
-    after the row a press flipped it on, or the arrow one stepped a value through, blinks (blink);
-    one gone back to from a list or a field is drawn as it is, unless its act returns `Anew`,
-    which draws it anew on a fresh clock.  A page whose rows are all gone closes.
+    after the row a press flipped it on, or the arrow one stepped a value through, or the row
+    whose act's word Enter did, saying and drawing nothing, blinks (blink); one gone back to
+    from a list or a field is drawn as it is, unless its act returns `Anew`, which draws it
+    anew on a fresh clock.  A page whose rows are all gone closes, returning what was last said
+    under them.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
     flipping it; a step, ("step", near, take), ← and → calling `take(near(-1))` and
@@ -5858,7 +5898,7 @@ def config_page(name, page, move=True, ask=None):
         was = who(rows)[here[1]] if rows else None
         rows, note = page()
         if not rows:                  # every row gone, as a stand-in's page's may go
-            return
+            return said
         if not opened:                # a pick removed the last row: the highlight on the new last
             here = ("row", next((number for number, row in enumerate(who(rows)) if row == was),
                                  min(here[1], len(rows) - 1)))
@@ -5961,11 +6001,15 @@ def config_page(name, page, move=True, ask=None):
                 first, room = matrix_page(body, {end: ("lines", [])}, "lines", top, said, keys)
                 terminal.frame(title, [*body[first:first + room], *said], keys)
                 return 3 + end - first
-            field = rows[at][2][0] if isinstance(rows[at][2], tuple) else rows[at][2]
-            said = field(draw)
+            worded, up = isinstance(rows[at][2], tuple), terminal.on_screen()
+            said = (rows[at][2][0] if worded else rows[at][2])(draw)
             if isinstance(said, Anew):
                 clock = motion.Clock(page=True)
             said = said or ""
+            # an act of a word that said and drew nothing did it: every such act draws or
+            # says what keeps it from its word
+            if worded and not said and terminal.on_screen() == up:
+                blink(held_cells(places, here))
 
 
 # What `Models`, `Discord`, `Weekly audit` and `Done check` say under their rows.
@@ -6614,15 +6658,16 @@ def config_machines(cfg):
         else, `listed` None, `host` on a row of its own, from `cfg` and the record as each draw
         and Enter read them (the owner, 24 Nov 2026: "my mac mini should be main hub, I can pick
         this").  Enter writes `home = "HOST"` at the top of config.toml (standby._told), or takes
-        out the one naming it."""
+        out the one naming it, the row blinking (config_page); once the record no longer takes
+        over, it writes nothing and says so."""
         def takers():
             return [found for same, found, _, takes in stand_ins(machines.known())[0]
                     if takes in standby.OVER and same == listed and (listed or found == host)]
 
         def row(found):
             def pick(draw):
-                if found not in takers():     # its record no longer takes over: nothing drawn
-                    return ""
+                if found not in takers():     # said, or config_page would blink the row
+                    return f"{found} no longer takes over"
                 before = copy.deepcopy(cfg)
                 if cfg.pop("home", None) != found:      # it named another, or none: now this one
                     cfg["home"] = found
@@ -6691,8 +6736,7 @@ def config_machines(cfg):
             return home_rows(None, host), ""
 
         def open_page(draw):
-            config_page(f"machines · {host}", page)
-            return ""
+            return config_page(f"machines · {host}", page) or ""
         return open_page
 
     def opens(name, label):
@@ -7281,6 +7325,15 @@ def _list_switches(checkout, entry):
         entry["error"] = "" if rows is not None else why or "list answered no list"
 
 
+def _feature_state(row):
+    """What a feature row shows on screen: (id, name, you_mark, everyone_mark), each mark None
+    for `—`, True for `●`, False for `○`."""
+    everyone = bool(row.get("everyone"))
+    return (row["id"], str(row.get("name") or row["id"]),
+            None if row.get("you_switchable") is False else everyone or bool(row.get("you")),
+            everyone)
+
+
 def features_body(rows, at=None, column=0, moves=None):
     """A project's switches' lines, and where its features sit on them: {line: (row, cells)}.
 
@@ -7293,32 +7346,31 @@ def features_body(rows, at=None, column=0, moves=None):
     """
     room, utf = terminal.layout_width(), terminal.utf8()
     on, off, fixed = ("●", "○", "—") if utf else ("*", ".", "-")
+    glyph = {True: on, False: off, None: fixed}
     widths = [terminal.cells(head) for head in FEATURES_HEADS]
-    names = {row["id"]: str(row.get("name") or row["id"]) for row in rows}
-    label = min(max(terminal.cells(name) for name in names.values()),
+    states = [_feature_state(row) for row in rows]
+    label = min(max(terminal.cells(name) for _, name, *_ in states),
                 max(1, room - 2 - sum(2 + width for width in widths)))
     lines = [terminal.styled((" " * (2 + label) + "".join(
         "  " + terminal.pad(head, width) for head, width in zip(FEATURES_HEADS, widths))).rstrip(),
         "dim")]
     places = {}
-    for row in rows:
-        everyone = bool(row.get("everyone"))
-        texts = (fixed if row.get("you_switchable") is False
-                 else on if everyone or row.get("you") else off, on if everyone else off)
-        shown = terminal.cut(names[row["id"]], label)
+    for feature, name, you, everyone in states:
+        texts = (glyph[you], glyph[everyone])
+        shown = terminal.cut(name, label)
         line = "  " + shown + " " * (label - terminal.cells(shown))
         cells, first = [], 2 + label + 1
         for number, (text, width) in enumerate(zip(texts, widths)):
             kind = "dim" if text in (off, fixed) else ("accent", "ok")[number]
-            line += "  " + terminal.toggle(text, width, kind, at == row["id"] and number == column)
+            line += "  " + terminal.toggle(text, width, kind, at == feature and number == column)
             if moves is not None:
-                moves.append((len(lines), ("mark", row["id"], number), text, motion.toggled(
-                    text, width, kind, at == row["id"], first + 2)))
+                moves.append((len(lines), ("mark", feature, number), text, motion.toggled(
+                    text, width, kind, at == feature, first + 2)))
             cells.append((first + 2, first + 1 + width, number))
             first += 2 + width
-        places[len(lines)] = (("feature", row["id"]), cells)
+        places[len(lines)] = (("feature", feature), cells)
         line = line.rstrip()
-        lines.append(terminal.highlight(line, band=False) if at == row["id"] else line)
+        lines.append(terminal.highlight(line, band=False) if at == feature else line)
     return lines, places
 
 
@@ -7355,6 +7407,18 @@ def features_flip(checkout, feature, column, *, row=None):
     return ""
 
 
+def _feature_gone_alone(before, after, placed):
+    """The screen rows (from 1) `placed` held for the one feature `before` had that `after`
+    lacks, every other feature standing as it was in the same order, else none."""
+    if len(before) != len(after) + 1:
+        return []
+    for n, state in enumerate(before):
+        if before[:n] + before[n + 1:] == after:
+            return sorted(at for at, (what, *_) in placed.items()
+                          if what == ("feature", state[0]))
+    return []
+
+
 @terminal.clicks_its_own
 def show_features(checkout, dry_run=False):
     """`agentkit · <project>`: its feature switches, flipped with the matrix's keys until Esc.
@@ -7362,8 +7426,9 @@ def show_features(checkout, dry_run=False):
     The rows are the project's `list` as last answered (`switches`), asked again every TICK
     while the screen is open and drawn within STIR of landing, so the screen never waits on
     it; while it is asked the rule glides, where colour moves, and it is drawn within a frame
-    of landing, a list whose features changed bringing the screen up anew on a fresh clock
-    (motion.Clock).  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
+    of landing, one feature gone alone fading out where it stood (`fade_out`) before the list
+    without it is drawn as it is, and any other change bringing the screen up anew on a fresh
+    clock (motion.Clock).  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
     click flips a mark by calling the project's `set` at once, off the drawing thread, and
     blinks its cell (`blink`), the rule gliding the same way, and draws the row it answers with,
     a mark it changed filling or
@@ -7375,6 +7440,7 @@ def show_features(checkout, dry_run=False):
     keys = terminal.keys("esc back", space="mark", enter=None)
 
     flip = flipped = drawn = None   # the `set` asked from here, its mark, and the rows last drawn
+    placed = {}                     # screen rows the last frame placed each feature on
 
     def fetched():      # when the `set` or else the list now going was asked, till it lands
         entry = _SWITCHES[str(checkout)]
@@ -7384,6 +7450,7 @@ def show_features(checkout, dry_run=False):
     while True:
         switches(checkout, TICK)
         began = fetched()       # looked at before what it lands in is read
+        setting = flip is not None
         if flip and not flip.is_alive():
             note, flip = flip.answer(), None
             if note:
@@ -7391,10 +7458,19 @@ def show_features(checkout, dry_run=False):
         features = _SWITCHES[str(checkout)]["rows"]
         rows = [("feature", row["id"]) for row in features or ()]
         if features is not None:
-            if drawn is not None and rows != drawn:
-                seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
-                clock.seen, clock.touched = seen, touched
-            drawn = rows
+            states = [_feature_state(row) for row in features]
+            if drawn is not None and [state[0] for state in states] != [state[0] for state in drawn]:
+                leaving = ([] if setting or not clock.up
+                           or clock.size != (terminal.width(), terminal.height())
+                           else _feature_gone_alone(drawn, states, placed))
+                if leaving:
+                    fade_out(clock, leaving)
+                    clock.hold()    # the highlight moves by news, not a key: drawn at rest
+                    began = fetched()
+                else:
+                    seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
+                    clock.seen, clock.touched = seen, touched
+            drawn = states
         here = here if here in rows else rows[0] if rows else None
         moves = []
         body, places = (features_body(features, None if terminal.away() else here[1], column,
@@ -7412,7 +7488,7 @@ def show_features(checkout, dry_run=False):
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
                                              "\n".join(said), keys, STIR, began=began,
                                              going=lambda: fetched() == began,
-                                             clock=clock, moves=moves)
+                                             clock=clock, moves=moves, placed=placed)
         column = column if clicked is None else clicked
         if act is None:
             continue                  # a resize, the pointer, or a look at whether it landed

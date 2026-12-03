@@ -134,7 +134,10 @@ class AntigravityHoldsBackgroundWork(unittest.TestCase):
         seat.show(EMPTY_1_5)
         self.assertEqual(self.tick(seat, 97), "second")
         self.assertEqual(self.lines(), [None])
-        killed = self.home.tmux("kill-session", "-t", f"={seat.name}")
+        # The server outlives its last session, so the next seat never meets it on its way out
+        # ("server exited unexpectedly"); the Home's close ends it.
+        killed = self.home.tmux("set-option", "-s", "exit-empty", "off", ";",
+                                "kill-session", "-t", f"={seat.name}")
         self.assertEqual(killed.code, 0, killed.err)
         seat = self.seat(TRAY_1_5)
         self.assertEqual(self.tick(seat, 100), "second")

@@ -87,11 +87,13 @@ class FeaturesListComesUp(ComesUp, unittest.TestCase):
         self.assertEqual(again[row + 1:], past[row + 1:])
         self.assertEqual([look for _, look in again[row]], [look for _, look in past[row]])
 
-        self.home.write("acme-features/features.json", features_screen.ROWS)
+        # two rows gone at once: one gone alone fades out where it stood instead
+        self.home.write("acme-features/features.json", features_screen.ROWS[:-1])
         self.at(self.now + machines.PAST)
-        gone = settled(self.term, lambda screen: "Dark mode" in screen and "Fast lane" not in screen)
+        gone = settled(self.term, lambda screen: "Dark mode" in screen
+                       and "Fast lane" not in screen and "Locked" not in screen)
         self.comes_up(gone, "Dark mode", rest=1)
-        self.leave(self.term, "3 hidden features")
+        self.leave(self.term, "2 hidden features")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

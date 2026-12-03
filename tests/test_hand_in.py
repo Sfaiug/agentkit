@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import tempfile
@@ -241,6 +242,8 @@ sys.exit(row.get("code", 0))
                           "# Fixture", ["true"], "")
             lp.rnd = 1
             if prior:
+                state["review_pending"] = {"round": 1, "summary": "## Summary\nFixture",
+                                           "since": "", "turns": ["reviewer"]}
                 previous = directory / "round-1/reviewer"
                 previous.mkdir(parents=True)
                 if prior_suffix:
@@ -438,13 +441,108 @@ sys.exit(row.get("code", 0))
         self.assertEqual(len(calls), 2)
         self.assertTrue(any("asking once more" in line for line in logs), logs)
 
-    def test_an_abandoned_resume_starts_with_no_records(self):
-        finding = FINDING
-        verdict, _, calls, logs = self.review({"text": "", "code": 1, "events": []},
-                                            {"commands": [["done"]]}, prior=[finding])
-        self.assertEqual(verdict, "PASS")
-        self.assertEqual(calls[1]["session"], [])
+    def test_an_abandoned_resume_keeps_the_records_of_the_review(self):
+        verdict, lp, calls, logs = self.review({"text": "", "code": 1, "events": []},
+                                               {"commands": [["done"]]}, prior=[FINDING])
+        self.assertEqual((verdict, lp.state["round_summaries"][0]["finding_count"], calls[1]["session"]),
+                         ("FAIL", 1, []))
         self.assertTrue(any("fresh conversation" in line for line in logs), logs)
+        cfg = {"providers": {"anthropic": {}},
+               "models": {"opus": {"harness": "claude", "model": "opus", "effort": "high", "provider": "anthropic"}}}
+        listed = self.root / "earlier.json"
+        listed.write_text(json.dumps([hand_in.checked(FINDING, self.workspace, role="reviewer-scratch")]))
+        for role, carry, cmd, findings, count in (
+                ("reviewer-scratch", True, FINDING, None, lambda r: len(r.findings)),
+                ("fixer-scratch", False, ["dispute", "api.py:2", "It is right", "--quote", "wrong answer"],
+                 listed, lambda r: len(r.disputes))):
+            with self.subTest(role=role):
+                rd, prior = self.root / role / "round-1", self.root / role / "round-1/prior"
+                prior.mkdir(parents=True)
+                prior_file = hand_in.start(prior, self.workspace, role=role, findings=findings)
+                with patch.dict(os.environ, {hand_in.ENV: prior_file}):
+                    hand_in.main(cmd)
+                seen, logs = [], []
+
+                def fake(_cfg, _name, _body, workspace, target, r, session, env=None, **_kw):
+                    target.mkdir(parents=True, exist_ok=True)
+                    cont = (env or {}).get(hand_in.CONTINUE)
+                    seen.append((session, cont))
+                    if len(seen) == 1:
+                        (target / hand_in.FILE).write_text('{"kind":"turn"}\n{"kind":')
+                        return 1, "", None, False, False
+                    self.assertEqual(count(hand_in.read(hand_in.start(target, workspace, cont, role=r, findings=findings))),
+                                     1 if carry else 0)
+                    return 0, "Done.", "fresh-sid", False, False
+
+                with patch.object(worker, "turn", side_effect=fake), \
+                        patch.object(run.usage, "account", return_value=(None, True)), \
+                        patch.object(turns, "note_turn_meters"), patch.object(turns, "memory_cap_note"), \
+                        patch.object(update, "swap_end", return_value=None):
+                    turns.call_retrying(cfg, "opus", "Resume", self.workspace, rd / "next", role, "dead-sid",
+                                        logs.append, fresh_body="Fresh", previous=prior, findings=findings,
+                                        carry_records=carry)
+                self.assertEqual(seen, [("dead-sid", prior_file), (None, prior_file if carry else None)])
+        # the newest call is the last listed turn's latest retry whose channel reads, and a staging
+        # file beside a channel is never what its harness said
+        rd = self.root / "listed/round-1"
+        for name in ("reviewer", "reviewer-retry9", "reviewer-retry10", "reviewer-spark"):
+            (rd / name).mkdir(parents=True)
+            hand_in.start(rd / name, self.workspace)
+        # a line cut short, a line nested past the parser, and headers no call can continue from:
+        # a dispute is handed with a path, an int line and one or more int lines (`moved_lines`)
+        disputed = '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","line":1,"lines":%s}]}\n'
+        for unreadable in ('{"kind":"turn"}\n{"kind":', "[" * 100000, '{"kind":"turn","findings":null}\n',
+                           '{"kind":"turn","disputes":[{"kind":"dispute","line":1,"lines":[1]}]}\n',
+                           '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","lines":[1]}]}\n',
+                           '{"kind":"turn","disputes":[{"kind":"dispute","path":"api.py","line":true,"lines":[1]}]}\n',
+                           *(disputed % lines for lines in ("null", "[]", '["1"]', "[null]", "[true]"))):
+            (rd / "reviewer-spark" / hand_in.FILE).write_text(unreadable)
+            self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-retry10")
+        (rd / "reviewer-spark" / hand_in.FILE).write_text(disputed % "[1,2]")
+        self.assertEqual(turns.latest_hand_in(rd, ["reviewer", "reviewer-spark"]), rd / "reviewer-spark")
+        (rd / "reviewer" / f"{hand_in.STAGING}cut").write_text("Usage limit reached\n")
+        self.assertEqual(turns.harness_said(rd / "reviewer", "", "claude"), "")
+
+    def test_a_write_cut_short_leaves_the_channel_as_it_was(self):
+        self.assertEqual(self.cli(*FINDING).returncode, 0)
+        before = self.file.read_bytes()
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        # Python ignores SIGXFSZ, so the write stops at the limit with an error
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len(before) + 8, hard))
+        try:
+            with patch.dict(os.environ, {hand_in.ENV: str(self.file)}), self.assertRaises(config.Error):
+                hand_in.main(["finding", "api.py:1", "first", "why", "--quote", "first line"])
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual([path.name for path in self.root.iterdir()
+                          if path.name.startswith(hand_in.STAGING)], [])
+
+    def test_duplicate_finding_or_followup_is_refused_while_earlier_findings_stay_open(self):
+        cmd = "touch proof-ran; exit 7"
+        self.assertEqual(self.cli("finding", "api.py:2", "wrong result", "breaks callers", "--run", cmd).returncode, 0)
+        (self.workspace / "proof-ran").unlink()
+        before = self.file.read_bytes()
+        dup = self.cli("finding", "./api.py:2", "other what", "other why", "--run", cmd)
+        self.assertEqual((dup.returncode, "handed in already" in dup.stderr), (2, True))
+        self.assertEqual((self.file.read_bytes(), (self.workspace / "proof-ran").exists()), (before, False))
+        for ok in (("finding", "api.py:2", "quoted", "why", "--quote", "wrong answer"),
+                   ("finding", "api.py:1", "other line", "why", "--run", cmd),
+                   ("follow-up", "api.py:1", "preexisting", "why", "--quote", "first line", "--before", "base abc123")):
+            self.assertEqual(self.cli(*ok).returncode, 0)
+        for bad in (("finding", "api.py:2", "again", "why", "--quote", "wrong answer"),
+                    ("follow-up", "api.py:2", "same", "why", "--quote", "wrong answer", "--before", "base abc123"),
+                    ("follow-up", "api.py:1", "again", "why", "--quote", "first line", "--before", "base abc123"),
+                    ("finding", "api.py:1", "now blocking", "why", "--quote", "first line")):
+            res = self.cli(*bad)
+            self.assertEqual((res.returncode, "handed in already" in res.stderr), (2, True))
+        earlier = self.root / "earlier.json"
+        earlier.write_text(json.dumps([self.rows()[1], {"kind": "dispute", "path": "api.py", "line": 2, "lines": [2]}]))
+        fresh = hand_in.start(self.root, self.workspace, role="reviewer", findings=earlier)
+        for args in (("follow-up", "api.py:2", "was followup", "why", "--run", cmd),
+                     ("finding", "api.py:2", "still wrong", "still breaks callers", "--run", cmd), ("done",)):
+            self.assertEqual(self.cli(*args, AK_HAND_IN=fresh).returncode, 0)
+        self.assertEqual([r["kind"] for r in hand_in.read(fresh).records], ["finding", "done"])
 
     def test_run_evidence_and_published_bodies_are_bounded(self):
         command = "for ((i=0; i<3000; i++)); do printf 'evidence line %04d: wrong answer repeated\\n' \"$i\"; done; exit 7"

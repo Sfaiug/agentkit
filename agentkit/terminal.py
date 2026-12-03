@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from functools import lru_cache, wraps
 from itertools import groupby
 
-from . import config, guard, motion, reads, warm
+from . import config, guard, look, motion, reads, warm
 from .themes import BLACK, KEPT, ROLES, WHITE, fits, said, theme_of, theme_of_rgb
 
 # glyph, ASCII glyph, role of the theme, eight-colour tone, emphasis. Words remain the
@@ -102,10 +102,7 @@ def style_of(word):
 _KEPT = [None, BLACK]    # the kept answer's stat as `kept` last read it, and the theme it fits
 
 
-def kept():
-    """The theme a menu's kept answer fits (themes.fits) as the file is now: every draw asks, so
-    nothing that draws for hours, a seat's bar or the warm popup server, keeps an old one.  Read
-    again only once the file moved."""
+def _kept():
     path = os.path.join(config.STATE, KEPT)     # asked for every colour: no Path made
     try:
         seen = os.stat(path)
@@ -118,6 +115,13 @@ def kept():
     if _KEPT[0] != stamp:
         _KEPT[:] = stamp, fits(said(path))
     return _KEPT[1]
+
+
+def kept():
+    """The theme a menu's kept answer fits (themes.fits) as the file is now: every draw asks, so
+    nothing that draws for hours, a seat's bar or the warm popup server, keeps an old one.  Read
+    again only once the file moved, and once per pass (`look.once`)."""
+    return look.once("kept theme", _kept)
 
 
 def theme():

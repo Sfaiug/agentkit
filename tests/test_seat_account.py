@@ -345,11 +345,11 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         config.save(self.cfg)
         self.cached(lambda p: p["anthropic"]["accounts"].update(
             third=p["anthropic"]["accounts"]["second"]))
-        self.auth.side_effect = lambda harness, seat=False, account=None: (
+        self.auth.side_effect = lambda harness, seat=False, account=None, provider=None: (
             None if account == "second" else True, "fake seat login")
         self.tick()
-        self.auth.assert_any_call("claude", seat=True, account="second")
-        self.auth.assert_any_call("claude", seat=True, account="third")
+        self.auth.assert_any_call("claude", seat=True, account="second", provider="anthropic")
+        self.auth.assert_any_call("claude", seat=True, account="third", provider="anthropic")
         self.assertEqual(config.session_records()[NAME]["account"], "third")
         self.assertIn(CONVERSATION, self.commands[0])
 
@@ -460,8 +460,8 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
 
     def test_new_seat_skips_worker_only_account_and_refuses_when_no_login_answers(self):
         (config.SECRETS / "claude_oauth_token.second").write_text("fake-worker-token")
-        self.auth.side_effect = lambda harness, seat=False, account=None: (
-            auth_ok(harness, seat=seat, account=account) if account == "second"
+        self.auth.side_effect = lambda harness, seat=False, account=None, provider=None: (
+            auth_ok(harness, seat=seat, account=account, provider=provider) if account == "second"
             else (True, "fake default login"))
         self.meters(30, 0)
         with patch.object(orch, "start") as start:
@@ -645,7 +645,7 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         # one login 60% used and 40 held for Fable: Opus switched or reopened takes room past
         # that part, else spends it before a login spent as read, on credits or not; a new Opus
         # seat leaves it even for credits, as a worker turn does
-        signed_in = SimpleNamespace(seat_auth=lambda _: (True, "signed in"))
+        signed_in = SimpleNamespace(seat_auth=lambda *_a, **_kw: (True, "signed in"))
         for usual, spare, holding, credits, moved, new in (
                 (60, 0, "default", None, "second", "second"),
                 (100, 60, "second", None, "second", "second"),
@@ -1330,6 +1330,26 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
                                        False, self.logs.append, records=[])
                 self.assertEqual((park.call_count, bool(watch.seat_read(NAME).get("usage_wait"))),
                                  want)
+
+    def test_opencode_seat_move_and_switch_ask_only_about_its_own_provider(self):
+        for name, prov in (("alpha", "acme"), ("gamma", "beta")):
+            self.cfg["models"][name] = dict(harness="opencode", provider=prov, model=f"{prov}/{name}", effort="high")
+        self.cfg["providers"].update(acme={"mode": "subscription", "accounts": ["default", "second"]},
+                                     beta={"mode": "subscription"})
+        config.save(self.cfg)
+        config.save_session(self.cfg, NAME, "alpha", ["alpha"], {"cwd": str(self.root), "conversation": "ses_acme1", "account": "default"})
+        self.pane = (REPO / "tests/fixtures/opencode-prompt-pane.txt").read_text()
+        self.cached(lambda p: p.update(acme={"accounts": {
+            "default": {"provider": "acme", "meters": [], "exhausted_until": self.now + 3600},
+            "second": {"provider": "acme", "meters": []}}}, beta={"provider": "beta", "meters": []}))
+        asked = []
+        self.auth.side_effect = lambda h, seat=False, account=None, provider=None: (
+            asked.append((h, seat, account, provider)) is None and account == "second" and provider == "acme", "fake")
+        with patch.object(orch, "command", return_value=["true"]):
+            self.tick()
+            self.assertEqual(config.session_records()[NAME]["account"], "second")
+            self.assertEqual(orch._switch_plan(self.cfg, NAME, "alpha", {}), ("", "second"))
+        self.assertEqual(asked, [("opencode", True, "second", "acme")] * 2)
 
 
 if __name__ == "__main__":

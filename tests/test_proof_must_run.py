@@ -148,7 +148,8 @@ class ProofMustRun(unittest.TestCase):
         self.assertEqual(self.review(
             proof.finding("api.py:1", "failing application check", command),
             proof.finding("api.py:2", "old application failure", command),
-            proof.finding("api.py:2", "submitted old failure", command,
+            # its own site: the same proof at the same site is handed in once (`hand_in.checked`)
+            proof.finding("api.py:3", "submitted old failure", command,
                           kind="follow-up", before=self.base)), "FAIL")
         rows = self.lp.state["review_records"]
         self.assertEqual([row["kind"] for row in rows], ["finding", "follow-up", "follow-up", "done"])

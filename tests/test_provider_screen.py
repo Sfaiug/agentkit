@@ -270,15 +270,14 @@ class ProviderScreen(unittest.TestCase):
         screen.press(ESC, lambda lines: title(lines) == PAGE)
         back(screen)
         screen.leave()
-        # with every shipped provider added, another subscription of each but MiMo, whose
-        # OpenCode keeps one login, and OpenCode -- any provider it logs in to -- are offered
+        # with every shipped provider added, another subscription of each and OpenCode -- any
+        # provider it logs in to -- are offered
         screen = Screen(self, child=CHILD)
         open_providers(screen)
-        before, mark = screen.path.read_bytes(), len(screen.text())
+        before = screen.path.read_bytes()
         _, offered = pick(screen, ENTER, ADD)
         self.assertEqual(offered, ["› Claude II", "  ChatGPT II", "  Muse II", "  Grok II",
-                                   "  Gemini II", "  another provider"])
-        self.assertNotIn("MiMo II", screen.text()[mark:])
+                                   "  Gemini II", "  MiMo II", "  another provider"])
         screen.press(ESC, lambda lines: title(lines) == PAGE)
         back(screen)
         self.assertEqual(screen.path.read_bytes(), before)

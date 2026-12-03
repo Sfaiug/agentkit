@@ -182,6 +182,19 @@ class FlakyRerun(unittest.TestCase):
         self.assertEqual(logs, [HERE, HERE])
         self.assertFalse(self.followups.exists())
 
+    def test_a_red_whole_command_that_names_its_failed_tests_runs_again_whole(self):
+        # A command run as one piece cannot show it ran to its end (a runner may stop at its
+        # first failure), so its second go runs it whole even where it named its failed tests.
+        # The owner chose this on 3 Dec 2026 over handing that go just the tests it named.
+        q, goes, seen = shlex.quote, self.root / "goes.txt", self.root / "seen"
+        (self.root / "suite.sh").write_text(
+            f'echo "${{AK_ONLY:+only}}${{AK_ONLY:-whole}} ${{AK_FAILED:+names}}" >>{q(str(goes))}\n'
+            f'test -f {q(str(seen))} && exit 0\ntouch {q(str(seen))}\n'
+            'printf "a\\nb\\n" >"$AK_RAN"; echo a >"$AK_FAILED"; echo "FAIL: a"; exit 1\n')
+        ok, text, _ = self.gate(["exec bash suite.sh"])
+        self.assertTrue(ok, text)
+        self.assertEqual(goes.read_text().splitlines(), ["whole names", "whole names"])
+
     def test_a_pass_runs_once(self):
         cmd = f"echo ran >> {shlex.quote(str(self.runs))}; echo fine"
         ok, text, logs = self.gate([cmd])

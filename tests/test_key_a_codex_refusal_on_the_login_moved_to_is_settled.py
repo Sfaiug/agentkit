@@ -58,9 +58,11 @@ class ACodexRefusalOnTheLoginMovedToIsSettled(unittest.TestCase):
         fired = self.hooks.fire(event, payload, seat="acme", pane=pane, finished=True)
         self.assertEqual(fired.code, 0, fired)
 
-    def prompt(self, seat):
+    def prompt(self, _seat=None):
+        # Stamp the prompt without a pane look: a look before turn-2 lands sees the first login's
+        # handled refusal after the new prompt and starts a detached tick that races `self.tick()`.
         line = self.fake.calls("interactive")[0]["env"].get("AGENTKIT_FIRST_PROMPT") or "go"
-        self.fire("UserPromptSubmit", {"prompt": line}, pane=seat)
+        self.fire("UserPromptSubmit", {"prompt": line})
 
     def moved(self):
         """Codex seat acme on `default`, all three `openai` logins with room; one pass settles

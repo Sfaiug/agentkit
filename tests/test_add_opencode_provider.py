@@ -3,8 +3,8 @@ runs now, as its own `/models` lists them, and after them every provider it can 
 picked provider is logged in on the terminal and its models join the list.  A model and an effort
 picked are added with the provider's table -- the shipped one where the shipped default has it,
 else the mode OpenCode's prices say, under the name OpenCode gives it, but its own provider's,
-which is OpenCode -- so nothing is typed into ak but what `/` finds in a list.  No second
-OpenCode login is offered: it keeps one.
+which is OpenCode -- so nothing is typed into ak but what `/` finds in a list.  `+ add` offers a
+second subscription of a provider on OpenCode and signs it in under its own account.
 
 Each test runs `menu.show_config` with a real `terminal.Keyboard` in a child process on a pty of
 its own, through tests/test_config_matrix.py's Screen, in a temporary HOME.  OpenCode's adapter
@@ -24,7 +24,7 @@ from test_provider_screen import (ADD, GIVE, ONE, PAGE, SHIPPED, TAKE, back, ope
 from agentkit import usage
 
 FAKE = r"""#!/usr/bin/env bash
-echo "opencode $1 ${AGENTKIT_PROVIDER-}" >> "$HOME/verbs.log"
+echo "opencode $1 ${AGENTKIT_PROVIDER-}${AGENTKIT_ACCOUNT:+ $AGENTKIT_ACCOUNT}" >> "$HOME/verbs.log"
 rows=("opencode"$'\t'"OpenCode Console"$'\t'"free" "zeta"$'\t'"Zeta Cloud"$'\t'"payg"
       "mimo"$'\t'"MiMo"$'\t'"payg" "anthropic"$'\t'"Anthropic"$'\t'"payg"
       "openai"$'\t'"OpenAI"$'\t'"payg")
@@ -134,7 +134,7 @@ class AddOpenCodeProvider(unittest.TestCase):
         self.assertEqual(saved["defaults"], {"orchestrator": "opus", "workers": ["opus"]})
         screen.leave()
 
-    def test_opencode_s_own_model_adds_with_no_login_under_its_name_and_no_second_login(self):
+    def test_opencode_s_own_model_adds_with_no_login_and_second_subscription_signs_in_under_its_account(self):
         screen = Screen(self, child=CHILD, text=ONE)
         through(screen)
         # a model's name finds it first, before the provider of that name that needs a login:
@@ -162,17 +162,26 @@ class AddOpenCodeProvider(unittest.TestCase):
         screen.press(ENTER, lambda lines: "  effort" in lines)
         screen.press(ENTER, lambda lines: title(lines) == PAGE)
         self.assertEqual(screen.saved()["providers"]["mimo"], SHIPPED["providers"]["mimo"])
-        # no meter for OpenCode's own models, which are free; `+ add` offers it again, and no
-        # second login of a provider on it, since it keeps one
+        # no meter for OpenCode's own models, which are free; `+ add` offers a second subscription
+        # of a provider on OpenCode and signs it in under its own account
         lines = open_providers(screen)
         self.assertEqual(sorted(subscriptions(lines)), ["Claude", "MiMo"])
-        mark = len(screen.text())
         _, offered = pick(screen, ENTER, ADD)
-        self.assertEqual(offered, ["› Claude II", "  ChatGPT", "  Muse", "  Grok", "  Gemini",
-                                   "  another provider"])
-        for name in ("OpenCode II", "MiMo II"):
-            self.assertNotIn(name, screen.text()[mark:])
-        screen.press(ESC, lambda lines: title(lines) == PAGE)
+        self.assertEqual(offered, ["› Claude II", "  OpenCode II", "  MiMo II", "  ChatGPT",
+                                   "  Muse", "  Grok", "  Gemini", "  another provider"])
+        before_verbs, mark = len(verbs(screen)), len(screen.text())
+        lines = screen.press(DOWN * 2 + ENTER,
+                             lambda lines: title(lines) == PAGE and "MiMo II" in subscriptions(lines))
+        accounts = screen.saved()["providers"]["mimo"]["accounts"]
+        self.assertEqual((len(accounts), accounts[0]), (2, "default"))
+        second = accounts[1]
+        self.assertTrue(second and second != "default", accounts)
+        self.assertEqual(verbs(screen)[before_verbs:before_verbs + 2],
+                         [f"opencode login mimo {second}", f"opencode auth mimo {second}"])
+        said = screen.text()[mark:]
+        login = said.index("<opencode login on the terminal>")
+        self.assertLess(said.index(GIVE), login)
+        self.assertLess(login, said.index(TAKE, login))
         back(screen)
         screen.leave()
 

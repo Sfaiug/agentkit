@@ -142,8 +142,8 @@ def auth_ok(harness, seat=False, run_id=None, account=None, provider=None):
     asks about that one of its provider's logins (`config.account_env`), never another's.
     `provider` asks about that provider's, on a harness that runs several providers' models
     (OpenCode); none named asks about every provider the config runs on that harness, each
-    needing its own, so a question about the harness as a whole -- a seat's login, a run
-    parked on one -- is never answered yes by another provider's login.
+    needing its own, so a question about the harness as a whole -- a run parked on a login --
+    is never answered yes by another provider's login.
 
     `seat` asks about the interactive login instead of a headless turn's.  They are two
     logins wherever a harness has a worker credential of its own, and they expire apart: a

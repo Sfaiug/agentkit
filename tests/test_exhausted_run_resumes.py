@@ -120,6 +120,50 @@ class ExhaustedResume(unittest.TestCase):
                          [{"at": self.now, "from": "opus", "to": "astra", "reason": "dry"}])
         self.assertIn(f"resumed {run_dir.name}: openai window refilled", self.logs)
 
+    def test_v5r_a_way_back_refused_keeps_no_pair_of_the_run_s_own_out(self):
+        # the marks a role left still spent and its saved builder off since: refused by name, that
+        # way back leaves the pair its own lists hold to resume on
+        self.cfg["models_off"] = ["grok"]
+        runs = []
+        for role in ("workers", "reviewers"):
+            runs.append(run_dir := self.receipt(f"20260916-1210-back-{role}", executor="grok"))
+            record.save_state(run_dir, {**record.read_state(run_dir), "workers": ["grok", "astra"],
+                                        "reviewers": ["spark"], "continued": {role: ["opus"]}})
+        with patch.object(usage, "harness_unready", return_value=None), \
+                patch.object(run, "spawn_bg", return_value=0):
+            watch.resume_exhausted(self.cfg, usage.Readings(self.providers(meta_used=10)),
+                                   log=self.log, now=self.now)
+        for run_dir in runs:
+            self.assertIn(f"resumed {run_dir.name}: openai window refilled", self.logs)
+            self.assertEqual(record.read_state(run_dir)["executor"], "astra")
+
+    def test_v5r_the_log_names_only_what_the_resuming_pick_left_out(self):
+        # a pick tried first, on beta-two its cap keeps from reviewing, leaves beta-one out; the
+        # pick that resumes the run takes beta-one, so its log never says beta-one was skipped
+        self.cfg["models"] = {name: {"harness": harness, "provider": provider, "model": name,
+                                     "effort": "high"}
+                              for harness, provider, names in [
+                                  ("claude", "anthropic", ["acme-one", "acme-two"]),
+                                  ("codex", "openai", ["beta-one", "beta-two"]),
+                                  ("grokbuild", "xai", ["delta-one"])] for name in names}
+        self.cfg["models"]["beta-two"]["meter"] = "beta-cap"
+        self.cfg["defaults"] = {"orchestrator": "delta-one", "workers": ["delta-one"],
+                                "reviewers": ["beta-two"], "continue_with": {
+                                    "workers": ["acme-one", "beta-one"], "reviewers": ["acme-two"]}}
+        run_dir = self.receipt("20260916-1211-skips", executor="delta-one")
+        record.save_state(run_dir, {**record.read_state(run_dir), "workers": ["delta-one"],
+                                    "reviewers": ["acme-two"], "reviewer": "acme-two",
+                                    "continued": {"reviewers": ["beta-two"]}})
+        week = [meter("weekly", 10, self.now + WEEK)]
+        providers = {"anthropic": {"meters": week}, "xai": {"meters": [
+            meter("weekly", 100, self.now + WEEK)]}, "openai": {"meters": [
+                *week, meter("beta-cap", 100, self.now + WEEK)]}}
+        with patch.object(run, "spawn_bg", return_value=0):
+            watch.resume_exhausted(self.cfg, providers, log=self.log, now=self.now)
+        state = record.read_state(run_dir)
+        self.assertEqual((state["executor"], state["reviewer"]), ("beta-one", "acme-two"))
+        self.assertNotIn("skipped beta-one:", (run_dir / "log.txt").read_text())
+
     def test_v5r_tick_leaves_exhausted_run_while_every_provider_dry(self):
         run_dir = self.receipt("20260916-1202-dry")
         providers = self.providers(openai_used=100, anthropic_used=100, meta_used=100)

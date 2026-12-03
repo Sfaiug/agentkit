@@ -52,14 +52,19 @@ class OpencodeSeatSwitchesModel(unittest.TestCase):
     def test_the_model_and_effort_move_the_session_it_is_typed_in(self):
         self.assertEqual(self.drive("opencode/glm-5.3-flash-free high",
                                     " mimo/mimo-v2.6-pro#none high ",
-                                    "openrouter/acme/flash max"), [
+                                    "openrouter/acme/flash max",
+                                    'acme"dev/flash low',
+                                    'acme/flash"preview low'), [
             ("ses_acme", {"providerID": "opencode", "id": "glm-5.3-flash-free", "variant": "high"}),
             ("ses_acme", {"providerID": "mimo", "id": "mimo-v2.6-pro", "variant": "none"}),
-            ("ses_acme", {"providerID": "openrouter", "id": "acme/flash", "variant": "max"})])
+            ("ses_acme", {"providerID": "openrouter", "id": "acme/flash", "variant": "max"}),
+            ("ses_acme", {"providerID": 'acme"dev', "id": "flash", "variant": "low"}),
+            ("ses_acme", {"providerID": "acme", "id": 'flash"preview', "variant": "low"})])
 
     def test_any_other_text_switches_nothing(self):
         self.assertEqual(self.drive("", "glm-5.3-flash-free high", "opencode/glm-5.3-flash-free",
-                                    "opencode/glm-5.3-flash-free high now"), [])
+                                    "opencode/glm-5.3-flash-free high now",
+                                    'acme "dev"/flash low', 'acme/flash "preview" low'), [])
 
     def test_a_refused_switch_says_nothing(self):
         self.assertEqual(len(self.drive("opencode/glm-5.3-flash-free high", refuse=True)), 1)

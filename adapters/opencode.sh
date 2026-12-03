@@ -39,7 +39,7 @@
 #                     $AGENTKIT_PROVIDER names the providers a call is about, by OpenCode's own
 #                     ids (config.provider_env); none named is any provider with a login
 #                     $AGENTKIT_ACCOUNT names one of the provider's `accounts`: `login`, `logout`,
-#                     `auth`, `forget`, `usage` and `models` act in its own
+#                     `auth`, `forget`, `usage`, `models`, `run` and `interactive` act in its own
 #                     `opencode-<account>.db` (`--standalone`), and every other verb refuses it
 set -uo pipefail
 PROVIDERS=${AGENTKIT_PROVIDER:-}
@@ -53,27 +53,84 @@ PROVIDERS=${AGENTKIT_PROVIDER:-}
 # `auth list` shows env keys as type `env` beside stored `credential`; `opencode api ...` without
 # `--standalone` starts the shared service on that database for every caller after; and a DB
 # created while the data folder holds legacy `auth.json` is given that file's login as a stored
-# credential, leaving the file in place.  So named-account calls export `OPENCODE_DB` and run
-# `--standalone`, only stored `credential` connections count, bad names and a data folder holding
-# `auth.json` are refused before OpenCode runs, and other verbs refuse an account until later tasks.
+# credential, leaving the file in place.  Review of a first attempt, 1 Dec 2026, found a named
+# launch with nothing stored sending the usual login's key from the shared config.  So
+# named-account calls export `OPENCODE_DB` and run `--standalone`, only stored `credential`
+# connections (`auth list`) whose exported login (`auth export`) is active and non-blank count,
+# `run` and `interactive` refuse before anything starts when the account's database stores no
+# login for the model's provider, bad names and a data folder holding `auth.json` are refused
+# before OpenCode runs, and every other verb refuses an account.
+# Encode $1 as a JSON string literal in pure bash so `usage` and `turn_variants` stay valid JSON with no PATH.
+json_str() {
+  local LC_ALL=C s=${1:-}
+  case "$s" in *\\*|*'"'*|*[$'\001'-$'\037']*)
+    local out="" i c h
+    for ((i = 0; i < ${#s}; i++)); do
+      c=${s:i:1}
+      case "$c" in
+        \\) out+='\\' ;;
+        '"') out+='\"' ;;
+        $'\b') out+='\b' ;;
+        $'\f') out+='\f' ;;
+        $'\n') out+='\n' ;;
+        $'\r') out+='\r' ;;
+        $'\t') out+='\t' ;;
+        [$'\001'-$'\037']) printf -v h '\\u%04x' "'$c"; out+=$h ;;
+        *) out+=$c ;;
+      esac
+    done
+    s=$out ;;
+  esac
+  printf '"%s"' "$s"
+}
 refuse() {
-  [ "${1:-}" = usage ] && { printf '{"provider":"%s","meters":[],"error":"unknown: %s"}\n' "${PROVIDERS%% *}" "$2"; exit 0; }
+  [ "${1:-}" = usage ] && { printf '{"provider":%s,"meters":[],"error":%s}\n' "$(json_str "${PROVIDERS%% *}")" "$(json_str "unknown: $2")"; exit 0; }
   echo "$2" >&2; exit 1
 }
-DATADIR="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
+plain_path() {
+  local LC_ALL=C
+  case "$1" in /*) ;; *) return 1 ;; esac
+  case "$1/" in */./*|*/../*|*[![:print:]]*) return 1 ;; esac
+}
+DATA_BASE=${XDG_DATA_HOME:-${HOME:+$HOME/.local/share}}
+DATADIR="$DATA_BASE/opencode"
 ACCOUNT=${AGENTKIT_ACCOUNT:-}
 if [ -n "$ACCOUNT" ]; then
   case "$ACCOUNT" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*)
     refuse "${1:-}" "opencode: account name refused; only letters, digits, _ and - are allowed" ;; esac
-  [ -e "$DATADIR/auth.json" ] && refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"
+  # A named OpenCode account (owner, 19 Nov 2026: "Obvisouly the account should switch if another
+  # has usage remaining. This should happen as fast as possible."; 26 Nov 2026: "All should work
+  # the same way with ak."; 30 Nov 2026: "Build it") requires adapter and OpenCode to agree on
+  # the data folder.  Read from OpenCode 2.4.3's own code, 2 Dec 2026: its data folder is
+  # `path.join(XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "opencode")` and its
+  # database `path.resolve(<data folder>, OPENCODE_DB)` -- lexical joins where `..` after a
+  # symlink collapses while the shell follows the symlink first, and relative paths follow cwd.
+  # Five rounds of review of the named OpenCode login task, 2 Dec 2026, found them apart on
+  # relative paths, symlink+`..`, and resolving dropped trailing CR/LF (risking reading one DB's
+  # login while running on another's, importing legacy auth.json, replacing a session with an
+  # older copy, or `forget` deleting another account's DB).  ak's lesson: refuse an input nobody
+  # uses plainly, never re-creating another system's semantics (each resolution tried differed
+  # from OpenCode's on some input); where plain, use the folder as written without resolving it.
+  plain_path "$DATA_BASE" || refuse "${1:-}" "opencode: account $ACCOUNT refused; OpenCode's data folder must be a plain absolute path (no . or .. components, printable ASCII only)"
+  no_legacy_auth() { [ ! -e "$DATADIR/auth.json" ] || refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"; }
   case "${1:-}" in
-    login|logout|auth|forget|usage|models) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
-    *) refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage and models take an account" ;;
+    run) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
+    login|logout|auth|forget|usage|models|interactive) no_legacy_auth "${1:-}"; export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
+    *) no_legacy_auth "${1:-}"; refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage, models, run and interactive take an account" ;;
   esac
+else
+  # A seat on a named account runs with OPENCODE_DB in its environment, and every command it
+  # starts inherits it; for the usual login, drop any inherited OPENCODE_DB so OpenCode reads its
+  # default database rather than an account's ("Build it", owner, 30 Nov 2026; "Obvisouly the
+  # account should switch if another has usage remaining. This should happen as fast as
+  # possible.", 19 Nov 2026; "All should work the same way with ak.", 26 Nov 2026).
+  unset OPENCODE_DB
 fi
 # bash's `command -v` and `type -P` fall back to a non-executable file on PATH when none can run
 program() { [ -x "$(type -P "$1")" ]; }
-program opencode || PATH="$HOME/.opencode/bin${PATH:+:$PATH}"   # its installer puts it here: the fallback when PATH has no answer
+# Its installer puts it here: append as a fallback only when PATH has no executable opencode
+# (after `cd` into the workspace for `run`, so relative PATH entries resolve there first).
+fallback_opencode() { program opencode || [ -z "${HOME:-}" ] || export PATH="${PATH:+$PATH:}$HOME/.opencode/bin"; }
 export OPENCODE_DISABLE_AUTOUPDATE=1   # `ak update` owns that; nothing mid-run moves
 # No project's opencode.json reaches a turn: the global one is the only config, which is where
 # agentkit/harness/opencode.py reads how MiMo is paid, and a workspace can never move it.  The
@@ -93,6 +150,7 @@ unset OPENCODE_CONFIG_CONTENT
 CFGDIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
 CFG="$CFGDIR/opencode.json"
 cmd=${1:-}; shift 2>/dev/null || true
+[ "$cmd" = run ] || fallback_opencode
 
 # One of the background service's lists, $1, each entry cut to the fields jq $2 reads, so
 # settings, keys among them, never leave jq.  Lists asked at once while it starts can fail, so
@@ -133,24 +191,36 @@ have_key() {
 # `--standalone` is load-bearing: without it the call waits on the shared background service
 # instead of answering.  The list names every provider with a saved login, one
 # `"id": "<provider>"` each (2.0.24).  Matched as text for the usual login, since a saved login
-# is a yes even where jq is missing; for a named account, only a `credential` connection stored
-# in its database counts (never an `env` connection), returning 2 when `auth list` or jq cannot
-# answer.
-# Requested provider ids (or "yes" for any when none given) with a `credential` connection stored
-# in `$OPENCODE_DB` (never `env`); 2 when `auth list` or jq cannot answer (direct pipe keeps NULs).
+# is a yes even where jq is missing; for a named account, both `auth list` and `auth export`
+# must agree because OpenCode 2.4.3 lists a `credential` connection even for an empty or
+# inactive stored key while still exporting active keys for custom providers that were removed,
+# returning 2 when either command or jq cannot answer.
+# Requested provider ids (or "yes" for any when none given) with a stored `credential`
+# connection in `auth list` and an active usable row in `auth export` for `$OPENCODE_DB`
+# (never `env`, blank keys, inactive rows, or removed providers); 2 on read error (direct pipes keep NULs).
 stored_providers() {
-  program opencode && command -v jq >/dev/null || return 2
-  opencode auth list --standalone --format json 2>/dev/null | jq -rs --args '
-      if length == 1 and (.[0] | type == "array") then .[0] else error end
-      | [.[] | select(any((.connections | if type == "array" then .[] else error end); .type == "credential"))
-          | select($ARGS.positional == [] or (.id | strings | IN($ARGS.positional[]))) | .id]
+  local bin listed
+  bin=$(type -P opencode) && [ -x "$bin" ] && command -v jq >/dev/null || return 2
+  listed=$("$bin" auth list --standalone --format json 2>/dev/null | jq -crs --args '
+      if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
+      | [.[] | select(any((.connections | if type == "array" then .[] else error end); type == "object" and .type == "credential"))
+          | .id | select(type == "string" and length > 0)
+          | select($ARGS.positional == [] or IN($ARGS.positional[]))] | unique' -- "$@" 2>/dev/null) || return 2
+  [ "$listed" != "[]" ] || return 0
+  "$bin" auth export --standalone 2>/dev/null | jq -rs --argjson listed "$listed" --args '
+      if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
+      | [.[] | select(.active == true and (.value | type == "object")
+          and ((.value.type == "key" and (.value.key | type == "string") and (.value.key | test("[^[:space:]\ufeff]")))
+               or (.value.type != "key" and (.value.type | type == "string") and (.value.type | test("[^[:space:]\ufeff]"))))
+          and (.integrationID | type == "string" and IN($listed[])))
+        | .integrationID]
       | if $ARGS.positional == [] then (if length > 0 then "yes" else empty end) else unique[] end' -- "$@" 2>/dev/null || return 2
 }
 
 store_key() {
   if [ -n "$ACCOUNT" ]; then
-    local got; got=$(stored_providers ${1:+"$1"}) || return 2
-    [ -n "$got" ]; return
+    local got; got=$(stored_providers ${1:+"$1"} && printf x) || return 2
+    [ "$got" != x ]; return
   fi
   listed=$(program opencode \
     && opencode auth list --standalone --format json 2>/dev/null) || listed=""
@@ -164,8 +234,9 @@ stored_key() {
   program opencode && command -v jq >/dev/null || return 2
   local key
   key=$(opencode auth export --standalone 2>/dev/null | jq -ers --arg p "$1" '
-      if length == 1 and (.[0] | type == "array") then .[0] else error end
-      | [.[] | select(.integrationID == $p and .active and .value.type == "key" and (.value.key | strings | test("[^[:space:]]"))) | .value.key][0] // ""
+      if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
+      | [.[] | select(.integrationID == $p and .active == true and (.value | type == "object")
+          and .value.type == "key" and (.value.key | type == "string") and (.value.key | test("[^[:space:]\ufeff]"))) | .value.key][0] // ""
       | if test("[\u0000\r\n]") then error("bad key") else . end' 2>/dev/null) || return 2
   [ -n "$key" ] || return 1; printf '%s' "$key"
 }
@@ -216,20 +287,46 @@ logged_in() { [ -n "$ACCOUNT" ] && { store_key "${1:-}"; return; }; have_key "${
 # OpenCode reads this document only as it starts, so a seat moved to a variant defined here
 # restarts (`variants`), and one moved to any other switches in place.
 turn_variants() {  # <model>: the document defining its variants for this turn
-  p=${1%%/*} m=${1#*/} v='"none":{}'
+  local p=${1%%/*} m=${1#*/} v='"none":{}'
   [ "$p" = mimo ] && v='"none":{"extraBody":{"thinking":{"type":"disabled"}}},"high":{"extraBody":{"thinking":{"type":"enabled"}}}'
-  printf '{"provider":{"%s":{"models":{"%s":{"variants":{%s}}}}}}' "$p" "${m%%#*}" "$v"
+  printf '{"provider":{%s:{"models":{%s:{"variants":{%s}}}}}}' "$(json_str "$p")" "$(json_str "${m%%#*}")" "$v"
+}
+
+CARRY_PY='import sys; sys.argv[1] or sys.exit(2); sys.path.insert(0, sys.argv[1]); from agentkit.harness.opencode import _carry_cli; raise SystemExit(_carry_cli(sys.argv[2:]))'
+repo_dir() {
+  local s=${BASH_SOURCE[0]} d t
+  while [ -L "$s" ]; do case "$s" in */*) d=${s%/*}; d=${d:-/} ;; *) d=. ;; esac; d=$(CDPATH= cd -P -- "$d" && pwd && printf x) || return 1; t=$(readlink -- "$s" && printf x) || return 1; s=${t%$'\n'x}; case "$s" in /*) ;; *) s="${d%$'\n'x}/$s" ;; esac; done
+  case "$s" in */*) d=${s%/*}; d=${d:-/} ;; *) d=. ;; esac; CDPATH= cd -P -- "$d/.." && pwd && printf x
+}
+
+# Refuse a named-account launch before anything starts unless `$OPENCODE_DB` stores an active
+# login for the model's provider (`provider/`), a blank key counting as none: without one,
+# OpenCode 2.4.3 falls back to an env var or the shared config's `apiKey` (measured 1 Dec 2026;
+# review, 1 Dec 2026).
+require_account_login() {
+  [ -n "$ACCOUNT" ] || return 0
+  local p="" got
+  case "${1:-}" in */*) p=${1%%/*} ;; esac
+  [ -n "$p" ] || { echo "opencode: model ${1:-} names no provider; refusing launch on $OPENCODE_DB" >&2; exit 1; }
+  [ -e "$DATADIR/$OPENCODE_DB" ] || { echo "opencode: no login for $p in $OPENCODE_DB" >&2; exit 1; }
+  got=$(stored_providers "$p" && printf x) || { echo "opencode: could not read credentials from $OPENCODE_DB" >&2; exit 1; }
+  [ "$got" != x ] || { echo "opencode: no login for $p in $OPENCODE_DB" >&2; exit 1; }
 }
 
 case "$cmd" in
 run)
   [ $# -ge 5 ] || { echo "opencode.sh run needs <model> <effort> <workspace> <prompt-file> <out-dir> [session-id]" >&2; exit 2; }
   model=$1 effort=$2 ws=$3 pf=$4 out=$5 sid=${6:-}
-  mkdir -p -- "$out" || exit 2
-  out=$(cd -- "$out" && pwd) || exit 2
+  case "$out" in ""|/*) ;; *) out="$PWD/$out" ;; esac
+  REPO=$(repo_dir) && REPO=${REPO%$'\n'x} && [ -n "$REPO" ] || { echo "opencode.sh: cannot resolve repository" >&2; exit 2; }
   [ -d "$ws" ] || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
-  program opencode || { echo "opencode.sh: opencode is not installed" >&2; exit 2; }
-  cd -- "$ws" || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
+  CDPATH= cd -- "$ws" || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
+  [ -z "$ACCOUNT" ] || no_legacy_auth
+  fallback_opencode
+  binary=$(type -P opencode) && [ -x "$binary" ] || { echo "opencode.sh: opencode is not installed" >&2; exit 2; }
+  require_account_login "$model"
+  mkdir -p -- "$out" || exit 2
+  out=$(CDPATH= cd -- "$out" && pwd && printf x) || exit 2; out=${out%$'\n'x}
   # the effort as the model's variant (turn_variants); a model already carrying one keeps it
   tagged="$model#$effort"
   case $model in *#*) tagged=$model;; esac
@@ -245,10 +342,11 @@ run)
   # filename.  `--session` continues that session; `--standalone` keeps the turn on a private
   # server rather than the shared background service.
   [ -r "$pf" ] || { echo "opencode.sh: cannot read $pf" >&2; exit 2; }
+  [ -z "$sid" ] || { rm -f -- "$out/events.jsonl" "$out/final.md" "$out/session_id" "$out/stderr.log" && python3 -I -c "$CARRY_PY" "$REPO" "$sid" "$binary"; } || exit 1
   msg="The full prompt is attached. Read it whole and follow it as your task: $pf"
   set -- run --standalone --auto --format json -m "$tagged" --title "$title"
   [ -n "$sid" ] && set -- "$@" --session "$sid"
-  opencode "$@" "$msg" --file "$pf" >"$out/events.jsonl" 2>"$out/stderr.log"
+  "$binary" "$@" "$msg" --file "$pf" >"$out/events.jsonl" 2>"$out/stderr.log"
   rc=$?
   # The turn's last message, as every other harness hands back: the text parts of the message
   # the last one belongs to, where a tool turn's earlier messages are narration between its
@@ -275,7 +373,7 @@ run)
   # the turn generated.  An export that fails leaves no line: that turn reports no tokens,
   # the way an unparsable stream does on every harness.
   if [ -n "$sid" ]; then
-    usage=$(opencode session export "$sid" --standalone 2>/dev/null | jq -c \
+    usage=$("$binary" session export "$sid" --standalone 2>/dev/null | jq -c \
         '{type: "result", sessionID: .info.id,
           usage: {input_tokens: (.info.tokens.input // 0),
                   output_tokens: ((.info.tokens.output // 0) + (.info.tokens.reasoning // 0)),
@@ -294,11 +392,12 @@ interactive)
   [ "${4:-}" = new ] && {
     echo "opencode.sh interactive: the TUI cannot be given a session id" >&2; exit 3; }
   binary=$(type -P opencode) && [ -x "$binary" ] || { echo "opencode.sh: opencode is not installed" >&2; exit 2; }
+  require_account_login "$1"
   resume=""; [ -n "${3:-}" ] && resume=$(printf -- '--session %q ' "$3")
   # idle-compact.py wraps the TUI, as every seat's, so the seat is looked at again when its
   # screen comes to rest, starts moving or opencode exits.  Headless `ak worker` runs are not
   # wrapped: they are not seats.
-  REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+  REPO=$(repo_dir) && REPO=${REPO%$'\n'x} && [ -n "$REPO" ] || { echo "opencode.sh: cannot resolve repository" >&2; exit 2; }
   # The orchestrator rulebook this launch is handed.  OpenCode 2.0.13 takes no --model, --agent
   # or instructions flag on its TUI: new sessions open on the build agent and the last-used
   # model.  All three are pinned per launch instead, as one layered config document in
@@ -323,12 +422,6 @@ interactive)
       '{model: $model, agents: {build: {model: $model, system: .}}, plugins: [$plugin]} + $more' <"$rb") || {
     echo "opencode.sh interactive: no rulebook for this seat" >&2; exit 2; }
   rules=$(printf 'OPENCODE_CONFIG_CONTENT=%q ' "$content")
-  # The seat's first message, when its launch carries one, goes in as the TUI's `--prompt`:
-  # sent once the conversation has loaded, never typed into a TUI still loading it.
-  # Joined by `=`, so a message starting with `-` is still its value; in single quotes, not
-  # %q: shlex.split, which `ak orch` parses this line with, reads no $'...'.
-  sq="'"; first=""; [ -z "${AGENTKIT_FIRST_PROMPT:-}" ] ||
-    first=" --prompt='${AGENTKIT_FIRST_PROMPT//$sq/$sq\\$sq$sq}'"
   # Keep OpenCode's TUI from drawing its `Free limit reached` upsell dialog (2.4.2, 26 Nov
   # 2026): when a turn hits the free limit with an empty composer it opens over the session
   # with `subscribe` selected, standing above the last 15 rows ak reads so no screen rule can
@@ -394,9 +487,14 @@ interactive)
       rm -f -- "$tmp" 2>/dev/null || true
     fi
   done
-  # The pane does not inherit the adapter's fallback PATH.
-  printf 'python3 %q --harness opencode -- env OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto%s\n' \
-      "$REPO/tools/idle-compact.py" "$OWN_RULES_OFF" "$rules" "'${binary//$sq/$sq\\$sq$sq}'" "$resume" "$first" ;;
+  # The pane does not inherit the adapter's fallback PATH, and may inherit another account's OPENCODE_DB.
+  sq="'"; carry=""
+  [ -z "${3:-}" ] || carry=$(printf "python3 -I -c '%s' %s %s %s -- " "$CARRY_PY" \
+      "'${REPO//$sq/$sq\\$sq$sq}'" "'${3//$sq/$sq\\$sq$sq}'" "'${binary//$sq/$sq\\$sq$sq}'")
+  db_env="-u OPENCODE_DB"
+  [ -n "$ACCOUNT" ] && db_env="OPENCODE_DB=$OPENCODE_DB"
+  printf 'env %s %spython3 %q --harness opencode -- env OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto\n' \
+      "$db_env" "$carry" "$REPO/tools/idle-compact.py" "$OWN_RULES_OFF" "$rules" "'${binary//$sq/$sq\\$sq$sq}'" "$resume" ;;
 variants)
   [ $# -ge 1 ] || { echo "opencode.sh variants needs <model>" >&2; exit 2; }
   turn_variants "$1"; echo ;;
@@ -417,18 +515,18 @@ usage)
     else
       logged_in "$p"; rc=$?
       if [ "$rc" -eq 0 ]; then
-        printf '{"provider":"%s","meters":[],"error":null,"none":"no meter: OpenCode reads none for %s"}\n' "$p" "$p"; exit 0
+        printf '{"provider":%s,"meters":[],"error":null,"none":%s}\n' "$(json_str "$p")" "$(json_str "no meter: OpenCode reads none for $p")"; exit 0
       elif [ -n "$ACCOUNT" ]; then
         [ "$rc" -eq 2 ] && why="unknown: could not read credentials from $OPENCODE_DB" || why="unknown: no login for $p in $OPENCODE_DB"
       else why="unknown: no login for $p; run opencode auth login $p"; fi
     fi
-    printf '{"provider":"%s","meters":[],"error":"%s"}\n' "$p" "$why"; exit 0
+    printf '{"provider":%s,"meters":[],"error":%s}\n' "$(json_str "$p")" "$(json_str "$why")"; exit 0
   fi
   if [ -n "$ACCOUNT" ]; then
     key=$(stored_key mimo); rc=$?
     if [ "$rc" -ne 0 ]; then
       [ "$rc" -eq 2 ] && why="could not read credentials from $OPENCODE_DB" || why="no login for mimo in $OPENCODE_DB"
-      printf '{"provider":"mimo","meters":[],"error":"unknown: %s"}\n' "$why"; exit 0
+      printf '{"provider":"mimo","meters":[],"error":%s}\n' "$(json_str "unknown: $why")"; exit 0
     fi
   else
   have_key mimo; rc=$?
@@ -497,13 +595,27 @@ usage)
   }
   # plan_probe <header>: the console's two calls with that header, each via a fresh pipe so
   # nothing of the key lands on disk or in curl's argv and the second call still reads it
-  # (named accounts pass `-q` first so `.curlrc` cannot persist the key; usual login keeps `.curlrc`).
+  # (named accounts pass `-q` first so `.curlrc` cannot persist the key; usual login keeps `.curlrc`
+  # for settings such as proxies while overriding verbose/trace and, where curl supports it,
+  # `--libcurl` diagnostics).
   # Prints one line: `meters <json>` when both answers parse, else `expired`,
   # `unreachable`, `http <code> <call>` or `nometers`.  Nothing of the
   # credentials is ever printed, only the outcome.  The detail call runs only
   # when the usage call answered 200: one credential, one verdict.
   plan_probe() {
-    uresp=$(curl ${ACCOUNT:+-q} -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/usage" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    local flags=(-q) probe_out rc
+    [ -n "$ACCOUNT" ] || flags=(--no-verbose --libcurl /dev/null)
+    probe_call() {
+      probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null)
+      rc=$?
+      if [ "$rc" -eq 2 ] && [ "${flags[1]:-}" = --libcurl ] \
+          && ! curl -q --libcurl /dev/null --version >/dev/null 2>&1; then
+        flags=(--no-verbose)
+        probe_out=$(curl "${flags[@]}" -s -m 8 -w $'\n%{http_code}' "$1" -H @<(printf '%s\n' "$2") 2>/dev/null) || true
+      fi
+    }
+    probe_call "$API/tokenPlan/usage" "$1"
+    uresp=$probe_out
     ucode=${uresp##*$'\n'}; ubody=${uresp%$'\n'*}
     case "$ucode" in
       200) ;;
@@ -511,7 +623,8 @@ usage)
       401|403) printf 'expired\n'; return 0 ;;
       *) printf 'http %s usage\n' "$ucode"; return 0 ;;
     esac
-    dresp=$(curl ${ACCOUNT:+-q} -s -m 8 -w $'\n%{http_code}' "$API/tokenPlan/detail" -H @<(printf '%s\n' "$1") 2>/dev/null || true)
+    probe_call "$API/tokenPlan/detail" "$1"
+    dresp=$probe_out
     dcode=${dresp##*$'\n'}; dbody=${dresp%$'\n'*}
     [ "$dcode" = 200 ] || { printf 'http %s detail\n' "${dcode:-000}"; return 0; }
     meters=$(tokenplan_meters "$ubody" "$dbody")
@@ -824,7 +937,7 @@ models)
            (if .providerID == "mimo" then ""
             else [.variants[]?.id] | if length == 0 then "none" else join(" ") end end)]
         | join("\t")') && [ -n "$listed" ] || exit 1
-  REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+  REPO=$(repo_dir) && REPO=${REPO%$'\n'x} && [ -n "$REPO" ] || { echo "opencode.sh: cannot resolve repository" >&2; exit 2; }
   IFS=$'\n'; set -f   # one argument a line
   python3 "$REPO/tools/catalog.py" opencode $listed ;;
 providers)

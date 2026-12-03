@@ -5,7 +5,9 @@ running tick takes the askings before each pass after seat health and passes ove
 asked for.  Black-box: the program `AK_BIN` names runs from outside through
 tests/fixtures/akbin.py, a Claude Code seat built as
 tests/test_key_a_later_look_dismisses_the_limit_menu.py builds its seat beside a real `ak watch`
-held at `gh api user` by a fake `gh` waiting for a file.
+held at `gh api user` by a fake `gh` waiting for a file.  The whole file runs in one box
+(`rerun_boxed`), so any detached tick a look starts sweeps only this box's /tmp and reaches no
+host browser.
 """
 
 import json
@@ -17,12 +19,12 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import REAL_TMUX, boxable
+from fixtures.akbin import BOXED, REAL_TMUX, rerun_boxed
 from test_key_a_later_look_dismisses_the_limit_menu import ENDED
 from test_key_a_limit_menu_is_dismissed import CONVERSATION, FINE, MENU, REFUSED, LimitSeat
 
 
-@unittest.skipUnless(REAL_TMUX and boxable(), "no tmux or bwrap to box a tick here")
+@unittest.skipUnless(BOXED and REAL_TMUX, "no tmux, or no bwrap able to box the test here")
 class ATickPassesOverASeatAskedFor(LimitSeat, unittest.TestCase):
     def held_tick(self):
         """Seat acme on `default`, both logins with room, beside a live tick held at `gh api user`."""
@@ -49,7 +51,7 @@ class ATickPassesOverASeatAskedFor(LimitSeat, unittest.TestCase):
             "else\n"
             '  printf \'{"items": []}\\n\'\n'
             "fi\n"))
-        proc = self.home.spawn("watch", boxed=True, env={"AK_HOST_READINGS": json.dumps(FINE)})
+        proc = self.home.spawn("watch", env={"AK_HOST_READINGS": json.dumps(FINE)})
         deadline = time.monotonic() + 60
         while not waiting.exists():
             if proc.poll() is not None:
@@ -101,4 +103,5 @@ class ATickPassesOverASeatAskedFor(LimitSeat, unittest.TestCase):
 
 
 if __name__ == "__main__":
+    rerun_boxed()
     unittest.main()

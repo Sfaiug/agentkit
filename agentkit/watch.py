@@ -31,6 +31,7 @@ import base64
 import codecs
 import fcntl
 import io
+import itertools
 import json
 import math
 import mmap
@@ -3284,9 +3285,25 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
                     and (found.get("state") != "at_prompt" or not found.get("authority"))):
                 return
             line, outcome, _ = _turn_failure(looked_harness, name, looked_pane, recorded=said)
+            if outcome not in (SPENT, LIMITED):
+                return
             refused = seat_read(name).get("usage_refusal")
-            ask_pass = outcome in (SPENT, LIMITED) and not (
-                isinstance(refused, dict) and refused.get("line") == line and refused.get("handled"))
+            # A provider refuses every spent login in the same words where it names no time, so
+            # the handled line holds the look back only while no prompt has gone in after its
+            # `at`; the pass it asks for (`seat_account`) decides.  Measured on the installed ak,
+            # 1 Dec 2026, a real 0.172.0 seat on three logins, a loopback server refusing the
+            # first two in the same words: the seat moved to the second, ak typed the continue
+            # line (stamped as a prompt), the second login refused it, and the look read the
+            # refusal and asked nothing (a tick ran only because the harness then drew its limit
+            # chooser and the look that put it away started one; without that, cron's next tick,
+            # up to three minutes later).  The owner, 19 Nov 2026: "Obvisouly the account should
+            # switch if another has usage remaining. This should happen as fast as possible.";
+            # of every harness, 26 Nov 2026: "All should work the same way with ak."
+            handled = (isinstance(refused, dict) and refused.get("line") == line
+                       and refused.get("handled"))
+            handled_at = _stamp(refused.get("at")) if handled else None
+            ask_pass = not handled or (
+                handled_at is not None and prompted_at(name) > max(handled_at, 0))
 
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
                             on_look=check_refusal if harness and not failed and not asked else None,
@@ -5967,6 +5984,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     A closed pane is never a request to start a turn. Report a relaunch out of a usage
     wait as "relaunched": its replacement pane can still be drawing when the wait clears.
     Report a prompt sent in place as "continued" so health reads the screen after Enter.
+    Report a screen redrawn under the decision as "redrawn" so `settle_account` looks again.
     """
     name = session["name"]
     record = config.session_records().get(name)
@@ -6105,7 +6123,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             log(f"would move {name} to {moves[0]}")
             return True
         target = next((a for a in moves
-                       if orch.harness_plugin(harness).seat_auth(a)[0] is True), None)
+                       if orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
         if target is None:
             return False
 
@@ -6217,7 +6235,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     order = sorted(orch.account_order(cfg, model, eligible, home),
                    key=lambda a: (not window(a), a != current))
     target = next((a for a in order if a == current
-                   or orch.harness_plugin(harness).seat_auth(a)[0] is True), None)
+                   or orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
 
     def said(text):
         # The words and whose they are: a harness may keep redrawing a box's shading, while a
@@ -6231,9 +6249,22 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 and isinstance(began, (int, float)) and began > waiting["since"])
     with state_lock():
         # Slow meters must not undo a stop, rename, manual open or another launch.
+        # `orch.stamp` writes only sighting dates (`orch.STAMP_KEYS`) that no decision here reads;
+        # a tick's stamp landing between the read above and this lock used to make a failed turn's
+        # look give up with nothing recorded.  Measured on installed ak 97c87422a, 2 Dec 2026 (a
+        # real seat on two logins, a loopback server refusing both, every look's reads logged):
+        # 2 of 62 runs left the second login's refusal to a tick (parked 80 s after the prompt),
+        # the stamp landed within 30 ms of the second refusal's decision in 7 of 8 logged runs,
+        # and a stamp written between the read and the lock left it unhandled in 3 of 3 runs.  The
+        # owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
+        # This should happen as fast as possible."; of every harness, 26 Nov 2026: "All should
+        # work the same way with ak."
         current_seat = orch.find(name)
         current_live = seat_read(name)
-        if (seat_closed_by_owner(name) or config.session_records().get(name) != record
+        if (seat_closed_by_owner(name)
+                or not (current_record := config.session_records().get(name))
+                or {k: v for k, v in current_record.items() if k not in orch.STAMP_KEYS}
+                != {k: v for k, v in record.items() if k not in orch.STAMP_KEYS}
                 or current_live.get("opened_at") != live.get("opened_at")
                 or current_live.get("usage_wait") != waiting
                 or not moved_failed(current_live.get("midturn"), recorded)
@@ -6246,7 +6277,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 seat_write(name, usage_wait=None, usage_refusal=observed or None)
             return True       # a move to another account waits for that turn's end
         if said(pane_text(current_seat)) != said(pane):
-            return True       # nor typing
+            return "redrawn"  # nor typing
         parks = refusal and not waiting and not spent(current)
         if parks:
             # The host may have slept through the deadline. Never replace that old
@@ -6425,13 +6456,37 @@ def dismiss(session, harness):
 
 
 def settle_account(cfg, session, log, records=None):
-    """`seat_account` on a fresh look at that seat: an older look may still say it is asking."""
+    """`seat_account` on a fresh look at that seat: an older look may still say it is asking.
+
+    Where a pass stops for a screen redrawn under it (`"redrawn"`), capture and look again until
+    a pass answers otherwise or `RECORD_WAIT` has passed since its first pass.  A harness may
+    leave `working` and fire its failed-turn hook before drawing the refusal: measured on
+    3 Dec 2026 in a sealed box with no tick (ak ba64bafd2, real 2.4.3 harness, loopback
+    provider refusing the usual login's key, second login with room), the harness saved the refusal
+    at P+0.15 s, fired StopFailure at P+0.17 s, and drew it after.  Compiled modules captured
+    before the draw and hit "nor typing" with nothing recorded in 5 of 5 runs (the seat stood on
+    the spent login for the 30 to 90 s watched); uncompiled captured after and moved at P+2.2 to
+    3.2 s in 3 of 3 runs; looking again on the redrawn screen parked at P+1.6 s, moved at
+    P+2.8 s, and answered on the second login at P+4.9 s.  The owner, 19 Nov 2026: "Obvisouly
+    the account should switch if another has usage remaining. This should happen as fast as
+    possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
+    """
     harness, provider = seat_model(cfg, session["name"])
-    dismiss(session, harness)
-    with announcing(session["name"]):
-        pane = pane_text(session)
-        look_at(session, cfg=cfg, pane=pane)
-    return seat_account(cfg, session, harness, provider, pane, False, log, records)
+    until, first = time.monotonic() + RECORD_WAIT, True
+    while True:
+        dismiss(session, harness)
+        with announcing(session["name"]):
+            pane = pane_text(session)
+            look_at(session, cfg=cfg, pane=pane)
+        answer = seat_account(cfg, session, harness, provider, pane, False, log, records)
+        if answer != "redrawn" or (left := until - time.monotonic()) <= 0:
+            return answer
+        if first:
+            first = False
+            continue
+        time.sleep(min(0.05, left))
+        if time.monotonic() >= until:
+            return answer
 
 
 def usage_waits(cfg, state, log):
@@ -7782,32 +7837,49 @@ def resume_waiting_login(dry_run=False, log=print, now=None):
 
 
 def _continue_with(cfg, providers, state, own, *roles):
-    """(role, lists) run `state` may resume on, in turn: its own (None, {}), then each of
-    `roles` alone, once in the run's life, rebound to the continue-with marks of the seat it was
-    launched from, or of [defaults] for a run of none, as they stand now, less the role's own
-    (`own`) and any the config no longer offers.  The other role's list is written as its own,
-    so reviewers that followed the builders stay those they were.  A role none of whose own a
-    launch would staff it from (`staffing.pair_refusal`'s rule: off, barred, gone, or none
-    marked, as reviewers of a run reviewing nothing) waits on no usage, so has nothing to
-    continue from; a seat with no record, or one that will not read, nothing to continue with."""
-    yield None, {}
-    if state.get("job_id"):
-        return  # its job holds its task for usage (job.py) and settles its run, as ever
-    continued = state.get("continued") or []
-    try:
-        seat = transitions.launched_session(state)
-        held = (config.load_session(cfg, seat, required=False) or {}) if seat else cfg["defaults"]
-    except config.Error:
-        return
+    """(lists, why) run `state` may resume on, in turn: every pick of each of `roles` on its main
+    marks or on its fallback, all on their main first.  A role it continued (`continued`) has the
+    marks it left as its main and its own (`own`) as its fallback; any other its own, and the
+    continue-with marks of the seat it was launched from, or of [defaults] for a run of none, as
+    they stand now, less its own and any the config no longer offers.  The lists hold both roles,
+    one not rebound as its own, so reviewers that followed the builders stay those they were;
+    its own on every role are ({}, None).  A role none of whose own a launch would staff it from
+    (`staffing.pair_refusal`'s rule: off, barred, gone, or none marked, as reviewers of a run
+    reviewing nothing) waits on no usage, so has nothing to continue from; a seat with no record,
+    or one that will not read, nothing to continue with."""
+    continued, table = state.get("continued") or {}, {}
+    if not state.get("job_id"):  # its job holds its task for usage (job.py) and settles its run
+        try:
+            seat = transitions.launched_session(state)
+            held = config.load_session(cfg, seat, required=False) if seat else cfg["defaults"]
+            table = (held or {}).get("continue_with") or {}
+        except config.Error:
+            pass
     offered = config.offered(cfg)
-    table = held.get("continue_with") or {}
+    choices = []    # each role's (marks, what `continued` then keeps of it, why), main first
     for role in roles:
+        stays = (own[role], continued.get(role), None)
+        if role in continued:
+            left = continued[role]
+            choices.append([(left, None, f"{role} go back to {', '.join(left)}: one of them can "
+                                         "run again"), stays])
+            continue
         marks = [name for name in table.get(role, ()) if name in offered and name not in own[role]]
         waits = any(name in offered and not usage.unready(cfg, name, providers)
                     and not (role == "reviewers" and staffing.barred_reviewer(cfg, name))
                     for name in own[role])
-        if waits and marks and role not in continued:
-            yield role, {**own, role: marks, "continued": [*continued, role]}
+        choices.append([stays])
+        if waits and marks:
+            choices[-1].append((marks, own[role], f"{role} continue with {', '.join(marks)}: "
+                                                  f"none of {', '.join(own[role])} can run now"))
+    for picked in itertools.product(*choices):
+        why = "; ".join(said for _, _, said in picked if said)
+        if not why:
+            yield {}, None
+            continue
+        kept = {**continued, **{role: left for role, (_, left, _) in zip(roles, picked)}}
+        yield {**own, **{role: marks for role, (marks, _, _) in zip(roles, picked)},
+               "continued": {role: left for role, left in kept.items() if left}}, why
 
 
 def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=print,
@@ -7819,7 +7891,8 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
     WARN, however dry every provider is; a run whose worktree still exists is resumed
     when the resume's own pick finds a worker that can execute again, or, off a dead
     reviewer, when an eligible reviewer can review again -- where none of its own can, on its
-    role's continue-with marks where one of those can (`_continue_with`).  The resume is the
+    roles' continue-with marks where those can, and before anything else on the marks its
+    continued roles left where those can (`_continue_with`).  The resume is the
     one the command runs (`ak run resume <id> --bg`, detached, never waited on), handing over
     to that worker when the saved executor is still dry.  One log line per resume:
     `resumed <id>: <provider> window refilled`.  Retry metadata goes on disk before
@@ -7899,7 +7972,7 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
                             and 0 <= now - last < transitions.ERROR_RETRY_CAP):
                         continue  # re-resumed within the hour: a dead reviewer gets an
                         # hour like an error, not a reviewer turn every ten minutes
-                    for role, moved in _continue_with(cfg, providers, state, own, "reviewers"):
+                    for moved, why in _continue_with(cfg, providers, state, own, "reviewers"):
                         reviewers = staffing.reviewable_models(
                             cfg, providers, {**own, **moved}["reviewers"], now, executor=saved,
                             writers=staffing.review_writers(state))
@@ -7908,37 +7981,41 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
                     else:
                         continue
                     chosen, reviewer = saved, None
-                    why = f"reviewer {reviewers[0][0]} eligible again"
+                    why = why or f"reviewer {reviewers[0][0]} eligible again"
                 else:
-                    backoff = staffing.refusal_backoff(state, now)
-                    for role, moved in _continue_with(cfg, providers, state, own,
+                    backoff, refused = staffing.refusal_backoff(state, now), None
+                    for moved, why in _continue_with(cfg, providers, state, own,
                                                      "workers", "reviewers"):
+                        # a saved builder the rebound builders leave out is none to keep
+                        rebound = moved.get("workers", own["workers"]) != own["workers"]
+                        skipped.clear()     # the log names what the pick resuming it left out
                         try:
-                            # a saved builder the rebound builders leave out is none to keep
                             chosen, reviewer = staffing.resume_models(
                                 cfg, providers, {**state, **moved}, skipped.append,
-                                workers=workers,
-                                skip=(*backoff, saved) if role == "workers" else backoff)
+                                workers=workers, skip=(*backoff, saved) if rebound else backoff)
                             break
                         except turns.QuotaDry:
                             pass
+                        except config.Error as exc:
+                            refused = refused or exc  # said only where no pair can run
                     else:
+                        if refused:
+                            raise refused
                         continue
-                    why = f"{config.model(cfg, chosen)['provider']} window refilled"
-                if role:
-                    why = (f"{role} continue with {', '.join(moved[role])}: none of "
-                           f"{', '.join(own[role])} can run now")
+                    why = why or f"{config.model(cfg, chosen)['provider']} window refilled"
                 if dry_run:
                     log(f"would resume {run_dir.name}: {why}")
                     continue
                 for line in skipped:
                     _note_run(run_dir, line)
-                if role:
+                if moved:
                     # The owner, 1 Dec 2026, of the model marks of every role: "I want the
                     # following main models, but if out of usage, then continue with the
-                    # following model/s".  Rebound here alone, so every later pick reads the
-                    # run's one list as ever: it stays on them to its end, and a later wait
-                    # waits on them as on its own.
+                    # following model/s"; 3 Dec 2026: "when the main model comes back, then the
+                    # system should switch automatically back from the fallback model".
+                    # Rebound here alone, so every later pick reads the run's one list as ever:
+                    # it stays on them while it runs, and a later wait goes back to the marks
+                    # `continued` keeps before anything else, once one of them can run.
                     _note_run(run_dir, why)
                     state.update(moved)
                 if chosen != saved:

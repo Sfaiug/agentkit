@@ -190,9 +190,11 @@ def attempt_dirs(round_dir, name):
 
 
 def call_dirs(out):
-    """`out` and any `-retry*` siblings beside it, `out` first and retries sorted."""
+    """`out` and any `-retry<n>` siblings beside it, in the order they ran."""
     out = Path(out)
-    return [out, *sorted(_prefixed_dirs(out.parent, f"{out.name}-retry"))]
+    # `-retry10` ran after `-retry9`: a longer call number is a later call
+    return [out, *sorted(_prefixed_dirs(out.parent, f"{out.name}-retry"),
+                         key=lambda path: (len(path.name), path.name))]
 
 
 def session_of(directory):
@@ -298,7 +300,7 @@ def open_worker(round_dir, name=""):
     return (name, kind, sid) if kind else (None, None, None)
 
 
-def open_review(round_dir):
+def open_review(round_dir, skip=()):
     """`(name, kind, session)` of the latest reviewer attempt, or three Nones.
 
     A review that fell back to another model writes under `reviewer-<model>`, so the
@@ -306,16 +308,19 @@ def open_review(round_dir):
     alone: a fallback cut off mid-turn would otherwise start its review over. Retries
     belong to that same attempt. Its name stays after it answers: the verdict may
     still be pending, and a finished fallback supersedes an earlier refusal.
+    Directories named in `skip` belong to an earlier review in this round and are ignored.
     """
     rd = Path(round_dir)
     if not rd.is_dir():
         return None, None, None
     best = None
-    for path in rd.glob("reviewer*"):
-        if not path.is_dir() or "-retry" in path.name:
+    for path in _prefixed_dirs(rd, "reviewer"):
+        if "-retry" in path.name or path.name in skip:
             continue
         base = role_base(path.name)
         latest = latest_turn(rd, base)
+        if latest is None or latest.name in skip:
+            continue
         try:
             mtime = latest.stat().st_mtime_ns
         except OSError:
@@ -327,6 +332,16 @@ def open_review(round_dir):
         return None, None, None
     kind, sid = open_turn(rd, best[2])
     return best[2], kind, sid
+
+
+def latest_hand_in(round_dir, names):
+    """The newest call whose hand-in file `hand_in.read` can parse, among the turns `names`
+    lists in the order they began; None where none holds one."""
+    for name in reversed(names):
+        for path in reversed(call_dirs(Path(round_dir) / name)):
+            if hand_in.read(path / hand_in.FILE, strict=True) is not None:
+                return path
+    return None
 
 
 def review_turn(round_dir, session, since=""):
@@ -875,7 +890,8 @@ def harness_said(out_dir, text, harness, failures_only=False):
     terminal = watch.terminal(harness)
     parts = [] if failures_only or handed_in or answered(text) else [text]
     for path in sorted(out_dir.glob("*")):
-        if path.name in NOT_HARNESS or path.name == ANSWER or not path.is_file():
+        if (path.name in NOT_HARNESS or path.name == ANSWER
+                or path.name.startswith(hand_in.STAGING) or not path.is_file()):
             continue
         chunk = tail(path)
         if path.suffix == ".jsonl":
@@ -981,7 +997,7 @@ def note_turn_meters(cfg, name, out_dir, account):
 
 def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit=None,
                   fresh_body=None, resume_note=None, handover=None, previous=None, findings=None,
-                  base=None, checks=None, where=lambda _checkout: ""):
+                  base=None, checks=None, where=lambda _checkout: "", carry_records=False):
     """worker.call, retried while the harness keeps dying on the provider instead of the task.
 
     Returns (code, text, session, dead): `dead` stays False -- a transient answer is resumed
@@ -991,6 +1007,10 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     not one of those retries: that id is abandoned after the first such exit, and the role
     continues in a fresh conversation (`fresh_body` when the caller has the original prompt,
     otherwise the same one). The new session id replaces the old.
+
+    A call keeps the hand-in records of the call before it on its session (`previous` before
+    the first); with `carry_records`, a listed review's (`roundloop._review`), those of the
+    newest earlier call whose hand-in file reads, whatever its session.
 
     A turn killed for emitting no event for `limit` seconds is one of those retries: nothing
     judged it, so it is retried on the same session rather than scored, with the same waits.
@@ -1065,7 +1085,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         account = usage.account(cfg, entry["provider"], model=name)[0]
         began = time.time()
         named = env if account is None else {**env, **config.account_env(account)}
-        if session and session == last_sid and last_dir is not None:
+        if last_dir is not None and (carry_records or (session and session == last_sid)):
             named = {**named, hand_in.CONTINUE: str(last_dir / hand_in.FILE)}
         try:
             with gitcall.reviewer_checkout(workspace, target, log) if role in (
@@ -1084,7 +1104,8 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
         finally:
             memory_cap_note(run_dir, log)     # however the turn ended
         note_turn_meters(cfg, name, target, account)
-        last_dir, last_sid = target, result[2] or session
+        if not carry_records or hand_in.read(target / hand_in.FILE, strict=True) is not None:
+            last_dir, last_sid = target, result[2] or session
         return result
 
     def swapped(code, killed, session):

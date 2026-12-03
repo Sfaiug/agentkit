@@ -78,7 +78,7 @@ class DeferredUsageReturn(unittest.TestCase):
                 if not continuing:
                     self.assertFalse(launch["env"].get("AGENTKIT_FIRST_PROMPT"))
                     self.assertEqual(seat.typed(), "")
-                elif harness == "muse":
+                elif harness in ("muse", "opencode"):
                     self.assertEqual(seat.lines(), [ACCOUNT_LINE])
                 else:
                     self.assertEqual(launch["env"]["AGENTKIT_FIRST_PROMPT"], ACCOUNT_LINE)

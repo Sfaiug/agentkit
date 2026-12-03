@@ -40,8 +40,14 @@ latest = ["curl", "-fsSL", "https://opencode.ai/update/api/latest/cli/npm"]
 # (agentkit/harness/opencode.py) is the seat's alone the same way.
 [launch]
 seat_env = ["OPENCODE_CONFIG_CONTENT", "AGENTKIT_OPENCODE_RECEIPT"]
-# `interactive` hands $AGENTKIT_FIRST_PROMPT to the TUI as its first prompt, fresh or resumed
-first_prompt = true
+# No `first_prompt`: measured on OpenCode 2.4.3 (3 Dec 2026, sealed box, loopback provider, dummy
+# keys), with `--session` of an answered or quota-refused session, `--prompt` is drawn in the
+# composer as a draft and nothing is sent in 25 s (without `--session`, it is sent).  End to end
+# the same day (ak #4580, real OpenCode 2.4.3, no typing, no tick): a quota-refused seat moved to
+# a second login at P+2.5 s, its session carried to that login's DB, and its continue line stood
+# unsent in the composer until P+90 s while ak read `working`.  Owner, 19 Nov 2026: "Obvisouly the
+# account should switch if another has usage remaining. This should happen as fast as possible.";
+# 26 Nov 2026: "All should work the same way with ak."  Relaunch lines are typed once empty.
 
 # The line its prompt takes to move its conversation to another model or effort, `{model}` the
 # id `interactive` runs (`orch.switch_lines`): OpenCode 2.2.4 has no typed command that takes a
@@ -231,10 +237,17 @@ quotas = ["provider.rate-limit", "provider.quota", "provider.free-limit", "rate 
 # No `terminal`: a trivial turn ends on `text`, a tool turn on `step_finish`, a refused one on
 # `error` -- there is no single terminal kind, and the error record declares itself a failure.
 
-# OpenCode keeps every login in its one opencode.db, so adapters/opencode.sh refuses a named
-# account: `+ add` offers no second subscription of a provider on it.
+# A second login on OpenCode ("Build it", owner, 30 Nov 2026; "Obvisouly the account should switch
+# if another has usage remaining. This should happen as fast as possible.", 19 Nov 2026; "All
+# should work the same way with ak.", 26 Nov 2026) lives in `opencode-<account>.db` (`OPENCODE_DB`),
+# so `+ add` offers another subscription of a provider OpenCode runs.  Measured on OpenCode 2.4.3,
+# 1 Dec 2026 (sealed box, loopback provider, dummy keys): a credential stored in the database is
+# sent ahead of an env var's key and of a config `apiKey`, while with none stored the env var's or
+# config's key is sent; review of a first attempt, 1 Dec 2026, found a named launch with nothing
+# stored sending the usual login's key from the shared config.  So adapters/opencode.sh refuses a
+# named `run` or `interactive` before anything starts unless the account's database stores a login
+# for the model's provider (a blank key counting as none).
 [auth]
-accounts = false
 title = "OpenCode"
 remedy = "paste a fresh key with `opencode auth login`"
 # The one auth failure this stack has: a wrong key and a missing key both come back 401 with

@@ -60,6 +60,11 @@ class LookRefusalAsk(unittest.TestCase):
             self.assertEqual(self.look("astra", "codex-working-pane.txt"), ({"herdr"}, 1))
             watch.seat_write("herdr", usage_refusal={"line": limit, "at": 1.0, "handled": True})
             self.assertEqual(self.look("astra", "codex-working-pane.txt"), (set(), 0))
+            config.write_latch(config.stop_path("herdr"), {"session": "herdr", "turn": 10.0, "blocks": 0})
+            for at, expected in ((9.0, ({"herdr"}, 1)), (10.0, (set(), 0)), (11.0, (set(), 0)), (None, (set(), 0))):
+                watch.seat_write("herdr", usage_refusal={"line": limit, "at": at, "handled": True})
+                self.assertEqual(self.look("astra", "codex-working-pane.txt"), expected, at)
+            config.stop_path("herdr").unlink(missing_ok=True)
             watch.seat_write("herdr", usage_refusal=None)
         with patch.object(watch, "recorded_error", return_value=""):
             self.assertEqual(self.look("astra", "codex-limit-refusal-pane.txt"), (set(), 0))

@@ -16,10 +16,12 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
@@ -54,6 +56,7 @@ case "$1 ${2:-}" in
   "api config.get") printf '%s' "${STUB_CONFIG_GET:-}" ;;
   "api --standalone") printf '%s' "${STUB_STANDALONE_CONFIG_GET:-${STUB_CONFIG_GET:-}}" ;;
   session*) cat -- "$STUB_EXPORT" ;;
+  "auth export"*) printf '%s' "${STUB_AUTH_EXPORT:-[]}" ;;
   auth*) printf '%s' "${STUB_AUTH_LIST:-[]}" ;;
   --version*) echo "opencode v9.9.9-test" ;;
   *) echo "stub opencode: $*" >&2; exit 2 ;;
@@ -86,7 +89,11 @@ EVENTS_AUTH_ERROR = """\
 
 class OpenCode(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix=".ak-test-opencode-", dir=REPO)
+        for d in (os.environ.get("TMPDIR", ""), tempfile.gettempdir(), "/tmp", "/var/tmp", str(REPO)):
+            if d.startswith("/") and len(d) < 3500 and not {".", ".."}.intersection(d.split("/")) and all(32 <= ord(c) <= 126 and c != ":" for c in d):
+                try: self.tmp = tempfile.TemporaryDirectory(prefix="ak-test-opencode-", dir=d); break
+                except OSError: pass
+        else: self.tmp = tempfile.TemporaryDirectory(prefix="ak-test-opencode-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.home = self.root / "home"
@@ -121,6 +128,7 @@ class OpenCode(unittest.TestCase):
     # and `asked-hdr`, under $HOME/fake beside the temp HOME.
     FAKE_CURL = """#!/bin/sh
 dir="$HOME/fake"
+printf '%s %s %s\\n' "${1:-}" "${2:-}" "${3:-}" >>"$dir/asked-curl-argv"
 url=""; hf=""; prev=""
 for a in "$@"; do
   case "$a" in
@@ -324,6 +332,49 @@ cat "$dir/bridge-eval"
                                       if word.startswith("OPENCODE_CONFIG_CONTENT=")).split("=", 1)[1])
             self.assertEqual((content["model"], content["provider"]), (model, defined["provider"]))
 
+    def test_variants_run_and_interactive_escape_special_provider_and_model_ids(self):
+        prompt = self.root / "prompt.md"
+        prompt.write_text("hi\n")
+        events = self.root / "events.jsonl"
+        events.write_text(EVENTS_OK)
+        off = {"none": {"extraBody": {"thinking": {"type": "disabled"}}},
+               "high": {"extraBody": {"thinking": {"type": "enabled"}}}}
+        cases = (
+            ('acme"dev', "flash", "", "high", {"none": {}}),
+            ("acme", 'flash"preview', "", "none", {"none": {}}),
+            ('acme "dev"', "flash", "", "low", {"none": {}}),
+            ("acme", 'flash "preview"', "", "low", {"none": {}}),
+            ('acme\\dev', 'flash\\"preview', "#low", "high", {"none": {}}),
+            ('acme"\t\n\x01é', 'flash"\r\x1f\\é', "", "high", {"none": {}}),
+            ("mimo", 'mimo-v2.6"pro', "", "none", off),
+        )
+        for idx, (provider, model, suffix, effort, variants) in enumerate(cases):
+            spec = f"{provider}/{model}{suffix}"
+            tagged = spec if suffix else f"{spec}#{effort}"
+            defined = {"provider": {provider: {"models": {model: {"variants": variants}}}}}
+            with self.subTest(spec=spec):
+                for extra in ({}, {"BASH_COMPAT": "4.2"}):
+                    var = subprocess.run(
+                        ["/bin/bash", ADAPTER, "variants", spec], capture_output=True, text=True,
+                        env={"HOME": "/dev/null", "PATH": "/nonexistent", "LC_ALL": "C",
+                             "AGENTKIT_ACCOUNT": "", **extra},
+                    )
+                    self.assertEqual((var.returncode, var.stderr), (0, ""))
+                    self.assertEqual(json.loads(var.stdout), defined)
+                self.argv_log.unlink(missing_ok=True)
+                run = self.adapter("run", spec, effort, str(self.root),
+                                   str(prompt), str(self.root / f"out-special-{idx}"),
+                                   env={"STUB_EVENTS": str(events), "STUB_ARGV_LOG": str(self.argv_log),
+                                        "STUB_EXPORT": str(self.root / "missing.json")})
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(Path(f"{self.argv_log}.content").read_text()), defined)
+                seat = self.adapter("interactive", spec, effort)
+                self.assertEqual(seat.returncode, 0, seat.stderr)
+                self.assertTrue(seat.stdout.isascii(), seat.stdout)
+                content = json.loads(next(word for word in shlex.split(seat.stdout)
+                                          if word.startswith("OPENCODE_CONFIG_CONTENT=")).split("=", 1)[1])
+                self.assertEqual((content["model"], content["provider"]), (tagged, defined["provider"]))
+
     # --- interactive ---------------------------------------------------------
     def test_interactive_rulebook_is_byte_identical_to_claude(self):
         proc = self.adapter("interactive", "mimo/mimo-v2.6-pro", "high")
@@ -444,6 +495,59 @@ cat "$dir/bridge-eval"
         self.assertEqual((out["provider"], out["meters"]), ("zeta", []))
         self.assertIn("no login for zeta", out["error"])
         self.assertNotIn("none", out)
+
+    def test_usage_escapes_special_provider_names_in_json(self):
+        providers = ('acme"dev', 'acme\\dev', 'acme\\"dev', 'acme"\b\f\t\n\r\x01\x1f\\é\n')
+        for provider in providers:
+            with self.subTest(provider=provider):
+                # Refusal path must emit valid JSON with no PATH, including under BASH_COMPAT=4.2.
+                for extra in ({}, {"BASH_COMPAT": "4.2"}):
+                    proc = subprocess.run(
+                        ["/bin/bash", ADAPTER, "usage"], capture_output=True, text=True,
+                        env={"HOME": "/dev/null", "PATH": "/nonexistent", "LC_ALL": "C",
+                             "AGENTKIT_ACCOUNT": "second", "AGENTKIT_PROVIDER": provider,
+                             "XDG_DATA_HOME": "relative", **extra},
+                    )
+                    self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+                    refused = json.loads(proc.stdout)
+                    self.assertEqual((refused["provider"], refused["meters"]), (provider, []))
+                    self.assertIsInstance(refused["error"], str)
+                    self.assertNotIn("none", refused)
+                # Usual login: missing login error path.
+                (self.cfgdir / "opencode.json").unlink(missing_ok=True)
+                miss = self.adapter("usage", env={"AGENTKIT_PROVIDER": provider,
+                                                  "STUB_AUTH_LIST": "[]"})
+                self.assertEqual(miss.returncode, 0, miss.stderr)
+                mdata = json.loads(miss.stdout)
+                self.assertEqual((mdata["provider"], mdata["meters"]), (provider, []))
+                self.assertIn(provider, mdata["error"])
+                # Usual login: logged-in no-meter path via config key.
+                self.cfgdir.mkdir(parents=True, exist_ok=True)
+                (self.cfgdir / "opencode.json").write_text(json.dumps(
+                    {"provider": {provider: {"options": {"apiKey": "acme-dummy"}}}}))
+                hit = self.adapter("usage", env={"AGENTKIT_PROVIDER": provider})
+                self.assertEqual(hit.returncode, 0, hit.stderr)
+                hdata = json.loads(hit.stdout)
+                self.assertEqual((hdata["provider"], hdata["meters"], hdata["error"]),
+                                 (provider, [], None))
+                self.assertIn(provider, hdata["none"])
+                # Named account: both missing-login error and stored-credential none paths.
+                exported = json.dumps([{"id": "cred_p", "integrationID": provider, "active": True,
+                                        "value": {"type": "key", "key": "acme-dummy"}}])
+                for auth_list, auth_export, logged in (("[]", "[]", False), (listed(provider), exported, True)):
+                    acct = self.adapter("usage", env={"AGENTKIT_ACCOUNT": "second",
+                                                      "AGENTKIT_PROVIDER": provider,
+                                                      "STUB_AUTH_LIST": auth_list,
+                                                      "STUB_AUTH_EXPORT": auth_export})
+                    self.assertEqual(acct.returncode, 0, acct.stderr)
+                    adata = json.loads(acct.stdout)
+                    self.assertEqual((adata["provider"], adata["meters"]), (provider, []))
+                    if logged:
+                        self.assertIsNone(adata["error"])
+                        self.assertIn(provider, adata["none"])
+                    else:
+                        self.assertIn(provider, adata["error"])
+                        self.assertNotIn("none", adata)
 
     def test_provider_discovery_failure_is_unknown(self):
         for code in ("7", "124"):
@@ -681,6 +785,95 @@ cat "$dir/bridge-eval"
                          ["https://platform.xiaomimimo.com/api/v1/tokenPlan/usage",
                           "https://platform.xiaomimimo.com/api/v1/tokenPlan/detail"])
         self.assertIn("Authorization: Bearer tp-dummy", self.asked_headers())
+        self.assertEqual((self.home / "fake" / "asked-curl-argv").read_text().splitlines(),
+                         ["--no-verbose --libcurl /dev/null"] * 2)
+
+    def test_usage_usual_login_keeps_curlrc_proxy_without_writing_diagnostics(self):
+        # The usual login keeps legitimate .curlrc settings such as a proxy,
+        # while suppressing curl diagnostics that could persist the MiMo key.
+        self.assertIsNotNone(shutil.which("curl"), "curl is required")
+        self.write_config("tp-dummy-usual")
+        seen = []
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        port = listener.getsockname()[1]
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                with conn:
+                    conn.settimeout(2)
+                    try:
+                        seen.append(conn.recv(1024).decode("latin-1", "replace").splitlines()[0])
+                    except (OSError, IndexError):
+                        pass
+                    try:
+                        conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    except OSError:
+                        pass
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(listener.close)
+        for name, line, must_not_exist in (
+            ("libcurl", 'libcurl = "{out}"\n', True),
+            ("trace", 'trace = "{out}"\n', True),
+            ("trace-ascii", 'trace-ascii = "{out}"\n', True),
+            ("verbose-stderr", 'verbose\nstderr = "{out}"\n', False),
+        ):
+            with self.subTest(diagnostic=name):
+                seen.clear()
+                out = self.home / f"diag-{name}.out"
+                out.unlink(missing_ok=True)
+                (self.home / ".curlrc").write_text(
+                    f'proxy = "http://127.0.0.1:{port}"\n' + line.format(out=out))
+                proc = self.adapter("usage", stdin=subprocess.DEVNULL)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                usage = json.loads(proc.stdout)
+                self.assertEqual((usage["provider"], usage["meters"], usage["error"]),
+                                 ("mimo", [], None))
+                self.assertIn("unreachable", usage["none"])
+                self.assertTrue(any(req.startswith("CONNECT platform.xiaomimimo.com:443 ")
+                                    for req in seen), seen)
+                if must_not_exist:
+                    self.assertFalse(out.exists(), f"{name} created {out}")
+                elif out.exists():
+                    self.assertNotIn("tp-dummy-usual", out.read_text(errors="replace"))
+
+    def test_usage_usual_login_falls_back_when_curl_lacks_libcurl_option(self):
+        # Curl built with --disable-libcurl-option exits 2 before connecting when
+        # passed --libcurl (printing to stdout too when .curlrc sets stderr = "-");
+        # the usual probe drops --libcurl while keeping --no-verbose.
+        self.write_config("tp-dummy")
+        self.fake_curl()
+        no_libcurl = self.FAKE_CURL.replace(
+            'dir="$HOME/fake"\n',
+            'dir="$HOME/fake"\nfor a in "$@"; do case "$a" in --libcurl|--libcurl=*) '
+            'printf "curl: option --libcurl: is unknown\\n"; exit 2 ;; esac; done\n',
+            1,
+        )
+        (self.bin / "curl").write_text(no_libcurl)
+        (self.bin / "curl").chmod(0o755)
+        self.answer("tokenPlan_usage", 200,
+                    (FIXTURES / "mimo-tokenplan-usage.json").read_text())
+        self.answer("tokenPlan_detail", 200,
+                    (FIXTURES / "mimo-tokenplan-detail.json").read_text())
+        proc = self.adapter("usage", stdin=subprocess.DEVNULL)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        usage = json.loads(proc.stdout)
+        self.assertEqual([(m["name"], m["used"], m["resets_at"], m["window_secs"])
+                          for m in usage["meters"]],
+                         self.plan_meters())
+        self.assertNotIn("none", usage)
+        self.assertEqual(self.asked_urls(),
+                         ["https://platform.xiaomimimo.com/api/v1/tokenPlan/usage",
+                          "https://platform.xiaomimimo.com/api/v1/tokenPlan/detail"])
+        self.assertEqual((self.home / "fake" / "asked-curl-argv").read_text().splitlines(),
+                         ["--no-verbose -s -m"] * 2)
 
     def test_usage_prefers_the_browser_session_over_the_key(self):
         # Both sources would answer: the browser session wins and the key is
@@ -822,15 +1015,12 @@ cat "$dir/bridge-eval"
 
     # --- accounts ------------------------------------------------------------
     def test_a_named_account_is_refused_by_every_other_verb(self):
-        # Only login, logout, auth, forget, usage and models act in an account's database;
-        # every other verb for `second` refuses it in one line without calling opencode.
+        # Only login, logout, auth, forget, usage, models, run and interactive act in an
+        # account's database; every other verb for `second` refuses it in one line without calling
+        # opencode.
         self.write_config("tp-dummy")
         named = {"AGENTKIT_ACCOUNT": "second", "STUB_ARGV_LOG": str(self.argv_log)}
-        out = self.root / "out"
-        prompt = self.root / "prompt.md"
-        prompt.write_text("say hello\n")
-        for args in (("run", "mimo/mimo-v2.6-pro", "high", str(self.root), str(prompt), str(out)),
-                     ("interactive", "mimo/mimo-v2.6-pro", "high"), ("variants", "mimo/mimo-v2.6-pro"),
+        for args in (("variants", "mimo/mimo-v2.6-pro"),
                      ("install",), ("lend", str(self.root / "lent")),
                      ("hooks",), ("providers",)):
             with self.subTest(args=args):
@@ -839,7 +1029,6 @@ cat "$dir/bridge-eval"
                 self.assertEqual((proc.returncode, len(said)), (1, 1), said)
                 self.assertIn("account second refused", said[0])
         self.assertFalse(self.argv_log.exists())
-        self.assertFalse(out.exists())
         self.assertEqual([p.relative_to(self.home) for p in self.home.rglob("*") if p.is_file()],
                          [Path(".config/opencode/opencode.json")])
         # with no provider named, `usage` still answers in its own shape
