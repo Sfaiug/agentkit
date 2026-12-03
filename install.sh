@@ -17,6 +17,9 @@ set -euo pipefail
 # Existing harnesses stay frozen even when this installer is run without a shell rc.
 export DISABLE_AUTOUPDATER=1 MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Keep how this install was invoked before option parsing shifts $@ away.
+self=$0; case $self in */*) ;; *) self="$REPO/${self##*/}" ;; esac
+INSTALL_ARGV=("$self" ${1+"$@"})
 AK="$HOME/.agentkit"
 BIN="$HOME/.local/bin"
 NPM_PREFIX="$HOME/.npm-global"
@@ -800,15 +803,19 @@ cron_start() {
   done
   cron_runs
 }
+CRON_DOWN=0
 cron_said() {
   if [ "$OS" = Darwin ] || cron_runs; then
+    rm -f -- "$AK/state/server"
     echo "server: $1"
   elif cron_start; then
+    rm -f -- "$AK/state/server"
     echo "server: $1"
     # Without systemd nothing brings cron back after a reboot, even though this install started it.
     [ -d "${AK_RUN_SYSTEMD:-/run/systemd/system}" ] ||
       note "nothing starts cron when this machine starts, so \`sudo service cron start\` is needed after each restart"
   else
+    CRON_DOWN=1
     note "cron is not running here, so nothing runs ak watch; start it (sudo service cron start) and have it start with this machine"
   fi
 }
@@ -817,10 +824,10 @@ case "$ROLE" in
     printf '%s\n' "$ALIAS" >"$AK/state/server"
     echo "client: the server is \`ssh $ALIAS\`; \`ak\` runs the menu there" ;;
   server)
-    # the record of a server goes only where the crontab holds the tick or no crontab is ours to
-    # write: an install that leaves the table without it leaves a client, whose job runs the
-    # install again, never a machine with no client job and no tick.  It goes before the line
-    # said of it, so what printing meets decides nothing.
+    # the record of a server goes only where the crontab holds the tick and cron runs it, or no
+    # crontab is ours to write: an install that leaves the table without a running tick leaves a
+    # client, whose job runs the install again, never a machine with no client job and no tick.
+    # It goes before the line said of it, so what printing meets decides nothing.
     if [ "$SANDBOX" = 1 ]; then
       rm -f -- "$AK/state/server"
       echo "server: sandbox HOME, so the ak watch cron is not installed"
@@ -841,10 +848,8 @@ case "$ROLE" in
       wanted=$({ [ -z "$current" ] || printf '%s\n' "$current" | grep -vE -- "$CRON_MATCH" || true
                  printf '%s\n' "$cron_line"; })
       if [ "$current" = "$wanted" ]; then
-        rm -f -- "$AK/state/server"
         cron_said "the ak watch cron is already installed"
       elif printf '%s\n' "$wanted" | crontab -; then
-        rm -f -- "$AK/state/server"
         cron_said "ak watch runs every three minutes from cron"
       fi
     fi ;;
@@ -1545,9 +1550,23 @@ fi
 # A run with no terminal cannot finish a device-code login or ask for a secret, and a newcomer
 # who is told "installed" and nothing else has no way to know that.  So every install's summary
 # lists what is still missing and the one command that fixes each.
+shell_quote() {
+  local LC_ALL=C out="" word
+  for word in "$@"; do
+    case $word in
+      *$'\n'*) printf -v word '%q' "$word" ;;
+      ''|*[!A-Za-z0-9_@%+=:,./-]*) word="'${word//\'/\'\\\'\'}'" ;;
+    esac
+    out+="${out:+ }$word"
+  done
+  printf '%s' "$out"
+}
 pending=""
 add_pending() { pending="$pending  $1"$'\n'; }
 [ -z "${CLIENT_PRUNE_PENDING:-}" ] || add_pending "$CLIENT_PRUNE_PENDING"
+if [ "${CRON_DOWN:-0}" = 1 ]; then
+  add_pending "cron -- start it with \`sudo service cron start\`, have it start with this machine, then run: $(shell_quote "${INSTALL_ARGV[@]}")"
+fi
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   # One model program is enough (step 3), so the ones not chosen are not named: only a
   # machine with none at all is told, once, how to get one.
@@ -1607,6 +1626,9 @@ if [ -n "$pending" ]; then
 else
   echo "summary: $MODE; nothing left to do; \`ak\` is the whole interface"
 fi
+# An install whose cron still does not run leaves no ak that can run: skip (j)'s closing lines
+# and fail once everything else is done.
+[ "${CRON_DOWN:-0}" = 0 ] || exit 1
 
 # --- (j) whether this machine stays on, said last -----------------------------
 # ak works while its owner sleeps, so it needs one machine that stays on, and a laptop does not.

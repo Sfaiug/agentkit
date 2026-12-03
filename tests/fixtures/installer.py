@@ -56,7 +56,10 @@ def own_home(home, uid=os.getuid() or 1000):
     home.fake("npm", "#!/bin/sh\nexit 0\n")
     # where its commands find it: a machine's of tests/fixtures/twohomes.py too
     home.fake("crontab", CRONTAB.format(table=shlex.quote(str(home.at / "crontab"))))
-    home.env.update(USER="", LOGNAME="")
+    proc = home.root / "cron-proc" / "1"
+    proc.mkdir(parents=True, exist_ok=True)
+    (proc / "comm").write_text("cron\n")
+    home.env.update(USER="", LOGNAME="", AK_PROC=str(home.at / "cron-proc"))
 
 
 def without(home, *names):

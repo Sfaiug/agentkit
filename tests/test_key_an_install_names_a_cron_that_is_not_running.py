@@ -39,7 +39,7 @@ class Cron(unittest.TestCase):
         home.env.update(AK_PROC=str(proc), BASHOPTS="nocasematch")
         done = installer.run(home, "--server"), installer.run(home)
         for each in done:
-            self.assertEqual(each.code, 0, each.out + each.err)
+            self.assertEqual(each.code, 0 if running else 1, each.out + each.err)
         self.assertTrue((home.root / "crontab").read_text().endswith(" # agentkit watch\n"))
         return done
 

@@ -44,9 +44,9 @@ class StartCron(unittest.TestCase):
                         BASHOPTS="nocasematch")
         return home
 
-    def run_install(self, home, *args):
+    def run_install(self, home, *args, code=0):
         done = installer.run(home, *args)
-        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(done.code, code, done.out + done.err)
         self.assertTrue((home.root / "crontab").read_text().endswith(" # agentkit watch\n"))
         return done
 
@@ -89,7 +89,7 @@ class StartCron(unittest.TestCase):
 
     def test_when_service_does_not_start_cron_prints_today_s_note(self):
         home = self.setup_home(":", systemd=False)
-        done = self.run_install(home, "--server")
+        done = self.run_install(home, "--server", code=1)
         self.assert_started_once_via_sudo(home)
         self.assertIn(NOTE, done.err)
         self.assertNotIn(RESTART, done.err)
