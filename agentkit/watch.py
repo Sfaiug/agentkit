@@ -6471,7 +6471,7 @@ def settle_account(cfg, session, log, records=None):
     possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
     """
     harness, provider = seat_model(cfg, session["name"])
-    until = time.monotonic() + RECORD_WAIT
+    until, first = time.monotonic() + RECORD_WAIT, True
     while True:
         dismiss(session, harness)
         with announcing(session["name"]):
@@ -6480,6 +6480,9 @@ def settle_account(cfg, session, log, records=None):
         answer = seat_account(cfg, session, harness, provider, pane, False, log, records)
         if answer != "redrawn" or (left := until - time.monotonic()) <= 0:
             return answer
+        if first:
+            first = False
+            continue
         time.sleep(min(0.05, left))
         if time.monotonic() >= until:
             return answer

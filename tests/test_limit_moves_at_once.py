@@ -164,6 +164,13 @@ class LimitMovesAtOnce(unittest.TestCase):
             self.assertEqual(watch.settle_account(self.cfg, self.seat, self.logs.append), "redrawn")
         self.assertGreaterEqual(len(seen), 2)
         self.assertTrue(all(at < 100.0 + watch.RECORD_WAIT for at in seen))
+        # A first pass leaving <50 ms still retries at once without sleeping past the deadline.
+        seen, clock.at, answers = [], 100.0, ["redrawn", "relaunched"]
+        near = lambda *_a: (seen.append(clock.at), setattr(clock, "at", clock.at + (watch.RECORD_WAIT - 0.02 if len(seen) == 1 else 0.001)), answers.pop(0))[2]
+        with patch.object(watch, "time", clock), patch.object(watch, "seat_account", side_effect=near):
+            self.assertEqual(watch.settle_account(self.cfg, self.seat, self.logs.append), "relaunched")
+        self.assertEqual(len(seen), 2)
+        self.assertLess(clock.at, 100.0 + watch.RECORD_WAIT)
 
 
 if __name__ == "__main__":
