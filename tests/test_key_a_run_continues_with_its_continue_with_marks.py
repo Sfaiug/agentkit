@@ -163,6 +163,8 @@ class Staged(unittest.TestCase):
             "workers": ["beta-one", "acme-one"], "reviewers": ["acme-two"]}})
         built = {"executor": "acme-one", "workers": ["acme-one"]}
         runs = {"continued": {"continued": {"workers": ["acme-one"]}}, "own": {},
+                "both-continued": {"reviewers": ["beta-one"], "continued": {
+                    "workers": ["acme-one"], "reviewers": ["acme-two"]}},
                 "of-a-job": {"job_id": "w"}, "of-a-gone-seat": {"launched_session": "fix-gone"},
                 "beside-an-off-spare": {"workers": ["beta-one", "beta-two"]},
                 "beside-a-gone-mark": {"workers": ["beta-two", "beta-gone"], "executor": None},
@@ -186,6 +188,11 @@ class Staged(unittest.TestCase):
                       "them can run again", self.out.splitlines())
         self.assertIn("would resume 20261201-0000-own: workers continue with acme-one: none of "
                       "beta-one can run now", self.out.splitlines())
+
+    def test_both_roles_continued_go_back_together(self):
+        self.assertIn("would resume 20261201-0000-both-continued: workers go back to acme-one: "
+                      "one of them can run again; reviewers go back to acme-two: one of them can "
+                      "run again", self.out.splitlines())
 
     def test_a_spent_builder_continues_beside_an_off_spare(self):
         self.assertIn("would resume 20261201-0000-beside-an-off-spare: workers continue with "
