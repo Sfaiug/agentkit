@@ -6719,14 +6719,14 @@ def config_machines(cfg):
                     ("last 7 days", week, None)], ""
         return page
 
-    def work_page(name, hours, week):
+    def work_page(name, week):
         def page():
             cap = machines.max_runs(name, cfg)
             config.load()       # as on Machines' own page
             return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
                     runs_row(("machines", name), cap),
-                    ("last 24 hours", hours, None),
+                    ("last 24 hours", machine_hours(name), None),
                     ("last 7 days", week, None), *home_rows(name)], ""
         return page
 
@@ -6742,19 +6742,18 @@ def config_machines(cfg):
     def opens(name, label):
         def read():
             now = time.time()
-            return (carried.value(now) if name == machines.HERE else None,
-                    machine_hours(name), machine_work(name, now))
+            week = machine_work(name, now)
+            return (home_page(carried.value(now), machine_hours(name), week)
+                    if name == machines.HERE else work_page(name, week))
 
         def open_page(draw):
             # the history and readings read once as the page opens, as `Limits` reads it
             try:
-                sessions, hours, week = waited(read, f"config · machines · {label}",
-                                               doing=f"reading {label}'s history")
+                page = waited(read, f"config · machines · {label}",
+                              doing=f"reading {label}'s history")
             except Back:
                 return ""
-            config_page(f"machines · {label}",
-                        home_page(sessions, hours, week) if name == machines.HERE
-                        else work_page(name, hours, week))
+            config_page(f"machines · {label}", page)
             return ""
         return open_page
 
