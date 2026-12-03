@@ -8,10 +8,11 @@ with no table, or whose continue-with builder is spent too, stays parked as befo
 seat continues with [defaults.continue_with]'s, and a run whose reviewers follow its builders
 keeps them, so it waits for acme-one.  With acme-one's window open a run builds on it, and with
 beta-one refusing its review the tick rebinds its reviewers to acme-two, whatever became of its
-builder.  A role continued once is never rebound again; a job's run, or a role whose seat has no
-record or whose own marks a launch is refused on, off or gone, never at all.  A `continue_with`
-naming a model twice is refused as `workers` naming one twice is.  Black-box, spent windows
-staged as tests/test_key_exhausted_resume.py stages them.
+builder.  A role continued goes back to the marks it left, before anything else, once one of them
+can run (tests/test_key_a_parked_run_goes_back_to_its_main_marks.py); a job's run, or a role whose
+seat has no record or whose own marks a launch is refused on, off or gone, is never rebound.  A
+`continue_with` naming a model twice is refused as `workers` naming one twice is.  Black-box,
+spent windows staged as tests/test_key_exhausted_resume.py stages them.
 """
 
 import json
@@ -161,8 +162,8 @@ class Staged(unittest.TestCase):
         seat(cls, "fix-api", {**SEAT, "reviewers": ["acme-two"], "continue_with": {
             "workers": ["beta-one", "acme-one"], "reviewers": ["acme-two"]}})
         built = {"executor": "acme-one", "workers": ["acme-one"]}
-        runs = {"continued": {"continued": ["workers"]}, "own": {}, "of-a-job": {"job_id": "w"},
-                "of-a-gone-seat": {"launched_session": "fix-gone"},
+        runs = {"continued": {"continued": {"workers": ["acme-one"]}}, "own": {},
+                "of-a-job": {"job_id": "w"}, "of-a-gone-seat": {"launched_session": "fix-gone"},
                 "beside-an-off-spare": {"workers": ["beta-one", "beta-two"]},
                 "beside-a-gone-mark": {"workers": ["beta-two", "beta-gone"], "executor": None},
                 "reviewer-spent": {**built, "reviewers": ["beta-one"]},
@@ -180,8 +181,9 @@ class Staged(unittest.TestCase):
         home.ak("usage")       # a dry tick reads the windows `ak usage` keeps
         cls.out = home.ak("watch", "--dry-run").out
 
-    def test_a_role_continued_once_waits_on_its_continue_with_marks_never_back(self):
-        self.assertNotIn("would resume 20261201-0000-continued", self.out)
+    def test_a_role_continued_goes_back_to_the_marks_it_left_once_one_can_run(self):
+        self.assertIn("would resume 20261201-0000-continued: workers go back to acme-one: one of "
+                      "them can run again", self.out.splitlines())
         self.assertIn("would resume 20261201-0000-own: workers continue with acme-one: none of "
                       "beta-one can run now", self.out.splitlines())
 
