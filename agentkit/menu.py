@@ -7428,20 +7428,23 @@ def show_features(checkout, dry_run=False):
     The rows are the project's `list` as last answered (`switches`), asked again every TICK
     while the screen is open and drawn within STIR of landing, so the screen never waits on
     it; while it is asked the rule glides, where colour moves, and it is drawn within a frame
-    of landing, one feature gone alone fading out where it stood (`fade_out`) before the list
-    without it is drawn as it is, and any other change bringing the screen up anew on a fresh
-    clock (motion.Clock).  ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a
-    click flips a mark by calling the project's `set` at once, off the drawing thread, and
-    blinks its cell (`blink`), the rule gliding the same way, and draws the row it answers with,
-    a mark it changed filling or
-    emptying; a flip before that is let go.  What a `set` could not do is one dim line under the
-    rows, the mark as it was and shaking, until the next key; a `list` that failed is one too,
-    for as long as the rows drawn are older than it.  A dry run draws it once.
+    of landing: the first rows on a screen opened before them coming up where they land, as a
+    page's rows do (`motion.fading`), under the header and rule as they stand; then one feature
+    gone alone fading out where it stood (`fade_out`) before the list without it is drawn as it
+    is, and any other change bringing the screen up anew on a fresh clock (motion.Clock).
+    ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a click flips a
+    mark by calling the project's `set` at once, off the drawing thread, and blinks its cell
+    (`blink`), the rule gliding the same way, and draws the row it answers with, a mark it
+    changed filling or emptying; a flip before that is let go.  What a `set` could not do is
+    one dim line under the rows, the mark as it was and shaking, until the next key; a `list`
+    that failed is one too, for as long as the rows drawn are older than it.  A dry run draws
+    it once.
     """
     here, column, top, note, clock = None, 0, 0, "", motion.Clock(page=True)
     keys = terminal.keys("esc back", space="mark", enter=None)
 
     flip = flipped = drawn = None   # the `set` asked from here, its mark, and the rows last drawn
+    first = None                    # the rows the first list brought to the screen up before it
     placed = {}                     # screen rows the last frame placed each feature on
 
     def fetched():      # when the `set` or else the list now going was asked, till it lands
@@ -7461,7 +7464,12 @@ def show_features(checkout, dry_run=False):
         rows = [("feature", row["id"]) for row in features or ()]
         if features is not None:
             states = [_feature_state(row) for row in features]
-            if drawn is not None and [state[0] for state in states] != [state[0] for state in drawn]:
+            if drawn is None and clock.up:      # the first list landed on the screen up: its
+                first = states                  # rows come up where they land, till a list
+                clock.touch(("rows",))          # changes them; the highlight with them, at rest
+                clock.hold()
+            elif drawn is not None and [state[0] for state in states] != [
+                    state[0] for state in drawn]:
                 leaving = ([] if setting or not clock.up
                            or clock.size != (terminal.width(), terminal.height())
                            else _feature_gone_alone(drawn, states, placed))
@@ -7477,6 +7485,8 @@ def show_features(checkout, dry_run=False):
         moves = []
         body, places = (features_body(features, None if terminal.away() else here[1], column,
                                       moves) if features else ([], {}))
+        if drawn == first:
+            moves += [(n, ("rows",), None, motion.fading(line)) for n, line in enumerate(body)]
         # under the rows, not after them: scrolled to the last feature, a stale list still says
         # so; each one line whatever it says, so the rows stay where a click is read against them
         said = [terminal.cut(line, terminal.layout_width() - 2) for line in (

@@ -28,22 +28,30 @@ class ComesUp:
     at = machines.AMachineJustAddedComesUp.at
     when = machines.AMachineJustAddedComesUp.when
 
-    def comes_up(self, first, text, rest=machines.PAST):
-        """`text`'s row in `first` starts in the background's ink, is half way at FADE/2, and
-        settles at rest after `rest` seconds; returns the settled screen."""
-        row = machines.row_of(first, text)
-        self.assertTrue(all(ink == back for ink, back in map(machines.inked, first[row])),
+    def comes_up(self, first, *texts, rest=machines.PAST):
+        """Each of `texts`' rows in `first` starts in the background's ink, is half way at
+        FADE/2, and settles at rest after `rest` seconds; returns the settled screen."""
+        rows = [machines.row_of(first, text) for text in texts]
+
+        def lines(screen):
+            return [screen[row] for row in rows] if len(screen) > max(rows) else []
+
+        def cells(screen):
+            return [cell for line in lines(screen) for cell in line]
+        self.assertTrue(all(ink == back for ink, back in map(machines.inked, cells(first))),
                         "drawn as it is")
         self.at(self.now + machines.FADE / 2)
-        mid = self.when(lambda rows: len(rows) > row and all(
-            ink != back for ink, back in map(machines.inked, rows[row])))
+        mid = self.when(lambda screen: lines(screen) and all(
+            ink != back for ink, back in map(machines.inked, cells(screen))))
         self.at(self.now + rest)
-        self.when(lambda rows: len(rows) > row and all(
-            cell != was for cell, was in zip(rows[row], mid[row])))
-        past = settled(self.term, text)
-        self.assertEqual({plain(first[row]), plain(mid[row])}, {plain(past[row])})
-        for (ink, back), (done, _) in zip(map(machines.inked, mid[row]),
-                                          map(machines.inked, past[row])):
+        self.when(lambda screen: lines(screen) and all(
+            cell != was for cell, was in zip(cells(screen), cells(mid))))
+        past = settled(self.term, lambda screen: all(text in screen for text in texts))
+        shown = list(map(plain, lines(past)))
+        self.assertEqual(list(map(plain, lines(first))), shown)
+        self.assertEqual(list(map(plain, lines(mid))), shown)
+        for (ink, back), (done, _) in zip(map(machines.inked, cells(mid)),
+                                          map(machines.inked, cells(past))):
             self.assertTrue(ink not in (done, back) and all(
                 min(one) <= own <= max(one) for own, *one in zip(ink, done, back)), (ink, done))
         return past
