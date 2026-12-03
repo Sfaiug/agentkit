@@ -1,6 +1,7 @@
 """A Subscriptions page a login left comes up anew on a fresh clock, as it does when it opens;
 back from `Keep`, the page is drawn as it is.  The owner, 24 Nov 2026: a removed row fades out
-and a new one comes up, on every list, Subscriptions among them.
+and a new one comes up, on every list, Subscriptions among them; a login removed on its own card
+is never on screen as it goes, so its page comes up anew instead (2 Dec 2026, "Keep as built").
 
 Black-box: `AK_BIN` in a true-colour terminal on the held `AK_MOTION_CLOCK` of
 tests/test_key_a_removed_login_fades_out.py, measured as

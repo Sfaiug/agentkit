@@ -4087,6 +4087,8 @@ def company_list(cfg, title):
             lineup, found = matrix.listed()
             had = matrix.companies(cfg, lineup)
             on = {r["maker"] for r in lineup if r["release"] in found and r["release"] not in off}
+            # a company left with none on goes as its list closes, unfaded: nothing is on screen
+            # to fade (the owner, 2 Dec 2026, "Keep as built")
             gone = {r["maker"] for r in lineup if r["maker"] in had and r["maker"] not in on}
             return models_listed(cfg, [m for m in matrix.company_order(cfg, lineup) if m in had - gone],
                                  off - {row["release"] for row in lineup if row["maker"] in gone}
@@ -5664,6 +5666,9 @@ def _subscriptions(cfg, keyboard, whose):
                 clock.touch(("added", after[number - 1]))
             if added:
                 here = ("sub", added[0])
+            # a login removed on its own card is never on screen as it goes, so the page comes
+            # up anew instead of fading its row: the owner, 2 Dec 2026, "Keep as built", the
+            # old page drawn back to fade it having put clicks a row off through five reviews
             if any(login not in after for login in before):
                 clock = motion.Clock(page=True)
 

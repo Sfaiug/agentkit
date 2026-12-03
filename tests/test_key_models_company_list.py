@@ -1,7 +1,8 @@
 """`p` on the models screen lists your companies, a line each of its listed models, `■` on and `□`
 off: at first the `[defaults]` models' companies, all on.  Space turns a model, or on a name its
-company's, on or off, saved at once; Esc drops a company left with none on, its releases without
-a score too, and those releases from `models_off`, and the answer compares only what is on.  `a`,
+company's, on or off, saved at once; Esc drops a company left with none on as its list closes
+(the owner, 2 Dec 2026, "Keep as built"), its releases without a score too, and those releases
+from `models_off`, and the answer compares only what is on.  `a`,
 or ⏎ on `+ add a company`, where Space does nothing, lists the other companies with scores,
 strongest first, and ⏎ adds one all on.  On 40 cells a
 company's models go on under the column where they began, or under its name where they would not
