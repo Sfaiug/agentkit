@@ -26,6 +26,7 @@ from fixtures.akterm import SERVER, Terminal
 
 LEAVES = 0.2                    # motion.LEAVES
 OPENED = 1000.0                 # the moment the clock stands at
+ORDER = ("acme", "theta", "beta", "delta")      # the seats, numbered in this order
 SIZE, ENV = (100, 30), {"COLORTERM": "truecolor"}
 UPDATE = re.compile(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)
 CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -57,18 +58,24 @@ def row(rows, name):
                  if re.match(rf"[› ] +\d  {name} ", plain(line))), None)
 
 
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class ASeatGoneFadesOut(unittest.TestCase):
+class AkScreen:
+    """A home of `acme` and `beta` on the held motion clock, where `seat` starts one in its place
+    in ORDER, and ak's screen opened on it."""
+
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
         fakeadapter.install(self.home, claude="pass")
         akconfig.write(self.home, {"fable": "claude"})
-        made = int(time.time()) - 600
-        for n, name in enumerate(("acme", "theta", "beta")):      # numbered in this order
-            Seat(self.home, name, model="fable", cwd=self.home.path / "code/acme",
-                 record={"created": made + n})
+        self.made = int(time.time()) - 600
+        for name in ("acme", "beta"):
+            self.seat(name)
         clock.standing(self.home, "AK_MOTION_CLOCK", OPENED)
+
+    def seat(self, name):
+        """`name` started from outside the menu, numbered in its place in ORDER."""
+        Seat(self.home, name, model="fable", cwd=self.home.path / "code/acme",
+             record={"created": self.made + ORDER.index(name)})
 
     def open(self):
         """ak's screen in a terminal of its own, its looks once it rests."""
@@ -91,6 +98,26 @@ class ASeatGoneFadesOut(unittest.TestCase):
                 return rows
             self.assertLess(time.monotonic(), deadline, f"never so:\n{term.screen()}")
             time.sleep(0.05)
+
+    def in_one_read(self, change):
+        """ak's screen, `change()` made while it reads nothing -- on the past screen `p` opens on
+        a seat stopped before -- so back from there one read finds all of it."""
+        Seat(self.home, "zeta", model="fable", cwd=self.home.path / "code/acme", alive=False)
+        self.home.write(".agentkit/state/seat-zeta.json",
+                        {"stopped_at": time.time() - 60, "closed_by_owner": True})
+        term, _ = self.open()
+        term.keys("p")
+        term.wait("⏎ reopen")
+        change()
+        term.keys("Escape")
+        return term
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class ASeatGoneFadesOut(AkScreen, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.seat("theta")
 
     def stop(self, name):
         """`name` stopped from outside the menu."""
@@ -121,17 +148,7 @@ class ASeatGoneFadesOut(unittest.TestCase):
         self.shows(term, lambda rows: rows == looks(fresh.screen(colours=True)))
 
     def test_theta_stopped_as_a_fourth_seat_begins_goes_at_once(self):
-        # a seat stopped before, for `p` to open the past screen
-        Seat(self.home, "zeta", model="fable", cwd=self.home.path / "code/acme", alive=False)
-        self.home.write(".agentkit/state/seat-zeta.json",
-                        {"stopped_at": time.time() - 60, "closed_by_owner": True})
-        term, _ = self.open()
-        # on the past screen the menu reads nothing, so back from it one read finds both
-        term.keys("p")
-        term.wait("⏎ reopen")
-        self.stop("theta")
-        Seat(self.home, "delta", model="fable", cwd=self.home.path / "code/acme")
-        term.keys("Escape")
+        term = self.in_one_read(lambda: (self.stop("theta"), self.seat("delta")))
         shown = self.shows(term, lambda rows: row(rows, "delta") is not None)
         self.assertFalse([plain(line) for line in shown if "theta" in plain(line)])
 

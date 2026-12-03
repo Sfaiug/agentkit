@@ -843,18 +843,15 @@ def held_cells(places, row, *columns):
             if terminal.held(at, first)[0] == (row, column)]
 
 
-def gone_alone(shown, groups):
-    """The screen rows (from 1) of the seat `shown`, the ak screen up, drew that `groups` lacks,
-    where that one alone is gone and the rest it drew (`words`) stand in the same order, else none:
-    "the row fades only when nothing else in the list changes at that moment, otherwise it goes at
-    once" (the owner, 28 Nov 2026)."""
-    drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
-    if len(drew) != len(seats) + 1:
-        return []
-    for n, name in enumerate(drew):
-        if drew[:n] + drew[n + 1:] == seats:
-            return sorted(row for row, (what, *_) in shown["spots"].items() if what == name)
-    return []
+def alone(fewer, more):
+    """The one seat of `more` that `fewer` lacks, the rest standing in the same order in both,
+    else None: a seat gone alone fades out and one arriving alone comes up, for "the row fades
+    only when nothing else in the list changes at that moment, otherwise it goes at once" (the
+    owner, 28 Nov 2026)."""
+    if len(more) == len(fewer) + 1:
+        return next((name for n, name in enumerate(more) if more[:n] + more[n + 1:] == fewer),
+                    None)
+    return None
 
 
 class Back(Exception):
@@ -2017,12 +2014,12 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     `clock`, the menu's `motion.Clock`, is handed each working seat's `●` to breathe while the
     menu has the keyboard, and the news since the draw before: a `!` that turned `needs you`
     pulses, a `✓` that turned `done` settles and a usage bar that moved glides, and a seat `n`
-    makes (`born`) and the card `ask` draws (`asked`) come up as a page's rows do.  Their
-    first frame goes out in the draw's own write, at the clock's phase, so nothing jumps when
-    the screen is drawn over.  While a popup's content fades in, the whole screen is handed to
-    it, to come up out of the background (`motion.Clock.rise`).  `fetched` says since when what
-    the screen shows is being fetched -- the runs a card counts -- or None: the rule under the
-    header glides (`motion.fetching`), from that first frame too.
+    makes (`born`) or one arriving alone (`loop`) and the card `ask` draws (`asked`) come up as
+    a page's rows do.  Their first frame goes out in the draw's own write, at the clock's phase,
+    so nothing jumps when the screen is drawn over.  While a popup's content fades in, the whole
+    screen is handed to it, to come up out of the background (`motion.Clock.rise`).  `fetched`
+    says since when what the screen shows is being fetched -- the runs a card counts -- or None:
+    the rule under the header glides (`motion.fetching`), from that first frame too.
 
     `doing` is a job the menu waits on with no key read: the screen is written at rest, its
     header naming it (`terminal.doing`), and `drawn["titled"]` says whether it has a header of
@@ -2273,8 +2270,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         # seat turns done, is news of that seat and stays still
         moves += [(("opened",), ("seat", cursor), None, False),
                   (("page",), page, None, False)]
-        if newborn:       # the row `n` makes: its news touched as it is made
-            moves.append((("born",), True, None, False))
+        # each seat's rows, news only where touched: the row `n` makes as it is made, a seat
+        # arriving alone as it lands (`loop`)
+        moves += [(("came", name), True, None, False) for name in seats]
         if at:            # the card `x` asks on: its news touched as it is asked (`asking`)
             moves.append((("asked",), True, None, False))
         # each meter's (left, said), by its subscription, and the whole grid's cells, while drawn
@@ -2320,9 +2318,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                 line(key[1], lambda cells: motion.growing(
                     cells, since, motion.GLIDE, round(len(cells) * before[0] / max(1, before[1])),
                     words.get(key[1]) or "working"), ticked and (before[0], since, motion.GLIDE))
-            elif key[0] in ("opened", "page", "born", "asked"):    # what comes up
+            elif key[0] in ("opened", "page", "came", "asked"):    # what comes up
                 coming = {"opened": opened, "page": range(top + 1, top + len(body) + 1),
-                          "born": range(top + min(own_rows, default=opened.start), opened.stop),
+                          "came": [row for row, (what, *_) in spots.items()
+                                   if key == ("came", what)],
                           "asked": range(top + at + 1, top + at + 1 + len(asked))}
                 for row in coming[key[0]]:
                     clock.begin(key, motion.fading(out[row - 1]), row, since, None)
@@ -7889,8 +7888,13 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
             if (framed and shown and groups and drawn is not None and not messages
-                    and not newborn and clock.up and (leaving := gone_alone(shown, groups))):
-                fade_out(clock, leaving)    # the screen up's: none laid out
+                    and not newborn and clock.up):
+                drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
+                if gone := alone(seats, drew):    # the screen up's rows: none laid out
+                    fade_out(clock, sorted(row for row, (what, *_) in shown["spots"].items()
+                                           if what == gone))
+                elif came := alone(drew, seats):
+                    clock.touch(("came", came))   # news: its rows come up where it lands
             listed = (keys if drawn is None else BORN_KEYS if newborn
                       else terminal.keys(keys, enter="open"))
             page, pages = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
@@ -8056,7 +8060,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if key == "n" and drawn is not None and cfg:
                 try:
                     newborn = born(found)     # typed where it will be
-                    clock.touch(("born",))    # news: its row comes up
+                    clock.touch(("came", BORN))    # news: its row comes up
                 except Back:
                     pass
                 except config.Error as exc:
