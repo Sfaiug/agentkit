@@ -37,9 +37,7 @@ class DoneWaitsForTheRules(unittest.TestCase):
     def run_turn(self, write, repair, refusal, front=None, *, committed=False, fixer=False):
         home = Home()
         self.addCleanup(home.close)
-        rig = Rig(home, "widgets", files={"widget.py": "VALUE = 1\n",
-                  "tests/test_key_widget.py": "# the base's answer key\n",
-                  "docs/guide.md": "Acme.\n"})
+        rig = Rig(home, "widgets", files={"docs/guide.md": "Acme.\n"})
         akconfig.write(home, ["opus", "astra"])
         script = f"AK = {AK!r}\nREPAIR = {repair!r}\n" + WORK
         command = ("git add -A && git commit -qm work && " if committed else "")
@@ -70,24 +68,15 @@ class DoneWaitsForTheRules(unittest.TestCase):
         self.assertEqual(state["state"], "pass")
         self.assertEqual(state["round_summaries"][0]["done_when"], True)
 
-    def test_uncommitted_python_needs_a_key_and_an_untracked_key_closes_the_turn(self):
-        self.run_turn({"widget.py": "VALUE = 2\n", "new.py": "VALUE = 3\n",
-                       "venv/ignored.py": "VALUE = 4\n"},
-            "Path('tests/test_key_turns.py').write_text('# checks the change\\n')",
-            "Python changed with no answer key: new.py, widget.py. A change to a .py file "
-            "outside tests/ adds, edits or moves in a tests/test_key_*.py in the same change: "
-            "a black-box test of what it does.")
-
-    def test_committed_python_still_needs_a_key_against_the_runs_base(self):
-        self.run_turn({"widget.py": "VALUE = 2\n"},
-            "Path('tests/test_key_turns.py').write_text('# checks the change\\n')",
-            "Python changed with no answer key: widget.py.", committed=True)
+    def test_committed_work_is_judged_against_the_runs_base(self):
+        self.run_turn({"docs/guide.md": "Acme guide.\n"},
+            "Path('docs/guide.md').write_text('')",
+            "docs/guide.md grows from 1 to 2 words;", committed=True)
 
     def test_a_fixer_is_held_to_the_same_rules(self):
-        self.run_turn({"widget.py": "VALUE = 2\n"},
-            "Path('retry.txt').unlink(); "
-            "Path('tests/test_key_turns.py').write_text('# checks the fix\\n')",
-            "Python changed with no answer key: widget.py.", fixer=True)
+        self.run_turn({"docs/guide.md": "Acme guide.\n"},
+            "Path('retry.txt').unlink(); Path('docs/guide.md').write_text('')",
+            "docs/guide.md grows from 1 to 2 words;", fixer=True)
 
     def test_a_path_outside_files_is_refused_until_removed(self):
         self.run_turn({"outside.txt": "outside\n"},

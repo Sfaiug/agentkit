@@ -43,7 +43,6 @@ Mistakes no check catches and no one area of code holds; one that becomes a chec
 - A test never asserts a plain word absent from output printing paths (worktree paths carry run titles), nor a wall-clock duration (host load breaks it at landing). Inject the clock (`tests/fixtures/sandbox.py`, `tests/fixtures/clock.py`).
 - When review keeps finding races or recovery paths, delete state or simplify.
 - Refuse an input nobody uses (a linked AGENTS.md) plainly, never re-creating another system's semantics; a task or PR promises only what its code decides, in the code's own terms ("has read or write access", not "can open"): a reviewer measures every word.
-- A Go milestone answers to the keys its task names: exit 3 fails it only where they reach, a difference from Python only on input real homes hold; its PR names the rest for the shadow run.
 
 ## Owner rules
 
@@ -53,4 +52,4 @@ Mistakes no check catches and no one area of code holds; one that becomes a chec
 - ak ends a wait when that merges, closes, ends or its date comes; a merge on a project with `health:`, once live or past its window. [4, 9 Oct, 17 Nov 2026]
 - Each line of `AGENTS.md` and `orchestrator.md` (word maxima: `tests/test_boundaries.py`) explains a check or a judgement no check can make.
 - Every project meets one contract, enforced by checks and scaled by what is at stake: a live project proves it is live with a real `health:`, deploys only code ak tested, and puts the previous release back by itself when health breaks. How each project deploys stays its own; a ready-made deploy kit covers the common case. [5 Oct, 15 Nov]
-- ak becomes one Go program for Linux, Mac and Windows (WSL2 first, native menu over ssh); Go may vendor modules. Uncapped (`.gitattributes`) `go/` milestones land in shadow until takeover, after black-box `AK_BIN` keys pass today's ak. Python then takes fixes (bugs, throughput, resources), the 20 Oct menu, 30 Oct pipeline, 2 Nov night read, 5 Nov models screen and 9 Nov standby, each with a key Go ports. Reason: one fast program anyone installs. [20, 23, 24, 30 Oct, 2, 5, 9 Nov 2026]
+- ak stays one Python program: the owner ended the Go port on 2 Dec 2026, as Python gained answer keys faster than the port could answer them; the keys stay as Python's tests. The owner: "End it, keep Python". [2 Dec 2026]
