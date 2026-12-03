@@ -19,7 +19,8 @@ export DISABLE_AUTOUPDATER=1 MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # Keep how this install was invoked before option parsing shifts $@ away.
 self=$0; case $self in */*) ;; *) self="$REPO/${self##*/}" ;; esac
-INSTALL_ARGV=("$self" ${1+"$@"})
+case $self in [-+]*) self="./$self" ;; esac
+if [ -x "$self" ]; then INSTALL_ARGV=("$self" ${1+"$@"}); else INSTALL_ARGV=(bash "$self" ${1+"$@"}); fi
 AK="$HOME/.agentkit"
 BIN="$HOME/.local/bin"
 NPM_PREFIX="$HOME/.npm-global"
@@ -806,11 +807,9 @@ cron_start() {
 CRON_DOWN=0
 cron_said() {
   if [ "$OS" = Darwin ] || cron_runs; then
-    rm -f -- "$AK/state/server"
-    echo "server: $1"
+    [ -z "$1" ] || { rm -f -- "$AK/state/server"; echo "server: $1"; }
   elif cron_start; then
-    rm -f -- "$AK/state/server"
-    echo "server: $1"
+    [ -z "$1" ] || { rm -f -- "$AK/state/server"; echo "server: $1"; }
     # Without systemd nothing brings cron back after a reboot, even though this install started it.
     [ -d "${AK_RUN_SYSTEMD:-/run/systemd/system}" ] ||
       note "nothing starts cron when this machine starts, so \`sudo service cron start\` is needed after each restart"
@@ -824,15 +823,15 @@ case "$ROLE" in
     printf '%s\n' "$ALIAS" >"$AK/state/server"
     echo "client: the server is \`ssh $ALIAS\`; \`ak\` runs the menu there" ;;
   server)
-    # the record of a server goes only where the crontab holds the tick and cron runs it, or no
-    # crontab is ours to write: an install that leaves the table without a running tick leaves a
-    # client, whose job runs the install again, never a machine with no client job and no tick.
-    # It goes before the line said of it, so what printing meets decides nothing.
+    # the record of a server goes only where the crontab holds the tick and cron runs it: an
+    # install that leaves no running tick leaves a client, whose job runs the install again,
+    # never a machine with no client job and no tick.  It goes before the line said of it, so
+    # what printing meets decides nothing.
+    tick_msg=""
     if [ "$SANDBOX" = 1 ]; then
       rm -f -- "$AK/state/server"
       echo "server: sandbox HOME, so the ak watch cron is not installed"
     elif ! have crontab; then
-      rm -f -- "$AK/state/server"
       note "no crontab here; run \`ak watch\` every three minutes some other way"
     # every crontab exits 1 for an account with no table yet; any other failure is a table it
     # could not read, and writing would replace the owner's jobs with ak's line alone
@@ -848,11 +847,12 @@ case "$ROLE" in
       wanted=$({ [ -z "$current" ] || printf '%s\n' "$current" | grep -vE -- "$CRON_MATCH" || true
                  printf '%s\n' "$cron_line"; })
       if [ "$current" = "$wanted" ]; then
-        cron_said "the ak watch cron is already installed"
+        tick_msg="the ak watch cron is already installed"
       elif printf '%s\n' "$wanted" | crontab -; then
-        cron_said "ak watch runs every three minutes from cron"
+        tick_msg="ak watch runs every three minutes from cron"
       fi
-    fi ;;
+    fi
+    [ "$SANDBOX" = 1 ] || cron_said "$tick_msg" ;;
 esac
 
 if py_ok; then
@@ -1553,10 +1553,7 @@ fi
 shell_quote() {
   local LC_ALL=C out="" word
   for word in "$@"; do
-    case $word in
-      *$'\n'*) printf -v word '%q' "$word" ;;
-      ''|*[!A-Za-z0-9_@%+=:,./-]*) word="'${word//\'/\'\\\'\'}'" ;;
-    esac
+    case $word in *$'\n'*) printf -v word '%q' "$word" ;; ''|*[!A-Za-z0-9_@:,./-]*) word="'${word//\'/\'\\\'\'}'" ;; esac
     out+="${out:+ }$word"
   done
   printf '%s' "$out"
@@ -1564,9 +1561,7 @@ shell_quote() {
 pending=""
 add_pending() { pending="$pending  $1"$'\n'; }
 [ -z "${CLIENT_PRUNE_PENDING:-}" ] || add_pending "$CLIENT_PRUNE_PENDING"
-if [ "${CRON_DOWN:-0}" = 1 ]; then
-  add_pending "cron -- start it with \`sudo service cron start\`, have it start with this machine, then run: $(shell_quote "${INSTALL_ARGV[@]}")"
-fi
+[ "${CRON_DOWN:-0}" = 0 ] || add_pending "cron -- start it with \`sudo service cron start\`, have it start with this machine, then run: $(shell_quote "${INSTALL_ARGV[@]}")"
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   # One model program is enough (step 3), so the ones not chosen are not named: only a
   # machine with none at all is told, once, how to get one.
