@@ -2779,9 +2779,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     as a go of none would end green on nothing: the first go's red row stands, and where it passed
     all else its tree holds (`passes_what_it_holds`), which is none, the go is neither pass nor
     fail, the list answering None where nothing else failed.  Otherwise, where the first go was not
-    killed, ran every test left (`AK_RAN`) and named failed tests (`AK_FAILED`) among them or a
-    part of one (`<test>::...` or `<test>#...`) not named as not there and not as run
-    (`AK_NOT_THERE`), the re-run is handed just those, as named.  Its `flaky:`
+    killed and named failed tests (`AK_FAILED`) among those left or a part of one (`<test>::...`
+    or `<test>#...`) not named as not there and not as run (`AK_NOT_THERE`), the re-run is handed
+    just those, as named, and those left it did not name as run (`AK_RAN`), as a runner stopping
+    at its first failure never reaches them.  Its `flaky:`
     record names what the first go lacked, and nothing named as not there and not as run is a
     flaky test: a first go that named no other failure and passed all else its tree holds
     (`passes_what_it_holds`) leaves none, as a follow-up could fix nothing.  A lander's check
@@ -2887,10 +2888,13 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                if chosen and handed and not killed and all(item in seen for item in handed):
-                    handed = [test for test in first if any(
-                        test == item or test.startswith((f"{item}::", f"{item}#"))
-                        for item in handed)] or handed
+                again = chosen and not killed and [test for test in first if any(
+                    test == item or test.startswith((f"{item}::", f"{item}#"))
+                    for item in handed)]
+                if again:
+                    # a test it named as run and not as failed passed: not so one it never reached
+                    handed = again + [item for item in handed
+                                      if item not in seen and item not in again]
             if exits is not None:
                 exits.extend(raw.values())
             if left <= 0 and first_span is None:

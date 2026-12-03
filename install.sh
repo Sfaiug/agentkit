@@ -5,8 +5,8 @@
 #   ./install.sh --server               this machine holds the sessions and runs the `ak watch` cron
 #   ./install.sh --client [ALIAS]       this machine reaches the server over `ssh ALIAS` (default agentkit)
 #   ./install.sh --phone-key KEY|FILE   append the phone's public key with the `ak attach` forced command
-#   ./install.sh --prepare              this version ready to run, before versions.switch puts it live;
-#                                       Python's has nothing to build
+#   ./install.sh --prepare              exits 0: an ak older than 3 Dec 2026 runs it on the version
+#                                       it switches to, and puts none live where it fails
 # Without a saved server record every host defaults to server; on a Mac the server is a Linux
 # machine of ak's own on it (tools/linux-machine.sh), and the Mac its client.
 # --link-doctrine and --vm are accepted for old callers and do nothing: the VM steps are
@@ -789,9 +789,25 @@ cron_runs() {
   done
   return 1
 }
+cron_start() {
+  have sudo || return 1
+  # `service` may return before cron shows in /proc, or exit nonzero after starting it.
+  sudo -n service cron start </dev/null >/dev/null 2>&1 || true
+  local attempt
+  for attempt in {1..15}; do
+    cron_runs && return 0
+    sleep 0.2
+  done
+  cron_runs
+}
 cron_said() {
   if [ "$OS" = Darwin ] || cron_runs; then
     echo "server: $1"
+  elif cron_start; then
+    echo "server: $1"
+    # Without systemd nothing brings cron back after a reboot, even though this install started it.
+    [ -d "${AK_RUN_SYSTEMD:-/run/systemd/system}" ] ||
+      note "nothing starts cron when this machine starts, so \`sudo service cron start\` is needed after each restart"
   else
     note "cron is not running here, so nothing runs ak watch; start it (sudo service cron start) and have it start with this machine"
   fi

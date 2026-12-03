@@ -1,7 +1,6 @@
 """Scope and rule refusals, shared by the round loop and a worker's hand-in."""
 
 from pathlib import PurePosixPath
-import re
 
 from . import config, gitcall
 
@@ -39,11 +38,6 @@ def schema(path):
     return bool({"migrations", "alembic"} & {*path.parts}) or path.suffix.lower() == ".sql"
 
 
-# An answer key: a black-box test of the program from outside, which a port to another language
-# answers to.  Once a base holds one, every change to its Python brings one (`keyless_python`).
-KEY = re.compile(r"tests/test_key_[^/]*\.py")
-
-
 def _diff_refs(wt, base_sha, head):
     # A workspace tree starts at HEAD's fork point; the run's base still supplies its rules.
     return ((f"{base_sha}...HEAD",) if head == "HEAD"
@@ -69,14 +63,14 @@ def files_scope(wt, base_sha, specs=(), scratch=False, *, head="HEAD"):
 
 
 def rules_check(wt, base_sha, scratch=False, *, head="HEAD", env=None):
-    """Refuse a branch that grows prose past what it may hold (`prose_grown`), changes Python
-    with no answer key (`keyless_python`), or changes AGENTS.md so workers would not get it as
-    written: a link, a Git filter, more than a harness reads of it, or a front matter line ak
-    does not read; or grows its body past `BODY_WORDS` and past what the base holds.  A branch
+    """Refuse a branch that grows prose past what it may hold (`prose_grown`), or changes
+    AGENTS.md so workers would not get it as written: a link, a Git filter, more than a harness
+    reads of it, or a front matter line ak does not read; or grows its body past `BODY_WORDS` and
+    past what the base holds.  A branch
     that leaves the file alone, or deletes it, passes that part."""
     if scratch:
         return ""
-    failure = prose_grown(wt, base_sha, head) or keyless_python(wt, base_sha, head)
+    failure = prose_grown(wt, base_sha, head)
     if failure:
         # a name `git_bytes` keeps whole can hold bytes no log or prompt written as UTF-8 takes
         return failure.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
@@ -141,42 +135,6 @@ def prose_grown(wt, base_sha, head="HEAD"):
                     "this adds into a test, a check or a comment at the code it is about; words that are "
                     "the product itself need the base's `content:` to name them first.")
     return ""
-
-
-def keyless_python(wt, base_sha, head="HEAD"):
-    """The refusal for a branch that changes Python outside tests/ with no answer key (`KEY`), or "".
-
-    In force where the base holds a key: the base's keys count, so a branch deleting its own frees
-    nothing.  Decided from git's change records alone: a deletion brings nothing, any other record
-    brings its new path, and only a pure move (R100) of a file already named .py leaves Python as
-    it was.
-    """
-    # `-r` lists files, never a directory named like a key.  `git` replaces only bytes that are not
-    # UTF-8, never "/" or ASCII: a key's name keeps its shape.
-    held = gitcall.git(wt, "ls-tree", "-r", "-z", "--name-only", base_sha, "--", "tests/")
-    if not any(KEY.fullmatch(name) for name in held.split("\0")):
-        return ""
-    fields = iter(gitcall.git_bytes(wt, "diff", "--name-status", "--find-renames", "-z",
-                                    *_diff_refs(wt, base_sha, head)).split("\0"))
-    python, keyed = [], False
-    for status in fields:
-        if not status:
-            break       # the NUL ending the last record
-        old = new = next(fields)
-        if status == "D":
-            continue
-        if status[0] == "R":
-            new = next(fields)
-        if KEY.fullmatch(new):
-            keyed = True
-        elif (new.endswith(".py") and not new.startswith("tests/")
-              and (status != "R100" or not old.endswith(".py"))):
-            python.append(new)
-    if keyed or not python:
-        return ""
-    return (f"Python changed with no answer key: {', '.join(python)}. A change to a .py file "
-            "outside tests/ adds, edits or moves in a tests/test_key_*.py in the same change: a "
-            "black-box test of what it does.")
 
 
 def unknown_front_lines(text):

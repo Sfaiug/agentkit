@@ -4087,6 +4087,8 @@ def company_list(cfg, title):
             lineup, found = matrix.listed()
             had = matrix.companies(cfg, lineup)
             on = {r["maker"] for r in lineup if r["release"] in found and r["release"] not in off}
+            # a company left with none on goes as its list closes, unfaded: nothing is on screen
+            # to fade (the owner, 2 Dec 2026, "Keep as built")
             gone = {r["maker"] for r in lineup if r["maker"] in had and r["maker"] not in on}
             return models_listed(cfg, [m for m in matrix.company_order(cfg, lineup) if m in had - gone],
                                  off - {row["release"] for row in lineup if row["maker"] in gone}
@@ -5664,6 +5666,9 @@ def _subscriptions(cfg, keyboard, whose):
                 clock.touch(("added", after[number - 1]))
             if added:
                 here = ("sub", added[0])
+            # a login removed on its own card is never on screen as it goes, so the page comes
+            # up anew instead of fading its row: the owner, 2 Dec 2026, "Keep as built", the
+            # old page drawn back to fade it having put clicks a row off through five reviews
             if any(login not in after for login in before):
                 clock = motion.Clock(page=True)
 
@@ -6714,14 +6719,17 @@ def config_machines(cfg):
                     ("last 7 days", week, None)], ""
         return page
 
-    def work_page(name, week):
+    def work_page(name, hours, week):
+        # the first draw uses the reading `opens` took under `waited`; later draws refresh it
+        first = [hours]
+
         def page():
             cap = machines.max_runs(name, cfg)
             config.load()       # as on Machines' own page
             return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
                     runs_row(("machines", name), cap),
-                    ("last 24 hours", machine_hours(name), None),
+                    ("last 24 hours", first.pop() if first else machine_hours(name), None),
                     ("last 7 days", week, None), *home_rows(name)], ""
         return page
 
@@ -6735,13 +6743,20 @@ def config_machines(cfg):
         return open_page
 
     def opens(name, label):
+        def read():
+            now = time.time()
+            hours, week = machine_hours(name), machine_work(name, now)
+            return (home_page(carried.value(now), hours, week)
+                    if name == machines.HERE else work_page(name, hours, week))
+
         def open_page(draw):
             # the history and readings read once as the page opens, as `Limits` reads it
-            now = time.time()
-            week = machine_work(name, now)
-            config_page(f"machines · {label}",
-                        home_page(carried.value(now), machine_hours(name), week)
-                        if name == machines.HERE else work_page(name, week))
+            try:
+                page = waited(read, f"config · machines · {label}",
+                              doing=f"reading {label}'s history")
+            except Back:
+                return ""
+            config_page(f"machines · {label}", page)
             return ""
         return open_page
 
