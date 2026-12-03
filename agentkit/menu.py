@@ -906,6 +906,13 @@ def _uninterruptible():
             signal.signal(number, handler)
 
 
+def spinner_line(doing, began):
+    """`doing`, what a screen's wait since `began` is for, in words beside the spinner
+    (motion.spinning) its clock turns in the line's third cell."""
+    return "  " + motion.spinning(began)(motion.moment()) + " " + terminal.styled(
+        terminal.cut(doing, terminal.layout_width() - 4), "dim")
+
+
 def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True):
     """What `work()` answers, asked off the drawing thread while the screen it is asked on waits
     on it: `title` over the lines `body()` lays out at the terminal's width and `keys`, as
@@ -934,9 +941,8 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
             with terminal.no_control() if not back and given else nullcontext():
                 while fetch.is_alive() and terminal.taken() and not eof:
                     lines = body()        # laid out again after a resize: no line wider than it
-                    said = [*([""] if lines else []), "  " + motion.spinning(fetch.began)(
-                        motion.moment()) + " " + terminal.styled(terminal.cut(
-                            doing, terminal.layout_width() - 4), "dim")] if doing else []
+                    said = [*([""] if lines else []), spinner_line(doing, fetch.began)
+                            ] if doing else []
                     # only on a screen it fits: one that scrolls leaves the clock on rows moved
                     if (3 + len(lines) + len(said) + len(terminal.key_line(keys))
                             >= terminal.height()):
@@ -4120,22 +4126,17 @@ def company_list(cfg, title):
 def company_add(cfg, title, fetch=None):
     """`a` on the company list, `<title> · add a company`: each company listed not among
     `yours`, strongest first, with how many listed models it has and its strongest, until ⏎ or
-    a click picks one, or Esc goes back: that company and its models' slugs, or None.  It comes
-    up as a page does.  With none to list while `fetch` reads the boards, it waits on them as
-    any wait does (`waited`), Esc going back."""
-    title, here, top, clock = f"{title} · add a company", None, 0, motion.Clock(page=True)
+    a click picks one, or Esc goes back: that company and its models' slugs, or None.  With none
+    to list while `fetch` reads the boards, it says so as a wait does and offers only Esc; it
+    comes up as a page does once it has one."""
+    title, here, top, clock = f"{title} · add a company", None, 0, None
     while True:
         loading = bool(fetch and fetch.is_alive())
         makers, yours = companies_listed(cfg)
         rows = [("row", maker) for maker in makers if maker not in yours]
-        if loading and not rows:
-            try:
-                waited(fetch, title, doing="reading the benchmark scores")
-            except Back:
-                return None
-            except Exception:       # a read that failed says nothing, as on the company list
-                pass
-            continue
+        if rows and here is None:       # its first companies, as it opens or as a lineup lands
+            clock = motion.Clock(page=True)
+        waits = loading and not rows
         counts = {m: f"{len(makers[m])} model{'s' * (len(makers[m]) != 1)}" for _, m in rows}
         here = here if here in rows else rows[0] if rows else None
         widths = [max(map(terminal.cells, texts), default=0)
@@ -4148,8 +4149,10 @@ def company_add(cfg, title, fetch=None):
                 for row, line in zip(rows, body)]
         act, here, _, top = matrix_key(title, body, {
             line: (row, []) for line, row in enumerate(rows)}, rows, here, top, "",
-            terminal.keys("esc back", enter="add", move=("company",)), marks=0, clock=clock,
-            began=fetch.began if loading else None, going=fetch.is_alive if loading else None)
+            "esc back" if waits else terminal.keys("esc back", enter="add", move=("company",)),
+            marks=0, clock=clock, began=fetch.began if loading else None,
+            going=fetch.is_alive if loading else None,
+            doing="reading the benchmark scores" if waits else "")
         if act == "back" or act == "enter" and here:
             return None if act == "back" else (here[1], set(makers[here[1]]))
 
@@ -4658,7 +4661,7 @@ def note_lines(note):
 
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
-               over_places=None, lead=None, keyed=None, placed=None):
+               over_places=None, lead=None, keyed=None, placed=None, doing=""):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -4680,12 +4683,15 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     a cell that is `left` or `right`.
     `began` says since when what `body` was read from was being fetched, or None, looked at
     before reading it, so one landing since is never missed; while `going()`, the rule under the
-    header glides (`motion.fetching`) and the read ends, None, once it lands.
+    header glides (`motion.fetching`), `doing`, given with `began`, says under `under` what it
+    waits on as `waited` does, and the read ends, None, once it lands.
     `clock` moves what `moves` -- (line, key, value, start) -- says is news (`motion.Clock.look`)
     on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
     key is waited for; a key, not the pointer, ends them on their last frames.  When `placed` is
     given, it holds the screen's spots from that draw.
     """
+    if doing:
+        under = [*under, *([""] if over or body or under else []), spinner_line(doing, began)]
     said = note_lines(note)
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, keys, over, lead, keyed)
@@ -4702,6 +4708,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if placed is not None:
         placed.clear()
         placed.update(spots or ())
+    if doing:                 # the last line of `under`
+        clock.start([(first + len(shown) + len(under) - 1, 3)], motion.spinning(began))
     if clock is None or clock.wait() is None and began is None:    # nothing moves or lands
         key = terminal.read_key(timeout)
     else:

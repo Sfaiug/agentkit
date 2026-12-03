@@ -1,6 +1,7 @@
 """`a` on the company list while its boards are read, with no company yet to list, says what it
 waits on beside the spinner, as every wait does, and offers only `esc back`; once the boards land
-it lists the companies and offers `⏎ add`.  Esc while they are read goes back to the company list.
+it lists the companies and offers `⏎ add`, as it does one a lineup stored meanwhile lists.  Esc
+while they are read goes back to the company list.
 The owner, 24 Nov 2026: "Every wait shows the header rule's light".
 
 Black-box: `AK_BIN` in a true-colour terminal on a held `AK_MOTION_CLOCK`, over the home and
@@ -17,7 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akboards import ENV
-from test_key_models_company_list import ADD_KEYS, ADDING, TITLE, Opened
+from test_key_models_company_list import ADD_KEYS, ADDING, KEYS, TITLE, Opened
 
 WAITS = re.compile(r"(?m)^  [▖▘▝▗] reading the benchmark scores$")
 
@@ -50,6 +51,20 @@ class AddACompanySaysWhatItWaitsOn(Opened):
         self.assertTrue(shown[0].startswith(TITLE + " · add a company"), shown[0])
         self.assertNotIn("⏎ add", "\n".join(shown))
         self.release()
+        shown = self.whole(term, last=ADD_KEYS)
+        self.assertEqual(shown[2:4], ["› Dyne  2 models  Dyne Ultra 4", "  Bolt  1 model   Bolt 3"])
+
+    def test_a_lineup_another_read_stores_meanwhile_is_listed(self):
+        term, _ = self.open(last=ADDING)
+        self.release()
+        self.whole(term, last=KEYS)
+        stored = self.home.path / ".agentkit/state/matrix.json"
+        lineup = stored.read_text()         # what another read stores, while this menu's is held
+        term, _ = self.waiting()
+        part = stored.with_suffix(".part")
+        part.write_text(lineup)
+        part.replace(stored)
+        term.keys("Right")                  # drawn again at once, not a tick on
         shown = self.whole(term, last=ADD_KEYS)
         self.assertEqual(shown[2:4], ["› Dyne  2 models  Dyne Ultra 4", "  Bolt  1 model   Bolt 3"])
 
