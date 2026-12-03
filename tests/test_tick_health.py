@@ -183,7 +183,7 @@ class TickHealth(unittest.TestCase):
         root and the checkout repo; what the crontab holds afterwards, and what the installer said."""
         root = root or self.root
         (root / "proc" / "1").mkdir(parents=True, exist_ok=True)
-        (root / "proc" / "1" / "stat").write_text("1 (cron) S 0\n")
+        (root / "proc" / "1" / "status").write_text("Name:\tcron\nState:\tS (sleeping)\n")
         binaries = root / "bin"
         binaries.mkdir(parents=True, exist_ok=True)
         table = root / "crontab.txt"

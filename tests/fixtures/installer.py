@@ -58,7 +58,7 @@ def own_home(home, uid=os.getuid() or 1000):
     home.fake("crontab", CRONTAB.format(table=shlex.quote(str(home.at / "crontab"))))
     proc = home.root / "cron-proc" / "1"
     proc.mkdir(parents=True, exist_ok=True)
-    (proc / "stat").write_text("1 (cron) S 0\n")
+    (proc / "status").write_text("Name:\tcron\nState:\tS (sleeping)\n")
     home.env.update(USER="", LOGNAME="", AK_PROC=str(home.at / "cron-proc"))
 
 

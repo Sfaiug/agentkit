@@ -464,7 +464,7 @@ NPM_PREFIX="$HOME/.npm-global"
 ROLE=server SANDBOX=0 OS=Linux TTY=0
 PHONE_KEY='ssh-ed25519 AAAAtest phone'
 mkdir -p "$AK/state" "$AK/secrets" "$AK/tmp" "$BIN" "$HOME/proc/1"
-AK_PROC="$HOME/proc"; printf '1 (cron) S 0\n' >"$AK_PROC/1/stat"
+AK_PROC="$HOME/proc"; printf 'Name:\tcron\nState:\tS (sleeping)\n' >"$AK_PROC/1/status"
 have() {{ command -v "$1" >/dev/null 2>&1; }}
 note() {{ echo "note: $*" >&2; }}
 py_ok() {{ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; }}

@@ -27,8 +27,8 @@ class CronCannotStart(unittest.TestCase):
         script.chmod(mode)
         (script.parent / "tools/machine.sh").write_text(ANSWER.format(battery=0))
         proc = home.root / "proc"
-        for folder, stat in HOST.items():
-            (proc / folder).mkdir(parents=True); (proc / folder / "stat").write_text(stat)
+        for folder, status in HOST.items():
+            (proc / folder).mkdir(parents=True); (proc / folder / "status").write_text(status)
         home.refuse("sudo", SUDO); home.refuse("service", SERVICE, action=":")
         home.write(".agentkit/state/server", "acme-box\n")
         home.env.update(AK_PROC=str(proc), AK_RUN_SYSTEMD=str(home.root / "run-systemd"),
@@ -56,7 +56,8 @@ class CronCannotStart(unittest.TestCase):
                 rerun = self.assert_failed(home, home.run("bash", target, *args, cwd=home.root))
                 self.assertTrue((home.root / "crontab").read_text().endswith(" # agentkit watch\n"))
                 self.assertEqual(shlex.split(rerun), (["bash"] if mode == 0o644 else []) + [target, *args])
-                (home.root / "proc/9").mkdir(); (home.root / "proc/9/stat").write_text("9 (cron) S 1\n")
+                (home.root / "proc/9").mkdir()
+                (home.root / "proc/9/status").write_text("Name:\tcron\nState:\tS (sleeping)\n")
                 done = home.run("bash", "-c", rerun, cwd=home.root)
                 self.assertEqual(done.code, 0, f"{rerun!r}: {done.out}{done.err}")
                 self.assertFalse((home.path / ".agentkit/state/server").exists())
