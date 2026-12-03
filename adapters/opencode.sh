@@ -422,12 +422,6 @@ interactive)
       '{model: $model, agents: {build: {model: $model, system: .}}, plugins: [$plugin]} + $more' <"$rb") || {
     echo "opencode.sh interactive: no rulebook for this seat" >&2; exit 2; }
   rules=$(printf 'OPENCODE_CONFIG_CONTENT=%q ' "$content")
-  # The seat's first message, when its launch carries one, goes in as the TUI's `--prompt`:
-  # sent once the conversation has loaded, never typed into a TUI still loading it.
-  # Joined by `=`, so a message starting with `-` is still its value; in single quotes, not
-  # %q: shlex.split, which `ak orch` parses this line with, reads no $'...'.
-  sq="'"; first=""; [ -z "${AGENTKIT_FIRST_PROMPT:-}" ] ||
-    first=" --prompt='${AGENTKIT_FIRST_PROMPT//$sq/$sq\\$sq$sq}'"
   # Keep OpenCode's TUI from drawing its `Free limit reached` upsell dialog (2.4.2, 26 Nov
   # 2026): when a turn hits the free limit with an empty composer it opens over the session
   # with `subscribe` selected, standing above the last 15 rows ak reads so no screen rule can
@@ -494,13 +488,13 @@ interactive)
     fi
   done
   # The pane does not inherit the adapter's fallback PATH, and may inherit another account's OPENCODE_DB.
-  carry=""
+  sq="'"; carry=""
   [ -z "${3:-}" ] || carry=$(printf "python3 -I -c '%s' %s %s %s -- " "$CARRY_PY" \
       "'${REPO//$sq/$sq\\$sq$sq}'" "'${3//$sq/$sq\\$sq$sq}'" "'${binary//$sq/$sq\\$sq$sq}'")
   db_env="-u OPENCODE_DB"
   [ -n "$ACCOUNT" ] && db_env="OPENCODE_DB=$OPENCODE_DB"
-  printf 'env %s %spython3 %q --harness opencode -- env OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto%s\n' \
-      "$db_env" "$carry" "$REPO/tools/idle-compact.py" "$OWN_RULES_OFF" "$rules" "'${binary//$sq/$sq\\$sq$sq}'" "$resume" "$first" ;;
+  printf 'env %s %spython3 %q --harness opencode -- env OPENCODE_DISABLE_AUTOUPDATE=1 %s %s%s %s--standalone --auto\n' \
+      "$db_env" "$carry" "$REPO/tools/idle-compact.py" "$OWN_RULES_OFF" "$rules" "'${binary//$sq/$sq\\$sq$sq}'" "$resume" ;;
 variants)
   [ $# -ge 1 ] || { echo "opencode.sh variants needs <model>" >&2; exit 2; }
   turn_variants "$1"; echo ;;
