@@ -63,6 +63,29 @@ func TestSpaceIsSpaceClass(t *testing.T) {
 }
 
 func TestEmbeddedAdapters(t *testing.T) {
+	source, _ := filepath.Glob("../../../adapters/*.toml")
+	shipped, _ := filepath.Glob("adapters/*.toml")
+	if len(source) != len(shipped) {
+		t.Fatal("embedded adapter manifests differ from adapters/; run go generate ./internal/config")
+	}
+	// adapters/*.toml dropped Go-only tables and keys; Go's embedded copies keep them until go/ goes.
+	goOnly := map[string]bool{
+		"antigravity.toml": true, "claude.toml": true, "grokbuild.toml": true, "muse.toml": true,
+	}
+	for _, path := range source {
+		base := filepath.Base(path)
+		got, err := os.ReadFile(filepath.Join("adapters", base))
+		if err != nil {
+			t.Fatalf("%s missing from embedded adapters/: %v", base, err)
+		}
+		if goOnly[base] {
+			continue
+		}
+		want, _ := os.ReadFile(path)
+		if string(got) != string(want) {
+			t.Fatalf("%s differs from adapters/; run go generate ./internal/config", path)
+		}
+	}
 	names, err := SeatEnv()
 	if err != nil || len(names) == 0 {
 		t.Fatalf("seat variables %v %v", names, err)
