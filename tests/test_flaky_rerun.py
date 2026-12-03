@@ -366,6 +366,32 @@ class FlakyRerun(unittest.TestCase):
                 self.assertEqual((ok, handed), (True, [["a", "b", "c"], second]), text)
                 self.assertEqual(flaky, [name for name in names if name != "a::gone"], text)
 
+    def test_a_red_chosen_go_that_stopped_early_runs_again_its_failed_and_unrun_tests(self):
+        # A red chosen go that stopped before `c`, as a runner stopping at its first failure
+        # does, hands its second go what it named failed and `c`, which it never ran: `a` passed.
+        q, seen, goes = shlex.quote, self.root / "seen", self.root / "goes.txt"
+
+        def run(failed):
+            seen.unlink(missing_ok=True)
+            goes.write_text("")
+            (self.root / "suite.sh").write_text(
+                f'tr "\\n" " " <"$AK_ONLY" >>{q(str(goes))}; echo >>{q(str(goes))}\n'
+                f'if test ! -f {q(str(seen))}; then touch {q(str(seen))}; printf "a\\nb\\n" '
+                f'>"$AK_RAN"; echo {q(failed)} >"$AK_FAILED"; exit 1; fi\n'
+                'cp "$AK_ONLY" "$AK_RAN"\n')
+            flaky = []
+            ok, text = gate.run_done_when(["exec bash suite.sh"], self.root,
+                                          self.run_dir / "donewhen.log", set(), limit=30,
+                                          run_dir=self.run_dir, shard="1/1", only=["a", "b", "c"],
+                                          flaky=flaky, chosen=True)
+            return ok, text, flaky, [line.split() for line in goes.read_text().splitlines()]
+
+        ok, text, flaky, handed = run("b")
+        self.assertEqual(handed, [["a", "b", "c"], ["b", "c"]])
+        self.assertTrue(ok, text)
+        self.assertEqual(flaky, ["b"])
+        self.assertEqual(run("b::case")[3], [["a", "b", "c"], ["b::case", "c"]])
+
 
 if __name__ == "__main__":
     unittest.main()
