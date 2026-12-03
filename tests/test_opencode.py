@@ -452,6 +452,56 @@ cat "$dir/bridge-eval"
         self.assertIn("no login for zeta", out["error"])
         self.assertNotIn("none", out)
 
+    def test_usage_escapes_special_provider_names_in_json(self):
+        providers = ('acme"dev', 'acme\\dev', 'acme\\"dev', 'acme"\b\f\t\n\r\x01\x1f\\é\n')
+        for provider in providers:
+            with self.subTest(provider=provider):
+                # Refusal path must emit valid JSON with no PATH, including under BASH_COMPAT=4.2.
+                for extra in ({}, {"BASH_COMPAT": "4.2"}):
+                    proc = subprocess.run(
+                        ["/bin/bash", ADAPTER, "usage"], capture_output=True, text=True,
+                        env={"HOME": "/dev/null", "PATH": "/nonexistent", "LC_ALL": "C",
+                             "AGENTKIT_ACCOUNT": "second", "AGENTKIT_PROVIDER": provider,
+                             "XDG_DATA_HOME": "relative", **extra},
+                    )
+                    self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+                    refused = json.loads(proc.stdout)
+                    self.assertEqual((refused["provider"], refused["meters"]), (provider, []))
+                    self.assertIsInstance(refused["error"], str)
+                    self.assertNotIn("none", refused)
+                # Usual login: missing login error path.
+                (self.cfgdir / "opencode.json").unlink(missing_ok=True)
+                miss = self.adapter("usage", env={"AGENTKIT_PROVIDER": provider,
+                                                  "STUB_AUTH_LIST": "[]"})
+                self.assertEqual(miss.returncode, 0, miss.stderr)
+                mdata = json.loads(miss.stdout)
+                self.assertEqual((mdata["provider"], mdata["meters"]), (provider, []))
+                self.assertIn(provider, mdata["error"])
+                # Usual login: logged-in no-meter path via config key.
+                self.cfgdir.mkdir(parents=True, exist_ok=True)
+                (self.cfgdir / "opencode.json").write_text(json.dumps(
+                    {"provider": {provider: {"options": {"apiKey": "acme-dummy"}}}}))
+                hit = self.adapter("usage", env={"AGENTKIT_PROVIDER": provider})
+                self.assertEqual(hit.returncode, 0, hit.stderr)
+                hdata = json.loads(hit.stdout)
+                self.assertEqual((hdata["provider"], hdata["meters"], hdata["error"]),
+                                 (provider, [], None))
+                self.assertIn(provider, hdata["none"])
+                # Named account: both missing-login error and stored-credential none paths.
+                for auth_list, logged in (("[]", False), (listed(provider), True)):
+                    acct = self.adapter("usage", env={"AGENTKIT_ACCOUNT": "second",
+                                                      "AGENTKIT_PROVIDER": provider,
+                                                      "STUB_AUTH_LIST": auth_list})
+                    self.assertEqual(acct.returncode, 0, acct.stderr)
+                    adata = json.loads(acct.stdout)
+                    self.assertEqual((adata["provider"], adata["meters"]), (provider, []))
+                    if logged:
+                        self.assertIsNone(adata["error"])
+                        self.assertIn(provider, adata["none"])
+                    else:
+                        self.assertIn(provider, adata["error"])
+                        self.assertNotIn("none", adata)
+
     def test_provider_discovery_failure_is_unknown(self):
         for code in ("7", "124"):
             proc = self.adapter("auth", env={"AGENTKIT_PROVIDER": "opencode", "STUB_API_RC": code})

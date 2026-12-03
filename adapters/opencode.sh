@@ -56,8 +56,31 @@ PROVIDERS=${AGENTKIT_PROVIDER:-}
 # credential, leaving the file in place.  So named-account calls export `OPENCODE_DB` and run
 # `--standalone`, only stored `credential` connections count, bad names and a data folder holding
 # `auth.json` are refused before OpenCode runs, and other verbs refuse an account until later tasks.
+# Encode $1 as a JSON string literal in pure bash so `usage` stays valid JSON with no PATH.
+json_str() {
+  local LC_ALL=C s=${1:-}
+  case "$s" in *\\*|*'"'*|*[$'\001'-$'\037']*)
+    local out="" i c h
+    for ((i = 0; i < ${#s}; i++)); do
+      c=${s:i:1}
+      case "$c" in
+        \\) out+='\\' ;;
+        '"') out+='\"' ;;
+        $'\b') out+='\b' ;;
+        $'\f') out+='\f' ;;
+        $'\n') out+='\n' ;;
+        $'\r') out+='\r' ;;
+        $'\t') out+='\t' ;;
+        [$'\001'-$'\037']) printf -v h '\\u%04x' "'$c"; out+=$h ;;
+        *) out+=$c ;;
+      esac
+    done
+    s=$out ;;
+  esac
+  printf '"%s"' "$s"
+}
 refuse() {
-  [ "${1:-}" = usage ] && { printf '{"provider":"%s","meters":[],"error":"unknown: %s"}\n' "${PROVIDERS%% *}" "$2"; exit 0; }
+  [ "${1:-}" = usage ] && { printf '{"provider":%s,"meters":[],"error":%s}\n' "$(json_str "${PROVIDERS%% *}")" "$(json_str "unknown: $2")"; exit 0; }
   echo "$2" >&2; exit 1
 }
 plain_path() {
@@ -456,18 +479,18 @@ usage)
     else
       logged_in "$p"; rc=$?
       if [ "$rc" -eq 0 ]; then
-        printf '{"provider":"%s","meters":[],"error":null,"none":"no meter: OpenCode reads none for %s"}\n' "$p" "$p"; exit 0
+        printf '{"provider":%s,"meters":[],"error":null,"none":%s}\n' "$(json_str "$p")" "$(json_str "no meter: OpenCode reads none for $p")"; exit 0
       elif [ -n "$ACCOUNT" ]; then
         [ "$rc" -eq 2 ] && why="unknown: could not read credentials from $OPENCODE_DB" || why="unknown: no login for $p in $OPENCODE_DB"
       else why="unknown: no login for $p; run opencode auth login $p"; fi
     fi
-    printf '{"provider":"%s","meters":[],"error":"%s"}\n' "$p" "$why"; exit 0
+    printf '{"provider":%s,"meters":[],"error":%s}\n' "$(json_str "$p")" "$(json_str "$why")"; exit 0
   fi
   if [ -n "$ACCOUNT" ]; then
     key=$(stored_key mimo); rc=$?
     if [ "$rc" -ne 0 ]; then
       [ "$rc" -eq 2 ] && why="could not read credentials from $OPENCODE_DB" || why="no login for mimo in $OPENCODE_DB"
-      printf '{"provider":"mimo","meters":[],"error":"unknown: %s"}\n' "$why"; exit 0
+      printf '{"provider":"mimo","meters":[],"error":%s}\n' "$(json_str "unknown: $why")"; exit 0
     fi
   else
   have_key mimo; rc=$?
