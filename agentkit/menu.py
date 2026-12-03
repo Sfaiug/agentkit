@@ -1970,7 +1970,7 @@ def v5o_seat_blocks(infos, term_width, widths=None, most=None, details=None):
 @look.one_look()
 def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=True,
          records=None, groups=None, clock=None, updating=None, pointing=True, doing=None,
-         fetched=None, came=None):
+         fetched=None, came=()):
     """The menu at rest, and (page, pages) as drawn.
 
     The frame is the header (`agentkit` at the left, the clock at the right),
@@ -2014,7 +2014,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     `clock`, the menu's `motion.Clock`, is handed each working seat's `●` to breathe while the
     menu has the keyboard, and the news since the draw before: a `!` that turned `needs you`
     pulses, a `✓` that turned `done` settles and a usage bar that moved glides, and a seat `n`
-    makes (`born`), one that arrived alone (`came`, `loop`) and the card `ask` draws (`asked`)
+    makes (`born`), those that arrived alone (`came`, `loop`) and the card `ask` draws (`asked`)
     come up as a page's rows do.  Their first frame goes out in the draw's own write, at the
     clock's phase, so nothing jumps when the screen is drawn over.  While a popup's content fades
     in, the whole screen is handed to it, to come up out of the background
@@ -2273,8 +2273,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                   (("page",), page, None, False)]
         if newborn:       # the row `n` makes: its news touched as it is made
             moves.append((("born",), True, None, False))
-        if came:          # a seat that arrived alone: its news touched as it lands (`loop`)
-            moves.append((("came",), True, None, False))
+        # each seat that arrived alone: its news touched as it lands (`loop`)
+        moves += [(("came", name), True, None, False) for name in came]
         if at:            # the card `x` asks on: its news touched as it is asked (`asking`)
             moves.append((("asked",), True, None, False))
         # each meter's (left, said), by its subscription, and the whole grid's cells, while drawn
@@ -2323,7 +2323,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
             elif key[0] in ("opened", "page", "born", "came", "asked"):    # what comes up
                 coming = {"opened": opened, "page": range(top + 1, top + len(body) + 1),
                           "born": range(top + min(own_rows, default=opened.start), opened.stop),
-                          "came": [row for row, (what, *_) in spots.items() if what == came],
+                          "came": [row for row, (what, *_) in spots.items()
+                                   if key == ("came", what)],
                           "asked": range(top + at + 1, top + at + 1 + len(asked))}
                 for row in coming[key[0]]:
                     clock.begin(key, motion.fading(out[row - 1]), row, since, None)
@@ -7833,7 +7834,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
         back = False                      # back from a seat, or the screen that opens one
         newborn = None                    # the seat `n` is typing the name of (`born`)
         framed = False                    # the last wait read no key: its frame is still up
-        came = None                       # the seat that arrived alone, and the list it made
+        came = set()                      # the seats that arrived alone, while on the page
         while True:
             live.configure()              # what `c` here saved, drawn at once
             was, cfg = cfg, live.cfg
@@ -7890,28 +7891,24 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             drawn = {} if keyboard.take() else None
             if drawn is not None and terminal.follow(ask=framed):
                 clock.forget()
-            # an arrival comes up while the list it made stands and its rows are on the page: on
-            # any other change it, and so a stale touch of it, is no news
-            seats = [info["name"] for info in (groups or [(), ()])[1]]
-            if came and came[1] != seats:
-                came = None
             if (framed and shown and groups and drawn is not None and not messages
                     and not newborn and clock.up):
-                drew = list(shown["words"])
+                drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
                 if gone := alone(seats, drew):    # the screen up's rows: none laid out
                     fade_out(clock, sorted(row for row, (what, *_) in shown["spots"].items()
                                            if what == gone))
                 if arrived := alone(drew, seats):
-                    came = arrived, seats
-                    clock.touch(("came",))    # news: its rows come up where it lands
+                    came.add(arrived)
+                    clock.touch(("came", arrived))    # news: its rows come up where it lands
             listed = (keys if drawn is None else BORN_KEYS if newborn
                       else terminal.keys(keys, enter="open"))
             page, pages = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
                                look=False, groups=born_groups(groups, newborn) if newborn
                                else groups, clock=clock, updating=updating, pointing=pointing,
-                               came=came and came[0])
-            if came and drawn and all(what != came[0] for what, *_ in drawn["spots"].values()):
-                came = None               # off the page: there at once whenever it is shown
+                               came=came)
+            # one off the page, gone or turned from, is no news again: its touch is stale, and it
+            # is there at once whenever it is shown
+            came &= {what for what, *_ in (drawn or {}).get("spots", {}).values()}
             if drawn and not newborn:     # the seat he sees highlighted, and if he points at it
                 cursor, pointing = drawn["cursor"], drawn["pointing"]
             if start_update:
