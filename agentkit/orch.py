@@ -95,12 +95,15 @@ FLOATS = (3, 3)            # the tmux that borders a popup its way, titles it, h
 # picked in it opens in (`attach`).  Nothing outside it holds the name (`tmux_env`, `warm.serve`).
 CLIENT_ENV = "AGENTKIT_CLIENT"
 # What `Ctrl-b m` runs in the background for a popup that floats (`tmux_conf`), `p` the pane it
-# opens over: `b` and `m`, the border and dim colours, are asked as the key is pressed (`roles`,
-# themes.py run bare), so the popup's border and the pane are in the theme a menu kept last
-# then -- where the look reads on the colour kept, the border the look's on that colour, a third
-# word, which the popup is handed (`tmux_conf`); the first popup over it keeps each style the
-# pane has of its own, if it has one (`h`), every one counts itself in, the pane draws in `m`,
-# the popup is held until it is down, and the last one down puts back exactly what the pane had.
+# opens over and `t` its client's terminal: `m` and `b`, the dim and border colours, are asked as
+# the key is pressed (`roles`, themes.py run bare), so the pane and the popup's border are in the
+# theme a menu kept last then -- where the look reads on the colour kept, the border the look's on
+# that colour, a third word, which the popup is handed (`tmux_conf`) -- the border plain, and no
+# colour handed, where that terminal draws fewer colours than the look's own, as the menu in it
+# then does (`themes.depth`), while every client sees the pane alike; the first popup over it
+# keeps each style the pane has of its own, if it has one (`h`), every one counts itself in, the
+# pane draws in `m`, the popup is held until it is down, and the last one down puts back exactly
+# what the pane had.
 # Both styles go dim, because tmux draws the active pane in `window-active-style`'s colour over
 # `window-style`'s.  Each step holds the pane's own tmux lock, so two popups over one pane never
 # count, keep or put back over each other, and every lock is let go by a command of its own,
@@ -113,7 +116,7 @@ FLOAT = ('tmux() { command %(tmux)s "$@"; }; '
          'o() { tmux show-options -pqv -t "$p" "$1"; }; '
          'h() { [ -n "$(tmux show-options -pq -t "$p" "$1")" ]; }; '
          'l() { tmux wait-for "$1" "ak-float$p"; }; '
-         'set -- $(%(roles)s); b="fg=#$1${3:+,bg=#$3}" m="fg=#$2"; '
+         'set -- $(%(roles)s); m="fg=#$1" b="${2:+fg=#$2${3:+,bg=#$3}}"; '
          '{ l -L; n=$(o @ak_floats); '
          'for s in window-style window-active-style; do '
          'if [ -z "$n" ] && h $s; then tmux set-option -p -t "$p" @ak_was_$s "$(o $s)"; fi; '
@@ -1185,13 +1188,14 @@ def tmux_env(client=False):
     and the server named on the command line is the only one that can be reached.  Only
     `switch-client` keeps it, because without it there is no client to switch.  The mark goes
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
-    and the popup's client (CLIENT_ENV) and the colour it was handed (`terminal.BACKGROUND_ENV`):
-    any may start a server, whose global environment is the starting client's, and a popup
-    handed none takes it; a pane takes the PATH of the client that spawns it, and both outlive
-    the caller.
+    and the popup's client (CLIENT_ENV), its terminal (`terminal.TERM_ENV`) and the colour it was
+    handed (`terminal.BACKGROUND_ENV`): any may start a server, whose global environment is the
+    starting client's, and a popup handed none takes it; a pane takes the PATH of the client that
+    spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (CLIENT_ENV, terminal.BACKGROUND_ENV) and (client or k != "TMUX")}
+            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.BACKGROUND_ENV)
+            and (client or k != "TMUX")}
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
@@ -2190,11 +2194,12 @@ def server_conf():
     phone -- under sixty columns or twenty-five rows -- it takes the whole screen but the
     border, because a popup of 80% by 70% of forty by twelve holds a key line and nothing to
     press it on; anywhere larger it is the 80% by 70% it always was.  `display-popup` takes
-    no format for its size, so the choice is `if-shell -F`'s.  The client's terminal features
-    ride in with it (`terminal.FEATURES_ENV`), read as the key is pressed, so the menu's first
-    frame waits on no tmux call to learn whether it takes true colour; and so does the client's
-    name (CLIENT_ENV), so a seat picked in it opens in that window, whichever window tmux last
-    heard a key from: a key pressed in a popup is none.
+    no format for its size, so the choice is `if-shell -F`'s.  The name of the client's terminal
+    rides in with it (`terminal.TERM_ENV`), read as the key is pressed, so the menu draws as many
+    colours as ak draws in that terminal's whole window, where this server says every terminal
+    takes true colour, and its first frame waits on no tmux call; and so does the client's name
+    (CLIENT_ENV), so a seat picked in it opens in that window, whichever window tmux last heard a
+    key from: a key pressed in a popup is none.
 
     The popup floats, on a tmux that has what it takes (FLOATS; an older one draws the plain
     popup, and says nothing): a rounded border in the theme's border with ` agentkit ` set into
@@ -2213,12 +2218,12 @@ def server_conf():
         border = f'-b rounded -S "$b" -T {shlex.quote(POPUP_TITLE)}'    # FLOAT's border
         roles = shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" /
                                                             "themes.py"),
-                            str(config.HOME / config.CONFIG_NAME), "look", "border", "dim"])
-        handed = (f'-e "{terminal.FEATURES_ENV}=$f" -e "{CLIENT_ENV}=$c" '
+                            str(config.HOME / config.CONFIG_NAME), "frame"]) + ' "$t"'
+        handed = (f'-e "{terminal.TERM_ENV}=$t" -e "{CLIENT_ENV}=$c" '
                   f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}}')
         small, large = (
             "run-shell -b " + tmux_word("p='#{pane_id}' c='#{client_name}' "
-                                        "f='#{client_termfeatures}'; " + tmux_text(
+                                        "t=#{q:client_termname}; " + tmux_text(
                 FLOAT % {"tmux": shlex.quote(guard.real("tmux")), "roles": roles,
                          "popup": popup, "command": shlex.quote(popup_command())}))
             for popup in (f"{small} {border} {handed}",

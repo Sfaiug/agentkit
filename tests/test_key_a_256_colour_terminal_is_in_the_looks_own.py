@@ -1,9 +1,9 @@
 """A terminal whose entry counts 256 colours is drawn in the look's own, wherever ak draws it.
 
-Over ssh a terminal's name (TERM) arrives and COLORTERM does not.  A seat's tmux tells every
-terminal it takes true colour (`orch.tmux_conf`), so the menu over a seat (Ctrl-b m) draws the
-look's own colours; the menu in the whole window draws them too where the entry counts 256 or
-more, and the eight basic colours where it counts eight.  Black-box, through
+Over ssh a terminal's name (TERM) arrives and COLORTERM does not.  The menu in the whole window
+draws the look's own colours where the entry counts 256 or more, and the eight basic colours where
+it counts eight; so does the menu over a seat (Ctrl-b m), by the name of its client's terminal
+(tests/test_key_the_menu_over_a_seat_draws_in_its_clients_colours.py).  Black-box, through
 tests/fixtures/akterm.py: a seat ak opens, a fake `claude` in it, and both menus on
 xterm-256color, neither with a COLORTERM.
 """
