@@ -127,7 +127,9 @@ else
 fi
 # bash's `command -v` and `type -P` fall back to a non-executable file on PATH when none can run
 program() { [ -x "$(type -P "$1")" ]; }
-program opencode || PATH="$HOME/.opencode/bin${PATH:+:$PATH}"   # its installer puts it here: the fallback when PATH has no answer
+# Its installer puts it here: append as a fallback only when PATH has no executable opencode
+# (after `cd` into the workspace for `run`, so relative PATH entries resolve there first).
+fallback_opencode() { program opencode || [ -z "${HOME:-}" ] || export PATH="${PATH:+$PATH:}$HOME/.opencode/bin"; }
 export OPENCODE_DISABLE_AUTOUPDATE=1   # `ak update` owns that; nothing mid-run moves
 # No project's opencode.json reaches a turn: the global one is the only config, which is where
 # agentkit/harness/opencode.py reads how MiMo is paid, and a workspace can never move it.  The
@@ -147,6 +149,7 @@ unset OPENCODE_CONFIG_CONTENT
 CFGDIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
 CFG="$CFGDIR/opencode.json"
 cmd=${1:-}; shift 2>/dev/null || true
+[ "$cmd" = run ] || fallback_opencode
 
 # One of the background service's lists, $1, each entry cut to the fields jq $2 reads, so
 # settings, keys among them, never leave jq.  Lists asked at once while it starts can fail, so
@@ -312,6 +315,7 @@ run)
   [ -d "$ws" ] || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
   CDPATH= cd -- "$ws" || { echo "opencode.sh: no such workspace: $ws" >&2; exit 2; }
   [ -z "$ACCOUNT" ] || no_legacy_auth
+  fallback_opencode
   binary=$(type -P opencode) && [ -x "$binary" ] || { echo "opencode.sh: opencode is not installed" >&2; exit 2; }
   require_account_login "$model"
   mkdir -p -- "$out" || exit 2
