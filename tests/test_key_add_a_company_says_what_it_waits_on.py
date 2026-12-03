@@ -1,7 +1,8 @@
 """`a` on the company list while its boards are read, with no company yet to list, says what it
 waits on beside the spinner, as every wait does, and offers only `esc back`; once the boards land
-it lists the companies and offers `⏎ add`, as it does one a lineup stored meanwhile lists.  Esc
-while they are read goes back to the company list.
+it lists the companies and offers `⏎ add`, as it does one a lineup stored meanwhile lists.  On a
+screen too short for the words it keeps its title over none.  Esc while they are read goes back to
+the company list.
 The owner, 24 Nov 2026: "Every wait shows the header rule's light".
 
 Black-box: `AK_BIN` in a true-colour terminal on a held `AK_MOTION_CLOCK`, over the home and
@@ -17,7 +18,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
-from fixtures.akboards import ENV
+from fixtures.akboards import ENV, lines
 from test_key_models_company_list import ADD_KEYS, ADDING, KEYS, TITLE, Opened
 
 WAITS = re.compile(r"(?m)^  [▖▘▝▗] reading the benchmark scores$")
@@ -67,6 +68,12 @@ class AddACompanySaysWhatItWaitsOn(Opened):
         term.keys("Right")                  # drawn again at once, not a tick on
         shown = self.whole(term, last=ADD_KEYS)
         self.assertEqual(shown[2:4], ["› Dyne  2 models  Dyne Ultra 4", "  Bolt  1 model   Bolt 3"])
+
+    def test_on_five_rows_it_keeps_its_title_over_no_words(self):
+        term, _ = self.waiting()
+        term.resize(100, 5)
+        term.wait(lambda screen: screen.startswith(TITLE + " · add a company")
+                  and [line for line in lines(screen)[2:] if line] == ["  esc back"])
 
     def test_esc_while_it_waits_goes_back_to_the_company_list(self):
         term, _ = self.waiting()
