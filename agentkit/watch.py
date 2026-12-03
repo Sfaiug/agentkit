@@ -5983,6 +5983,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     A closed pane is never a request to start a turn. Report a relaunch out of a usage
     wait as "relaunched": its replacement pane can still be drawing when the wait clears.
     Report a prompt sent in place as "continued" so health reads the screen after Enter.
+    Report a screen redrawn under the decision as "redrawn" so `settle_account` looks again.
     """
     name = session["name"]
     record = config.session_records().get(name)
@@ -6275,7 +6276,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 seat_write(name, usage_wait=None, usage_refusal=observed or None)
             return True       # a move to another account waits for that turn's end
         if said(pane_text(current_seat)) != said(pane):
-            return True       # nor typing
+            return "redrawn"  # nor typing
         parks = refusal and not waiting and not spent(current)
         if parks:
             # The host may have slept through the deadline. Never replace that old
@@ -6454,13 +6455,38 @@ def dismiss(session, harness):
 
 
 def settle_account(cfg, session, log, records=None):
-    """`seat_account` on a fresh look at that seat: an older look may still say it is asking."""
+    """`seat_account` on a fresh look at that seat: an older look may still say it is asking.
+
+    Where a pass stops for a screen redrawn under it (`"redrawn"`), capture and look again until
+    a pass answers otherwise or `RECORD_WAIT` has passed since its first pass.  A harness may
+    leave `working` and fire its failed-turn hook before drawing the refusal: measured on
+    3 Dec 2026 in a sealed box with no tick (ak ba64bafd2, real OpenCode 2.4.3, loopback
+    provider refusing the usual login's key, second login with room), OpenCode saved the refusal
+    at P+0.15 s, fired StopFailure at P+0.17 s, and drew it after.  Compiled modules captured
+    before the draw and hit "nor typing" with nothing recorded in 5 of 5 runs (the seat stood on
+    the spent login for the 30 to 90 s watched); uncompiled captured after and moved at P+2.2 to
+    3.2 s in 3 of 3 runs; looking again on the redrawn screen parked at P+1.6 s, moved at
+    P+2.8 s, and answered on the second login at P+4.9 s.  The owner, 19 Nov 2026: "Obvisouly
+    the account should switch if another has usage remaining. This should happen as fast as
+    possible."; of every harness, 26 Nov 2026: "All should work the same way with ak."
+    """
     harness, provider = seat_model(cfg, session["name"])
-    dismiss(session, harness)
-    with announcing(session["name"]):
-        pane = pane_text(session)
-        look_at(session, cfg=cfg, pane=pane)
-    return seat_account(cfg, session, harness, provider, pane, False, log, records)
+    until = None
+    while True:
+        dismiss(session, harness)
+        with announcing(session["name"]):
+            pane = pane_text(session)
+            look_at(session, cfg=cfg, pane=pane)
+        answer = seat_account(cfg, session, harness, provider, pane, False, log, records)
+        if answer != "redrawn":
+            return answer
+        now = time.monotonic()
+        if until is None:
+            until = now + RECORD_WAIT
+        elif (left := until - now) <= 0:
+            return answer
+        else:
+            time.sleep(min(0.05, left))
 
 
 def usage_waits(cfg, state, log):
