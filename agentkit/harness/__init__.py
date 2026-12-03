@@ -667,13 +667,20 @@ class Harness:
 
     # --- the conversation a seat holds ------------------------------------
 
-    def seat_auth(self, account):
-        """Whether this account can open a seat, including logins only seats support."""
+    def seat_auth(self, account, provider=None):
+        """Whether this account can open a seat for `provider`, including logins only seats support."""
         hook = self._hook("seat_auth")
         if hook:
-            return hook(account)
+            return hook(account, provider)
         from .. import worker
-        return worker.auth_ok(self.name, seat=True, account=account)
+        # A second subscription of one OpenCode provider is signed in to that provider alone:
+        # asking about every provider on the harness refused it over another provider's login and
+        # kept a seat on a spent usual login while the second subscription had room (review of the
+        # named OpenCode login task, 2 Dec 2026). The owner, 19 Nov 2026: "Obvisouly the account
+        # should switch if another has usage remaining. This should happen as fast as possible.";
+        # of every harness, 26 Nov 2026: "All should work the same way with ak."; asked on 30 Nov
+        # 2026 whether to build a second login on OpenCode: "Build it".
+        return worker.auth_ok(self.name, seat=True, account=account, provider=provider)
 
     def checked(self, account):
         """What a launch on that login checks before its adapter is asked, refusing it with a

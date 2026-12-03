@@ -138,13 +138,14 @@ class Adapter:
     def lasts(self, seconds):
         self._put("lasts", json.dumps(seconds))
 
-    def answer(self, verb, out, code=0, given=(), account=None):
+    def answer(self, verb, out, code=0, given=(), account=None, provider=None):
         """What a verb other than `run` prints, and its exit status, from now on: for its calls
         whose arguments end in `given`, every call when it is empty, on the login `account`
-        (AGENTKIT_ACCOUNT) alone where one is named.  A `code` of None waits for a line on its
-        terminal, then exits 0; ^C there ends it with 130."""
+        (AGENTKIT_ACCOUNT) and `provider` (AGENTKIT_PROVIDER) alone where named.  A `code` of
+        None waits for a line on its terminal, then exits 0; ^C there ends it with 130."""
         answers = self._json("answers") or {}
-        key = " ".join([verb, *given]) + (f" @{account}" if account else "")
+        key = (" ".join([verb, *given]) + (f" @{account}" if account else "")
+               + (f" :{provider}" if provider is not None else ""))
         self._put("answers", json.dumps({**answers, key: [out, code]}))
 
     @property
@@ -224,12 +225,14 @@ def main(directory, harness, ak, verb="", *args):
     if verb == "run":
         code = turn(fake, ak, call, *args)
     else:
-        # the answer set for the most of the arguments this call ends in, its login's first
-        answers, login = fake._json("answers") or {}, os.environ.get("AGENTKIT_ACCOUNT")
-        answer = next((answers[key] for tail in (" ".join([verb, *args[i:]])
-                                                 for i in range(len(args) + 1))
-                       for key in ((f"{tail} @{login}",) if login else ()) + (tail,)
-                       if key in answers), None)
+        # the answer set for the most of the arguments this call ends in, login and provider first
+        answers = fake._json("answers") or {}
+        login, prov = os.environ.get("AGENTKIT_ACCOUNT"), os.environ.get("AGENTKIT_PROVIDER")
+        tags = tuple(a + p for a in ((f" @{login}", "") if login else ("",))
+                     for p in ((f" :{prov}", "") if prov is not None else ("",)))
+        answer = next((answers[tail + tag] for tail in (" ".join([verb, *args[i:]])
+                                                        for i in range(len(args) + 1))
+                       for tag in tags if tail + tag in answers), None)
         if verb == "lend" and answer is None:
             code = place(*(*args, LENT)[:2], int(time.time()) + (fake._json("lasts") or 86400),
                          lent(login))

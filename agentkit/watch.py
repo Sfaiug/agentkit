@@ -6121,7 +6121,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             log(f"would move {name} to {moves[0]}")
             return True
         target = next((a for a in moves
-                       if orch.harness_plugin(harness).seat_auth(a)[0] is True), None)
+                       if orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
         if target is None:
             return False
 
@@ -6233,7 +6233,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     order = sorted(orch.account_order(cfg, model, eligible, home),
                    key=lambda a: (not window(a), a != current))
     target = next((a for a in order if a == current
-                   or orch.harness_plugin(harness).seat_auth(a)[0] is True), None)
+                   or orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
 
     def said(text):
         # The words and whose they are: a harness may keep redrawing a box's shading, while a
