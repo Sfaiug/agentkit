@@ -22,7 +22,7 @@ RESTART = ("note: nothing starts cron when this machine starts, so `sudo service
            "is needed after each restart\n")
 # Allow only `service` through fake sudo so the install cannot touch host files under /etc.
 SUDO = LOG + '[ "$1" = -n ] && shift\n[ "$1" = service ] && exec "$@"\nexit 1\n'
-SERVICE = LOG + '[ "$1 $2" = "cron start" ] && {action}\nexit 0\n'
+SERVICE = LOG + '[ "$1 $2" = "cron start" ] && {action}\n'
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
@@ -77,6 +77,15 @@ class StartCron(unittest.TestCase):
         self.assertNotIn(RESTART, there.err)
         for done in (written, there):
             self.assertNotIn(NOTE, done.err)
+
+    def test_reports_running_cron_even_when_service_exits_nonzero(self):
+        home = self.setup_home("(mkdir -p {pid} && printf 'cron\\n' >{pid}/comm; exit 1)",
+                               systemd=False)
+        done = self.run_install(home, "--server")
+        self.assert_started_once_via_sudo(home)
+        self.assertIn(WRITTEN, done.out)
+        self.assertNotIn(NOTE, done.err)
+        self.assertIn(RESTART, done.err)
 
     def test_when_service_does_not_start_cron_prints_today_s_note(self):
         home = self.setup_home(":", systemd=False)

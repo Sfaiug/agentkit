@@ -790,10 +790,11 @@ cron_runs() {
   return 1
 }
 cron_start() {
-  # `service` may return before cron's own process shows in /proc, so poll briefly once it succeeds.
-  have sudo && sudo -n service cron start </dev/null >/dev/null 2>&1 || return 1
+  have sudo || return 1
+  # `service` may return before cron shows in /proc, or exit nonzero after starting it.
+  sudo -n service cron start </dev/null >/dev/null 2>&1 || true
   local attempt
-  for attempt in {1..20}; do
+  for attempt in {1..15}; do
     cron_runs && return 0
     sleep 0.2
   done
