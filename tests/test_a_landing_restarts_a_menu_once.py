@@ -142,7 +142,7 @@ class ALandingRestartsAMenuOnce(unittest.TestCase):
     def test_a_landing_with_nothing_a_process_runs_restarts_nothing(self):
         opened = Open(self)
         written = opened.ask()[1]
-        for name in ("go/acme.go", "docs/acme.md", "tests/test_acme.py", "README.md"):
+        for name in ("docs/acme.md", "tests/test_acme.py", "README.md"):
             with self.subTest(name):
                 self.assertIs(self.updated(name), False)
                 self.assertEqual(opened.ask(), ((False, False), written))

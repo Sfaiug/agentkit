@@ -45,7 +45,7 @@ AT_FDCWD = -100                 # Linux's, for renameat2
 RENAME_EXCHANGE = 2             # renameat2's flag on Linux
 RENAME_SWAP = 2                 # renamex_np's flag on macOS
 LOCKED = "a version of ak's"   # why each version's record is locked, kept from any prune
-NOT_RUN = (":!go", ":!tests", ":!docs", ":!*.md")   # what no running process holds
+NOT_RUN = (":!tests", ":!docs", ":!*.md")   # what no running process holds
 CODE_ENV = "AK_RUN_CODE"        # the checkout a run's processes run: `enter`'s
 KEEP = "keep/ak"                # under config.TMP: a link to the bin/ak the last move swapped out
 
