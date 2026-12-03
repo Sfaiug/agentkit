@@ -789,9 +789,24 @@ cron_runs() {
   done
   return 1
 }
+cron_start() {
+  # `service` may return before cron's own process shows in /proc, so poll briefly once it succeeds.
+  have sudo && sudo -n service cron start </dev/null >/dev/null 2>&1 || return 1
+  local attempt
+  for attempt in {1..20}; do
+    cron_runs && return 0
+    sleep 0.2
+  done
+  cron_runs
+}
 cron_said() {
   if [ "$OS" = Darwin ] || cron_runs; then
     echo "server: $1"
+  elif cron_start; then
+    echo "server: $1"
+    # Without systemd nothing brings cron back after a reboot, even though this install started it.
+    [ -d "${AK_RUN_SYSTEMD:-/run/systemd/system}" ] ||
+      note "nothing starts cron when this machine starts, so \`sudo service cron start\` is needed after each restart"
   else
     note "cron is not running here, so nothing runs ak watch; start it (sudo service cron start) and have it start with this machine"
   fi
