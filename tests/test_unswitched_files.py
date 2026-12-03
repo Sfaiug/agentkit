@@ -58,7 +58,7 @@ TUI = "#!/bin/sh\necho fake-tui\n"
 # an adapter that keeps an account's login in a home of its own, named on the seat's line
 ACCOUNTED = ('#!/bin/sh\nif [ -n "${AGENTKIT_ACCOUNT:-}" ]; then printf \'env -u ACCT_KEY ACCT_HOME=%s/.acct-%s '
              'fake-tui\\n\' "$HOME" "$AGENTKIT_ACCOUNT"; else echo fake-tui; fi\n')
-ACCOUNTED_MANIFEST = ('version = 1\n[instructions]\nunswitched = ["${ACCT_HOME:-~/.acct}/AGENTS.md", '
+ACCOUNTED_MANIFEST = ('[instructions]\nunswitched = ["${ACCT_HOME:-~/.acct}/AGENTS.md", '
                       '"~/.acct-$AGENTKIT_ACCOUNT/AGENTS.md"]\n')
 
 
@@ -72,7 +72,7 @@ class UnswitchedFiles(unittest.TestCase):
         adapters = self.home / "adapters"
         adapters.mkdir()
         shutil.copy2(REPO / "tests/fixtures/adapters/echo.toml", adapters / "echo.toml")
-        (adapters / "plain.toml").write_text("version = 1\n")
+        (adapters / "plain.toml").write_text("")
         for name in ("muse", "antigravity"):
             shutil.copy2(REPO / f"adapters/{name}.toml", adapters / f"{name}.toml")
         for name in ("echo", "plain", "muse", "antigravity"):

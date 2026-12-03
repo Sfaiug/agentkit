@@ -33,8 +33,8 @@ class ReviewerReadsNoBranchRules(unittest.TestCase):
         adapters = root / "adapters"
         adapters.mkdir()
         (adapters / "readsrules.toml").write_text(
-            'version = 1\n[instructions]\nworkspace = ["AGENTS.md", ".rules"]\n')
-        (adapters / "plain.toml").write_text("version = 1\n")
+            '[instructions]\nworkspace = ["AGENTS.md", ".rules"]\n')
+        (adapters / "plain.toml").write_text("")
         (root / "home").mkdir()
         stack = ExitStack()
         self.addCleanup(stack.close)

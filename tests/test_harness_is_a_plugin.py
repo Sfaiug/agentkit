@@ -265,7 +265,7 @@ class UpdatePlan(Fixture):
         self.assertIn("it is a fixture and has no installer at all", landed["echo"][1])
 
     def test_v5al_a_harness_that_says_nothing_about_updates_is_left_alone(self):
-        (self.adapters / "echo.toml").write_text("version = 1\n")
+        (self.adapters / "echo.toml").write_text("")
         self.assertEqual([h["name"] for h in update.harnesses(self.cfg)], list(REAL))
         self.assertNotIn("echo", "\n".join(self.plan()[:4]))
 

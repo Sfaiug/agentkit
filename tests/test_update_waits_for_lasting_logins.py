@@ -23,8 +23,7 @@ T = 1_000_000.0     # the first tick's clock
 TICK = 180
 HOUR = update.ASK_EVERY
 TIP, HEAD, OLD = "a" * 40, "b" * 40, "c" * 40
-MANIFEST = """version = 1
-[worker]
+MANIFEST = """[worker]
 logins = ["~/.acme/login"]
 [update]
 version = ["acme", "--version"]

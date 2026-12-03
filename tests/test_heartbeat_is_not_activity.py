@@ -28,8 +28,7 @@ out=$6
 : >"$out/events.jsonl"
 while :; do printf '{"type":"%s"}\\n' "$ACME_EVENT" >>"$out/events.jsonl"; sleep 0.2; done
 """
-MANIFEST = """version = 1
-[worker]
+MANIFEST = """[worker]
 state = []
 {heartbeats}
 """

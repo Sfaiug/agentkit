@@ -31,8 +31,7 @@ case "$1" in
   *) exit 1 ;;
 esac
 """
-MANIFEST = """version = 1
-[worker]
+MANIFEST = """[worker]
 state = []
 [catalog]
 "acme-1" = { efforts = ["low", "medium", "high", "xhigh", "max"] }

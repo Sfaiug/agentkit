@@ -100,7 +100,7 @@ class ReviewerEdits(unittest.TestCase):
             adapter.write_text(f"#!{sys.executable}\n{scripted(ADAPTER)}")
             adapter.chmod(0o755)
             (adapters / f"{harness}.toml").write_text(
-                'version = 1\n[worker]\nstate = ["$REVIEW_FIXTURE"]\n')
+                '[worker]\nstate = ["$REVIEW_FIXTURE"]\n')
         self.stack.enter_context(patch.object(worker, "auth_ok", return_value=(True, "")))
         self.stack.enter_context(patch.object(worker, "kill_marked"))
         self.stack.enter_context(patch.object(run.usage, "account", return_value=(None, True)))

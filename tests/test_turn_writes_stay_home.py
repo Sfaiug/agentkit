@@ -117,7 +117,7 @@ class TurnWritesStayHome(unittest.TestCase):
         adapter.write_text(f"#!{sys.executable}\n{ADAPTER}")
         adapter.chmod(0o755)
         (adapters / "acme.toml").write_text(
-            'version = 1\n[worker]\nstate = ["~/.acme", "$ACME_STATE"]\n'
+            '[worker]\nstate = ["~/.acme", "$ACME_STATE"]\n'
             'logins = ["~/.acme/auth.json", "$ACME_STATE/auth.json", "~/.acme/auth.lock"]\n')
         self.stack.enter_context(patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}))
         self.cfg = {"models": {"w": {"harness": "acme", "model": "fixture", "effort": "low",

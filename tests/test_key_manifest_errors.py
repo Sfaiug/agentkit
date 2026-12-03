@@ -109,7 +109,7 @@ class MissingManifest(unittest.TestCase):
         adapters = adapter_dir(self.home, "own-manifest")
         own = ["low"] if self.efforts != ["low"] else ["medium"]
         (adapters / f"{self.harness}.toml").write_text(
-            f'version = 1\n\n[catalog]\n"{self.model}" = {{ label = "Beta", '
+            f'[catalog]\n"{self.model}" = {{ label = "Beta", '
             f'efforts = ["{own[0]}"] }}\n')
         line = self.doctor(adapters)
         self.assertRegex(line, self.takes(own))
