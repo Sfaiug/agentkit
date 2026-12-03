@@ -2,8 +2,9 @@
 
 tests/live.sh runs the checks tests/suite_shares.py's LIVE_CHECKS names, with their declared
 dependencies and the shared setup; the landing suite runs every other check; so each check runs
-in exactly one of the two.  Offline: smoke.sh is read and chosen from as its entry chooses, and
-that entry runs on a stand-in suite with a fixture per real check, in a temporary checkout.
+in exactly one of the two, a landing even when started in the live mode.  Offline: smoke.sh is
+read and chosen from as its entry chooses, and that entry runs, from tests/live.sh and
+tests/landing.py, on a stand-in suite with a fixture per real check, in a temporary checkout.
 """
 
 import os
@@ -63,8 +64,11 @@ class LiveCheckRunsOnlyLive(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         (root / "tests").mkdir()
-        for name in ("live.sh", "suite_shares.py"):
+        for name in ("live.sh", "landing.py", "suite_shares.py"):
             (root / "tests" / name).write_text((REPO / "tests" / name).read_text())
+        # the landing's other parts, which pass saying nothing
+        for name in (*suite.STATIC_CHECKS, "every_file", "gate_contract"):
+            (root / "tests" / f"{name}.py").write_text("")
         # the real entry and setup, then one fixture per real check that says it ran
         stub = SMOKE[:SMOKE.index('export PATH="$REPO/bin:$PATH"')]
         stub += "".join(f"# --- {name}: fixture\necho 'ran {name}'\n" for name in sorted(NAMED))
@@ -74,16 +78,16 @@ class LiveCheckRunsOnlyLive(unittest.TestCase):
         for fake in ("docker", "timeout"):
             (root / fake).write_text("#!/bin/sh\n")
             (root / fake).chmod(0o755)
-        env.update(HOME=str(root), PATH=f"{root}:{env['PATH']}")
+        # each started in the live mode, which a landing leaves
+        env.update(HOME=str(root), PATH=f"{root}:{env['PATH']}", AGENTKIT_SMOKE_LIVE="1")
         ran = {}
-        for script in ("live.sh", "smoke.sh"):
-            proc = subprocess.run(["bash", f"tests/{script}"], cwd=root, env=env,
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=60)
+        for command in (["bash", "tests/live.sh"], [sys.executable, "tests/landing.py"]):
+            proc = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=60)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ran[script] = [line.removeprefix("ran ") for line in proc.stdout.splitlines()]
-        self.assertCountEqual(ran["live.sh"], suite.LIVE_CHECKS)
-        self.assertCountEqual(ran["smoke.sh"], NAMED - suite.LIVE_CHECKS)
+            ran[command[-1]] = [line.removeprefix("ran ") for line in proc.stdout.splitlines()]
+        self.assertCountEqual(ran["tests/live.sh"], suite.LIVE_CHECKS)
+        self.assertCountEqual(ran["tests/landing.py"], NAMED - suite.LIVE_CHECKS)
 
     def test_landing_rule_reads_the_one_list(self):
         rule = " ".join((REPO / "tests/test_repo_suite.py").read_text().split())

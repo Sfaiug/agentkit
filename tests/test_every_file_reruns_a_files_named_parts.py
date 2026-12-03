@@ -1,7 +1,8 @@
 """A test file that names its failing parts is named `<file>::<part>` by tests/every_file.py, its
 re-run runs just those parts, each with the seconds it timed, and AK_ONLY listing one runs the file
 for that part alone, named as run only where a run named it failing or timed it, and as not there
-where the file names it so.
+where the file names it so.  A file's listed parts share runs of at most PIECE seconds, one past it
+alone.
 
 Offline: the real every_file.py runs on a temporary checkout of a stand-in noting each run's
 parts, with injected host readings.
@@ -17,6 +18,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import suite_times
+import every_file
 
 # Notes the parts each run runs, all three without arguments; fix_api fails on the first
 # ACME_FAILING_RUNS runs and is named in the file FAILED_PARTS names, the others timed; a part it
@@ -108,6 +110,15 @@ class EveryFileRerunsAFilesNamedParts(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual((self.read("ran"), self.read("failed"), self.read("not-there")),
                          ([PART], [PART], [GONE]))
+
+    def test_a_part_past_the_bound_runs_alone_and_the_others_still_share(self):
+        cost = {PART: every_file.PIECE + 1, ACME: 10, WIDGET: 10}
+        self.assertEqual([parts for _, parts, _ in every_file.runs(self.root, cost)],
+                         [["fix_api"], ["acme", "widget"]])
+        # suite_times keeps a part too short to measure as zero seconds.
+        cost = {PART: every_file.PIECE + 1, WIDGET: 0.0}
+        self.assertEqual([parts for _, parts, _ in every_file.runs(self.root, cost)],
+                         [["fix_api"], ["widget"]])
 
 
 if __name__ == "__main__":
