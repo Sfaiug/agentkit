@@ -5,8 +5,8 @@
 #   ./install.sh --server               this machine holds the sessions and runs the `ak watch` cron
 #   ./install.sh --client [ALIAS]       this machine reaches the server over `ssh ALIAS` (default agentkit)
 #   ./install.sh --phone-key KEY|FILE   append the phone's public key with the `ak attach` forced command
-#   ./install.sh --prepare              this version ready to run, before versions.switch puts it live;
-#                                       Python's has nothing to build
+#   ./install.sh --prepare              exits 0: an ak older than 3 Dec 2026 runs it on the version
+#                                       it switches to, and puts none live where it fails
 # Without a saved server record every host defaults to server; on a Mac the server is a Linux
 # machine of ak's own on it (tools/linux-machine.sh), and the Mac its client.
 # --link-doctrine and --vm are accepted for old callers and do nothing: the VM steps are
