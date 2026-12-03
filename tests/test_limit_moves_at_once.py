@@ -142,6 +142,36 @@ class LimitMovesAtOnce(unittest.TestCase):
             self.assertEqual((len(seen), len(sleeps), settle.call_count, frames), (6, 2, 3, []))
             self.assertTrue(0 < seen[2] < seen[0] == watch.RECORD_WAIT)
 
+    def test_settle_account_looks_again_on_redrawn_until_settled_or_record_wait(self):
+        self.pane = "❯"
+        self.stack.enter_context(patch.object(watch, "recorded_error", return_value=LIMIT))
+        self.auth.side_effect = lambda *_a, **_kw: (setattr(self, "pane", f"● {LIMIT}\n❯"), (True, ""))[1]
+        self.assertEqual(watch.seat_account(self.cfg, self.seat, "claude", "anthropic", "❯",
+                                            False, self.logs.append), "redrawn")
+        self.assertEqual(self.commands, [])
+        clock = Clock(lambda dt: setattr(clock, "at", clock.at + dt))
+        clock.at, clock.monotonic = 100.0, lambda: clock.at
+        seen = []
+        # Once the first pass overruns RECORD_WAIT, no retry pass runs.
+        overrun = lambda *_a: (seen.append(clock.at), setattr(clock, "at", clock.at + watch.RECORD_WAIT + 1), "redrawn")[2]
+        with patch.object(watch, "time", clock), patch.object(watch, "seat_account", side_effect=overrun):
+            self.assertEqual(watch.settle_account(self.cfg, self.seat, self.logs.append), "redrawn")
+        self.assertEqual(seen, [100.0])
+        # Sleeping to the deadline starts no pass at or after it.
+        seen, clock.at = [], 100.0
+        step = lambda *_a: (seen.append(clock.at), "redrawn")[1]
+        with patch.object(watch, "time", clock), patch.object(watch, "seat_account", side_effect=step):
+            self.assertEqual(watch.settle_account(self.cfg, self.seat, self.logs.append), "redrawn")
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertTrue(all(at < 100.0 + watch.RECORD_WAIT for at in seen))
+        # A first pass leaving <50 ms still retries at once without sleeping past the deadline.
+        seen, clock.at, answers = [], 100.0, ["redrawn", "relaunched"]
+        near = lambda *_a: (seen.append(clock.at), setattr(clock, "at", clock.at + (watch.RECORD_WAIT - 0.02 if len(seen) == 1 else 0.001)), answers.pop(0))[2]
+        with patch.object(watch, "time", clock), patch.object(watch, "seat_account", side_effect=near):
+            self.assertEqual(watch.settle_account(self.cfg, self.seat, self.logs.append), "relaunched")
+        self.assertEqual(len(seen), 2)
+        self.assertLess(clock.at, 100.0 + watch.RECORD_WAIT)
+
 
 if __name__ == "__main__":
     unittest.main()
