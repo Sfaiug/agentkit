@@ -99,9 +99,16 @@ class AkScreen:
             self.assertLess(time.monotonic(), deadline, f"never so:\n{term.screen()}")
             time.sleep(0.05)
 
+    def pipe(self, term):
+        """Every update `term`'s program writes from here on, kept in `self.raw` as written."""
+        self.raw = self.home.root / "raw"
+        self.raw.touch()
+        self.home.tmux("pipe-pane", "-t", term.pane, f"cat >{self.raw}", server=SERVER)
+
     def in_one_read(self, change):
         """ak's screen, `change()` made while it reads nothing -- on the past screen `p` opens on
-        a seat stopped before -- so back from there one read finds all of it."""
+        a seat stopped before -- so back from there one read finds all of it, each update the
+        screen back writes kept (`pipe`)."""
         Seat(self.home, "zeta", model="fable", cwd=self.home.path / "code/acme", alive=False)
         self.home.write(".agentkit/state/seat-zeta.json",
                         {"stopped_at": time.time() - 60, "closed_by_owner": True})
@@ -109,6 +116,7 @@ class AkScreen:
         term.keys("p")
         term.wait("⏎ reopen")
         change()
+        self.pipe(term)
         term.keys("Escape")
         return term
 
@@ -133,9 +141,7 @@ class ASeatGoneFadesOut(AkScreen, unittest.TestCase):
     def test_theta_fades_where_it_stood_and_then_the_screen_is_the_one_ak_opens(self):
         term, before = self.open()
         theta, beta = row(before, "theta"), row(before, "beta")
-        self.raw = self.home.root / "raw"       # every update it writes from here on
-        self.raw.touch()
-        self.home.tmux("pipe-pane", "-t", term.pane, f"cat >{self.raw}", server=SERVER)
+        self.pipe(term)
         self.stop("theta")
         term.wait(lambda _: self.begun())
         self.at(OPENED + LEAVES / 2)

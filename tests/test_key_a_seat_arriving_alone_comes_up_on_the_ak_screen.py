@@ -2,12 +2,12 @@
 outside the menu between `acme` and `beta`, part way through `motion.FADE` from the read that
 finds it stands on its row in its characters, each in a colour between the background and its
 own, every other row as it was; past it the screen is the one `ak` opened afresh on that home
-shows.  Started in the refresh a fourth seat begins in, both are there at once.
+shows.  Started in the refresh a fourth seat begins in, both are at rest on the first draw that
+has them.
 
 The owner (28 Nov 2026): "the row fades only when nothing else in the list changes at that
-moment, otherwise it goes at once."  Black-box, on the home, seats and clock
-tests/test_key_a_seat_gone_fades_out_on_the_ak_screen.py judges a seat gone on: with the clock
-held, a row that comes up stays at its start, so a screen at rest there was drawn at rest.
+moment, otherwise it goes at once."  Black-box, on the home, seats, clock and helpers
+tests/test_key_a_seat_gone_fades_out_on_the_ak_screen.py judges a seat gone on.
 """
 
 import sys
@@ -16,8 +16,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
-from fixtures.aklooks import looks, settled
-from test_key_a_seat_gone_fades_out_on_the_ak_screen import OPENED, AkScreen, fading, row
+from fixtures.aklooks import looks
+from fixtures.akterm import SERVER, Terminal
+from test_key_a_seat_gone_fades_out_on_the_ak_screen import (CSI, OPENED, SIZE, UPDATE, AkScreen,
+                                                              fading, row)
 
 FADE = 0.15                     # motion.FADE
 
@@ -40,11 +42,30 @@ class ASeatArrivingAloneComesUp(AkScreen, unittest.TestCase):
         self.at(OPENED + FADE + 0.05)
         self.shows(term, lambda rows: rows == looks(fresh.screen(colours=True)))
 
+    def first(self):
+        """What the screen back wrote up to the end of the first update that has theta and delta,
+        or None before there is one."""
+        text = self.raw.read_bytes().decode("utf-8", "surrogateescape")
+        return next((text[:update.end()].encode("utf-8", "surrogateescape")
+                     for update in UPDATE.finditer(text)
+                     if all(name in CSI.sub("", update[1]) for name in ("theta", "delta"))), None)
+
     def test_theta_started_as_a_fourth_seat_begins_comes_at_once(self):
         term = self.in_one_read(lambda: (self.seat("theta"), self.seat("delta")))
-        shown = settled(term, lambda text: "theta" in text and "delta" in text)
+        term.wait(lambda _: self.first() is not None)
+        # tmux may be read part way through an update, so the terminal as that first one left it
+        # is written again on a terminal of its own, byte for byte, then titled, which no cell
+        # shows: tmux has taken in every byte before
+        kept = self.home.root / "first"
+        kept.write_bytes(self.first())
+        again = Terminal(self.home, "-c", 'stty -opost; cat "$0"; printf "\033]2;kept\a"',
+                         str(kept), program="sh", size=SIZE)
+        again.wait(lambda _: self.home.tmux("display-message", "-p", "-t", again.pane,
+                                            "#{pane_title}", server=SERVER).out.strip() == "kept")
+        drawn = looks(again.screen(colours=True))
         _, rest = self.open()
-        self.assertEqual(shown, rest)
+        # the header's clock reads the minute each was drawn in
+        self.assertEqual(drawn[1:], rest[1:])
 
 
 if __name__ == "__main__":
