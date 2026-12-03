@@ -7988,6 +7988,7 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
                                                      "workers", "reviewers"):
                         # a saved builder the rebound builders leave out is none to keep
                         rebound = moved.get("workers", own["workers"]) != own["workers"]
+                        skipped.clear()     # the log names what the pick resuming it left out
                         try:
                             chosen, reviewer = staffing.resume_models(
                                 cfg, providers, {**state, **moved}, skipped.append,
