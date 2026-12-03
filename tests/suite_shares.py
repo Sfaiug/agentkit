@@ -1,7 +1,6 @@
 """Choose the declared suite's checks for its mode and divide them, and name those that failed,
 without changing a check or keeping shared timing state."""
 
-import json
 import os
 from pathlib import Path
 import re
@@ -32,19 +31,10 @@ def name_failed(tests, file="AK_FAILED"):
     """Append the failed tests' IDs to the file AK_FAILED names, one per line, if it names one;
     with `file` "AK_RAN", the IDs of the tests it runs, every_file.py's whole run each as it starts
     it: a run of AK_ONLY's tests counts for none it does not name, as an ID it does not know runs
-    nothing; with "AK_FLAKY", those that failed, then passed on a re-run; with "FAILED_PARTS", a
-    test file's own failing parts, and with "NOT_THERE" the parts it was asked for and does not
-    hold, as every_file.py asks of each file it runs, which names those in "AK_NOT_THERE"."""
+    nothing; and with "AK_FLAKY", those that failed, then passed on a re-run."""
     if os.environ.get(file):
         with open(os.environ[file], "a") as fh:
             fh.writelines(f"{test}\n" for test in tests)
-
-
-def name_timed(times):
-    """Write a test file's passing parts' seconds, `times`, to the file PART_TIMES names, if it
-    names one, as every_file.py asks of each file it runs."""
-    if os.environ.get("PART_TIMES"):
-        Path(os.environ["PART_TIMES"]).write_text(json.dumps(times))
 
 
 def shares(costs, total):
