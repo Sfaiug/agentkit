@@ -22,7 +22,12 @@ opt = lambda f: args[args.index(f) + 1] if f in args else None
 pos = [a for i, a in enumerate(args) if a not in ("--standalone", "--auto") and not a.startswith("-")
        and (i == 0 or args[i - 1] not in ("--directory", "--session", "--format", "-m", "--title", "--file", "--method"))]
 ro = lambda: contextlib.closing(sqlite3.connect(f"{{db.absolute().as_uri()}}?mode=ro", uri=True))
-if pos[:2] == ["auth", "export"]:
+if pos[:2] == ["auth", "list"]:
+    rows = []
+    if db.exists():
+        with ro() as c: rows = c.execute("SELECT provider, kind FROM fake_cred").fetchall()
+    print(json.dumps([{{"id": p, "connections": [{{"type": "credential", "id": f"cred_{{p}}", "method": kind}}]}} for p, kind in rows]))
+elif pos[:2] == ["auth", "export"]:
     if os.environ.get("FAKE_EXPORT_RC"): sys.exit(int(os.environ["FAKE_EXPORT_RC"]))
     rows = []
     if db.exists():

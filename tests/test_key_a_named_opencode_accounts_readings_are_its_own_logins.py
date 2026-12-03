@@ -26,9 +26,7 @@ env_p = [p for p, k in (("deepseek", "DEEPSEEK_API_KEY"), ("mimo", "MIMO_API_KEY
 if pos[:2] == ["auth", "list"]:
     if os.environ.get("FAKE_LIST_LOG"): open(os.environ["FAKE_LIST_LOG"], "a", encoding="utf-8").write(db_name + "\\n")
     print(json.dumps([{"id": p, "name": p.title(), "connections": [*([{"type": "credential", "id": f"cred_{p}", "label": p.title(), "method": "key"}] if p in creds else []), *([{"type": "env", "name": f"{p.upper()}_API_KEY"}] if p in env_p else [])]} for p in dict.fromkeys([*creds, *env_p])]))
-elif pos[:2] == ["auth", "export"]:
-    if os.environ.get("FAKE_LIST_LOG"): open(os.environ["FAKE_LIST_LOG"], "a", encoding="utf-8").write(db_name + "\\n")
-    print(json.dumps([{"id": f"cred_{p}", "integrationID": p, "label": p, "active": True, "value": {"type": "key", "key": k}} for p, k in creds.items()]))
+elif pos[:2] == ["auth", "export"]: print(json.dumps([{"id": f"cred_{p}", "integrationID": p, "label": p, "active": True, "value": {"type": "key", "key": k}} for p, k in creds.items()]))
 elif pos[:1] == ["models"]:
     table = {"deepseek": ["deepseek/deepseek-chat", "deepseek/local alias"], "mimo": ["mimo/mimo-v2.6-pro"]}
     cfg_p = {*(cfg.get("provider") or {}), *(cfg.get("providers") or {})}

@@ -532,14 +532,12 @@ cat "$dir/bridge-eval"
                                  (provider, [], None))
                 self.assertIn(provider, hdata["none"])
                 # Named account: both missing-login error and stored-credential none paths.
-                db = self.home / ".local/share/opencode/opencode-second.db"
-                db.parent.mkdir(parents=True, exist_ok=True)
-                db.touch()
                 exported = json.dumps([{"id": "cred_p", "integrationID": provider, "active": True,
                                         "value": {"type": "key", "key": "acme-dummy"}}])
-                for auth_export, logged in (("[]", False), (exported, True)):
+                for auth_list, auth_export, logged in (("[]", "[]", False), (listed(provider), exported, True)):
                     acct = self.adapter("usage", env={"AGENTKIT_ACCOUNT": "second",
                                                       "AGENTKIT_PROVIDER": provider,
+                                                      "STUB_AUTH_LIST": auth_list,
                                                       "STUB_AUTH_EXPORT": auth_export})
                     self.assertEqual(acct.returncode, 0, acct.stderr)
                     adata = json.loads(acct.stdout)
