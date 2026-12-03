@@ -40,8 +40,14 @@ latest = ["curl", "-fsSL", "https://opencode.ai/update/api/latest/cli/npm"]
 # (agentkit/harness/opencode.py) is the seat's alone the same way.
 [launch]
 seat_env = ["OPENCODE_CONFIG_CONTENT", "AGENTKIT_OPENCODE_RECEIPT"]
-# `interactive` hands $AGENTKIT_FIRST_PROMPT to the TUI as its first prompt, fresh or resumed
-first_prompt = true
+# No `first_prompt`: measured on OpenCode 2.4.3 (3 Dec 2026, sealed box, loopback provider, dummy
+# keys), with `--session` of an answered or quota-refused session, `--prompt` is drawn in the
+# composer as a draft and nothing is sent in 25 s (without `--session`, it is sent).  End to end
+# the same day (ak #4580, real OpenCode 2.4.3, no typing, no tick): a quota-refused seat moved to
+# a second login at P+2.5 s, its session carried to that login's DB, and its continue line stood
+# unsent in the composer until P+90 s while ak read `working`.  Owner, 19 Nov 2026: "Obvisouly the
+# account should switch if another has usage remaining. This should happen as fast as possible.";
+# 26 Nov 2026: "All should work the same way with ak."  Relaunch lines are typed once empty.
 
 # The line its prompt takes to move its conversation to another model or effort, `{model}` the
 # id `interactive` runs (`orch.switch_lines`): OpenCode 2.2.4 has no typed command that takes a

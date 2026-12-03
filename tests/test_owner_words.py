@@ -166,9 +166,11 @@ class OwnerWords(unittest.TestCase):
         codex.capture(codex.path_for(self.record()), {**started, "source": "resume"})
         self.assertEqual(self.messages(), [{"at": 102, "text": "Keep the routes."}])
 
-    def test_a_fresh_opencode_launch_s_first_prompt_is_ak_s_in_that_session_alone(self):
+    def test_a_fresh_opencode_launch_s_typed_line_is_ak_s_in_that_session_alone(self):
         with patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root / "data")}):
-            self.launch("mimo", watch.MOVED_LINE)
+            self.launch("mimo")
+            config.seat_file("input", "lagoon").write_text(
+                json.dumps(harness.load("opencode").receipt(self.record(), None, watch.MOVED_LINE)) + "\n")
             (opencode.path_for(self.record()) / "session").write_text("ses_first")
             opencode.database().parent.mkdir(parents=True)
 

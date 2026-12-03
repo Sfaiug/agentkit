@@ -84,7 +84,7 @@ def stamp(screen, typed):
     return f"akpane {zlib.crc32(screen):08x} {typed}"
 
 
-def drawn(screen, draft, composer, height):
+def drawn(screen, draft, composer, height, width=None):
     """A frame of `screen` in a terminal `height` rows tall, its composer showing `draft` and
     holding the cursor, as a harness's own composer does: OpenCode is typed into only while the
     cursor sits in its box.  Rows past the terminal's scroll its top away."""
@@ -95,7 +95,14 @@ def drawn(screen, draft, composer, height):
     if at is not None and draft:
         indent = lines[at][:lines[at].index(composer)]
         # its mark: COMPOSER up to a placeholder two spaces on, a box's edge too (`│ ❯`)
-        rows = f"{indent}{composer.split('  ')[0]} {draft}".split("\n")
+        mark = composer.split("  ")[0]
+        if mark == "┃" and width:
+            prefix = f"{indent}{mark} "
+            room = max(1, width - len(prefix))
+            rows = [f"{prefix}{part}" for line in draft.split("\n")
+                    for part in ([line[i:i + room] for i in range(0, len(line), room)] or [""])]
+        else:
+            rows = f"{indent}{mark} {draft}".split("\n")
         lines[at:at + 1] = rows
         at += len(rows) - 1
     frame = "\r\n".join(lines).rstrip("\r\n")
@@ -147,7 +154,7 @@ def main(screen_path, typed_path, composer="❯", asks=None, editor=False):
                 stamp_seen = now
                 screen = card.encode()
             size = os.get_terminal_size(0)
-            frame = drawn(screen.decode("utf-8"), draft, composer, size.lines)
+            frame = drawn(screen.decode("utf-8"), draft, composer, size.lines, size.columns)
             os.write(1, f"{frame}\x1b]2;{stamp(screen, len(typed))}\x1b\\".encode())
 
 

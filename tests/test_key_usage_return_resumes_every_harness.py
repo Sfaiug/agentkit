@@ -72,10 +72,11 @@ def refill(home, fakes, now):
 
 def resume_pane(home, seat, harness, adapter):
     pane = [seat.screen_file, seat.typed_file]
-    if harness == "muse":
-        # Its prompt turns into a working screen only after Enter lands.
-        working = (FIXTURES / "muse-working-pane.txt").read_text()
-        pane.extend(["❯", home.write("acme-screens.json", {ACCOUNT_LINE: working})])
+    if harness in ("muse", "opencode"):
+        # Their prompts turn into a working screen only after Enter lands.
+        working = (FIXTURES / f"{harness}-working-pane.txt").read_text()
+        composer = "❯" if harness == "muse" else "┃  Ask anything…"
+        pane.extend([composer, home.write(f"acme-{harness}-screens.json", {ACCOUNT_LINE: working})])
     adapter.answer("interactive", shlex.join([sys.executable, str(PANE), *map(str, pane)]))
 
 
@@ -102,9 +103,10 @@ class UsageReturnResumesEveryHarness(unittest.TestCase):
                     self.assertTrue(fakes[harness].calls("usage"))
                     launch, = fakes[harness].calls("interactive")
                     self.assertIn(seat.record["conversation"], launch["argv"])
-                    if harness == "muse":
+                    if harness in ("muse", "opencode"):
                         self.assertEqual(seat.lines(), [ACCOUNT_LINE])
-                        self.assertIn("Thinking", seat.capture())
+                        self.assertIn("Thinking" if harness == "muse" else "esc interrupt",
+                                      seat.capture())
                     else:
                         self.assertEqual(launch["env"]["AGENTKIT_FIRST_PROMPT"], ACCOUNT_LINE)
                         self.assertEqual(seat.lines(), [])
