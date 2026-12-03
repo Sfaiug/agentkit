@@ -382,6 +382,11 @@ def redress(session, answer, cfg=None, records=None, mine=None):
         if not orch.on_own_server(session):
             return
         name = session["name"]
+        if look.passing():
+            # A pass lists the server once (`_tell`), so skip formatting bars for seats not on it.
+            listed = look.once("listed, for the bars", sessions)
+            if listed is None or (listed and not any(n == name for _, n, *_ in listed)):
+                return
         cfg = config.load() if cfg is None else cfg
         try:
             selection = config.load_session(cfg, name, required=False)

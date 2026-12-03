@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, menu, terminal  # noqa: E402
+from agentkit import config, menu, motion, terminal  # noqa: E402
 
 
 class NoWorkTwice(Sandbox):
@@ -48,6 +48,30 @@ class NoWorkTwice(Sandbox):
         self.assertEqual(widths.call_count, 0)
         texts = ("ab", "\033[1mab\033[0m", "━ é 準", "e\u0301")     # a wide one, a mark
         self.assertEqual([terminal.cells(text) for text in texts], [2, 2, 6, 1])
+
+    def test_a_draw_checks_the_kept_theme_once(self):
+        with patch.object(terminal, "THEME", None), \
+                patch.object(terminal, "_kept", wraps=terminal._kept) as asked:
+            self.draw()
+            self.assertEqual(asked.call_count, 1)
+            self.draw()
+            self.assertEqual(asked.call_count, 2)
+
+    def test_a_draw_after_lines_have_grown_calls_grow_line_no_more(self):
+        clock = motion.Clock()
+        with patch.object(terminal, "width", return_value=100), \
+                patch.object(terminal, "height", return_value=30), \
+                redirect_stdout(io.StringIO()):
+            with patch.object(motion, "moment", return_value=10.0):
+                menu.draw(self.cfg, self.seats, menu.KEYS, 0, "acme-api", {}, look=False,
+                          records=[], clock=clock)
+            with patch.object(motion, "moment",
+                              return_value=10.0 + motion.GROW + motion.STAGGER + 1.0), \
+                    patch.object(menu, "grow_line", wraps=menu.grow_line) as grew:
+                menu.draw(self.cfg, self.seats, menu.KEYS, 0, "acme-api", {}, look=False,
+                          records=[], clock=clock)
+                self.assertEqual(grew.call_count, 0)
+                self.assertEqual(clock.grows, {})
 
 
 if __name__ == "__main__":
