@@ -98,7 +98,7 @@ class InstallCtrlCSkipsGithubSignIn(unittest.TestCase):
         )
         self.proc = self.root / "proc"
         (self.proc / "1").mkdir(parents=True)
-        (self.proc / "1" / "comm").write_text("cron\n")
+        (self.proc / "1" / "status").write_text("Name:\tcron\nState:\tS (sleeping)\n")
 
         # Standard utilities symlinked from the host.
         for name in SYSTEM_TOOLS:

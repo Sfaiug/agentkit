@@ -23,6 +23,8 @@ RESTART = ("note: nothing starts cron when this machine starts, so `sudo service
 # Allow only `service` through fake sudo so the install cannot touch host files under /etc.
 SUDO = LOG + '[ "$1" = -n ] && shift\n[ "$1" = service ] && exec "$@"\nexit 1\n'
 SERVICE = LOG + '[ "$1 $2" = "cron start" ] && {action}\n'
+# {cron} in an action: the status of a cron that has started, as Linux tells it
+RUNNING = "Name:\tcron\nState:\tS (sleeping)\n"
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
@@ -33,13 +35,14 @@ class StartCron(unittest.TestCase):
         installer.prepare(home)
         installer.own_home(home)
         proc, run_systemd = home.root / "proc", home.root / "run-systemd"
-        for folder, comm in HOST.items():
+        for folder, status in HOST.items():
             (proc / folder).mkdir(parents=True)
-            (proc / folder / "comm").write_text(comm)
+            (proc / folder / "status").write_text(status)
         if systemd:
             run_systemd.mkdir()
         home.refuse("sudo", SUDO)
-        home.refuse("service", SERVICE, action=action.format(pid=shlex.quote(str(proc / "9"))))
+        home.refuse("service", SERVICE, action=action.format(pid=shlex.quote(str(proc / "9")),
+                                                             cron=shlex.quote(RUNNING)))
         home.env.update(AK_PROC=str(proc), AK_RUN_SYSTEMD=str(run_systemd),
                         BASHOPTS="nocasematch")
         return home
@@ -56,7 +59,7 @@ class StartCron(unittest.TestCase):
         self.assertEqual(len(sudo_calls), 1, home.calls("sudo"))
 
     def test_starts_cron_immediately_with_systemd_and_skips_restart_note(self):
-        home = self.setup_home("(mkdir -p {pid} && printf 'cron\\n' >{pid}/comm)", systemd=True)
+        home = self.setup_home("(mkdir -p {pid} && printf %s {cron} >{pid}/status)", systemd=True)
         written, there = self.run_install(home, "--server"), self.run_install(home)
         self.assert_started_once_via_sudo(home)
         self.assertIn(WRITTEN, written.out)
@@ -66,8 +69,8 @@ class StartCron(unittest.TestCase):
             self.assertNotIn(RESTART, done.err)
 
     def test_waits_for_delayed_cron_and_notes_restart_without_systemd(self):
-        delayed = ("((sleep 0.2; mkdir -p {pid}; printf 'cron\\n' >{pid}/tmp "
-                   "&& mv {pid}/tmp {pid}/comm) </dev/null >/dev/null 2>&1 &)")
+        delayed = ("((sleep 0.2; mkdir -p {pid}; printf %s {cron} >{pid}/tmp "
+                   "&& mv {pid}/tmp {pid}/status) </dev/null >/dev/null 2>&1 &)")
         home = self.setup_home(delayed, systemd=False)
         written, there = self.run_install(home, "--server"), self.run_install(home)
         self.assert_started_once_via_sudo(home)
@@ -79,7 +82,7 @@ class StartCron(unittest.TestCase):
             self.assertNotIn(NOTE, done.err)
 
     def test_reports_running_cron_even_when_service_exits_nonzero(self):
-        home = self.setup_home("(mkdir -p {pid} && printf 'cron\\n' >{pid}/comm; exit 1)",
+        home = self.setup_home("(mkdir -p {pid} && printf %s {cron} >{pid}/status; exit 1)",
                                systemd=False)
         done = self.run_install(home, "--server")
         self.assert_started_once_via_sudo(home)
