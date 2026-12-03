@@ -217,7 +217,6 @@ class PageComesUp(Sandbox):
         output = io.StringIO()
         with patch.object(terminal, "taken", return_value=True), \
                 patch.object(terminal, "read_key", side_effect=read_key), \
-                patch.object(motion, "FRAME", 60.0), \
                 patch.object(menu, "teardown", return_value=[sys.executable, "-c", ""]), \
                 redirect_stdout(output):
             menu.show_past({"fixture": True}, seats, keyboard=Mock())
