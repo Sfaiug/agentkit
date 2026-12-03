@@ -4121,12 +4121,21 @@ def company_add(cfg, title, fetch=None):
     """`a` on the company list, `<title> · add a company`: each company listed not among
     `yours`, strongest first, with how many listed models it has and its strongest, until ⏎ or
     a click picks one, or Esc goes back: that company and its models' slugs, or None.  It comes
-    up as a page does."""
-    here, top, clock = None, 0, motion.Clock(page=True)
+    up as a page does.  With none to list while `fetch` reads the boards, it waits on them as
+    any wait does (`waited`), Esc going back."""
+    title, here, top, clock = f"{title} · add a company", None, 0, motion.Clock(page=True)
     while True:
         loading = bool(fetch and fetch.is_alive())
         makers, yours = companies_listed(cfg)
         rows = [("row", maker) for maker in makers if maker not in yours]
+        if loading and not rows:
+            try:
+                waited(fetch, title, doing="reading the benchmark scores")
+            except Back:
+                return None
+            except Exception:       # a read that failed says nothing, as on the company list
+                pass
+            continue
         counts = {m: f"{len(makers[m])} model{'s' * (len(makers[m]) != 1)}" for _, m in rows}
         here = here if here in rows else rows[0] if rows else None
         widths = [max(map(terminal.cells, texts), default=0)
@@ -4137,7 +4146,7 @@ def company_add(cfg, title, fetch=None):
                                    widths, indent="  ") for _, maker in rows]
         body = [terminal.highlight(line) if row == here and not terminal.away() else line
                 for row, line in zip(rows, body)]
-        act, here, _, top = matrix_key(f"{title} · add a company", body, {
+        act, here, _, top = matrix_key(title, body, {
             line: (row, []) for line, row in enumerate(rows)}, rows, here, top, "",
             terminal.keys("esc back", enter="add", move=("company",)), marks=0, clock=clock,
             began=fetch.began if loading else None, going=fetch.is_alive if loading else None)
