@@ -96,6 +96,9 @@ class InstallCtrlCSkipsGithubSignIn(unittest.TestCase):
         self.passwd.write_text(
             f"acme:x:{UID}:{os.getgid()}:Fixture:{self.home}:/bin/sh\n"
         )
+        self.proc = self.root / "proc"
+        (self.proc / "1").mkdir(parents=True)
+        (self.proc / "1" / "comm").write_text("cron\n")
 
         # Standard utilities symlinked from the host.
         for name in SYSTEM_TOOLS:
@@ -136,6 +139,7 @@ class InstallCtrlCSkipsGithubSignIn(unittest.TestCase):
             "FAKE_GH_PID": str(self.gh_pid),
             "FAKE_GH_PROMPT": GH_PROMPT,
             # Host sysctl/proc/systemd probes skipped even before sudo checks.
+            "AK_PROC": str(self.proc),
             "AK_CORE_PATTERN": str(self.root / "no-core-pattern"),
             "AK_SYS": str(self.root / "no-sys"),
             "AK_PROC_SWAPS": str(self.root / "no-swaps"),
