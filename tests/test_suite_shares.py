@@ -228,8 +228,8 @@ sys.exit(every_file.main(every_file.Path(sys.argv[2])))
     def test_files_cover_the_rest_once_with_clean_separate_sandboxes(self):
         self.files()
         # Go names a build cache whose path ends in a space; each file is handed it as named.
-        cache = f"{self.root}/acme cache "
-        (self.root / "go").write_text(f"#!/bin/sh\nprintf '%s\\n' '{cache}'\n")
+        cache = "/var/tmp/acme cache "
+        (self.root / "go").write_text(f"#!/bin/sh\necho '{cache}'\n")
         (self.root / "go").chmod(0o755)
         self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
         with ThreadPoolExecutor(3) as pool:
