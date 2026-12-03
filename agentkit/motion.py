@@ -351,11 +351,15 @@ def fetching(clock, began):
     def cell(n):
         def at(now):
             t = now - began - WAIT
-            head = int(eased(t % BREATH / BREATH) * (size + len(RAINBOW)))
+            # cap at the last head that still lights the right edge (`passing`), so no frame goes dark
+            head = min(size + len(RAINBOW) - 2,
+                       int(eased(t % BREATH / BREATH) * (size + len(RAINBOW) - 1)))
             return t >= 0 and lit(still, head - n) or still
         return at
     for n in range(size):
         clock.start([(2, 1 + n)], cell(n))
+        # the draw wrote the plain rule, so the first frame writes only its lit cells
+        clock.shown.setdefault((2, 1 + n), still)
     return clock
 
 
@@ -474,19 +478,22 @@ class Clock:
         no row's spot, known by its place alone (terminal.held), neither comes nor leaves."""
         self.held = True
 
-    def drawn(self, moves, row):
+    def drawn(self, moves, row, began=None):
         """A draw's frame: every cell it wrote over still, then each of its `moves` -- (line,
         key, value, start) -- that is news (`look`) started on the screen row `row(line)` puts
-        it on, by `start(clock, row, since, before)`, None where it is not shown, and the
-        header's rule swept once if asked (`sweep`); the first frame, at the clock's phase so
-        nothing jumps, and whether the screen up comes up in it as it opens (`rise`)."""
+        it on, by `start(clock, row, since, before)`, None where it is not shown, the header's
+        rule gliding from `began` while a read goes (`fetching`) or swept once if asked (`sweep`);
+        the first frame, at the clock's phase so nothing jumps, and whether the screen up comes
+        up in it as it opens (`rise`)."""
         self.clear()
         rising = self.rise(terminal.on_screen())
         news = self.look({key: value for _, key, value, _ in moves})
         for line, key, _, start in moves:
             if key in news and row(line) is not None:
                 self.begin(key, start, row(line), *news[key])
-        if self.swept is not None:
+        if began is not None:
+            fetching(self, began)
+        elif self.swept is not None:
             now = moment()
             if self.swept == math.inf:
                 self.swept = now

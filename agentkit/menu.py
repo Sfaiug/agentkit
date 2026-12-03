@@ -945,8 +945,9 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
                             >= terminal.height()):
                         said = []
                     lines = [*lines, *said]
-                    spots = terminal.frame(title, lines, keys)
-                    clock = motion.fetching(motion.Clock(), fetch.began)
+                    clock = motion.Clock()
+                    spots = terminal.frame(title, lines, keys,
+                                           drawn=lambda: clock.drawn((), None, began=fetch.began))
                     if said:              # under the header and its rule
                         clock.start([(2 + len(lines), 3)], motion.spinning(fetch.began))
                     key = moving(clock, timeout=TICK, going=fetch.is_alive)
@@ -4678,18 +4679,18 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     below = [*under, *said]
     top, room = matrix_page(body, places, here, top, below, keys, over, lead, keyed)
     shown, first = body[top:top + room], 3 + len(over)     # the screen row of the page's first
+    if began is not None and clock is None:
+        clock = motion.Clock()
     spots = terminal.frame(title, [*over, *shown, *under, *said], keys, first=lead, places={
         **(over_places or {}), **page_places(places, top, room, len(over))},
         drawn=clock and (lambda: clock.drawn(moves, lambda line: first + line if line < 0
                                              else first + line - top
                                              if top <= line < top + room else
                                              first + len(shown) + line - len(body)
-                                             if line >= len(body) else None)))
+                                             if line >= len(body) else None, began=began)))
     if placed is not None:
         placed.clear()
         placed.update(spots or ())
-    if began is not None:     # on the screen's own clock, so what else moves goes on with it
-        clock = motion.fetching(clock or motion.Clock(), began)
     if clock is None or clock.wait() is None and began is None:    # nothing moves or lands
         key = terminal.read_key(timeout)
     else:

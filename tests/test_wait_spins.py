@@ -25,23 +25,28 @@ from agentkit import menu, motion, terminal  # noqa: E402
 
 class Spins(unittest.TestCase):
     def wait(self, body=list, utf8=True, rows=24):
-        held, drawn, clocks = threading.Event(), [], []
+        held, shown, clocks = threading.Event(), [], []
         self.addCleanup(held.set)
 
         def moving(clock, **_kw):
             clocks.append(clock)
             return terminal.Key("esc")
 
+        def frame(title, lines, keys, drawn=None, **_kw):
+            shown.append(lines)
+            if drawn:
+                drawn()
+
         with patch.object(terminal, "taken", return_value=True), \
                 patch.object(terminal, "utf8", return_value=utf8), \
                 patch.object(terminal, "colour_depth", return_value=24), \
                 patch.object(terminal, "layout_width", return_value=60), \
                 patch.object(terminal, "height", return_value=rows), \
-                patch.object(terminal, "frame", lambda title, lines, keys: drawn.append(lines)), \
+                patch.object(terminal, "frame", frame), \
                 patch.object(menu, "moving", moving), self.assertRaises(menu.Back):
             menu.waited(held.wait, "config · models", body,
                         doing="reading the models acme offers")
-        return drawn[-1], clocks[-1]
+        return shown[-1], clocks[-1]
 
     def test_what_it_waits_on_is_said_under_the_rule_a_spinner_turning_beside_it(self):
         lines, clock = self.wait()
@@ -91,7 +96,7 @@ class Spins(unittest.TestCase):
                 patch.object(terminal, "layout_width", return_value=60), \
                 patch.object(terminal, "height", return_value=24), \
                 patch.object(terminal, "frame",
-                             lambda title, lines, keys: drawn.append((title, lines, keys)) or {}), \
+                             lambda title, lines, keys, **_kw: drawn.append((title, lines, keys)) or {}), \
                 patch.object(menu, "moving", moving):
             answer = menu.waited(work, "config · restarting",
                                  doing="restarting acme-fix on 6 Astra", back=False)
