@@ -175,11 +175,13 @@ class ARemovedPastSessionFadesOut(unittest.TestCase):
         self.assertIn("Remove beta", asked)
         self.assertFalse((self.home.path / ".agentkit/state/session-theta.json").exists())
 
-    def test_at_eight_colours_the_first_screen_after_the_pick_has_no_theta(self):
+    def test_at_eight_colours_the_first_list_after_the_pick_has_no_theta(self):
         self.removing({"TERM": "xterm", "COLORTERM": ""})
         self.term.wait(lambda screen: "theta" not in screen and KEYS in screen)
-        self.assertNotIn("theta", self.updates()[0])
-        self.assertIn("beta", self.updates()[0])
+        # the removal's own wait aside, which names it: no frame of theta's row fading first
+        first = next(update for update in self.updates() if "removing theta" not in update)
+        self.assertNotIn("theta", first)
+        self.assertIn("beta", first)
 
 
 if __name__ == "__main__":

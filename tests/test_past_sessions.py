@@ -6,6 +6,7 @@ import io
 from pathlib import Path
 import sys
 import time
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -148,7 +149,7 @@ class Keys(unittest.TestCase):
             stack.enter_context(patch.object(orch, "checkout_of", lambda repo, **_kw: Path(repo)))
             stack.enter_context(patch.object(terminal, "read_key", read_key))
             stack.enter_context(patch.multiple(terminal, _UP=None, _SPOTS={}, _ASKED=False,
-                                               _TAKEN=Mock(again=(None, None))))
+                                               _TAKEN=types.SimpleNamespace(again=(None, None))))
             removed = stack.enter_context(patch.object(menu, "remove_seat"))
             stack.enter_context(redirect_stdout(out))
             menu.show_past(CFG, seats, keyboard=Mock())
