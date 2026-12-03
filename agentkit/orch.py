@@ -66,7 +66,6 @@ PANE_OPTION = "@ak_harness_pane"  # the pane our launch created, independent of 
 INPUT_TTY_OPTION = "@ak_input_tty"   # the current harness wrapper's inner tty, reset on respawn
 SOCKET_ENV = "AGENTKIT_TMUX_SOCKET"   # the test suite's way to a server of its own
 SOCKET = "agentkit"        # the toolkit's own tmux server, never the user's default one
-CONTROL = "_ak"            # the Go port's hidden control session there: never a seat, never swept
 JOBS = "-jobs"             # appended to it: the server the background jobs run on
 SLICE = "agentkit.slice"   # the user systemd slice every agent process is started inside
 SEATS_SLICE = "agentkit-seats.slice"  # seats yield CPU and I/O to runs
@@ -1330,7 +1329,7 @@ def dead(socket):
     for line in out.splitlines():
         name, _, flag = line.partition("\t")
         (gone if flag == "1" else alive).add(name)
-    return gone - alive - {CONTROL}
+    return gone - alive
 
 
 def agent_programs():
@@ -1474,7 +1473,7 @@ def agentless(socket, names):
                        socket=socket)
     if rc != 0:
         return set()
-    panes = {name: [] for name in names if name != CONTROL}
+    panes = {name: [] for name in names}
     for line in out.splitlines():
         parts = line.split("\t")
         if len(parts) == 3 and parts[0] in panes and parts[1].isdigit() and parts[2] != "1":
@@ -1655,7 +1654,7 @@ def server_sessions(socket, marked_only, legacy):
         if len(parts) != 6:
             continue
         name, path, created, attached, mark, sid = parts
-        if name == CONTROL or (marked_only and mark != "1"):
+        if marked_only and mark != "1":
             continue
         try:
             created = int(created)
@@ -2020,7 +2019,7 @@ def taken_names(found=None):
 def held_names():
     """Every session name agentkit's own tmux server holds, a seat's or not."""
     rc, out = tmux_out("list-sessions", "-F", "#{session_name}", socket=socket_name())
-    return set(out.splitlines()) - {CONTROL} if rc == 0 else set()
+    return set(out.splitlines()) if rc == 0 else set()
 
 
 def refuse_name(name, taken=None):
@@ -2078,12 +2077,11 @@ def session_name(raw):
     Lowercased, with spaces and slashes -- and the `:` and `.` tmux reads as target syntax --
     turned into dashes, so that one answer is both a tmux session name and one component of its
     state file's path.  Cut to 40 characters, which is what a phone shows whole.  Empty is
-    empty, and so is CONTROL, which no seat may take: the caller asks again rather than
-    inventing a name.
+    empty: the caller asks again rather than inventing a name.
     """
     name = re.sub(r"[^a-z0-9_-]+", "-", config.normalize_session(raw).lower())
     name = re.sub(r"-+", "-", name).strip("-")[:NAME_CAP].strip("-")
-    return "" if name == CONTROL else name
+    return name
 
 
 def typed_here():
@@ -3484,7 +3482,7 @@ def sweep_finished(found, log):
     cutoff = time.time() - 86400
     for sid, panes in grouped.items():
         name, mark = panes[0][:2]
-        if (mark == "1" or name in (CONTROL, *found) or guard.seat(name)
+        if (mark == "1" or name in found or guard.seat(name)
                 or any(not re.fullmatch(r"%[0-9]+", p[2]) for p in panes)):
             continue
         finished = all(p[3] == "1" and p[4].isdigit() and 0 < int(p[4]) <= cutoff

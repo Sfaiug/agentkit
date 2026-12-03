@@ -109,14 +109,11 @@ class ForgottenSeatProcesses(unittest.TestCase):
     def test_once_ak_s_tmux_server_holds_no_session_a_seat_with_no_record_is_forgotten(self):
         self.seats = [{"name": "legacy"}]   # one on the owner's own server
         self.record("acme")
-        # exited, or holding the Go port's control session alone
-        for said, held in ((GONE, set()), (None, {orch.CONTROL})):
-            with self.subTest(said=said, held=held):
-                self.said, self.held = said, held
-                for pid, tag in enumerate(("gone", "acme", "legacy"), 10):
-                    self.put(pid, tag)
-                self.sweep()
-                self.assertEqual(self.running(), {11, 12})
+        self.said = GONE
+        for pid, tag in enumerate(("gone", "acme", "legacy"), 10):
+            self.put(pid, tag)
+        self.sweep()
+        self.assertEqual(self.running(), {11, 12})
 
     def test_what_is_not_a_forgotten_seat_s_runs_on(self):
         self.put(10, "beta")                            # a seat tmux holds
