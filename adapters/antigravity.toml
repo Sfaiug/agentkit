@@ -63,19 +63,6 @@ working = "screen"
 asking = "screen"
 at_prompt = "screen"
 
-# What the stop hook reads in the conversation a Stop names (`transcriptPath`), newest entry
-# first: the model's words, and the owner's prompt that ends the scan for a question asked.
-[transcript]
-at = "created_at"
-
-[transcript.said]
-shape = { type = "PLANNER_RESPONSE" }
-words = ["content"]
-
-[[transcript.prompt]]
-shape = { type = "USER_INPUT" }
-words = ["content"]
-
 [screen]
 # The composer is a bare `>` between two rules; a typed line reads `> text`, and so does every
 # prompt the transcript echoes, which is why only the empty one is chrome.
