@@ -351,7 +351,9 @@ def fetching(clock, began):
     def cell(n):
         def at(now):
             t = now - began - WAIT
-            head = int(eased(t % BREATH / BREATH) * (size + len(RAINBOW)))
+            # cap at the last head that still lights the right edge (`passing`), so no frame goes dark
+            head = min(size + len(RAINBOW) - 2,
+                       int(eased(t % BREATH / BREATH) * (size + len(RAINBOW) - 1)))
             return t >= 0 and lit(still, head - n) or still
         return at
     for n in range(size):

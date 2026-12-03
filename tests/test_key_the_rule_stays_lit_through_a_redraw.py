@@ -101,24 +101,28 @@ class TheRuleStaysLitThroughARedraw(list_comes_up.ComesUp, unittest.TestCase):
         list_comes_up.FeaturesListComesUp.setUp(self)
         self.data = self.home.path / "acme-features" / "features.json"
 
-    def _release(self):
-        """Answer a held FIFO once a reader has it open, replacing it with a regular file."""
+    def _release(self, rows=None):
+        """Replace a held FIFO atomically, then answer any reader that opened it before the swap."""
         if not self.data.exists() or not self.data.is_fifo():
             return
-        payload = json.dumps(features_screen.ROWS).encode()
-        fd = None
+        payload = json.dumps(features_screen.ROWS if rows is None else rows).encode()
+        old = self.data.with_suffix(".old")
+        old.unlink(missing_ok=True)
+        os.link(self.data, old)
         try:
-            fd = os.open(self.data, os.O_WRONLY | os.O_NONBLOCK)
-        except OSError:
-            pass
-        tmp = self.data.with_suffix(".tmp")
-        tmp.write_bytes(payload)
-        os.replace(tmp, self.data)
-        if fd is not None:
+            tmp = self.data.with_suffix(".tmp")
+            tmp.write_bytes(payload)
+            os.replace(tmp, self.data)
+            try:
+                fd = os.open(old, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return
             try:
                 os.write(fd, payload)
             finally:
                 os.close(fd)
+        finally:
+            old.unlink(missing_ok=True)
 
     def _replay(self, raw, width, border):
         """Replay every synchronized update in `raw`, returning (updates_seen, states) where each
@@ -177,12 +181,12 @@ class TheRuleStaysLitThroughARedraw(list_comes_up.ComesUp, unittest.TestCase):
             "never saw first STIR redraw while list was held",
         )
 
-        # Move the clock so the light advances, then wait for a second STIR redraw.
-        self.at(asked + 0.9)
+        # Move near the end of the glide (2.10 s into the read), then wait for a second STIR redraw.
+        self.at(asked + 2.10)
         states = self._wait_updates(
             raw, width, border,
             lambda seen: any(lit and lit != pos1 for _, _, lit in seen[first_lit + 1:]),
-            "rule light never moved on clock advance",
+            "rule light never moved near end of glide",
         )
         moved = next(n for n in range(first_lit + 1, len(states))
                      if states[n][2] and states[n][2] != pos1)
@@ -208,10 +212,12 @@ class TheRuleStaysLitThroughARedraw(list_comes_up.ComesUp, unittest.TestCase):
         for lit in redraws_at_pos2:
             self.assertEqual(lit, pos2, "redraw drew the light in the wrong place")
 
-        # Release the held `list`: the rule returns to plain (one ink) once it lands.
-        self._release()
-        self.term.wait(lambda _: len({shown for _, shown in looks(self.term.screen(colours=True))[1]}) == 1)
-        settled(self.term, "Dark mode")
+        # Release the held `list` with a renamed row: it lands and the rule returns to plain ink.
+        answered = [*features_screen.ROWS[:-1], {**features_screen.ROWS[-1], "name": "Unlocked"}]
+        self._release(answered)
+        self.term.wait(lambda screen: "Unlocked" in screen
+                       and len({shown for _, shown in looks(self.term.screen(colours=True))[1]}) == 1)
+        settled(self.term, "Unlocked")
         self.leave(self.term, "3 hidden features")
 
 
