@@ -6460,8 +6460,8 @@ def settle_account(cfg, session, log, records=None):
     Where a pass stops for a screen redrawn under it (`"redrawn"`), capture and look again until
     a pass answers otherwise or `RECORD_WAIT` has passed since its first pass.  A harness may
     leave `working` and fire its failed-turn hook before drawing the refusal: measured on
-    3 Dec 2026 in a sealed box with no tick (ak ba64bafd2, real OpenCode 2.4.3, loopback
-    provider refusing the usual login's key, second login with room), OpenCode saved the refusal
+    3 Dec 2026 in a sealed box with no tick (ak ba64bafd2, real 2.4.3 harness, loopback
+    provider refusing the usual login's key, second login with room), the harness saved the refusal
     at P+0.15 s, fired StopFailure at P+0.17 s, and drew it after.  Compiled modules captured
     before the draw and hit "nor typing" with nothing recorded in 5 of 5 runs (the seat stood on
     the spent login for the 30 to 90 s watched); uncompiled captured after and moved at P+2.2 to
