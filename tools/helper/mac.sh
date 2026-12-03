@@ -223,15 +223,17 @@ history() {
 # programs going flat in one directory wherever it keeps them. Bounded, as a hung download would
 # hold the lock against every later turn.
 fetch() {
-  [ ! -x "$1" ] || return 0
+  [ ! -f "$1" ] || [ ! -x "$1" ] || return 0
   url=$(cat "$2") || return
-  part=${1%/*}.part
+  version=${1%/*} part=$version.part
   rm -rf "$part" && mkdir "$part" || return
   case $url in
     *.tar.gz) (set -o pipefail; curl -fsSL --max-time 600 "$url" | tar -xz -C "$part") &&
-      find "$part" -mindepth 2 -type f -perm -u+x -exec mv -t "$part" {} + ;;
+      find "$part" -mindepth 2 -type f -perm -u+x \
+        -exec sh -c 'dst=$1; shift; mv "$@" "$dst/"' _ "$part" {} + ;;
     *) curl -fsSL --max-time 600 "$url" >"$part/${1##*/}" && chmod +x "$part/${1##*/}" ;;
-  esac && [ -x "$part/${1##*/}" ] && mv -T "$part" "${1%/*}" || { rm -rf "$part"; return 1; }
+  esac && [ -f "$part/${1##*/}" ] && [ -x "$part/${1##*/}" ] &&
+    rm -rf "$version" && mv "$part" "$version" || { rm -rf "$part"; return 1; }
 }
 # replace_lent DIR, under the lent lock, which `turn`'s end and `finish` take to remove them: each
 # line on stdin, a file's bytes in base64 then its path, replaces that path by rename beside it if
@@ -276,10 +278,11 @@ prepare)   # KEY IMAGE REPO [CPUS a turn holds [CAP]], the parcel on stdin
   # -p: the recipe's files keep HEAD's modes, whatever umask the machine's shell has.
   mkdir -p "$ROOT/$2" && tar -x -p -C "$ROOT/$2" && echo "$3" >"$ROOT/$2/image/name" || exit 253
   # A turn's harness program is $ROOT/harness/<harness>/<version>/<program>; a suite names none.
+  # macOS on Apple silicon reports arm64 where the Linux VM's fetch files name aarch64.
   [ ! -f "$ROOT/$2/harness" ] || {
-    program=$ROOT/harness/$(cat "$ROOT/$2/harness")
-    mkdir -p "${program%/*}" &&
-      locked "${program%/*}.lock" fetch "$program" "$ROOT/$2/fetch/$(uname -m)"
+    program=$ROOT/harness/$(cat "$ROOT/$2/harness") version=${program%/*} arch=$(uname -m)
+    [ "$arch" != arm64 ] || arch=aarch64
+    mkdir -p "${version%/*}" && locked "$version.lock" fetch "$program" "$ROOT/$2/fetch/$arch"
   } || exit 253
   # Dead callers' trees go after a day; the locks and harness programs stay.
   find "$ROOT" -mindepth 1 -maxdepth 1 -type d ! -name mirrors ! -name harness -mtime +1 \

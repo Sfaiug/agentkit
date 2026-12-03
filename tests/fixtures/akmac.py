@@ -4,11 +4,14 @@ macOS's programs, on its charger until its `battery` file is made, `caffeinate` 
 import shutil, sys
 from .akmachine import SSH
 
-# macOS `tail` rejects `--pid`; macOS `tar -c` adds `._` metadata unless COPYFILE_DISABLE=1.
+# macOS `tail` rejects `--pid`; macOS `tar -c` adds `._` metadata unless COPYFILE_DISABLE=1;
+# macOS `mv` takes only -f, -h, -i, -n, -v (no GNU -t or -T).
 TAIL = ('#!/bin/sh\nfor a; do case $a in --) break ;; -[Ffqr]|-[bcn]*|[!-]*) ;; *) exit 64 ;;'
         f' esac; done\nexec {shutil.which("tail")} "$@"\n')
 TAR = ('#!/bin/sh\ncase $1 in -c*) [ -n "${container:-}" ] || [ "${COPYFILE_DISABLE:-}" = 1 ]'
        f' || exit 64 ;; esac\nexec {shutil.which("tar")} "$@"\n')
+MV = ('#!/bin/sh\nfor a; do case $a in --) break ;; -?*) case ${a#-} in *[!fhinv]*) exit 64 ;;'
+      f' esac ;; *) break ;; esac; done\nPOSIXLY_CORRECT=1 exec {shutil.which("mv")} "$@"\n')
 # Fake `container`: images and running VMs are files; `run` executes in bwrap (`container=apple-container`).
 CONTAINER = r"""
 import json, os, re, shutil, subprocess, sys
@@ -64,6 +67,7 @@ def install(home):
             "memory_pressure": '#!/bin/sh\necho "System-wide memory free percentage: 50%"\n',
             "caffeinate": f'#!/bin/sh\necho "$1" >>{mac}/caffeinate\nshift\nexec "$@"\n',
             "lockf": '#!/bin/sh\n[ "$1" != -k ] || shift\nexec flock "$@"\n',
+            "curl": "#!/bin/sh\nexit 7\n", "mv": MV,
             "tail": TAIL, "tar": TAR, "container": f"#!{sys.executable}\n{CONTAINER}"}.items():
         path = mac / "bin" / name; path.write_text(text); path.chmod(0o755)
     home.fake("ssh", SSH.format(home=mac / "home", bin=mac / "bin"))
