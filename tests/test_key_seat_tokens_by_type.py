@@ -200,8 +200,7 @@ class SeatTokensByType(unittest.TestCase):
             "acme": [(5.25, "opus", "xhigh")],
             "beta": [(6.0, "astra", "xhigh"), (9.0, "astra", "xhigh"), (11.0, "astra", "xhigh"),
                      (12.0, "astra", "xhigh")]})
-        # Ticked on here, as the other tests read only what was filed before, and Go's ak, which
-        # passes them, leaves a tick over records holding lists to Python's.  One seat moves to
+        # Ticked on here, as the other tests read only what was filed before.  One seat moves to
         # another model, the other to another effort, a repeat of its line counting more read
         # after the move.
         home = self.home

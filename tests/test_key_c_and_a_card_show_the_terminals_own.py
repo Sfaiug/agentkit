@@ -2,7 +2,7 @@
 window on a terminal the look reads on (tests/test_the_look_reads.py) fills only the highlight:
 some cell is on it -- the keys' mark, the act, the card's answer -- every cell that sets a
 background sets that one, and none is reversed.  The ak screen is
-tests/test_key_a_screen_is_painted.py's; this key stays out of go/keys.txt, for Go's ak to port.
+tests/test_key_a_screen_is_painted.py's.
 
 The owner, 20 Nov 2026: ak "just sits on top of" the terminal's background; of the highlight
 there, 22 Nov: "Follow the terminal".  Black-box: the program AK_BIN names runs in a person's

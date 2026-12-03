@@ -67,8 +67,8 @@ class RedOnTheStackWaitsForTheRunAhead(unittest.TestCase):
         tasks = [str(taskfile.write(home, cls.rig.path, title, done_when=("test -e api.txt",)))
                  for title in ("Rename greet", "Call greet")]
         cls.runs = [home.spawn("run", tasks[0])]
-        # The suite prints before the delivery is ready; Go leaves a launch alongside active
-        # work to Python's rival check. Start the second only once the first is merging.
+        # The suite prints before the delivery is ready: start the second only once the first
+        # is merging.
         cls.until(cls.merges.exists)
         cls.runs.append(home.spawn("run", tasks[1]))
         cls.stacked = cls.until(lambda: any("rename" in line and "call" in line

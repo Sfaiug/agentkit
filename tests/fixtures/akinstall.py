@@ -40,7 +40,7 @@ from pathlib import Path
 from .akbin import AK, REFUSE, SYSTEM
 from .akseat import Seat
 
-# Go's bin/ak is nested under go/: keep the checkout's ignore rules at their own paths.
+# The checkout the program is in, whose ignore rules stay at their own paths.
 PROGRAM = next((folder for folder in Path(AK).resolve().parents if (folder / ".git").exists()),
                Path(AK).parents[1])
 INSTALL = '#!/bin/sh\n[ "$1" != --prepare ] || exit 0\necho installed >>"$HOME/installed"\n'

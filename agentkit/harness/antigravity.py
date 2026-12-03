@@ -89,7 +89,7 @@ def conversation(record, cwd=None):
 @contextlib.contextmanager
 def learning():
     """The lock a launch's conversation is learned under (`conversation`), and a seat's prompt
-    claims one under (`follow`): Go's ak learns under it too."""
+    claims one under (`follow`)."""
     with open(config.STATE / "antigravity-claim.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield

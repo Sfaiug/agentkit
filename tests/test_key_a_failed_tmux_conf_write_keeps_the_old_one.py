@@ -26,8 +26,8 @@ class FailedTmuxConfWrite(unittest.TestCase):
         home = Home()
         self.addCleanup(home.close)
         conf = home.write(CONF, old)
-        # Apply a one-byte file-size limit to ak right before it writes tmux.conf: both Python
-        # and Go query `tmux -V` while composing the config, immediately before writing the file.
+        # Apply a one-byte file-size limit to ak right before it writes tmux.conf: ak queries
+        # `tmux -V` while composing the config, immediately before writing the file.
         home.fake("tmux", (
             "#!/bin/sh\n"
             'for arg in "$@"; do\n'

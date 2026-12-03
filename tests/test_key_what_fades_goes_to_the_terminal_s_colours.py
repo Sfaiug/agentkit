@@ -1,8 +1,7 @@
 """A highlight that leaves a row fades to the terminal's own background where the look reads
 there: part way the row is on a colour between the rule's highlight and the terminal's own, and
 at the end on none.  The owner, 20 Nov 2026: ak "just sits on top of" the terminal's background.
-Black-box, on tests/test_key_a_screen_is_painted.py's terminal, seats and injected clock; Go's
-ak does not claim it."""
+Black-box, on tests/test_key_a_screen_is_painted.py's terminal, seats and injected clock."""
 
 import re
 import subprocess

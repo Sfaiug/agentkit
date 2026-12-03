@@ -10,8 +10,8 @@ that account's login goes where a turn naming the account reads it, as ak's live
 without `own`, where one naming none reads it, as a machine turn runs it.
 
 Black-box: the adapters beside the program `AK_BIN` names, as tests/fixtures/hookdrive.py finds
-them, run in a Home of tests/fixtures/akbin.py holding each case's login.  Go's login reading
-answers to this key.  This test fails against `/bin/false`.
+them, run in a Home of tests/fixtures/akbin.py holding each case's login.  This test fails
+against `/bin/false`.
 """
 
 import itertools

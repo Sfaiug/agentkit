@@ -2,7 +2,7 @@
 
 The host lines say what the machine has and when ak admits a run.  ak reads them from
 `AK_HOST_READINGS`, a JSON of the readings that stands in for /proc and the cgroups while
-`AK_CGROUP_ROOT` is unset, so here the words are fixed and a Go build keeps that seam.  The
+`AK_CGROUP_ROOT` is unset, so here the words are fixed.  The
 table is what a person reads to see which runs need them, so it is compared whole, spaces and
 all, in a real terminal of each width; a model reads it through a pipe, at `COLUMNS` or 100.
 From 100 columns up, each run is one row, a long title wrapped once under its column and cut

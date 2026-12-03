@@ -310,10 +310,10 @@ def gaps(cfg, name):
                 (workspace / relative).write_bytes(text if isinstance(text, bytes)
                                                    else text.encode())
             try:
-                # an existing role, which Go's rules already hold: the reviewer's of a
-                # workspace, whose hand-in takes findings and refuses a quote its file does
-                # not hold.  On the account a run's turn takes: its provider's usual login may
-                # be signed out or spent while another of its accounts has room
+                # an existing role: the reviewer's of a workspace, whose hand-in takes findings
+                # and refuses a quote its file does not hold.  On the account a run's turn
+                # takes: its provider's usual login may be signed out or spent while another of
+                # its accounts has room
                 account = usage.account(cfg, config.model(cfg, model)["provider"], model=model)[0]
                 worker.turn(cfg, model, ASK.format(name=name, workspace=workspace,
                                                    pictures="\n".join(shown) or "  none kept"),
