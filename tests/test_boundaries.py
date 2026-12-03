@@ -20,13 +20,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-# Python and Go tests pin knowledge with fixtures, and docs describe it to a reader: both
-# follow the code wherever it lives, so the rules count where the product itself keeps a copy.
-# A Go test's data is such a fixture, and a vendored module is another project's code, never
-# ak's knowledge.  go/keys.txt names the answer keys Go claims by their tests' names, which
-# hold whatever words a key's behaviour needs: a name there is a test's, never a copy.
-SCOPE = ("--", ".", ":!tests/", ":!*_test.go", ":!*.md", ":!go/vendor/", ":!*/testdata/*",
-         ":!go/keys.txt")
+# Tests pin knowledge with fixtures, and docs describe it to a reader: both follow the code
+# wherever it lives, so the rules count where the product itself keeps a copy.
+SCOPE = ("--", ".", ":!tests/", ":!*.md")
 
 RULES = [
     # Lifecycle reads belong to the lightweight reader, so a completed tool never needs
@@ -49,42 +45,38 @@ RULES = [
      "flags": (),
      "pattern": r"\b(first_round|token_share|code_lines|readme_words|agents_words)\b|"
                 r"Scoreboard \(reported tokens|no runs ended|median tokens per merged run",
-     "home": ("agentkit/scoreboard.py", "go/internal/cli/scoreboard.go"),
+     "home": ("agentkit/scoreboard.py",),
      "max": 0},
     # Process cleanup must use the worker's marker, so every ak home sweeps only its runs.
     {"name": "run marker",
      "flags": (),
      "pattern": r"AGENTKIT_RUN\b",
-     "home": ("agentkit/worker.py", "go/internal/host/process.go"),
+     "home": ("agentkit/worker.py",),
      "max": 0},
     # Host and cgroup readings have one reader: paths and counter names in code or
     # comments outside host.py count as another copy of how the host reports them.  A machine
-    # reached over ssh has no host.py to import: tools/machine.sh reads it there.  Go carries a
-    # copy in the program, so a copied binary needs no checkout; TestTheCarriedProbeIsToolsMachine
-    # refuses any difference from tools/machine.sh.  A suite piece's own cgroup is the next rule's.
+    # reached over ssh has no host.py to import: tools/machine.sh reads it there.  A suite piece's
+    # own cgroup is the next rule's.
     {"name": "host readings",
      "flags": (),
      "pattern": r"/proc/meminfo|/proc/loadavg|/sys/fs/cgroup|cgroup\.freeze|"
                 r"\b(cpu|memory|pids)\.(pressure|stat|max|high|current|events)\b|CGROUP_ROOT",
      "names": r"/sys/fs/cgroup/memory\.events",
-     "home": ("agentkit/host.py", "go/internal/host/readings.go", "tools/machine.sh",
-              "go/internal/machines/machine.sh"),
+     "home": ("agentkit/host.py", "tools/machine.sh"),
      "max": 0},
     # The boot, and the clocks and boot a key sets, have one reader: the boot a key sets is then
-    # the one the whole of ak sees.  Go's two are its own until Go reads AK_NOW.
+    # the one the whole of ak sees.
     {"name": "the boot",
      "flags": (),
      "pattern": r"random/boot_id|AK_NOW\b",
      "home": ("agentkit/pair_clock.py",),
-     "max": 2},
+     "max": 0},
     # A suite piece in the helper's VM or container has no host.py either: it counts its own
-    # cgroup's kills for memory, and reads nothing else of the host.  Go carries a copy in the
-    # program, so a copied binary needs no checkout; TestTheCarriedScriptsAreToolsHelpers refuses
-    # any difference from tools/helper/piece.sh.
+    # cgroup's kills for memory, and reads nothing else of the host.
     {"name": "a suite piece's kills for memory",
      "flags": (),
      "pattern": r"/sys/fs/cgroup/memory\.events",
-     "home": ("tools/helper/piece.sh", "go/internal/helper/piece.sh"),
+     "home": ("tools/helper/piece.sh",),
      "max": 0},
     # A process's stat and statm fields have one reader: host.proc_stat names them, and
     # host.resident_bytes counts pages. box.py runs as its own script inside the worker's
@@ -92,52 +84,46 @@ RULES = [
     {"name": "process stat",
      "flags": (),
      "pattern": r'"stat"|"statm"|/stat\b|/statm\b',
-     "home": ("agentkit/host.py", "go/internal/host/process.go"),
+     "home": ("agentkit/host.py",),
      "max": 3},
     # The heavy-suite turn owns its lock files, landing wait marker and child flag.
     {"name": "heavy suite turn",
      "flags": (),
      "pattern": r"\.heavy-|landing_since|AK_HEAVY_TURN",
-     "home": ("agentkit/gate.py", "go/internal/host/lines.go"),
+     "home": ("agentkit/gate.py",),
      "max": 0},
     # Run admission owns its lock and polling knob.
     {"name": "run admission",
      "flags": (),
      "pattern": r"\.slots\.lock|AK_SLOT_POLL",
-     "home": ("agentkit/gate.py", "go/internal/launch/launch.go"),
+     "home": ("agentkit/gate.py",),
      "max": 0},
     # A harness is its adapter pair and its plugin, and a model is bound to its harness and
     # provider by one config.default.toml entry: every other copy of a name is harness
     # knowledge that adding, renaming or dropping a harness has to find and change.
     # A seat plugin's folder is named for its harness and goes with it, so nothing in it is a
-    # copy to find.  Go embeds generated copies, and ships one of the seat plugin;
-    # TestEmbeddedDefault, TestEmbeddedAdapters and TestShippedSeatPlugin refuse any
-    # difference from the sources.  Go's plugins are go/internal/harness/.
+    # copy to find.
     {"name": "harness and provider names",
      "flags": ("-i", "-w"),
      "pattern": "claude|codex|muse|opencode|grok|grokbuild|antigravity|gemini|anthropic|openai"
                 "|xai|mimo|[\"']meta[\"']|[\"']google[\"']",
-     "home": ("adapters/", "agentkit/harness/", "config.default.toml",
-              "go/internal/config/default.toml", "go/internal/config/adapters/",
-              "go/internal/harness/", "hooks/opencode-seat/", "go/hooks/opencode-seat/"),
-     "max": 173},
+     "home": ("adapters/", "agentkit/harness/", "config.default.toml", "hooks/opencode-seat/"),
+     "max": 165},
     # What a refusal from a provider looks like is the harness's to say (adapters/*.toml,
     # its plugin): a copy in the loop or the watcher is a second classifier to keep in step.
     # Every provider word counts, in code or comment, but none of ak's own names: the
     # `quota_dry` mark and its `QuotaDry` stop, the tests' `.run-quota-` dirs, the cgroup CPU
     # quota (`cpu_quota`, systemd's `CPUQuota`, the user unit's `unit_quota`), the
-    # usage-limit reset and its credits as the name of a feature, Go's copy of what a
-    # subscription's week holds in tokens (`capacity.json`, `ak usage --json`'s
-    # `capacity_tokens` and `capacity_pairs`) until it holds it in listed dollars, and
+    # usage-limit reset and its credits as the name of a feature, and
     # GitHub's hourly API allowance (gh's `api rate_limit` endpoint and the
     # `github_rate_limit` key that waits on it).
     {"name": "provider failure words",
      "flags": ("-i",),
      "pattern": "rate[ _-]?limit|quota|capacity|overload|usage[ _-]?limit",
      "names": r"quota[_-]?dry|run-quota|(cpu|unit)[ _]?quota|usage[ -]limit (reset|credit)"
-              r"|capacity[._](json|tokens|pairs)|(\"api\", \"|github_)rate_limit",
-     "home": ("adapters/", "agentkit/harness/", "go/internal/config/adapters/"),
-     "max": 57},
+              r"|(\"api\", \"|github_)rate_limit",
+     "home": ("adapters/", "agentkit/harness/"),
+     "max": 56},
     # The run loop, admission and a stop write run.json through its one writer.
     # Called through the module (`record.save_state`); watch.py's own `save_state` writes the
     # watcher's state, not a run record.
@@ -150,11 +136,11 @@ RULES = [
               "agentkit/roundloop.py",
               "agentkit/deliver.py"),
      "max": 0},
-    # A run's writer owns the temporary files and recovery lock it leaves on disk, in each program.
+    # A run's writer owns the temporary files and recovery lock it leaves on disk.
     {"name": "run record write",
      "flags": (),
      "pattern": r"run\.tmp|delivery\.tmp|recovery\.lock",
-     "home": ("agentkit/record.py", "go/internal/run/write.go"),
+     "home": ("agentkit/record.py",),
      "max": 0},
     # A live loop writes its record through `Loop.write`, which keeps what the watcher or a
     # rename put there since; a whole save of its memory would put the old record back.
@@ -179,7 +165,7 @@ RULES = [
      "flags": (),
      "pattern": r"[\"']renamed[\"']|\.renamed([^A-Za-z0-9_]|$)",
      "names": r"session\.renamed",
-     "home": ("agentkit/config.py", "go/internal/config/session.go"),
+     "home": ("agentkit/config.py",),
      "max": 1},
     # The recorded ending of a turn has one decider. The native hook and the tick
     # supply their own evidence and census; parked-work and wait precedence stay in stop.py.
@@ -197,7 +183,7 @@ RULES = [
      "flags": (),
      "pattern": r"\^---\\n|Done when\\s",
      "names": r"FRONT = re\.compile\(r\"\^---\\n",
-     "home": ("agentkit/task.py", "go/internal/task/"),
+     "home": ("agentkit/task.py",),
      "max": 0},
     # A job's receipt has one home: every read, write, path or fingerprint of it -- gc's,
     # status's, resume's and the menu's included -- asks its job module, so a line elsewhere that
@@ -205,7 +191,7 @@ RULES = [
     {"name": "job receipt",
      "flags": (),
      "pattern": r"job\.json",
-     "home": ("agentkit/job.py", "go/internal/job/"),
+     "home": ("agentkit/job.py",),
      "max": 0},
     # Kept machine readings live in state/readings/*.jsonl and only readings.py reads or writes
     # them, so every caller asks readings.py rather than parsing the day files itself.
@@ -221,7 +207,7 @@ RULES = [
      "flags": (),
      "pattern": r'\("(queued|running)", "(queued|running)"[,)]|"fail", "error", "blocked"|'
                 r'^(ENDED|GOING) = ',
-     "home": ("agentkit/record.py", "go/internal/run/record.go"),
+     "home": ("agentkit/record.py",),
      "max": 1},
     # A run's worktree goes one way: the repo's `cleanup:` line, then git, then its `ak/`
     # branch. Each call of the cleanup line outside worktrees.py spells that order again.
@@ -239,17 +225,14 @@ RULES = [
      "pattern": r"\"(send-keys|paste-buffer|send-prefix)\"|"
                 r"watch\.(_send_line|_send_enter|type_into|type_checked|type_at_prompt|revive|"
                 r"ask_inbox|after_merge_deliver|sync_title)\(",
-     "home": ("agentkit/watch.py", "agentkit/guard.py", "go/internal/guard/"),
+     "home": ("agentkit/watch.py", "agentkit/guard.py"),
      "max": 8},
     # Every unit ak starts is started by orch.py, which decides what ends it: a seat's scope
     # and detached work's end with what they started, and a run's is stopped by its reaper.
-    # Go's runs and landers go in theirs through host/place.go, as orch.start_in_slice places them.
-    # Looking the program up starts nothing: Go's manager probe does, as orch.user_manager does.
     {"name": "unit starts",
      "flags": (),
      "pattern": r"\"systemd-run\"|StartTransientUnit",
-     "names": r'LookPath\("systemd-run"\)',
-     "home": ("agentkit/orch.py", "go/internal/host/place.go"),
+     "home": ("agentkit/orch.py",),
      "max": 0},
     # Foreground and detached callers share the receipt and plain fallback in orch.py.
     {"name": "slice placement protocol",
@@ -264,7 +247,7 @@ RULES = [
      "flags": (),
      "pattern": r"#[0-9a-fA-F]{6}\b|[\"'`][0-9a-fA-F]{6}[\"'`]",
      "names": r'"100(644|755)"|"0{6}"\)\[:6\]',
-     "home": ("agentkit/themes.py", "go/internal/terminal/themes.go"),
+     "home": ("agentkit/themes.py",),
      "max": 0},
     # A character has one shape in every terminal only where the terminal draws it itself (Box
     # Drawing and Block Elements) or every font it opens with carries it: SF Mono, Menlo,
@@ -272,25 +255,21 @@ RULES = [
     # `●○■□✓▸◂←↑→↓⏎␣` (docs/cli-design.md, Characters).  Any other is borrowed from whatever font
     # the terminal finds, at another size and width in each.  The pattern is any byte past ASCII,
     # written as bytes because git's -E has no \x; `names` is the set past ASCII.  Its home is
-    # where a character is not a screen's: the patterns ak reads another program's screen by,
-    # Go's included, and what it sends to Discord or a phone.
+    # where a character is not a screen's: the patterns ak reads another program's screen by, and
+    # what it sends to Discord or a phone.
     {"name": "a character terminal fonts do not carry",
      "flags": (),
      "pattern": "[^\x01-\x7f]",
      "names": "[\u00a0-\u00ff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ−≈≤≥\u2500-\u259f●○■□✓▸◂←↑→↓⏎␣]",
-     "home": ("agentkit/watch.py", "adapters/*.toml", "go/adapters/*.toml",
-              "go/internal/config/adapters/*.toml", "go/internal/screen/",
-              "go/internal/seat/said.go", "go/internal/seat/screen.go",
-              "agentkit/notify.py", "agentkit/alive.py", "go/internal/notify/",
-              "go/internal/tick/alive.go", "go/internal/tick/stopped.go"),
-     "max": 20},
+     "home": ("agentkit/watch.py", "adapters/*.toml", "agentkit/notify.py", "agentkit/alive.py"),
+     "max": 3},
 ]
 
 # Every model ak runs is handed these whole, so each word costs every task some of its attention
 # (the owner's yes, 15 Oct 2026, set at their size of 16 Oct).  A line added makes room: a rule
 # turned into a check, what one area needs moved to a comment at that code, or what is stale
 # deleted.  No task raises a max; the owner raises one by merging that change by hand.
-WORDS = {"AGENTS.md": 1089, "orchestrator.md": 1813}
+WORDS = {"AGENTS.md": 1087, "orchestrator.md": 1813}
 
 
 def outside(rule):
