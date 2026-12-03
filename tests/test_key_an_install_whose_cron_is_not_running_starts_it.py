@@ -33,9 +33,9 @@ class StartCron(unittest.TestCase):
         installer.prepare(home)
         installer.own_home(home)
         proc, run_systemd = home.root / "proc", home.root / "run-systemd"
-        for folder, comm in HOST.items():
+        for folder, stat in HOST.items():
             (proc / folder).mkdir(parents=True)
-            (proc / folder / "comm").write_text(comm)
+            (proc / folder / "stat").write_text(stat)
         if systemd:
             run_systemd.mkdir()
         home.refuse("sudo", SUDO)
@@ -56,7 +56,7 @@ class StartCron(unittest.TestCase):
         self.assertEqual(len(sudo_calls), 1, home.calls("sudo"))
 
     def test_starts_cron_immediately_with_systemd_and_skips_restart_note(self):
-        home = self.setup_home("(mkdir -p {pid} && printf 'cron\\n' >{pid}/comm)", systemd=True)
+        home = self.setup_home("(mkdir -p {pid} && printf '9 (cron) S 1\\n' >{pid}/stat)", systemd=True)
         written, there = self.run_install(home, "--server"), self.run_install(home)
         self.assert_started_once_via_sudo(home)
         self.assertIn(WRITTEN, written.out)
@@ -66,8 +66,8 @@ class StartCron(unittest.TestCase):
             self.assertNotIn(RESTART, done.err)
 
     def test_waits_for_delayed_cron_and_notes_restart_without_systemd(self):
-        delayed = ("((sleep 0.2; mkdir -p {pid}; printf 'cron\\n' >{pid}/tmp "
-                   "&& mv {pid}/tmp {pid}/comm) </dev/null >/dev/null 2>&1 &)")
+        delayed = ("((sleep 0.2; mkdir -p {pid}; printf '9 (cron) S 1\\n' >{pid}/tmp "
+                   "&& mv {pid}/tmp {pid}/stat) </dev/null >/dev/null 2>&1 &)")
         home = self.setup_home(delayed, systemd=False)
         written, there = self.run_install(home, "--server"), self.run_install(home)
         self.assert_started_once_via_sudo(home)
@@ -79,7 +79,7 @@ class StartCron(unittest.TestCase):
             self.assertNotIn(NOTE, done.err)
 
     def test_reports_running_cron_even_when_service_exits_nonzero(self):
-        home = self.setup_home("(mkdir -p {pid} && printf 'cron\\n' >{pid}/comm; exit 1)",
+        home = self.setup_home("(mkdir -p {pid} && printf '9 (cron) S 1\\n' >{pid}/stat; exit 1)",
                                systemd=False)
         done = self.run_install(home, "--server")
         self.assert_started_once_via_sudo(home)

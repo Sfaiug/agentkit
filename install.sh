@@ -779,22 +779,20 @@ CRON_MATCH='#+[[:space:]]*agentkit[[:space:]]+watch([[:space:]]|$)'
 # of the quotes as \%, where no backslash of the path's comes right before it
 cron_word() { local word=${1//\'/\'\\\'\'}; word=${word//%/\'\\%\'}; printf "'%s'" "$word"; }
 # In a container, and under WSL2 without systemd, cron installs and nothing starts it, so a tick
-# in the crontab never runs.  Every Linux names each process in /proc/<pid>/comm, the name and a
-# newline, where a name may hold a newline of its own; this shell reads them all, as no program
-# handed thousands of paths, or one starting with a hyphen, would.
+# in the crontab never runs.  Every Linux tells each process in one read of /proc/<pid>/stat as
+# `<pid> (<name>) <state> ...`, where a name may hold a newline or a `) ` of its own, so the name
+# ends at the last `) `; this shell reads them all, as no program handed thousands of paths, or
+# one starting with a hyphen, would.  An exited cron keeps its name, and runs nothing, until its
+# parent reaps it: its state is then Z (zombie) or X (dead).
 cron_runs() {
-  local file name state
-  for file in "${AK_PROC:-/proc}"/[0-9]*/comm; do
-    name=${file%/comm}; name=${name##*/}
+  local file stat name
+  for file in "${AK_PROC:-/proc}"/[0-9]*/stat; do
+    name=${file%/stat}; name=${name##*/}
     [[ $name = *[!0-9]* ]] && continue
-    name=; IFS= read -rd '' name 2>/dev/null <"$file" || true
+    stat=; IFS= read -rd '' stat 2>/dev/null <"$file" || true
+    name=${stat#* (}; name=${name%) *}
     # `[`, not `case`, compares exactly whatever shopt nocasematch a BASHOPTS turns on
-    [ "$name" = $'cron\n' ] || [ "$name" = $'crond\n' ] || continue
-    # An exited cron keeps its name until its parent reaps it, and runs nothing: stat's state,
-    # after the name's last `) `, is then Z (zombie) or X (dead).
-    state=; IFS= read -rd '' state 2>/dev/null <"${file%comm}stat" || true
-    state=${state##*) }
-    [[ $state = [ZX]* ]] || return 0
+    if [ "$name" = cron ] || [ "$name" = crond ]; then [[ ${stat##*) } = [ZX]* ]] || return 0; fi
   done
   return 1
 }
