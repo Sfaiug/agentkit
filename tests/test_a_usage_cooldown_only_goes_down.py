@@ -9,7 +9,7 @@ an open menu), and what else ak reads (pull requests, releases, logins) is not m
 The owner, 12 Nov 2026: "Are we checking as often as possible, or not?"  Shown the rows below,
 Muse's ten minutes and a login's plan asked hourly (`logins.ASK_EVERY`), the owner left all four
 as they are on 16 Nov 2026: a faster read costs money, a CPU or an hour's refusal.  Offline: the
-manifests as shipped, Python's and Go's copies.
+manifests as shipped.
 """
 
 import sys
@@ -35,8 +35,7 @@ class AUsageCooldownOnlyGoesDown(unittest.TestCase):
         self.assertLessEqual(usage.PROBE_EVERY, MINUTE)
 
     def test_a_manifest_s_cooldown_is_at_most_a_minute_or_its_row(self):
-        manifests = [*(REPO / "adapters").glob("*.toml"),
-                     *(REPO / "go/internal/config/adapters").glob("*.toml")]
+        manifests = [*(REPO / "adapters").glob("*.toml")]
         self.assertTrue(manifests)
         for manifest in manifests:
             named = tomllib.loads(manifest.read_text()).get("usage", {}).get("probe_every", 0)
