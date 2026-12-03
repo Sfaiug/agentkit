@@ -11,6 +11,7 @@ export MIRRORS="$ROOT/mirrors"   # each repository's history, kept between its s
 # `container`.
 darwin() {
   export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+  export COPYFILE_DISABLE=1    # macOS tar adds `._` files of metadata to a tar otherwise
   on_power() { pmset -g batt 2>/dev/null | head -1 | grep -q "'AC Power'"; }
   lock() { lockf -k "$@"; }
   # probe: `container` is up, started where it was not; the Mac's CPUs and load.
@@ -111,7 +112,30 @@ darwin() {
       --volume "$D:/in:ro" --volume "$M:/mirror:ro" --volume "$out:/out" "$image" \
       /bin/bash /in/piece.sh "$@"
   }
+  # start_turn, from `turn`: `start`'s VM with a network, as its volumes' owner, Linux's volumes.
+  start_turn() {
+    caffeinate -is container run --rm --init --progress none --kernel-arg psi=1 --masked-path NONE \
+      --read-only-path NONE --user "$(id -u):$(id -g)" --memory "${memory}m" --name "$name" \
+      --volume "$D:/in" --volume "$M:/mirror:ro" --volume "$H:/harness:ro" "${volumes[@]}" \
+      "$image" /bin/bash /in/turn.sh "$@"
+  }
   stop() { container stop "$1"; }
+  # follow LOG PID, for `turn`: LOG streamed, a cut LOG from its start, until PID ends, all sent;
+  # counts sent bytes so a read a cut cut short never skips what follows.
+  follow() {
+    local sent=0 up size n; exec 4>&1
+    while :; do
+      kill -0 "$2" 2>/dev/null; up=$?
+      size=$(wc -c 2>/dev/null <"$1") && size=$((size + 0)) || size=0
+      [ "$size" -ge "$sent" ] || sent=0
+      [ "$size" -le "$sent" ] || {
+        n=$(exec 5>&1 2>/dev/null; tail -c "+$((sent + 1))" "$1" | tee >(wc -c >&5) >&4)
+        sent=$((sent + n))
+      }
+      [ "$up" = 0 ] || break
+      sleep 0.2
+    done
+  }
 }
 # locked FILE COMMAND...: COMMAND, a program or a function here, runs holding FILE's lock, which
 # the kernel drops when its holder dies; suites preparing at once share the machine by these locks.
@@ -290,6 +314,7 @@ turn)      # KEY IMAGE MEMORY_MB REPO, volumes PART:PATH[:ro] of its parcel, `ho
   shift 5
   while IFS= read -r -d '' path; do lent+=("$D/home/$path"); done <"$D/lent"
   trap 'locked "$ROOT/lent.lock" drop_lent "${lent[@]}"' EXIT
+  on_power || exit 251
   home=${1#home:}
   while [ "${1:---}" != -- ]; do
     mkdir -p "$D/${1%%:*}" && volumes+=(--volume "$D/$1") || exit 253
@@ -301,10 +326,10 @@ turn)      # KEY IMAGE MEMORY_MB REPO, volumes PART:PATH[:ro] of its parcel, `ho
   shift
   streamed() {
     start_turn "$@" >&2 & turn=$!
-    tail -c +1 -F --pid="$turn" "$D/out/events.jsonl" 2>/dev/null &
-    tail -c +1 -F --pid="$turn" "$D/out/stderr.log" >&2 2>/dev/null &
+    follow "$D/out/events.jsonl" "$turn" &
+    follow "$D/out/stderr.log" "$turn" >&2 &
     renewals "$D" <&3 & following=$!
-    wait "$turn"; code=$?; kill "$following"; wait; exit "$code"
+    wait "$turn"; code=$?; kill "$following" 2>/dev/null; wait; exit "$code"
   }
   exec 3<&0 </dev/null    # the connection, for `renewals` alone
   admitted streamed "$@" ;;

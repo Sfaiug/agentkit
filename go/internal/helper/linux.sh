@@ -131,6 +131,8 @@ linux() {
       "$image" /bin/bash /in/turn.sh "$@"
   }
   stop() { docker stop -t 1 "$1"; }
+  # follow LOG PID, for `turn`: LOG by name (a new one from its start) until PID ends, all sent.
+  follow() { tail -c +1 -F --pid="$2" "$1" 2>/dev/null; }
   # processes KEY, for `processes`: each process of the turn's container, its seconds since it
   # started, then its argv, one line each, its words split at spaces.
   processes() { docker top "ak-$1-turn" -eo pid,etimes,args | awk 'NR > 1 {$1 = ""; print}'; }
