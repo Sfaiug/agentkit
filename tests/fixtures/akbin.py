@@ -61,8 +61,8 @@ Done = namedtuple("Done", "code out err")
 
 
 def shipped_rules():
-    """ak's rules in the checkout the program was built in, as a Home that sets no number of its
-    own is handed them: bin/ak's is one directory up, go/bin/ak's two."""
+    """ak's rules in the checkout the program is in, as a Home that sets no number of its own
+    is handed them: bin/ak's is one directory up."""
     written = next(found for found in (folder / "orchestrator.md" for folder in Path(AK).resolve().parents)
                    if found.is_file()).read_text()
     return Template(written).safe_substitute(

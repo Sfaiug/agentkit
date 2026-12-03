@@ -16,8 +16,8 @@ login has none; a settings file it cannot read fails the launch, both of its cop
 
 Black-box: the adapters beside the program `AK_BIN` names, as tests/fixtures/hookdrive.py finds
 them, open seats (`interactive`) and run worker turns (`run`) in a Home of tests/fixtures/akbin.py
-holding a usual and two named logins, with a fake harness first on PATH.  Go's launch line
-answers to this key.  This test fails against `/bin/false`.
+holding a usual and two named logins, with a fake harness first on PATH.  This test fails
+against `/bin/false`.
 """
 
 import json

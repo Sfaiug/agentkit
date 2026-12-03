@@ -24,7 +24,7 @@ SUBS = ("usage", "models", "worker", "run", "notify", "wait", "orch", "attach", 
 # shown by no list or help: a check's own, lending its HOME this host's logins (agentkit/lend.py),
 # a check's own proving each harness's adapter (agentkit/contract.py), the split run's check of
 # its branch's pieces (gate.check_suite_pieces), the way back from a move (agentkit/back.py) and
-# the home's lease (agentkit/lease.py), listed once Go, printing the same list, has them
+# the home's lease (agentkit/lease.py), both run by ak itself
 UNLISTED = ("lend", "contract", "pieces", "back", "lease")
 # `ak attach` is the menu under the name the phone key uses; a bare `ak` is the menu too, and
 # `ak doctor` is the tick's own check-up, which is where the tick lives, and so is `ak wait`,

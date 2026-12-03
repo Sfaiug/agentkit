@@ -42,8 +42,8 @@ case "$1 $2" in
 esac
 """
 # smoke.sh as the real tests/live.sh starts it, keeping in HOME/selected the checks
-# tests/suite_shares.py chose, run by this test's Python as a Home switched to Go has no other;
-# NEW fails check 3, a model call, where it was chosen.  The fresh-install gate passes.
+# tests/suite_shares.py chose, run by this test's Python; NEW fails check 3, a model call,
+# where it was chosen.  The fresh-install gate passes.
 SUITE = """#!/bin/sh
 case "$1" in
   */tests/smoke.sh)

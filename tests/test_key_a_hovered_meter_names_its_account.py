@@ -13,8 +13,7 @@ of the logins the grid was drawn from.
 Black-box: `AK_BIN`'s menu in a terminal (tests/fixtures/akterm.py) over six Claude logins
 holding the same reading in a temporary HOME (TZ=UTC), their harness faked
 (tests/fixtures/fakeadapter.py), each cell judged by its look (tests/fixtures/aklooks.py); the
-race in a child python3 of Python ak's own `c` meters, which no claim of Go's reaches.  This
-test fails against `/bin/false`.
+race in a child python3 of ak's own `c` meters.  This test fails against `/bin/false`.
 """
 
 import json

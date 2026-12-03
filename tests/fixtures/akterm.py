@@ -52,8 +52,8 @@ def forget(home):
 
 class Terminal:
     """`args` run after `program`, by default the one `AK_BIN` names; `env` adds to its
-    environment.  `page` names a page of Python ak's menu (agentkit/menu.py) to run by itself
-    instead, over the Home's config: one no row opens, which no claim of Go's can reach."""
+    environment.  `page` names a page of ak's menu (agentkit/menu.py) to run by itself instead,
+    over the Home's config: one no row opens."""
 
     def __init__(self, home, *args, size=(100, 40), env=None, program=AK, page=None):
         if page:

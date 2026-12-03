@@ -118,7 +118,7 @@ fi
 # program may refuse to skip its permission prompts as root, and without sudo the package steps
 # cannot run.  An update runs this file again, so a box that has $AK already goes on.
 # The owner, 30 Nov 2026: Debian, Ubuntu and Apple silicon stay the systems this installer
-# serves until the Go program; what it cannot serve it refuses in one sentence, never half
+# serves; what it cannot serve it refuses in one sentence, never half
 # installs ("Keep these two, fix dead ends").
 # ~/.opencode/bin and ~/.grok/bin are where their installers put their binaries, off PATH
 # by default; without them here a `have` below misses a working install.  They ride last,

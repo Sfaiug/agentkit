@@ -312,7 +312,7 @@ def error_words(record, cwd, conversation):
     Shaped in the plugin rather than reading `error_details` in `hooks/seat-state.sh`: Claude
     Code's StopFailure also defines an optional `error_details` apart from the
     `last_assistant_message` its transcript records, and keeping each harness's hook form in its
-    own plugin leaves the shared hook and Go's copy harness-agnostic.
+    own plugin leaves the shared hook harness-agnostic.
     """
     said = error(record, cwd, conversation)
     if not said:

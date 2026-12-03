@@ -41,8 +41,8 @@ class StartedByAnAsk(unittest.TestCase):
         akconfig.write(home, ["opus"])
         install = Install(home)
         self.ak = install.ak
-        # Claude's adapter alone, so a lend asks Claude's login alone: Go lends no Muse or
-        # OpenCode login yet.  It runs the shipped one, which finds its checkout by its own path.
+        # Claude's adapter alone, so a lend asks Claude's login alone.  It runs the shipped one,
+        # which finds its checkout by its own path.
         adapter = home.root / "adapters" / "claude.sh"
         adapter.parent.mkdir()
         shipped = shlex.quote(str(install.at / "adapters" / "claude.sh"))

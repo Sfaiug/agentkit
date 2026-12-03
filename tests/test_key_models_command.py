@@ -60,7 +60,7 @@ class ModelsCommand(unittest.TestCase):
         # test_key_models_json_counts_tasks_by_team.py), each role's rows of them
         # (tests/test_key_models_json_own_rows.py), what the plans' week meters rose (tests/
         # test_key_models_json_week_meters.py) and each plan's monthly price (tests/
-        # test_key_models_json_money.py) have their own keys; this remains Go's older claim.
+        # test_key_models_json_money.py) have their own keys.
         self.assertEqual(sorted(found.keys() - {"usage", "task_usage", "runs", "own",
                                                 "week_meters", "money"}),
                          ["execute", "live", "orchestrate", "review"])

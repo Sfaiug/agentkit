@@ -87,8 +87,7 @@ def lent(account):
 def place(home, path, ends, login):
     """An adapter's `lend`, as every shipped one does it: the login at <home>/<path>, 0600, and
     the second it lapses printed.  2, writing nothing, where <home> is this HOME, whose own login
-    the copy would stand in for, or anything is at <path> already.  Its own, not the checkout's
-    tools/lend.py: the commit switching ak to Go drops that, and a key still installs its fakes."""
+    the copy would stand in for, or anything is at <path> already."""
     dest = Path(home, path)
     if Path(home).resolve() == Path(os.environ["HOME"]).resolve():
         print(f"lend: {home} is this HOME; lend into another", file=sys.stderr)
