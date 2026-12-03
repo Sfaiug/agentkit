@@ -255,10 +255,7 @@ class FakeTmux:
         standin = self.root / "standin.py"
         standin.write_text(STANDIN)
         self.pane, self.log = self.root / "pane.json", self.root / "popups.jsonl"
-        # the job's environment, as tmux starts it: its server's, which says no colour depth
-        self.env = {**{key: value for key, value in os.environ.items()
-                       if key not in ("NO_COLOR", "COLORTERM")},
-                    "HOME": str(self.root), "FAKE_TMUX_VERSION": version,
+        self.env = {**os.environ, "HOME": str(self.root), "FAKE_TMUX_VERSION": version,
                     "PATH": os.pathsep.join(path), "STANDIN_TMUX": str(tmux), "STANDIN_DIM": DIM,
                     "FAKE_TMUX_PANE": str(self.pane), "FAKE_TMUX_POPUPS": str(self.log)}
         with patch.dict(os.environ, self.env), \

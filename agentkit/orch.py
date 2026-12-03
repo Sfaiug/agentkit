@@ -99,11 +99,10 @@ CLIENT_ENV = "AGENTKIT_CLIENT"
 # the key is pressed (`roles`, themes.py run bare), so the pane and the popup's border are in the
 # theme a menu kept last then -- where the look reads on the colour kept, the border the look's on
 # that colour, a third word, which the popup is handed (`tmux_conf`) -- the border plain, and no
-# colour handed, where that terminal draws fewer colours than the look's own, as the menu in it
-# then does (`themes.depth`), while every client sees the pane alike; the first popup over it
-# keeps each style the pane has of its own, if it has one (`h`), every one counts itself in, the
-# pane draws in `m`, the popup is held until it is down, and the last one down puts back exactly
-# what the pane had.
+# colour handed, where that terminal's entry counts fewer than 256 colours (`themes.depth`),
+# while every client sees the pane alike; the first popup over it keeps each style the pane has
+# of its own, if it has one (`h`), every one counts itself in, the pane draws in `m`, the popup is
+# held until it is down, and the last one down puts back exactly what the pane had.
 # Both styles go dim, because tmux draws the active pane in `window-active-style`'s colour over
 # `window-style`'s.  Each step holds the pane's own tmux lock, so two popups over one pane never
 # count, keep or put back over each other, and every lock is let go by a command of its own,

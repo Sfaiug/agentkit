@@ -9,8 +9,8 @@ RGB written anywhere but here.  Run bare, `themes.py <config.toml> <role>...`, i
 colour as tmux draws it (`terminal.colour`'s `tmux`), in the theme kept in the state beside it, on
 one line; `themes.py <config.toml> look <role>...` says them in the look on the colour kept, where
 the look reads there (reads.look), that colour after them, else as the first form does;
-`themes.py <config.toml> frame <term>` says `look dim border` that way, but only the dim where a
-terminal named <term> draws fewer colours than the look's own (`depth`): `Ctrl-b m`'s job asks
+`themes.py <config.toml> frame <term>` says `look dim border` that way, but only the dim where the
+entry of a terminal named <term> counts fewer than 256 colours (`depth`): `Ctrl-b m`'s job asks
 that as the key is pressed (orch.FLOAT), and one start of Python that imports no more than this,
 and reads only where a colour is kept, holds the popup up least.
 """
@@ -72,12 +72,12 @@ def theme_of_rgb(rgb):
     return theme_of(red / 255, green / 255, blue / 255)
 
 
-def depth(term, colorterm, no_colour, rgb=False):
+def depth(term, colorterm="", no_colour=False, rgb=False):
     """The colours ak draws in on a terminal named `term`: none (0) under NO_COLOR (`no_colour`);
     the look's own (24) where COLORTERM or tmux (`rgb`) says it takes true colour, or where its
     entry counts 256 or more, as ssh drops COLORTERM; else the eight basic ones (8) where it
     counts eight.  The whole window asks it of its own terminal (`terminal.colour_depth`), the
-    menu over a seat and its frame of their client's."""
+    menu over a seat of its client's, and that menu's frame of its client's name alone."""
     if not term or term == "dumb" or no_colour:
         return 0
     if colorterm.lower() in ("truecolor", "24bit") or rgb:
@@ -97,9 +97,8 @@ if __name__ == "__main__":
     path, roles = os.path.join(os.path.dirname(sys.argv[1]), "state", KEPT), sys.argv[2:]  # STATE
     words, look = said(path), None      # read once: what is said is all of one answer
     framed = roles[:1] == ["frame"]
-    if framed:      # in the popup's own COLORTERM and NO_COLOR: the job's are its server's too
-        drawn = depth(roles[1], os.environ.get("COLORTERM", ""), "NO_COLOR" in os.environ)
-        roles = ["look", "dim", "border"]
+    if framed:
+        drawn, roles = depth(roles[1]), ["look", "dim", "border"]
     if roles[:1] == ["look"]:
         roles, colour = roles[1:], "".join(words[1:2])
         # only a colour the menu handed it takes in the theme kept (terminal.sense), which its
