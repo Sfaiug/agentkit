@@ -7,17 +7,19 @@ spells it; a test file the change adds has no time yet: the task's own check nam
 runs it.  Then those landing checks of the last WINDOW were red on, flakes aside
 (`history.test_audit`), each as the name the record times it by: its own, else its file's, for a
 runner that reports a file's seconds and names the test that failed (`tests/a.py::test_b`).  A
-name stands once, by the most runs one red of it stopped, the most first, as many as their
-recorded times fit in one piece of the suite: the median piece of the latest landing check that
-ran it whole, or its slowest entry's time for a suite that runs uncut or no landing ran whole in
-pieces yet.  A test taken by its own name whose file is taken too is not handed, as the file runs it;
-the piece a ceiling, its time goes to no other.  Left out are one the record
-times by neither name, one whose file is gone, and one the target is red on now by its landing
-line's record (`land.red_tests`), a file by a test of it, which no round can fix; one it was red
-on and repaired runs again.  A project with no record runs none: only a runner that reports to ak
-keeps one, and nothing is declared.  The whole suite runs at landing alone (10 Nov 2026); on 3-16
-Nov these cost 2.0-2.5% of it and would have caught 62-67% of the reds a landing blamed on a
-change, each of which ran its whole stack's suite again (16 Nov 2026).
+name stands once, by the most runs one red of it stopped, the most first, then quickest by
+recorded time, then by name, as many as their recorded times fit in one piece of the suite: the
+median piece of the latest landing check that ran it whole, or its slowest entry's time for a
+suite that runs uncut or no landing ran whole in pieces yet.  A test taken by its own name whose
+file is taken too is not handed, as the file runs it; the piece a ceiling, its time goes to no
+other.  Left out are one the record times by neither name, one whose file is gone, and one the
+target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
+which no round can fix; one it was red on and repaired runs again.  A project with no record runs
+none: only a runner that reports to ak keeps one, and nothing is declared.  The whole suite runs
+at landing alone (10 Nov 2026); on 3-16 Nov a replay costing 2.0-2.5% of it would have caught
+62-67% of the reds a landing blamed on a change, each of which ran its whole stack's suite again
+(16 Nov 2026), though that replay also ran every test file the change adds and a fixed list of
+whole-repository checks, neither guaranteed by this set.
 """
 
 from decimal import Decimal
@@ -80,7 +82,7 @@ def chosen(lp):
         if red["landings"] and name in times:
             runs[name] = max(runs.get(name, 0), red["landings"])
     spent, taken = Decimal(0), []
-    for name, _ in sorted(runs.items(), key=lambda item: (-item[1], item[0])):
+    for name, _ in sorted(runs.items(), key=lambda item: (-item[1], times[item[0]], item[0])):
         file = name.partition("::")[0]
         cost = Decimal(str(times[name]))
         if (spent + cost <= budget and name not in held and file not in tests
