@@ -1996,10 +1996,12 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     ("usage", number) each, then the seats' names top to bottom, with the checkout of a project
     naming its feature switches where its heading is; `cursor`, the one highlighted; `spots`,
     the meter, seat or heading on each screen row and the key line's items (`terminal.under`),
-    the one under the pointer lit; `words`, each seat's word.  A seat's state word and any other
-    project's heading are cells that only explain (`terminal.Spot`), and nothing says what any
-    of them is on the key line; the meter the pointer or the highlight is on is lit over its
-    whole cell (`usage_lines`), Enter or a click anywhere on it opening its row on
+    the one under the pointer lit; `words`, each seat's word; `leaves`, the screen rows each seat
+    on the page takes with it as it goes alone (`fade_out`): its own, and where it is its
+    project's last, the heading over them and the blank line before that.  A seat's state word
+    and any other project's heading are cells that only explain (`terminal.Spot`), and nothing
+    says what any of them is on the key line; the meter the pointer or the highlight is on is
+    lit over its whole cell (`usage_lines`), Enter or a click anywhere on it opening its row on
     `Subscriptions` (`config_subscriptions`), and the blank line under the grid says the rest
     of it (`usage_detail`).  The highlighted seat's line opens under it only while the owner
     points at it (`pointing`: the pointer on it, or ↑/↓ moved there since the pointer last
@@ -2261,6 +2263,13 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
              for number, (_, name) in enumerate(body, 1) if name}
     spots.update(usage_spots)
     spots.update(terminal.key_spots(key_lines, keys_top + 1))
+    # a project's only seat is right under its heading, after a blank line unless it heads the page
+    only = {project["seats"][0]["name"] for project in ordered if len(project["seats"]) == 1}
+    leaves = {}
+    for number, (_, name) in enumerate(body, 1):
+        if name in seats:
+            first = max(1, number - 2) if name in only and name not in leaves else number
+            leaves.setdefault(name, []).extend(range(top + first, top + number + 1))
     if grid and pointed:
         # the one the pointer or the highlight is on lit, and under the grid what its cell has
         # no room for
@@ -2407,7 +2416,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                            if isinstance(name, (str, Path)) and name not in before), None))
         before.update(name for _, name in lines)
     drawn.update(order=order, cursor=cursor, pointing=pointing, words=words,
-                 ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact)
+                 ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
+                 leaves=leaves)
     return page, (len(pages) if ordered else 1)
 
 
@@ -7914,8 +7924,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     and not newborn and clock.up):
                 drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
                 if gone := alone(seats, drew):    # the screen up's rows: none laid out
-                    fade_out(clock, sorted(row for row, (what, *_) in shown["spots"].items()
-                                           if what == gone))
+                    fade_out(clock, shown["leaves"].get(gone, []))
                 if arrived := alone(drew, seats):
                     came.add(arrived)
                     clock.touch(("came", arrived))    # news: its rows come up where it lands
