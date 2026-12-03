@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import orch, statusbar
+from agentkit import look, orch, statusbar
 from agentkit.guard import commands
 
 
@@ -60,15 +60,20 @@ class GoneSeat(Sandbox):
                 statusbar.redress({"name": "gone"}, {"word": "idle", "reason": ""}, self.cfg)
                 self.assertEqual([args[0] for args in self.calls], ["list-sessions"])
 
-    def test_redressing_a_ghost_seat_formats_no_bar_and_calls_no_tmux(self):
-        with patch.object(statusbar, "_write", wraps=statusbar._write) as wrote:
-            statusbar.redress(orch.ghost("gone", {}), {"word": "needs you", "reason": ""}, self.cfg)
-        self.assertEqual(self.calls, [])
-        self.assertEqual(wrote.call_count, 0)
-        # an exited seat still has a tmux session and still checks it
-        statusbar.redress({"name": "gone", "exited": True, "resumable": True},
-                          {"word": "idle", "reason": ""}, self.cfg)
-        self.assertEqual([args[0] for args in self.calls], ["list-sessions"])
+    def test_redressing_gone_seats_in_a_pass_formats_no_bar_and_keeps_live_ones(self):
+        with look.one_look():
+            with patch.object(statusbar, "_write", wraps=statusbar._write) as wrote:
+                for name in ("gone-1", "gone-2"):
+                    statusbar.redress(orch.ghost(name, {}), {"word": "needs you", "reason": ""},
+                                      self.cfg)
+                self.assertEqual(wrote.call_count, 0)
+                # a live session in tmux's listing still gets redressed even if handed a ghost dict
+                statusbar.redress(orch.ghost("acme", {}), {"word": "needs you", "reason": ""},
+                                  self.cfg)
+                self.assertEqual(wrote.call_count, 1)
+        self.assertEqual([args[0] for args in self.calls if args[0] == "list-sessions"],
+                         ["list-sessions"])
+        self.assertIn("needs you", self.options[statusbar.TOP])
 
     def test_a_live_seats_text_longer_than_a_message_is_told_in_pieces(self):
         for utf8 in (True, False):

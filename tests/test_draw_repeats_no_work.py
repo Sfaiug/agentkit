@@ -62,10 +62,10 @@ class NoWorkTwice(Sandbox):
         with patch.object(terminal, "width", return_value=100), \
                 patch.object(terminal, "height", return_value=30), \
                 redirect_stdout(io.StringIO()):
-            with patch.object(motion.time, "monotonic", return_value=10.0):
+            with patch.object(motion, "moment", return_value=10.0):
                 menu.draw(self.cfg, self.seats, menu.KEYS, 0, "acme-api", {}, look=False,
                           records=[], clock=clock)
-            with patch.object(motion.time, "monotonic",
+            with patch.object(motion, "moment",
                               return_value=10.0 + motion.GROW + motion.STAGGER + 1.0), \
                     patch.object(menu, "grow_line", wraps=menu.grow_line) as grew:
                 menu.draw(self.cfg, self.seats, menu.KEYS, 0, "acme-api", {}, look=False,
