@@ -150,16 +150,20 @@ class LimitMovesAtOnce(unittest.TestCase):
                                             False, self.logs.append), "redrawn")
         self.assertEqual(self.commands, [])
         clock = Clock(lambda dt: setattr(clock, "at", clock.at + dt))
-        clock.at, clock.monotonic = 0.0, lambda: clock.at
-        answers = ["redrawn", "relaunched"]
-        step = lambda *_a: (setattr(clock, "at", clock.at + watch.RECORD_WAIT + 1), answers.pop(0))[1]
-        with patch.object(watch, "time", clock), patch.object(watch, "seat_account", side_effect=step) as call:
-            self.assertEqual(watch.settle_account(self.cfg, self.seat, self.logs.append), "relaunched")
-            self.assertEqual(call.call_count, 2)
-        clock.at = 0.0
-        with patch.object(watch, "time", clock), patch.object(watch, "seat_account", return_value="redrawn") as call:
+        clock.at, clock.monotonic = 100.0, lambda: clock.at
+        seen = []
+        # Once the first pass overruns RECORD_WAIT, no retry pass runs.
+        overrun = lambda *_a: (seen.append(clock.at), setattr(clock, "at", clock.at + watch.RECORD_WAIT + 1), "redrawn")[2]
+        with patch.object(watch, "time", clock), patch.object(watch, "seat_account", side_effect=overrun):
             self.assertEqual(watch.settle_account(self.cfg, self.seat, self.logs.append), "redrawn")
-            self.assertGreaterEqual((call.call_count, clock.at), (2, watch.RECORD_WAIT))
+        self.assertEqual(seen, [100.0])
+        # Sleeping to the deadline starts no pass at or after it.
+        seen, clock.at = [], 100.0
+        step = lambda *_a: (seen.append(clock.at), "redrawn")[1]
+        with patch.object(watch, "time", clock), patch.object(watch, "seat_account", side_effect=step):
+            self.assertEqual(watch.settle_account(self.cfg, self.seat, self.logs.append), "redrawn")
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertTrue(all(at < 100.0 + watch.RECORD_WAIT for at in seen))
 
 
 if __name__ == "__main__":
