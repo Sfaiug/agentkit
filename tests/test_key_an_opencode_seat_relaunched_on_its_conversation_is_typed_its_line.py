@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import BOXED, REAL_TMUX, Home, rerun_boxed
+from fixtures.akpane import compose
 from fixtures.akseat import FIXTURES, PANE
 from fixtures.akterm import Terminal
 from fixtures.hookdrive import ROOT, _drained
@@ -126,7 +127,8 @@ class AnOpenCodeSeatRelaunchedOnItsConversationIsTypedItsLine(unittest.TestCase)
             self.assertEqual({k: bool(v.get("exhausted")) for k, v in accounts.items()}, {"default": True, "second": False})
             self.assertEqual(lines, [ACCOUNT_LINE])
             typed = (home.root / "acme.typed").read_bytes()
-            self.assertEqual(typed.count(b"\r") + typed.count(b"\n"), 1, typed)
+            self.assertEqual(compose(typed.decode("utf-8", errors="replace"))[:2], ("", [ACCOUNT_LINE]))
+            self.assertEqual((typed.count(ACCOUNT_LINE.encode()), typed.count(b"\r") + typed.count(b"\n")), (1, 1), typed)
 
     def test_interactive_hands_opencode_no_prompt_when_first_prompt_is_set(self):
         with Home() as home:
