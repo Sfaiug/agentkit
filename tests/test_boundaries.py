@@ -18,8 +18,6 @@ import subprocess
 import unittest
 from pathlib import Path
 
-import suite_shares
-
 REPO = Path(__file__).resolve().parents[1]
 
 # Python and Go tests pin knowledge with fixtures, and docs describe it to a reader: both
@@ -313,10 +311,12 @@ def outside(rule):
 
 
 def left_main():
-    """The commit where this change left its default branch (suite_shares.left_main)."""
+    """The commit where this change left its default branch, origin/HEAD, as ak names it
+    (gitcall.default_base)."""
     # against where this change started: a commit main has since moved past (as the host's
     # live check tests) is not held to what main changed after it
-    return suite_shares.left_main(REPO) or "origin/main"
+    return subprocess.run(["git", "-C", str(REPO), "merge-base", "HEAD", "origin/HEAD"],
+                          capture_output=True, text=True).stdout.strip() or "origin/main"
 
 
 def where_change_left_main(test, path):

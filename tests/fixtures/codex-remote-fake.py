@@ -257,7 +257,7 @@ else:
         print('Error: Permission overrides are not supported when resuming a remote task.',
               file=sys.stderr)
         sys.exit(1)
-    # Its own client, not ak's: tests/test_go_keys.py runs this where agentkit/ is left out.
+    # Its own client, not ak's: an answer key judges ak from outside (fixtures/akbin.py).
     # No timeout: the server answers once the thread's first turn has run its hooks, however
     # long a loaded host takes them.
     with socket.socket(socket.AF_UNIX) as client, client.makefile('rb') as wire:

@@ -1,9 +1,6 @@
 """Go's ak builds: `./cmd/ak` in go/, the program written outside the checkout.
 
-A static check (suite_shares.STATIC_CHECKS): Go that does not build ends the landing suite's
-first piece in seconds, named as this one file and the compiler's lines its output, while
-tests/test_go_keys.py, in its own piece, fails each of its claims on it.  That file builds as
-build() does, so its build finds this one cached where both run on one host.
+Go that does not build fails this one file, the compiler's lines its output.
 Offline: Go's own build of this checkout's go/, its modules vendored.
 """
 
