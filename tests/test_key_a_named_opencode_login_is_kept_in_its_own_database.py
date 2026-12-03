@@ -42,6 +42,12 @@ if pos[:2] == ["auth", "list"]:
         *({"type": "credential", "id": c, "label": p.title(), "method": "key"} for c in creds.get(p, [])),
         *([{"type": "env", "name": "MIMO_API_KEY"}] if p == "mimo" and em else []),
     ]} for p in provs if creds.get(p) or (p == "mimo" and em)]))
+elif pos[:2] == ["auth", "export"]:
+    if os.environ.get("FAKE_EXPORT_RC"): sys.exit(int(os.environ["FAKE_EXPORT_RC"]))
+    if "FAKE_EXPORT_OUT" in os.environ: sys.stdout.buffer.write(os.environ["FAKE_EXPORT_OUT"].encode("latin1") + b"\\n"); sys.exit(0)
+    if os.environ.get("FAKE_EXPORT_NUL"): sys.stdout.buffer.write(b"[\\x00]"); sys.exit(0)
+    if "FAKE_EXPORT_ROWS" in os.environ: print(os.environ["FAKE_EXPORT_ROWS"]); sys.exit(0)
+    print(json.dumps([{"id": c, "integrationID": p, "label": p.title(), "active": True, "value": {"type": "key", "key": f"key_{c}"}} for p, cs in creds.items() for c in cs]))
 elif pos[:2] == ["auth", "login"]:
     t = pos[2] if len(pos) > 2 else "mimo"; creds[t] = list(dict.fromkeys([*creds.get(t, []), f"cred_{t}"]))
     data.mkdir(parents=True, exist_ok=True); db.write_text(json.dumps(creds), encoding="utf-8")
@@ -103,6 +109,45 @@ class NamedOpencodeLoginDatabase(unittest.TestCase):
         usual.write_text(json.dumps({"mimo": ["cred_mimo"]}), encoding="utf-8")
         self.assertEqual((self.run_adapter("logout", env={"AGENTKIT_ACCOUNT": "second"}).returncode,
                           self.run_adapter("auth", env={"AGENTKIT_ACCOUNT": "second"}).returncode, self.run_adapter("auth").returncode), (0, 1, 0))
+        self.assert_no_shared_account_call()
+
+    def test_empty_blank_or_inactive_stored_credentials_are_not_logged_in(self):
+        self.data.mkdir(parents=True); db = self.data / "opencode-second.db"
+        db.write_text(json.dumps({"acme": ["cred_acme"]}), encoding="utf-8")
+        unusable = (
+            ({}, [{"integrationID": "acme", "active": True, "value": {"type": "key", "key": ""}}]),
+            ({}, [{"integrationID": "acme", "active": True, "value": {"type": "key", "key": "  \t\n"}}]),
+            ({}, [{"integrationID": "acme", "active": True, "value": {"type": "key", "key": "\ufeff"}}]),
+            ({}, [{"integrationID": "acme", "active": False, "value": {"type": "key", "key": "k-dummy"}}]),
+            ({}, [{"integrationID": "acme", "active": True, "value": {"type": "key", "key": ""}},
+                  {"integrationID": "removed", "active": True, "value": {"type": "key", "key": "k-dummy"}}]),
+            ({"FAKE_LIST_OUT": "[]"}, [{"integrationID": "acme", "active": True, "value": {"type": "key", "key": "k-dummy"}}]),
+        )
+        for extra, rows in unusable:
+            env = {"AGENTKIT_ACCOUNT": "second", "AGENTKIT_PROVIDER": "acme", "FAKE_EXPORT_ROWS": json.dumps(rows), **extra}
+            auth, seat, any_auth, login = (self.run_adapter("auth", env=env), self.run_adapter("auth", "seat", env=env),
+                                           self.run_adapter("auth", env={**env, "AGENTKIT_PROVIDER": ""}), self.run_adapter("login", env=env))
+            usage, models = json.loads(self.run_adapter("usage", env=env).stdout), self.run_adapter("models", env=env)
+            self.assertEqual((auth.returncode, seat.returncode, any_auth.returncode, login.returncode, models.returncode), (1, 1, 1, 1, 1), (extra, rows))
+            self.assertNotIn("already logged in", login.stdout)
+            self.assertTrue("no login" in usage["error"] and "none" not in usage, (extra, rows, usage))
+        for bad in ({"FAKE_EXPORT_RC": "2"}, {"FAKE_EXPORT_OUT": "not json"}, {"FAKE_EXPORT_NUL": "1"}):
+            e = {"AGENTKIT_ACCOUNT": "second", "AGENTKIT_PROVIDER": "acme", **bad}
+            self.assertEqual((self.run_adapter("auth", env=e).returncode, self.run_adapter("login", env=e).returncode), (2, 2), bad)
+        oauth = [{"integrationID": "acme", "active": True, "value": {"type": "oauth", "methodID": "browser"}}]
+        env = {"AGENTKIT_ACCOUNT": "second", "AGENTKIT_PROVIDER": "acme", "FAKE_EXPORT_ROWS": json.dumps(oauth)}
+        self.assertEqual((self.run_adapter("auth", env=env).returncode, self.run_adapter("login", env=env).returncode), (0, 0))
+        self.data.chmod(0o000)
+        try:
+            try: db.stat(); enforced = False
+            except PermissionError: enforced = True
+            if enforced:
+                e = {"AGENTKIT_ACCOUNT": "second", "AGENTKIT_PROVIDER": "acme"}
+                self.assertEqual((self.run_adapter("auth", env=e).returncode, self.run_adapter("login", env=e).returncode), (2, 2))
+                for p in ("acme", "mimo"):
+                    self.assertIn("could not read credentials", json.loads(self.run_adapter("usage", env={**e, "AGENTKIT_PROVIDER": p}).stdout)["error"])
+        finally:
+            self.data.chmod(0o755)
         self.assert_no_shared_account_call()
 
     def test_config_env_free_and_legacy_auth_json(self):

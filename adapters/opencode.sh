@@ -56,9 +56,10 @@ PROVIDERS=${AGENTKIT_PROVIDER:-}
 # credential, leaving the file in place.  Review of a first attempt, 1 Dec 2026, found a named
 # launch with nothing stored sending the usual login's key from the shared config.  So
 # named-account calls export `OPENCODE_DB` and run `--standalone`, only stored `credential`
-# connections count, `run` and `interactive` refuse before anything starts when the account's
-# database stores no login for the model's provider, bad names and a data folder holding
-# `auth.json` are refused before OpenCode runs, and every other verb refuses an account.
+# connections (`auth list`) whose exported login (`auth export`) is active and non-blank count,
+# `run` and `interactive` refuse before anything starts when the account's database stores no
+# login for the model's provider, bad names and a data folder holding `auth.json` are refused
+# before OpenCode runs, and every other verb refuses an account.
 # Encode $1 as a JSON string literal in pure bash so `usage` and `turn_variants` stay valid JSON with no PATH.
 json_str() {
   local LC_ALL=C s=${1:-}
@@ -190,24 +191,36 @@ have_key() {
 # `--standalone` is load-bearing: without it the call waits on the shared background service
 # instead of answering.  The list names every provider with a saved login, one
 # `"id": "<provider>"` each (2.0.24).  Matched as text for the usual login, since a saved login
-# is a yes even where jq is missing; for a named account, only a `credential` connection stored
-# in its database counts (never an `env` connection), returning 2 when `auth list` or jq cannot
-# answer.
-# Requested provider ids (or "yes" for any when none given) with a `credential` connection stored
-# in `$OPENCODE_DB` (never `env`); 2 when `auth list` or jq cannot answer (direct pipe keeps NULs).
+# is a yes even where jq is missing; for a named account, both `auth list` and `auth export`
+# must agree because OpenCode 2.4.3 lists a `credential` connection even for an empty or
+# inactive stored key while still exporting active keys for custom providers that were removed,
+# returning 2 when either command or jq cannot answer.
+# Requested provider ids (or "yes" for any when none given) with a stored `credential`
+# connection in `auth list` and an active usable row in `auth export` for `$OPENCODE_DB`
+# (never `env`, blank keys, inactive rows, or removed providers); 2 on read error (direct pipes keep NULs).
 stored_providers() {
-  program opencode && command -v jq >/dev/null || return 2
-  opencode auth list --standalone --format json 2>/dev/null | jq -rs --args '
-      if length == 1 and (.[0] | type == "array") then .[0] else error end
-      | [.[] | select(any((.connections | if type == "array" then .[] else error end); .type == "credential"))
-          | select($ARGS.positional == [] or (.id | strings | IN($ARGS.positional[]))) | .id]
+  local bin listed
+  bin=$(type -P opencode) && [ -x "$bin" ] && command -v jq >/dev/null || return 2
+  listed=$("$bin" auth list --standalone --format json 2>/dev/null | jq -crs --args '
+      if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
+      | [.[] | select(any((.connections | if type == "array" then .[] else error end); type == "object" and .type == "credential"))
+          | .id | select(type == "string" and length > 0)
+          | select($ARGS.positional == [] or IN($ARGS.positional[]))] | unique' -- "$@" 2>/dev/null) || return 2
+  [ "$listed" != "[]" ] || return 0
+  "$bin" auth export --standalone 2>/dev/null | jq -rs --argjson listed "$listed" --args '
+      if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
+      | [.[] | select(.active == true and (.value | type == "object")
+          and ((.value.type == "key" and (.value.key | type == "string") and (.value.key | test("[^[:space:]\ufeff]")))
+               or (.value.type != "key" and (.value.type | type == "string") and (.value.type | test("[^[:space:]\ufeff]"))))
+          and (.integrationID | type == "string" and IN($listed[])))
+        | .integrationID]
       | if $ARGS.positional == [] then (if length > 0 then "yes" else empty end) else unique[] end' -- "$@" 2>/dev/null || return 2
 }
 
 store_key() {
   if [ -n "$ACCOUNT" ]; then
-    local got; got=$(stored_providers ${1:+"$1"}) || return 2
-    [ -n "$got" ]; return
+    local got; got=$(stored_providers ${1:+"$1"} && printf x) || return 2
+    [ "$got" != x ]; return
   fi
   listed=$(program opencode \
     && opencode auth list --standalone --format json 2>/dev/null) || listed=""
@@ -221,8 +234,9 @@ stored_key() {
   program opencode && command -v jq >/dev/null || return 2
   local key
   key=$(opencode auth export --standalone 2>/dev/null | jq -ers --arg p "$1" '
-      if length == 1 and (.[0] | type == "array") then .[0] else error end
-      | [.[] | select(.integrationID == $p and .active and .value.type == "key" and (.value.key | strings | test("[^[:space:]]"))) | .value.key][0] // ""
+      if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
+      | [.[] | select(.integrationID == $p and .active == true and (.value | type == "object")
+          and .value.type == "key" and (.value.key | type == "string") and (.value.key | test("[^[:space:]\ufeff]"))) | .value.key][0] // ""
       | if test("[\u0000\r\n]") then error("bad key") else . end' 2>/dev/null) || return 2
   [ -n "$key" ] || return 1; printf '%s' "$key"
 }
@@ -295,15 +309,8 @@ require_account_login() {
   case "${1:-}" in */*) p=${1%%/*} ;; esac
   [ -n "$p" ] || { echo "opencode: model ${1:-} names no provider; refusing launch on $OPENCODE_DB" >&2; exit 1; }
   [ -e "$DATADIR/$OPENCODE_DB" ] || { echo "opencode: no login for $p in $OPENCODE_DB" >&2; exit 1; }
-  command -v jq >/dev/null || { echo "opencode: could not read credentials from $OPENCODE_DB" >&2; exit 1; }
-  got=$("$binary" auth export --standalone 2>/dev/null | jq -ers --arg p "$p" '
-      if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
-      | any(.[]; .integrationID == $p and .active == true and (.value | type == "object")
-          and ((.value.type == "key" and (.value.key | strings | test("[^[:space:]\ufeff]")))
-               or (.value.type != "key" and (.value.type | strings | test("[^[:space:]\ufeff]")))))
-      | if . then "yes" else "" end' 2>/dev/null) || {
-    echo "opencode: could not read credentials from $OPENCODE_DB" >&2; exit 1; }
-  [ "$got" = yes ] || { echo "opencode: no login for $p in $OPENCODE_DB" >&2; exit 1; }
+  got=$(stored_providers "$p" && printf x) || { echo "opencode: could not read credentials from $OPENCODE_DB" >&2; exit 1; }
+  [ "$got" != x ] || { echo "opencode: no login for $p in $OPENCODE_DB" >&2; exit 1; }
 }
 
 case "$cmd" in

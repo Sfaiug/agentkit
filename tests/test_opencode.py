@@ -56,6 +56,7 @@ case "$1 ${2:-}" in
   "api config.get") printf '%s' "${STUB_CONFIG_GET:-}" ;;
   "api --standalone") printf '%s' "${STUB_STANDALONE_CONFIG_GET:-${STUB_CONFIG_GET:-}}" ;;
   session*) cat -- "$STUB_EXPORT" ;;
+  "auth export"*) printf '%s' "${STUB_AUTH_EXPORT:-[]}" ;;
   auth*) printf '%s' "${STUB_AUTH_LIST:-[]}" ;;
   --version*) echo "opencode v9.9.9-test" ;;
   *) echo "stub opencode: $*" >&2; exit 2 ;;
@@ -531,10 +532,13 @@ cat "$dir/bridge-eval"
                                  (provider, [], None))
                 self.assertIn(provider, hdata["none"])
                 # Named account: both missing-login error and stored-credential none paths.
-                for auth_list, logged in (("[]", False), (listed(provider), True)):
+                exported = json.dumps([{"id": "cred_p", "integrationID": provider, "active": True,
+                                        "value": {"type": "key", "key": "acme-dummy"}}])
+                for auth_list, auth_export, logged in (("[]", "[]", False), (listed(provider), exported, True)):
                     acct = self.adapter("usage", env={"AGENTKIT_ACCOUNT": "second",
                                                       "AGENTKIT_PROVIDER": provider,
-                                                      "STUB_AUTH_LIST": auth_list})
+                                                      "STUB_AUTH_LIST": auth_list,
+                                                      "STUB_AUTH_EXPORT": auth_export})
                     self.assertEqual(acct.returncode, 0, acct.stderr)
                     adata = json.loads(acct.stdout)
                     self.assertEqual((adata["provider"], adata["meters"]), (provider, []))
