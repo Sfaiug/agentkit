@@ -1539,8 +1539,8 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
                     return _GATE_HELD.away
             if _GATE_HELD.here and log is not None:
                 log(f"suite runs here: {_GATE_HELD.here}")
-        _GATE_HELD.home = lambda elsewhere: _acquire_gate_turn(
-            run_dir, log_path, log, command, cwd, context=context, elsewhere=elsewhere)
+        _GATE_HELD.home = lambda elsewhere, path=log_path: _acquire_gate_turn(
+            run_dir, path, log, command, cwd, context=context, elsewhere=elsewhere)
         # A suite gone to a helper takes no turn here: those are for what cannot leave this host.
         _GATE_HELD.hold = None if _GATE_HELD.away else _acquire_gate_turn(
             run_dir, log_path, log, command, cwd, context=context, elsewhere=elsewhere)
@@ -2233,8 +2233,10 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     cancel.set()
                     return worker.TIMEOUT, piece, True, []
                 if log is not None:
-                    reason = home_reasons.get(shard) or (home_reason if first else
-                        "command is not sent to the suite helper (piece retry)")
+                    reason = home_reasons.get(shard) or (
+                        "command is not sent to the suite helper (piece retry)" if not first
+                        else "every place on the suite helper is taken" if pieces_left.there
+                        else home_reason)
                     with writing:
                         log(f"AK_SHARD={label} on {there.alias}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
@@ -2312,7 +2314,10 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
                 as they free; while one waits, the helper is asked again each GATE_POLL, also
                 while the suite runs VMs there, which its probe counts, and those it gives take
-                the waiting pieces."""
+                the waiting pieces.  With none here, one that waited a poll for a place there
+                waits for a turn here too, as any suite does, for as long as one waits; held,
+                it gives the suite a place here for each piece."""
+                nonlocal hold, env
                 pieces_left.hold, futures = hold, []
 
                 def place(there=None):    # a VM there ends with the piece it gives back
@@ -2340,6 +2345,9 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 def ended():    # no piece waits or runs, or no place is left to take one
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
                         here or pieces_left.there)
+
+                def unwaited():
+                    return ended() or not pieces_left.waiting
 
                 def ask():
                     asked = time.monotonic()    # as the suite went
@@ -2384,12 +2392,23 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         pieces_left.there += vms
                     futures.extend(pool.submit(place, there) for _ in range(vms))
 
-                with ThreadPoolExecutor(max_workers=here + count + 1) as pool:
+                with ThreadPoolExecutor(max_workers=2 * count + 1) as pool:
                     futures.extend(pool.submit(place) for _ in range(here))
                     if away:
                         run_there(away)
                     futures.append(pool.submit(ask))
                     try:
+                        if not (here or hold or pieces_left.defer):
+                            with pieces_left.cond:
+                                pieces_left.cond.wait_for(unwaited, GATE_POLL)
+                            # Pieces there write the gate log meanwhile: the wait leaves it be.
+                            if not unwaited():
+                                hold = _GATE_HELD.hold = _GATE_HELD.home(unwaited,
+                                                                         Path(os.devnull))
+                            if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
+                                hold.uneven, pieces_left.hold, env, here = (
+                                    True, hold, suite_env(), count)
+                                futures.extend(pool.submit(place) for _ in range(here))
                         for future in futures:
                             future.result()
                     except BaseException:
