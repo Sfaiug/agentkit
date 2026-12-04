@@ -1,5 +1,5 @@
 """A Mac with Apple silicon that ssh reaches, for black-box tests of tools/helper/mac.sh: a HOME and
-macOS's programs, on its charger until `battery` exists, `caffeinate` logging pid and args, `sleep 60` waiting for `wake`.
+macOS's programs, on its charger until `battery` exists, lid open until `lid` exists, `caffeinate` logging pid and args, `sleep 60` waiting for `wake`.
 """
 import shutil, sys
 from .akmachine import SSH
@@ -70,7 +70,9 @@ def install(home):
     for d in ("home", "bin", "container/images", "container/vms"): (mac / d).mkdir(parents=True)
     for name, text in {
             "uname": '#!/bin/sh\n[ "$1" = -m ] && echo arm64 || echo Darwin\n',
+            "hostname": '#!/bin/sh\necho acme-mac\n',
             "pmset": f'#!/bin/sh\n[ -e {mac}/battery ] || echo "\'AC Power\'"\n',
+            "ioreg": f'#!/bin/sh\n[ -e "{mac}/lid" ] && s=Yes || s=No; echo "  \\"AppleClamshellState\\" = $s"\n',
             "sysctl": '#!/bin/sh\ncase $2 in hw.ncpu) echo 8 ;; hw.memsize) echo 34359738368 ;;'
                       ' vm.loadavg) echo "{ 0.5 0.5 0.5 }" ;; esac\n',
             "memory_pressure": '#!/bin/sh\necho "System-wide memory free percentage: 50%"\n',

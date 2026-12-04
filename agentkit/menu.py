@@ -6534,8 +6534,8 @@ def machines_value():
 
 def machine_value(machine, stand_in=None):
     """What the tick last found, then `stand_in`, its words as the stand-in where it is one;
-    another machine that answered on battery takes no work now (machines.helpers), its row
-    ending `on battery · no work until on power`."""
+    another machine on battery or with a closed lid takes no work now (machines.helpers), its row
+    ending `on battery · no work until on power` or `lid closed · no work until open`."""
     here, said = machine.name == machines.HERE, machine.said
     also = [stand_in] if stand_in else []
     words = ["home" if here else machine.kind]
@@ -6555,6 +6555,8 @@ def machine_value(machine, stand_in=None):
         words += [f"{busy}% busy · {used} of {machines._gb(total)} used"]
         if not here and machines.on_battery(said):
             return " · ".join([*words, *also, "on battery · no work until on power"])
+        if not here and machines.lid_closed(said):
+            return " · ".join([*words, *also, "lid closed · no work until open"])
     else:
         words += ["never answered"]
     return " · ".join([*words, *also])
