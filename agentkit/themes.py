@@ -10,7 +10,7 @@ colour as tmux draws it (`terminal.colour`'s `tmux`), in the theme kept in the s
 one line; `themes.py <config.toml> look <role>...` says them in the look on the colour kept, where
 the look reads there (reads.look), that colour after them, else as the first form does;
 `themes.py <config.toml> frame <term>` says `look dim border` as the tmux styles of the pane's dim
-and of the popup's border on that colour, the colour after them, the border `default` -- plain --
+and of the popup's border on that colour, the colour after them, the border in the terminal's own
 where the entry of a terminal named <term> counts fewer than 256 colours (`depth`): `Ctrl-b m`'s
 job asks that as the key is pressed (orch.FLOAT), and one start of Python that imports no more
 than this, and reads only where a colour is kept, holds the popup up least.
@@ -113,5 +113,5 @@ if __name__ == "__main__":
     if term is not None:
         dim, border, *on = shown
         shown = [f"fg=#{dim}", ",bg=#".join([f"fg=#{border}", *on]) if depth(term) > 8 else
-                 "default", *on]
+                 "fg=terminal,bg=terminal", *on]
     print(*shown)

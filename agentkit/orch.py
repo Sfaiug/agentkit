@@ -1187,13 +1187,14 @@ def tmux_env(client=False):
     and the server named on the command line is the only one that can be reached.  Only
     `switch-client` keeps it, because without it there is no client to switch.  The mark goes
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
-    and the popup's client (CLIENT_ENV) and the colour it was handed (`terminal.BACKGROUND_ENV`):
-    any may start a server, whose global environment is the starting client's, and a popup
-    handed none takes it; a pane takes the PATH of the client that spawns it, and both outlive
-    the caller.
+    and the popup's client (CLIENT_ENV), its terminal (`terminal.TERM_ENV`) and the colour it was
+    handed (`terminal.BACKGROUND_ENV`): any may start a server, whose global environment is the
+    starting client's, and a popup handed none takes it; a pane takes the PATH of the client that
+    spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (CLIENT_ENV, terminal.BACKGROUND_ENV) and (client or k != "TMUX")}
+            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.BACKGROUND_ENV)
+            and (client or k != "TMUX")}
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
