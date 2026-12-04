@@ -1,8 +1,8 @@
 """The new session's row fades out on the ak screen when Esc withdraws it: `n`, its row at rest,
 then Esc: part way through `motion.LEAVES` the row's lines stand in their characters, each in a
 colour between its own and the background, every other row as it was; past it, the screen as it
-was before `n`.  A key sent during the fade is let go, and a `not assigned yet` heading added
-for the row alone fades out with it.
+was before `n`, a seat's line ↓ opened open again.  A key sent during the fade is let go, and a
+`not assigned yet` heading added for the row alone fades out with it.
 
 The owner, 24 Nov 2026: "a removed row fades out and a new one comes up", the sessions list
 first.  Black-box: the program `AK_BIN` names, in a true-colour terminal (tests/fixtures/akterm.py)
@@ -100,6 +100,20 @@ class AWithdrawnNewSessionRowFadesOut(AkScreen, unittest.TestCase):
         self.shows(term, lambda rows: same_screen(rows, before))
         term.keys("n")              # read after the Escape, had it been kept
         term.wait(ROW_KEYS)
+
+    def test_a_line_opened_before_n_is_open_again_once_the_row_has_gone(self):
+        term, _ = self.open()
+        term.keys("Down")           # acme highlighted, its line coming up
+        self.at(REST)
+        before = self.shows(term, lambda rows: any(
+            plain(line).startswith("› 1  acme") and "build and review:" in plain(below)
+            for line, below in zip(rows, rows[1:])))
+        term.keys("n")
+        term.wait(ROW_KEYS)
+        self.at(REST + 1.0)         # the row at rest
+        self.withdraw(term)
+        self.at(REST + 1.0 + LEAVES + 0.05)
+        self.shows(term, lambda rows: same_screen(rows, before))
 
     def test_not_assigned_yet_fades_with_the_row_when_it_is_the_only_unfiled_seat(self):
         done = self.home.run("git", "init", "-q", str(self.home.path / "code/acme"))
