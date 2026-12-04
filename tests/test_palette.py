@@ -5,6 +5,7 @@ test has answered, or has not, on a clock that stands still while `sense` waits,
 running out ends it.  tmux is a faked `subprocess.run`; nothing real is asked.
 """
 
+import ctypes
 import json
 import os
 import pty
@@ -14,11 +15,12 @@ import sys
 import tempfile
 import time
 import tty
+from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, guard, menu, terminal
+from agentkit import config, guard, menu, terminal, themes
 
 QUERY = b"\033]11;?\033\\\033[c"
 WHITE = b"\033]11;rgb:ffff/ffff/ffff\033\\"
@@ -131,6 +133,37 @@ class Palette(unittest.TestCase):
                     patch.object(terminal.subprocess, "run", return_value=said) as tmux:
                 self.sense()
                 self.assertEqual((terminal.colour_depth(), terminal._RGB, tmux.called), drawn)
+
+    def test_a_popup_takes_no_color_and_colorterm_from_its_clients_process_a_macs_too(self):
+        # the popup's own environment is its tmux's, whatever started that server; its client's is
+        # read on Linux in /proc and on a Mac in sysctl's KERN_PROCARGS2, faked: the count of
+        # arguments, the program's path and padding, the arguments -- one here like a variable --
+        # the environment, then the system's own words
+        client = subprocess.Popen(["sleep", "60"], env={"NO_COLOR": "", "TERM": "xterm"})
+        self.addCleanup(client.wait)
+        self.addCleanup(client.kill)
+        words = [b"tmux", b"NO_COLOR=1", b"TERM=xterm", b"COLORTERM=24bit", b"", b"ptr_munge="]
+        told = (2).to_bytes(4, sys.byteorder) + b"/usr/bin/tmux\0\0\0" + b"\0".join(words) + b"\0"
+
+        def sysctl(mib, length, buffer, size, *_):
+            if list(mib) != [1, 49, client.pid] or length.value != 3:
+                return -1
+            ctypes.memmove(buffer, told, len(told))
+            size._obj.value = len(told)
+            return 0
+
+        for platform, own, said, drawn in (("linux", {}, ("", True), 0),
+                                           ("darwin", {"NO_COLOR": "1"}, ("24bit", False), 24)):
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform), \
+                    patch("ctypes.CDLL", return_value=SimpleNamespace(sysctl=sysctl)), \
+                    patch.object(terminal, "_POPUP", True), \
+                    patch.dict(os.environ, {terminal.PID_ENV: str(client.pid), **own}):
+                self.assertEqual(themes.client_said(client.pid), said)
+                self.assertEqual(terminal.colour_depth(), drawn)
+                self.assertIsNone(themes.client_said(None))     # a binding that handed none
+        client.kill()
+        client.wait()
+        self.assertIsNone(themes.client_said(client.pid))       # gone: the popup's own, as before
 
     def test_an_answer_puts_its_shades_in_force_and_keeps_them_for_none_in_time(self):
         self.assertFalse(self.sense(WHITE, ATTRIBUTES))

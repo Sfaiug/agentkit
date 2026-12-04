@@ -2,13 +2,13 @@
 
 `Ctrl-b m`'s popup has a rounded border in the border colour with ` agentkit ` set into its top edge
 and, but on a phone, a column and a row of padding inside it, a line typed into it included; it
-is handed the name of its client's terminal, its border plain on one of fewer than 256 colours,
-and its client's name, the window a seat picked in it opens in, which no tmux command hands on;
-the pane behind it, every client's alike, draws its text dim while it is up and has exactly its
-own styles back once the last popup over it is down, however it comes down -- its menu ending, a
-crash, a kill, which is what its client going does to it too; every tmux call on the way is
-tmux's own, never the shim a seat's PATH starts with; and its content fades in on the motion
-clock, a key pressed meanwhile answered at once.
+is handed the name of its client's terminal and that client's process, its border plain on one
+of fewer than 256 colours, and its client's name, the window a seat picked in it opens in, which
+no tmux command hands on; the pane behind it, every client's alike, draws its text dim while it
+is up and has exactly its own styles back once the last popup over it is down, however it comes
+down -- its menu ending, a crash, a kill, which is what its client going does to it too; every
+tmux call on the way is tmux's own, never the shim a seat's PATH starts with; and its content
+fades in on the motion clock, a key pressed meanwhile answered at once.
 
 tmux is a fake answering as tmux 3.5a: its version, the one pane's options, kept in a file, and
 `display-popup`, which runs the popup's command and returns once it is down, as tmux 3.5a's
@@ -238,6 +238,11 @@ class FakeTmux:
         home = tempfile.TemporaryDirectory(prefix="popup-floats-")
         case.addCleanup(home.cleanup)
         self.case, self.root, self.opened, self.term = case, Path(home.name), 0, TERM
+        # the client the key is pressed on: a process started with no NO_COLOR or COLORTERM
+        client = subprocess.Popen(["sleep", "600"], env={})
+        case.addCleanup(client.wait)
+        case.addCleanup(client.kill)
+        self.client = str(client.pid)
         (self.root / "bin").mkdir()
         tmux = self.root / "bin" / "tmux"
         tmux.write_text(FAKE_TMUX)
@@ -290,9 +295,10 @@ class FakeTmux:
         saw = self.root / f"saw-{self.opened}.json"
         run = tmux_words(self.branches()[0 if small else 1])
         self.case.assertEqual(run[:2], ["run-shell", "-b"])
-        script = re.sub(r"##|#\{(pane_id|client_name|q:client_termname)\}",
+        script = re.sub(r"##|#\{(pane_id|client_name|q:client_termname|client_pid)\}",
                         lambda m: {"pane_id": PANE, "client_name": CLIENT,
-                                   "q:client_termname": self.term}.get(m[1], "#"), run[2])
+                                   "q:client_termname": self.term,
+                                   "client_pid": self.client}.get(m[1], "#"), run[2])
         job = subprocess.Popen(["sh", "-c", script], start_new_session=True,
                                stderr=subprocess.DEVNULL,       # as `run-shell` has it
                                env={**self.env, "STANDIN_SAW": str(saw), "STANDIN_END": end})
@@ -347,7 +353,8 @@ class TheBinding(unittest.TestCase):
         self.assertEqual((phone["-w"], phone["-h"]), ("100%", "100%"))
         handed = [[popup[at + 1] for at, word in enumerate(popup[:-1]) if word == "-e"]
                   for popup in tmux.popups()]
-        names = f"{terminal.TERM_ENV}={TERM}", f"{orch.CLIENT_ENV}={CLIENT}"
+        names = (f"{terminal.TERM_ENV}={TERM}", f"{terminal.PID_ENV}={tmux.client}",
+                 f"{orch.CLIENT_ENV}={CLIENT}")
         self.assertEqual(handed, [[*names],                   # a phone spares no cell
                                   [*names, f"{terminal.PAD_ENV}=1"]])
         self.assertNotIn("set-hook", "\n".join(tmux.lines))   # no other session is touched
@@ -378,7 +385,7 @@ class TheBinding(unittest.TestCase):
         self.assertEqual(seen[0]["styles"], seen[1]["styles"])     # the pane, every client's
 
     def test_its_client_s_name_terminal_and_colour_reach_no_server_a_tmux_command_starts(self):
-        handed = {orch.CLIENT_ENV: CLIENT, terminal.TERM_ENV: TERM,
+        handed = {orch.CLIENT_ENV: CLIENT, terminal.TERM_ENV: TERM, terminal.PID_ENV: "4321",
                   terminal.BACKGROUND_ENV: "203040"}
         with patch.dict(os.environ, {**handed, "TMUX": "/tmp/acme,1,0"}):
             for client in (False, True):

@@ -82,6 +82,7 @@ class FollowsItsTerminalsNoColor(unittest.TestCase):
                          ink(look(whole, "esc", on="esc leave")))
         self.assertEqual({c for c in colours(over) if not re.fullmatch(r"[34]8;2;[\d;]+", c)},
                          set())
+        self.assertNotEqual(colours(over[:1]), set())   # its frame too, as on 256 colours
 
 
 if __name__ == "__main__":
