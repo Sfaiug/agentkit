@@ -547,9 +547,10 @@ class Live:
     def recorded(self):
         """usage.json, the runs' moved mark, the background a menu kept (terminal.kept) and every
         seat record: each one's name, inode and mtime; and each project's feature switches as its
-        `list` last answered, so their landing is news too; and whether one is due again
-        (`switches_due`), as only a read asks for it, and a quiet reader's (`warm`) would else
-        never come."""
+        `list` last answered, so their landing is news too; and, once one is due again
+        (`switches_due`), when the one it follows was asked: only a read asks for it, so a quiet
+        reader's (`warm`) would else never come, and a throttled one that missed a whole cycle
+        still sees the next as news."""
         found = []
         for path in [config.STATE / "usage.json", config.runs_moved_path(), config.STATE /
                      terminal.KEPT, *(path for _, path in config.seat_files("seat"))]:
@@ -559,7 +560,8 @@ class Live:
                 continue
             found.append((path.name, stat.st_ino, stat.st_mtime_ns))
         with _SWITCHES_LOCK:
-            found += [(key, entry["rows"], entry["error"], switches_due(entry))
+            found += [(key, entry["rows"], entry["error"],
+                       entry["asked"] if switches_due(entry) else None)
                       for key, entry in _SWITCHES.items()]
         return found
 
