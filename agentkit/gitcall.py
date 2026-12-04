@@ -21,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -433,12 +433,17 @@ def repo_rules(wt, ref):
 
 
 def declared_suite(wt, target=None, *, ref=None):
-    """The target's `tests:` suite at a pinned ref or `origin/<target>`, else the checkout's.
+    """The target's `tests:` suite at a pinned ref or its tracking branch, else the checkout's.
 
-    A change cannot loosen its own landing checks; its line applies after it merges.
+    A change cannot loosen its own landing checks; its line applies after it merges.  The
+    branch is read by `show-ref --verify`, that exact ref: git's own lookup takes a tag named
+    `origin/<target>` first, and one named `refs/remotes/origin/<target>` where it is missing.
     """
     if not ref and target:
-        ref = target if target.startswith("origin/") else f"origin/{target}"
+        # a lookup that fails or runs slow is no declaration, as `declared_at` reads one
+        with suppress(Exception):
+            ref = git(wt, "show-ref", "--verify", "--hash",
+                      f"refs/remotes/origin/{target.removeprefix('origin/')}", check=False)
     suite = declared_at(wt, ref, "tests") if ref else None
     if suite is None:
         suite = declared(wt, "tests")
