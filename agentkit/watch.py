@@ -30,6 +30,7 @@ from contextlib import contextmanager, nullcontext, redirect_stdout, suppress
 import base64
 import codecs
 import fcntl
+import hashlib
 import io
 import itertools
 import json
@@ -1097,6 +1098,10 @@ def screen(harness):
              # a paste that editor would lose or never takes (`_may_paste`)
              "pasted": _pattern(block.get("pasted"), path),
              "rules": [_rule(entry, path) for entry in data.get("rule") or ()]}
+    for i, rule in enumerate(built["rules"]):
+        spec = {k: v.pattern if isinstance(v, re.Pattern) else v for k, v in rule.items()}
+        rule["key"] = hashlib.sha256(
+            json.dumps([harness, i, spec], sort_keys=True).encode()).hexdigest()[:16]
     _SCREEN[harness] = (data, built)
     return built
 
@@ -2497,10 +2502,12 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
         # not rewritten on every draw.
         state, source, why, evidence, began = "at_prompt", "", "none", \
             "no hook fact and no screen rule matched", None
+    rule_key = matched.get("key") if source == "screen" else None
     if source and began is None:
         same = (previous.get("state") == state
-                and (not answerable or (previous.get("authority") == "screen"
-                                        and previous.get("rule") == rule)))
+                and (not answerable or (rule_key is not None
+                                        and previous.get("authority") == "screen"
+                                        and previous.get("rule_key") == rule_key)))
         kept = previous.get("began") if same else None
         if isinstance(kept, (int, float)) and not isinstance(kept, bool):
             began = kept
@@ -2513,7 +2520,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
         else:
             began = now
     return {"state": state, "since": began, "began": began,   # None where nothing knows when
-            "authority": source, "rule": why, "evidence": evidence,
+            "authority": source, "rule": why, "rule_key": rule_key, "evidence": evidence,
             "answerable": answerable,
             # what the hook alone said, kept even where a rule positively overrode it:
             # `session_state` reads it for the one thing the manifest reserves to hooks,
@@ -2639,7 +2646,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
             print(f"WARN cannot read what {name} is doing: {exc}", file=sys.stderr)
         return {"state": "at_prompt", "since": None, "began": None, "hooked": None,
                 "hooked_at": None, "hooked_event": None, "authority": "", "rule": "none",
-                "evidence": str(exc)[:160], "answerable": False}
+                "rule_key": None, "evidence": str(exc)[:160], "answerable": False}
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
