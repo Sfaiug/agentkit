@@ -45,13 +45,30 @@ def status(code):
     return 128 - code if code < 0 else code
 
 
+def run_static(check):
+    command = (sys.executable, check)
+    chosen = part(*command)
+    began = time.monotonic()
+    code = subprocess.call(chosen, stderr=subprocess.STDOUT)
+    took = time.monotonic() - began
+    # Leading newline starts PASS on its own line (suite_times.PASSED) without piping the check.
+    if code == 0 and chosen == command:
+        data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
+        try:
+            while data and (wrote := os.write(sys.stdout.fileno(), data)):
+                data = data[wrote:]
+        except OSError:
+            pass
+    return code
+
+
 # The static checks read the whole checkout, so every share would find the same: the first runs
 # them alone, as does a run of listed tests, one share (the owner, 1 Dec 2026, "One piece only":
 # run by every share, they took 1.5% of each check's machine time).  A red one ends its share in
 # seconds, not after its whole run and the re-run alone; the other shares run on.  All of them
 # run, so one landing names every one that fails.
 first = shard()[0] == 1
-codes = {check: subprocess.call(part(sys.executable, check), stderr=subprocess.STDOUT)
+codes = {check: run_static(check)
          for check in (f"tests/{name}.py" for name in STATIC_CHECKS) if first}
 if failed := [check for check, code in codes.items() if code]:
     name_failed(failed)
