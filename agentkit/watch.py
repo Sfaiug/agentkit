@@ -3662,16 +3662,16 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
         # `working` while less than `ANSWER_WAIT` has passed since `began` (legacy seats get no
         # key and stay `needs you`): past that ceiling any menu still standing is the owner's.
-        # Measured: Grok Build, 30 Nov 2026, in a sealed box with no tick, the free-limit card
-        # read `needs you` at P+0.76 s and ak's key went at P+0.83 s; Claude, 22 Nov 2026, a
-        # limit menu drawn after another event's fact read `needs you` until the tick's pass,
-        # three minutes at most.  The owner, 19 Nov 2026: "seems like a bug in ak, where this
-        # shows needs you even through its just asking what I want to do. Should always pick stop
-        # and wait for limit to reset"; of every harness, 26 Nov 2026: "All should work the same
-        # way with ak."  No failure record is kept: one written by `dismiss` (4 Dec 2026) left
-        # paths that kept it stale or erased it (a capture timing out at the deadline, a menu
-        # redrawn in place of another, an older read clearing a newer record); the reading and
-        # the clock alone decide.
+        # Measured: on a 1.0.92 harness, 30 Nov 2026, in a sealed box with no tick, the
+        # free-limit card read `needs you` at P+0.76 s and ak's key went at P+0.83 s; on a
+        # 2.1.329 harness, 22 Nov 2026, a limit menu drawn after another event's fact read
+        # `needs you` until the tick's pass, three minutes at most.  The owner, 19 Nov 2026:
+        # "seems like a bug in ak, where this shows needs you even through its just asking what
+        # I want to do. Should always pick stop and wait for limit to reset"; of every harness,
+        # 26 Nov 2026: "All should work the same way with ak."  No failure record is kept: one
+        # written by `dismiss` (4 Dec 2026) left paths that kept it stale or erased it (a capture
+        # timing out at the deadline, a menu redrawn in place of another, an older read clearing
+        # a newer record); the reading and the clock alone decide.
         began = _stamp(found.get("began"))
         if (found.get("answerable") and not session.get("legacy")
                 and began is not None and at - began < ANSWER_WAIT):
