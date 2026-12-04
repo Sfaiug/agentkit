@@ -4,7 +4,8 @@ A person starts a seat from the menu by pressing `n`: a row numbered as the seat
 last, under a `not assigned yet` heading of its own, with a caret, a hinted name, the default
 orchestrator and `new`, and the crew it will start with on the line under it.  What is typed
 there becomes the name, lower-case with a dash for a space; Backspace takes a character back and
-Esc drops the row.  A name a seat or tmux already has is called out on that line, and Enter then
+Esc drops the row, returning to the page and highlight before `n`.  A name a seat or tmux already
+has is called out on that line, and Enter then
 starts nothing, since a second seat of one name would write over the first's record.
 Black-box: the program `AK_BIN` names runs in a terminal from outside
 (tests/fixtures/akterm.py) beside seats as ak's launch leaves them (tests/fixtures/akseat.py).
@@ -15,6 +16,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
@@ -130,6 +132,33 @@ class NewRow(unittest.TestCase):
                                  records)
                 menu.keys(*["BSpace"] * (len(name) - 1))
                 menu.wait(lambda screen: highlighted(screen)[0].startswith("› 3  ▏"))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class NewRowPage(unittest.TestCase):
+    def test_esc_restores_the_page_before_n_when_a_usage_meter_was_selected(self):
+        home = Home()
+        self.addCleanup(home.close)
+        fakeadapter.install(home, claude="pass", codex="pass")
+        akconfig.write(home, {"fable": {}, "astra": {"effort": "high"}})
+        names = ("acme", "beta", "delta", "gamma", "kappa", "omega", "theta",
+                 "zeta", "eta", "sigma", "tau", "rhea", "iris", "nova")
+        for i, name in enumerate(names):
+            Seat(home, name, model="fable", record={"created": 1730000000 + i})
+        term = Terminal(home, size=(100, 19))
+        first_page = lambda screen: "1 / 2" in screen and "acme" in screen
+        meter = lambda screen: any(line.startswith("  ChatGPT  ")
+                                   for line in screen.splitlines())
+        term.wait(lambda screen: first_page(screen) and "esc leave" in screen and "›" in screen)
+        term.keys("Up")
+        term.wait(lambda screen: first_page(screen) and meter(screen) and "esc leave" in screen)
+        term.keys("n")
+        term.wait(lambda screen: "2 / 2" in screen and "esc back" in screen)
+        term.keys("Escape")
+        after = term.wait(lambda screen: meter(screen) and "esc leave" in screen)
+        self.assertTrue(first_page(after), after)
+        term.keys("Escape")
+        self.assertEqual(term.exit_code(), 0)
 
 
 if __name__ == "__main__":
