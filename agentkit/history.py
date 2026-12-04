@@ -1802,17 +1802,27 @@ def findings(since, until):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
-                # one sort of the table tells every row whether an earlier round raised it:
-                # asked row by row, SQLite scanned it whole for each (a read connection makes
-                # no index), and a board of 25,000 findings took over five minutes
-                return [dict(row) for row in connection.execute(
-                    "SELECT f.*, runs.*, f.rowid IN (SELECT id FROM (SELECT rowid AS id, round > "
-                    "MIN(CASE WHEN kind='finding' THEN round END) OVER (PARTITION BY run_id, path, "
-                    "proof) AS again FROM findings WHERE path IS NOT NULL AND proof IS NOT NULL) "
-                    "WHERE again) AS raised_again "
-                    "FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? AND "
-                    "(f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
+                connection.execute("BEGIN")     # one snapshot for the rows and the pass below
+                rows = [dict(row) for row in connection.execute(
+                    "SELECT f.*, runs.* FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? "
+                    "AND (f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
                     f"AND {REAL_WORK}", (until, since))]
+                # What each raised and the first round to raise it, from one pass over the table.
+                # Asked of each row in turn, SQLite scanned the table whole for each: it has no
+                # index, and a read makes none.  Sorted instead, every proof ever kept went
+                # through temporary files, and a disk refusing them left the board no findings.
+                raised = [(row["run_id"], row["path"], row["proof"]) for row in rows]
+                first = dict.fromkeys(raised, math.inf)
+                # NULL is the same as nothing, and a round that is no whole number orders nothing
+                for run_id, path, proof, round_ in connection.execute(
+                        "SELECT run_id, path, proof, round FROM findings WHERE kind='finding' "
+                        "AND typeof(round)='integer' AND path IS NOT NULL AND proof IS NOT NULL"):
+                    if (same := (run_id, path, proof)) in first:
+                        first[same] = min(first[same], round_)
+                for row, same in zip(rows, raised):
+                    row["raised_again"] = int(isinstance(row["round"], int)
+                                              and first[same] < row["round"])
+                return rows
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):

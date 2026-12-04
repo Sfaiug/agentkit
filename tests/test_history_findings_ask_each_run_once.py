@@ -1,6 +1,8 @@
-"""`history.findings` asks whether a row was raised before of its own run's rows only, so the
-board of a home that has kept months of history still prints: its work grows with the findings."""
+"""`history.findings` finds what an earlier round raised in one pass over the table, so the board
+of a home that has kept months of history still prints: its work grows with the findings, and
+their proofs go through no temporary file."""
 
+import resource
 import sys
 import time
 import unittest
@@ -41,6 +43,25 @@ class Findings(Sandbox):
     def test_four_times_the_findings_cost_about_four_times_the_work(self):
         few, many = self.steps(150), self.steps(600)
         self.assertLess(many, 8 * few)
+
+    def test_months_of_proofs_need_no_temporary_file(self):
+        now, connection = time.time(), history._connect()
+        proofs = [f"curl {n} " + "x" * 2048 for n in range(4096)]      # 8 MiB, raised months ago
+        with connection:
+            connection.execute("INSERT INTO runs (run_id, repo, final_state) "
+                               "VALUES ('fix-api', 'acme', 'pass')")
+            connection.executemany(
+                "INSERT INTO findings (run_id, round, path, kind, proof, at) "
+                "VALUES ('fix-api', ?, 'api.py', 'finding', ?, ?)",
+                [(1, proof, now - 90 * 86400) for proof in proofs] + [(2, proofs[0], now)])
+        connection.close()
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 20, hard))      # no file grows past 1 MiB
+        try:
+            rows = history.findings(now - 60, now + 60)
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        self.assertEqual([row["raised_again"] for row in rows], [1])
 
 
 if __name__ == "__main__":
