@@ -5932,9 +5932,7 @@ def _resume_on(cfg, name, log, account, continuing, still=None):
     first prompt where its harness takes one (`orch.takes_line`), else typed after."""
     at, line = time.time(), cut_off(cfg, name, bool(continuing))[1]
     harness = seat_model(cfg, name)[0]
-    record = config.session_records().get(config.resolve_session(name)) or {}
-    moved = (account or config.DEFAULT_ACCOUNT) != (record.get("account") or config.DEFAULT_ACCOUNT)
-    takes = orch.takes_line(harness, move=moved)
+    takes = orch.takes_line(harness)
     resumed = orch.resume(cfg, name, log=log, hand_over=False, account=account, still=still,
                           line=line if takes else None)
     if line and resumed == "resumed":

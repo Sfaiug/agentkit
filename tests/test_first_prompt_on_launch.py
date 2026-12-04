@@ -77,9 +77,9 @@ class FirstPromptOnLaunch(unittest.TestCase):
                     empty = self.line(harness, conversation, AGENTKIT_FIRST_PROMPT="")
                     self.assertEqual(len(empty), len(plain))
 
-    def test_claude_and_codex_declare_it(self):
-        for harness in ("claude", "codex"):
-            self.assertIs(config.manifest(harness)["launch"]["first_prompt"], True, harness)
+    def test_claude_declares_it_and_codex_does_not(self):
+        self.assertIs(config.manifest("claude")["launch"]["first_prompt"], True)
+        self.assertNotIn("first_prompt", config.manifest("codex")["launch"])
 
 
 if __name__ == "__main__":

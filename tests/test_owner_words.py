@@ -149,8 +149,10 @@ class OwnerWords(unittest.TestCase):
             orch.launch("lagoon", model, cwd, ["fake-tui"], conversation, line=line)
         return cwd
 
-    def test_a_fresh_codex_launch_s_first_prompt_stays_ak_s_once_codex_names_its_thread(self):
-        cwd = self.launch("astra", watch.MOVED_LINE)
+    def test_a_fresh_codex_launch_s_typed_line_stays_ak_s_once_codex_names_its_thread(self):
+        cwd = self.launch("astra")
+        config.seat_file("input", "lagoon").write_text(
+            json.dumps(harness.load("codex").receipt(self.record(), None, watch.MOVED_LINE)) + "\n")
         rollout = self.root / ".codex" / "rollout.jsonl"
         rollout.parent.mkdir()
         rollout.write_text(json.dumps({"type": "session_meta", "payload": {

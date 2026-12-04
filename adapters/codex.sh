@@ -188,19 +188,12 @@ interactive)
   # so this launch's on or off goes to it on the line, over whatever the pane inherits.
   printf 'env %sCODEX_HOME=%q AGENTKIT_REMOTE_CONTROL=%q ' "$keys" "$LOGIN" \
       "${AGENTKIT_REMOTE_CONTROL:-on}"
-  # The seat's first message, when its launch carries one, goes in as codex's `[PROMPT]`,
-  # which `codex resume` takes too: sent once the conversation has loaded, never typed into a
-  # TUI still loading it.  codex-seat.py keeps the options it adds ahead of it.
-  # After `--`, so a message starting with `-` is no option; in single quotes, not %q:
-  # shlex.split, which `ak orch` parses this line with, reads no $'...'.
-  first=""; [ -z "${AGENTKIT_FIRST_PROMPT:-}" ] ||
-    { sq="'"; first=" -- '${AGENTKIT_FIRST_PROMPT//$sq/$sq\\$sq$sq}'"; }
   # Codex asks `Update available` at start when a newer one is out, and a seat left at that
   # question takes no line of ak's: `ak update` is how a harness moves.  Off for this launch,
   # whatever the login's config.toml says (codex 0.172.0).
-  printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s%s\n" \
+  printf "python3 %q --harness codex -- python3 %q %s-- codex %s--yolo %s-c 'model_reasoning_effort=\"%s\"' -c check_for_update_on_startup=false %s\n" \
       "$REPO/tools/idle-compact.py" "$REPO/tools/codex-seat.py" "$rules" \
-      "$resume" "$mflag" "$2" "$OWN_RULES_OFF" "$first" ;;
+      "$resume" "$mflag" "$2" "$OWN_RULES_OFF" ;;
 usage)
   command -v jq >/dev/null && command -v curl >/dev/null || err "jq and curl are required"
   [ -r "$AUTH" ] || err "no $AUTH; run 'codex login' once"
