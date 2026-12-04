@@ -1,6 +1,7 @@
 """Run admission, check commands and the host-wide heavy-suite turn."""
 
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -1306,9 +1307,8 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
     """Hold host-wide heavy-suite turns.
 
     While it waits it asks `elsewhere()` each poll, before it looks for a turn here; once that
-    answers, it stops waiting and holds none.  `until(seconds)` waits out each poll in place of
-    a sleep, and is asked again once a look finds a turn this ranks first for: once it answers,
-    this holds none, what that look took given back.
+    answers, it stops waiting and holds none, as it does once `until(seconds)` answers: that
+    waits out each poll in place of a sleep, and is asked again once this ranks first for a turn.
     """
     record = context if context is not None else (run_record.read_state(run_dir) or {}
                                                 if run_dir else {})
@@ -2324,20 +2324,23 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
                 as they free; while one waits, the helper is asked again each GATE_POLL, also
                 while the suite runs VMs there, which its probe counts, and those it gives take
-                the waiting pieces.  With none here, each time a piece has waited a poll for a
-                place the suite waits for a turn here too, as any suite does, for as long as one
-                waits; held, it gives the suite a place here for each piece."""
+                the waiting pieces.  With none here, while a piece has waited a poll for one, the
+                suite waits for a turn here too, as any suite does, a place here for each piece."""
                 nonlocal hold, env
                 pieces_left.hold, futures = hold, []
 
-                def place(there=None):    # a raise stops its siblings, else awaited before it
-                    try:
-                        serve(there)
-                    except BaseException:
-                        cancel.set()
-                        raise
+                def stops_all(go):    # one raising stops its siblings, else awaited before it
+                    @functools.wraps(go)
+                    def run(*args):
+                        try:
+                            return go(*args)
+                        except BaseException:
+                            cancel.set()
+                            raise
+                    return run
 
-                def serve(there):    # a VM there ends with the piece it gives back
+                @stops_all
+                def place(there=None):    # a VM there ends with the piece it gives back
                     back = False
                     while not back and (taken := pieces_left.next(over, there)) is not None:
                         (index, turn, full), shard = taken, f"{taken[0] + 1}/{count}"
@@ -2383,6 +2386,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     if taken is not None:
                         taken.release()
 
+                @stops_all
                 def ask():
                     asked = time.monotonic()    # as the suite went
                     while True:

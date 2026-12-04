@@ -1,8 +1,7 @@
 """A suite on another machine whose pieces waited a poll there for a place waits for a turn here
 too, and once it holds one each waiting piece runs on the first place to free, here or there.
-Offline: test_suite_on_a_helper's fake ssh, gate turns and piece exits; the machine fits two
-VMs, has no room for more while they run, and each holds its first piece until every other
-piece has run, or for 10 seconds.
+Offline, on test_suite_on_a_helper's fakes: the machine fits two VMs and no more, each holding
+its first piece until every other piece has run, or for 10 seconds.
 """
 
 import io
