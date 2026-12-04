@@ -1,51 +1,80 @@
-"""A menu ak answers itself still reads `working` when the tick's pass comes late.
+"""A menu ak answers itself reads `needs you` only once a tick begun after it was first read has ended.
 
-On the fixtures of `test_key_a_menu_ak_answers_itself_never_reads_needs_you.py`, the clock
-injected: five minutes after Claude's limit menu was first read, with no key sent yet, the seat
-reads `working`, and a minute past `ANSWER_WAIT` too while a tick begun inside that wait holds
-the tick lock.  It reads `needs you` once that tick has ended, and under a tick begun before the
-menu was read or past the wait; a question no rule answers reads `needs you` throughout.
+Black-box, a tick run as `test_key_codexs_rate_limit_chooser_is_put_away.py` runs one: a seat
+whose screen is Claude's limit menu, in a pane no key changes, first read an hour ago (its
+record's `began` set back).  With no tick ended since, or one that began a second before that
+reading, it reads `working`; with one that began a second after it, `needs you`; a question no
+rule answers reads `needs you` whichever ended.  And the tick whose end makes the menu the
+owner's tells it: after one tick, its key sent, the seat's record and title say `needs you`.
 """
 
 import json
 from pathlib import Path
+import socket
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import REAL_TMUX, Home
+from fixtures import akconfig, fakeadapter
+from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
-from fixtures.hookdrive import ROOT
 
-LATE = ("import json, os, sys; sys.path.insert(0, sys.argv[1]); from agentkit import watch\n"
-        "name = sys.argv[2]\n"
-        "began, wait = watch.seat_read(name)['began'], watch.ANSWER_WAIT\n"
-        "words = {'five minutes in': watch.session_state(name, now=began + 300)['word']}\n"
-        "with watch.tick_lock():\n"
-        "    for case, started in (('a tick begun before the menu was read', -1),\n"
-        "                          ('a tick begun past the wait', wait + 5),\n"
-        "                          ('a tick begun inside the wait', wait - 5)):\n"
-        "        os.utime(watch.tick_lock_path(), (began + started,) * 2)\n"
-        "        words[case] = watch.session_state(name, now=began + wait + 60)['word']\n"
-        "words['that tick ended'] = watch.session_state(name, now=began + wait + 60)['word']\n"
-        "print(json.dumps(words))\n")
-MENU = {"five minutes in": "working", "a tick begun before the menu was read": "needs you",
-        "a tick begun past the wait": "needs you", "a tick begun inside the wait": "working",
-        "that tick ended": "needs you"}
+PROXIES = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+FINE = {"mem_total_mb": 16000, "cpus": 8, "load": 0.1, "free_mb": 12000}
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class MenuAkAnswersWaitsOutALateTick(unittest.TestCase):
-    def test_a_menu_waits_out_a_tick_begun_inside_its_wait_and_a_question_needs_you(self):
-        with Home() as home:
-            for name, screen, words in (("acme", "claude-limit-menu-pane.txt", MENU),
-                                        ("beta", "claude-question-pane.txt",
-                                         dict.fromkeys(MENU, "needs you"))):
-                Seat(home, name, screen=screen)
-                self.assertEqual(home.ak("orch", "why", name).code, 0)
-                late = home.run(sys.executable, "-c", LATE, str(ROOT), name)
-                self.assertEqual(late.code, 0, late.err)
-                self.assertEqual(json.loads(late.out), words, name)
+    def setUp(self):
+        self.home = Home()
+        self.addCleanup(self.home.close)
+
+    def record(self, name):
+        return json.loads((self.home.path / ".agentkit/state" / f"seat-{name}.json").read_text())
+
+    def word(self, name):
+        why = self.home.ak("orch", "why", name)
+        self.assertEqual(why.code, 0, why.err)
+        return why.out.splitlines()[0].split(None, 1)[1]
+
+    def menu(self):
+        """Seat acme at that menu, and when it was first read: an hour before its first look."""
+        seat = Seat(self.home, "acme", screen="claude-limit-menu-pane.txt")
+        self.assertEqual(self.word("acme"), "working")
+        record = self.record("acme")
+        record["began"] = record["since"] = record["began"] - 3600
+        self.home.write(".agentkit/state/seat-acme.json", record)
+        return seat, record["began"]
+
+    def test_it_reads_needs_you_only_once_a_tick_begun_after_its_first_reading_has_ended(self):
+        _, began = self.menu()
+        Seat(self.home, "beta", screen="claude-question-pane.txt")
+        for started, word in ((None, "working"), (began - 1, "working"), (began + 1, "needs you")):
+            with self.subTest(tick_began=started and started - began):
+                if started:
+                    self.home.write(".agentkit/state/watch.json", {"tick": {
+                        "started_at": started, "ended_at": started + 1,
+                        "slowest": {"pass": "seat health", "seconds": 0}}})
+                self.assertEqual((self.word("acme"), self.word("beta")), (word, "needs you"))
+                self.assertEqual(self.record("acme")["began"], began)
+
+    def test_the_tick_whose_end_makes_the_menu_the_owners_tells_it(self):
+        if not boxable():
+            self.skipTest("no bwrap able to box a tick here")
+        home = self.home
+        with socket.socket() as probe:     # a port nobody listens on: the tick reaches no board
+            probe.bind(("127.0.0.1", 0))
+            home.env.update(dict.fromkeys(PROXIES, f"http://127.0.0.1:{probe.getsockname()[1]}"))
+        akconfig.write(home, ["opus"], providers={"anthropic": {"accounts": ["default"]}})
+        fakeadapter.install(home, claude="pass")
+        seat, _ = self.menu()
+        self.assertEqual(self.word("acme"), "working")
+        done = home.ak("watch", boxed=True, env={"AK_HOST_READINGS": json.dumps(FINE)})
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(seat.typed(), "\x1b")
+        title = home.tmux("show-options", "-qv", "-t", "=acme:", "set-titles-string")
+        self.assertEqual((self.record("acme")["word"], title.out.strip()),
+                         ("needs you", "acme · needs you"))
 
 
 if __name__ == "__main__":

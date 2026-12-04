@@ -37,6 +37,11 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         return json.loads(done.out)
 
+    def tick_ended(self, began):
+        """A tick begun then has ended: past `ANSWER_WAIT`, a menu first read before it is the owner's."""
+        self.home.write(".agentkit/state/watch.json", {"tick": {
+            "started_at": began, "ended_at": began + 1, "slowest": {"pass": "seat health", "seconds": 0}}})
+
     def hook_asking(self, name):
         seat = Seat(self.home, name, screen="claude-prompt-pane.txt")
         self.assertEqual(self.hooks.fire("Stop", {}, seat=name, pane=seat, finished=True).code, 0)
@@ -73,6 +78,7 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
         seat.show("claude-limit-menu-pane.txt")
         later = 10_000.0 + asked["wait"] + 60.0
         self.assert_working_menu(self.read_at("beta", later), later)
+        self.tick_ended(later + 1)
         self.assert_working_menu(self.read_at("beta", later + asked["wait"] - 0.5), later)
         past = self.read_at("beta", later + asked["wait"])
         self.assertEqual((past["live"]["began"], past["state"]["word"]), (later, "needs you"))
@@ -101,6 +107,7 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
             same.show(screen)
             self.assert_working_menu(self.read_at("eta", at, "claude", env), at, "asking.menu")
         self.home.write("adapters/claude.toml", '[[rule]]\nid="working.x"\nstate="working"\nrow="^Other$"\n' + rules)
+        self.tick_ended(10_601.0)
         still = self.read_at("eta", 11_000.0, "claude", env)
         self.assertEqual((still["live"]["began"], still["state"]["word"]), (10_600.0, "needs you"))
 

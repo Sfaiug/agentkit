@@ -88,15 +88,13 @@ SENT_WAIT = 5.0         # how long a typed line gets to show whole in its compos
 SENT_POLL = 0.5         # ... polling the pane this often for its absence
 DISMISS_WAIT = 5.0      # how long a screen a rule's `answer` went to has to leave (`dismiss`): past
                         # it, the screen stands
-# How long a menu ak answers itself reads `working` before it reads `needs you`, a tick begun
-# meanwhile and still running waited out too (`_session_state`): two of cron's three minutes
-# plus DISMISS_WAIT, so a tick's pass over the seats that comes late, or one tick skipped, still
-# gets its key in first.  In the tick's log, the 6.3 days to 4 Dec 2026, of 2,999 gaps between
-# two such passes 9.8% were longer than one period plus DISMISS_WAIT, 0.4% longer than two
-# periods, the longest 436 s.  Shorter, and a menu ak is about to close reads `needs you`;
-# longer, and one its key cannot close reads `needs you` that much later.  A wait for the
-# tick's own record of its passes was built and refused in five reviews (4 Dec 2026): each fix
-# opened another race.
+# The least a menu ak answers itself reads `working` before it reads `needs you`, which waits
+# for a tick begun after its first reading to end too (`_session_state`): two of cron's three
+# minutes plus DISMISS_WAIT, so a tick's pass over the seats that comes late, or one tick
+# skipped, still gets its key in first.  In the tick's log, the 6.3 days to 4 Dec 2026, of 2,999
+# gaps between two such passes 9.8% were longer than one period plus DISMISS_WAIT, 0.4% longer
+# than two periods, the longest 436 s.  Shorter, and a menu ak is about to close reads `needs
+# you`; longer, and one its key cannot close reads `needs you` that much later.
 ANSWER_WAIT = 2 * 180 + DISMISS_WAIT
 MOVE_STANDS = 3 * SENT_WAIT     # a move's lines unchanged this long are the tick's: a harness
                         # drew what it asks up to 4 s after the line, at a load of 68 on 18 cores
@@ -534,6 +532,12 @@ def tick_ended():
     if age < TICK_HUNG:
         return said, False
     return f"{said} · no tick has ended within {terminal_mod.format_age(TICK_HUNG)}", True
+
+
+def tick_began():
+    """When the last tick to end began, or 0: a record no tick wrote says none has ended."""
+    tick = load_state().get("tick")
+    return generation(tick.get("started_at")) if isinstance(tick, dict) else 0
 
 
 def tick_health():
@@ -3687,11 +3691,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     if harness and not gone and found.get("state") == "asking":
         # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
         # `working` while less than `ANSWER_WAIT` has passed since `began` (legacy seats get no
-        # key and stay `needs you`), and past that while a tick begun inside that wait still
-        # holds the tick lock: its pass over the seats may be yet to come, and the lock cannot
-        # say.  One begun before `began` may be the tick whose pass first read the menu, its key
-        # sent already; one begun past the wait takes no `needs you` back.  Then any menu still
-        # standing is the owner's.
+        # key and stay `needs you`), and past that until a tick begun after `began` has ended
+        # (`tick_began`): the pass of one begun before may have gone over the seat with no menu
+        # on it yet.  Then any menu still standing is the owner's, which the tick whose end
+        # makes it so tells (`tell_menus`).
         # Measured: on a 1.0.92 harness, 30 Nov 2026, in a sealed box with no tick, the
         # free-limit card read `needs you` at P+0.76 s and ak's key went at P+0.83 s; on a
         # 2.1.329 harness, 22 Nov 2026, a limit menu drawn after another event's fact read
@@ -3701,12 +3704,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # 26 Nov 2026: "All should work the same way with ak."  No failure record is kept: one
         # written by `dismiss` (4 Dec 2026) left paths that kept it stale or erased it (a capture
         # timing out at the deadline, a menu redrawn in place of another, an older read clearing
-        # a newer record); the reading, the clock and the tick lock, which the kernel gives back
-        # however its tick ends, alone decide.
+        # a newer record); the reading, the clock and the last tick's own record alone decide.
         began = _stamp(found.get("began"))
         if (found.get("answerable") and not session.get("legacy") and began is not None
-                and (at - began < ANSWER_WAIT
-                     or tick_running() and began < tick_holder()[1] < began + ANSWER_WAIT)):
+                and (at - began < ANSWER_WAIT or tick_began() <= began)):
             return {"word": "working", "reason": "closing a menu ak answers itself",
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
@@ -7020,6 +7021,20 @@ def health(cfg, state, dry_run, log, names=None):
                 _announce_health(session, cfg, state, records, harness, look=account == "continued")
 
 
+def tell_menus(log):
+    """Look again at each seat whose last reading is a menu ak answers itself, and publish its
+    word: what a tick does once its own record is saved.  From that record on, one its key did
+    not close reads `needs you` (`_session_state`), and the seat's record and title would say
+    `working` until another look published it."""
+    try:
+        for name, _ in config.seat_files("seat"):
+            seat = seat_read(name).get("answerable") and orch.find(name)
+            if seat:
+                announce_state(seat, look=True)
+    except PASS_ERRORS as exc:
+        log(f"WARN the menus left standing were not told: {exc}")
+
+
 # --- silent runs: the tick recovers what the loop cannot --------------------
 # A run that stood still for 18 hours is the shape this closes: its done-when gate deadlocked
 # on its own background child, `run_done_when` has no limit, and `ak run` sat in round 1 until
@@ -10194,3 +10209,4 @@ def main(argv):
                     versions.final(state["tick"]["ended_at"], completed=not crashed)
                 if not crashed:
                     tick_notice(ended=state["tick"]["ended_at"], log=log)
+                tell_menus(log)

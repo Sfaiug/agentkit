@@ -3,8 +3,9 @@
 Black-box on the fixtures of `test_key_a_reading_another_reader_published_is_still_looked_at.py`
 except where the clock is injected: a Claude limit menu no look has answered reads and publishes
 `working` with `closing a menu ak answers itself`, reads `working` one moment before
-`ANSWER_WAIT` and `needs you` once `ANSWER_WAIT` has passed since `began` (and at once on a
-legacy seat), while a question no rule answers and a hook-authored permission read `needs you`.
+`ANSWER_WAIT` and, a tick begun since having ended, `needs you` once `ANSWER_WAIT` has passed
+since `began` (and at once on a legacy seat), while a question no rule answers and a
+hook-authored permission read `needs you`.
 """
 
 import json
@@ -62,6 +63,9 @@ class MenuAkAnswersItself(unittest.TestCase):
         self.assertEqual(record["reason"], "closing a menu ak answers itself")
         self.assertIs(record["answerable"], True)
 
+        self.home.write(".agentkit/state/watch.json", {"tick": {
+            "started_at": record["began"] + 1, "ended_at": record["began"] + 2,
+            "slowest": {"pass": "seat health", "seconds": 0}}})
         asked = self.home.run(sys.executable, "-c", ASK_STATE, str(ROOT), "acme")
         self.assertEqual(asked.code, 0, asked.err)
         states = json.loads(asked.out)
