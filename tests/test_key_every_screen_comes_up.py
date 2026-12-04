@@ -213,7 +213,9 @@ class EveryScreenComesUp(unittest.TestCase):
         for text in ("▏", "build and review"):
             with self.subTest(text=text):
                 self.comes_up(["n"], text, "Down", lit=True)
-                self.term.keys("Escape")    # the row dropped, for `n` to make it again
+                self.term.keys("Escape")    # the row fades out, for `n` to make it again
+                # advance past its fade once Esc lands, so the next `n` is not dropped by it
+                self.term.wait(lambda screen: "esc leave" in screen or bool(self.at(self.now + 1)))
 
 
 if __name__ == "__main__":
