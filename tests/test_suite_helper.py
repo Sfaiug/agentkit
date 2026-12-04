@@ -371,7 +371,8 @@ class HelperMac(unittest.TestCase):
         self.assertEqual(helper._remote("acme-mac", "probe", text=True).returncode, helper.BROKEN)
         (self.fake / "system-broken").unlink()
         os.environ["FAKE_AC_CALLS"] = "0"
-        self.assertEqual(helper.room("acme-mac", 1.0, 500), (None, "is on battery"))
+        self.assertEqual(helper.room("acme-mac", 1.0, 500),
+                         (None, "is on battery or has its lid closed"))
 
     def test_mac_sh_alone_as_an_ak_updated_under_a_running_suite_sends_it_runs_the_mac(self):
         probe = subprocess.run([str(self.fake / "ssh"), "acme-mac", shlex.join(
