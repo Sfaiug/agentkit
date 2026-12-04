@@ -48,9 +48,13 @@ HANDOVER = ("## Another model started this round\n"
 def plan_context(seat):
     """The seat's open plan lines (`plan.open_lines`), for the review of its own PR: the
     outcomes the user agreed to, each with the check that proves it and the project it is
-    on.  A review launched from no seat has no plan."""
-    from . import plan
-    open_lines = plan.open_lines(seat) if seat else []
+    on.  A line another run or job of the seat still serves is left out: it is the set a launch
+    refuses to claim again (`run.claimed_plan_lines`), and that work lands on its own, so a
+    finding for it would redo it inside this PR.  A review launched from no seat has no plan."""
+    from . import plan, run  # here, not at the top: run imports this module
+    taken = run.claimed_plan_lines(seat)
+    open_lines = [line for line in (plan.open_lines(seat) if seat else [])
+                  if plan.link(plan.LINE.match(line)) not in taken]
     if not open_lines:
         return ""
     return ("## The plan this PR serves\nThe session's open plan lines, the outcomes the user "
