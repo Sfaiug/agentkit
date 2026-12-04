@@ -30,6 +30,7 @@ from contextlib import contextmanager, nullcontext, redirect_stdout, suppress
 import base64
 import codecs
 import fcntl
+import hashlib
 import io
 import itertools
 import json
@@ -2455,7 +2456,9 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     """What that live seat is doing, since when, and what decided it.  A pure function.
 
     The hook decides the states its manifest reserves for it, except where a rule positively
-    names a different one.  A harness reports a question going up and nothing when it comes
+    names a different one or has an `answer`.
+
+    A harness reports a question going up and nothing when it comes
     down, and a question is asked inside a turn that only its Stop ends: a record still holding
     the question has had no Stop since.  So where its hooks own `working`, a rule reading
     anything but a question -- the composer, a draft, a turn running -- means the question was
@@ -2472,13 +2475,20 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     hooked, event, spoken, when = hook_state(harness, fact)
     matched, line = screen_rule(harness, pane)
     seen, rule = (matched["state"], matched["id"]) if matched else (None, "")
+    answerable = bool(matched and matched["answer"])
     if hooked == "asking" and seen not in (None, "asking") and authority.get("working") == "hooks":
         hooked, spoken = "working", "its question was answered; the turn that asked it runs on"
     # Esc ends a turn with no Stop, a question's turn too: the dialog goes with it.
     stopped = hooked in ("working", "asking") and interrupted is not None and interrupted >= when
     if stopped:
         hooked, spoken = "at_prompt", "the owner interrupted its turn"
-    if hooked and authority.get(hooked) == "hooks" and seen in (None, hooked):
+    # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), whatever the
+    # seat's hook fact still says; its wait (`ANSWER_WAIT`) begins when that rule is first read,
+    # never from an earlier question or the seat's opening.  The owner, 19 Nov 2026: "seems like
+    # a bug in ak, where this shows needs you even through its just asking what I want to do.
+    # Should always pick stop and wait for limit to reset"; of every harness, 26 Nov 2026: "All
+    # should work the same way with ak."
+    if not answerable and hooked and authority.get(hooked) == "hooks" and seen in (None, hooked):
         state, source, why, evidence, began = hooked, "hook", event, spoken, when
     elif seen:
         state, source, why, evidence, began = seen, "screen", rule, line, None
@@ -2488,11 +2498,19 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
         # not rewritten on every draw.
         state, source, why, evidence, began = "at_prompt", "", "none", \
             "no hook fact and no screen rule matched", None
+    rule_key = (hashlib.sha256(json.dumps([harness, {
+        k: [v.pattern, v.flags] if isinstance(v, re.Pattern) else v for k, v in matched.items()
+    }], sort_keys=True).encode()).hexdigest()[:16] if source == "screen" else None)
     if source and began is None:
-        kept = previous.get("began") if previous.get("state") == state else None
+        same = (previous.get("state") == state
+                and (not answerable or (rule_key is not None
+                                        and previous.get("authority") == "screen"
+                                        and previous.get("rule_key") == rule_key)))
+        kept = previous.get("began") if same else None
         if isinstance(kept, (int, float)) and not isinstance(kept, bool):
             began = kept
-        elif previous.get("state") is None and opened is not None and opened <= now:
+        elif (not answerable and previous.get("state") is None
+              and opened is not None and opened <= now):
             # first sight of this seat: it has been in this state at least since it was last
             # opened, because nothing here watched what came before, and a seat the user has
             # opened and not been told anything about is not one that is waiting for them
@@ -2500,8 +2518,8 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
         else:
             began = now
     return {"state": state, "since": began, "began": began,   # None where nothing knows when
-            "authority": source, "rule": why, "evidence": evidence,
-            "answerable": source == "screen" and bool(matched and matched["answer"]),
+            "authority": source, "rule": why, "rule_key": rule_key, "evidence": evidence,
+            "answerable": answerable,
             # what the hook alone said, kept even where a rule positively overrode it:
             # `session_state` reads it for the one thing the manifest reserves to hooks,
             # and which event said it, so a Stop on background work is not a turn in flight
@@ -2626,7 +2644,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
             print(f"WARN cannot read what {name} is doing: {exc}", file=sys.stderr)
         return {"state": "at_prompt", "since": None, "began": None, "hooked": None,
                 "hooked_at": None, "hooked_event": None, "authority": "", "rule": "none",
-                "evidence": str(exc)[:160], "answerable": False}
+                "rule_key": None, "evidence": str(exc)[:160], "answerable": False}
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.

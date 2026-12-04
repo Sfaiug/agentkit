@@ -81,12 +81,12 @@ class MenuAkAnswersItself(unittest.TestCase):
         self.assertEqual(record["word"], "needs you")
         self.assertIs(record["answerable"], False)
 
-    def test_a_hook_permission_reads_needs_you_even_over_a_limit_menu(self):
+    def test_a_hook_permission_reads_needs_you(self):
         seat = self.idle_then("gamma", "claude-prompt-pane.txt")
         fired = self.hooks.fire("PermissionRequest", {"tool_name": "Bash"}, seat="gamma",
                                 finished=True)
         self.assertEqual(fired.code, 0, fired.err)
-        seat.show("claude-limit-menu-pane.txt")
+        seat.show("claude-permission-pane.txt")
         out = self.why("gamma")
         self.assertEqual(out.splitlines()[0], "gamma  needs you")
         self.assertIn("authority: hook  rule: PermissionRequest", out)
