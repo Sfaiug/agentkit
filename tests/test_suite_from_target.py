@@ -33,6 +33,12 @@ class FinalCheckFromTarget(RepoSuiteFixture, unittest.TestCase):
         for target in ("main", "origin/main"):
             self.assertEqual(gitcall.declared_suite(self.repo, target), "false")
 
+    def test_a_target_git_cannot_read_leaves_the_checkouts_suite(self):
+        self.commit("---\ntests: false\n---\n")
+        for failure in (gitcall.Stopped("fixture: git timed out"), FileNotFoundError("git")):
+            with patch.object(gitcall, "git", side_effect=failure):
+                self.assertEqual(gitcall.declared_suite(self.repo, "main"), "false")
+
     def test_branch_declaring_true_fails_the_targets_landing_check(self):
         self.add_origin()
         self.commit("---\ntests: false\n---\n# acme\n")

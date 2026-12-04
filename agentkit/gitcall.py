@@ -21,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -440,8 +440,10 @@ def declared_suite(wt, target=None, *, ref=None):
     `origin/<target>` first, and one named `refs/remotes/origin/<target>` where it is missing.
     """
     if not ref and target:
-        ref = git(wt, "show-ref", "--verify", "--hash",
-                  f"refs/remotes/origin/{target.removeprefix('origin/')}", check=False)
+        # a lookup that fails or runs slow is no declaration, as `declared_at` reads one
+        with suppress(Exception):
+            ref = git(wt, "show-ref", "--verify", "--hash",
+                      f"refs/remotes/origin/{target.removeprefix('origin/')}", check=False)
     suite = declared_at(wt, ref, "tests") if ref else None
     if suite is None:
         suite = declared(wt, "tests")
