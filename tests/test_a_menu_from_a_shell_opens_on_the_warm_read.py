@@ -12,6 +12,7 @@ import fcntl
 import os
 from pathlib import Path
 import pickle
+import signal
 import socket
 import struct
 import sys
@@ -256,28 +257,42 @@ class ShellWarmRead(Sandbox):
                         ctypes.CDLL, "getpeereid", side_effect=fake_getpeereid, create=True))
                     self.assertIs(warm._same_uid(peer), expected)
 
-    def test_private_socket_requires_an_owner_only_directory_and_real_socket(self):
-        state = self.root / "priv-state"
-        state.mkdir(mode=0o700)
-        sock = state / "menu.sock"
+    def test_darwin_foreign_uid_is_refused_by_both_ends_even_in_a_private_state(self):
+        self.warm_state_path = Path(self.warm_state)
+        self.warm_state_path.chmod(0o700)
+        request = os.fsencode(config.REPO) + b"\0read\0HOME=" + os.fsencode(str(self.root))
+        incoming = request
+
+        def recv(size):
+            nonlocal incoming
+            chunk, incoming = incoming[:size], incoming[size:]
+            return chunk
+
+        from_shell = PeerDouble(os.geteuid() + 1, recv=recv)
+        from_server = PeerDouble(os.geteuid() + 1)
         here = os.open(".", os.O_RDONLY)
         self.addCleanup(os.close, here)
         self.addCleanup(os.fchdir, here)
-        os.chdir(state)
+        os.chdir(self.warm_state)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-            listener.bind(sock.name)
-            self.assertTrue(warm._private_socket(str(state), sock.name))
-            state.chmod(0o755)
-            self.assertFalse(warm._private_socket(str(state), sock.name))
-            state.chmod(0o777)
-            self.assertFalse(warm._private_socket(str(state), sock.name))
-            state.chmod(0o700)
-            link = self.root / "priv-link"
-            link.symlink_to(state)
-            self.assertFalse(warm._private_socket(str(link), sock.name))
-            plain = state / "not-a-sock"
-            plain.write_text("")
-            self.assertFalse(warm._private_socket(str(state), plain.name))
+            listener.bind(self.sock_path.name)
+            listener.listen()
+            saved = {k: getattr(socket, k) for k in ("SO_PEERCRED", "LOCAL_PEERCRED")
+                     if hasattr(socket, k)}
+            with patch.dict(vars(socket), {**saved, "LOCAL_PEERCRED": 1}), \
+                    patch.object(socket, "socket", return_value=from_server), \
+                    patch.object(socket, "recv_fds",
+                                 return_value=(len(request).to_bytes(4, "big"), [], 0, None)), \
+                    patch.object(signal, "signal"), \
+                    patch.object(warm.os, "_exit", side_effect=sys.exit):
+                if hasattr(socket, "SO_PEERCRED"):
+                    del socket.SO_PEERCRED
+                self.assertIsNone(warm.latest(menu.CODE))
+                with self.assertRaises(SystemExit) as ended:
+                    warm._menu(from_shell, pickle.dumps(READ), ["HOME"], [str(self.root)])
+                self.assertEqual(ended.exception.code, 0)
+        self.assertEqual(from_server.sent, [])
+        self.assertEqual(from_shell.sent, [])
 
     def test_a_searchable_only_cwd_under_a_long_home_still_gets_the_warm_read(self):
         long_home = self.root / ("long-" * 24)
