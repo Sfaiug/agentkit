@@ -98,7 +98,9 @@ class MacHandsBackTheNames(unittest.TestCase):
 
     def test_each_piece_starts_with_no_names_and_a_folder_the_vm_writes(self):
         away = helper.Away("acme-mac", "key", "acme", "ak-helper:new", 1, 2, 512, 1, "", "", "")
-        (self.root / "mirrors" / "acme").mkdir(parents=True)
+        for path in ("mirrors/acme", "key/image"):
+            (self.root / path).mkdir(parents=True)
+        (self.root / "key/image/name").write_text(f"{fixture.NEW}\n")
         named = self.root / "key" / "ak-key-1-1.out" / "failed"
         named.parent.mkdir(parents=True)
         named.write_text("tests/test_a.py\n")    # what an earlier command's piece named

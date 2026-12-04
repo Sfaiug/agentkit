@@ -12,12 +12,18 @@ from agentkit import helper
 
 
 class SeveralSuites(unittest.TestCase):
-    setUp, git = fixture.HelperMac.setUp, fixture.HelperMac.git
+    git = fixture.HelperMac.git
+
+    def setUp(self):
+        fixture.HelperMac.setUp(self)
+        # Each suite as its `prepare` left it, before any of its pieces runs.
+        for path in ("first/image", "second/image", "mirrors/acme"):
+            (self.root / path).mkdir(parents=True)
+        for key in ("first", "second"):
+            (self.root / key / "image/name").write_text(f"{fixture.NEW}\n")
 
     def piece(self, key, name, memory):
         """`run` of a piece of suite `key` in a VM `name` of `memory` MiB, started."""
-        for path in (key, "mirrors/acme"):
-            (self.root / path).mkdir(parents=True, exist_ok=True)
         return subprocess.Popen(helper._remote("acme-mac", "run", key, "ak-helper:new", name, 1,
                                                memory, "acme"), stdout=subprocess.DEVNULL)
 

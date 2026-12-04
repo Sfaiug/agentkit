@@ -80,8 +80,11 @@ darwin() {
     return 0
   }
   building() { :; }    # `images` does it: any build's end stops the builder of all
+  # named IMAGE: ak's name, the Mac's user's ids after its tag, as `images` makes `ak` theirs: an
+  # image built for another uid, in which each turn here would go home (turn.sh), is never used.
+  named() { echo "$1-$(id -u)-$(id -g)"; }
   # images KEY IMAGE, under the build lock, as any build's end stops the builder of all: the
-  # suite's image, built unless the Mac has it.
+  # suite's image, built unless the Mac has it, handed the Mac's user and group ids as on Linux.
   images() {
     base= built=0
     container image inspect "$2" >/dev/null 2>&1 || {
@@ -89,7 +92,8 @@ darwin() {
       cd "$ROOT/$1" && mkdir -p context || exit 253
       base=$(awk '$1 == "FROM" {print $2; exit}' image/Containerfile)
       container image inspect "$base" >/dev/null 2>&1 && base=
-      container build --progress plain -t "$2" -f "$PWD/image/Containerfile" context </dev/null \
+      container build --progress plain -t "$2" --build-arg "AK_UID=$(id -u)" \
+        --build-arg "AK_GID=$(id -g)" -f "$PWD/image/Containerfile" context </dev/null \
         >build.log 2>&1
       built=$?
       container builder stop >/dev/null 2>&1
@@ -144,6 +148,9 @@ locked() { lock "$1" bash -c "$(declare -f)"'
 # held FLAG PID, under a lock: says it holds the lock by deleting FLAG, then keeps it until FLAG
 # is back or PID has ended.
 held() { rm "$1"; until [ -e "$1" ] || ! kill -0 "$2"; do sleep 0.1; done; rm -f "$1"; }
+# named IMAGE, from `prepare`: the name the suite's image has here, ak's unless the machine's kind
+# names it its own way.
+named() { echo "$1"; }
 # under_cap CAP: stdin lists active turn keys, one per line; exits 0 while fewer than CAP distinct
 # keys are listed, else 252. Compares decimal digits as text so any TOML integer works.
 under_cap() {
@@ -279,8 +286,10 @@ prepare)   # KEY IMAGE REPO [CPUS a turn holds [CAP]], the parcel on stdin
   # Suites are admitted one at a time, before anything of theirs is unpacked.
   mkdir -p "$ROOT" || exit 253
   locked "$ROOT/suites.lock" admit "$2" "$5" "$6" && preparing "$2" || exit
-  # -p: the recipe's files keep HEAD's modes, whatever umask the machine's shell has.
-  mkdir -p "$ROOT/$2" && tar -x -p -C "$ROOT/$2" && echo "$3" >"$ROOT/$2/image/name" || exit 253
+  # -p: the recipe's files keep HEAD's modes, whatever umask the machine's shell has. `run` and
+  # `turn` use the image named here, so a suite prepared before an update keeps its image.
+  image=$(named "$3") && mkdir -p "$ROOT/$2" && tar -x -p -C "$ROOT/$2" &&
+    echo "$image" >"$ROOT/$2/image/name" || exit 253
   # A turn's harness program is $ROOT/harness/<harness>/<version>/<program>; a suite names none.
   # macOS on Apple silicon reports arm64 where the Linux VM's fetch files name aarch64.
   [ ! -f "$ROOT/$2/harness" ] || {
@@ -295,33 +304,34 @@ prepare)   # KEY IMAGE REPO [CPUS a turn holds [CAP]], the parcel on stdin
   # image whose suite then failed.
   M="$MIRRORS/$4"
   mkdir -p "$MIRRORS" && locked "$M.lock" git init -q --bare "$M" || exit 253
-  locked "$ROOT/build.lock" images "$2" "$3" || exit
-  building "$2" "$3" || exit
+  locked "$ROOT/build.lock" images "$2" "$image" || exit
+  building "$2" "$image" || exit
   locked "$M.lock" history "$2" "$M" ;;
-run)       # KEY IMAGE NAME CPUS MEMORY_MB REPO, then piece.sh's arguments
-  D="$ROOT/$2" image=$3 name=$4 cpus=$5 memory=$6 M="$MIRRORS/$7" cap=
+run)       # KEY _ NAME CPUS MEMORY_MB REPO, then piece.sh's arguments
+  D="$ROOT/$2" name=$4 cpus=$5 memory=$6 M="$MIRRORS/$7" cap=
   shift 7
   on_power || exit 251
   # The piece names its failed tests in /out (piece.sh), which `failed` reads once it ends.
   out="$D/$name.out"
-  [ -d "$D" ] && [ -d "$M" ] && rm -rf "$out" && mkdir -m 777 "$out" || exit 253
+  read -r image <"$D/image/name" && [ -d "$M" ] && rm -rf "$out" && mkdir -m 777 "$out" || exit 253
   admitted start "$@" ;;
 failed)    # KEY NAME [flaky|ran|not-there]: the tests piece NAME named as failed (or flaky, run,
            # or not there); never through a link it left there
   f="$ROOT/$2/$3.out/${4:-failed}"
   [ ! -f "$f" ] || [ -L "$f" ] || cat "$f"; exit 0 ;;
-turn)      # KEY IMAGE MEMORY_MB REPO, volumes PART:PATH[:ro] of its parcel, `home` first, `--`,
+turn)      # KEY _ MEMORY_MB REPO, volumes PART:PATH[:ro] of its parcel, `home` first, `--`,
   # turn.sh's arguments: the turn's container, its events on stdout and harness's stderr on stderr,
   # ended with ak's ssh session. It exits as turn.sh did: 0 once the turn's exit is in `code`. By
   # then, however it ended, the paths `lent` names, read before the turn could change them, are
   # gone, so `collect` cannot send them.
-  D="$ROOT/$2" image=$3 memory=$4 M="$MIRRORS/$5" name="ak-$2-turn" volumes=() lent=() cap=
+  D="$ROOT/$2" memory=$4 M="$MIRRORS/$5" name="ak-$2-turn" volumes=() lent=() cap=
   [ ! -f "$D/cap" ] || cap=$(cat "$D/cap") || exit 253
   H="$ROOT/harness/$(dirname "$(cat "$D/harness")")"
   shift 5
   while IFS= read -r -d '' path; do lent+=("$D/home/$path"); done <"$D/lent"
   trap 'locked "$ROOT/lent.lock" drop_lent "${lent[@]}"' EXIT
   on_power || exit 251
+  read -r image <"$D/image/name" || exit 253
   home=${1#home:}
   while [ "${1:---}" != -- ]; do
     mkdir -p "$D/${1%%:*}" && volumes+=(--volume "$D/$1") || exit 253

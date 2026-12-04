@@ -25,6 +25,7 @@ from fixtures.sandbox import account_home
 from agentkit import config, gate, helper, machines, worker
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
+NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
 
 # The helper: room for three pieces; a piece says it ran there, or exits as its `code-K` says.
 FAKE_SSH = r"""#!/bin/bash
@@ -64,7 +65,7 @@ MAC_TOOLS = {
                  '"image inspect") [ -e "$FAKE/has-${3##*/}" ];;\n'
                  '"build "*) touch "$FAKE/has-debian:trixie-slim" "$FAKE/building-$5"; sleep 0.5\n'
                  '  rm "$FAKE/building-$5" && [ ! -e "$FAKE/broken" ] && touch "$FAKE/has-$5";;\n'
-                 '"image ls") { printf "NAME TAG DIGEST\\nak-helper new 1\\nak-helper old 2\\n'
+                 '"image ls") { printf "NAME TAG DIGEST\\nak-helper old 2\\n'
                  'acme-local unpublished 3\\nak-helper-other old 4\\n"\n'
                  '  ls "$FAKE" | sed -n "s/^has-\\(.*\\):\\(.*\\)/\\1 \\2 5/p"; } |\n'
                  '  awk -v gone="$(cat "$FAKE/deleted" 2>/dev/null)" \'BEGIN {split(gone, names, "\\n")\n'
@@ -396,7 +397,7 @@ class HelperMac(unittest.TestCase):
         self.assertEqual(prepare("third"), 0)
         # a base the owner had before the build stays
         helper.finish(helper.Away("acme-mac", "third", *[None] * 9))
-        (self.fake / "has-ak-helper:new").unlink()
+        (self.fake / f"has-{NEW}").unlink()
         (self.fake / "has-debian:trixie-slim").touch()
         (self.fake / "deleted").unlink()
         self.assertEqual(prepare("fourth"), 0)
@@ -421,14 +422,14 @@ class HelperMac(unittest.TestCase):
         # `container ls` names an image with its registry; no listing could be any image
         (self.fake / "listed").write_text("vm registry.acme.test/library/ak-helper:old linux\n")
         self.assertEqual(self.prepare("listed")[0], 0)
-        (self.fake / "has-ak-helper:new").unlink()
+        (self.fake / f"has-{NEW}").unlink()
         (self.fake / "ls-broken").touch()
         self.assertEqual(self.prepare("unknown")[0], 0)
         self.assertEqual((self.fake / "deleted").read_text(),
                          "docker.io/library/debian:trixie-slim\n")
 
     def test_a_suite_sends_only_the_history_the_mac_lacks(self):
-        (self.fake / "has-ak-helper:new").touch()
+        (self.fake / f"has-{NEW}").touch()
         mirror, other = self.root / "mirrors" / "acme", self.root / "mirrors" / "other"
 
         def suite(key, known=None):
@@ -506,8 +507,9 @@ class HelperMac(unittest.TestCase):
                 self.git("-C", str(self.repo), "update-ref", "refs/remotes/origin/main", "HEAD")
 
     def test_a_vm_still_starting_or_up_after_its_charger_went_stops(self):
-        for path in ("key", "mirrors/acme"):
+        for path in ("key/image", "mirrors/acme"):
             (self.root / path).mkdir(parents=True)
+        (self.root / "key/image/name").write_text(f"{NEW}\n")
         (self.fake / "stalls").touch()
         os.environ["FAKE_AC_CALLS"] = "1"
         run = helper._remote("acme-mac", "run", "key", "ak-helper:new", "ak-key-1-2", 1, 512,
