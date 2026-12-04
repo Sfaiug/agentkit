@@ -4,6 +4,7 @@ AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever th
 (suite_shares.listed), each named in the file AK_RAN names, smoke.sh's blocks as
 `tests/smoke.sh#<check>`."""
 
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -31,12 +32,27 @@ os.environ["AK_SMOKE_FAILED"] = blocks.name
 
 def part(*command):
     """`command`, whose last word is its test's ID, or one that runs nothing when AK_ONLY lists
-    tests and neither that one nor a block of it; a listed one is named as run, a block by
-    smoke.sh itself (suite_shares.smoke_source)."""
-    if only is not None and command[-1] in only:
-        name_failed([command[-1]], "AK_RAN")
+    tests and neither that one nor a block of it; smoke.sh names its own blocks as they start."""
     return (command if only is None or any(test.split("#")[0] == command[-1] for test in only)
             else (sys.executable, "-c", ""))
+
+
+def name_ran(test):
+    """Name a handed `test` in AK_RAN once its process has ended (gate.run_done_when)."""
+    if only is not None and test in only:
+        name_failed([test], "AK_RAN")
+
+
+@contextlib.contextmanager
+def waited(command, **kwargs):
+    """Run `command` in a Popen and name it in AK_RAN once waited for, even on unwind."""
+    proc = None
+    try:
+        with subprocess.Popen(part(*command), **kwargs) as proc:
+            yield proc
+    finally:
+        if proc is not None and proc.returncode is not None:
+            name_ran(command[-1])
 
 
 def status(code):
@@ -51,6 +67,7 @@ def run_static(check):
     began = time.monotonic()
     code = subprocess.call(chosen, stderr=subprocess.STDOUT)
     took = time.monotonic() - began
+    name_ran(check)
     # Leading newline starts PASS on its own line (suite_times.PASSED) without piping the check.
     if code == 0 and chosen == command:
         data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
@@ -78,11 +95,12 @@ if failed := [check for check, code in codes.items() if code]:
 # end of its standard input, closed below once smoke.sh and the contract have ended, and by
 # `files` itself, before it waits for the runner, when an error ends this script early.
 with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as checked, \
-        subprocess.Popen(part(sys.executable, "tests/gate_contract.py"), stdout=checked,
-                         stderr=subprocess.STDOUT) as contract, \
+        waited((sys.executable, "tests/gate_contract.py"), stdout=checked,
+               stderr=subprocess.STDOUT) as contract, \
         subprocess.Popen([sys.executable, "tests/every_file.py", ".", "0"],
                          stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as files:
     smoke = subprocess.call(part("bash", SMOKE), stderr=subprocess.STDOUT)
+    name_ran(SMOKE)
     # Separate handles keep the reader's position from moving the writer's.
     with open(output.name, "rb") as buffered:
         while True:
