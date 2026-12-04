@@ -113,8 +113,10 @@ class CtrlBMHandsTheMenuItsTerminalsColour(unittest.TestCase):
                                     for name, text in (("corner", "╭"), ("title", "agentkit"))}}
 
     def down(self, seat):
+        """The popup let go, its frame gone with it: tmux takes it down only once its job ends,
+        a moment after its menu has left the screen, and a key pressed before goes into it."""
         seat.keys("Escape")
-        seat.wait(lambda screen: "esc leave" not in screen, 30)
+        seat.wait(lambda screen: "╭" not in screen, 30)
 
     def framed(self, background, menu):
         """What a popup is in after a menu on `background` drew `menu`: in its look, painted."""
