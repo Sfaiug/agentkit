@@ -5,12 +5,15 @@ if out of usage, then continue with the following model/s".  A seat a tick moved
 onto acme-three keeps acme-one as its main; the owner moving it on its `c` makes their pick its
 main from then on.  To acme-two, of its harness, in place: its pane takes the move's lines, its
 record runs acme-two and holds no `back_to`.  To Grok, of another harness, by a restart: its
-record holds no `back_to`; a restart that fails leaves it on acme-three, its main acme-one.
+record holds no `back_to`; a restart whose respawn fails, tmux having lost the seat's pane while
+the move waited on its record, leaves it on acme-three, its main acme-one.
 
 Black-box: `AK_BIN` as the popup over the seat (tests/fixtures/akterm.py), the seat as
-tests/fixtures/akseat.py stages it, its harnesses the fakes of tests/fixtures/fakeadapter.py.
+tests/fixtures/akseat.py stages it, its harnesses the fakes of tests/fixtures/fakeadapter.py.  A
+restart is held on the seat's record's lock, as tests/test_key_restart_says_restarting.py holds it.
 """
 
+import fcntl
 import json
 import sys
 import unittest
@@ -21,6 +24,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
+from test_key_a_job_keeps_a_run_changed_while_it_adopts_it import waited_on
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ mark   r your runs   esc back"
@@ -34,6 +38,10 @@ def rows(screen):
 
 def key_line(screen):
     return next((line for line in reversed(rows(screen)) if line), "")
+
+
+def restarting(screen):
+    return rows(screen)[0].startswith("agentkit · config · restarting")
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -59,12 +67,21 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
         record = json.loads(self.path.read_text())
         return record["orchestrator"], record.get("back_to")
 
-    def restart(self):
-        """Grok's orchestrator mark, and yes to the restart it asks for."""
+    def restart(self, meanwhile=lambda: None):
+        """Grok's orchestrator mark and yes to the restart it asks for, `meanwhile` done as the
+        move waits on the seat's record; back once the restart is over."""
         self.term.keys("Down", "Down", "Down", "Space")
         self.term.wait(lambda screen: "  × Restart" in rows(screen) and any(
             row.startswith(f"  Restart {SEAT} on ") for row in rows(screen)))
-        self.term.keys("Down", "Enter")
+        self.term.keys("Down")
+        self.term.wait(lambda screen: "› × Restart" in rows(screen))
+        lock = self.path.with_name(f".{self.path.stem}.lock")
+        with lock.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.term.keys("Enter")
+            self.term.wait(lambda screen: waited_on(lock) and restarting(screen))
+            meanwhile()
+        self.term.wait(lambda screen: key_line(screen) == KEYS and not restarting(screen))
 
     def test_a_move_in_place_takes_its_pick_as_its_main(self):
         self.term.keys("Down", "Space")     # Acme Two's orchestrator mark
@@ -73,14 +90,14 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
 
     def test_a_restart_takes_its_pick_as_its_main(self):
         self.restart()
-        self.term.wait(lambda _: self.state()[0] == "grok")
         self.assertEqual(self.state(), ("grok", None))
 
     def test_a_restart_that_fails_keeps_its_main(self):
-        grok = self.fakes["grokbuild"]
-        grok.answer("interactive", "", 1)
-        self.restart()
-        self.term.wait(lambda screen: grok.calls("interactive") and key_line(screen) == KEYS)
+        def lost():     # the seat kept by a pane of its own, its harness's gone
+            for done in (self.home.tmux("split-window", "-d", "-t", self.seat.pane, "sleep 600"),
+                         self.home.tmux("kill-pane", "-t", self.seat.pane)):
+                self.assertEqual(done.code, 0, done.err)
+        self.restart(lost)
         self.assertEqual(self.state(), ("acme-three", "acme-one"))
 
 
