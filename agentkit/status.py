@@ -664,10 +664,13 @@ def cmd_status(argv):
             (d, {"launched_session": job.get("seat")}) for d, job in receipts).get(seat, [])}
         receipts = [(d, job) for d, job in receipts if d in owned]
     from . import menu
-    # Whether a run was superseded asks every record, whichever run or job is shown, but
-    # never the smoke suite's own, as on the menu.
+    # Each record read once, on a home of thousands of runs: whether a run was superseded asks
+    # every one, whichever run or job is shown, but never the smoke suite's own, as on the menu,
+    # and the listing picks its runs from the same ones.
+    records = [(directory, run_record.read_state(directory)) for directory in run_record.run_dirs()]
+    resolved = {}
     index = None if machine else transitions.supersession_index(
-        state for state in map(run_record.read_state, run_record.run_dirs()) if state and not menu.smoke_run(state))
+        state for _, state in records if state and not menu.smoke_run(state, resolved))
     if wanted:
         for directory, job in receipts:
             if directory.name == wanted:
@@ -689,15 +692,14 @@ def cmd_status(argv):
                     print(line)
                 print(f"  record/log: {jobs.receipt_path(directory)} {directory}/log.txt")
                 return 0
-    dirs = run_record.run_dirs()
     if wanted:
-        dirs = [d for d in dirs if d.name == wanted]
-        if not dirs:
+        records = [(d, s) for d, s in records if d.name == wanted]
+        if not records:
             raise config.Error(f"no such run: {wanted} (looked in {config.RUNS})")
-        # Showing an ending by id marks it looked at. A scheduled error is still
-        # working: inspecting its retry does not acknowledge the ending.
+        # Showing an ending by id marks it looked at, and `handback.reap` reads it again. A
+        # scheduled error is still working: inspecting its retry does not acknowledge the ending.
         looked = set()
-        for single in dirs:
+        for single, _ in records:
             try:
                 if transitions.mark_looked_at(single):
                     looked.add(single)
@@ -711,13 +713,12 @@ def cmd_status(argv):
             # an empty answer here is this seat's, never the host's
             print(f"seat {seat}'s runs only; ak orch list shows every seat's")
     found, hidden = [], 0
-    records = [(directory, run_record.read_state(directory)) for directory in dirs]
     if seat:
         records = transitions.runs_by_seat((d, s) for d, s in records if s).get(seat, [])
     for directory, state in records:
         # the smoke suite's own runs are the toolkit testing itself, as on the menu;
         # naming one by id still shows it
-        if state and not wanted and menu.smoke_run(state):
+        if state and not wanted and menu.smoke_run(state, resolved):
             continue
         state = handback.reap(directory, state) if state else {"run_id": directory.name,
                                                      "state": "unreadable"}
