@@ -45,6 +45,13 @@ def once(key, compute):
     return found[key]
 
 
+def keep(key, value):
+    """What this thread just made `key`: its pass's next ask gets `value`, computing nothing."""
+    found = getattr(_FOUND, "by", None)
+    if found is not None:
+        found[key] = value
+
+
 def passing():
     """Whether this thread is in a pass."""
     return hasattr(_FOUND, "by")

@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, gate, gc, gitcall, handback, history, host, orch, scoreboard, staffing, stop, transitions
+from . import config, gate, gc, gitcall, handback, history, host, look, orch, scoreboard, staffing, stop, transitions
 from . import job as jobs
 from . import land as landing
 from . import record as run_record
@@ -638,6 +638,7 @@ def size_summary_line(repo):
     return line
 
 
+@look.one_look()     # one look at the runs: its rows and the history under them read each record once
 def cmd_status(argv):
     if "--tests" in argv:
         if argv != ["--tests"]:
@@ -719,7 +720,7 @@ def cmd_status(argv):
             # an empty answer here is this seat's, never the host's
             print(f"seat {seat}'s runs only; ak orch list shows every seat's")
     found, hidden = [], 0
-    records = [(directory, run_record.read_state(directory)) for directory in dirs]
+    records = [(directory, run_record.saved(directory)) for directory in dirs]
     if not wanted and not machine:
         index = superseding(state for _, state in records)
     if seat:

@@ -207,7 +207,7 @@ def compute(now=None):
 
     def settled(row):
         """Whether the run's record still ends where its row does, or is gone."""
-        saved = record.read_state(config.RUNS / row["run_id"])
+        saved = record.saved(config.RUNS / row["run_id"])
         return saved is None or (saved.get("state"), saved.get("finished_at")) == (
             row["final_state"], row["finished_at"])
 
@@ -287,7 +287,7 @@ def compute(now=None):
         where neither is left to say."""
         change = row.get("change")
         if change is None:
-            saved = record.read_state(config.RUNS / row["run_id"])
+            saved = record.saved(config.RUNS / row["run_id"])
             if saved is None:
                 return None
             change = transitions.change_name(saved)
