@@ -1550,8 +1550,8 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
                     return _GATE_HELD.away
             if _GATE_HELD.here and log is not None:
                 log(f"suite runs here: {_GATE_HELD.here}")
-        _GATE_HELD.home = lambda path=log_path, **kw: _acquire_gate_turn(
-            run_dir, path, log, command, cwd, context=context, **kw)
+        _GATE_HELD.home = lambda elsewhere=None, path=log_path, **kw: _acquire_gate_turn(
+            run_dir, path, log, command, cwd, context=context, elsewhere=elsewhere, **kw)
         # A suite gone to a helper takes no turn here: those are for what cannot leave this host.
         _GATE_HELD.hold = None if _GATE_HELD.away else _acquire_gate_turn(
             run_dir, log_path, log, command, cwd, context=context, elsewhere=elsewhere)
@@ -2438,7 +2438,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     try:
                         while not (here or hold or pieces_left.defer) and waited():
                             # Pieces there write the gate log meanwhile: the wait leaves it be.
-                            hold = _GATE_HELD.hold = _GATE_HELD.home(Path(os.devnull),
+                            hold = _GATE_HELD.hold = _GATE_HELD.home(path=Path(os.devnull),
                                                                      until=until)
                             if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
                                 files.callback(let_go)
@@ -2486,7 +2486,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 nonlocal hold, deadline, env
                 joined[0] = None
                 began = time.monotonic()
-                hold = _GATE_HELD.hold = _GATE_HELD.home(elsewhere=elsewhere)
+                hold = _GATE_HELD.hold = _GATE_HELD.home(elsewhere)
                 queued = time.monotonic() - began
                 deadline += queued
                 if on_wait is not None:
