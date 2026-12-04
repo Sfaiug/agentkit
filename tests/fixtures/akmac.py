@@ -13,7 +13,8 @@ TAR = ('#!/bin/sh\ncase $1 in -c*) [ -n "${container:-}" ] || [ "${COPYFILE_DISA
 MV = ('#!/bin/sh\nfor a; do case $a in --) break ;; -?*) case ${a#-} in *[!fhinv]*) exit 64 ;;'
       f' esac ;; *) break ;; esac; done\nPOSIXLY_CORRECT=1 exec {shutil.which("mv")} "$@"\n')
 # Fake `container`: images, holding their build args, and running VMs are files; `run` executes
-# in bwrap (`container=apple-container`).
+# in bwrap (`container=apple-container`); `exec` runs only an absolute path, with no PATH and a
+# UTF-8 locale, against the /proc a test makes at roots/NAME/proc.
 CONTAINER = r"""
 import json, os, re, shutil, subprocess, sys
 from pathlib import Path
@@ -27,6 +28,12 @@ elif words[0] == "list":
             p.read_text()) << 20}}, "status": {"state": "running"}})
         except (FileNotFoundError, ValueError): pass
     print(json.dumps(out))
+elif words[0] == "exec":
+    if len(words) < 3 or not (vms / words[1]).exists() or not words[2].startswith("/"): sys.exit(1)
+    proc = state / "roots" / words[1] / "proc"
+    sys.exit(subprocess.run([shutil.which("bwrap"), "--dev-bind", "/", "/", "--bind", proc, "/proc",
+                             "--", *words[2:]],
+                            env={"PATH": "/nonexistent", "LC_ALL": "C.UTF-8"}).returncode)
 elif words[0] == "build": (images / words[words.index("-t") + 1]).write_text(json.dumps(dict(
     words[i + 1].split("=", 1) for i, w in enumerate(words) if w == "--build-arg")))
 elif words[0] == "run":
