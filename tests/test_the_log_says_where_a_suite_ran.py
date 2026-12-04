@@ -68,9 +68,9 @@ case $5 in''')
         self.assertFalse((self.fake / "calls").exists())
 
     def test_probe_and_prepare_codes_each_say_why_in_the_lander_log(self):
-        reasons = {255: "did not answer (asleep or away)", 251: "is on battery",
-                   252: "has no room", 253: "could not prepare or run the container",
-                   17: "failed (exit 17)"}
+        reasons = {255: "did not answer (asleep or away)",
+                   251: "is on battery or has its lid closed", 252: "has no room",
+                   253: "could not prepare or run the container", 17: "failed (exit 17)"}
         for verb in ("probe", "prepare"):
             for code, reason in reasons.items():
                 with self.subTest(verb=verb, code=code):
@@ -109,7 +109,8 @@ case $5 in''')
             self.assertIn(f"AK_SHARD={shard} on acme-mac\n", log)
 
     def test_each_piece_returned_by_the_helper_names_its_reason_here(self):
-        for code, reason in ((255, "did not answer (asleep or away)"), (251, "is on battery"),
+        for code, reason in ((255, "did not answer (asleep or away)"),
+                             (251, "is on battery or has its lid closed"),
                              (252, "has no room"), (253, "could not prepare or run the container"),
                              (1, "failed (exit 1)"), (254, "ran out of memory")):
             with self.subTest(code=code):

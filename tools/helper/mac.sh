@@ -3,16 +3,20 @@
 # ...`: the verbs every kind of machine shares, and what each does its own way in a function
 # picked by `uname`: a Mac's here, so this file alone, as an ak updated under a running suite
 # still sends it, runs a Mac as before; Linux's in linux.sh. macOS bash is 3.2. Exits match
-# helper.py: 251 battery, 252 no room, 253 container or preparation failure; 255 belongs to ssh.
-# A piece keeps its own exit.
+# helper.py: 251 battery or lid closed, 252 no room, 253 container or preparation failure; 255
+# belongs to ssh. A piece keeps its own exit.
 export ROOT="$HOME/.agentkit-helper"
 export MIRRORS="$ROOT/mirrors"   # each repository's history, kept between its suites
-# darwin: a Mac's own, while it is on its charger: each piece in a Linux VM of Apple's
-# `container`.
+# darwin: a Mac's own, while it is on its charger with its lid open: each piece in a Linux VM of
+# Apple's `container`.
 darwin() {
   export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
   export COPYFILE_DISABLE=1    # macOS tar adds `._` files of metadata to a tar otherwise
-  on_power() { pmset -g batt 2>/dev/null | head -1 | grep -q "'AC Power'"; }
+  # A Mac closed since ak's last check still wakes for the network: its lid refuses too.
+  on_power() {
+    pmset -g batt 2>/dev/null | head -1 | grep -q "'AC Power'" &&
+      ! ioreg -r -k AppleClamshellState -d 4 2>/dev/null | grep -q '"AppleClamshellState" = Yes'
+  }
   lock() { lockf -k "$@"; }
   # probe: `container` is up, started where it was not; the Mac's CPUs and load.
   probe() {
@@ -224,8 +228,8 @@ admitted() {
   fi
   "$@" &
   vm=$!
-  # It stops once ak's ssh session ends or the machine leaves its charger; the stop is repeated
-  # until START ends, so a container that comes up after the first stop stops too.
+  # It stops once ak's ssh session ends or the machine leaves its charger or closes its lid; the
+  # stop is repeated until START ends, so a container that comes up after the first stop stops too.
   ( lost=253
     while ps -p "$session"; do
       on_power || { lost=251; break; }

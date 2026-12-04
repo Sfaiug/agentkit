@@ -29,7 +29,7 @@ from . import config, gitcall, machines, orch
 LOST = 255            # ssh's own failure
 LACKS = 3             # mac.sh's `prepare`: the copy there lacks history the parcel left out
 SHORT = 254           # piece.sh: the kernel killed a process of the piece for memory
-BATTERY, FULL, BROKEN = 251, 252, 253   # mac.sh: off power, no room for the piece, could not run
+BATTERY, FULL, BROKEN = 251, 252, 253   # mac.sh: off power or lid closed, no room, could not run
 GONE = (LOST, SHORT, BATTERY, BROKEN)   # a piece's exit when the helper lost it
 TOOLS = config.REPO / "tools" / "helper"
 RECIPE = "tools/helper/Containerfile"     # a repository's recipe when `suite_image:` names none
@@ -157,8 +157,9 @@ def each_mb(piece_mem_mb, least_mb):
 
 def failure(code):
     """The helper's reason, decided from its exit, never its diagnostic output."""
-    return {LOST: "did not answer (asleep or away)", BATTERY: "is on battery", FULL: "has no room",
-            BROKEN: "could not prepare or run the container", SHORT: "ran out of memory"}.get(
+    return {LOST: "did not answer (asleep or away)", BATTERY: "is on battery or has its lid closed",
+            FULL: "has no room", BROKEN: "could not prepare or run the container",
+            SHORT: "ran out of memory"}.get(
                 code, f"failed (exit {code})")
 
 
