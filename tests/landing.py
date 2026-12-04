@@ -4,8 +4,10 @@ AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever th
 (suite_shares.listed), each named in the file AK_RAN names, smoke.sh's blocks as
 `tests/smoke.sh#<check>`."""
 
+import contextlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,14 +43,16 @@ def name_ran(test):
         name_failed([test], "AK_RAN")
 
 
-def emit(source):
-    # Straight to fd 1, ignoring a closed pipe so checks still finish and record.
-    for data in ([source] if isinstance(source, bytes) else iter(lambda: source.read(65536), b"")):
-        try:
-            while data and (wrote := os.write(sys.stdout.fileno(), data)):
-                data = data[wrote:]
-        except OSError:
-            pass
+@contextlib.contextmanager
+def waited(command, **kwargs):
+    """Run `command` in a Popen and name it in AK_RAN once waited for, even on unwind."""
+    proc = None
+    try:
+        with subprocess.Popen(part(*command), **kwargs) as proc:
+            yield proc
+    finally:
+        if proc is not None and proc.returncode is not None:
+            name_ran(command[-1])
 
 
 def status(code):
@@ -66,7 +70,12 @@ def run_static(check):
     name_ran(check)
     # Leading newline starts PASS on its own line (suite_times.PASSED) without piping the check.
     if code == 0 and chosen == command:
-        emit(f"\nPASS  {check} ({took:.1f}s)\n".encode())
+        data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
+        try:
+            while data and (wrote := os.write(sys.stdout.fileno(), data)):
+                data = data[wrote:]
+        except OSError:
+            pass
     return code
 
 
@@ -86,8 +95,8 @@ if failed := [check for check, code in codes.items() if code]:
 # end of its standard input, closed below once smoke.sh and the contract have ended, and by
 # `files` itself, before it waits for the runner, when an error ends this script early.
 with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as checked, \
-        subprocess.Popen(part(sys.executable, "tests/gate_contract.py"), stdout=checked,
-                         stderr=subprocess.STDOUT) as contract, \
+        waited((sys.executable, "tests/gate_contract.py"), stdout=checked,
+               stderr=subprocess.STDOUT) as contract, \
         subprocess.Popen([sys.executable, "tests/every_file.py", ".", "0"],
                          stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as files:
     smoke = subprocess.call(part("bash", SMOKE), stderr=subprocess.STDOUT)
@@ -99,15 +108,16 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
             # The contract may outlast smoke.sh: the files' progress streams meanwhile.
             if contract.poll() is not None:
                 files.stdin.close()
-            emit(buffered)
+            shutil.copyfileobj(buffered, sys.stdout.buffer)
+            sys.stdout.buffer.flush()
             # Read after observing exit so the final bytes cannot race the last drain.
             if code is not None:
                 break
             time.sleep(0.1)
     with open(checked.name, "rb") as contract_output:
         contract.wait()
-        name_ran("tests/gate_contract.py")
-        emit(contract_output)
+        shutil.copyfileobj(contract_output, sys.stdout.buffer)
+        sys.stdout.buffer.flush()
 # every_file.py named its own failed files before it ended. smoke.sh's exit alone says it is red,
 # whatever made it so: it is named by each block a check failed in, once; where none did, by each
 # listed block that started, or with none listed by each block of its share, so its run alone is

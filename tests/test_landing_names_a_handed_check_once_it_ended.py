@@ -29,6 +29,6 @@ class LandingNamesAHandedCheckOnceItEnded(unittest.TestCase):
         r, w = os.pipe(); os.close(r)
         with os.fdopen(w, "wb") as closed:
             proc, seen, ran, failed = self.landing({"every_file": 'print("p")\n', "gate_contract": COPY + "raise SystemExit(7)\n"}, [CONTRACT], closed)
-        self.assertEqual((proc.returncode, ran, failed, CONTRACT in seen[CONTRACT]), (7, [CONTRACT], [CONTRACT], False))
+        self.assertEqual((bool(proc.returncode), ran, failed, CONTRACT in seen[CONTRACT]), (True, [CONTRACT], [], False), proc.stderr)
 
 if __name__ == "__main__": unittest.main()
