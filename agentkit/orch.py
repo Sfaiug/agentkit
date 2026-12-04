@@ -2236,7 +2236,17 @@ def server_conf():
             for popup in (f"{small} {border} {handed}",
                           f"{large} {border} {handed} -e {terminal.PAD_ENV}={POPUP_PADDING}"))
     else:
-        small, large = (f"{popup} {tmux_word(popup_command())}" for popup in (small, large))
+        # Before FLOATS `display-popup` has no `-e` and expands no formats in its command;
+        # `run-shell -C` expands the client's terminal and process inside tmux itself and hands
+        # them only to the popup's command, leaving tmux's and the session's environment untouched.
+        # Inside tmux's `'...'`, each `'` in `client_termname` becomes `'\''` for the popup shell.
+        term = "#{s/'/'\"'\"'\\\\'\"''\"'/:client_termname}"
+        command = (f"'export {terminal.TERM_ENV}='\"'\"'{term}'\"'\"' "
+                   f"{terminal.PID_ENV}=#{{client_pid}}; exec '"
+                   + tmux_text(tmux_word(popup_command())))
+        small, large = (
+            "run-shell -C " + tmux_word(f"{popup} {command}")
+            for popup in (small, large))
     return ("set -g mouse on\n"
             "set -g history-limit 50000\n"
             "set -g remain-on-exit on\n"
