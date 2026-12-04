@@ -81,7 +81,8 @@ class AnotherReaderPublishedFirst(unittest.TestCase):
             time.sleep(0.05)
         self.fail(describe())
 
-    def wrap_after_why(self, name, published_screen, wrapped_screen, after=""):
+    def wrap_after_why(self, name, published_screen, wrapped_screen, after="",
+                       published_word="needs you"):
         seat = Seat(self.home, name, screen="claude-prompt-pane.txt")
         self.assertEqual(self.hooks.fire("Stop", {}, seat=name, pane=seat, finished=True).code, 0)
         path = self.home.path / ".agentkit" / "state" / f"seat-{name}.json"
@@ -89,7 +90,7 @@ class AnotherReaderPublishedFirst(unittest.TestCase):
         seat.show(published_screen)
         why = self.home.ak("orch", "why", name)
         self.assertEqual(why.code, 0, why.err)
-        self.assertEqual(seat_word(path), "needs you")
+        self.assertEqual(seat_word(path), published_word)
         if wrapped_screen != published_screen:
             # match the pane size to the screen the fake will draw
             seat.show(wrapped_screen)
@@ -114,7 +115,8 @@ class AnotherReaderPublishedFirst(unittest.TestCase):
 
     def test_a_limit_menu_orch_why_published_first_is_still_dismissed_by_the_wrapper(self):
         path, typed = self.wrap_after_why("acme", "claude-limit-menu-pane.txt",
-                                          "claude-limit-menu-pane.txt", "claude-prompt-pane.txt")
+                                          "claude-limit-menu-pane.txt", "claude-prompt-pane.txt",
+                                          published_word="working")
         self.wait_until(
             lambda: seat_word(path) == "idle" and typed_bytes(typed) == b"\x1b",
             lambda: (f"wrapper never dismissed limit menu: word={seat_word(path)!r}, "
