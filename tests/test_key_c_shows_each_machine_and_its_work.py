@@ -188,14 +188,14 @@ class MachinesOnC(unittest.TestCase):
                 self.page(f"acme-mac {head} · 4 cores · 8 GB · 25% busy · 2 of 8 GB used")
                 self.leave()
 
-    def test_a_mac_cannot_be_marked_to_build_or_review(self):
-        before = self.config.read_bytes()
+    def test_a_mac_s_builds_mark_turns_on_and_off(self):
         self.page()
         self.term.keys("Down", "Enter")
-        self.term.wait("builds and reviews")
-        self.term.keys("Space")
-        self.term.wait("this machine cannot build or review")
-        self.assertEqual(self.config.read_bytes(), before)
+        self.term.wait(lambda screen: "builds and reviews ○ off" in " ".join(screen.split()))
+        for mark, work in (("● on", ["turns", "tests"]), ("○ off", ["tests"])):
+            self.term.keys("Space")
+            self.term.wait(lambda screen: f"builds and reviews {mark}" in " ".join(screen.split()))
+            self.assertEqual(akconfig.read(self.home)["machines"]["acme-mac"]["work"], work)
         self.term.keys("Escape")
         self.term.wait("› acme-mac")
         self.leave()

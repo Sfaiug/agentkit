@@ -125,8 +125,8 @@ def _tracked(cwd, path):
 
 def room(alias, piece_cpus, piece_mem_mb, least_mb=0, turns=False):
     """((pieces, CPUs each, MiB each, most pieces), reason): a fit, or (None, why it cannot run
-    there). With `turns`, only a machine whose probe says `turns 1` fits: a Mac runs test suites
-    alone. Its CPUs less its load, split equally, as VMs time-share them; the memory ak's VMs
+    there). With `turns`, only a machine whose probe says `turns 1` fits. Its CPUs less its
+    load, split equally, as VMs time-share them; the memory ak's VMs
     may still be given there (`left`), beside other suites' VMs. A VM gets two CPUs or more, as a
     one-CPU VM's kernel hands a terminal's bytes over late and the suite's terminal tests read
     them at once, and `each_mb`. The most pieces are its CPUs' fit with no load."""

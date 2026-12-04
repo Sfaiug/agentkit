@@ -376,7 +376,7 @@ class HelperMac(unittest.TestCase):
         probe = subprocess.run([str(self.fake / "ssh"), "acme-mac", shlex.join(
             ["bash", "-c", (helper.TOOLS / "mac.sh").read_text(), "mac.sh", "probe"])],
             capture_output=True, text=True)
-        self.assertEqual(probe.stdout, "cpus 10\nload 1.00\nroom_mb 4096\n", probe.stderr)
+        self.assertEqual(probe.stdout, "cpus 10\nload 1.00\nturns 1\nroom_mb 4096\n", probe.stderr)
 
     def test_suites_prepare_beside_one_another_and_only_their_own_old_image_goes(self):
         prepare = lambda key: self.prepare(key)[0]

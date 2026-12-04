@@ -98,10 +98,9 @@ def _listed(cfg=None):
 def work(name, cfg=None):
     """The work `name` takes.
 
-    The home (`HERE`) takes the top-level `work` words, or both when none are written.  A listed
-    machine's unwritten marks follow what it last said it is: Linux without a battery takes
-    turns too; a laptop, a Mac or one not answered yet tests alone.  A Mac's probe rules out
-    turns, written or not.
+    The home (`HERE`) takes the top-level `work` words, or both when none are written; a listed
+    machine its table's.  A listed machine's unwritten marks follow what it last said it is: Linux
+    without a battery takes turns too; a laptop, a Mac or one not answered yet tests alone.
     """
     cfg = (config._read_toml(config.HOME / config.CONFIG_NAME) or {}) if cfg is None else cfg
     config._work_in(cfg)
@@ -109,13 +108,15 @@ def work(name, cfg=None):
         return list(cfg["work"]) if "work" in cfg else ["turns", "tests"]
     named = cfg.get("machines")
     table = named.get(name, {}) if isinstance(named, dict) else {}
+    # A Mac's written marks hold as any machine's: the owner, 3 Dec 2026, of a Mac taking builds
+    # and reviews: "Build it, test on MacBook".
+    if isinstance(table, dict) and "work" in table:
+        return list(table["work"])
     try:
         said = _record().get(name, {}).get("said") or {}
     except RecursionError:      # nested past the parser: no answer here, and no write replaces it
         said = {}
-    marked = table["work"] if isinstance(table, dict) and "work" in table else \
-        (["turns"] if said.get("system") == "Linux" and not said.get("battery") else []) + ["tests"]
-    return [word for word in marked if word != "turns" or said.get("system") != "macOS"]
+    return (["turns"] if said.get("system") == "Linux" and not said.get("battery") else []) + ["tests"]
 
 
 def max_runs(name, cfg=None):
