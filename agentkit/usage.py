@@ -616,6 +616,17 @@ def _timestamp(value):
             and value == value else None)
 
 
+def _clock_time(value):
+    """`value` when `time.localtime` accepts it (preserving exact ints), else None."""
+    if _timestamp(value) is None or (isinstance(value, float) and not math.isfinite(value)):
+        return None
+    try:
+        time.localtime(value)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return value
+
+
 def _format_clock(value, fmt="%Y-%m-%d %H:%M"):
     """`value` formatted in local time with `fmt`, or None where `localtime`/`strftime` refuse it."""
     if _timestamp(value) is None or (isinstance(value, float) and not math.isfinite(value)):
@@ -624,11 +635,6 @@ def _format_clock(value, fmt="%Y-%m-%d %H:%M"):
         return time.strftime(fmt, time.localtime(value))
     except (OverflowError, OSError, ValueError):
         return None
-
-
-def _clock_time(value):
-    """`value` when `time.localtime` and `time.strftime` accept it, else None."""
-    return None if _format_clock(value) is None else value
 
 
 def _text(value):
@@ -2018,9 +2024,7 @@ def back_at(cfg, name, prov, now=None):
         full = [m for m in spent if _seen(m) >= 100]
         spent = [] if any(not _past(m, parked or now) for m in full) else [m for m in spent if m not in full]
     ends = [*(m.get("held_until", m.get("resets_at")) for m in spent), parked]
-    latest = max((t for raw in ends if (t := _timestamp(raw)) is not None and t > now),
-                 default=None)
-    return _clock_time(latest)
+    return max((t for raw in ends if (t := _timestamp(raw)) is not None and t > now), default=None)
 
 
 def model_exhausted(cfg, name, providers, *, reading=None):

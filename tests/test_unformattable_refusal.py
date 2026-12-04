@@ -177,6 +177,67 @@ class UnformattableRefusal(Sandbox):
                                                        "ready", False, lambda _: None))
                     self.assertEqual(write.call_args.kwargs["usage_wait"]["until"], actual)
 
+    def test_held_week_and_seat_wait_timezone_shift_handle_strftime_overflow(self):
+        early, actual = NOW + 1800, NOW + 3600
+        bad = UTC_MAX_STRFTIME + 1
+        cfg = {
+            "providers": {"acme": {"accounts": ["default", "spare"]}},
+            "models": {
+                "one": {"provider": "acme", "harness": "claude", "effort": "high", "model": "one"},
+                "two": {"provider": "acme", "harness": "claude", "effort": "high", "model": "two"},
+            },
+        }
+        week = {"name": "weekly_all", "used": 60, "window_secs": 604800, "resets_at": bad}
+        cap = {"name": "weekly_scoped", "scope": "two", "used": 20, "held": 50,
+               "window_secs": 604800, "resets_at": bad}
+        spare = {"meters": [], "exhausted_until": actual}
+        self.addCleanup(time.tzset)
+        with patch.dict(os.environ, {"TZ": "UTC"}), \
+                patch.object(config, "active_session", return_value=None), \
+                patch.object(usage.time, "time", return_value=NOW):
+            time.tzset()
+            expected = ("acme ran dry; nothing is picked on it until "
+                        + time.strftime("%Y-%m-%d %H:%M", time.localtime(actual)))
+            for meters in ([dict(week, resets_at=None), cap],
+                           [week, dict(cap, resets_at=None)],
+                           [week, cap]):
+                default = {"meters": meters, "exhausted_until": early}
+                readings = {"acme": {**default, "accounts": {"default": default, "spare": spare}}}
+                self.assertEqual(usage.model_exhausted(cfg, "one", readings), (True, expected))
+
+            prior = 67_767_976_233_532_792
+            meter = {"name": "weekly_all", "used": 100, "window_secs": 604800, "resets_at": prior}
+            parked = {"meters": [meter], "exhausted_until": early}
+            readings = {"acme": {**parked, "accounts": {"default": parked, "spare": parked}}}
+            seat = {"name": "fix-api"}
+            record = {"orchestrator": "one", "account": "default"}
+            live = {"state": "at_prompt", "opened_at": NOW - 60,
+                    "usage_wait": {"since": NOW - 60, "continue": False}}
+            mocks = [
+                (config, "session_records", {"fix-api": record}),
+                (orch, "find", seat), (orch, "resumable", True),
+                (usage, "collect", readings),
+                (watch, "seat_read", live), (watch, "seat_closed_by_owner", False),
+                (watch, "_turn_failure", ("", None, "")), (watch, "pane_text", "ready"),
+                (watch, "done_unprompted", False), (watch, "_turn_in_flight", (False, None)),
+                (watch, "limit_ended", None), (watch, "state_lock", nullcontext()),
+            ]
+            with ExitStack() as stack:
+                for module, attr, value in mocks:
+                    stack.enter_context(patch.object(module, attr, return_value=value))
+                write = stack.enter_context(patch.object(watch, "seat_write"))
+                self.assertTrue(watch.seat_account(self.cfg, seat, "claude", "acme",
+                                                   "ready", False, lambda _: None))
+                live["usage_wait"] = write.call_args.kwargs["usage_wait"]
+                self.assertEqual(live["usage_wait"]["until"], prior)
+                os.environ["TZ"] = "UTC-1"
+                time.tzset()
+                meter["resets_at"] = 2**63 - 1
+                self.assertTrue(watch.seat_account(self.cfg, seat, "claude", "acme",
+                                                   "ready", False, lambda _: None))
+                self.assertEqual(write.call_args.kwargs["usage_wait"]["until"],
+                                 NOW + usage.DRY_FOR)
+
 
 if __name__ == "__main__":
     unittest.main()

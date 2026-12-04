@@ -6406,9 +6406,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             if ends:
                 resets.append(max(ends))
         until = min(resets) if resets else (waiting or {}).get("until", 0)
-        if until <= now:
+        if usage._timestamp(until) is None or until <= now or (when := usage._format_clock(until)) is None:
             until = now + usage.DRY_FOR
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         reason = f"{provider} out of usage until {when}"
         if not waiting:
             log(f"{name}: {reason}")
