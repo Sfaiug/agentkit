@@ -4893,8 +4893,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     and gives it back where that launch fails, so it holds the effort the last launch ran at.
     What `refused` says of config.toml read again (withdrawn) refuses the move once `asked`
     answers, before anything else can fail, and as the record would take it (take_move).
+    The record drops the main a tick's move would take it back to (`back_to`,
+    `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
     """
     from . import watch   # here, not at the top: watch imports this module
+    picked = {"orchestrator": model, "back_to": None}
     taken = []    # `model`'s efforts as the move's own write found and wrote them (take_move)
 
     def given_back():
@@ -4909,7 +4912,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     tried = []
 
     def within_provider():
-        tried.append(switch_in_place(cfg, name, {"orchestrator": model}, effort, refused))
+        tried.append(switch_in_place(cfg, name, picked, effort, refused))
         return tried[0]
 
     note, account = _switch_plan(cfg, name, model, providers, effort, in_place=within_provider)
@@ -4932,7 +4935,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         moved = True          # its model is gone: no provider to stay home on
     homed = {"account": account, "home_account": account} if moved else {}
     if not tried or moved:
-        note = switch_in_place(cfg, name, {"orchestrator": model, **homed}, effort, refused)
+        note = switch_in_place(cfg, name, {**picked, **homed}, effort, refused)
         if note is not None:
             return note
     new_harness = config.model(cfg, model)["harness"]
@@ -4989,8 +4992,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         homed = {"home_account": account}
     from . import notify
     # the conversation it leaves stays the seat's, for its done check to read the owner's words
-    # in (`notify.conversations_of`); a restart that fails puts every one of these back
-    chosen = {"orchestrator": model, "account": account, **homed,
+    # in (`notify.conversations_of`); a restart that fails puts every one of these back as the
+    # move found them: a tick's move made while the owner was asked keeps its main (`back_to`)
+    chosen = {**picked, "account": account, **homed,
               **({"left": notify.left(record, old_harness, owned)} if owned and not kept else {})}
     # the owner's text lifted, the harness respawned and any line it is owed marked in one hold
     # of the seat's lock, so nothing hands the text back to the harness going or before that line
@@ -5002,6 +5006,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # Under what every redress and look reads the record under, till the new harness is up: a
         # look before it would follow the old model's last answer back (watch.follow_model).
         with watch.announcing(name):
+            found = config.session_records().get(name) or {}
             try:
                 taken[:] = take_move(cfg, name, model, effort, chosen, refused)
             except (Withdrawn, OSError) as exc:
@@ -5014,13 +5019,16 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             except (config.Error, OSError) as exc:
                 failed = exc
                 given_back()
+                try:    # in the hold that read `found`, so a move made after it is not undone
+                    config.update_session(name, **{key: found.get(key) for key in chosen})
+                except (config.Error, OSError, ValueError):
+                    pass    # the note below already says the restart failed
         if line and not failed:
             watch.relaunched(name, new_harness, line, at)
         if not (kept or failed):    # the old conversation's notice, while the lock is the
             notify.clear(name)      # switch's: past it the text's return may hold it a while
     if failed:
         try:
-            config.update_session(name, **{key: record.get(key) for key in chosen})
             if session:
                 watch.announce_state(session, cfg=cfg)   # a redress meanwhile drew the new model
         except (config.Error, OSError, ValueError):
