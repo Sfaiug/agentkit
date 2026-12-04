@@ -55,7 +55,7 @@ class ASeatWithNoBuilderShowsNoneMarked(unittest.TestCase):
         term.wait("esc leave")
         term.keys("c")
         # the orchestrator's effort, then its build mark and review mark open, nothing beside them
-        term.wait(lambda screen: "␣ mark" in screen and cells(screen, "Opus 5.5") == [
+        term.wait(lambda screen: "␣ main" in screen and cells(screen, "Opus 5.5") == [
             "[●]", "━━━──", "high", "□", "□"] and cells(screen, "6 Astra") == [
             "○", "□", "■", "━━━───", "high"])
         term.keys("Right", "Right", "Space")          # Space on Opus 5.5's build mark

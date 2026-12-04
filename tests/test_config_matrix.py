@@ -100,7 +100,7 @@ provider = "anthropic"
 ESC, UP, DOWN, RIGHT, LEFT, ENTER, SPACE = (b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D",
                                             b"\r", b" ")
 TAB = b"\t"
-KEYS = "  ↑↓←→ move   ␣ mark   r your runs   esc back"   # on a mark
+KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back"   # on a mark
 OPEN_KEYS = "  ↑↓←→ move   ⏎ open   r your runs   esc back"   # on a row
 NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   a apply to all sessions"
             "   esc back")   # new seats'
@@ -518,7 +518,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "max")
 
     def test_a_models_name_at_a_pages_foot_its_marks_under_the_page_takes_no_click(self):
-        screen = Screen(self, rows=18, cols=20)
+        screen = Screen(self, rows=19, cols=20)
         before = screen.frame()
         number = before.index("  Opus 5.5") + 1
         self.assertEqual(before[number], "", "Opus 5.5's name is not the page's last line")

@@ -149,7 +149,8 @@ class ConfigScreen(Sandbox):
                 # the keys for what the pointer moved the highlight onto, and nothing else:
                 # the seat's `r your runs` stands wherever the highlight is
                 self.assertRegex(keys_of(self.matrix(move(*place), ESC)[1]),
-                                 r"^  ↑↓←→ move   (␣ mark|⏎ open)   r your runs   esc back$")
+                                 r"^  ↑↓←→ move   (␣ main   w ▒ continue with|⏎ open)"
+                                 r"   r your runs   esc back$")
 
     def test_the_worker_token_stands_under_the_rows_from_fourteen_days_out(self):
         later = "claude worker token expires 2027-09-22 (in 356 days)"

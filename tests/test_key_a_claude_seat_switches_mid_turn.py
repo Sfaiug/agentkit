@@ -76,7 +76,7 @@ class AClaudeSeatSwitchesMidTurn(unittest.TestCase):
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        term.wait(lambda screen: "␣ mark" in key_line(screen))
+        term.wait(lambda screen: "␣ main" in key_line(screen))
         self.until(lambda: self.turn()[0], lambda: "its word never published")
         self.was = self.turn()
         term.keys("Down", "Space")     # the other model's orchestrator mark
