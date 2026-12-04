@@ -7978,7 +7978,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     if shown and clock.size == (terminal.width(), terminal.height()):
                         fade_out(clock, [
                             *(row for row, (what, *_) in shown["spots"].items() if what == BORN),
-                            *shown["headings"].get(BORN, (None, ()))[1]])
+                            *shown["headings"].get(BORN, ())])
                     clock.forget()        # the list back is drawn as it is, highlight at rest
                     newborn = None
                 elif act == "start" and not born_refusal(newborn):
