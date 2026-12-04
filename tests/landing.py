@@ -31,12 +31,15 @@ os.environ["AK_SMOKE_FAILED"] = blocks.name
 
 def part(*command):
     """`command`, whose last word is its test's ID, or one that runs nothing when AK_ONLY lists
-    tests and neither that one nor a block of it; a listed one is named as run, a block by
-    smoke.sh itself (suite_shares.smoke_source)."""
-    if only is not None and command[-1] in only:
-        name_failed([command[-1]], "AK_RAN")
+    tests and neither that one nor a block of it; smoke.sh names its own blocks as they start."""
     return (command if only is None or any(test.split("#")[0] == command[-1] for test in only)
             else (sys.executable, "-c", ""))
+
+
+def name_ran(test):
+    """Name a handed `test` in AK_RAN once its process has ended (gate.run_done_when)."""
+    if only is not None and test in only:
+        name_failed([test], "AK_RAN")
 
 
 def status(code):
@@ -51,6 +54,7 @@ def run_static(check):
     began = time.monotonic()
     code = subprocess.call(chosen, stderr=subprocess.STDOUT)
     took = time.monotonic() - began
+    name_ran(check)
     # Leading newline starts PASS on its own line (suite_times.PASSED) without piping the check.
     if code == 0 and chosen == command:
         data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
@@ -83,6 +87,7 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
         subprocess.Popen([sys.executable, "tests/every_file.py", ".", "0"],
                          stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as files:
     smoke = subprocess.call(part("bash", SMOKE), stderr=subprocess.STDOUT)
+    name_ran(SMOKE)
     # Separate handles keep the reader's position from moving the writer's.
     with open(output.name, "rb") as buffered:
         while True:
@@ -98,6 +103,7 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
             time.sleep(0.1)
     with open(checked.name, "rb") as contract_output:
         contract.wait()
+        name_ran("tests/gate_contract.py")
         shutil.copyfileobj(contract_output, sys.stdout.buffer)
         sys.stdout.buffer.flush()
 # every_file.py named its own failed files before it ended. smoke.sh's exit alone says it is red,
