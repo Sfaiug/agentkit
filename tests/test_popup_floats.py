@@ -234,7 +234,7 @@ def popup_flags(popup):
 class FakeTmux:
     """A throwaway HOME whose tmux is the fake, agentkit's tmux.conf written into it."""
 
-    def __init__(self, case, version="tmux 3.5a", shim=False):
+    def __init__(self, case, version="tmux 3.5a", shim=False, relative_path=False):
         """`shim`: a seat's PATH, ak's tmux shim ahead of tmux, the shim saying it ran."""
         home = tempfile.TemporaryDirectory(prefix="popup-floats-")
         case.addCleanup(home.cleanup)
@@ -248,7 +248,7 @@ class FakeTmux:
         tmux = self.root / "bin" / "tmux"
         tmux.write_text(FAKE_TMUX)
         tmux.chmod(0o755)
-        path = [str(self.root / "bin"), os.environ.get("PATH", "")]
+        path = ["bin" if relative_path else str(self.root / "bin"), os.environ.get("PATH", "")]
         self.shimmed = self.root / "shimmed"
         if shim:
             folder = self.root / ".agentkit" / "bin"      # `guard.shim_dir` under this HOME
@@ -264,14 +264,21 @@ class FakeTmux:
         self.env = {**os.environ, "HOME": str(self.root), "FAKE_TMUX_VERSION": version,
                     "PATH": os.pathsep.join(path), "STANDIN_TMUX": str(tmux), "STANDIN_DIM": DIM,
                     "FAKE_TMUX_PANE": str(self.pane), "FAKE_TMUX_POPUPS": str(self.log)}
-        with patch.dict(os.environ, self.env), \
-                patch.object(config, "HOME", self.root / ".agentkit"), \
-                patch.object(config, "STATE", self.root / ".agentkit" / "state"), \
-                patch.object(orch, "popup_command",
-                             return_value=shlex.join([sys.executable, str(standin)])):
-            for name in ("RUNS", "WT", "SECRETS", "TMP", "ENV", "WORK"):
-                self.case.enterContext(patch.object(config, name, self.root / name.lower()))
-            self.lines = orch.tmux_conf().read_text().splitlines()
+        was = Path.cwd()
+        if relative_path:
+            os.chdir(self.root)
+        try:
+            with patch.dict(os.environ, self.env), \
+                    patch.object(config, "HOME", self.root / ".agentkit"), \
+                    patch.object(config, "STATE", self.root / ".agentkit" / "state"), \
+                    patch.object(orch, "popup_command",
+                                 return_value=shlex.join([sys.executable, str(standin)])):
+                for name in ("RUNS", "WT", "SECRETS", "TMP", "ENV", "WORK"):
+                    self.case.enterContext(patch.object(config, name, self.root / name.lower()))
+                self.lines = orch.tmux_conf().read_text().splitlines()
+        finally:
+            if relative_path:
+                os.chdir(was)
 
     def branches(self):
         """(phone's, larger screen's) commands the binding runs."""
@@ -286,7 +293,7 @@ class FakeTmux:
     def options(self):
         return json.loads(self.pane.read_text()) if self.pane.exists() else {}
 
-    def start(self, small=False, end="exit"):
+    def start(self, small=False, end="exit", cwd=None):
         """`Ctrl-b m` on a client that is a phone (`small`) or not, as tmux 3.5a runs it: the job
         its `run-shell -b` starts, the pane and the client expanded into it, and where the popup
         will say what it saw.  `end` is how the popup comes down: its menu ending (`exit`), a
@@ -300,7 +307,7 @@ class FakeTmux:
                         lambda m: {"pane_id": PANE, "client_name": CLIENT,
                                    "q:client_termname": self.term,
                                    "client_pid": self.client}.get(m[1], "#"), run[2])
-        job = subprocess.Popen(["sh", "-c", script], start_new_session=True,
+        job = subprocess.Popen(["sh", "-c", script], start_new_session=True, cwd=cwd,
                                stderr=subprocess.DEVNULL,       # as `run-shell` has it
                                env={**self.env, "STANDIN_SAW": str(saw), "STANDIN_END": end})
         self.case.addCleanup(lambda: job.poll() is None and os.killpg(job.pid, signal.SIGKILL))
@@ -316,8 +323,8 @@ class FakeTmux:
         self.case.addCleanup(self._gone, seen["pid"])
         return seen
 
-    def open(self, small=False, end="exit"):
-        job, saw = self.start(small, end)
+    def open(self, small=False, end="exit", cwd=None):
+        job, saw = self.start(small, end, cwd=cwd)
         return job, self.seen(saw)
 
     @staticmethod
@@ -333,8 +340,8 @@ class FakeTmux:
             os.kill(seen["pid"], signal.SIGKILL)
         self.case.assertEqual(job.wait(15), 0)   # nothing for tmux to show over the pane
 
-    def press(self, small=False, end="exit"):
-        job, seen = self.open(small, end)
+    def press(self, small=False, end="exit", cwd=None):
+        job, seen = self.open(small, end, cwd=cwd)
         self.down(job, seen, end)
         return seen
 
@@ -418,6 +425,14 @@ class TheBinding(unittest.TestCase):
         self.assertFalse(tmux.shimmed.exists())
         self.assertNotIn("window-style", "\n".join(tmux.lines))
         self.assertNotIn("display-message", "\n".join(tmux.lines))
+
+    def test_a_tmux_before_floats_found_on_a_relative_path_still_opens_from_elsewhere(self):
+        tmux = FakeTmux(self, version="tmux 3.2a", relative_path=True)
+        tmux.env["STANDIN_DIM"] = ""
+        elsewhere = tmux.root / "elsewhere"
+        elsewhere.mkdir()
+        seen = tmux.press(cwd=elsewhere)
+        self.assertEqual((seen["term"], seen["client"]), (TERM, tmux.client))
 
 
 class ThePaneBehind(unittest.TestCase):

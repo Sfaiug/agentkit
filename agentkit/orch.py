@@ -2239,6 +2239,10 @@ def server_conf():
         # Before FLOATS `display-popup` has no `-e` and expands no formats in its command; a
         # background job reads the client's terminal and process as the key is pressed and hands
         # them only to the popup's command, leaving tmux's and the session's environment untouched.
+        tmux = guard.real("tmux")
+        # Resolve relative PATH entries now: `run-shell` runs from the seat's directory, not here.
+        if os.sep in tmux:
+            tmux = os.path.abspath(tmux)
         quote = ("q=; while :; do case $t in *\"'\"*) q=\"$q${t%%\"'\"*}'\\\\''\"; "
                  "t=${t#*\"'\"};; *) q=$q$t; break;; esac; done; ")
         command = (f'"export {terminal.TERM_ENV}=\'$q\' {terminal.PID_ENV}=\'$i\'; exec "'
@@ -2246,7 +2250,7 @@ def server_conf():
         small, large = (
             "run-shell -b " + tmux_word(
                 "p='#{pane_id}' c='#{client_name}' t=#{q:client_termname} i=#{client_pid}; "
-                + tmux_text(f"{quote}command {shlex.quote(guard.real('tmux'))} {popup} "
+                + tmux_text(f"{quote}command {shlex.quote(tmux)} {popup} "
                             f'-c "$c" -t "$p" {command}; true'))
             for popup in (small, large))
     return ("set -g mouse on\n"
