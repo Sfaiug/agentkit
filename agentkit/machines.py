@@ -29,10 +29,9 @@ KEPT = 3 * DAY      # the checks "always on" is judged on; older ones go
 # What the probe says, each read as its type; an answer missing one is no answer.
 READINGS = {"system": str, "processor": str, "cores": int, "memory_mb": int, "free_mb": int,
             "load": float, "disk_free_mb": int, "battery": int, "power": int}
-# What a probe may add, each read as its type: its host name; and where a Linux kernel keeps them,
-# the running totals of the microseconds some work stood waiting for a processor, for memory and
-# for the disk.
-MAY = {"name": str, "cpu_stall_us": int, "memory_stall_us": int, "io_stall_us": int}
+# What a probe may add, each read as its type: its host name, a Mac's lid, and where a Linux
+# kernel keeps them, the running totals of the microseconds some work stood waiting.
+MAY = {"name": str, "cpu_stall_us": int, "memory_stall_us": int, "io_stall_us": int, "lid_closed": int}
 
 
 class Machine(namedtuple("Machine", "name checks said")):
@@ -65,11 +64,11 @@ class Machine(namedtuple("Machine", "name checks said")):
 
 def helpers():
     """Every machine ak may use but this one, as is one whose last answer named this host: a
-    stand-in that took over as home still lists itself; nor one on battery."""
+    stand-in that took over as home still lists itself; nor one on battery or with a closed lid."""
     record, here = _record(), socket.gethostname()
     said = {name: record.get(name, {}).get("said") or {} for name in _listed()}
     return [name for name, last in said.items()
-            if last.get("name") != here and not on_battery(last)]
+            if last.get("name") != here and not on_battery(last) and not lid_closed(last)]
 
 
 def on_battery(said):
@@ -77,6 +76,11 @@ def on_battery(said):
     check finds it on power, as a Mac's helper refuses work then and a Linux one's would drain
     it."""
     return bool(said.get("battery") and not said.get("power"))
+
+
+def lid_closed(said):
+    """Whether a Mac's last answer `said` its lid is closed: it takes no work until open."""
+    return bool(said.get("lid_closed"))
 
 
 def itself(cfg):

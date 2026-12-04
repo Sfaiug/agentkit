@@ -34,6 +34,9 @@ if [ "${0##*/}" != mac.sh ]; then
     supply=$(pmset -g batt)
     case $supply in *InternalBattery*) battery=1 ;; esac
     case $supply in *"'Battery Power'"*) power=0 ;; esac
+    lid=0
+    case $(ioreg -r -k AppleClamshellState -d 4 2>/dev/null) in *'"AppleClamshellState" = Yes'*) lid=1 ;; esac
+    echo "lid_closed $lid"
   else
     echo "system $(uname -s)"
     echo "cores $(getconf _NPROCESSORS_ONLN)"
