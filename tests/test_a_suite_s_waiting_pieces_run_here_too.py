@@ -53,17 +53,18 @@ class WaitingPiecesRunHereToo(unittest.TestCase):
                     "there", env)), \
                 patch.object(worker, "boxed", side_effect=lambda *_a, env, **_kw: go(
                     "here", env)), \
-                patch.object(gate._SuiteMeasure, "save", autospec=True) as saved:
-            code, text, killed = gate.run_suite(
+                patch.object(gate._SuiteMeasure, "save", autospec=True) as saved, \
+                gate.gate_turn(None, self.root / "live.log", logs.append, fixture.SUITE, self.repo):
+            code, text, killed = gate.run_suite(    # beneath a list's own turn, as checks run it
                 fixture.SUITE, 30, cwd=self.repo, activity=self.root / "live.log",
                 output=io.BytesIO(), log=logs.append)
+            self.assertEqual([hold.released for hold in self.holds], [True])
         self.assertEqual((code, killed), (0, False), text)
         shards = [f"{k}/{2 * VMS}" for k in range(1, 2 * VMS + 1)]
         self.assertEqual(sorted(shard for _, shard, _ in ran), shards)
         here = sorted(set(shards) - set(held))
         self.assertEqual(sorted((shard, heavy) for place, shard, heavy in ran if place == "here"),
                          [(shard, "1") for shard in here])
-        self.assertEqual([hold.released for hold in self.holds], [True])
         self.assertIsNone(gate._GATE_HELD.hold)
         for shard in here:
             self.assertIn(f"AK_SHARD={shard} runs here: every place on the suite helper is taken",

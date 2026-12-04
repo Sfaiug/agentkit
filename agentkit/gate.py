@@ -974,7 +974,8 @@ class _Pieces:
         return [index for index in self.waiting if there not in self.lost.get(index, ())]
 
     def next(self, ended, there):
-        """(the next piece, its turn here or True), or None once none may come for this place."""
+        """(the next piece, its turn here or True, whether a place here took it while each
+        place there was taken), or None once none may come for this place."""
         while True:
             with self.cond:
                 while (not there and not self.mine(there) and (self.waiting or self.out)
@@ -992,9 +993,10 @@ class _Pieces:
                 if mine:
                     self.waiting.remove(mine[0])
                     self.out += 1
+                    full = not there and self.there > 0
             if mine:
                 self.spare()    # it may have been the last to start
-                return mine[0], turn
+                return mine[0], turn, full
             self.give(turn)
 
     def give(self, turn):
@@ -1299,11 +1301,13 @@ def whole_checks_that_fit(command=None):
 
 
 def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None,
-                       elsewhere=None):
+                       elsewhere=None, until=None):
     """Hold host-wide heavy-suite turns.
 
     While it waits it asks `elsewhere()` each poll, before it looks for a turn here; once that
-    answers, it stops waiting and holds none.
+    answers, it stops waiting and holds none.  `until(seconds)` waits out each poll in place of
+    a sleep, ending it early, and is asked after each look: once it answers, the wait ends
+    holding none, what that look took given back.
     """
     record = context if context is not None else (run_record.read_state(run_dir) or {}
                                                 if run_dir else {})
@@ -1379,7 +1383,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 return candidates, new_limit, held
         place = me_since
         slot, limit, held = admit()
-        if not limit:
+        if not limit or until and until(0):
             files.close()
             return None
         if not slot or _gate_waiter_before(repo, self_id, me_since, is_landing, line, False):
@@ -1399,7 +1403,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                 while True:
                     log_path.write_text(said + "\n")
                     run_record.stop_check(run_dir)
-                    time.sleep(GATE_POLL)
+                    if (until or time.sleep)(GATE_POLL):
+                        turnless = True
+                        break
                     if is_landing and not _still_landing(context):
                         # Its members left the line: this check waits as a round check now.
                         is_landing, line, waited_since = False, False, time.time()
@@ -1415,7 +1421,7 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
                         turnless = True
                         break
                     slot, limit, held = admit()
-                    if not limit:
+                    if not limit or until and until(0):
                         turnless = True
                         break
                     said = f"waiting for a heavy suite turn · {held} running · {max(0, limit - held)} more fit"
@@ -1505,7 +1511,8 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
     A home config this cannot read -- it is read here, mid-run, so one hand-edit
     typo would fail the next suite of every running run -- means a derived count,
     and a log line naming the problem.
-    A check running while this thread already holds a turn takes no second one.
+    A check running while this thread already holds a turn takes no second one, and one running
+    beneath a list's own gate_turn gives back at its end a turn it took on its way.
     A command naming AK_SHARD gets as many places as the derived limit fits, using its
     repository's measured cost when available: it takes one turn free now, then the others free
     now and those freed later while it ranks first, one for each piece waiting for one, each
@@ -1514,9 +1521,14 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
     A suite the helper has room for (`helper.start`) takes no turn here; one that waits asks it
     again each poll, and goes there once it has room.
     """
-    if (getattr(_GATE_HELD, "hold", None) is not None or getattr(_GATE_HELD, "away", None)
-            or getattr(_GATE_HELD, "here", None)):
-        yield
+    held = getattr(_GATE_HELD, "hold", None)
+    if held is not None or getattr(_GATE_HELD, "away", None) or getattr(_GATE_HELD, "here", None):
+        try:
+            yield
+        finally:
+            if held is None and getattr(_GATE_HELD, "hold", None) is not None:
+                taken, _GATE_HELD.hold = _GATE_HELD.hold, None
+                taken.release()
         return
     _GATE_HELD.away, _GATE_HELD.here, elsewhere = None, None, None
     record = ExitStack()
@@ -1539,8 +1551,8 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
                     return _GATE_HELD.away
             if _GATE_HELD.here and log is not None:
                 log(f"suite runs here: {_GATE_HELD.here}")
-        _GATE_HELD.home = lambda elsewhere, path=log_path: _acquire_gate_turn(
-            run_dir, path, log, command, cwd, context=context, elsewhere=elsewhere)
+        _GATE_HELD.home = lambda path=log_path, **kw: _acquire_gate_turn(
+            run_dir, path, log, command, cwd, context=context, **kw)
         # A suite gone to a helper takes no turn here: those are for what cannot leave this host.
         _GATE_HELD.hold = None if _GATE_HELD.away else _acquire_gate_turn(
             run_dir, log_path, log, command, cwd, context=context, elsewhere=elsewhere)
@@ -2167,11 +2179,12 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 return run_record.stop_check(run_dir) or cancel.is_set() or (
                     time.monotonic() >= deadline)
 
-            def attempt(shard, only=None, first=False, there=None, turn=None):
+            def attempt(shard, only=None, first=False, there=None, turn=None, why=None):
                 """The piece of `shard`, or with `only` just those of its tests, as one share,
-                on the helper's `there` or on this host's `turn` (one taken when None);
-                a `first` go stopped for silence goes again, and any go silence stops names as
-                its failed tests what it had not ended (`unfinished`)."""
+                on the helper's `there` or on this host's `turn` (one taken when None), here for
+                `why` where its place gave one; a `first` go stopped for silence goes again, and
+                any go silence stops names as its failed tests what it had not ended
+                (`unfinished`)."""
                 run_record.stop_check(run_dir)
                 piece = files.enter_context(tempfile.NamedTemporaryFile(
                     dir=activity.parent, prefix=f"{activity.stem}-piece-", suffix=".log"))
@@ -2233,10 +2246,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     cancel.set()
                     return worker.TIMEOUT, piece, True, []
                 if log is not None:
-                    reason = home_reasons.get(shard) or (
-                        "command is not sent to the suite helper (piece retry)" if not first
-                        else "every place on the suite helper is taken" if pieces_left.there
-                        else home_reason)
+                    reason = home_reasons.get(shard) or why or (home_reason if first else
+                        "command is not sent to the suite helper (piece retry)")
                     with writing:
                         log(f"AK_SHARD={label} on {there.alias}" if there else
                             f"AK_SHARD={label} runs here: {reason}")
@@ -2294,7 +2305,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
 
                 def place():
                     while (taken := left.next(over, None)) is not None:
-                        index, turn = taken
+                        index, turn, _ = taken
                         try:
                             results[index] = attempt(f"{index + 1}/{count}", turn=turn)
                         finally:    # one that raised too, or a sibling waits for it
@@ -2314,17 +2325,18 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
                 as they free; while one waits, the helper is asked again each GATE_POLL, also
                 while the suite runs VMs there, which its probe counts, and those it gives take
-                the waiting pieces.  With none here, one that waited a poll for a place there
-                waits for a turn here too, as any suite does, for as long as one waits; held,
-                it gives the suite a place here for each piece."""
+                the waiting pieces.  With none here, each time a piece has waited a poll for a
+                place the suite waits for a turn here too, as any suite does, for as long as one
+                waits; held, it gives the suite a place here for each piece."""
                 nonlocal hold, env
                 pieces_left.hold, futures = hold, []
 
                 def place(there=None):    # a VM there ends with the piece it gives back
                     back = False
                     while not back and (taken := pieces_left.next(over, there)) is not None:
-                        (index, turn), shard = taken, f"{taken[0] + 1}/{count}"
-                        result = attempt(shard, first=True, there=there, turn=turn)
+                        (index, turn, full), shard = taken, f"{taken[0] + 1}/{count}"
+                        result = attempt(shard, first=True, there=there, turn=turn,
+                                         why=full and "every place on the suite helper is taken")
                         code = result[0]
                         back = there and code in (*helper.GONE, helper.FULL) and not result[2]
                         pieces_left.done(index, back and code, turn, there)
@@ -2346,8 +2358,19 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
                         here or pieces_left.there)
 
-                def unwaited():
-                    return ended() or not pieces_left.waiting
+                def until(seconds):    # a turn here is wanted while a piece waits
+                    with pieces_left.cond:
+                        return pieces_left.cond.wait_for(
+                            lambda: ended() or not pieces_left.waiting, seconds)
+
+                def waited():    # True once a piece waited a poll, False once none may come
+                    with pieces_left.cond:
+                        while not ended():
+                            if not until(GATE_POLL):
+                                return True
+                            pieces_left.cond.wait_for(
+                                lambda: ended() or pieces_left.waiting, GATE_POLL)
+                    return False
 
                 def ask():
                     asked = time.monotonic()    # as the suite went
@@ -2398,13 +2421,10 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         run_there(away)
                     futures.append(pool.submit(ask))
                     try:
-                        if not (here or hold or pieces_left.defer):
-                            with pieces_left.cond:
-                                pieces_left.cond.wait_for(unwaited, GATE_POLL)
+                        while not (here or hold or pieces_left.defer) and waited():
                             # Pieces there write the gate log meanwhile: the wait leaves it be.
-                            if not unwaited():
-                                hold = _GATE_HELD.hold = _GATE_HELD.home(unwaited,
-                                                                         Path(os.devnull))
+                            hold = _GATE_HELD.hold = _GATE_HELD.home(Path(os.devnull),
+                                                                     until=until)
                             if hold:    # a turn joining mid-pass (`_GateHold.uneven`)
                                 hold.uneven, pieces_left.hold, env, here = (
                                     True, hold, suite_env(), count)
@@ -2449,7 +2469,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 nonlocal hold, deadline, env
                 joined[0] = None
                 began = time.monotonic()
-                hold = _GATE_HELD.hold = _GATE_HELD.home(elsewhere)
+                hold = _GATE_HELD.hold = _GATE_HELD.home(elsewhere=elsewhere)
                 queued = time.monotonic() - began
                 deadline += queued
                 if on_wait is not None:
