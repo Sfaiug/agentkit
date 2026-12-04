@@ -4559,12 +4559,22 @@ def role_refusal(cfg, selected, providers):
 
 
 def role_texts(selected, name, marks):
-    """The orch, exec and review marks of one model's row.  With no executor marked every exec
+    """The orch, exec and review marks of one model's row, of `marks`: pick-one on and off, any
+    on and off, then continue with.  With no executor marked every exec
     mark is open, the orchestrator's too: drawn filled it would read as the orchestrator marked
-    to launch tasks to itself (the owner, 25 Nov 2026)."""
-    return (marks[0] if name == selected["orchestrator"] else marks[1],
-            marks[2] if name in selected["workers"] else marks[3],
-            marks[2] if name in selected.get("reviewers", selected["workers"]) else marks[3])
+    to launch tasks to itself (the owner, 25 Nov 2026).
+    A model a role's `continue_with` list names and its marks do not reads continue with, what
+    that role moves to once its marks are out of usage (watch._continue_with); one both name
+    reads main, decided here so no save has to keep the two apart.  The owner (1 Dec 2026): "be
+    an option to say, hey I want the following main models, but if out of usage, then continue
+    with the following model/s", "visually understandable": every cell always shows which."""
+    table = selected.get("continue_with") or {}
+
+    def text(role, group, on, off):
+        return on if name in group else marks[4] if name in table.get(role, ()) else off
+    return (text("orchestrator", [selected["orchestrator"]], *marks[:2]),
+            text("workers", selected["workers"], *marks[2:4]),
+            text("reviewers", selected.get("reviewers", selected["workers"]), *marks[2:4]))
 
 
 def role_groups(cfg, selected, providers, **groups):
