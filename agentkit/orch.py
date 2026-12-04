@@ -4826,7 +4826,9 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
             taken = []
             try:
                 taken = take_move(cfg, name, model, effort, chosen, refused)
-                watch.owe_line(name, None, *lines)
+                # The wait ends in the lines' write: a wait left beside them is a turn
+                # account recovery would continue again.
+                watch.owe_line(name, None, *lines, usage_wait=None)
             except Withdrawn:
                 raise       # nothing written, so nothing to put back
             except (config.Error, OSError):
@@ -4834,7 +4836,6 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
                     effort_back(cfg, name, model, *taken)
                 config.update_session(name, **{key: record.get(key) for key in chosen})
                 raise
-            watch.seat_write(name, usage_wait=None)
     except Withdrawn as exc:
         return str(exc)
     except (config.Error, OSError) as exc:

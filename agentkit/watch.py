@@ -5668,11 +5668,12 @@ def revive(name, line, log, cfg=None, *, prepare):
     return None
 
 
-def owe_line(name, was, *owed):
+def owe_line(name, was, *owed, **fields):
     """The line owed to that seat as read, `was`, becomes the lines `owed`, in one write: added
     where `was` is None, a move's (`switch`) ahead of all but those begun or of an earlier move,
     and gone where none is given; nothing where `was` is owed no more.  Each added takes an id,
     so a teller late to retire the line it told never retires a later one with the same text.
+    `fields` go into the seat's record in that same write, so both land or neither does.
     Under the seat's send lock, which a rename takes too: written where the seat's record is."""
     with notify.session_lock(name) as held, seat_lock(held):
         data = seat_read(held)
@@ -5686,7 +5687,7 @@ def owe_line(name, was, *owed):
         elif was in lines:
             at = lines.index(was)
             lines[at:at + 1] = owed
-        _seat_put(held, data, {"owed_lines": lines or None})
+        _seat_put(held, data, {**fields, "owed_lines": lines or None})
 
 
 def tell_owed(name, log, cfg=None):
