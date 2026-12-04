@@ -461,12 +461,25 @@ def _same_uid(conn):
     receives the environment or supplies bytes to unpickle."""
     import socket
     import struct
-    if hasattr(socket, "SO_PEERCRED"):
-        _, uid, _ = struct.unpack("iII", conn.getsockopt(
-            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")))
-        return uid == os.geteuid()
-    if hasattr(conn, "getpeereid"):
-        return conn.getpeereid()[0] == os.geteuid()
+    try:
+        if hasattr(socket, "SO_PEERCRED"):
+            _, uid, _ = struct.unpack("iII", conn.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")))
+            return uid == os.geteuid()
+        if hasattr(socket, "LOCAL_PEERCRED"):
+            # Darwin/BSD struct xucred: cr_version (0), cr_uid, cr_ngroups, pad, cr_groups[16]
+            version, uid = struct.unpack_from("II", conn.getsockopt(
+                getattr(socket, "SOL_LOCAL", 0), socket.LOCAL_PEERCRED,
+                struct.calcsize("IIh2x16I")))
+            return version == 0 and uid == os.geteuid()
+        if sys.platform == "darwin":
+            import ctypes
+            uid, gid = ctypes.c_uint(), ctypes.c_uint()
+            if ctypes.CDLL(None).getpeereid(
+                    conn.fileno(), ctypes.byref(uid), ctypes.byref(gid)) == 0:
+                return uid.value == os.geteuid()
+    except (OSError, AttributeError, struct.error):
+        return False
     return False
 
 

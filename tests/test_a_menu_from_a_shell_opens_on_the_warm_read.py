@@ -6,6 +6,8 @@ a foreign peer, or after a popup's own fallback, it reads first.
 """
 
 import _socket
+from contextlib import ExitStack
+import ctypes
 import fcntl
 import os
 from pathlib import Path
@@ -55,12 +57,12 @@ class PeerDouble:
     def connect(self, _address):
         pass
 
-    def getsockopt(self, level, option, _size):
-        assert (level, option) == (socket.SOL_SOCKET, socket.SO_PEERCRED)
-        return struct.pack("iII", 1, self.uid, os.getegid())
-
-    def getpeereid(self):
-        return self.uid, os.getegid()
+    def getsockopt(self, level, option, size):
+        if hasattr(socket, "SO_PEERCRED") and (level, option) == (socket.SOL_SOCKET, socket.SO_PEERCRED):
+            return struct.pack("iII", 1, self.uid, os.getegid())[:size]
+        if (level, option) == (getattr(socket, "SOL_LOCAL", 0), getattr(socket, "LOCAL_PEERCRED", 1)):
+            return struct.pack("IIh2x16I", 0, self.uid, 1, os.getegid(), *([0] * 15))[:size]
+        raise AssertionError(f"unexpected getsockopt({level}, {option}, {size})")
 
     def sendmsg(self, buffers, _ancillary):
         self.sent.append(buffers[0])
@@ -225,6 +227,34 @@ class ShellWarmRead(Sandbox):
         self.assertEqual(ended.exception.code, 0)
         self.assertEqual(len(waits), 1)
         self.assertNotIn(warm.COLD, os.environ)
+
+    def test_darwin_peer_uid_check_accepts_same_user_and_refuses_foreign_user(self):
+        # Darwin CPython exposes LOCAL_PEERCRED or native getpeereid, never SO_PEERCRED.
+        for with_local_peercred in (True, False):
+            for uid, expected in ((os.geteuid(), True), (os.geteuid() + 1, False)):
+                with self.subTest(local_peercred=with_local_peercred, same_uid=expected), \
+                        ExitStack() as stack:
+                    peer = PeerDouble(uid)
+                    peer.fileno = lambda: 3
+
+                    def fake_getpeereid(_fd, out_uid, out_gid):
+                        ctypes.cast(out_uid, ctypes.POINTER(ctypes.c_uint))[0] = uid
+                        ctypes.cast(out_gid, ctypes.POINTER(ctypes.c_uint))[0] = os.getegid()
+                        return 0
+
+                    saved = {k: getattr(socket, k) for k in ("SO_PEERCRED", "LOCAL_PEERCRED")
+                             if hasattr(socket, k)}
+                    stack.enter_context(patch.dict(vars(socket), saved))
+                    if hasattr(socket, "SO_PEERCRED"):
+                        del socket.SO_PEERCRED
+                    if with_local_peercred:
+                        socket.LOCAL_PEERCRED = 1
+                    elif hasattr(socket, "LOCAL_PEERCRED"):
+                        del socket.LOCAL_PEERCRED
+                    stack.enter_context(patch.object(sys, "platform", "darwin"))
+                    stack.enter_context(patch.object(
+                        ctypes.CDLL, "getpeereid", side_effect=fake_getpeereid, create=True))
+                    self.assertIs(warm._same_uid(peer), expected)
 
     def test_a_searchable_only_cwd_under_a_long_home_still_gets_the_warm_read(self):
         long_home = self.root / ("long-" * 24)
