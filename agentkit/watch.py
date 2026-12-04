@@ -5810,17 +5810,18 @@ def move_behind(name):
         pass
 
 
-def seat_subscription(cfg, provider, name):
-    """The subscription of that provider the seat is on, or None where it lists none."""
+def seat_subscription(cfg, provider, record):
+    """The subscription of that provider the seat of that record is on, or None where it lists
+    none."""
     if not config.accounts(cfg, provider):
         return None
-    return (config.session_records().get(name) or {}).get("account") or config.DEFAULT_ACCOUNT
+    return record.get("account") or config.DEFAULT_ACCOUNT
 
 
 def window_ends(cfg, provider, name):
     """When the spent window of the subscription that seat is on resets, or None when nothing
     says it is spent.  Its own: another subscription's room or deadline says nothing of it."""
-    account = seat_subscription(cfg, provider, name)
+    account = seat_subscription(cfg, provider, config.session_records().get(name) or {})
     try:
         prov = usage.collect(cfg).get(provider) or {}
     except config.Error:
@@ -6584,27 +6585,27 @@ def continue_with(cfg, name, waiting, log):
     but if out of usage, then continue with the following model/s"."""
     def marks_of(data):     # where that record moves now: off its main, or back to it
         held = (data.get("continue_with") or {}).get("orchestrator") or ()
-        moved = _stamp(data.get("auto_moved_at"))
-        if time.time() - (moved or 0) < usage.DRY_FOR:
-            return ()
         if waiting:
             return held
         # The owner, 3 Dec 2026: "when the main model comes back, then the system should switch
-        # automatically back from the fallback model": only off a model a move off took it to.
-        main = moved and data.get("orchestrator") in held and data.get("back_to")
-        return [main] if main else []
+        # automatically back from the fallback model": only off a model a move off took it to,
+        # DRY_FOR after, which `refused` judges again (a compare, as a stamp may be any int)
+        main, moved = data.get("back_to"), _stamp(data.get("auto_moved_at"))
+        return [main] if (main and data.get("orchestrator") in held and moved is not None
+                          and moved <= time.time() - usage.DRY_FOR) else []
 
     try:
         record = config.load_session(cfg, name, required=False) or {}
         left, back_to, marks = record.get("orchestrator"), record.get("back_to"), marks_of(record)
         # a deferred wait has usage back: only text in its field holds it
-        if not marks or (waiting or {}).get("field_deferred"):
+        if (not marks or (waiting or {}).get("field_deferred")
+                or (_stamp(record.get("auto_moved_at")) or 0) > time.time() - usage.DRY_FOR):
             return False
         provider = config.model(cfg, left)["provider"]
         prov = usage.collect(cfg).get(provider) or {}
     except (config.Error, OSError):
         return False    # a record or model that cannot be read moves nowhere
-    account = seat_subscription(cfg, provider, name)
+    account = seat_subscription(cfg, provider, record)     # the login `refused` holds it to
     reading = prov if account is None else (prov.get("accounts") or {}).get(account, {})
     if not (waiting or reading.get("meters")):
         return False    # a move back gives up a model that runs: only on a reading of its main
