@@ -2330,7 +2330,14 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 nonlocal hold, env
                 pieces_left.hold, futures = hold, []
 
-                def place(there=None):    # a VM there ends with the piece it gives back
+                def place(there=None):    # a raise stops its siblings, else awaited before it
+                    try:
+                        serve(there)
+                    except BaseException:
+                        cancel.set()
+                        raise
+
+                def serve(there):    # a VM there ends with the piece it gives back
                     back = False
                     while not back and (taken := pieces_left.next(over, there)) is not None:
                         (index, turn, full), shard = taken, f"{taken[0] + 1}/{count}"
@@ -2353,10 +2360,9 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                             log(f"the suite helper {there.alias} lost AK_SHARD={shard}; it runs "
                                 "again on the first machine with room, this one included")
 
-                def ended():    # none waits or runs, no place is left to take one, or one raised
+                def ended():    # no piece waits or runs, or no place is left to take one
                     return over() or not (pieces_left.waiting or pieces_left.out) or not (
-                        here or pieces_left.there) or any(
-                            future.done() and future.exception() for future in futures)
+                        here or pieces_left.there)
 
                 def until(seconds):    # a turn here is wanted while a piece waits
                     with pieces_left.cond:
@@ -2434,6 +2440,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                                 files.callback(let_go)
                                 hold.uneven, pieces_left.hold, env, here = (
                                     True, hold, suite_env(), count)
+                                pieces_left.spare()    # its last may have started there meanwhile
                                 futures.extend(pool.submit(place) for _ in range(here))
                         for future in futures:
                             future.result()
