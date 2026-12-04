@@ -91,9 +91,15 @@ def read_state(run_dir, shared=False):
 
 
 def saved(run_dir):
-    """`read_state(run_dir)`; in a pass, as its first ask on this thread found it (`look`), so
-    only read: a listing and the history beside it open each record once."""
-    return look.once(("run record", Path(run_dir)), lambda: read_state(Path(run_dir)))
+    """`read_state(run_dir)`; in a pass, as its first ask on this thread found it (`look`) or
+    as this thread last wrote it (`_write_state`), so only read: a listing and the history
+    beside it open each record once."""
+    return look.once(_seen(run_dir), lambda: read_state(Path(run_dir)))
+
+
+def _seen(run_dir):
+    """What a pass keeps a run's record under (`saved`)."""
+    return "run record", Path(run_dir)
 
 
 # The numbers a run's record held when records began to keep them (`run.prepare`).
@@ -283,6 +289,7 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
         tmp = run_dir / temp
         tmp.write_text(json.dumps(state, indent=2))
         tmp.replace(run_dir / "run.json")
+        look.forget(_seen(run_dir))     # `saved` in this pass reads what was written
     if since is not None and "line_since" not in state:
         history.add_wait(state.get("run_id"), "merge", now - since)
     waits = [wait if isinstance(wait := saved.get("waiting_on"), dict) else {}
