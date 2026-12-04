@@ -59,8 +59,8 @@ class MachinesOnC(unittest.TestCase):
         self.route = home.write(".agentkit/state/google-cloud-ssh-config",
                                 f"Host acme-rental\n  # until {int(self.at + DAY)}\n")
 
-    def write_config(self, *, turns=True):
-        return akconfig.write(self.home, ["fable"], settings={"turns_on_machines": turns},
+    def write_config(self):
+        return akconfig.write(self.home, ["fable"],
                               extra="[machines.acme-mac]\n[machines.acme-linux]\n"
                                     '[google_cloud]\nactive = true\nwork = "all"\n')
 
@@ -164,12 +164,6 @@ class MachinesOnC(unittest.TestCase):
         self.assertTrue(cropped)
         self.assertEqual(pressed, [])
 
-    def test_turns_off_the_other_machines_take_tests_alone(self):
-        self.write_config(turns=False)
-        self.page("acme-linux ○ runs ● tests new · 16 cores · 32 GB · 50% busy · 10 of 32 GB used",
-                  "this one ● runs ● tests home")
-        self.leave()
-
     def test_a_save_before_the_first_probe_leaves_defaults_to_the_probe(self):
         for system, head in (("macOS", "○ runs ● tests sometimes on"),
                              ("Linux", "● runs ● tests new")):
@@ -177,14 +171,14 @@ class MachinesOnC(unittest.TestCase):
                 self.write_config()
                 self.readings.unlink(missing_ok=True)
                 self.page()
-                # a save of another machine's marks writes the switch's into each machine's
+                # a save of another machine's marks writes none of this one's
                 self.term.keys("Down", "Down", "Enter")
                 self.term.wait("builds and reviews")
                 self.term.keys("Space")
-                self.term.wait("○ off")
+                self.term.wait(lambda screen: "builds and reviews ● on" in " ".join(screen.split()))
                 cfg = akconfig.read(self.home)
-                self.assertEqual(cfg["machines"]["acme-mac"]["work"], ["turns", "tests"])
-                self.assertEqual(cfg["machines"]["acme-linux"]["work"], ["tests"])
+                self.assertEqual(cfg["machines"]["acme-mac"], {})
+                self.assertEqual(cfg["machines"]["acme-linux"]["work"], ["turns", "tests"])
                 # a table nothing reads is kept as it was
                 self.assertEqual(cfg["google_cloud"], {"active": True, "work": "all"})
                 self.term.keys("Escape")
@@ -229,7 +223,7 @@ class MachinesOnC(unittest.TestCase):
             "acme-mac": silent})
         screen = self.page(
             f"acme-mac ○ runs ● tests sometimes on · 4 cores · 8 GB · not answering since {minute(self.at)}",
-            "acme-linux ● runs ● tests new · never answered", width=40)
+            "acme-linux ○ runs ● tests new · never answered", width=40)
         self.assertTrue(all(len(line) <= 40 for line in screen.splitlines()))
         self.leave()
 

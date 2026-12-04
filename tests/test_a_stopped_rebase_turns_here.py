@@ -49,7 +49,7 @@ class AStoppedRebaseTurnsHere(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(config, "_read_toml", return_value={
-            "turns_on_machines": True, "machines": {"acme-box": {}}}))
+            "machines": {"acme-box": {"work": ["turns", "tests"]}}}))
         stack.enter_context(patch.object(config, "manifest", return_value={
             "worker": {"sessions": ["~/.acme/{id}*"]}}))
         stack.enter_context(patch.object(machine_turn, "_program",

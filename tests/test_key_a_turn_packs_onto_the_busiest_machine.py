@@ -32,14 +32,14 @@ os.execve("/bin/bash", ["bash", "-c", sys.argv[-1].replace("/sys/class/power_sup
 class ATurnPacksOntoTheBusiestMachine(unittest.TestCase):
     def placed(self, cpus):
         """{machine: (turns, other containers)} after a task's run on the machines of `cpus`,
-        {name: CPUs}, each named under `[machines]`."""
+        {name: CPUs}, each marked under `[machines]` for turns and tests."""
         home = Home()
         self.addCleanup(home.close)
         rig = Rig(home, "widgets", files={"AGENTS.md": "---\nhealth: none\ntests: true\n---\n# widgets\n",
                                           "tools/helper/Containerfile": "FROM acme\n"})
         GitHub(home).grant(rig.slug, "WRITE")
-        akconfig.write(home, ["opus", "astra"], settings={"turns_on_machines": True},
-                       extra="".join(f"[machines.{name}]\n" for name in cpus))
+        akconfig.write(home, ["opus", "astra"], extra="".join(
+            f'[machines.{name}]\nwork = ["turns", "tests"]\n' for name in cpus))
         fakeadapter.install(home, claude={"sh": "echo x >x.txt", "final": "## Summary\nedited",
                                           "hand_in": [["done"]]}, codex="pass")
         for harness, version in HARNESSES:

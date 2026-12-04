@@ -1,5 +1,5 @@
-"""A model turn runs on a machine with room once config.toml says `turns_on_machines = true` and
-this host has none, its results back here when it ends; with the switch off or no room there, it
+"""A model turn runs on a machine with room once its `work` in config.toml takes turns and this
+host has none, its results back here when it ends; with the machine unmarked or no room there, it
 runs here.
 
 Black-box, on the machine of tests/fixtures/akmachine.py, which has both harnesses' programs at
@@ -29,7 +29,7 @@ REVIEW = {"sh": WHERE, "final": "Handed in.", "hand_in": [["done"]]}
 
 
 class ATurnRunsOnAMachine(unittest.TestCase):
-    def run_task(self, switch, cpus, held=None):
+    def run_task(self, marked, cpus, held=None):
         """Where the task's turns and its commit ran, and the turn containers the machine ran.
         `held`: the CPUs a suite just admitted there holds."""
         home = Home()
@@ -39,7 +39,8 @@ class ATurnRunsOnAMachine(unittest.TestCase):
             "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
         GitHub(home).grant(rig.slug, "WRITE")
         akconfig.write(home, ["opus", "astra"],
-                       settings={"suite_helper": "acme-linux", "turns_on_machines": switch})
+                       settings={"suite_helper": "acme-linux"},
+                       extra='[machines.acme-linux]\nwork = ["turns", "tests"]\n' if marked else "")
         fakeadapter.install(home, claude=EXECUTE, codex=REVIEW)
         machine = akmachine.install(home)
         for harness, version in (("claude", "1.2.3"), ("codex", "4.5.6")):
@@ -73,10 +74,10 @@ class ATurnRunsOnAMachine(unittest.TestCase):
     def test_a_machine_with_only_a_turn_s_room_left_takes_the_turns(self):
         self.assertEqual(self.run_task(True, 5, held=8), (["docker"] * 2, "docker", 2))
 
-    def test_with_the_switch_off_or_no_room_the_turns_run_here(self):
-        for switch, cpus in ((False, 2), (True, 1)):
-            with self.subTest(turns_on_machines=switch, cpus=cpus):
-                self.assertEqual(self.run_task(switch, cpus), (["here"] * 2, "here", 0))
+    def test_with_the_machine_unmarked_or_no_room_the_turns_run_here(self):
+        for marked, cpus in ((False, 2), (True, 1)):
+            with self.subTest(marked=marked, cpus=cpus):
+                self.assertEqual(self.run_task(marked, cpus), (["here"] * 2, "here", 0))
 
 
 if __name__ == "__main__":

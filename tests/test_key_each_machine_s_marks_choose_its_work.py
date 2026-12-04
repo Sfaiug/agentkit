@@ -29,9 +29,8 @@ class EachMachinesMarks(unittest.TestCase):
             (place / harness).touch(0o755)
         self.write_config()
 
-    def write_config(self, *, turns=True, marks=""):
-        akconfig.write(self.home, ["opus", "astra"],
-                       settings={"turns_on_machines": turns, "suite_helper": "acme-linux"},
+    def write_config(self, marks='work = ["turns", "tests"]\n'):
+        akconfig.write(self.home, ["opus", "astra"], settings={"suite_helper": "acme-linux"},
                        extra=f"[machines.acme-linux]\n{marks}")
 
     def marks(self, *, keys=("Space",)):
@@ -70,7 +69,6 @@ class EachMachinesMarks(unittest.TestCase):
         self.assertIn("acme-linux ○ runs ● tests new · never answered", self.marks())
         cfg = akconfig.read(self.home)
         self.assertEqual(cfg["machines"]["acme-linux"]["work"], ["tests"])
-        self.assertNotIn("turns_on_machines", cfg)
         self.turns("here")
         self.suite(True)
 
@@ -81,17 +79,8 @@ class EachMachinesMarks(unittest.TestCase):
         self.turns("docker")
         self.suite(False)
 
-    def test_the_old_switch_reads_as_before_and_c_replaces_it(self):
-        self.write_config(turns=False)
-        self.turns("here")
-        self.marks(keys=("Space", "Space"))
-        cfg = akconfig.read(self.home)
-        self.assertNotIn("turns_on_machines", cfg)
-        self.assertEqual(cfg["machines"]["acme-linux"]["work"], ["tests"])
-        self.suite(True)
-
     def test_no_marks_leave_both_kinds_here(self):
-        self.write_config(marks="work = []\n")
+        self.write_config("work = []\n")
         self.turns("here")
         self.suite(False)
 

@@ -3,8 +3,7 @@ machine builds, reviews and tests; a laptop, a Mac or one not answered yet tests
 
 Black-box: AK_BIN runs under a terminal in a temporary HOME, with invented machines and their
 recorded answers, the new one's entry null: an entry that is no table is no record of it. `c`
-shows that work without writing it; a written mark still decides, as does the old switch, for a
-machine added while config.toml holds it too.
+shows that work without writing it; a written mark still decides.
 """
 
 from pathlib import Path
@@ -73,24 +72,6 @@ class AMachineJoinsWithTheWorkItCanTake(unittest.TestCase):
         self.write_config('work = ["tests"]\n')
         self.page(f"acme-box ○ runs ● tests new · {USED}")
         self.leave()
-
-    def test_a_machine_added_while_the_old_switch_is_off_is_marked_by_it(self):
-        akconfig.write(self.home, ["fable"], settings={"turns_on_machines": False})
-        self.home.fake("ssh", "#!/bin/sh\ncat <<'EOF'\n"
-                       + "".join(f"{key} {value}\n" for key, value in SAID.items()) + "EOF\n")
-        self.page("+ add a machine")
-        self.term.keys("Down")                # past this one
-        self.term.wait("› + add a machine")
-        self.term.keys("Enter")
-        self.term.wait("its ssh address")
-        self.term.type("acme-box")
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: f"acme-box ○ runs ● tests new · {USED}"
-                       in " ".join(screen.split()))
-        self.leave()
-        cfg = akconfig.read(self.home)
-        self.assertNotIn("turns_on_machines", cfg)
-        self.assertEqual(cfg["machines"]["acme-box"]["work"], ["tests"])
 
 
 if __name__ == "__main__":
