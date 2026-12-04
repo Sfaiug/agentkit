@@ -2236,23 +2236,16 @@ def server_conf():
             for popup in (f"{small} {border} {handed}",
                           f"{large} {border} {handed} -e {terminal.PAD_ENV}={POPUP_PADDING}"))
     else:
-        # Before FLOATS `display-popup` has no `-e` and expands no formats in its command; a
-        # background job reads the client's terminal and process as the key is pressed and hands
+        # Before FLOATS `display-popup` has no `-e` and expands no formats in its command;
+        # `run-shell -C` expands the client's terminal and process inside tmux itself and hands
         # them only to the popup's command, leaving tmux's and the session's environment untouched.
-        tmux = guard.real("tmux")
-        # Anchor relative PATH entries without collapsing `..` across symlinks: `run-shell` runs
-        # from the seat's directory, not here.
-        if os.sep in tmux and not os.path.isabs(tmux):
-            tmux = os.path.join(os.getcwd(), tmux)
-        quote = ("q=; while :; do case $t in *\"'\"*) q=\"$q${t%%\"'\"*}'\\\\''\"; "
-                 "t=${t#*\"'\"};; *) q=$q$t; break;; esac; done; ")
-        command = (f'"export {terminal.TERM_ENV}=\'$q\' {terminal.PID_ENV}=\'$i\'; exec "'
-                   + shlex.quote(popup_command()))
+        # Inside tmux's `'...'`, each `'` in `client_termname` becomes `'\''` for the popup shell.
+        term = "#{s/'/'\"'\"'\\\\'\"''\"'/:client_termname}"
+        command = (f"'export {terminal.TERM_ENV}='\"'\"'{term}'\"'\"' "
+                   f"{terminal.PID_ENV}=#{{client_pid}}; exec '"
+                   + tmux_text(tmux_word(popup_command())))
         small, large = (
-            "run-shell -b " + tmux_word(
-                "p='#{pane_id}' c='#{client_name}' t=#{q:client_termname} i=#{client_pid}; "
-                + tmux_text(f"{quote}command {shlex.quote(tmux)} {popup} "
-                            f'-c "$c" -t "$p" {command}; true'))
+            "run-shell -C " + tmux_word(f"{popup} {command}")
             for popup in (small, large))
     return ("set -g mouse on\n"
             "set -g history-limit 50000\n"
