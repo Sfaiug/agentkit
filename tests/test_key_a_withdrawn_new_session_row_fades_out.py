@@ -1,8 +1,8 @@
 """The new session's row fades out on the ak screen when Esc withdraws it: `n`, its row at rest,
 then Esc: part way through `motion.LEAVES` the row's lines stand in their characters, each in a
 colour between its own and the background, every other row as it was; past it, the screen as it
-was before `n`.  A key sent during the fade is let go, and a `not assigned yet` heading added
-for the row alone fades out with it.
+was before `n`, a seat's line ↓ opened open again.  A key sent during the fade is let go, and a
+`not assigned yet` heading added for the row alone fades out with it.
 
 The owner, 24 Nov 2026: "a removed row fades out and a new one comes up", the sessions list
 first.  Black-box: the program `AK_BIN` names, in a true-colour terminal (tests/fixtures/akterm.py)
@@ -68,10 +68,17 @@ class AWithdrawnNewSessionRowFadesOut(AkScreen, unittest.TestCase):
                     if BORN.fullmatch(plain(line).rstrip()))
         return term, before, at_rest, (born, born + 1)
 
-    def withdraw(self, term):
-        """Esc on the born row, piped, waiting until the fade's first frame is out."""
+    def withdraw(self, term, clicked=None):
+        """Esc on the born row, or with its screen `clicked` a click on its `esc back`, piped,
+        waiting until the fade's first frame is out."""
         self.pipe(term)
-        term.keys("Escape")
+        if clicked is None:
+            term.keys("Escape")
+        else:
+            row, line = next((row, line) for row, line in enumerate(clicked.splitlines(), 1)
+                             if "esc back" in line)
+            at = f"{line.index('esc back') + 1};{row}"
+            term.type(f"\x1b[<0;{at}M\x1b[<0;{at}m")
         term.wait(lambda screen: self.begun() or "esc leave" in screen)
         self.assertTrue(self.begun(), "Esc withdrew the row at once without fading it out")
 
@@ -100,6 +107,28 @@ class AWithdrawnNewSessionRowFadesOut(AkScreen, unittest.TestCase):
         self.shows(term, lambda rows: same_screen(rows, before))
         term.keys("n")              # read after the Escape, had it been kept
         term.wait(ROW_KEYS)
+
+    def line_kept(self, click):
+        """A line ↓ opened before `n` is open again once Esc, or with `click` a click on `esc
+        back`, has the row gone."""
+        term, _ = self.open()
+        term.keys("Down")           # acme highlighted, its line coming up
+        self.at(REST)
+        before = self.shows(term, lambda rows: any(
+            plain(line).startswith("› 1  acme") and "build and review:" in plain(below)
+            for line, below in zip(rows, rows[1:])))
+        term.keys("n")
+        born = term.wait(ROW_KEYS)
+        self.at(REST + 1.0)         # the row at rest
+        self.withdraw(term, born if click else None)
+        self.at(REST + 1.0 + LEAVES + 0.05)
+        self.shows(term, lambda rows: same_screen(rows, before))
+
+    def test_a_line_opened_before_n_is_open_again_once_esc_has_the_row_gone(self):
+        self.line_kept(click=False)
+
+    def test_a_line_opened_before_n_is_open_again_once_a_click_on_esc_back_has_the_row_gone(self):
+        self.line_kept(click=True)
 
     def test_not_assigned_yet_fades_with_the_row_when_it_is_the_only_unfiled_seat(self):
         done = self.home.run("git", "init", "-q", str(self.home.path / "code/acme"))

@@ -1622,9 +1622,10 @@ def under(key, spots):
 
 
 def pointer():
-    """The `point` or click the pointer was read at last; None while a key has the highlight,
-    or before the pointer moved."""
-    return _POINTER
+    """The `point` or click the pointer was read at last; None while a key has the highlight --
+    as after a click on a key-line item, that key's -- or the pointer was last on no row, or
+    before it moved."""
+    return _POINTER if _POINTED.what is not None else None
 
 
 def pointer_spot(spots=None):
