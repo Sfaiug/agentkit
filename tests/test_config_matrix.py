@@ -637,5 +637,34 @@ class Matrix(unittest.TestCase):
                     self.assertEqual(here, next_row)
 
 
+class AsTheRecordStands(unittest.TestCase):
+    """`w` decides on the seat's record as it stands when the key is read: Fable 5.1's mark,
+    drawn off, made main by another window's save as `w` is read, is refused as that mark is,
+    the list as it was (Astra logged out)."""
+
+    def pressed(self, column, since):
+        hook = f"""
+def read_key(*args, read=terminal.read_key, **kwargs):
+    key = read(*args, **kwargs)
+    if key and key.name == "char" and key.char == "w":
+        config.update_session(session, **{since!r})
+    return key
+terminal.read_key = read_key
+with closing("""
+        screen = Screen(self, child=down("astra").replace("with closing(", hook, 1))
+        shown = screen.through(RIGHT * column + b"w")
+        self.assertEqual({key: screen.record()[key] for key in since}, since)
+        self.assertNotIn("continue_with", screen.record())
+        return [line.strip() for line in shown]
+
+    def test_the_orchestrator_made_main_is_refused_unsaid(self):
+        self.assertEqual(self.pressed(0, {"orchestrator": "fable"})[-3:],
+                         ["Version 2816 · 2026-09-29", "", KEYS.strip()])
+
+    def test_a_builder_made_main_taking_off_leaves_no_pair_so_refused(self):
+        self.assertIn("no allowed executor/reviewer pair",
+                      self.pressed(1, {"workers": ["fable", "astra"], "reviewers": ["opus"]}))
+
+
 if __name__ == "__main__":
     unittest.main()
