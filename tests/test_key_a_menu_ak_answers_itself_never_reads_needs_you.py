@@ -22,6 +22,7 @@ ASK_STATE = (
     "name = sys.argv[2]\n"
     "began = watch.seat_read(name)['began']\n"
     "print(json.dumps({\n"
+    "    'late_tick': watch.session_state(name, now=began + 300),\n"
     "    'before': watch.session_state(name, now=began + watch.ANSWER_WAIT - 0.5),\n"
     "    'at_ceiling': watch.session_state(name, now=began + watch.ANSWER_WAIT),\n"
     "    'legacy': watch.session_state(name, now=began, session={'name': name, 'legacy': True}),\n"
@@ -65,6 +66,8 @@ class MenuAkAnswersItself(unittest.TestCase):
         asked = self.home.run(sys.executable, "-c", ASK_STATE, str(ROOT), "acme")
         self.assertEqual(asked.code, 0, asked.err)
         states = json.loads(asked.out)
+        # five minutes on, the tick's pass two minutes late: still ak's to close
+        self.assertEqual(states["late_tick"]["word"], "working")
         self.assertEqual(states["before"]["word"], "working")
         self.assertEqual(states["before"]["reason"], "closing a menu ak answers itself")
         self.assertNotIn("question", states["before"])

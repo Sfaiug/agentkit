@@ -101,7 +101,7 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
             same.show(screen)
             self.assert_working_menu(self.read_at("eta", at, "claude", env), at, "asking.menu")
         self.home.write("adapters/claude.toml", '[[rule]]\nid="working.x"\nstate="working"\nrow="^Other$"\n' + rules)
-        still = self.read_at("eta", 10_900.0, "claude", env)
+        still = self.read_at("eta", 11_000.0, "claude", env)
         self.assertEqual((still["live"]["began"], still["state"]["word"]), (10_600.0, "needs you"))
 
     def test_a_hook_asking_without_an_answerable_rule_reads_needs_you(self):
@@ -110,10 +110,10 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
             with self.subTest(screen):
                 seat.show(screen)
                 self.assert_why("eps", "needs you", "hook  rule: PermissionRequest", False)
-        later = self.record("eps")["began"] + 300.0
+        later = self.record("eps")["began"] + 3600.0
         seat.show("claude-limit-menu-pane.txt")
         found = self.read_at("eps", later)
-        self.assertGreater(300.0, found["wait"])
+        self.assertGreater(3600.0, found["wait"])
         self.assert_working_menu(found, later)
 
 

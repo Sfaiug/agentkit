@@ -88,8 +88,15 @@ SENT_WAIT = 5.0         # how long a typed line gets to show whole in its compos
 SENT_POLL = 0.5         # ... polling the pane this often for its absence
 DISMISS_WAIT = 5.0      # how long a screen a rule's `answer` went to has to leave (`dismiss`): past
                         # it, the screen stands
-ANSWER_WAIT = 180 + DISMISS_WAIT    # cron's three minutes plus DISMISS_WAIT: ceiling a menu ak
-                                    # answers itself reads `working` before reading `needs you`
+# Ceiling a menu ak answers itself reads `working` before it reads `needs you`: two of cron's
+# three minutes plus DISMISS_WAIT, so a tick's pass over the seats that comes late, or one tick
+# skipped, still gets its key in first.  In the tick's log, the 6.3 days to 4 Dec 2026, of 2,999
+# gaps between two such passes 9.8% were longer than one period plus DISMISS_WAIT, 0.4% longer
+# than two periods, the longest 436 s.  Shorter, and a menu ak is about to close reads `needs
+# you`; longer, and one its key cannot close reads `needs you` that much later.  A wait for the
+# tick's own record of its passes was built and refused in five reviews (4 Dec 2026): the word
+# then changed on an event no reader publishes, and each fix opened another race.
+ANSWER_WAIT = 2 * 180 + DISMISS_WAIT
 MOVE_STANDS = 3 * SENT_WAIT     # a move's lines unchanged this long are the tick's: a harness
                         # drew what it asks up to 4 s after the line, at a load of 68 on 18 cores
                         # (11 Nov 2026)
