@@ -234,6 +234,21 @@ class SeatMove(Sandbox):
                                        watch.ACCOUNT_LINE])
         self.assertIsNone(watch.seat_read(SEAT).get("usage_wait"))
 
+    def test_a_move_in_place_that_cannot_end_its_usage_wait_is_not_made(self):
+        # a wait left beside the move's lines is a turn account recovery would continue again
+        wait = {"reason": "anthropic out of usage", "since": NOW - 60, "continue": True}
+        watch.seat_write(SEAT, state="at_prompt", usage_wait=wait)
+        put = watch._seat_put
+
+        def refused(name, data, fields):
+            if "usage_wait" in fields:
+                raise OSError("disk full")
+            return put(name, data, fields)
+        with patch.object(watch, "_seat_put", side_effect=refused):
+            self.assertIn("disk full", self.move("fable"))
+        self.assertEqual((self.record()["orchestrator"], self.owed()), ("opus", []))
+        self.assertEqual(watch.seat_read(SEAT)["usage_wait"], wait)
+
     def test_a_claude_seat_whose_harness_ended_moved_to_another_claude_model_resumes_it(self):
         watch.owe_line(SEAT, None, {"line": "/model claude-sonnet-5-5", "switch": True})
         self.ended = True                 # its pane alone: another window of the seat lives on
