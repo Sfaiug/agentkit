@@ -6542,11 +6542,11 @@ def stand_in_value(age, takes, own=True):
                        *["home goes back to it once it is steady"] * (own and takes == "back")])
 
 
-def machine_hours(name):
+def machine_hours(name, series=None):
     """`name`'s last 24 hours of processors (machines.hours) as 24 marks (`▁`–`█`, 1 or more full,
     `·` with no reading) and what those 24 hours ran short of, or `no readings yet` when none of
     the 24 has one."""
-    series = machines.hours(name, time.time(), 24)
+    series = machines.hours(name, time.time(), 24) if series is None else series
     if not any(hour.processors is not None for hour in series):
         return "no readings yet"
     marks, empty = ("▁▂▃▄▅▆▇█", "·") if terminal.utf8() else ("_,-:=+*#", ".")
@@ -6557,6 +6557,20 @@ def machine_hours(name):
              for what in ("processors", "memory")
              if (n := sum(what in hour.short_of for hour in series))]
     return f"{bars} {' · '.join(short) if short else 'never short'}"
+
+
+def machine_short_first(series):
+    """What `series` (168 hours from machines.hours) ran short of first, over the hours with a reading."""
+    seen = sum(hour.processors is not None for hour in series)
+    if not seen:
+        return "no readings yet"
+    unit = f"{seen} hour{'' if seen == 1 else 's'}"
+    counts = sorted(((w, n) for w in ("processors", "memory")
+                     if (n := sum(w in h.short_of for h in series))), key=lambda x: -x[1])
+    if not counts:
+        return f"nothing in {unit}"
+    (top, n), *rest = counts
+    return " · ".join((f"{top} in {n} of {unit}", *(f"{w} in {k}" for w, k in rest)))
 
 
 def _typical(seconds):
@@ -6608,8 +6622,8 @@ def machine_label(name, names, taken=()):
 
 def config_machines(cfg):
     """Recorded machines; Enter opens each one's cap on runs at once (runs_row) under its work
-    marks (mark_row), the home's over how many sessions it carries at once (carried.value), then
-    its last 24 hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
+    marks (mark_row), its 7-day shortage (machine_short_first), the home's sessions at once
+    (carried.value), its last 24 hours (machine_hours) and last 7 days (machine_work).  Each machine that copies
     this one (standby.copies) is said on the row of the first listed machine but the home whose
     last reading names its host (machine_value), one machine one row, else under them on a row of
     its own; why they cannot be read under the rows.  One whose record says it takes over ends its
@@ -6739,7 +6753,7 @@ def config_machines(cfg):
                         *((words, "dim") for words in said if not held)],
                 ("mark", flip))
 
-    def home_page(sessions, hours, week):
+    def home_page(sessions, short_first, hours, week):
         def page():
             where, held = config.max_runs_at()
             here[:] = where
@@ -6749,11 +6763,12 @@ def config_machines(cfg):
                     mark_row(machines.HERE, "tests", "tests",
                              "run here only when no other machine takes them"),
                     runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
+                    ("short of first", short_first, None),
                     ("sessions at once", sessions, None), ("last 24 hours", hours, None),
                     ("last 7 days", week, None)], ""
         return page
 
-    def work_page(name, hours, week):
+    def work_page(name, short_first, hours, week):
         # the first draw uses the reading `opens` took under `waited`; later draws refresh it
         first = [hours]
 
@@ -6763,6 +6778,7 @@ def config_machines(cfg):
             return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
                     runs_row(("machines", name), cap),
+                    ("short of first", short_first, None),
                     ("last 24 hours", first.pop() if first else machine_hours(name), None),
                     ("last 7 days", week, None), *home_rows(name)], ""
         return page
@@ -6779,9 +6795,9 @@ def config_machines(cfg):
     def opens(name, label):
         def read():
             now = time.time()
-            hours, week = machine_hours(name), machine_work(name, now)
-            return (home_page(carried.value(now), hours, week)
-                    if name == machines.HERE else work_page(name, hours, week))
+            series = machines.hours(name, now, 168)
+            args = machine_short_first(series), machine_hours(name, series[-24:]), machine_work(name, now)
+            return home_page(carried.value(now), *args) if name == machines.HERE else work_page(name, *args)
 
         def open_page(draw):
             # the history and readings read once as the page opens, as `Limits` reads it

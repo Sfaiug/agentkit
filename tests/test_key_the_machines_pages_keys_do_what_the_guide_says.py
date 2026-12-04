@@ -56,7 +56,7 @@ class TheMachinesPagesKeysDoWhatTheGuideSays(unittest.TestCase):
             term.wait(on_list)
 
             # Stand-in's pages (listed and apart): `⏎ pick` and `⏎ take back`.
-            for title, downs in (("acme-box", 5), ("acme-mini", 0)):
+            for title, downs in (("acme-box", 6), ("acme-mini", 0)):
                 term.keys("Down", "Enter")
                 term.wait(lambda s, title=title: f"config · machines · {title}" in s
                           and "make this the home" in s and "esc back" in s)
