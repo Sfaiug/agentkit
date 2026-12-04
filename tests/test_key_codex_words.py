@@ -19,8 +19,8 @@ from fixtures.akseat import Seat
 
 # Each screen is tests/fixtures/codex-<name>-pane.txt, with the rule that reads it.
 NEEDS_YOU = {"dialog": "asking.chooser", "hooks-review": "asking.chooser",
-             "hooks-review-0160": "asking.chooser", "seat-server-turn": "asking.limit",
-             "question-up": "asking.question", "question-up-narrow": "asking.question"}
+             "hooks-review-0160": "asking.chooser", "question-up": "asking.question",
+             "question-up-narrow": "asking.question"}
 WORKING = {"working": "working.interrupt", "approved": "working.interrupt",
            "title-working": "working.interrupt", "title-working-accepted": "working.interrupt",
            "title-working-composed": "working.interrupt"}
@@ -88,6 +88,12 @@ class CodexWords(unittest.TestCase):
     def test_a_seat_at_its_prompt_is_idle_whatever_the_last_turn_said(self):
         # a login error at the prompt included: whether the login lapsed is asked of Codex
         self.assert_reads(AT_PROMPT, "idle")
+
+    def test_a_seat_showing_a_limit_menu_ak_answers_itself_is_working(self):
+        first, reason, _evidence, authority, rule = self.why("seat-server-turn")
+        self.assertEqual((first, reason, authority, rule),
+                         ("acme  working", "closing a menu ak answers itself",
+                          "screen", "asking.limit"))
 
     def test_the_hooks_listing_matches_no_rule_and_is_idle(self):
         self.assert_reads(dict.fromkeys(HOOKS_LISTING, "none"), "idle", authority="default")

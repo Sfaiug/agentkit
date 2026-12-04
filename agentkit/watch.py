@@ -86,7 +86,9 @@ KEY_GAP = 0.5           # text and Enter go separately: a return in the same rea
 SENT_WAIT = 5.0         # how long a typed line gets to show whole in its composer, and to leave it
 SENT_POLL = 0.5         # ... polling the pane this often for its absence
 DISMISS_WAIT = 5.0      # how long a screen a rule's `answer` went to has to leave (`dismiss`): past
-                        # it, it stands, and the look after reads it as it reads any, `needs you`
+                        # it, the screen stands
+ANSWER_WAIT = 180 + DISMISS_WAIT    # cron's three minutes plus DISMISS_WAIT: ceiling a menu ak
+                                    # answers itself reads `working` before reading `needs you`
 MOVE_STANDS = 3 * SENT_WAIT     # a move's lines unchanged this long are the tick's: a harness
                         # drew what it asks up to 4 s after the line, at a load of 68 on 18 cores
                         # (11 Nov 2026)
@@ -2468,7 +2470,8 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     opened = (opened_at if isinstance(opened_at, (int, float))
               and not isinstance(opened_at, bool) else None)
     hooked, event, spoken, when = hook_state(harness, fact)
-    seen, rule, line = screen_state(harness, pane)
+    matched, line = screen_rule(harness, pane)
+    seen, rule = (matched["state"], matched["id"]) if matched else (None, "")
     if hooked == "asking" and seen not in (None, "asking") and authority.get("working") == "hooks":
         hooked, spoken = "working", "its question was answered; the turn that asked it runs on"
     # Esc ends a turn with no Stop, a question's turn too: the dialog goes with it.
@@ -2498,6 +2501,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
             began = now
     return {"state": state, "since": began, "began": began,   # None where nothing knows when
             "authority": source, "rule": why, "evidence": evidence,
+            "answerable": source == "screen" and bool(matched and matched["answer"]),
             # what the hook alone said, kept even where a rule positively overrode it:
             # `session_state` reads it for the one thing the manifest reserves to hooks,
             # and which event said it, so a Stop on background work is not a turn in flight
@@ -2622,7 +2626,7 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
             print(f"WARN cannot read what {name} is doing: {exc}", file=sys.stderr)
         return {"state": "at_prompt", "since": None, "began": None, "hooked": None,
                 "hooked_at": None, "hooked_event": None, "authority": "", "rule": "none",
-                "evidence": str(exc)[:160]}
+                "evidence": str(exc)[:160], "answerable": False}
     # A blank capture is kept only where a hook decided it: it says nothing of the screen, and
     # kept as a screen nothing reads it would put a turn in flight from nothing (`cut_off`) in
     # place of the last one read -- a turn running, or the prompt an Esc left.
@@ -3655,6 +3659,24 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
             and not news_owed(name, mine, bool(found.get("authority")))):
         waiting = None
     if harness and not gone and found.get("state") == "asking":
+        # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
+        # `working` while less than `ANSWER_WAIT` has passed since `began` (legacy seats get no
+        # key and stay `needs you`): past that ceiling any menu still standing is the owner's.
+        # Measured: on a 1.0.92 harness, 30 Nov 2026, in a sealed box with no tick, the
+        # free-limit card read `needs you` at P+0.76 s and ak's key went at P+0.83 s; on a
+        # 2.1.329 harness, 22 Nov 2026, a limit menu drawn after another event's fact read
+        # `needs you` until the tick's pass, three minutes at most.  The owner, 19 Nov 2026:
+        # "seems like a bug in ak, where this shows needs you even through its just asking what
+        # I want to do. Should always pick stop and wait for limit to reset"; of every harness,
+        # 26 Nov 2026: "All should work the same way with ak."  No failure record is kept: one
+        # written by `dismiss` (4 Dec 2026) left paths that kept it stale or erased it (a capture
+        # timing out at the deadline, a menu redrawn in place of another, an older read clearing
+        # a newer record); the reading and the clock alone decide.
+        began = _stamp(found.get("began"))
+        if (found.get("answerable") and not session.get("legacy")
+                and began is not None and at - began < ANSWER_WAIT):
+            return {"word": "working", "reason": "closing a menu ak answers itself",
+                    "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
         return {"word": "needs you", "reason": asked or "waiting for you",
                 "since": found.get("began"), "question": True}
