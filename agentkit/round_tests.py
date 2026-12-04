@@ -27,7 +27,7 @@ import os
 from pathlib import Path
 import time
 
-from . import config, gitcall, history, suite_times
+from . import gitcall, history, suite_times
 
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
 # whose landings were red on fewer tests runs fewer.
@@ -45,8 +45,8 @@ def chosen(lp):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
     of a seat's own PR (`own_pr`) with a checkout of its own (`worktrees.checkout_removable`),
-    never for scratch or another's PR, and for a `--no-worktree` task run only where git reads its
-    target's tree.  A record's `./tests/a.py` is git's `tests/a.py`."""
+    never for scratch or another's PR, and for a `--no-worktree` task run, which leaves out nothing
+    on a target origin has none of.  A record's `./tests/a.py` is git's `tests/a.py`."""
     from . import deliver, gate, land, worktrees    # here, not at the top: they reach roundloop
     own = worktrees.checkout_removable(lp.state)
     if lp.scratch or (lp.state.get("review_pr") and not (lp.state.get("own_pr") and own)):
@@ -59,17 +59,14 @@ def chosen(lp):
     tests = sorted({file for file in (test.partition("::")[0] for test in times)
                     if os.path.normpath(file) in changed})
     reds, piece, _ = history.test_audit(Path(lp.state["repo"]).name, _now() - WINDOW)
-    try:
-        tree = gitcall.git(lp.wt, "rev-parse",
-                           f"{lp.state.get('target_sha') or lp.upstream}^{{tree}}")
-    except config.Error:
-        if own:
-            raise
-        # A run in the repository itself may aim at a branch origin has none of: with no tree,
-        # what the target is red on now cannot be left out, so the round runs none.
-        return None
-    held = {name for test in land.red_tests(deliver.turn_path(lp, lp.upstream), tree)
-            for name in (test, test.partition("::")[0])}
+    # A run in the repository itself may aim at a branch origin has none of, which the line holds
+    # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
+    # that exact ref, never a tag however named; a git that stopped raises all the same.
+    commit = lp.state.get("target_sha") or gitcall.git(
+        lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
+    tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
+    red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
+    held = {name for test in red for name in (test, test.partition("::")[0])}
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.

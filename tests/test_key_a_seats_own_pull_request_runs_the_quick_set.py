@@ -5,8 +5,8 @@ suite that test once its reviewer has answered PASS, not before and not after a 
 commit that breaks that test turns the review's verdict to FAIL, does not merge on that commit,
 and hands the seat's fixer the first failing line with the findings; the fixer's commit passes the
 test and merges.  A review of another author's pull request hands the suite nothing.  A task run
-with `--no-worktree` hands the suite that test once its reviewer has answered PASS, but nothing on
-a target only the local repository has.
+with `--no-worktree` hands the suite that test once its reviewer has answered PASS, on a target
+only the local repository has too: the line holds a target red only by a tree origin has.
 
 Owner, 20 Nov 2026: "why does an orch never get a quick set?".
 
@@ -187,8 +187,8 @@ class SeatOwnPrQuickSet(unittest.TestCase):
     def test_a_no_worktree_task_run_still_hands_the_suite_its_chosen_test(self):
         self.assertEqual(self.no_worktree_notes("local", "origin/main"), ["review", CHOSEN])
 
-    def test_a_no_worktree_task_run_on_a_target_only_the_local_repository_has_hands_nothing(self):
-        self.assertEqual(self.no_worktree_notes("draft", "draft"), ["review"])
+    def test_a_no_worktree_task_run_on_a_target_only_the_local_repository_has_still_hands_its_chosen_test(self):
+        self.assertEqual(self.no_worktree_notes("draft", "draft"), ["review", CHOSEN])
 
 
 if __name__ == "__main__":
