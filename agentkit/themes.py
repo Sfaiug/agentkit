@@ -9,11 +9,12 @@ RGB written anywhere but here.  Run bare, `themes.py <config.toml> <role>...`, i
 colour as tmux draws it (`terminal.colour`'s `tmux`), in the theme kept in the state beside it, on
 one line; `themes.py <config.toml> look <role>...` says them in the look on the colour kept, where
 the look reads there (reads.look), that colour after them, else as the first form does;
-`themes.py <config.toml> frame <term>` says `look dim border` as the tmux styles of the pane's dim
-and of the popup's border on that colour, the colour after them, the border in the terminal's own
-where the entry of a terminal named <term> counts fewer than 256 colours (`depth`): `Ctrl-b m`'s
-job asks that as the key is pressed (orch.FLOAT), and one start of Python that imports no more
-than this, and reads only where a colour is kept, holds the popup up least.
+`themes.py <config.toml> frame <term> <pid>` says `look dim border` as the tmux styles of the pane's
+dim and of the popup's border on that colour, the colour after them, the border in the terminal's
+own where a terminal named <term>, as its tmux client <pid> was started (`client_said`), draws
+fewer than 256 colours (`depth`): `Ctrl-b m`'s job asks that as the key is pressed (orch.FLOAT),
+and one start of Python that imports no more than this, and reads only where a colour is kept,
+holds the popup up least.
 """
 
 import os
@@ -78,7 +79,7 @@ def depth(term, colorterm="", no_colour=False, rgb=False):
     the look's own (24) where COLORTERM or tmux (`rgb`) says it takes true colour, or where its
     entry counts 256 or more, as ssh drops COLORTERM; else the eight basic ones (8) where it
     counts eight.  The whole window asks it of its own terminal (`terminal.colour_depth`), the
-    menu over a seat of its client's, and that menu's frame of its client's name alone."""
+    menu over a seat and its frame of their client's (`client_said`)."""
     if not term or term == "dumb" or no_colour:
         return 0
     if colorterm.lower() in ("truecolor", "24bit") or rgb:
@@ -94,12 +95,45 @@ def depth(term, colorterm="", no_colour=False, rgb=False):
     return 24 if colours >= 256 else 8 if colours >= 8 else 0
 
 
+def client_said(pid):
+    """COLORTERM, and whether NO_COLOR is set, as the process `pid`, a tmux client, was started:
+    what `depth` takes of the terminal that client is on, and nothing else of its environment is
+    kept.  None where it cannot be read: no pid; a process gone, or ended, whose environment reads
+    empty; another user's, which a Mac reads as its arguments alone.  A popup
+    over a seat asks it, as its own environment is its tmux's, whatever started that server.
+    Linux says it in /proc; a Mac, which has none, through sysctl (KERN_PROCARGS2), after the
+    program's path and arguments."""
+    try:
+        pid = int(pid)
+        if sys.platform == "darwin":
+            import ctypes
+            size = ctypes.c_size_t(os.sysconf("SC_ARG_MAX"))
+            told = ctypes.create_string_buffer(size.value)
+            asked = (ctypes.c_int * 3)(1, 49, pid)      # CTL_KERN, KERN_PROCARGS2
+            if ctypes.CDLL(None).sysctl(asked, ctypes.c_uint(3), told, ctypes.byref(size), None,
+                                        ctypes.c_size_t(0)):
+                return None
+            argc, told = int.from_bytes(told.raw[:4], sys.byteorder), told.raw[4:size.value]
+            words = told.partition(b"\0")[2].lstrip(b"\0").split(b"\0")[argc:]
+        else:
+            with open(f"/proc/{pid}/environ", "rb") as environ:
+                words = environ.read().split(b"\0")
+    except (TypeError, ValueError, OSError):
+        return None
+    if not any(words):      # a tmux client's environment is never empty: this one was not read
+        return None
+    found = dict(word.split(b"=", 1) for word in words
+                 if word.startswith((b"COLORTERM=", b"NO_COLOR=")))
+    return found.get(b"COLORTERM", b"").decode(errors="replace"), b"NO_COLOR" in found
+
+
 if __name__ == "__main__":
     path, roles = os.path.join(os.path.dirname(sys.argv[1]), "state", KEPT), sys.argv[2:]  # STATE
     words, look = said(path), None      # read once: what is said is all of one answer
     term = roles[1] if roles[:1] == ["frame"] else None
     if term is not None:
-        roles = ["look", "dim", "border"]
+        # a binding loaded before an update hands no client: its frame goes by the name alone
+        roles, pid = ["look", "dim", "border"], "".join(roles[2:3])
     if roles[:1] == ["look"]:
         roles, colour = roles[1:], "".join(words[1:2])
         # only a colour the menu handed it takes in the theme kept (terminal.sense), which its
@@ -112,6 +146,7 @@ if __name__ == "__main__":
         ROLES[role][fits(words)] for role in roles]
     if term is not None:
         dim, border, *on = shown
-        shown = [f"fg=#{dim}", ",bg=#".join([f"fg=#{border}", *on]) if depth(term) > 8 else
+        wide = depth(term, *client_said(pid) or ()) > 8
+        shown = [f"fg=#{dim}", ",bg=#".join([f"fg=#{border}", *on]) if wide else
                  "fg=terminal,bg=terminal", *on]
     print(*shown)
