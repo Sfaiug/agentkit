@@ -1450,8 +1450,8 @@ def save(cfg, defaults=None):
     `[defaults]`' marks are written as `defaults`, a creation's (remember_defaults) or new
     seats' on `c`, and otherwise as the file has them, whatever `cfg` holds, since a menu open
     for hours holds an older one: a model `cfg` no longer has passed over (passed_over).  The
-    rest of `[defaults]`, what new seats continue with, is always the file's: no save chooses
-    it, so one giving only the marks never takes it out.  Every seat first holds the efforts
+    rest of `[defaults]` that `defaults` leaves out, what new seats continue with, stays the
+    file's, so one giving only the marks never takes it out.  Every seat first holds the efforts
     the entries load gives it, the shipped default's for a file with none (keep_efforts), so
     none moves with them.  All of it under the config lock, so no other write lands between
     the file read and the file written, nor on the same temp file.
@@ -1467,9 +1467,9 @@ def save(cfg, defaults=None):
             held = None       # nothing readable to keep: `cfg`'s are written
         if defaults is None:
             defaults = passed_over(held, cfg) if isinstance(held, dict) else held
-        elif isinstance(held, dict):
-            defaults = {**{key: defaults[key] for key in _DEFAULTS_ORDER if key in defaults},
-                        **{key: value for key, value in held.items() if key not in _DEFAULTS_ORDER}}
+        elif isinstance(held, dict) and isinstance(defaults, dict):
+            defaults = {**{key: value for key, value in held.items() if key not in _DEFAULTS_ORDER},
+                        **defaults}
         text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))
         try:
             before = load()

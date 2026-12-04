@@ -1,9 +1,10 @@
 """Saving new seats' marks keeps what new seats continue with.
 
 config.toml stages [defaults.continue_with], an empty list included.  A save given only the
-marks (orchestrator, workers, reviewers), as a creation or the `c` screen gives them, writes
-those and keeps the table as staged; a creation naming the marks the file holds writes
-nothing, so a line only a write would drop stays.
+marks (orchestrator, workers, reviewers), as a creation gives them, writes those and keeps the
+table as staged; one giving a table of its own, as the `c` screen does, writes that one, and
+one giving no table at all is refused with the file left as it was.  A creation naming the
+marks the file holds writes nothing, so a line only a write would drop stays.
 
 Offline: the shipped config in a throwaway HOME.
 """
@@ -36,6 +37,17 @@ class SavedMarks(Sandbox):
     def test_a_save_of_the_marks_keeps_the_table(self):
         config.save(config.load(), MARKS)
         self.assertEqual(self.defaults(), {**MARKS, "continue_with": TABLE})
+
+    def test_a_save_giving_its_own_table_writes_that_one(self):
+        given = {**MARKS, "continue_with": {"workers": ["fable"]}, "custom": {"on": True}}
+        config.save(config.load(), given)
+        self.assertEqual(self.defaults(), given)
+
+    def test_a_save_giving_no_table_is_refused(self):
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(config.Error, r"\[defaults\] is not a table"):
+            config.save(config.load(), MARKS["workers"])
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_a_creation_on_the_marks_held_writes_nothing(self):
         config.save(config.load(), MARKS)
