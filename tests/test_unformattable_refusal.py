@@ -8,6 +8,7 @@ takes the latest gate before formatting so an earlier gate never masks a later u
 Offline: in-memory configs and snapshots in a Sandbox.
 """
 
+from contextlib import ExitStack, nullcontext
 import json
 import os
 import sys
@@ -18,7 +19,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, contract, usage  # noqa: E402
+from agentkit import config, contract, orch, usage, watch  # noqa: E402
 
 NOW = 2_000_000_000
 UTC_MAX_STRFTIME = 67_767_976_233_532_799
@@ -123,6 +124,58 @@ class UnformattableRefusal(Sandbox):
                 record = {"meters": [meter], "exhausted_until": refusal}
                 snap.write_text(json.dumps({"providers": {"acme": record}}))
                 self.assertEqual(contract.spent_until(cfg, "one", snap, self.root), "acme unknown")
+
+    def test_back_at_picks_latest_gate_before_formatting_in_exclusion_and_seat_wait(self):
+        earlier, actual = NOW + 1800, NOW + 3600
+        self.addCleanup(time.tzset)
+        with patch.dict(os.environ, {"TZ": "UTC"}), \
+                patch.object(config, "active_session", return_value=None), \
+                patch.object(usage.time, "time", return_value=NOW):
+            time.tzset()
+            expected = ("acme ran dry; nothing is picked on it until "
+                        + time.strftime("%Y-%m-%d %H:%M", time.localtime(actual)))
+            spare = {"meters": [], "exhausted_until": actual}
+            for bad in (UTC_MAX_STRFTIME + 1, 2**63 - 1):
+                meter_bad = {**self.week, "used": 100, "resets_at": bad}
+                meter_early = {**self.week, "used": 100, "resets_at": earlier}
+                for default, kwargs in (
+                    ({"meters": [meter_bad], "exhausted_until": earlier}, {}),
+                    ({"meters": [meter_early], "exhausted_until": bad},
+                     {"reading": {"acme": spare}}),
+                ):
+                    readings = {"acme": {**default,
+                                         "accounts": {"default": default, "spare": spare}}}
+                    self.assertEqual(usage.model_exhausted(self.cfg, "one", readings, **kwargs),
+                                     (True, expected))
+
+                both_blocked = {"meters": [meter_bad], "exhausted_until": earlier}
+                readings = {"acme": {**both_blocked,
+                                     "accounts": {"default": both_blocked, "spare": both_blocked}}}
+                self.assertEqual(usage.model_exhausted(self.cfg, "one", readings),
+                                 (True, "acme ran dry; nothing is picked on it"))
+
+                default = {"meters": [meter_bad], "exhausted_until": earlier}
+                readings = {"acme": {**default, "accounts": {"default": default, "spare": spare}}}
+                seat = {"name": "fix-api"}
+                record = {"orchestrator": "one", "account": "default"}
+                live = {"state": "at_prompt", "opened_at": NOW - 60,
+                        "usage_wait": {"since": NOW - 60, "continue": False}}
+                mocks = [
+                    (config, "session_records", {"fix-api": record}),
+                    (orch, "find", seat), (orch, "resumable", True),
+                    (usage, "collect", readings),
+                    (watch, "seat_read", live), (watch, "seat_closed_by_owner", False),
+                    (watch, "_turn_failure", ("", None, "")), (watch, "pane_text", "ready"),
+                    (watch, "done_unprompted", False), (watch, "_turn_in_flight", (False, None)),
+                    (watch, "limit_ended", None), (watch, "state_lock", nullcontext()),
+                ]
+                with ExitStack() as stack:
+                    for module, attr, value in mocks:
+                        stack.enter_context(patch.object(module, attr, return_value=value))
+                    write = stack.enter_context(patch.object(watch, "seat_write"))
+                    self.assertTrue(watch.seat_account(self.cfg, seat, "claude", "acme",
+                                                       "ready", False, lambda _: None))
+                    self.assertEqual(write.call_args.kwargs["usage_wait"]["until"], actual)
 
 
 if __name__ == "__main__":
