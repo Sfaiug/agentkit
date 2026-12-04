@@ -43,6 +43,9 @@ class QuickSetTieBreak(unittest.TestCase):
         self.assertEqual(self.chosen(reds), (UNCUT, ["t/b.sh"]))
 
     def test_more_red_landings_still_comes_before_quicker(self):
+        # A quick whole-repository check gets no place of its own ahead of a test that stopped more
+        # landings: the owner chose this on 4 Dec 2026 ("Keep as built") over each project's runner
+        # naming its quick checks to ak, as every red the record timed then fit but one long one.
         reds = {"t/a.sh": {"landings": 2}, "t/b.sh": {"landings": 1}}
         self.assertEqual(self.chosen(reds), (UNCUT, ["t/a.sh"]))
 
