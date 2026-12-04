@@ -140,6 +140,40 @@ darwin() {
       sleep 0.2
     done
   }
+  # processes KEY, for `processes`: Linux's lines, read off the VM's /proc by /bin/bash alone, the
+  # one program turn.sh needs (the image need hold no `ps` nor anything on PATH). Uptime in
+  # hundredths less stat's start tick (100/s) less one, over 100, floored at 0; every byte of argv
+  # outside printable ASCII is `?`, as `ps` shows it in C, so Python's splitlines finds one line
+  # each, chunked so a huge argv stays linear. Capturing stderr beside the row skips any directory
+  # whose stat or cmdline fails to open or read.
+  processes() {
+    container exec "ak-$1-turn" /bin/bash -c '
+      LC_ALL=C
+      up=
+      read -r up _ </proc/uptime || [ -n "$up" ] || exit
+      up=$((10#${up/./}))
+      printf -v ok "\001"
+      for p in /proc/[0-9]*; do
+        set -f
+        case ${p##*/} in *[!0-9]*) continue ;; esac
+        row=$(
+          exec 2>&1
+          stat=
+          IFS= read -r -d "" stat <"$p/stat"
+          [ -n "$stat" ] || exit
+          case $stat in *") "*) set -- ${stat##*) } ;; *) exit ;; esac
+          case ${20:-} in ""|*[!0-9]*) exit ;; esac
+          out= sep= c=
+          while IFS= read -r -d "" -n 1024 c; do
+            out+="$sep${c//[![:print:]]/?}"
+            [ "${#c}" -lt 1024 ] && sep=" " || sep=
+          done <"$p/cmdline" || exit
+          [ -z "$c" ] || out+="$sep${c//[![:print:]]/?}"
+          printf "%s%s %s" "$ok" $((up > 10#${20} + 1 ? (up - 10#${20} - 1) / 100 : 0)) "$out"
+        )
+        case $row in "$ok"*) printf "%s\n" "${row#?}" ;; esac
+      done'
+  }
 }
 # locked FILE COMMAND...: COMMAND, a program or a function here, runs holding FILE's lock, which
 # the kernel drops when its holder dies; suites preparing at once share the machine by these locks.
@@ -358,7 +392,6 @@ finish)    # `lent` first, in a moment: a replacement under way must not write a
   locked "$ROOT/lent.lock" rm -f "$ROOT/$2/lent"
   rm -rf "${ROOT:?}/$2" ;;
 idle) quiet ;;     # how long it has held nothing: Linux's alone, as only rented machines are asked
-processes) processes "$2" ;;    # KEY: what runs in the turn's container (agentkit/machine_turn.py):
-  # Linux's alone, as only rented machines take turns
+processes) processes "$2" ;;    # KEY: what runs in the turn's container (agentkit/machine_turn.py)
 *) exit 253 ;;
 esac
