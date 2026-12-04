@@ -20,6 +20,7 @@ darwin() {
       >/dev/null 2>&1 || return
     echo "cpus $(sysctl -n hw.ncpu)"
     echo "load $(sysctl -n vm.loadavg | awk '{print $2}')"
+    echo "turns 1"    # it takes a model's turn (agentkit/machine_turn.py)
   }
   # admit KEY [CPUS [CAP]]: a Mac takes every suite; its VMs share it by `left`. With CAP, a
   # turn is counted as on Linux.

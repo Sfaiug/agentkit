@@ -6724,8 +6724,7 @@ def config_machines(cfg):
 
     def mark_row(name, word, label, *said):
         """`label`, on where `name`'s work (machines.work) holds `word`, else off and `said` dim.
-        Space flips `word` in its table's `work`, the home's the top of cfg's, and refuses a flip
-        machines.work does not read back (a Mac's builds)."""
+        Space flips `word` in its table's `work`, the home's the top of cfg's."""
         home = name == machines.HERE
 
         def flip():
@@ -6734,10 +6733,6 @@ def config_machines(cfg):
             table = cfg if home else cfg.setdefault("machines", {}).setdefault(name, {})
             table["work"] = [item for item in ("turns", "tests")
                              if (item in work) != (item == word)]
-            if table["work"] != machines.work(name, cfg):
-                cfg.clear()
-                cfg.update(before)
-                return "this machine cannot build or review"
             return _saved(cfg, cfg, before)
         held = word in machines.work(name, cfg)
         return (label, [(on, "accent") if held else (off, "dim"), ("on" if held else "off", None),
