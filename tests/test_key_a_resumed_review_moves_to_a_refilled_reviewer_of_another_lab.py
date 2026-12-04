@@ -8,8 +8,9 @@ and beta, of another, review: the models of
 tests/test_key_a_reviewer_put_in_place_never_resumes_its_predecessor.py.  beta has room at
 launch, reviews, and is killed in its turn.  Before `ak run resume` beta's window is spent, so
 the resume picks seat; while a gate holds the resumed done-when, beta is refilled.  A review
-whose record lists its `turns` then goes to beta, fresh in `reviewer-beta`; one begun before
-turns were kept goes on with seat.
+whose record lists its `turns` then goes to beta, fresh in `reviewer-beta`, and so it does
+where seat's own window ran out meanwhile too; one begun before turns were kept goes on with
+seat.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, its
 gate and marker staged as tests/test_key_a_replacement_that_wrote_nothing_is_no_writer.py
@@ -29,10 +30,10 @@ from test_key_a_reviewer_put_in_place_never_resumes_its_predecessor import (
 from test_key_writer_reviews_only_without_room import meter, record, roles, until_true
 
 
-def _resume(case, keep_turns):
-    """beta reviews and is killed in its turn; resumed with beta spent, beta is refilled while
-    the resumed done-when waits on the gate, and the run passes.  The fakes, the run's directory
-    and its record after the resume."""
+def _resume(case, keep_turns=True, seat_spent=False):
+    """beta reviews and is killed in its turn; resumed with beta spent, beta is refilled, and
+    seat spent where `seat_spent`, while the resumed done-when waits on the gate, and the run
+    passes.  The fakes, the run's directory and its record after the resume."""
     home, rig, fakes = _stage(case, ["seat", "beta"], claude=["work", "pass"], codex="pass")
     # The gate and marker sit in `.git`, which done-when's box binds, so nothing dirties the
     # worktree; the gate is absent at launch, so the launch's done-when passes.
@@ -71,6 +72,11 @@ def _resume(case, keep_turns):
         case.assertTrue(marker.exists(), said())
         case.assertEqual(record(run_dir)["reviewer"], "seat")
         _refill(home, fakes["codex"], "prov-b")
+        if seat_spent:
+            # `_refill`'s forced probe, reading a spent window
+            _refill(home, fakes["claude"], "prov-a")
+            fakes["claude"].answer("usage", json.dumps({
+                "meters": [meter(100, time.time() + DAY)], "error": None}))
         gate.unlink()
         proc.wait(timeout=180)
     finally:
@@ -81,14 +87,15 @@ def _resume(case, keep_turns):
 
 class ResumedReviewMovesToARefilledReviewerOfAnotherLab(unittest.TestCase):
     def test_a_review_with_its_turns_goes_to_beta_fresh(self):
-        fakes, run_dir, state = _resume(self, keep_turns=True)
-        self.assertEqual(roles(fakes["claude"]), ["executor"])
-        codex_runs = fakes["codex"].runs()
-        self.assertEqual([(run["role"], Path(run["argv"][4]).relative_to(run_dir).as_posix(),
-                           run["argv"][5:]) for run in codex_runs],
-                         [("reviewer", "round-1/reviewer-beta", [])])
-        self.assertEqual(state["review"]["reviewer"], "beta")
-        self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
+        for seat_spent in (False, True):
+            with self.subTest(seat_spent=seat_spent):
+                fakes, run_dir, state = _resume(self, seat_spent=seat_spent)
+                self.assertEqual(roles(fakes["claude"]), ["executor"])
+                turned = [(run["role"], Path(run["argv"][4]).relative_to(run_dir).as_posix(),
+                           run["argv"][5:]) for run in fakes["codex"].runs()]
+                self.assertEqual(turned, [("reviewer", "round-1/reviewer-beta", [])])
+                self.assertEqual(state["review"]["reviewer"], "beta")
+                self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
 
     def test_a_review_begun_before_turns_were_kept_stays_with_seat(self):
         fakes, _, state = _resume(self, keep_turns=False)

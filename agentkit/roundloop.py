@@ -1480,20 +1480,16 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         # it (Recommended)").  One whose record holds `since` without `turns` goes on as it
         # began.
         # Only a reviewer of a writer's lab is left out beside them, so only then are the
-        # meters read; once for both reads, so one with room without the writers is picked
-        # beside them unless one of another lab is (`ready_order`), or a lineup refreshed
-        # between the reads leaves it out.  A top-up of another lab's reviewer ahead of its
-        # reset goes unseen until its harness's next usage probe (`usage`'s `probe_every`), as
-        # the owner chose on 1 Dec 2026 ("Leave it").
-        providers = meters()
-        if lp.reviewer in ready_reviewers(providers=providers, log=None):
-            offered = ready_reviewers(writers, providers, log=None)
-            if not offered:
-                raise turns.QuotaDry("no eligible reviewer is left to review; waiting for review")
-            if lp.reviewer not in offered:
-                lp.log(f"reviewer {offered[0]} reviews this round: the pick left out "
-                       f"{lp.reviewer}")
-                name = replace_reviewer(offered[0])
+        # meters read.  The pick beside them names one of another lab first wherever one has
+        # room (`ready_order`), and that one takes the review whether its reviewer has room or
+        # not: one spent meanwhile, or left out as pay-as-you-go, would only run a turn before
+        # the fallback picks the same.  A top-up of another lab's reviewer ahead of its reset
+        # goes unseen until its harness's next usage probe (`usage`'s `probe_every`), as the
+        # owner chose on 1 Dec 2026 ("Leave it").
+        offered = ready_reviewers(writers, meters(), log=None)
+        if offered and not any(staffing.pair_tier(lp.cfg, wrote, offered[0]) for wrote in writers):
+            lp.log(f"reviewer {offered[0]} reviews this round: the pick left out {lp.reviewer}")
+            name = replace_reviewer(offered[0])
 
     def fall_back(reason, out, allow_self=True, ending=turns.Exhausted):
         """The path a dry, twice-silent or twice-transient reviewer takes: next one, else Exhausted.
