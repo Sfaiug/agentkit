@@ -6562,14 +6562,15 @@ def continue_with(cfg, name, waiting, log):
 
         def refused(saved, mark=mark, chosen=chosen):     # judged again as the record takes it
             held, seat = config.load_session(saved, name, required=False) or {}, orch.find(name)
-            was, now = config.model(saved, left), config.model(saved, mark)
-            if (not seat_read(name).get("usage_wait") or seat_stopped_at(name)
+            # the wait, and both models' entries, as its lines and the reading above judged them
+            if (seat_read(name).get("usage_wait") != waiting or seat_stopped_at(name)
                     or seat_closed_by_owner(name)
                     or not seat or any(seat.get(key) for key in orch.CLOSED)
                     or (held.get("orchestrator"), held.get("back_to")) != (left, back_to)
                     or mark not in ((held.get("continue_with") or {}).get("orchestrator") or ())
-                    or mark not in config.offered(saved) or mark in matrix.off(saved)
-                    or (now["harness"], now["provider"]) != (was["harness"], was["provider"])):
+                    or mark in matrix.off(saved)
+                    or any(config.model(saved, each) != config.model(cfg, each)
+                           for each in (left, mark))):
                 return f"its wait, its seat, its record or {mark} changed meanwhile"
             chosen["auto_moved_at"] = time.time()     # take_move writes `chosen` once judged
             return ""
