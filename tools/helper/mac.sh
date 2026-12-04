@@ -12,10 +12,13 @@ export MIRRORS="$ROOT/mirrors"   # each repository's history, kept between its s
 darwin() {
   export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
   export COPYFILE_DISABLE=1    # macOS tar adds `._` files of metadata to a tar otherwise
-  # A Mac closed since ak's last check still wakes for the network: its lid refuses too.
+  # A Mac closed since ak's last check still wakes for the network: its lid refuses too. ioreg is
+  # read whole, as one cut short by a reader that stopped would read as open under pipefail.
   on_power() {
-    pmset -g batt 2>/dev/null | head -1 | grep -q "'AC Power'" &&
-      ! ioreg -r -k AppleClamshellState -d 4 2>/dev/null | grep -q '"AppleClamshellState" = Yes'
+    pmset -g batt 2>/dev/null | head -1 | grep -q "'AC Power'" || return
+    case $(ioreg -r -k AppleClamshellState -d 4 2>/dev/null) in
+      *'"AppleClamshellState" = Yes'*) return 1 ;;
+    esac
   }
   lock() { lockf -k "$@"; }
   # probe: `container` is up, started where it was not; the Mac's CPUs and load.
