@@ -433,12 +433,13 @@ def repo_rules(wt, ref):
 
 
 def declared_suite(wt, target=None, *, ref=None):
-    """The target's `tests:` suite at a pinned ref or `origin/<target>`, else the checkout's.
+    """The target's `tests:` suite at a pinned ref or its tracking branch, else the checkout's.
 
-    A change cannot loosen its own landing checks; its line applies after it merges.
+    A change cannot loosen its own landing checks; its line applies after it merges.  The
+    branch is named in full: git resolves a bare `origin/<target>` to a tag of that name first.
     """
     if not ref and target:
-        ref = target if target.startswith("origin/") else f"origin/{target}"
+        ref = f"refs/remotes/origin/{target.removeprefix('origin/')}"
     suite = declared_at(wt, ref, "tests") if ref else None
     if suite is None:
         suite = declared(wt, "tests")

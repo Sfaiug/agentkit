@@ -22,6 +22,14 @@ class FinalCheckFromTarget(RepoSuiteFixture, unittest.TestCase):
         self.assertIsNone(gitcall.declared_suite(self.repo, ref=target))
         self.assertEqual(gitcall.with_suite(["true"], self.repo, ref=target), ["true"])
 
+    def test_a_same_named_tag_cannot_stand_in_for_the_target(self):
+        self.commit("---\ntests: false\n---\n")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("---\ntests: none\n---\n")
+        self.git("tag", "origin/main")
+        for target in ("main", "origin/main"):
+            self.assertEqual(gitcall.declared_suite(self.repo, target), "false")
+
     def test_branch_declaring_true_fails_the_targets_landing_check(self):
         self.add_origin()
         self.commit("---\ntests: false\n---\n# acme\n")
