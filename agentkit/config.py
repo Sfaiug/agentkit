@@ -1455,15 +1455,7 @@ def save(cfg, defaults=None):
     none moves with them.  All of it under the config lock, so no other write lands between
     the file read and the file written, nor on the same temp file.
     """
-    if "turns_on_machines" in cfg:
-        from . import machines
-        # the machines `cfg` names, not the file's: one added on `c` is in `cfg` alone
-        named = cfg.get("machines")
-        marks = {name: machines.work(name, cfg)
-                 for name in [*(named if isinstance(named, dict) else ()), suite_helper()] if name}
-        for name, work in marks.items():
-            cfg.setdefault("machines", {}).setdefault(name, {}).setdefault("work", work)
-        del cfg["turns_on_machines"]
+    cfg.pop("turns_on_machines", None)      # the switch each machine's marks replaced (#2471)
     _work_in(cfg)
     path = HOME / CONFIG_NAME
     ensure_dirs()       # the lock is the directory's

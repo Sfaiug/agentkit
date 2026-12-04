@@ -1,6 +1,6 @@
 """A helper turn whose collection hits a short write leaves its existing hand-in channel intact.
 
-Black-box: `AK_BIN` runs a task with `turns_on_machines = true` and a soft file-size cap on the
+Black-box: `AK_BIN` runs a task with the helper marked for turns and a soft file-size cap on the
 host (while the fake remote ssh lifts its soft cap, as a separate machine would).  The first
 reviewer hands in a finding and hits its usage limit; its replacement (`codex`, whose turns run on
 the helper) starts with that finding already on disk, then leaves a helper hand-in file past the
@@ -33,7 +33,8 @@ class AShortHelperCollectionKeepsTheHandInChannel(unittest.TestCase):
             "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
         akconfig.write(home, ["opus", "spark", "astra"], workers=["opus"],
                        reviewers=["spark", "astra"],
-                       settings={"suite_helper": "acme-linux", "turns_on_machines": True})
+                       settings={"suite_helper": "acme-linux"},
+                       extra='[machines.acme-linux]\nwork = ["turns", "tests"]\n')
         machine = akmachine.install(home, cpus=4)
         # A real remote machine does not inherit this host's soft file-size cap.
         ssh = home.bin / "ssh"

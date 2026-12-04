@@ -2,7 +2,7 @@
 
 nova builds on claude and hangs; bolt on codex builds too; dash on codex alone reviews, so nova is
 picked at launch.  After the first stall is killed locally, turns move to the helper machine
-(tests/fixtures/akmachine.py, `turns_on_machines = true` and a crowded host), where nova's next
+(tests/fixtures/akmachine.py, marked for turns, and a crowded host), where nova's next
 turn runs in docker and hangs again.  The second stall tick must recognise the helper turn as
 `worker: nova`, not a done-when gate, and hand over to bolt so bolt builds, dash reviews and the
 run passes.  Black-box, in one box of its own (`rerun_boxed`).
@@ -30,7 +30,7 @@ class StalledHelperExecutorHandsOver(unittest.TestCase):
         rig = Rig(home, "widgets", files={
             "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
         models = {"nova": "claude", "bolt": "codex", "dash": "codex"}
-        settings = {"suite_helper": "acme-linux", "turns_on_machines": False}
+        settings = {"suite_helper": "acme-linux"}
         akconfig.write(home, models, workers=["nova", "bolt"], reviewers=["dash"],
                        settings=settings)
         cls.machine = machine = akmachine.install(home, cpus=4)
@@ -55,7 +55,8 @@ class StalledHelperExecutorHandsOver(unittest.TestCase):
         cls.addClassCleanup(home.ak, "run", "stop", run_dir.name)
         cls.launched = record(run_dir)
         akconfig.write(home, models, workers=["nova", "bolt"], reviewers=["dash"],
-                       settings={**settings, "turns_on_machines": True})
+                       settings=settings,
+                       extra='[machines.acme-linux]\nwork = ["turns", "tests"]\n')
         silent_for(run_dir, 22)
         tick(home)
         until("nova's second turn went silent on the helper", lambda: len(places()) == 2)

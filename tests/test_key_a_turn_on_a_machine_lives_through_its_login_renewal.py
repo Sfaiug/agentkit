@@ -100,7 +100,8 @@ class ATurnLivesThroughItsLoginRenewal(unittest.TestCase):
         GitHub(home).grant(rig.slug, "WRITE")
         akconfig.write(home, ["opus", "astra"],
                        providers={"anthropic": {"mode": "subscription", "accounts": ["second"]}},
-                       settings={"suite_helper": "acme-linux", "turns_on_machines": True})
+                       settings={"suite_helper": "acme-linux"},
+                       extra='[machines.acme-linux]\nwork = ["turns", "tests"]\n')
         here = home.root / "adapters"
         fakes = fakeadapter.install(home, codex="pass",
                                     claude={**fakeadapter.WORK, "sh": f"bash {here}/follows"})

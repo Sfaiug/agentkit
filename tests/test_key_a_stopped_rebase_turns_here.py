@@ -1,5 +1,5 @@
-"""A turn whose checkout holds a stopped rebase runs here, though `turns_on_machines = true` sends
-the run's other turns to a machine with room.
+"""A turn whose checkout holds a stopped rebase runs here, though the run's other turns go to a
+machine with room that takes turns.
 
 git keeps a stopped rebase in the checkout's own git directory, which no parcel carries: the turn
 sent to finish one would find none in the machine's fresh clone.  ak reads that directory's path
@@ -39,7 +39,8 @@ class AStoppedRebaseTurnsHere(unittest.TestCase):
             "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
         gh = GitHub(home)
         akconfig.write(home, ["opus", "astra"],
-                       settings={"suite_helper": "acme-linux", "turns_on_machines": True})
+                       settings={"suite_helper": "acme-linux"},
+                       extra='[machines.acme-linux]\nwork = ["turns", "tests"]\n')
         cls.fakes = fakeadapter.install(home, claude=RESOLVE, codex=REVIEW)
         machine = akmachine.install(home)
         for harness, version in (("claude", "1.2.3"), ("codex", "4.5.6")):

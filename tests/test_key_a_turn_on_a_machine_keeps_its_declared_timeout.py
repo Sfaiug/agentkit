@@ -5,7 +5,7 @@ does, and so does the next under a bound of its own; one with no bound is stoppe
 Black-box, on the machine tests/test_key_a_turn_runs_on_a_machine.py runs turns on, whose
 containers run outside the process tree of the ssh that started them, as a real machine's do. A
 run's silence limit is the one its record holds when its loop starts: the executor's first two
-turns, with the switch off, each end by a signal, which parks the run `interrupted`; its record
+turns, run here, each end by a signal, which parks the run `interrupted`; its record
 then gets a limit of three seconds, and `ak run resume` runs the third turn on the machine. That
 turn runs its command and hands in blocked, which ends the run unreviewed.
 
@@ -74,14 +74,15 @@ class ATurnOnAMachineKeepsItsDeclaredTimeout(unittest.TestCase):
         home.fake("claude", "#!/bin/sh\necho 1.2.3\n")
         (machine / "home/.agentkit-helper/harness/claude/1.2.3").mkdir(parents=True)
         (machine / "home/.agentkit-helper/harness/claude/1.2.3/claude").touch(0o755)
-        settings = {"suite_helper": "acme-linux", "turns_on_machines": False}
+        settings = {"suite_helper": "acme-linux"}
         akconfig.write(home, ["opus", "astra"], settings=settings)
         home.ak("run", str(taskfile.write(home, rig.path)), "--no-merge", timeout=300)
         run = taskfile.only_run(home)
         state = record(run)
         self.assertEqual(state["state"], "interrupted", state)
         (run / "run.json").write_text(json.dumps({**state, "silence_minutes": SILENCE_MINUTES}))
-        akconfig.write(home, ["opus", "astra"], settings={**settings, "turns_on_machines": True})
+        akconfig.write(home, ["opus", "astra"], settings=settings,
+                       extra='[machines.acme-linux]\nwork = ["turns", "tests"]\n')
         resumed = home.spawn("run", "resume", run.name, env={"AK_HOST_READINGS": akmachine.CROWDED})
         deadline = time.monotonic() + 120
         while resumed.poll() is None and not record(run).get("transient_wait"):

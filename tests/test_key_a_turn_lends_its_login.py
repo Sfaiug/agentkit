@@ -65,7 +65,8 @@ class ATurnLendsItsLogin(unittest.TestCase):
         GitHub(home).grant(rig.slug, "WRITE")
         akconfig.write(home, ["opus", "astra"],
                        providers={"anthropic": {"mode": "subscription", "accounts": ["second"]}},
-                       settings={"suite_helper": "acme-linux", "turns_on_machines": True})
+                       settings={"suite_helper": "acme-linux"},
+                       extra='[machines.acme-linux]\nwork = ["turns", "tests"]\n')
         fakes = self.fakes = fakeadapter.install(home, claude=EXECUTE, codex=REVIEW)
         for fake in fakes.values():
             if lend:
