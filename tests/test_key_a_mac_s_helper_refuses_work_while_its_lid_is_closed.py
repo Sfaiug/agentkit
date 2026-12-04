@@ -41,8 +41,8 @@ class AMacSHelperRefusesWorkWhileItsLidIsClosed(unittest.TestCase):
         task = taskfile.write(self.home, rig.path)
         done = self.home.ak("run", str(task), "--no-merge", env=READINGS)
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertIn("done-when runs here: helper acme-mac is on battery or has its lid closed",
-                      (taskfile.only_run(self.home) / "log.txt").read_text())
+        self.assertIn("] done-when runs here: helper acme-mac is on battery or has its lid closed\n",
+                      (taskfile.only_run(self.home) / "log.txt").read_text())    # the whole line
         self.assertFalse((self.mac / "container/runs.jsonl").exists())
         (self.mac / "lid").unlink()
         self.assertEqual(self.helper(*piece), 7)
