@@ -40,7 +40,6 @@ BACK = 1003.0                   # the page drawn back from an act
 INSIDE = BACK + FADE / 2        # held inside motion.FADE
 PAST = BACK + FADE + 0.05       # held past motion.FADE
 MODELS = {"fable": "claude", "astra": "codex"}
-PROVIDERS = ("anthropic", "openai")
 
 
 def page_text(rows):
@@ -48,8 +47,8 @@ def page_text(rows):
     return "\n".join(plain(row).rstrip() for row in rows)
 
 
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class ALoginJustAddedComesUp(unittest.TestCase):
+class Page:
+    """`Subscriptions` on this home, a login signed in on it, the motion clock held."""
     setUp = adding.NewSubscriptionSignsInAfresh.setUp
     to = adding.NewSubscriptionSignsInAfresh.to
     add_list = adding.NewSubscriptionSignsInAfresh.add_list
@@ -61,10 +60,10 @@ class ALoginJustAddedComesUp(unittest.TestCase):
     def shown(self):
         return looks(self.term.screen(colours=True))
 
-    def open_page(self, env=None):
-        """`Subscriptions` up on `MODELS`, the opening probe landed and its opening fade over."""
+    def open_page(self, env=None, models=MODELS):
+        """`Subscriptions` up on `models`, the opening probe landed and its opening fade over."""
         clock.standing(self.home, "AK_MOTION_CLOCK", 0.0)
-        akconfig.write(self.home, MODELS)
+        akconfig.write(self.home, models)
         self.term = Terminal(self.home, size=(100, 40),
                              env={"COLORTERM": "truecolor", **(env or {})})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
@@ -74,7 +73,7 @@ class ALoginJustAddedComesUp(unittest.TestCase):
         cache = self.home.path / ".agentkit/state/usage.json"
         self.term.wait(lambda _: cache.exists() and all(
             "probed_at" in (json.loads(cache.read_text()).get("providers") or {}).get(name, {})
-            for name in PROVIDERS))
+            for name in akconfig.read(self.home)["providers"]))
         self.term.keys("c")
         self.term.wait("› Fable 5.1")
         self.to("Subscriptions")
@@ -100,33 +99,39 @@ class ALoginJustAddedComesUp(unittest.TestCase):
         self.term.wait(moved, bound=bound)
         return self.shown()
 
-    def sign_in_second(self):
-        """Sign `Claude II` in through `+ add a subscription` with the clock held at BACK."""
-        rows = self.add_list("Claude II")
-        self.term.keys(*["Down"] * rows.index("Claude II"))
-        self.term.wait("› Claude II")
+    def sign_in_second(self, second="Claude II"):
+        """Sign `second` in through `+ add a subscription` with the clock held at BACK."""
+        rows = self.add_list(second)
+        self.term.keys(*["Down"] * rows.index(second))
+        self.term.wait(f"› {second}")
         self.at(BACK)
         self.term.keys("Enter")
         self.term.wait(lambda screen: title(screen) == PAGE
-                       and row_at(screen, "Claude II", "›") is not None
+                       and row_at(screen, second, "›") is not None
                        and "− remove" in screen)
 
-    def afresh_on_second(self, opened_lines, movable=True, since=PAST):
-        """Subscriptions opened afresh on the current home, highlight settled on `Claude II`."""
+    def afresh_on_second(self, opened_lines, movable=True, since=PAST,
+                         logins=("Claude I", "Claude II")):
+        """Subscriptions opened afresh on the current home, highlight settled on the second of
+        `logins`, the first two listed."""
+        first, second = logins
         self.term.keys("Escape")
         self.term.wait("› Subscriptions")
         self.term.keys("Enter")
         self.term.wait("+ add a subscription")
         self.at(since + 2)
         self.term.wait(lambda screen: title(screen) == PAGE
-                       and row_at(screen, "Claude I", "›") is not None, bound=10)
+                       and row_at(screen, first, "›") is not None, bound=10)
         self.term.keys("Down")
-        self.term.wait(lambda screen: row_at(screen, "Claude II", "›") is not None
+        self.term.wait(lambda screen: row_at(screen, second, "›") is not None
                        and "− remove" in screen)
         down = self.shown()
         self.at(since + 4)
         return self.wait_changed(down, opened_lines) if movable else self.shown()
 
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class ALoginJustAddedComesUp(Page, unittest.TestCase):
     def test_a_login_just_added_comes_up_and_settles_to_a_page_opened_afresh(self):
         self.open_page()
         self.sign_in_second()

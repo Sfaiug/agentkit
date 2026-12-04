@@ -5516,8 +5516,8 @@ def config_subscriptions(cfg, keyboard, number=None):
     under it as the line under the menu's highlighted row does; back from an act after which a
     login listed before it is listed no more, it comes up anew on a fresh clock; back from any
     other act or add, it is drawn as it is, each login just added coming up with the lines it
-    opens, and one a reset was just spent on gliding to its new reading before a light crosses its
-    bar (meter_lit).
+    opens, a new company's heading with it, and one a reset was just spent on gliding to its new
+    reading before a light crosses its bar (meter_lit).
     The act lit (`on`) is kept by what it is, so one going from under
     it lights nothing in its place, and is at rest while the pointer lights its row's own cell,
     the label, meter and share.  A meter glides to a new reading on its line as drawn here
@@ -5577,9 +5577,11 @@ def _subscriptions(cfg, keyboard, whose):
         own = [(*usage_cell(width, 0), -1)] if meters else []
         owned = terminal.pointer_spot().cell == -1      # the pointer on one, as last drawn
         body, places, acts, moves, spots, lights, coming = [], {}, {}, [], [], {}, set()
+        heads = {}      # a company's heading's line: its first login, which it comes up with
         for number, (sub, line) in enumerate(zip(subs, drawn), 1):
             name, _, prov, _ = sub
             if number == 1 or subs[number - 2][0] != name:
+                heads[len(body)] = number
                 heading = company_name(cfg, name)
                 if terminal.cells(heading) > width:
                     heading = terminal.cut(heading, width, spaced=True)
@@ -5633,9 +5635,11 @@ def _subscriptions(cfg, keyboard, whose):
                         body[spot], lambda began, spent=spent: lights.__setitem__(spent, began),
                         f" · {held}" if number == lit and held else "",
                         clock.touched.get(spent) == math.inf)))
-        # logins just added come up on their first draw back, their row and what it opens;
-        # after meter_moves/meter_lit so a glide on the row composes under the fade instead of
-        # cutting it short, and skipping any line a newer fade (`opened`) already owns
+        # logins just added come up on their first draw back, their row and what it opens, and a
+        # company's heading with its first login: one added under a company listed goes after
+        # its logins (_add_subscription), so that heading stands; after meter_moves/meter_lit so
+        # a glide on the row composes under the fade instead of cutting it short, and skipping
+        # any line a newer fade (`opened`) already owns
         def came(key, line):
             def start(clock, row, since, _):
                 if since + motion.FADE <= motion.moment() or clock.effects.get((row, 1)):
@@ -5660,9 +5664,9 @@ def _subscriptions(cfg, keyboard, whose):
                 if clock.cells.get((row, 1)) == (at, until):
                     coming.add(key)
             return start
-        moves += [(line, key, True, came(key, body[line]))
-                  for line, (row, _) in places.items() if row[0] == "sub"
-                  for key in (("added", subscription(subs[row[1] - 1])),)]
+        logins_at = heads | {line: row[1] for line, (row, _) in places.items() if row[0] == "sub"}
+        moves += [(line, key, True, came(key, body[line])) for line, number in logins_at.items()
+                  for key in (("added", subscription(subs[number - 1])),)]
         body.append("")
         places[len(body)] = (("row", "add"), [])
         add = "  + add a subscription"
