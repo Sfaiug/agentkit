@@ -1811,17 +1811,21 @@ def findings(since, until):
                 # Asked of each row in turn, SQLite scanned the table whole for each: it has no
                 # index, and a read makes none.  Sorted instead, every proof ever kept went
                 # through temporary files, and a disk refusing them left the board no findings.
+                # NULL is the same as nothing, and a round that is no whole number orders nothing.
                 raised = [(row["run_id"], row["path"], row["proof"]) for row in rows]
-                first = dict.fromkeys(raised, math.inf)
-                # NULL is the same as nothing, and a round that is no whole number orders nothing
-                for run_id, path, proof, round_ in connection.execute(
-                        "SELECT run_id, path, proof, round FROM findings WHERE kind='finding' "
-                        "AND typeof(round)='integer' AND path IS NOT NULL AND proof IS NOT NULL"):
-                    if (same := (run_id, path, proof)) in first:
-                        first[same] = min(first[same], round_)
+                first = {same: math.inf for same in raised if None not in same}
+                # Only their own runs hand over a proof, the others' being megabytes nothing here
+                # reads, and with none of theirs to look for the table is not read again.
+                if runs := {run_id for run_id, _, _ in first}:
+                    connection.create_function("same_run", 1, runs.__contains__)
+                    for run_id, path, proof, round_ in connection.execute(
+                            "SELECT run_id, path, proof, round FROM findings WHERE kind='finding' "
+                            "AND typeof(round)='integer' AND same_run(run_id)"):
+                        if (same := (run_id, path, proof)) in first:
+                            first[same] = min(first[same], round_)
                 for row, same in zip(rows, raised):
                     row["raised_again"] = int(isinstance(row["round"], int)
-                                              and first[same] < row["round"])
+                                              and first.get(same, math.inf) < row["round"])
                 return rows
             finally:
                 connection.close()
