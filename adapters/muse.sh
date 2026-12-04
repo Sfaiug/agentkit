@@ -212,7 +212,8 @@ cmd=${1:-}; shift 2>/dev/null || true
 # line's command carries (`interactive`): its parent, the Muse the file's `exec` makes it a child
 # of (`wire`), holds the launch's.  Every Muse a seat's pane starts, or one beside it, holds the
 # seat's name too, so it goes on only from the seat's own (`orch.owns_hook`), before it writes
-# anything; one naming no seat, or whose environment cannot be read, is outside ak.
+# anything; one naming no seat, or whose environment cannot be read, is outside ak, and ends
+# once its event is read, so Muse hands it over to a hook still listening.
 from_settings=""
 case $cmd in hook|call)
   if [ -z "${AGENTKIT_SESSION:-}" ]; then
@@ -229,7 +230,7 @@ from agentkit import config, orch
 from agentkit.harness import muse
 session = orch.find(config.resolve_session(sys.argv[2]))
 sys.exit(not (session and orch.owns_hook(session, int(sys.argv[3]), muse.is_process)))' \
-      "$REPO" "$AGENTKIT_SESSION" "$PPID" 2>/dev/null || exit 0
+      "$REPO" "$AGENTKIT_SESSION" "$PPID" 2>/dev/null || { cat >/dev/null; exit 0; }
   fi ;;
 esac
 
@@ -524,10 +525,6 @@ call)
       | select(.model | strings | length > 0)
       | .session_id, ({model, effort: .options["meta.reasoning.effort"]} | tojson)' 2>/dev/null) ||
     exit 0
-  # Muse's settings file (`wire`) runs it in every session, a seat's or not, and only a seat's
-  # launch line names the seat: a call that names none keeps nothing, as hooks/seat-state.sh
-  # writes nothing -- once the call is read, so Muse hands it over to a hook still listening.
-  [ -n "${AGENTKIT_SESSION:-}" ] || exit 0
   sid=${report%%$'\n'*} report=${report#*$'\n'}
   logs=("${XDG_DATA_HOME:-$HOME/.local/share}"/muse/sessions/*/*/*/"$sid"/session.jsonl)
   [ -e "${logs[0]}" ] || exit 0
