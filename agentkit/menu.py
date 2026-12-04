@@ -518,6 +518,7 @@ class Live:
             # a read in hand, read again at the watcher's first look: a read beside the first
             # frame would hold it back, the two on one interpreter
             last[:], self.seen, self.looking = primed, None, True
+            switches_handed(primed[1])
         else:
             began, self.seen = CLOCK(), self.recorded()
             self.read(look=True, began=began)
@@ -7359,6 +7360,22 @@ def features_run(checkout, *words):
                                   FEATURES_WAIT, words[0])
 
 
+def _switch_entry(checkout):
+    return _SWITCHES.setdefault(str(checkout), {"rows": None, "error": "", "asked": None,
+                                                "going": False, "set": 0, "flips": {}})
+
+
+def switches_handed(groups):
+    """The feature rows a read made in another process drew (`warm`) are this one's until its own
+    `list` answers: its read behind that first frame would else hide each heading's count."""
+    with _SWITCHES_LOCK:
+        for project in groups[0]:
+            if isinstance(project, dict) and project.get("switches"):
+                entry = _switch_entry(project["checkout"])
+                if entry["rows"] is None:
+                    entry["rows"] = project["switches"]
+
+
 def switches(checkout, every=FEATURES_EVERY):
     """The checkout's feature rows as its `list` last answered, or None before any; never waits.
 
@@ -7366,8 +7383,7 @@ def switches(checkout, every=FEATURES_EVERY):
     a thread of its own, and the draw after its answer lands shows it (`Live.watch`).
     """
     with _SWITCHES_LOCK:
-        entry = _SWITCHES.setdefault(str(checkout), {"rows": None, "error": "", "asked": None,
-                                                     "going": False, "set": 0, "flips": {}})
+        entry = _switch_entry(checkout)
         if not entry["going"] and (entry["asked"] is None
                                    or motion.moment() - entry["asked"] >= every):
             entry["asked"], entry["going"] = motion.moment(), True     # the rule glides from it
