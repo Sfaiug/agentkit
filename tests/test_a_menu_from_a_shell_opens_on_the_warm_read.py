@@ -256,6 +256,29 @@ class ShellWarmRead(Sandbox):
                         ctypes.CDLL, "getpeereid", side_effect=fake_getpeereid, create=True))
                     self.assertIs(warm._same_uid(peer), expected)
 
+    def test_private_socket_requires_an_owner_only_directory_and_real_socket(self):
+        state = self.root / "priv-state"
+        state.mkdir(mode=0o700)
+        sock = state / "menu.sock"
+        here = os.open(".", os.O_RDONLY)
+        self.addCleanup(os.close, here)
+        self.addCleanup(os.fchdir, here)
+        os.chdir(state)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(sock.name)
+            self.assertTrue(warm._private_socket(str(state), sock.name))
+            state.chmod(0o755)
+            self.assertFalse(warm._private_socket(str(state), sock.name))
+            state.chmod(0o777)
+            self.assertFalse(warm._private_socket(str(state), sock.name))
+            state.chmod(0o700)
+            link = self.root / "priv-link"
+            link.symlink_to(state)
+            self.assertFalse(warm._private_socket(str(link), sock.name))
+            plain = state / "not-a-sock"
+            plain.write_text("")
+            self.assertFalse(warm._private_socket(str(state), plain.name))
+
     def test_a_searchable_only_cwd_under_a_long_home_still_gets_the_warm_read(self):
         long_home = self.root / ("long-" * 24)
         cwd = self.root / "cwd"

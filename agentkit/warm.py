@@ -370,7 +370,9 @@ def _menu(conn, latest, names, own):
         if os.fsdecode(fields[0]) != str(config.REPO):
             raise OSError("not this checkout's")
         if not fds and fields[1] == b"read":
-            if latest and _same_uid(conn) and _same_env(_environ(fields[2:]), names, own):
+            state, base = place(str(config.REPO))
+            if (latest and _same_uid(conn, state, base + ".sock")
+                    and _same_env(_environ(fields[2:]), names, own)):
                 frame = os.fsencode(menu_mod.CODE) + b"\0" + latest
                 conn.sendall(len(frame).to_bytes(4, "big") + frame)
             os._exit(0)
@@ -456,9 +458,31 @@ def _connect(conn, state, sock):
         os.close(here)
 
 
-def _same_uid(conn):
-    """Whether `conn`'s peer runs as this effective user: a foreign peer in a writable STATE never
-    receives the environment or supplies bytes to unpickle."""
+def _private_socket(state, sock):
+    """Whether `state` is a real directory of this effective user's alone (no group or other
+    access) holding a Unix socket owned by this effective user."""
+    import stat
+    flags = getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+    flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dirfd = os.open(state, flags)
+        try:
+            dir_st = os.fstat(dirfd)
+            sock_st = os.lstat(sock, dir_fd=dirfd)
+        finally:
+            os.close(dirfd)
+    except OSError:
+        return False
+    uid = os.geteuid()
+    return (stat.S_ISDIR(dir_st.st_mode) and dir_st.st_uid == uid
+            and (dir_st.st_mode & 0o077) == 0
+            and stat.S_ISSOCK(sock_st.st_mode) and sock_st.st_uid == uid)
+
+
+def _same_uid(conn, state=None, sock=None):
+    """Whether `conn`'s peer runs as this effective user: kernel peer credentials (`SO_PEERCRED`
+    on Linux, `LOCAL_PEERCRED` / `getpeereid` on Darwin), or a socket owned by this user inside a
+    `0o700` STATE owned by this user alone."""
     import socket
     import struct
     try:
@@ -466,6 +490,8 @@ def _same_uid(conn):
             _, uid, _ = struct.unpack("iII", conn.getsockopt(
                 socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")))
             return uid == os.geteuid()
+        if state is not None and sock is not None and _private_socket(state, sock):
+            return True
         if hasattr(socket, "LOCAL_PEERCRED"):
             # Darwin/BSD struct xucred: cr_version (0), cr_uid, cr_ngroups, pad, cr_groups[16]
             version, uid = struct.unpack_from("II", conn.getsockopt(
@@ -500,7 +526,7 @@ def latest(code):
             if deadline is not None:
                 conn.settimeout(WAIT)
             _connect(conn, state, sock)
-            if not _same_uid(conn):
+            if not _same_uid(conn, state, sock):
                 return None
             # NUL is in no variable, as in `client`
             data = b"\0".join([os.fsencode(repo), b"read",
