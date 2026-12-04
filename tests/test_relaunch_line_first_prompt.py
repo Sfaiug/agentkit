@@ -52,14 +52,29 @@ class FirstPrompt(SeatMove):
         watch.continue_turns(self.cfg, lambda _line: None)
 
     def test_the_adapter_is_handed_the_line_and_no_other(self):
-        (self.adapters / "claude.sh").write_text(
-            '#!/bin/sh\nprintf "acme-tui %s\\n" "$(printf %s "$AGENTKIT_FIRST_PROMPT" | '
-            'python3 -c "import shlex,sys; print(shlex.quote(sys.stdin.read()))")"\n')
-        (self.adapters / "claude.sh").chmod(0o755)
+        echo = ('#!/bin/sh\nprintf "acme-tui %s\\n" "$(printf %s "$AGENTKIT_FIRST_PROMPT" | '
+                'python3 -c "import shlex,sys; print(shlex.quote(sys.stdin.read()))")"\n')
+        for name in ("claude.sh", "codex.sh"):
+            (self.adapters / name).write_text(echo)
+            (self.adapters / name).chmod(0o755)
         with patch.dict(os.environ, {config.FIRST_PROMPT_ENV: "a stranger's line"}):
             said = 'Go on; "quote" $HOME\nand a second row'
             self.assertEqual(REAL_COMMAND(self.cfg, "opus", OWN, line=said)[-1], said)
             self.assertEqual(REAL_COMMAND(self.cfg, "opus", OWN)[-1], "")
+            self.assertEqual(REAL_COMMAND(self.cfg, "astra", OWN, line=said)[-1], "")
+        # Skew against ~/agentkit in either direction sends no launch prompt and types once.
+        live = Path.home() / "agentkit" / "adapters"
+        live.mkdir(parents=True)
+        for name in ("codex.sh", "claude.sh"):
+            (live / name).write_text(echo)
+            (live / name).chmod(0o755)
+        (live / "codex.toml").write_text("[launch]\nfirst_prompt = true\n")
+        (live / "claude.toml").write_text("[launch]\n")
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(config.ADAPTER_DIR_ENV, None)
+            for model, harness in (("astra", "codex"), ("opus", "claude")):
+                self.assertFalse(orch.takes_line(harness))
+                self.assertEqual(REAL_COMMAND(self.cfg, model, OWN, line=said)[-1], "")
 
     def test_a_seat_moved_mid_turn_opens_on_its_line_and_nothing_is_typed(self):
         self.mid_turn()

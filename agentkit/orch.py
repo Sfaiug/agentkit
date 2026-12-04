@@ -328,7 +328,7 @@ def command(cfg, name, conversation=None, fresh=False, account=None, rulebook=No
     adapter = config.adapter(entry["harness"], versions.live())
     rulebook = rulebook or write_rulebook(os.environ.get(config.SESSION_ENV, ""))
     told = {**config.account_env(account), config.RULEBOOK_ENV: str(rulebook),
-            config.FIRST_PROMPT_ENV: line or "",
+            config.FIRST_PROMPT_ENV: line if line and takes_line(entry["harness"]) else "",
             config.REMOTE_CONTROL_ENV: "on" if config.remote_control(cfg) else "off"}
     told.update(harness_plugin(entry["harness"]).checked(told[config.ACCOUNT_ENV]))
     # a terminal the menu holds is no stdin: a key typed on it while a seat is made or put back
@@ -371,9 +371,14 @@ def command(cfg, name, conversation=None, fresh=False, account=None, rulebook=No
 
 def takes_line(harness):
     """Does that harness open on a first prompt its adapter puts on the command line?  Then a
-    relaunch's line goes in as that, and nothing is typed into a TUI still loading."""
-    block = config.manifest(harness).get("launch")
-    return isinstance(block, dict) and block.get("first_prompt") is True
+    relaunch's line goes in as that, and nothing is typed into a TUI still loading.  Both this
+    checkout's manifest and the installed adapter's (`versions.live`) must agree: `command` runs
+    the installed adapter, so neither skew can drop a line or send it twice."""
+    live = versions.live()
+    codes = (None,) if live == config.REPO else (None, live)
+    return all(isinstance(block, dict) and block.get("first_prompt") is True
+               for code in codes
+               for block in (config.manifest(harness, code).get("launch"),))
 
 
 def command_env(cmd):
