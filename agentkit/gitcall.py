@@ -436,10 +436,12 @@ def declared_suite(wt, target=None, *, ref=None):
     """The target's `tests:` suite at a pinned ref or its tracking branch, else the checkout's.
 
     A change cannot loosen its own landing checks; its line applies after it merges.  The
-    branch is named in full: git resolves a bare `origin/<target>` to a tag of that name first.
+    branch is read by `show-ref --verify`, that exact ref: git's own lookup takes a tag named
+    `origin/<target>` first, and one named `refs/remotes/origin/<target>` where it is missing.
     """
     if not ref and target:
-        ref = f"refs/remotes/origin/{target.removeprefix('origin/')}"
+        ref = git(wt, "show-ref", "--verify", "--hash",
+                  f"refs/remotes/origin/{target.removeprefix('origin/')}", check=False)
     suite = declared_at(wt, ref, "tests") if ref else None
     if suite is None:
         suite = declared(wt, "tests")
