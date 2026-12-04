@@ -2215,9 +2215,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
              and not terminal.away() else [])
     if len(lines) > opens:
         lines = lines[:opens - 1] + [terminal.cut(" ".join(lines[opens - 1:]), said_room)]
-    # the pointer the row was under, not one a click on a key left on the key line, as Esc
+    # a pointer on a row; one a click on a key left on the key line is on none, as after Esc
     pointer = terminal.pointer()
-    if (pointer and not newborn and terminal.pointer_spot().what == cursor
+    if (pointer and not newborn and terminal.pointer_spot().what is not None
             and not top + min(own_rows, default=0) <= pointer.row <= top + under + len(lines)):
         lines, pointing = [], False    # a line above closed and moved the row from under it
     if lines:

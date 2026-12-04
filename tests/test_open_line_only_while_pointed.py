@@ -88,6 +88,21 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         menu.leave()
         self.assertNotIn(ASKED, "\n".join(lines))
 
+    def test_a_seat_gone_from_under_the_pointer_opens_no_line_on_the_one_highlighted_after(self):
+        menu = Menu(self, ["acme-plan", "acme-api", "acme-web"], tick=0.2,
+                    drafts={"acme-plan": ASKED})
+        lines = menu.frame()
+        menu.send(move(20, row(lines, "acme-web")))
+        menu.frame(lambda lines: "acme-web" in menu.highlighted(lines))
+        menu.set_seats(["acme-plan", "acme-api"])      # acme-web stopped from somewhere else
+        menu.frame(lambda lines: "acme-plan" in menu.highlighted(lines)
+                   and not any("acme-web" in line for line in lines))
+        mark = len(menu.text())
+        menu.send(b"i")                             # a key that opens nothing, drawn again
+        lines = menu.frame(after=mark)
+        menu.leave()
+        self.assertNotIn(ASKED, "\n".join(lines))
+
     def test_the_pointer_on_the_name_of_a_seat_with_a_plan_opens_its_line(self):
         # at 50 columns its progress line is under its name, and the line opens under both
         menu = Menu(self, ["acme-plan", "acme-web"], cols=50, drafts={"acme-plan": "Deploy?"},
