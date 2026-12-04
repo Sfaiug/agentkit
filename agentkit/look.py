@@ -45,10 +45,11 @@ def once(key, compute):
     return found[key]
 
 
-def forget(key):
-    """Drop what this thread's pass found for `key`, which this thread just changed: its next
-    ask computes it again."""
-    getattr(_FOUND, "by", {}).pop(key, None)
+def keep(key, value):
+    """What this thread just made `key`: its pass's next ask gets `value`, computing nothing."""
+    found = getattr(_FOUND, "by", None)
+    if found is not None:
+        found[key] = value
 
 
 def passing():

@@ -38,18 +38,21 @@ class APassLooksAtTheRunsOnce(Sandbox):
             self.assertEqual(names(record.runs()), ["fix-api"])
         self.assertEqual(names(record.runs()), ["fix-api", "fix-cli"])
 
-    def test_a_record_reads_as_the_pass_first_saw_it_until_its_own_thread_writes_it(self):
+    def test_a_record_reads_as_the_pass_first_saw_it_or_its_own_thread_wrote_it(self):
         write("fix-api")
         directory = config.RUNS / "fix-api"
+
+        def another(state):
+            (directory / "run.json").write_text(json.dumps({"run_id": "fix-api", "state": state}))
         with look.one_look():
             first = record.saved(directory)
-            # another process's write is the next pass's news
-            (directory / "run.json").write_text(json.dumps({"run_id": "fix-api", "state": "fail"}))
+            another("fail")     # another process's write is the next pass's news
             self.assertIs(record.saved(directory), first)
-            # this thread's own, as a reap's ending, is what the rest of the pass reads
+            # this thread's own, as a reap's ending, is what the rest of the pass reads, unopened
             record.save_state(directory, {"run_id": "fix-api", "state": "error"})
+            another("stopped")
             self.assertEqual(record.saved(directory)["state"], "error")
-        self.assertEqual(record.saved(directory)["state"], "error")
+        self.assertEqual(record.saved(directory)["state"], "stopped")
 
 
 if __name__ == "__main__":

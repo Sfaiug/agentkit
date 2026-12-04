@@ -74,7 +74,11 @@ def record_limits(state):
 
 
 def _state(path):
-    state = json.loads(path.read_text())
+    return _parsed(path.read_text())
+
+
+def _parsed(text):
+    state = json.loads(text)
     if isinstance(state, dict) and state.get("policy"):
         config.rename_policy(state["policy"])
     return state if isinstance(state, dict) else None
@@ -92,8 +96,8 @@ def read_state(run_dir, shared=False):
 
 def saved(run_dir):
     """`read_state(run_dir)`; in a pass, as its first ask on this thread found it (`look`) or
-    as this thread last wrote it (`_write_state`), so only read: a listing and the history
-    beside it open each record once."""
+    this thread last wrote it (`_write_state`), so only read: a listing and the history beside
+    it open each record once."""
     return look.once(_seen(run_dir), lambda: read_state(Path(run_dir)))
 
 
@@ -287,9 +291,11 @@ def _write_state(run_dir, state, temp=_RUN_TEMP, onto=None):
             state.pop("line_since", None)
         record_limits(state)
         tmp = run_dir / temp
-        tmp.write_text(json.dumps(state, indent=2))
+        text = json.dumps(state, indent=2)
+        tmp.write_text(text)
         tmp.replace(run_dir / "run.json")
-        look.forget(_seen(run_dir))     # `saved` in this pass reads what was written
+        # what `saved` answers in this pass, as a read would parse it, never opened again
+        look.keep(_seen(run_dir), _parsed(text))
     if since is not None and "line_since" not in state:
         history.add_wait(state.get("run_id"), "merge", now - since)
     waits = [wait if isinstance(wait := saved.get("waiting_on"), dict) else {}
