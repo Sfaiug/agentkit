@@ -3920,7 +3920,7 @@ def _your_runs(cfg, session, selected, held, providers):
             drawn = copy.deepcopy(selected)     # which way: one another window made since stays
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
             marks_read(cfg, session, selected)
-            marked = orch.role_texts(selected, name, "●○■□")[column] in "●■"
+            marked = orch.role_texts(selected, name, "●○■□▒")[column] in "●■"
             note = refused(cfg)
             # a row in use flips its mark as drawn, which on the orchestrator does nothing; one
             # with an effort to set never reaches that: its model in use there is marked
@@ -4178,10 +4178,10 @@ def company_add(cfg, title, fetch=None):
 def config_columns(selected, name):
     """The cells the keys stop on along `name`'s row of `c`, in CONFIG_ORDER: each role's mark
     of `selected` and, where it is marked, that role's effort beside it; with no marks, the
-    three efforts."""
-    texts = orch.role_texts(selected, name, "●○■□") if selected else "●●●"
+    three efforts.  A role it continues with shows its effort as a marked one does."""
+    texts = orch.role_texts(selected, name, "●○■□▒") if selected else "●●●"
     return tuple(number for number in CONFIG_ORDER
-                 if selected and number < 3 or number >= 3 and texts[number - 3] in "●■")
+                 if selected and number < 3 or number >= 3 and texts[number - 3] in "●■▒")
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
@@ -4212,7 +4212,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     """
     cfg = config.at_efforts(cfg, selected)
     room, utf = terminal.layout_width(), terminal.utf8()
-    marks = "●○■□" if utf else "*.x."
+    marks = "●○■□▒" if utf else "*.x.%"
     names, models = config_models(cfg), cfg["models"]
     levels = {name: effort_levels(models[name], cfg) for name in names}
     efforts, levelled = {}, {}

@@ -37,7 +37,8 @@ line keeps trailing space. Helpers: `terminal.cut`, `terminal.wrap`, `terminal.p
 Words are plain and explain themselves.
 
 - **Glyphs:** each is followed by its word (`● working`).
-- **Marks:** `●`/`○` pick one, `■`/`□` any; on in the accent, off dim (`terminal.toggle`).
+- **Marks:** `●`/`○` pick one, `■`/`□` any, `▒` continue with; on in the accent, off dim
+  (`terminal.toggle`).
 - **Models:** named in full, version included: `Opus 5.5`, `gpt-6.1-sol`
   (`config.model_name`).
 - **Subscriptions:** named by provider, with a roman numeral among
