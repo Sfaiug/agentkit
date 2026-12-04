@@ -610,6 +610,15 @@ def _number(value):
     return value if math.isfinite(value) else None
 
 
+def _clock_time(value):
+    """`value` as a float `time.localtime` accepts, else None."""
+    at = _number(value)
+    try:
+        return None if at is None else (time.localtime(at), at)[1]
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _text(value):
     """`value` when it is a string with something in it, else None: an adapter's odd answer
     is no column of a row SQLite refuses whole."""
@@ -1706,12 +1715,10 @@ def _leaving(week, caps, now=None):
     total = used + sum(cap["held"] for cap in holding)
     until = {}
     if total >= 100:
-        ends = sorted({end for cap in holding
-                       if (end := _number(cap.get("resets_at"))) is not None and end > now})
+        ends = sorted({e for cap in holding if (e := _clock_time(cap.get("resets_at"))) is not None and e > now})
         first = next((end for end in ends
-                      if used + sum(cap["held"] for cap in holding if not _past(cap, end)) < 100),
-                     None)
-        until = {"held_until": min((t for t in (first, _number(week.get("resets_at")))
+                      if used + sum(cap["held"] for cap in holding if not _past(cap, end)) < 100), None)
+        until = {"held_until": min((t for t in (first, _clock_time(week.get("resets_at")))
                                     if t is not None and t > now), default=None)}
     return {**week, "used": min(100, total), "read": week["used"], **until,
             "held_for": " and ".join(dict.fromkeys(str(cap["scope"]) for cap in holding))}
@@ -1992,14 +1999,14 @@ def back_at(cfg, name, prov, now=None):
     now = time.time() if now is None else now
     provider = config.model(cfg, name)["provider"]
     reading = {k: v for k, v in prov.items() if k != "accounts"} if isinstance(prov, dict) else {}
-    meters, _ = _gating_meters(cfg, name, {provider: reading}, now=now)
-    spent = [m for m in meters if (_number(m.get("used")) or 0) >= 100]
-    if credits_left(reading) and any(_seen(m) >= 100 for m in spent):
-        spent = []
-    ends = [m.get("held_until", m.get("resets_at")) for m in spent]
-    ends.append(parked_until(cfg, name, reading, now))
-    return max((end for raw in ends if (end := _number(raw)) is not None and end > now),
-               default=None)
+    spent = [m for m in _gating_meters(cfg, name, {provider: reading}, now=now)[0]
+             if (_number(m.get("used")) or 0) >= 100]
+    parked = parked_until(cfg, name, reading, now)
+    if credits_left(reading):
+        full = [m for m in spent if _seen(m) >= 100]
+        spent = [] if any(not _past(m, parked or now) for m in full) else [m for m in spent if m not in full]
+    ends = [*(m.get("held_until", m.get("resets_at")) for m in spent), parked]
+    return max((end for raw in ends if (end := _clock_time(raw)) is not None and end > now), default=None)
 
 
 def model_exhausted(cfg, name, providers, *, reading=None):
@@ -2025,8 +2032,7 @@ def model_exhausted(cfg, name, providers, *, reading=None):
     if until is not None:
         logins = _logins(_on_disk(cfg), provider, _record(providers.get(provider)))
         if len(logins) > 1:
-            until = min((t for login in logins.values()
-                         if (t := back_at(cfg, name, login, now)) is not None),
+            until = min((t for login in logins.values() if (t := back_at(cfg, name, login, now)) is not None),
                         default=until)
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         return True, f"{provider} ran dry; nothing is picked on it until {when}"
@@ -2135,8 +2141,7 @@ def _candidates(cfg, providers, names, *, off=None):
 
     off = matrix.off(cfg) if off is None else off
     reads = {n: _worker_reading(cfg, n, providers) for n in names if n not in off}
-    gates = {n: (True, matrix.OFF) if n in off else model_exhausted(cfg, n, providers,
-                                                                    reading=reads[n])
+    gates = {n: (True, matrix.OFF) if n in off else model_exhausted(cfg, n, providers, reading=reads[n])
              for n in names}
     candidates = [n for n in names if not gates[n][0]]
     subs = [n for n in candidates if mode(n) != "payg"]
