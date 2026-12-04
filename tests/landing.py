@@ -6,7 +6,6 @@ AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever th
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,6 +41,16 @@ def name_ran(test):
         name_failed([test], "AK_RAN")
 
 
+def emit(source):
+    # Straight to fd 1, ignoring a closed pipe so checks still finish and record.
+    for data in ([source] if isinstance(source, bytes) else iter(lambda: source.read(65536), b"")):
+        try:
+            while data and (wrote := os.write(sys.stdout.fileno(), data)):
+                data = data[wrote:]
+        except OSError:
+            pass
+
+
 def status(code):
     """The exit a shell gives `code`, a part's: one a signal ended exits 128 + its number, so a
     piece the kernel killed for memory is run again, never a red (gate._SuiteMeasure.starved)."""
@@ -57,12 +66,7 @@ def run_static(check):
     name_ran(check)
     # Leading newline starts PASS on its own line (suite_times.PASSED) without piping the check.
     if code == 0 and chosen == command:
-        data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
-        try:
-            while data and (wrote := os.write(sys.stdout.fileno(), data)):
-                data = data[wrote:]
-        except OSError:
-            pass
+        emit(f"\nPASS  {check} ({took:.1f}s)\n".encode())
     return code
 
 
@@ -95,8 +99,7 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
             # The contract may outlast smoke.sh: the files' progress streams meanwhile.
             if contract.poll() is not None:
                 files.stdin.close()
-            shutil.copyfileobj(buffered, sys.stdout.buffer)
-            sys.stdout.buffer.flush()
+            emit(buffered)
             # Read after observing exit so the final bytes cannot race the last drain.
             if code is not None:
                 break
@@ -104,8 +107,7 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
     with open(checked.name, "rb") as contract_output:
         contract.wait()
         name_ran("tests/gate_contract.py")
-        shutil.copyfileobj(contract_output, sys.stdout.buffer)
-        sys.stdout.buffer.flush()
+        emit(contract_output)
 # every_file.py named its own failed files before it ended. smoke.sh's exit alone says it is red,
 # whatever made it so: it is named by each block a check failed in, once; where none did, by each
 # listed block that started, or with none listed by each block of its share, so its run alone is
