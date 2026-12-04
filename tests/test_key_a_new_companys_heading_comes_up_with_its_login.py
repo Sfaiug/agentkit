@@ -22,7 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import fakeadapter
 from fixtures.akbin import REAL_TMUX
-from fixtures.aklooks import plain
+from fixtures.aklooks import ATTRIBUTES, ink, plain
 from test_key_a_login_just_added_comes_up import BACK, INSIDE, PAST, Page
 from test_key_new_subscription_signs_in_afresh import PAGE, title
 
@@ -30,6 +30,12 @@ WIDE = ("Nuage Pro International Research and Cloud Model Subscription for Schoo
         "Public Institutions")
 WIDE_CUT = WIDE[:99] + "…"      # cut to the terminal's 100 cells
 WIDE_LOGIN = "Nuage Pro…"       # its login's label, cut to the label's cells
+
+
+def inks(line):
+    """Each character a line (`looks`) shows, but spaces, in its colour, as the eye reads it:
+    bold or a background lost alone is no colour of its own."""
+    return [(char, ink(shown) - ATTRIBUTES) for char, shown in line if char != " "]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -53,7 +59,8 @@ class ANewCompanysHeadingComesUpWithItsLogin(Page, unittest.TestCase):
             for i in range(1, len(at_past)):    # rule through key line (header holds wall HH:MM)
                 if i in coming:
                     self.assertEqual(plain(screen[i]), plain(at_past[i]), (moment, i))
-                    self.assertNotEqual(screen[i], at_past[i], (moment, i))
+                    for (char, now), (_, rest) in zip(inks(screen[i]), inks(at_past[i])):
+                        self.assertNotEqual(now, rest, (moment, i, char))
                 else:
                     self.assertEqual(screen[i], at_past[i], (moment, i))
         afresh = self.afresh_on_second(added[1:], logins=logins)
