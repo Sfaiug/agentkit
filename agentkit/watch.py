@@ -50,7 +50,7 @@ from urllib.parse import urlsplit
 
 from . import (aside_editor, box, browser, change_rules, command_help, config, front, gc, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
-               machine_turn, notify, orch, owner, parsed, pause, questions, seat_pass,
+               machine_turn, matrix, notify, orch, owner, parsed, pause, questions, seat_pass,
                seat_tokens, staffing,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
 from . import record as run_record
@@ -5974,6 +5974,13 @@ def between_turns(name, harness, record, opened_at, pane=None):
             and not _turn_in_flight(harness, fresh)[0] and not pane_unread(seat))
 
 
+def spent_on(cfg, model, provider, reading):
+    """Whether `model` is out of window and of credits on the login of `provider` read as
+    `reading`, as a seat reads it: credits left still answer turns, and the part of a week held
+    for another model's cap parks no seat, only moves it (`usage.model_low`)."""
+    return usage.model_exhausted(cfg, model, usage.unheld({provider: reading}))[0]
+
+
 def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=None):
     """Keep a seat on its model's usable subscriptions, preserving its live conversation, on the
     run `records` its caller read, else its own read.
@@ -6097,10 +6104,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     readings = (prov.get("accounts") or {}) if accounts else {current: prov}
 
     def spent(account):
-        # Out of window and of credits, as read: credits left still answer turns, and the part
-        # of a week held for another model's cap parks no seat, only moves it (`low`).
-        return usage.model_exhausted(cfg, model, usage.unheld(
-            {provider: readings.get(account, {})}))[0]
+        return spent_on(cfg, model, provider, readings.get(account, {}))
 
     def window(account):
         # Credits cost money, so a seat leaves them for a window that takes it.
@@ -6492,7 +6496,8 @@ def settle_account(cfg, session, log, records=None):
 def usage_waits(cfg, state, log):
     """Settle each seat waiting for usage again, on the reading the usage refresh has just made:
     seat health settled it on the one before, so a seat this one frees goes on in this tick, not
-    the next.  One out of login (an `auth` stall) is left alone, as `health` leaves it."""
+    the next.  One out of login (an `auth` stall) is left alone, as `health` leaves it; one it
+    leaves waiting moves to an orchestrator it continues with that can run (`continue_with`)."""
     changed, reopened = {}, []
     for session in orch.sessions():
         name = session["name"]
@@ -6500,6 +6505,8 @@ def usage_waits(cfg, state, log):
         if waiting and state["stalls"].get(name, {}).get("kind") != "auth":
             relaunched = settle_account(cfg, session, log) == "relaunched"
             after = seat_read(name).get("usage_wait")
+            if after and continue_with(cfg, name, after, log):
+                continue    # the move ended its wait, told its turn to go on and drew its bar
             if after != waiting:
                 changed[name] = session, not after and not relaunched
                 if not after:
@@ -6512,6 +6519,58 @@ def usage_waits(cfg, state, log):
         records = _health_records()
         for session, look in changed.values():
             _announce_health(session, cfg, state, records, look=look)
+
+
+def continue_with(cfg, name, waiting, log):
+    """Move that seat, `waiting` out of usage, in place (`orch.switch_in_place`) to the first
+    orchestrator its record continues with that is not the one it runs, is offered and on, is of
+    that one's provider and is not spent on the login the seat is on (`spent_on`); one its harness
+    takes only by a restart is passed over.  Its record keeps the model it left (`back_to`) where
+    it holds none, and when it moved (`auto_moved_at`): a seat moved less than DRY_FOR ago is not
+    moved, so a move its harness refused, its record put back (`follow_model`), is not made again
+    at once.  Whether it moved.
+
+    The owner, 1 Dec 2026, of the model marks of every role: "I want the following main models,
+    but if out of usage, then continue with the following model/s"."""
+    try:
+        record = config.load_session(cfg, name, required=False) or {}
+        left, back_to, now = record.get("orchestrator"), record.get("back_to"), time.time()
+        marks = (record.get("continue_with") or {}).get("orchestrator")
+        # a deferred wait has usage back: only text in its field holds it
+        if (not marks or waiting.get("field_deferred")
+                or now - (_stamp(record.get("auto_moved_at")) or 0) < usage.DRY_FOR):
+            return False
+        provider = config.model(cfg, left)["provider"]
+        prov = usage.collect(cfg).get(provider) or {}
+    except (config.Error, OSError):
+        return False    # its settling has just said so
+    account = seat_subscription(cfg, provider, name)
+    reading = prov if account is None else (prov.get("accounts") or {}).get(account, {})
+    offered, off = config.offered(cfg), matrix.off(cfg)
+    for mark in marks:
+        if (mark == left or mark not in offered or mark in off
+                or config.model(cfg, mark)["provider"] != provider
+                or spent_on(cfg, mark, provider, reading)):
+            continue
+
+        def refused(saved, mark=mark):     # judged again as the record takes the move
+            held = config.load_session(saved, name, required=False) or {}
+            stays = (not seat_read(name).get("usage_wait") or seat_stopped_at(name)
+                     or seat_closed_by_owner(name)
+                     or (held.get("orchestrator"), held.get("back_to")) != (left, back_to)
+                     or mark not in ((held.get("continue_with") or {}).get("orchestrator") or ())
+                     or mark not in config.offered(saved) or mark in matrix.off(saved)
+                     or config.model(saved, mark)["harness"]
+                     != config.model(saved, left)["harness"])
+            return f"its wait, its record or {mark} changed meanwhile" if stays else ""
+        said = orch.switch_in_place(cfg, name, {"orchestrator": mark, "back_to": back_to or left,
+                                                "auto_moved_at": now}, None, refused)
+        if said is None:
+            continue
+        log(f"WARN {name} stays on {left}: {said}" if said else
+            f"moved {name} from {left} to {mark}, which it continues with: {waiting['reason']}")
+        return not said
+    return False
 
 
 def _health_records(dry_run=False):
