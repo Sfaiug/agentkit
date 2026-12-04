@@ -518,6 +518,7 @@ class Live:
             # a read in hand, read again at the watcher's first look: a read beside the first
             # frame would hold it back, the two on one interpreter
             last[:], self.seen, self.looking = primed, None, True
+            switches_handed(primed[1])
         else:
             began, self.seen = CLOCK(), self.recorded()
             self.read(look=True, began=began)
@@ -1610,7 +1611,7 @@ def v5o_groups(cfg, found, records=None, now=None, look=True, kept=None, files=N
     A run makes no project and no row: no worktree, no throwaway repo under
     ~/.agentkit/tmp and no run id is ever a heading. A project with no offered seat is not
     listed, whatever its AGENTS.md says; one whose AGENTS.md names its feature switches carries
-    `switches`, the rows its `list` last answered ([] before any).
+    `switches`, its rows as `switches` has them ([] for None).
 
     `found` is what `orch.listing` offers -- live seats and gone ones with a
     conversation to resume into -- in its order, so every seat's number is its place on the
@@ -7341,6 +7342,7 @@ FEATURES_EVERY = 60     # how old a project's last `list` grows before the menu 
 FEATURES_WAIT = 20      # the longest `list` or `set` is waited for
 FEATURES_HEADS = ("you", "everyone")
 _SWITCHES = {}          # checkout -> its last answer: rows, why there are none, when asked
+_HANDED = {}            # checkout -> the rows another process's read drew (`switches_handed`)
 _SWITCHES_LOCK = threading.Lock()
 
 
@@ -7359,8 +7361,19 @@ def features_run(checkout, *words):
                                   FEATURES_WAIT, words[0])
 
 
+def switches_handed(groups):
+    """The feature rows a read made in another process drew (`warm`) stay each heading's count
+    until this one's own `list` answers: its read behind that first frame would else hide it.
+    The heading's alone: the features screen draws only what a `list` answered here
+    (`show_features`), so no key flips a mark the project has since locked or dropped."""
+    for project in groups[0]:
+        if isinstance(project, dict) and project.get("switches"):
+            _HANDED[str(project["checkout"])] = project["switches"]
+
+
 def switches(checkout, every=FEATURES_EVERY):
-    """The checkout's feature rows as its `list` last answered, or None before any; never waits.
+    """The checkout's feature rows as its `list` last answered; before any, those its heading was
+    handed (`switches_handed`), else None; never waits.
 
     Once the last `list` was asked `every` seconds ago and none is going, it is asked again in
     a thread of its own, and the draw after its answer lands shows it (`Live.watch`).
@@ -7372,7 +7385,7 @@ def switches(checkout, every=FEATURES_EVERY):
                                    or motion.moment() - entry["asked"] >= every):
             entry["asked"], entry["going"] = motion.moment(), True     # the rule glides from it
             threading.Thread(target=_list_switches, args=(checkout, entry), daemon=True).start()
-        return entry["rows"]
+        return _HANDED.get(str(checkout)) if entry["rows"] is None else entry["rows"]
 
 
 def switch_rows(answer):
