@@ -3558,7 +3558,7 @@ CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
 # The key on the config screen that opens the tables of your own runs.
 ADVICE_KEY = "r your runs"
 APPLY_KEY = "a apply to all sessions"     # new seats' `c` alone: a seat's marks are its own
-CONTINUE_KEY = "w {} continue with"     # new seats' `c` alone, on a model: `▒`'s one legend
+CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
 ROLE_MARKS = ("●○■□▒", "*.x.%")     # `c`'s (orch.role_texts), then without UTF-8
 APPLY_ASK = "Give new seats' models and efforts to {}?"
 APPLY_ANSWER = "Apply"
@@ -3649,18 +3649,20 @@ def roles_saved(cfg, name, selected, change, steps=()):
     once (config.change_session): nothing else the screen holds is written, so another
     window's save since stays.  `selected` then holds the record as the screen reads it
     (seat_read), its bar redrawn (handback.redress_seat); a refusal or a save that fails
-    leaves all alone.  What to say under the rows, or ""."""
+    leaves all alone.  What to say under the rows, "", or None where `change` refused unsaid."""
     seat = config.resolve_session(name)     # a screen open across a rename has the old name
+    note = ""
 
     def judged(record, now):
+        nonlocal note
         changed, note = change(record, now)
-        if note:
+        if note != "":
             raise config.Error(note)
         return {**changed, "efforts": _stepped(now, changed, steps)} if steps else changed
     try:
         saved = config.change_session(seat, judged)
     except config.Error as exc:
-        return str(exc)
+        return None if note is None else str(exc)
     except OSError as exc:
         return f"session: {exc}"
     if saved is None:
@@ -4805,11 +4807,11 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     click flips one (flip_mark), the orchestrator moving the seat once asked, the roles saved
     to the record for the runs it launches next, a press that moved what the cell shows with
     nothing said and no card or wait drawn blinking its cell (`blink`), the mark filling or
-    emptying over two frames and one refused shaking (motion.toggled).  With no `session` the marks are new seats',
-    [defaults], what the next `n` starts from (defaults_mark), `w` on a model's row marking
-    or unmarking what its role continues with (continue_mark), no open seat changing till a
-    `fresh` window's -- one over no seat -- `a` gives them to every one, once asked
-    (apply_defaults).
+    emptying over two frames and one refused shaking (motion.toggled); `w` on a model's row
+    marks or unmarks what its role continues with (continue_mark).  With no `session` the marks
+    are new seats', [defaults], what the next `n` starts from (defaults_mark), no open seat
+    changing till a `fresh` window's -- one over no seat -- `a` gives them to every one, once
+    asked (apply_defaults).
     ↑/↓, k/j and the wheel move between rows and ←/→ between each mark and the effort beside a
     marked one (config_columns).  Space on an effort steps that role's alone up,
     from its highest round to its lowest, as a click on its
@@ -4868,7 +4870,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
         if here[0] == "model" and column not in columns:      # no effort here: onto its mark
             column = column - 3 if column - 3 in columns else columns[0]
         opens = here[0] in ("row", "usage")     # else changed in place
-        continues = not (seat or opens)     # new seats' marks: Space marks main, `w` continue with
+        continues = advice and not opens    # Space marks a record's main, `w` its continue with
         keys = terminal.keys(*[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * continues,
                              *([ADVICE_KEY] if advice else []),
                              *([APPLY_KEY] if fresh else []), "esc back",
@@ -4953,7 +4955,8 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                 # key with no mode: Space marks main as today, `w` marks continue with.
                 screen, mark = terminal.on_screen(), column % 3     # `w` on an effort: its role's
                 same = act == "space" and same_orchestrator(as_drawn, selected, here[1], mark)
-                note = (continue_mark(cfg, selected, here[1], mark) if act == "w" else
+                note = (continue_mark(cfg, session, selected, here[1], mark, providers)
+                        if act == "w" else
                         flip_mark(cfg, session, selected, held, here[1], mark, providers, ask,
                                   born))
                 if note != "":      # refused, said or (None) not: the mark shakes
@@ -7132,27 +7135,32 @@ def defaults_mark(cfg, selected, model, column, shown=None, effort=None):
     return defaults_saved(cfg, selected, changed, before)
 
 
-def continue_mark(cfg, selected, model, column):
-    """`w` on one of new seats' marks, `selected` being [defaults], numbered as orch.role_mark
-    numbers them: a model off in that role goes last into its [defaults.continue_with] list, one
-    drawn `▒` out of it, and a main builder or reviewer is taken off as Space takes it off
-    (orch.role_mark), refused where that is, then into the list unless there already; the one
-    main orchestrator is refused, saying nothing, as a seat needs one.  Saved at once as a mark
-    is (defaults_saved).  What to say under the rows, "", or None where refused unsaid."""
-    drawn = orch.role_texts(selected, model, ROLE_MARKS[0])[column]
+def continue_mark(cfg, session, selected, model, column, providers):
+    """`w` on one of `c`'s marks, seat `session`'s or else new seats' `selected`, numbered as
+    orch.role_mark numbers them and read where they are saved: a model off in that role goes
+    last into its `continue_with` list, one `▒` out of it, and a main builder or reviewer is
+    taken off as Space takes it off (orch.role_mark on `providers`), refused where that is, then
+    into the list unless there already; the one main orchestrator is refused, saying nothing, as
+    a seat needs one, so `w` never moves a seat.  Saved as a mark is, on the seat's record as it
+    stands (roles_saved), else [defaults] (defaults_saved).  What to say under the rows, "", or
+    None where refused unsaid."""
     role = ("orchestrator", "workers", "reviewers")[column]     # the record's, in that order
-    if drawn == "●":
-        return None
-    changed, note = (orch.role_mark(cfg, selected, model, column, {}) if drawn == "■"
-                     else (selected, ""))
-    if note:
-        return note
-    later = selected.get("continue_with") or {}
-    names = later.get(role, [])
-    changed = {**changed, "continue_with": {**later, role: (
-        [name for name in names if name != model] if drawn == "▒"
-        else names if model in names else [*names, model])}}
-    return defaults_saved(cfg, selected, changed, copy.deepcopy(cfg))
+
+    def change(record, now):
+        mark = orch.role_texts(record, model, ROLE_MARKS[0])[column]
+        if mark == "●":
+            return record, None
+        changed, note = (orch.role_mark(now, record, model, column, providers) if mark == "■"
+                         else (record, ""))
+        later = record.get("continue_with") or {}
+        names = later.get(role, [])
+        return {**changed, "continue_with": {**later, role: (
+            [name for name in names if name != model] if mark == "▒"
+            else names if model in names else [*names, model])}}, note
+    if session:
+        return roles_saved(cfg, session, selected, change)
+    changed, note = change(selected, cfg)
+    return note if note != "" else defaults_saved(cfg, selected, changed, copy.deepcopy(cfg))
 
 
 def defaults_saved(cfg, selected, changed, before):

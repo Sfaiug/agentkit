@@ -66,7 +66,7 @@ class ASeatMayLeaveNoReviewerMarked(unittest.TestCase):
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        term.wait(lambda screen: "␣ mark" in screen and cells(screen, "6 Astra")[:3] == [
+        term.wait(lambda screen: "␣ main" in screen and cells(screen, "6 Astra")[:3] == [
             "○", "□", "■"])
         term.keys("Down", "Right", "Right")          # Astra's review mark
         term.wait(lambda screen: cells(screen, "6 Astra")[:3] == ["○", "□", "[■]"])

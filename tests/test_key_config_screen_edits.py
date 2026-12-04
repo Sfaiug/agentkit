@@ -38,7 +38,7 @@ MODELS = {"fable": {"harness": "claude", "effort": "xhigh", "x_custom": 1},
 # does
 CATALOG = "m1\tModel One\tlow medium high\nclaude-fable-5-1\tFable 5.1\tlow medium high xhigh max"
 HEADER = "# agentkit's config, written by the menu's `c` screen."
-KEYS = "  ↑↓←→ move   ␣ mark   r your runs   esc back"   # on a mark
+KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back"   # on a mark
 PAGE_KEYS = "  ↑↓←→ move   ⏎ open   esc back"   # a page under it, with no `r`
 
 def rows(screen):
@@ -166,7 +166,7 @@ class ConfigScreenEdits(unittest.TestCase):
         self.fakes["claude"].answer("models", CATALOG)
         self.term.keys("j", "j")
         self.term.wait(lambda screen: "› Models" in rows(screen)
-                       and key_line(screen) == KEYS.replace("␣ mark", "⏎ open"))
+                       and key_line(screen) == KEYS.replace("␣ main   w ▒ continue with", "⏎ open"))
         self.term.keys("Enter")
         self.term.wait(lambda screen: rows(screen)[0].startswith("agentkit · config · models")
                        and body(screen)[:2] == ["› Claude Code  Fable 5.1",

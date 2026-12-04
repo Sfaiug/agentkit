@@ -39,7 +39,7 @@ ROWS = ["Claude Code",
         "  Limits      review 3 rounds · executor 300 lines · orchestrator 50 lines · extra 2 rounds",
         "  Money       $ US dollars",
         ""]
-KEYS = "  ↑↓←→ move   ␣ mark   r your runs   esc back"   # a seat's, on a mark
+KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back"   # a seat's, on a mark
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
 
 
@@ -107,13 +107,13 @@ class ConfigScreen(unittest.TestCase):
     def test_the_key_line_names_what_space_and_enter_do_under_the_highlight(self):
         self.term.keys("Right")
         on_effort = self.term.wait("› Fable 5.1   ●  ━━━━─   xhigh    □                   □")
-        self.assertEqual(key_line(on_effort), KEYS.replace("mark", "step"))
+        self.assertEqual(key_line(on_effort), KEYS.replace("main", "step"))
         self.term.keys("Down", "Down")
         on_row = self.term.wait("› Models")
         self.assertEqual(block(on_row)[1:7],
                          [ROWS[0], "  Fable 5.1   ●  ━━━━─   xhigh    □                   □",
                           *ROWS[2:5], "› Models"])
-        self.assertEqual(key_line(on_row), KEYS.replace("␣ mark", "⏎ open"))
+        self.assertEqual(key_line(on_row), KEYS.replace("␣ main   w ▒ continue with", "⏎ open"))
         self.leave()
 
     def test_marking_a_model_for_builds_rewrites_the_seats_record_and_bar_at_once(self):
