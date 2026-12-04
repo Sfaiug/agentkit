@@ -102,7 +102,8 @@ ESC, UP, DOWN, RIGHT, LEFT, ENTER, SPACE = (b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1
 TAB = b"\t"
 KEYS = "  ↑↓←→ move   ␣ mark   r your runs   esc back"   # on a mark
 OPEN_KEYS = "  ↑↓←→ move   ⏎ open   r your runs   esc back"   # on a row
-NEW_KEYS = "  ↑↓←→ move   ␣ mark   r your runs   a apply to all sessions   esc back"   # new seats'
+NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   a apply to all sessions"
+            "   esc back")   # new seats'
 # What a worker's own run leaves in the environment; nothing here may act on that run.
 INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", "AK_RUN_ROLE",
              "AGENTKIT_SESSION", "TMUX", "NO_COLOR", "COLORTERM", "COLUMNS", "LINES")
@@ -570,8 +571,9 @@ class Matrix(unittest.TestCase):
         self.assertEqual(lines[headings(lines)].split(), ["orch", "builds", "reviews"])
         # what a key could not do has lines of its own, however little room the rows leave:
         # Astra's review off, then Opus's build, leaving Astra, which cannot run, refused
-        screen.press(DOWN * 3 + RIGHT * 3 + SPACE,
-                     lambda lines: row(lines, "astra")[1].split()[-1] == "□")
+        screen.press(DOWN * 3 + RIGHT * 3 + SPACE,      # Astra is under the first page
+                     lambda lines: highlighted(lines).startswith("› 6 Astra")
+                     and highlighted(lines).split()[-1] == "□")
         self.assertEqual(screen.saved()["defaults"]["reviewers"], ["opus"])
         before = screen.path.read_bytes()
         lines = screen.press(UP * 2 + LEFT * 2 + SPACE, lambda lines:
