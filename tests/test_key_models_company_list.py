@@ -4,7 +4,7 @@ company's, on or off, saved at once; Esc drops a company left with none on as it
 (the owner, 2 Dec 2026, "Keep as built"), its releases without a score too, and those releases
 from `models_off`, and the answer compares only what is on.  `a`,
 or ⏎ on `+ add a company`, where Space does nothing, lists the other companies with scores,
-strongest first, and ⏎ adds one all on.  On 40 cells a
+strongest first, and ⏎ adds one all on, or with none left offers only Esc.  On 40 cells a
 company's models go on under the column where they began, or under its name where they would not
 fit whole beside the names, and a count too long for its line goes on at its words.
 
@@ -141,6 +141,13 @@ class CompanyList(Opened):
                                       "›[Dyne] ■ Dyne Ultra 4  ■ Dyne Lite 4 Mini",
                                       "  + add a company"])
         self.assertEqual(self.saved(), (["Acme", "Crux", "Dyne"], None))
+
+    def test_with_every_company_yours_the_add_page_offers_only_esc(self):
+        term, _ = self.open(companies=["Acme", "Crux", "Dyne", "Bolt"])
+        term.keys("a")
+        shown = lines(term.wait(lambda screen: screen.startswith(TITLE + " · add a company")
+                                and screen.rstrip().endswith("esc back")))
+        self.assertEqual([line for line in shown[2:] if line.strip()], ["  esc back"])
 
     def test_on_add_a_company_enter_opens_the_add_page_and_space_does_nothing(self):
         term, shown = self.open()

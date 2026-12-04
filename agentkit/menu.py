@@ -4139,7 +4139,7 @@ def company_add(cfg, title, fetch=None):
     """`a` on the company list, `<title> · add a company`: each company listed not among
     `yours`, strongest first, with how many listed models it has and its strongest, until ⏎ or
     a click picks one, or Esc goes back: that company and its models' slugs, or None.  With none
-    to list while `fetch` reads the boards, it says so as a wait does and offers only Esc; it
+    to list it offers only Esc, and while `fetch` reads the boards says so as a wait does; it
     comes up as a page does once it has one."""
     title, here, top, clock = f"{title} · add a company", None, 0, None
     while True:
@@ -4161,7 +4161,7 @@ def company_add(cfg, title, fetch=None):
                 for row, line in zip(rows, body)]
         act, here, _, top = matrix_key(title, body, {
             line: (row, []) for line, row in enumerate(rows)}, rows, here, top, "",
-            "esc back" if waits else terminal.keys("esc back", enter="add", move=("company",)),
+            terminal.keys("esc back", enter="add", move=("company",)) if rows else "esc back",
             marks=0, clock=clock, began=fetch.began if loading else None,
             going=fetch.is_alive if loading else None,
             doing="reading the benchmark scores" if waits else "")
