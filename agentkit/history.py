@@ -204,6 +204,8 @@ CREATE TABLE IF NOT EXISTS findings (
 )
 """
 FINDING_MIGRATIONS = (("inside_fix", "INTEGER"),)
+# `findings` asks of each row whether its run raised it before: by run, never the whole table again.
+FINDINGS_BY_RUN = "CREATE INDEX IF NOT EXISTS findings_by_run ON findings (run_id)"
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -345,6 +347,7 @@ def _connect(*, readonly=False):
     connection.execute(CONFLICTS_SCHEMA)
     connection.execute(REVIEWS_SCHEMA)
     connection.execute(FINDINGS_SCHEMA)
+    connection.execute(FINDINGS_BY_RUN)
     connection.execute(OWNER_SCHEMA)
     connection.execute(DONES_SCHEMA)
     connection.execute(DONE_RUNS_SCHEMA)
