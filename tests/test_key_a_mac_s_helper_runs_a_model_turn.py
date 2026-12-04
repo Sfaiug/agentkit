@@ -106,7 +106,7 @@ class AMacSHelperRunsAModelTurn(unittest.TestCase):
             "--rm": True, "--init": True, "--progress": "none", "--kernel-arg": "psi=1",
             "--masked-path": "NONE", "--read-only-path": "NONE",
             "--user": f"{os.getuid()}:{os.getgid()}", "--memory": "2048m", "--name": "ak-k-turn"},
-            IMAGE, "-is\n"))
+            f"{IMAGE}-{os.getuid()}-{os.getgid()}", "-is\n"))
         self.assertEqual(set(run["links"]), {"/in", "/mirror", "/harness", str(self.home.path), str(work), str(out)})
         self.assertTrue(all(p.startswith(f"{self.root}/") for p in run["links"].values()))
         collect = self.helper("collect", "k", ".acme")

@@ -122,11 +122,6 @@ class ATurnSUserHasAnAccount(unittest.TestCase):
                          ["useradd", "-m", "-u", want_uid, "-g", want_gid, "-s", "/bin/bash", "ak"]],
                     )
 
-    def test_mac_helper_passes_neither_build_arg(self):
-        mac = (REPO / "tools/helper/mac.sh").read_text()
-        self.assertNotIn("AK_UID", mac)
-        self.assertNotIn("AK_GID", mac)
-
 
 if __name__ == "__main__":
     unittest.main()

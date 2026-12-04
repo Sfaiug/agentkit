@@ -12,7 +12,8 @@ TAR = ('#!/bin/sh\ncase $1 in -c*) [ -n "${container:-}" ] || [ "${COPYFILE_DISA
        f' || exit 64 ;; esac\nexec {shutil.which("tar")} "$@"\n')
 MV = ('#!/bin/sh\nfor a; do case $a in --) break ;; -?*) case ${a#-} in *[!fhinv]*) exit 64 ;;'
       f' esac ;; *) break ;; esac; done\nPOSIXLY_CORRECT=1 exec {shutil.which("mv")} "$@"\n')
-# Fake `container`: images and running VMs are files; `run` executes in bwrap (`container=apple-container`).
+# Fake `container`: images, holding their build args, and running VMs are files; `run` executes
+# in bwrap (`container=apple-container`).
 CONTAINER = r"""
 import json, os, re, shutil, subprocess, sys
 from pathlib import Path
@@ -26,7 +27,8 @@ elif words[0] == "list":
             p.read_text()) << 20}}, "status": {"state": "running"}})
         except (FileNotFoundError, ValueError): pass
     print(json.dumps(out))
-elif words[0] == "build": (images / words[words.index("-t") + 1]).touch()
+elif words[0] == "build": (images / words[words.index("-t") + 1]).write_text(json.dumps(dict(
+    words[i + 1].split("=", 1) for i, w in enumerate(words) if w == "--build-arg")))
 elif words[0] == "run":
     flags, links, it = {}, {}, iter(words[1:])
     for w in it:

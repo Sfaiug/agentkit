@@ -41,8 +41,9 @@ class ALinuxLaptopOffItsChargerStopsItsWork(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-linux-power-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for sub in ("home/.agentkit-helper/k", "home/.agentkit-helper/mirrors/acme", "bin", "state", "supplies"):
+        for sub in ("home/.agentkit-helper/k/image", "home/.agentkit-helper/mirrors/acme", "bin", "state", "supplies"):
             (self.root / sub).mkdir(parents=True)
+        (self.root / "home/.agentkit-helper/k/image/name").write_text("acme:1\n")
         for name, text in MACHINE.items():
             (path := self.root / "bin" / name).write_text(text); path.chmod(0o755)
         self.script = "".join((REPO / p).read_text() for p in ("tools/machine.sh", "tools/helper/linux.sh", "tools/helper/mac.sh"))
