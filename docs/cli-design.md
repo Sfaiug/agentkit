@@ -37,7 +37,7 @@ line keeps trailing space. Helpers: `terminal.cut`, `terminal.wrap`, `terminal.p
 Words are plain and explain themselves.
 
 - **Glyphs:** each is followed by its word (`● working`).
-- **Marks:** `●`/`○` pick one, `■`/`□` any, `▒` continue with; on in the accent, off dim
+- **Marks:** `●`/`○` pick one, `■`/`□` any, `▒` continue with; on accent, off dim
   (`terminal.toggle`).
 - **Models:** named in full, version included: `Opus 5.5`, `gpt-6.1-sol`
   (`config.model_name`).
@@ -57,7 +57,7 @@ Nothing explains itself on hover. A highlighted row opens its models alone (owne
 
 ## Characters
 
-A screen draws only Windows-1252, `−≈≤≥`, `●○■□✓▸◂←↑→↓⏎␣`, and Box Drawing and Block Elements
+A screen draws only Windows-1252, `−≈≤≥`, `●○■□✓▸◂←↑→↓⏎␣`, Box Drawing and Block Elements
 (`tests/test_boundaries.py`).
 
 ## States
