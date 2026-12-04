@@ -428,11 +428,11 @@ def carry(session, binary, directory=None):
     # So we read two DBs alone (source `_query` picks and launch DB), carry the source's subtree via untimed OpenCode
     # calls, and delete the launch copy only when the source holds every session it takes at least as new right before.
     # Three limits stay: older copies are left in the other database (ak reads the newest), what OpenCode's export
-    # leaves out (revert state, an unfinished answer's saved output) is not carried, and a carry that fails before
-    # OpenCode starts goes on in a fresh conversation, as any harness's failed resume does; asked on 4 Dec 2026
-    # whether to keep trying, the owner: "Leave them".  The second login is live with no feature switch: agentkit is
-    # `users: none` and adding a second subscription is the opt-in; asked the same day whether to build the switch
-    # offered on 30 Nov, the owner: "Drop the switch".
+    # leaves out (revert state, an unfinished answer's saved output) is not carried, and a carry that returns 1 ends
+    # its launch (exit 1) before its turn or TUI starts; asked on 4 Dec 2026 whether to keep trying, the owner:
+    # "Leave them".  The second login is live with no feature switch: agentkit is `users: none` and adding a second
+    # subscription is the opt-in; asked the same day whether to build the switch offered on 30 Nov, the owner:
+    # "Drop the switch".
     def fail(sid, why): print(f"opencode: could not carry {sid}: {why}", file=sys.stderr); return 1
     launch, src = database(), _query(session, *_SESSION_QUERY, pick=True)
     if src is None or _same_file(src, launch): return 0

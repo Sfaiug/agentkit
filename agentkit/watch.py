@@ -3252,9 +3252,8 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     # settles it.  Settling it in this look instead, as chosen on 27 Nov 2026, was built three
     # ways and refused in nine reviews, each for a second process settling a seat beside the
     # tick; asked on 4 Dec 2026 whether to keep asking the tick (measured: a seat reopened on its
-    # second login 1.4 s after the event, at worst once the pass a running tick is in ends), the
-    # owner: "Keep as built".  A manifest somebody is in the middle of writing has no rule, as
-    # `live_state` reads it.
+    # second login 1.4 s after the event), the owner: "Keep as built".  A manifest somebody is in
+    # the middle of writing has no rule, as `live_state` reads it.
     asked = False
     with suppress(config.Error):
         if (any(rule["answer"] for rule in screen(harness)["rules"])

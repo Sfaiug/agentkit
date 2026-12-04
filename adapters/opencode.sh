@@ -62,9 +62,9 @@ PROVIDERS=${AGENTKIT_PROVIDER:-}
 # before OpenCode runs, and every other verb refuses an account.  Two ways a seat on a named
 # account can still send the usual login's key stay: its login signed out between that read and
 # OpenCode's start (OpenCode falls back to an env or shared-config key, and the next launch is
-# refused), and a pane whose profile sets `XDG_DATA_HOME` or `OPENCODE_DB`.  Five rounds of
-# review, 2 Dec 2026, found each read added later leaving a window of its own; asked on
-# 4 Dec 2026 whether to keep trying, the owner: "Leave them".
+# refused), and a pane whose profile sets `XDG_DATA_HOME`.  Five rounds of review, 2 Dec 2026,
+# found each read added later leaving a window of its own; asked on 4 Dec 2026 whether to keep
+# trying, the owner: "Leave them".
 # Encode $1 as a JSON string literal in pure bash so `usage` and `turn_variants` stay valid JSON with no PATH.
 json_str() {
   local LC_ALL=C s=${1:-}
