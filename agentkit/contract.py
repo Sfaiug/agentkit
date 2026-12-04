@@ -106,11 +106,12 @@ def spent_until(cfg, model, snapshot, host_home):
         if not usage.model_exhausted(cfg, model, read)[0]:
             return ""
     meters, _ = usage._gating_meters(cfg, model, read)
-    ends = [t for m in meters if m.get("exhausted")
-            and (t := usage._clock_time(m.get("resets_at"))) is not None]
-    if (parked := usage._clock_time(usage.parked_until(cfg, model, record))) is not None:
+    ends = [raw for m in meters if m.get("exhausted")
+            and isinstance(raw := m.get("resets_at"), (int, float))
+            and not isinstance(raw, bool) and raw == raw]
+    if (parked := usage.parked_until(cfg, model, record)) is not None:
         ends.append(parked)
-    when = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(max(ends))) if ends else "unknown"
+    when = (usage._format_clock(max(ends), "%Y-%m-%d %H:%M:%S %Z") if ends else None) or "unknown"
     return f"{provider} {when}"
 
 

@@ -610,13 +610,21 @@ def _number(value):
     return value if math.isfinite(value) else None
 
 
-def _clock_time(value):
-    """`value` as a float `time.localtime` accepts, else None."""
-    at = _number(value)
+def _format_clock(value, fmt="%Y-%m-%d %H:%M"):
+    """`value` formatted in local time with `fmt`, or None where `localtime`/`strftime` refuse it."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     try:
-        return None if at is None else (time.localtime(at), at)[1]
+        return time.strftime(fmt, time.localtime(value))
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def _clock_time(value):
+    """`value` when `time.localtime` and `time.strftime` accept it, else None."""
+    return None if _format_clock(value) is None else value
 
 
 def _text(value):
@@ -2034,9 +2042,8 @@ def model_exhausted(cfg, name, providers, *, reading=None):
         if len(logins) > 1:
             until = min((t for login in logins.values() if (t := back_at(cfg, name, login, now)) is not None),
                         default=until)
-        at = _clock_time(until)
-        when = f" until {time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}" if at is not None else ""
-        return True, f"{provider} ran dry; nothing is picked on it{when}"
+        when = _format_clock(until)
+        return True, f"{provider} ran dry; nothing is picked on it" + (f" until {when}" if when else "")
     spent = [m for m in meters if m["used"] >= 100]
     full = [m for m in spent if _seen(m) >= 100]
     if not spent or full and credits_left(prov):
