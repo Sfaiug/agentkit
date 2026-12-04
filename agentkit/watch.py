@@ -6547,29 +6547,30 @@ def continue_with(cfg, name, waiting, log):
         return False    # its settling has just said so
     account = seat_subscription(cfg, provider, name)
     reading = prov if account is None else (prov.get("accounts") or {}).get(account, {})
-    offered, off = config.offered(cfg), matrix.off(cfg)
 
-    def runs(mark):
+    def runs(conf, mark):     # one to move to, on the config `conf`
         try:
-            return (mark != left and mark in offered and mark not in off
-                    and config.model(cfg, mark)["provider"] == provider
-                    and not spent_on(cfg, mark, provider, reading))
+            return (mark != left and mark in config.offered(conf) and mark not in matrix.off(conf)
+                    and config.model(conf, mark)["provider"] == provider
+                    and not spent_on(conf, mark, provider, reading))
         except config.Error:
             return False    # an entry offered that names no model to run
 
-    for mark in filter(runs, marks):
+    for mark in (each for each in marks if runs(cfg, each)):
         chosen = {"orchestrator": mark, "back_to": back_to or left, "auto_moved_at": None}
 
         def refused(saved, mark=mark, chosen=chosen):     # judged again as the record takes it
             held, seat = config.load_session(saved, name, required=False) or {}, orch.find(name)
-            # the wait, and each model's harness (its pane), id (its lines) and provider (the
-            # reading above), as the tick judged them
+            # the wait, the login read above, the mark as the config now judges it on that
+            # reading, and each model's harness (its pane), id (its lines) and provider as the tick
+            # took them
             if (seat_read(name).get("usage_wait") != waiting or seat_stopped_at(name)
                     or seat_closed_by_owner(name)
                     or not seat or any(seat.get(key) for key in orch.CLOSED)
-                    or (held.get("orchestrator"), held.get("back_to")) != (left, back_to)
+                    or (held.get("orchestrator"), held.get("back_to"), held.get("account"))
+                    != (left, back_to, record.get("account"))
                     or mark not in ((held.get("continue_with") or {}).get("orchestrator") or ())
-                    or mark in matrix.off(saved)
+                    or not runs(saved, mark)
                     or any(config.model(saved, each)[key] != config.model(cfg, each)[key]
                            for each in (left, mark) for key in ("harness", "model", "provider"))):
                 return f"its wait, its seat, its record or {mark} changed meanwhile"
