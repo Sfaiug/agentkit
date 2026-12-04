@@ -98,7 +98,8 @@ def depth(term, colorterm="", no_colour=False, rgb=False):
 def client_said(pid):
     """COLORTERM, and whether NO_COLOR is set, as the process `pid`, a tmux client, was started:
     what `depth` takes of the terminal that client is on, and nothing else of its environment is
-    kept.  None where it cannot be read: no pid, or a process gone or another user's.  A popup
+    kept.  None where it cannot be read: no pid; a process gone, or ended, whose environment reads
+    empty; another user's, which a Mac reads as its arguments alone.  A popup
     over a seat asks it, as its own environment is its tmux's, whatever started that server.
     Linux says it in /proc; a Mac, which has none, through sysctl (KERN_PROCARGS2), after the
     program's path and arguments."""
@@ -118,6 +119,8 @@ def client_said(pid):
             with open(f"/proc/{pid}/environ", "rb") as environ:
                 words = environ.read().split(b"\0")
     except (TypeError, ValueError, OSError):
+        return None
+    if not any(words):      # a tmux client's environment is never empty: this one was not read
         return None
     found = dict(word.split(b"=", 1) for word in words
                  if word.startswith((b"COLORTERM=", b"NO_COLOR=")))

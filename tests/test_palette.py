@@ -142,26 +142,35 @@ class Palette(unittest.TestCase):
         client = subprocess.Popen(["sleep", "60"], env={"NO_COLOR": "", "TERM": "xterm"})
         self.addCleanup(client.wait)
         self.addCleanup(client.kill)
-        words = [b"tmux", b"NO_COLOR=1", b"TERM=xterm", b"COLORTERM=24bit", b"", b"ptr_munge="]
-        told = (2).to_bytes(4, sys.byteorder) + b"/usr/bin/tmux\0\0\0" + b"\0".join(words) + b"\0"
+        arguments = [b"tmux", b"NO_COLOR=1"]
+        told = [b"TERM=xterm", b"COLORTERM=24bit", b"", b"ptr_munge="]
 
         def sysctl(mib, length, buffer, size, *_):
             if list(mib) != [1, 49, client.pid] or length.value != 3:
                 return -1
-            ctypes.memmove(buffer, told, len(told))
-            size._obj.value = len(told)
+            said = (len(arguments).to_bytes(4, sys.byteorder) + b"/usr/bin/tmux\0\0\0" +
+                    b"\0".join([*arguments, *told]) + b"\0\0\0")
+            ctypes.memmove(buffer, said, len(said))
+            size._obj.value = len(said)
             return 0
 
-        for platform, own, said, drawn in (("linux", {}, ("", True), 0),
-                                           ("darwin", {"NO_COLOR": "1"}, ("24bit", False), 24)):
-            with self.subTest(platform=platform), patch.object(sys, "platform", platform), \
+        def said(platform, own=None):
+            """What the client says on `platform`, and the depth a popup over it draws at whose
+            own environment adds `own`."""
+            with patch.object(sys, "platform", platform), \
                     patch("ctypes.CDLL", return_value=SimpleNamespace(sysctl=sysctl)), \
                     patch.object(terminal, "_POPUP", True), \
-                    patch.dict(os.environ, {terminal.PID_ENV: str(client.pid), **own}):
-                self.assertEqual(themes.client_said(client.pid), said)
-                self.assertEqual(terminal.colour_depth(), drawn)
+                    patch.dict(os.environ, {terminal.PID_ENV: str(client.pid), **(own or {})}):
                 self.assertIsNone(themes.client_said(None))     # a binding that handed none
-        client.kill()
+                return themes.client_said(client.pid), terminal.colour_depth()
+
+        self.assertEqual(said("linux"), (("", True), 0))
+        self.assertEqual(said("darwin", {"NO_COLOR": "1"}), (("24bit", False), 24))
+        told = [b"\0" * 64]        # another user's, its environment and after it zeroed
+        self.assertEqual(said("darwin", {"COLORTERM": "truecolor", "NO_COLOR": "1"}), (None, 0))
+        client.kill()               # ended, not yet reaped: its environment reads empty
+        os.waitid(os.P_PID, client.pid, os.WEXITED | os.WNOWAIT)
+        self.assertEqual(said("linux", {"COLORTERM": "24bit", "NO_COLOR": "1"}), (None, 0))
         client.wait()
         self.assertIsNone(themes.client_said(client.pid))       # gone: the popup's own, as before
 
