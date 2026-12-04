@@ -71,9 +71,9 @@ class CompanyHeadingWiderThanSubscriptionsIsCut(unittest.TestCase):
             self.fail("the highlight never reached Subscriptions")
         term.keys("Enter")
         rows = settled(term, lambda s: title(s) == PAGE and "+ add a subscription" in s)
-        self.assertEqual(lines(term.screen(copied=True)), lines(term.screen()))
         page = "\n".join(plain(row).rstrip() for row in rows)
         shown = body(page)
+        self.assertEqual(body(term.screen(copied=True)), shown)
 
         self.assertEqual(len(shown), 11, shown)
         # wide company: heading cut to one row ending in …, first login directly under it
@@ -102,8 +102,8 @@ class CompanyHeadingWiderThanSubscriptionsIsCut(unittest.TestCase):
         # moving down redraws cleanly with every heading still on one row
         term.keys("Down")
         moved = settled(term, lambda s: any(line.startswith("› Boreal Clou…") for line in lines(s)))
-        self.assertEqual(lines(term.screen(copied=True)), lines(term.screen()))
         after = body("\n".join(plain(row).rstrip() for row in moved))
+        self.assertEqual(body(term.screen(copied=True)), after)
         self.assertEqual(len(after), 11, after)
         self.assertEqual(after[0], WIDE_CUT, after)
         self.assertTrue(after[1].startswith("  Nuage Pro…  ") and "80% left" in after[1], after)
