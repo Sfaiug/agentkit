@@ -40,20 +40,27 @@ def under(screen, heading):
     return shown[shown.index(heading) + 1]
 
 
+def seat_home(case):
+    """A Home with acme up and defaults fable orchestrating, fable and astra building and
+    reviewing, closed when `case` ends: (home, fakes)."""
+    home = Home()
+    case.addCleanup(home.close)
+    fakes = fakeadapter.install(home, claude="pass", codex="pass")
+    config = akconfig.write(home, {"fable": {}, "astra": {"effort": "high"}})
+    # akconfig writes no reviewers into [defaults]
+    config.write_text(config.read_text().replace(
+        "[defaults]\n", '[defaults]\nreviewers = ["fable", "astra"]\n'))
+    Seat(home, "acme", model="fable")
+    return home, fakes
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class NewRow(unittest.TestCase):
     """One seat, acme, is up; the defaults are fable orchestrating, fable and astra building and
     reviewing.  Each case starts its own: a seat one makes would be on the next one's menu."""
 
     def setUp(self):
-        self.home = Home()
-        self.addCleanup(self.home.close)
-        self.fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
-        config = akconfig.write(self.home, {"fable": {}, "astra": {"effort": "high"}})
-        # akconfig writes no reviewers into [defaults]
-        config.write_text(config.read_text().replace(
-            "[defaults]\n", '[defaults]\nreviewers = ["fable", "astra"]\n'))
-        Seat(self.home, "acme", model="fable")
+        self.home, self.fakes = seat_home(self)
         self.menu = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
         self.menu.wait("acme")
         self.menu.keys("n")
