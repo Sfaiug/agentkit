@@ -843,13 +843,19 @@ def held_cells(places, row, *columns):
             if terminal.held(at, first)[0] == (row, column)]
 
 
+def listed_seats(ordered):
+    """`ordered`'s seats as `(checkout, name)` in screen order, for `alone`."""
+    return [(project["checkout"], info["name"])
+            for project in ordered for info in project["seats"]]
+
+
 def alone(fewer, more):
-    """The one seat of `more` that `fewer` lacks, the rest standing in the same order in both,
-    else None: a seat gone alone fades out and one arriving alone comes up, for "the row fades
-    only when nothing else in the list changes at that moment, otherwise it goes at once" (the
-    owner, 28 Nov 2026)."""
+    """The one seat of `more` that `fewer` lacks, the rest standing under the same projects in the
+    same order in both, else None: a seat gone alone fades out and one arriving alone comes up, for
+    "the row fades only when nothing else in the list changes at that moment, otherwise it goes at
+    once" (the owner, 28 Nov 2026).  Each side is `listed_seats`' `[(checkout, seat), ...]`."""
     if len(more) == len(fewer) + 1:
-        return next((name for n, name in enumerate(more) if more[:n] + more[n + 1:] == fewer),
+        return next((seat for n, (_, seat) in enumerate(more) if more[:n] + more[n + 1:] == fewer),
                     None)
     return None
 
@@ -1996,10 +2002,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     ("usage", number) each, then the seats' names top to bottom, with the checkout of a project
     naming its feature switches where its heading is; `cursor`, the one highlighted; `spots`,
     the meter, seat or heading on each screen row and the key line's items (`terminal.under`),
-    the one under the pointer lit; `words`, each seat's word; `headings`, for each seat on the
-    page that is its project's only one, the project's checkout and the screen rows of its
-    heading and of the blank line before it, which fade out with the seat where it goes alone
-    and its project is listed no more (`fade_out`).  A seat's
+    the one under the pointer lit; `seats`, each seat's `(checkout, name)` in screen order
+    (`listed_seats`); `headings`, for each seat on the page that is its project's only one, the
+    screen rows of its heading and of the blank line before it, which fade out with the seat where
+    it goes alone (`fade_out`).  A seat's
     state word and any other project's heading are cells that only explain (`terminal.Spot`),
     and nothing says what any of them is on the key line; the meter the pointer or the
     highlight is on is lit over its whole cell (`usage_lines`), Enter or a click anywhere on it
@@ -2266,12 +2272,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     spots.update(usage_spots)
     spots.update(terminal.key_spots(key_lines, keys_top + 1))
     # a project's only seat is right under its heading, after a blank line unless it heads the page
-    only = {project["seats"][0]["name"]: project["checkout"] for project in ordered
-            if len(project["seats"]) == 1}
+    only = {project["seats"][0]["name"] for project in ordered if len(project["seats"]) == 1}
     headings = {}
     for number, (_, name) in enumerate(body, 1):
         if name in only:
-            headings.setdefault(name, (only[name], range(top + max(1, number - 2), top + number)))
+            headings.setdefault(name, range(top + max(1, number - 2), top + number))
     if grid and pointed:
         # the one the pointer or the highlight is on lit, and under the grid what its cell has
         # no room for
@@ -2417,9 +2422,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         turns.append(next((name for _, name in lines
                            if isinstance(name, (str, Path)) and name not in before), None))
         before.update(name for _, name in lines)
-    drawn.update(order=order, cursor=cursor, pointing=pointing, words=words,
+    drawn.update(order=order, cursor=cursor, pointing=pointing,
                  ask=top + at + 1 if at else None, spots=spots, turns=turns, titled=not compact,
-                 headings=headings)
+                 seats=listed_seats(ordered), headings=headings)
     return page, (len(pages) if ordered else 1)
 
 
@@ -7924,13 +7929,11 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 clock.forget()
             if (framed and shown and groups and drawn is not None and not messages
                     and not newborn and clock.up):
-                drew, seats = list(shown["words"]), [info["name"] for info in groups[1]]
+                drew, seats = shown["seats"], listed_seats(groups[0])
                 if gone := alone(seats, drew):    # the screen up's rows: none laid out
-                    checkout, heading = shown["headings"].get(gone, (None, ()))
-                    listed = {project["checkout"] for project in groups[0]}
                     fade_out(clock, [
                         *(row for row, (what, *_) in shown["spots"].items() if what == gone),
-                        *(() if checkout in listed else heading)])
+                        *shown["headings"].get(gone, ())])
                 if arrived := alone(drew, seats):
                     came.add(arrived)
                     clock.touch(("came", arrived))    # news: its rows come up where it lands
