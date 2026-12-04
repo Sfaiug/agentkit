@@ -1423,10 +1423,9 @@ def dump(cfg):
     if scalars:
         chunks.append([f"{_toml_key(key)} = {_toml_value(value)}"
                        for key, value in _ordered(scalars, _TOP_ORDER)])
-    if "defaults" in cfg:
-        chunks.append(["[defaults]"] + [f"{_toml_key(key)} = {_toml_value(value)}"
-                                        for key, value in _ordered(list(cfg["defaults"].items()),
-                                                                   _DEFAULTS_ORDER)])
+    if "defaults" in cfg:       # [defaults.continue_with] as the table it is read from
+        _dump_table(["defaults"], dict(_ordered(list(cfg["defaults"].items()), _DEFAULTS_ORDER)),
+                    chunks)
     for table, order in (("models", _MODEL_ORDER), ("providers", _PROVIDER_ORDER)):
         for name, entry in (cfg.get(table) or {}).items():
             if not isinstance(entry, dict):
@@ -2022,14 +2021,14 @@ def new_session(cfg, name, orchestrator, workers, extra=None):
 
     `extra` is what the seat is besides its models -- its directory, the moment it was created,
     the harness conversation it holds -- because a record has to say enough to open the seat
-    again once tmux is no longer holding it. New seats inherit explicit default reviewers;
-    loading an older record never adds them.
+    again once tmux is no longer holding it. New seats take `cfg`'s [defaults] reviewers and
+    what they continue with; loading an older record never adds them.
     """
-    reviewers = cfg.get("defaults", {}).get("reviewers")
+    defaults = cfg.get("defaults", {})
+    taken = {key: copy.deepcopy(defaults[key]) for key in ("reviewers", "continue_with")
+             if defaults.get(key) is not None}
     selection = _validate_session(cfg, name, {"orchestrator": orchestrator, "workers": workers,
-                                              **({"reviewers": list(reviewers)}
-                                                 if reviewers is not None else {}),
-                                              **(extra or {})})
+                                              **taken, **(extra or {})})
     return own_efforts(cfg["models"], name, selection)
 
 
@@ -2058,7 +2057,7 @@ def discard_session(name, created):
 
 
 def remember_defaults(record):
-    """[defaults] as `record` has them: what the next `n` starts from, and the one write of
+    """[defaults]' marks as `record` has them: what the next `n` starts from, and the one write of
     them (save).  The file is read again first, under the config lock, so nothing else changed
     in it since is written back over, and one holding them already is not written; a failed
     write keeps it as it was and says why, else ""."""
@@ -2070,6 +2069,9 @@ def remember_defaults(record):
     try:
         with _config_lock():
             current = (_read_toml(HOME / CONFIG_NAME) or {}).get("defaults")
+            # what new seats continue with stays the file's: no seat's creation chooses it
+            if isinstance(current, dict) and "continue_with" in current:
+                defaults["continue_with"] = current["continue_with"]
             if meant(current) == meant(defaults):
                 return ""
             save(load(), defaults)
