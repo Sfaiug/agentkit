@@ -17,6 +17,7 @@ PROCESSES = {
     "1": ("init", 5, ["/sbin/init"]),
     "42": ("acme\n) x", 98999, ["acme\na\u2028b\u0085c\u00e9d", "--flag"]),
     "43": ("timeout", 50000, ["timeout", "30", "sh", "-c", "sleep 9"]),
+    "44": ("wide", 99000, ["\u00e9" * 1024, "end"]),
     "99": ("late", 100500, ["late"]),
 }
 
@@ -34,6 +35,8 @@ class AMacListsATurnSProcesses(unittest.TestCase):
     def test_each_process_is_listed_on_its_own_line_with_its_age_and_argv(self):
         proc = self.mac / "container/roots/ak-k-turn/proc"
         (proc / "50").mkdir(parents=True)    # empty directory: no stat or cmdline
+        (proc / "51/cmdline").mkdir(parents=True)    # opens, then read fails (EISDIR)
+        (proc / "51/stat").write_text(f"51 (unreadable) S{' 0' * 18} 0{' 0' * 30}\n")
         (proc / "uptime").write_text("1000.00 3000.00\n")
         for pid, (name, start, argv) in PROCESSES.items():
             (proc / pid).mkdir()
@@ -43,7 +46,7 @@ class AMacListsATurnSProcesses(unittest.TestCase):
         listed = self.processes("k")
         self.assertEqual((listed.returncode, sorted(listed.stdout.splitlines())), (0, [
             "0 late", "10 acme?a???b??c??d --flag", "499 timeout 30 sh -c sleep 9",
-            "999 /sbin/init"]), listed.stderr)
+            f"9 {'?' * 2048} end", "999 /sbin/init"]), listed.stderr)
 
     def test_with_no_turn_s_vm_it_fails(self):
         self.assertNotEqual(self.processes("k").returncode, 0)

@@ -144,27 +144,35 @@ darwin() {
   # one program turn.sh needs (the image need hold no `ps` nor anything on PATH). Uptime in
   # hundredths less stat's start tick (100/s) less one, over 100, floored at 0; every byte of argv
   # outside printable ASCII is `?`, as `ps` shows it in C, so Python's splitlines finds one line
-  # each. A directory whose stat or cmdline cannot be read is left out.
+  # each, chunked so a huge argv stays linear. Capturing stderr beside the row skips any directory
+  # whose stat or cmdline fails to open or read.
   processes() {
     container exec "ak-$1-turn" /bin/bash -c '
       LC_ALL=C
       up=
       read -r up _ </proc/uptime || [ -n "$up" ] || exit
       up=$((10#${up/./}))
+      printf -v ok "\001"
       for p in /proc/[0-9]*; do
         set -f
         case ${p##*/} in *[!0-9]*) continue ;; esac
-        stat= words=()
-        IFS= read -r -d "" stat <"$p/stat"
-        [ -n "$stat" ] || continue
-        while IFS= read -r -d "" word || [ -n "$word" ]; do words+=("$word"); done \
-          <"$p/cmdline" || continue
-        case $stat in *") "*) set -- ${stat##*) } ;; *) continue ;; esac
-        case ${20:-} in ""|*[!0-9]*) continue ;; esac
-        line="${words[*]}"
-        printf "%s %s\n" $((up > 10#${20} + 1 ? (up - 10#${20} - 1) / 100 : 0)) \
-          "${line//[![:print:]]/?}"
-      done 2>/dev/null'
+        row=$(
+          exec 2>&1
+          stat=
+          IFS= read -r -d "" stat <"$p/stat"
+          [ -n "$stat" ] || exit
+          case $stat in *") "*) set -- ${stat##*) } ;; *) exit ;; esac
+          case ${20:-} in ""|*[!0-9]*) exit ;; esac
+          out= sep= c=
+          while IFS= read -r -d "" -n 1024 c; do
+            out+="$sep${c//[![:print:]]/?}"
+            [ "${#c}" -lt 1024 ] && sep=" " || sep=
+          done <"$p/cmdline" || exit
+          [ -z "$c" ] || out+="$sep${c//[![:print:]]/?}"
+          printf "%s%s %s" "$ok" $((up > 10#${20} + 1 ? (up - 10#${20} - 1) / 100 : 0)) "$out"
+        )
+        case $row in "$ok"*) printf "%s\n" "${row#?}" ;; esac
+      done'
   }
 }
 # locked FILE COMMAND...: COMMAND, a program or a function here, runs holding FILE's lock, which
