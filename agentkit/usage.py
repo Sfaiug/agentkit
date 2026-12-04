@@ -1654,7 +1654,7 @@ def _split_week(cfg, provider, prov):
     return {"all_used": week["used"], "gap": gap, "scoped": scoped}
 
 
-def _gating_meters(cfg, name, providers):
+def _gating_meters(cfg, name, providers, now=None):
     """The meters that actually constrain this model.
 
     Never a cap that is another model's: `weekly_scoped` is Fable's, so it must not gate Opus
@@ -1679,8 +1679,8 @@ def _gating_meters(cfg, name, providers):
     own = words(entry["model"]) | words(config.model_name(cfg, name))
     every = providers.get(entry["provider"], {}).get("meters", [])
     meters = [m for m in every if not m.get("scope") or words(m["scope"]) <= own]
-    week = _holding_week(meters)
-    meters = [_leaving(m, [cap for cap in every if cap not in meters]) if m is week else m
+    week = _holding_week(meters, now)
+    meters = [_leaving(m, [cap for cap in every if cap not in meters], now) if m is week else m
               for m in meters]
     want = entry.get("meter")
     if want:
@@ -1703,8 +1703,17 @@ def _leaving(week, caps, now=None):
                and (_number(cap.get("held")) or 0) > 0 and not _past(cap, now)]
     if not holding or used is None or used >= 100:
         return week
-    return {**week, "used": min(100, used + sum(cap["held"] for cap in holding)),
-            "read": week["used"],
+    total = used + sum(cap["held"] for cap in holding)
+    until = {}
+    if total >= 100:
+        ends = sorted({end for cap in holding
+                       if (end := _number(cap.get("resets_at"))) is not None and end > now})
+        first = next((end for end in ends
+                      if used + sum(cap["held"] for cap in holding if not _past(cap, end)) < 100),
+                     None)
+        until = {"held_until": min((t for t in (first, _number(week.get("resets_at")))
+                                    if t is not None and t > now), default=None)}
+    return {**week, "used": min(100, total), "read": week["used"], **until,
             "held_for": " and ".join(dict.fromkeys(str(cap["scope"]) for cap in holding))}
 
 
@@ -1983,8 +1992,11 @@ def back_at(cfg, name, prov, now=None):
     now = time.time() if now is None else now
     provider = config.model(cfg, name)["provider"]
     reading = {k: v for k, v in prov.items() if k != "accounts"} if isinstance(prov, dict) else {}
-    meters, _ = _gating_meters(cfg, name, {provider: reading})
-    ends = [m.get("resets_at") for m in meters if (_number(m.get("used")) or 0) >= 100]
+    meters, _ = _gating_meters(cfg, name, {provider: reading}, now=now)
+    spent = [m for m in meters if (_number(m.get("used")) or 0) >= 100]
+    if credits_left(reading) and any(_seen(m) >= 100 for m in spent):
+        spent = []
+    ends = [m.get("held_until", m.get("resets_at")) for m in spent]
     ends.append(parked_until(cfg, name, reading, now))
     return max((end for raw in ends if (end := _number(raw)) is not None and end > now),
                default=None)
