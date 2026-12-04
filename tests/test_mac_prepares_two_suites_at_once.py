@@ -66,13 +66,15 @@ class TwoSuitesPrepare(unittest.TestCase):
         images = ["ak-helper-acme:one", "ak-helper-other:one"]
         self.assertEqual(self.prepares(("first", images[0], "acme"),
                                        ("second", images[1], "other")), [0, 0])
-        self.assertEqual([(self.fake / f"has-{image}").exists() for image in images], [True, True])
+        self.assertEqual([(self.fake / f"has-{image}-{os.getuid()}-{os.getgid()}").exists()
+                          for image in images], [True, True])
 
     def test_one_repository_with_different_recipes(self):
         images = ["ak-helper-acme:one", "ak-helper-acme:two"]
         self.assertEqual(self.prepares(("first", images[0], "acme"),
                                        ("second", images[1], "acme")), [0, 0])
-        self.assertEqual([(self.fake / f"has-{image}").exists() for image in images], [True, True])
+        self.assertEqual([(self.fake / f"has-{image}-{os.getuid()}-{os.getgid()}").exists()
+                          for image in images], [True, True])
         mirror = str(self.mirrors / "acme")
         refs = self.git("-C", mirror, "for-each-ref", "--format=%(refname)", "refs/suites")
         self.assertEqual(sorted(ref.split("/")[2] for ref in refs.splitlines()),
