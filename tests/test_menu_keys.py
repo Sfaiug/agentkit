@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import struct
 import subprocess
@@ -39,7 +40,7 @@ CHILD = r"""
 import json, os, re, sys, termios, time
 sys.path.insert(0, os.environ["MENU_KEYS_REPO"])
 from pathlib import Path
-from agentkit import config, menu, orch
+from agentkit import config, menu, orch, terminal
 
 SEATS = Path(os.environ["MENU_KEYS_SEATS"])
 orch.listing = lambda reconcile=True: [
@@ -54,11 +55,20 @@ menu.Live.probe = lambda self, now=None: False
 menu.usage.collect = lambda cfg, **kwargs: {}
 config.harness_present = lambda harness, *_a, **_kw: True   # whatever programs the host has
 menu.TICK = float(os.environ["MENU_KEYS_TICK"])
-drawing, real_draw = [0], menu.draw
+drawing, last_key, real_draw, real_moving = [0], [None], menu.draw, menu.moving
+
+def moving(*args, **kwargs):
+    key = real_moving(*args, **kwargs)
+    last_key[0] = key
+    return key
 
 def draw(*args, **kwargs):
     drawing[0] += 1
-    print(f"<drawing {drawing[0]}>", end="", flush=True)
+    key, last_key[0] = last_key[0], None
+    tag = (f" {key.char!r}" if isinstance(key, terminal.Key) and key.name == "char"
+           else f" point {key.col},{key.row}" if isinstance(key, terminal.Key) and key.name == "point"
+           else "")
+    print(f"<drawing {drawing[0]}{tag}>", end="", flush=True)
     time.sleep(float(os.environ["MENU_KEYS_SLOW"]))    # a draw a key can land in the middle of
     return real_draw(*args, **kwargs)
 
@@ -84,7 +94,7 @@ def ask_name(taken, auto=False, **_kw):
 
 orch.taken_names = lambda found=None: set()
 orch.CHARACTERS = ("new",)          # a seat nobody named is `new` here
-menu.draw, menu.open_session, orch.ask_name = draw, open_session, ask_name
+menu.draw, menu.moving, menu.open_session, orch.ask_name = draw, moving, open_session, ask_name
 menu.teardown = teardown
 cfg = config.load()
 for name, plan in json.loads(os.environ.get("MENU_KEYS_PLANS") or "{}").items():  # {seat: plan}
@@ -156,7 +166,9 @@ class Menu:
         self.reader.join(5)
 
     def set_seats(self, names):
-        self.seats.write_text(json.dumps(names))
+        tmp = self.seats.with_suffix(".tmp")
+        tmp.write_text(json.dumps(names))
+        tmp.replace(self.seats)
 
     def text(self):
         with self.lock:
@@ -188,11 +200,12 @@ class Menu:
     def send(self, keys):
         os.write(self.master, keys)
 
-    def frame(self, where=None, after=0, tip=None):
-        """The lines of the last whole menu drawn; `tip` also finds the explanation a click can
-        leave on its key line instead of the keys. Row 1 first."""
+    def frame(self, where=None, after=0, tip=None, first=False):
+        """The lines of the last whole menu drawn (or the `first` from `after` on); `tip` also
+        finds the explanation a click can leave on its key line instead of the keys. Row 1 first."""
         def ready(text):
-            for part in draws(text, after):
+            parts = draws(text, after)
+            for part in (reversed(parts) if first else parts):
                 if "\x1b[J" not in part:
                     continue                  # still being written, or a sub-screen's
                 lines = [terminal.ANSI.sub("", line).rstrip("\r")
@@ -201,6 +214,18 @@ class Menu:
                     return lines if where is None or where(lines) else None
             return None
         return self.until(ready, "a drawn menu")
+
+    def after_key(self, keys):
+        """Send one character key or SGR pointer move and return the menu frame drawn for it."""
+        mark = len(self.text())
+        if match := re.fullmatch(rb"\x1b\[<35;(\d+);(\d+)M", keys):
+            what = f"point {int(match[1])},{int(match[2])}"
+        else:
+            what = repr(keys.decode())
+        needle = re.compile(rf"<drawing \d+ {re.escape(what)}>")
+        self.send(keys)
+        found = self.until(lambda text: needle.search(text, mark), f"a draw after {keys!r}")
+        return self.frame(after=found.end(), first=True)
 
     def highlighted(self, lines):
         marked = [line for line in lines if line.startswith("›")]

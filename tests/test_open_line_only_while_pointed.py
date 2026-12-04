@@ -54,9 +54,7 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         menu.frame(lambda lines: "acme-api" in menu.highlighted(lines))
         menu.send(UP)
         menu.frame(lambda lines: ASKED in "\n".join(lines))
-        mark = len(menu.text())
-        menu.send(b"i")
-        lines = menu.frame(after=mark)
+        lines = menu.after_key(b"i")
         menu.leave()
         self.assertIn(ASKED, "\n".join(lines))
 
@@ -66,7 +64,7 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         lines = menu.frame()
         menu.send(b"1" + move(20, row(lines, "acme-01")))   # while 1 waits for a second digit
         menu.saw("<opened acme-01>")
-        lines = menu.frame(after=menu.text().index("<opened acme-01>"))
+        lines = menu.frame(after=menu.text().index("<opened acme-01>"), first=True)
         menu.leave()
         self.assertNotIn(ASKED, "\n".join(lines))
 
@@ -77,14 +75,11 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         menu.send(move(20, row(lines, "acme-api")))
         lines = menu.frame(lambda lines: "Choose a schema." in "\n".join(lines))
         below = row(lines, "acme-web")
-        mark = len(menu.text())
-        menu.send(move(20, below))                  # its text closes, and acme-web moves up
-        lines = menu.frame(after=mark)
+        lines = menu.after_key(move(20, below))     # its text closes, and acme-web moves up
+        self.assertIn("acme-web", menu.highlighted(lines))
         self.assertEqual(lines[below - 1].strip(), "")
         self.assertNotIn(ASKED, "\n".join(lines))
-        mark = len(menu.text())
-        menu.send(b"i")                             # nor does a key that opens nothing
-        lines = menu.frame(after=mark)
+        lines = menu.after_key(b"i")                # nor does a key that opens nothing
         menu.leave()
         self.assertNotIn(ASKED, "\n".join(lines))
 
@@ -95,11 +90,14 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         menu.send(move(20, row(lines, "acme-web")))
         menu.frame(lambda lines: "acme-web" in menu.highlighted(lines))
         menu.set_seats(["acme-plan", "acme-api"])      # acme-web stopped from somewhere else
-        menu.frame(lambda lines: "acme-plan" in menu.highlighted(lines)
-                   and not any("acme-web" in line for line in lines))
-        mark = len(menu.text())
-        menu.send(b"i")                             # a key that opens nothing, drawn again
-        lines = menu.frame(after=mark)
+        # acme-web's row fades out to blank first (`menu.fade_out`), leaving no `›` on screen
+        # until the draw after highlights acme-plan
+        lines = menu.frame(lambda lines: any(line.startswith("›") and "acme-plan" in line
+                                             for line in lines)
+                           and not any("acme-web" in line for line in lines))
+        self.assertIn("acme-plan", menu.highlighted(lines))
+        self.assertNotIn(ASKED, "\n".join(lines))
+        lines = menu.after_key(b"i")                # a key that opens nothing, drawn again
         menu.leave()
         self.assertNotIn(ASKED, "\n".join(lines))
 
