@@ -14,7 +14,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 import suite_shares
-from agentkit import worker
+from agentkit import suite_times, worker
 
 
 class EveryFileOrder(unittest.TestCase):
@@ -90,7 +90,13 @@ sys.exit(int(os.environ["ACME_FILES"]))
                 proc = subprocess.run(["bash", "-c", self.landing_line()], cwd=self.root, env=env,
                                       capture_output=True, text=True, timeout=30)
                 self.assertEqual(proc.returncode, files or smoke or contract, proc.stdout + proc.stderr)
-                self.assertEqual(proc.stdout, expected)
+                head, sep, tail = proc.stdout.partition("smoke stdout\n")
+                self.assertEqual(sep + tail, expected)
+                self.assertEqual([m[1] for line in head.splitlines()
+                                  if line and (m := suite_times.PASSED.match(line))],
+                                 [f"tests/{name}.py" for name in suite_shares.STATIC_CHECKS])
+                self.assertTrue(all(not line or suite_times.PASSED.match(line)
+                                    for line in head.splitlines()), head)
                 self.assertEqual(proc.stderr, "")
                 self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [], "suite output buffers leaked")
 
@@ -152,7 +158,9 @@ touch smoke-ended
                 stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         self.assertFalse(killed, log.read_text())
         self.assertEqual(code, 0, log.read_text())
-        self.assertEqual(log.read_text().splitlines(),
+        lines = [line for line in log.read_text().splitlines()
+                 if line and not suite_times.PASSED.match(line)]
+        self.assertEqual(lines,
                          [f"smoke {n}" for n in range(10)] + [f"files {n}" for n in range(20)])
 
 

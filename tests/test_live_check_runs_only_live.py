@@ -85,7 +85,8 @@ class LiveCheckRunsOnlyLive(unittest.TestCase):
             proc = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ran[command[-1]] = [line.removeprefix("ran ") for line in proc.stdout.splitlines()]
+            ran[command[-1]] = [line.removeprefix("ran ") for line in proc.stdout.splitlines()
+                                if line.startswith("ran ")]
         self.assertCountEqual(ran["tests/live.sh"], suite.LIVE_CHECKS)
         self.assertCountEqual(ran["tests/landing.py"], NAMED - suite.LIVE_CHECKS)
 
