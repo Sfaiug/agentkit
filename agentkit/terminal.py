@@ -20,7 +20,8 @@ from functools import lru_cache, wraps
 from itertools import groupby
 
 from . import config, guard, look, motion, reads, warm
-from .themes import BLACK, KEPT, ROLES, WHITE, depth, fits, said, theme_of, theme_of_rgb
+from .themes import (BLACK, KEPT, ROLES, WHITE, client_said, depth, fits, said, theme_of,
+                     theme_of_rgb)
 
 # glyph, ASCII glyph, role of the theme, eight-colour tone, emphasis. Words remain the
 # contract with the classifier; every presentation (including tmux formats) comes from this
@@ -61,6 +62,7 @@ _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.mon
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 PAD_ENV = "AGENTKIT_PADDING"   # the cells a popup asks to be left blank inside its border
 TERM_ENV = "AGENTKIT_TERM"   # ... and the name of the terminal its tmux client is on
+PID_ENV = "AGENTKIT_CLIENT_PID"   # ... and that client's process (`themes.client_said`)
 FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... or, from a binding loaded before that, its features
 BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour kept, where the look reads on it
 _PAD = 0           # ... and those this process leaves (`inset`)
@@ -152,9 +154,12 @@ def state_label(word):
 
 
 def colour_depth():
-    """`themes.depth` of this terminal, or in a popup over a seat its client's (`client_term`)."""
+    """`themes.depth` of this terminal, or in a popup over a seat its client's: by the name the
+    key handed it (`client_term`), and by NO_COLOR and COLORTERM as the process it handed
+    (PID_ENV) was started, else as this one was."""
     return _depth(sys.stdout.isatty, client_term() or os.environ.get("TERM", ""),
-                  os.environ.get("COLORTERM", ""), "NO_COLOR" in os.environ, _RGB)
+                  os.environ.get(PID_ENV) if _POPUP else None, os.environ.get("COLORTERM", ""),
+                  "NO_COLOR" in os.environ, _RGB)
 
 
 def client_term():
@@ -165,11 +170,12 @@ def client_term():
 
 
 @lru_cache(maxsize=8)
-def _depth(isatty, term, colorterm, no_colour, rgb):
-    # Once per terminal: a frame asks for every cell it moves, a system call each, and setting up
-    # curses each time where the colours come from there.  A process sets up curses for the first
-    # terminal it asks of only, so a popup asks none before `screens` says it is one.
-    return depth(term, colorterm, no_colour, rgb) if isatty() else 0
+def _depth(isatty, term, client, colorterm, no_colour, rgb):
+    # Once per terminal: a frame asks for every cell it moves, a system call each, reading the
+    # client's environment and setting up curses each time where the colours come from there.  A
+    # process sets up curses for the first terminal it asks of only, so a popup asks none before
+    # `screens` says it is one.
+    return depth(term, *client_said(client) or (colorterm, no_colour), rgb) if isatty() else 0
 
 
 def ink(rgb, ground="38"):
