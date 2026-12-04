@@ -45,8 +45,8 @@ def chosen(lp):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
     of a seat's own PR (`own_pr`) with a checkout of its own (`worktrees.checkout_removable`),
-    never for scratch or another's PR, and for a `--no-worktree` task run only where git reads its
-    target's tree.  A record's `./tests/a.py` is git's `tests/a.py`."""
+    never for scratch or another's PR, and for a `--no-worktree` task run, leaving out nothing
+    where git reads no tree of its target.  A record's `./tests/a.py` is git's `tests/a.py`."""
     from . import deliver, gate, land, worktrees    # here, not at the top: they reach roundloop
     own = worktrees.checkout_removable(lp.state)
     if lp.scratch or (lp.state.get("review_pr") and not (lp.state.get("own_pr") and own)):
@@ -65,11 +65,12 @@ def chosen(lp):
     except config.Error:
         if own:
             raise
-        # A run in the repository itself may aim at a branch origin has none of: with no tree,
-        # what the target is red on now cannot be left out, so the round runs none.
-        return None
-    held = {name for test in land.red_tests(deliver.turn_path(lp, lp.upstream), tree)
-            for name in (test, test.partition("::")[0])}
+        # A run in the repository itself may aim at a branch origin has none of: the line holds a
+        # target red only by a tree origin has, so it holds this one red on nothing.
+        held = set()
+    else:
+        held = {name for test in land.red_tests(deliver.turn_path(lp, lp.upstream), tree)
+                for name in (test, test.partition("::")[0])}
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
