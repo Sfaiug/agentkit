@@ -212,9 +212,11 @@ class Weekly(unittest.TestCase):
         launched = self.stack.enter_context(patch.object(orch, "launch"))
         self.stack.enter_context(patch.object(watch, "forget"))
         roles = {"on": True, "orchestrator": "astra", "workers": ["opus"], "reviewers": ["fable"]}
+        self.cfg["defaults"]["continue_with"] = {"workers": ["fable"]}
         self.assertTrue(orch.ensure(self.cfg, "audit", log=self.log.append, roles=roles,
                                     repo=config.REPO))
         record = config.session_records()["audit"]
+        self.assertNotIn("continue_with", record)      # new seats', never [audit]'s
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"], record["repo"]),
                          ("astra", ["opus"], ["fable"], str(config.REPO)))
         self.assertEqual((remembered.call_count, launched.call_count), (0, 1))
