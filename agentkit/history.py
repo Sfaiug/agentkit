@@ -204,8 +204,6 @@ CREATE TABLE IF NOT EXISTS findings (
 )
 """
 FINDING_MIGRATIONS = (("inside_fix", "INTEGER"),)
-# `findings` asks of each row whether its run raised it before: by run, never the whole table again.
-FINDINGS_BY_RUN = "CREATE INDEX IF NOT EXISTS findings_by_run ON findings (run_id)"
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -347,7 +345,6 @@ def _connect(*, readonly=False):
     connection.execute(CONFLICTS_SCHEMA)
     connection.execute(REVIEWS_SCHEMA)
     connection.execute(FINDINGS_SCHEMA)
-    connection.execute(FINDINGS_BY_RUN)
     connection.execute(OWNER_SCHEMA)
     connection.execute(DONES_SCHEMA)
     connection.execute(DONE_RUNS_SCHEMA)
@@ -1805,10 +1802,14 @@ def findings(since, until):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
+                # one sort of the table tells every row whether an earlier round raised it:
+                # asked row by row, SQLite scanned it whole for each (a read connection makes
+                # no index), and a board of 25,000 findings took over five minutes
                 return [dict(row) for row in connection.execute(
-                    "SELECT f.*, runs.*, EXISTS (SELECT 1 FROM findings earlier "
-                    "WHERE earlier.run_id=f.run_id AND earlier.path=f.path AND earlier.proof=f.proof "
-                    "AND earlier.kind='finding' AND earlier.round<f.round) AS raised_again "
+                    "SELECT f.*, runs.*, f.rowid IN (SELECT id FROM (SELECT rowid AS id, round > "
+                    "MIN(CASE WHEN kind='finding' THEN round END) OVER (PARTITION BY run_id, path, "
+                    "proof) AS again FROM findings WHERE path IS NOT NULL AND proof IS NOT NULL) "
+                    "WHERE again) AS raised_again "
                     "FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? AND "
                     "(f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
                     f"AND {REAL_WORK}", (until, since))]
