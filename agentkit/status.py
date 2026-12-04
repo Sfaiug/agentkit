@@ -664,13 +664,16 @@ def cmd_status(argv):
             (d, {"launched_session": job.get("seat")}) for d, job in receipts).get(seat, [])}
         receipts = [(d, job) for d, job in receipts if d in owned]
     from . import menu
-    # Each record read once, on a home of thousands of runs: whether a run was superseded asks
-    # every one, whichever run or job is shown, but never the smoke suite's own, as on the menu,
-    # and the listing picks its runs from the same ones.
-    records = [(directory, run_record.read_state(directory)) for directory in run_record.run_dirs()]
+    # Whether a run was superseded asks every record, whichever run or job is shown, but
+    # never the smoke suite's own, as on the menu. A listing reads each record once, for the
+    # index and its rows alike, on a home of thousands of runs; a look by id streams the index
+    # past them and reads its own run's once it is marked looked at.
+    dirs = run_record.run_dirs()
+    records = None if wanted else [(directory, run_record.read_state(directory)) for directory in dirs]
     resolved = {}
     index = None if machine else transitions.supersession_index(
-        state for _, state in records if state and not menu.smoke_run(state, resolved))
+        state for state in (map(run_record.read_state, dirs) if wanted else (s for _, s in records))
+        if state and not menu.smoke_run(state, resolved))
     if wanted:
         for directory, job in receipts:
             if directory.name == wanted:
@@ -693,18 +696,19 @@ def cmd_status(argv):
                 print(f"  record/log: {jobs.receipt_path(directory)} {directory}/log.txt")
                 return 0
     if wanted:
-        records = [(d, s) for d, s in records if d.name == wanted]
-        if not records:
+        dirs = [d for d in dirs if d.name == wanted]
+        if not dirs:
             raise config.Error(f"no such run: {wanted} (looked in {config.RUNS})")
-        # Showing an ending by id marks it looked at, and `handback.reap` reads it again. A
-        # scheduled error is still working: inspecting its retry does not acknowledge the ending.
+        # Showing an ending by id marks it looked at. A scheduled error is still
+        # working: inspecting its retry does not acknowledge the ending.
         looked = set()
-        for single, _ in records:
+        for single in dirs:
             try:
                 if transitions.mark_looked_at(single):
                     looked.add(single)
             except (OSError, ValueError):
                 pass
+        records = [(directory, run_record.read_state(directory)) for directory in dirs]
     if not machine:
         # The header reads the live host, so it prints only once the target
         # resolved: an unknown id errors without any host inspection.
