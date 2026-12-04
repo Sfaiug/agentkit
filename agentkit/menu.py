@@ -7939,15 +7939,17 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     clock.touch(("came", arrived))    # news: its rows come up where it lands
             listed = (keys if drawn is None else BORN_KEYS if newborn
                       else terminal.keys(keys, enter="open"))
-            page, pages = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
-                               look=False, groups=born_groups(groups, newborn) if newborn
-                               else groups, clock=clock, updating=updating, pointing=pointing,
-                               came=came)
+            where = draw(cfg, found, listed, page, BORN if newborn else cursor, drawn,
+                         look=False, groups=born_groups(groups, newborn) if newborn
+                         else groups, clock=clock, updating=updating, pointing=pointing,
+                         came=came)
             # one off the page, gone or turned from, is no news again: its touch is stale, and it
             # is there at once whenever it is shown
             came &= {what for what, *_ in (drawn or {}).get("spots", {}).values()}
-            if drawn and not newborn:     # the seat he sees highlighted, and if he points at it
-                cursor, pointing = drawn["cursor"], drawn["pointing"]
+            if not newborn:               # not the born row's page or highlight, so Esc comes back
+                page, pages = where
+                if drawn:
+                    cursor, pointing = drawn["cursor"], drawn["pointing"]
             if start_update:
                 update_first(live, updates=updates)    # detached, after the first frame
                 start_update, updated = False, None    # None until it says how it went
