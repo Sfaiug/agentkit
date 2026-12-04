@@ -63,7 +63,7 @@ class TheHomesPageShowsItsLast24Hours(unittest.TestCase):
         self.assertLess(flat.index("sessions at once"), flat.index(ROW))
         before = self.config.read_bytes()
         self.keep(13 * H + 1800, {"home": self.here}, 8.0)     # kept while the page is open
-        self.term.keys("Down", "Down", "Down", "Down")
+        self.term.keys(*["Down"] * 5)
         screen = self.term.wait(f"› {ROW}")
         self.assertIn(f"{ROW} {marks} short of processors in 2 of 24 hours", " ".join(screen.split()))
         keys = next(line for line in reversed(screen.splitlines()) if line.strip())

@@ -102,7 +102,7 @@ class AMachinesPageShowsItsWorkOfTheLast7Days(unittest.TestCase):
         self.assertIn(want_home, flat)
         self.assertLess(flat.index("last 24 hours"), flat.index(want_home))
         write_history(self.home, (), ())
-        self.term.keys(*["Down"] * 5)
+        self.term.keys(*["Down"] * 6)
         on_row = self.term.wait(f"› {ROW}")
         self.assertIn(want_home, " ".join(on_row.split()))
         keys = next(line for line in reversed(on_row.splitlines()) if line.strip())
