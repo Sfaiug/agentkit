@@ -1,7 +1,7 @@
 """One `ak run status` opens each run's record once for its listing, however many runs other
-seats hold: on a home of thousands of runs each extra pass over them is seconds.  Black-box: the
-program runs from outside through tests/fixtures/akbin.py, every open it makes logged by an audit
-hook."""
+seats hold, and the history under it opens none again: on a home of thousands of runs each extra
+pass over them is seconds.  Black-box: the program runs from outside through
+tests/fixtures/akbin.py, every open it makes logged by an audit hook."""
 
 from collections import Counter
 import os
@@ -11,7 +11,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import AK, Home, owner
+from fixtures.akbin import AK, REPO, Home, owner
 
 DAY = 86400
 SEAT, OTHER = "fix-api", "tidy-logs"
@@ -60,6 +60,33 @@ class ReadsEachRecordOnce(unittest.TestCase):
             self.assertIn(failed, done.out)
             for run_id in others:
                 self.assertNotIn(run_id, done.out)
+
+    def test_the_history_under_the_listing_opens_no_record_again(self):
+        with Home() as home:
+            run_id, repo = "20261204-0900-acme-cleanup", str(home.path / "acme")
+            home.write(f".agentkit/runs/{run_id}/run.json", {
+                "run_id": run_id, "launched_session": OTHER, "state": "pass", "merged": True,
+                "repo": repo, "finished_at": time.time() - 10})
+            # its history row, which the scoreboard and the repository summaries ask its record of
+            done = home.run(sys.executable, "-c", HISTORY_ROW, run_id, repo,
+                            env={"PYTHONPATH": str(REPO)})
+            self.assertEqual(done.code, 0, done.err)
+            opens = home.write("opens.log", "")
+            done = home.run(sys.executable, "-c", AUDIT, AK, "run", "status", "--history",
+                            env={"AGENTKIT_SESSION": SEAT, "RUN_OPENS": str(opens)})
+            self.assertEqual(done.code, 0, done.err)
+            self.assertIn("1 runs ended", done.out)
+            self.assertEqual(opens.read_text().splitlines(),
+                             [str(home.path / f".agentkit/runs/{run_id}/run.json")])
+
+
+HISTORY_ROW = """
+import sys
+from agentkit import history
+run_id, repo = sys.argv[1:]
+history.start_run(run_id, repo=repo, kind="task")
+history.finish_run(run_id, final_state="pass", verdict="PASS", rounds_used=1)
+"""
 
 
 if __name__ == "__main__":

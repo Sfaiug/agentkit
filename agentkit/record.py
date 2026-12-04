@@ -90,6 +90,12 @@ def read_state(run_dir, shared=False):
         return None
 
 
+def saved(run_dir):
+    """`read_state(run_dir)`; in a pass, as its first ask on this thread found it (`look`), so
+    only read: a listing and the history beside it open each record once."""
+    return look.once(("run record", Path(run_dir)), lambda: read_state(Path(run_dir)))
+
+
 # The numbers a run's record held when records began to keep them (`run.prepare`).
 FIRST_KEPT = ("review_rounds", "executor_lines", "orchestrator_lines")
 

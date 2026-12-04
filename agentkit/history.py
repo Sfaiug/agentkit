@@ -492,7 +492,7 @@ def suite_run(run_id, repo):
     """
     if sandbox(repo):
         return True
-    saved = record.read_state(config.RUNS / str(run_id))
+    saved = record.saved(config.RUNS / str(run_id))
     return sandbox(saved.get("repo") if saved else None)
 
 
@@ -1182,7 +1182,7 @@ def merged(row):
     """Whether the run merged: its size (`changed_lines`) survives run cleanup, an older merge
     needs its record."""
     return row.get("changed_lines") is not None or bool(
-        (record.read_state(config.RUNS / row["run_id"]) or {}).get("merged"))
+        (record.saved(config.RUNS / row["run_id"]) or {}).get("merged"))
 
 
 def parks(since, until):
