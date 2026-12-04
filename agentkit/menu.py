@@ -494,8 +494,9 @@ class Live:
 
     def watch(self, last):
         """Read into `last` once, now, for the first draw -- in a menu the warm server forked, its
-        last read is the first draw's (`warm`), and in one new code started again on the same code
-        the old one's (`warm.handed`), read again within STIR -- then again in a thread
+        last read is the first draw's (`warm`), in one new code started again on the same code
+        the old one's (`warm.handed`), and in one from a shell the warm server's (`warm.latest`),
+        read again within STIR -- then again in a thread
         within STIR of any record changing, or when asked (`ask`): the seats and their groups,
         for each draw to draw.
 
@@ -512,7 +513,7 @@ class Live:
         only when a seat is listed that it has not met (`read`), once, and writes nothing else,
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
-        self.last, primed = last, warm.primed() or warm.handed(CODE)
+        self.last, primed = last, warm.primed() or warm.handed(CODE) or warm.latest(CODE)
         if primed:
             # a read in hand, read again at the watcher's first look: a read beside the first
             # frame would hold it back, the two on one interpreter

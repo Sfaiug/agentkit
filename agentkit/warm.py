@@ -9,7 +9,10 @@ popup's terminal, directory, environment and words over a socket in STATE; the s
 menu onto that terminal under a fork that waits for it and hands the client its code.  The menu
 draws the last read at once and reads again behind it, as a menu back from a seat does
 (`menu.Live.back`), where the popup's environment is the reader's in what a seat's is made of
-(`orch.seat_env`).  The menu is in no session of the terminal's, so the client forwards the
+(`orch.seat_env`).  A menu started from a shell asks the server for that last read over the same
+socket (`latest`), under the same checkout and environment rule and only for its own code, drawing
+it at once and reading again behind it too.  The menu is in no session of the terminal's, so the
+client forwards the
 terminal's signals, a resize, a hang-up, a Ctrl-C, to the menu's process group: what the menu
 runs, a login, hears them as it would cold.  Beside the reader it forks a looker, which looks at
 a seat as the seat's hook hears an event (`looker`).
@@ -94,9 +97,14 @@ def client(repo, argv):
     os._exit(code[0] if code else 1)   # none: the server went before its menu ended
 
 
-def _exactly(conn, size):
+def _exactly(conn, size, deadline=None):
     data = b""
     while len(data) < size:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("timed out")
+            conn.settimeout(left)
         chunk = conn.recv(size - len(data))
         if not chunk:
             raise OSError("closed")
@@ -191,7 +199,9 @@ def serve(lock):
     config.load()                      # what it parses with, imported once here
     for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", terminal.PAD_ENV, orch.CLIENT_ENV):
         os.environ.pop(name, None)     # the popup's that started it: no seat is the reader's
-    names = sorted(set(orch.seat_env("", "")) - {config.SESSION_ENV})
+    # each `ak` marks itself (`MARK`) and drops any seat's tag (`TMUX_OWNER`), so neither is the
+    # reader's to match
+    names = sorted(set(orch.seat_env("", "")) - {config.SESSION_ENV, MARK, TMUX_OWNER})
     own = [os.environ.get(name) for name in names]
     state, base = place(str(config.REPO))
     os.chdir(state)                    # never made here: a HOME taken away stays away
@@ -328,16 +338,26 @@ def _read(out):
     os._exit(0)
 
 
+def _environ(items):
+    return {key: value for key, sep, value in (item.partition(b"=") for item in items)
+            if key and sep}
+
+
+def _same_env(environ, names, own):
+    return [os.fsdecode(environ[key]) if (key := os.fsencode(name)) in environ else None
+            for name in names] == own
+
+
 def _menu(conn, latest, names, own):
-    """In a fork of the server: the menu `conn`'s client asked for, in a fork of this one, on
-    the client's terminal, its first frame `latest`, the reader's last read, where the client's
-    environment is the reader's on `names` (`own`); this one waits and tells the client its
-    code.  Never returns."""
+    """In a fork of the server: answer a shell menu's `read` with `latest` where this checkout
+    and its compared environment (`names`, `own`) match; else run the popup's menu in a fork of
+    this one, on the client's terminal, its first frame `latest` under the same rule, while this
+    one waits and tells the client its code.  Never returns."""
     import pickle
     import runpy
     import signal
     import socket
-    from . import config
+    from . import config, menu as menu_mod
     global _PRIMED
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # the menu waited on, and what it starts
     try:
@@ -345,8 +365,15 @@ def _menu(conn, latest, names, own):
         head, fds, _, _ = socket.recv_fds(conn, 4, 4)   # the descriptors come with its first
         head += _exactly(conn, 4 - len(head))            # byte, its length in its first four
         fields = _exactly(conn, int.from_bytes(head, "big")).split(b"\0")
+        if os.fsdecode(fields[0]) != str(config.REPO):
+            raise OSError("not this checkout's")
+        if not fds and fields[1] == b"read":
+            if latest and _same_env(_environ(fields[2:]), names, own):
+                frame = os.fsencode(menu_mod.CODE) + b"\0" + latest
+                conn.sendall(len(frame).to_bytes(4, "big") + frame)
+            os._exit(0)
         count = int(fields[1])
-        if len(fds) != 4 or os.fsdecode(fields[0]) != str(config.REPO):
+        if len(fds) != 4:
             raise OSError("not this checkout's")
         go, went = os.pipe()
         menu = os.fork()
@@ -381,11 +408,11 @@ def _menu(conn, latest, names, own):
         pass
     for fd in fds:
         os.close(fd)
+    environ = _environ(fields[2 + count:])
     os.environb.clear()
-    os.environb.update((key, value) for key, _, value in
-                       (item.partition(b"=") for item in fields[2 + count:]) if key)
+    os.environb.update(environ)
     sys.argv = [str(config.REPO / "bin" / "ak"), *map(os.fsdecode, fields[2:2 + count])]
-    if latest and [os.environ.get(name) for name in names] == own:
+    if latest and _same_env(environ, names, own):
         _PRIMED = pickle.loads(latest)
     sys.stdout.reconfigure(line_buffering=True)   # a terminal's now, as a cold menu's is
     try:
@@ -401,6 +428,52 @@ def _menu(conn, latest, names, own):
     except (OSError, ValueError):
         pass               # the terminal went with the popup
     os._exit(code)         # Python's teardown would go over all the server holds, for nothing
+
+
+def latest(code):
+    """The warm server's last read, where this checkout, its compared environment and `code`
+    match and the server answers within WAIT; else None."""
+    import pickle
+    import socket
+    from . import config
+    if WAIT is not None and WAIT <= 0:
+        return None
+    repo = str(config.REPO)
+    state, name = place(repo)
+    sock = name + ".sock"
+    target = os.path.join(state, sock)
+    deadline = None if WAIT is None else time.monotonic() + WAIT
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            if deadline is not None:
+                conn.settimeout(WAIT)
+            if len(os.fsencode(target)) < 100:
+                conn.connect(target)
+            else:
+                here = os.open(".", os.O_RDONLY)
+                try:
+                    os.chdir(state)   # the socket by its name: a sandbox's path is past 108 bytes
+                    conn.connect(sock)
+                finally:
+                    os.fchdir(here)
+                    os.close(here)
+            # NUL is in no variable, as in `client`
+            data = b"\0".join([os.fsencode(repo), b"read",
+                               *(key + b"=" + value for key, value in os.environb.items())])
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                conn.settimeout(left)
+            conn.sendall(len(data).to_bytes(4, "big") + data)
+            size = int.from_bytes(_exactly(conn, 4, deadline), "big")
+            made, sep, body = _exactly(conn, size, deadline).partition(b"\0")
+            if not sep or made != os.fsencode(code):
+                return None
+            read = pickle.loads(body)
+    except Exception:     # no server, silent, other checkout/env, or bytes that are no read
+        return None
+    return read if isinstance(read, list) and len(read) == 2 else None
 
 
 if __name__ == "__main__":
