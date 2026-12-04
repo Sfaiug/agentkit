@@ -159,7 +159,9 @@ class Frames(unittest.TestCase):
                 ("□", "■", "accent", terminal.toggle("■", 4, "dim")),
                 ("■", "□", "dim", terminal.toggle("■", 4, "dim")),
                 ("○", "●", None, terminal.toggle("●", 4, "dim")),
-                ("●", "○", "dim", terminal.toggle("●", 4, "dim"))):
+                ("●", "○", "dim", terminal.toggle("●", 4, "dim")),
+                ("▒", "■", "accent", terminal.toggle("■", 4, "dim")),     # continue with to main
+                ("●", "▒", "accent", terminal.toggle("▒", 4, "dim"))):
             with self.subTest(before=before, after=after, kind=kind):
                 at, lasts, since = self.animation(motion.toggled(after, 4, kind, False, 10),
                                                   before, (5, 10))

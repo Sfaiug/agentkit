@@ -3673,6 +3673,12 @@ def marks_read(cfg, session, selected):
         selected.update(copy.deepcopy(cfg["defaults"]))
 
 
+def runs_marks(selected):
+    """`selected` as `your runs` reads it: a model a role continues with is an unmarked one
+    there, so a step holds none of its efforts (effort_hold)."""
+    return {**selected, "continue_with": {}}
+
+
 def seat_read(cfg, name, selected):
     """`selected` as seat `name`'s record reads over `cfg` now, as `c` reads it each tick; kept
     as it was where the record will not read, until it reads again."""
@@ -3873,9 +3879,9 @@ def _your_runs(cfg, session, selected, held, providers):
                 continue
             target = row["effort"]
             try:
+                hold = effort_hold(runs_marks(marks), name, own.ROLES.index(role) + 3)
                 outcome = config_effort(now, name, 0, role=role, to=to,
-                                        seat=session and (marks, held), levels=levels,
-                                        hold=effort_hold(marks, name, own.ROLES.index(role) + 3))
+                                        seat=session and (marks, held), levels=levels, hold=hold)
                 if not outcome:
                     target = to
             except Changed:
@@ -3920,7 +3926,8 @@ def _your_runs(cfg, session, selected, held, providers):
             drawn = copy.deepcopy(selected)     # which way: one another window made since stays
             cfg = holding(cfg)      # config.toml and the marks as they now stand, as `c` reads them
             marks_read(cfg, session, selected)
-            marked = orch.role_texts(selected, name, "●○■□▒")[column] in "●■"
+            seen = runs_marks(selected)
+            marked = orch.role_texts(seen, name, "●○■□▒")[column] in "●■"
             note = refused(cfg)
             # a row in use flips its mark as drawn, which on the orchestrator does nothing; one
             # with an effort to set never reaches that: its model in use there is marked
@@ -3931,10 +3938,10 @@ def _your_runs(cfg, session, selected, held, providers):
                 if not note:
                     note = (config_effort(cfg, name, 0, role=here[0], to=effort,
                                           seat=session and (selected, held), levels=levels,
-                                          hold=effort_hold(selected, name, column + 3))
+                                          hold=effort_hold(seen, name, column + 3))
                             if effort and marked else
                             flip_mark(cfg, session, selected, held, name, column, providers, ask,
-                                      refused=refused, shown=selected if effort else drawn,
+                                      refused=refused, shown=seen if effort else drawn,
                                       effort=effort))
             except Changed:     # another window saved config.toml since it was read
                 cfg = holding(cfg)
@@ -7093,8 +7100,9 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
 def defaults_mark(cfg, selected, model, column, shown=None, effort=None):
     """Act on one of new seats' marks, `selected` being [defaults], flipped as `shown` draws
     them (orch.role_mark), the model's entry at `effort` for that role where given, as a step
-    on `c` sets it (_set_effort): saved at once together (defaults_saved) and into `cfg` and
-    `selected`, no open seat changing.  What to say under the rows, or ""."""
+    on `c` sets it, holding the efforts `shown` draws (_set_effort): saved at once together
+    (defaults_saved) and into `cfg` and `selected`, no open seat changing.  What to say under
+    the rows, or ""."""
     # a new seat's crew is read as it is made (orch.default_crew), so no meter refuses one now
     changed, note = orch.role_mark(cfg, selected, model, column, {}, shown=shown)
     if note or changed == selected and effort is None:
@@ -7102,7 +7110,7 @@ def defaults_mark(cfg, selected, model, column, shown=None, effort=None):
     before = copy.deepcopy(cfg)
     if effort is not None:
         _set_effort(cfg["models"][model], list(config.ROLE_EFFORTS.values())[column], effort,
-                    effort_hold(selected, model, column + 3))
+                    effort_hold(shown or selected, model, column + 3))
     return defaults_saved(cfg, selected, changed, before)
 
 
