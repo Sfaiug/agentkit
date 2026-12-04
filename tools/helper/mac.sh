@@ -234,10 +234,10 @@ fetch() {
     *) curl -fsSL --max-time 600 "$url" >"$part/${1##*/}" && chmod +x "$part/${1##*/}" ;;
   esac && [ -f "$part/${1##*/}" ] && [ ! -L "$part/${1##*/}" ] && [ -x "$part/${1##*/}" ] &&
     { [ ! -d "$version" ] || [ -L "$version" ] || rm -rf "$version"; } &&
-    [ ! -e "$version" ] && [ ! -L "$version" ] && mv "$part" "$version" &&
-    [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] || {
-      rm -rf "$part"
-      [ ! -d "$version" ] || [ -L "$version" ] || rm -rf "$version/${part##*/}"; return 1; }
+    [ ! -e "$version" ] && [ ! -L "$version" ] && mv "$part" "$version" ||
+    { rm -rf "$part"; return 1; }
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] ||
+    { [ ! -d "$version" ] || [ -L "$version" ] || rm -rf "$version/${part##*/}"; return 1; }
 }
 # replace_lent DIR, under the lent lock, which `turn`'s end and `finish` take to remove them: each
 # line on stdin, a file's bytes in base64 then its path, replaces that path by rename beside it if
