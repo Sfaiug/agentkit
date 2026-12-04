@@ -156,7 +156,9 @@ class Menu:
         self.reader.join(5)
 
     def set_seats(self, names):
-        self.seats.write_text(json.dumps(names))
+        tmp = self.seats.with_suffix(".tmp")
+        tmp.write_text(json.dumps(names))
+        tmp.replace(self.seats)
 
     def text(self):
         with self.lock:
