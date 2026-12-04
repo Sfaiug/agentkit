@@ -58,11 +58,12 @@ class OneKeyLine(unittest.TestCase):
         self.assertIn("› Models", stops)
         # Space where a model's mark is, Enter where a row or a meter opens
         opens = [where for where in stops if where.split()[-1] in ("Models", "Subscriptions")]
+        marks = "␣ main   w ▒ continue with"     # new seats' marks' own keys
         self.assertEqual({where: lines[-1] for where, lines in stops.items()},
                          {**dict.fromkeys(stops, NEW_KEYS),
-                          **dict.fromkeys(opens, NEW_KEYS.replace("␣ mark", "⏎ open")),
-                          "a meter": NEW_KEYS.replace("␣ mark", "⏎ open"),
-                          "an effort": NEW_KEYS.replace("mark", "step"),
+                          **dict.fromkeys(opens, NEW_KEYS.replace(marks, "⏎ open")),
+                          "a meter": NEW_KEYS.replace(marks, "⏎ open"),
+                          "an effort": NEW_KEYS.replace("␣ main", "␣ step"),
                           # Enter's word there is its lit act's: none, no login of it ending
                           # nor reset in hand
                           "Subscriptions' page": "  ↑↓←→ move   esc back"})

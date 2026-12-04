@@ -73,7 +73,7 @@ class NewSeatsMayStartWithNoReviewer(unittest.TestCase):
         term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
-        term.wait(lambda screen: "For  new seats" in screen and "␣ mark" in screen)
+        term.wait(lambda screen: "For  new seats" in screen and "␣ main" in screen)
         term.keys("Down", "Right", "Right", "Right")  # past Astra's build mark and effort
         term.wait(lambda screen: cells(screen, "6 Astra")[4:5] == ["[■]"])
         term.keys("Space")

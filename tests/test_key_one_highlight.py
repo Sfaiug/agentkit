@@ -302,8 +302,10 @@ class OneHighlight(unittest.TestCase):
         self.assertEqual([at for at, columns in lit_rows(shown).items() if col in columns], [row])
 
     def test_a_key_a_resize_moves_under_the_still_pointer_is_lit_as_it_next_lands_alone(self):
-        shown = self.config()
-        (col, _), (_, row) = self.row(shown, "esc back"), self.row(shown, "Done check")
+        row = self.row(self.config(), "Done check")[1]
+        self.term.type(point(1, row))
+        shown = self.calm(lambda shown: starts(shown, "› Done check", row))
+        col = self.row(shown, "esc back")[0]        # where a row's key line, `⏎ open`, has it
         self.term.type(point(col + 1, row))
         self.calm(lambda shown: starts(shown, "› Done check", row))
         self.term.resize(WIDTH, row + 2)            # the key line rises under the still pointer

@@ -23,8 +23,8 @@ from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
 TAIL = "r your runs   a apply to all sessions   esc back"
-MARK_KEYS = f"  ↑↓←→ move   ␣ mark   {TAIL}"
-STEP_KEYS = f"  ↑↓←→ move   ␣ step   {TAIL}"
+MARK_KEYS = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {TAIL}"
+STEP_KEYS = f"  ↑↓←→ move   ␣ step   w ▒ continue with   {TAIL}"
 OPEN_KEYS = f"  ↑↓←→ move   ⏎ open   {TAIL}"
 FEATURE_KEYS = "  ↑↓←→ move   ␣ mark   esc back"
 FAKE = """#!{python}
