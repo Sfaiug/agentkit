@@ -5501,7 +5501,8 @@ def subscription_acts(cfg, keyboard, row, ends, on_spent):
 @terminal.clicks_its_own
 def config_subscriptions(cfg, keyboard, number=None):
     """`Subscriptions` on `c`: each subscription under its company (company_name), named bold as
-    `c` names a harness, as the main screen draws it (usage_lines), then `+ add a subscription`
+    `c` names a harness and cut to the page when wider, as the main screen draws it (usage_lines),
+    then `+ add a subscription`
     (config_add_provider), opened on the row of subscription `number`, from 1 in `cfg`'s
     usage_rows order, as Enter or a click on its meter opens it, on the ak screen, `c` and a
     new seat's models alike, else on the first.  The row the keys or the pointer are on
@@ -5579,7 +5580,10 @@ def _subscriptions(cfg, keyboard, whose):
         for number, (sub, line) in enumerate(zip(subs, drawn), 1):
             name, _, prov, _ = sub
             if number == 1 or subs[number - 2][0] != name:
-                body.append(terminal.styled(company_name(cfg, name), "bold"))
+                heading = company_name(cfg, name)
+                if terminal.cells(heading) > width:
+                    heading = terminal.cut(heading, width, spaced=True)
+                body.append(terminal.styled(heading, "bold"))
             # the row, all its line its own cell leaves, comes under the pointer to open its acts;
             # it has no band, its acts being what Enter and a click act on (terminal.under)
             row = [(1, width, None)]
