@@ -1469,20 +1469,22 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             name = replace_reviewer(offered[0])
 
     writers = staffing.review_writers(lp.state)
-    if ((not this_round or "since" not in pending) and not named
+    if (review_turns is not None and not named
             and any(staffing.pair_tier(lp.cfg, wrote, lp.reviewer) for wrote in writers)):
-        # A review begins as a fallback picks: one of a writer's lab gives way while a marked
-        # reviewer of another can run here with usage left.  Only where no turn of this review
-        # has run, so nothing it handed in is lost: its record is of an earlier round or holds
-        # no `since`, as a landing fix's re-review's before its first turn; one entered again is
-        # reviewed as its resume picked (`resume_models`).  Only a reviewer of a
-        # writer's lab is left out beside them, so only then are the meters read; once for both
-        # reads, so one with room without the writers is picked beside them unless one of
-        # another lab is (`ready_order`), or a lineup refreshed between the reads leaves it out.
-        # Two refills of another lab's reviewer go unseen, as the owner chose on 1 Dec 2026
-        # ("Leave it"): a top-up ahead of its reset, until its harness's next usage probe
-        # (`usage`'s `probe_every`); and one after the resume's pick, as a review entered
-        # again keeps that pick through the checks the resume runs first.
+        # A review begins, and is entered again, as a fallback picks: one of a writer's lab
+        # gives way while a marked reviewer of another can run here with usage left.  One
+        # entered again loses nothing it handed in: its `turns` hand their records to whichever
+        # reviewer takes its next turn, and one put in place starts a conversation of its own.
+        # So a reviewer of another lab that got usage back during the checks its resume ran
+        # after its pick (`resume_models`) takes it, as the owner chose on 4 Dec 2026 ("Close
+        # it (Recommended)").  One whose record holds `since` without `turns` goes on as it
+        # began.
+        # Only a reviewer of a writer's lab is left out beside them, so only then are the
+        # meters read; once for both reads, so one with room without the writers is picked
+        # beside them unless one of another lab is (`ready_order`), or a lineup refreshed
+        # between the reads leaves it out.  A top-up of another lab's reviewer ahead of its
+        # reset goes unseen until its harness's next usage probe (`usage`'s `probe_every`), as
+        # the owner chose on 1 Dec 2026 ("Leave it").
         providers = meters()
         if lp.reviewer in ready_reviewers(providers=providers, log=None):
             offered = ready_reviewers(writers, providers, log=None)
