@@ -105,6 +105,17 @@ class AkScreen:
         self.raw.touch()
         self.home.tmux("pipe-pane", "-t", term.pane, f"cat >{self.raw}", server=SERVER)
 
+    def stop(self, name):
+        """`name` stopped from outside the menu."""
+        done = self.home.ak("orch", "stop", name)
+        self.assertEqual(done.code, 0, done.err)
+
+    def begun(self):
+        """Whether the fade has written its first frame: theta's row as it stood, none of acme's."""
+        return any("theta" in update and "acme" not in update for update in (
+            CSI.sub("", update) for update in UPDATE.findall(
+                self.raw.read_bytes().decode("utf-8", "replace"))))
+
     def in_one_read(self, change):
         """ak's screen, `change()` made while it reads nothing -- on the past screen `p` opens on
         a seat stopped before -- so back from there one read finds all of it, each update the
@@ -126,17 +137,6 @@ class ASeatGoneFadesOut(AkScreen, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.seat("theta")
-
-    def stop(self, name):
-        """`name` stopped from outside the menu."""
-        done = self.home.ak("orch", "stop", name)
-        self.assertEqual(done.code, 0, done.err)
-
-    def begun(self):
-        """Whether the fade has written its first frame: theta's row, as it stood, alone."""
-        return any("theta" in update and "acme" not in update for update in (
-            CSI.sub("", update) for update in UPDATE.findall(
-                self.raw.read_bytes().decode("utf-8", "replace"))))
 
     def test_theta_fades_where_it_stood_and_then_the_screen_is_the_one_ak_opens(self):
         term, before = self.open()
