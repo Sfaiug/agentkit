@@ -4,10 +4,10 @@ The owner, 1 Dec 2026, of the model marks of every role: "I want the following m
 if out of usage, then continue with the following model/s".  That day every Fable seat stood `out
 of usage` until its week reset while Opus had usage on the same logins, and the owner moved
 twenty seats by hand.  A seat on acme-one, spent on every login, waiting with a turn to go on and
-holding beta-one (another harness), acme-any (its harness's own pick, which only a launch names)
-then acme-two (its harness, room on its login) to continue with, is moved in place by a tick: its
-record runs acme-two, keeping acme-one to go back to, its wait is over, and its pane takes the
-move's lines, then the line telling its turn to go on, once.
+holding beta-one (another harness), acme-bare (a table naming no model), acme-any (its harness's
+own pick, which only a launch names) then acme-two (its harness, room on its login) to continue
+with, is moved in place by a tick: its record runs acme-two, keeping acme-one to go back to, its
+wait is over, and its pane takes the move's lines, then the line telling its turn to go on, once.
 One on a login acme-two is spent on, one holding a model that is off, one moved a minute ago and
 back on acme-one (its harness refused the move), one holding none and one holding only beta-one
 wait as on main.
@@ -48,15 +48,17 @@ class ASpentSeatContinuesOnItsContinueWithOrchestrator(unittest.TestCase):
     def setUpClass(cls):
         cls.home = home = Home()
         cls.addClassCleanup(home.close)
-        akconfig.write(home, {name: "claude" for name in ("acme-one", "acme-two", "acme-off")}
-                       | {"acme-any": {"harness": "claude", "model": "default"},
-                          "beta-one": "codex"},
-                       providers={"anthropic": {"accounts": ["default", "second"]}},
-                       settings={"models_off": ["acme-off"]})
+        conf = akconfig.write(home, {name: "claude" for name in (
+            "acme-one", "acme-two", "acme-off", "acme-bare")} | {
+                "acme-any": {"harness": "claude", "model": "default"}, "beta-one": "codex"},
+            workers=["acme-one"], providers={"anthropic": {"accounts": ["default", "second"]}},
+            settings={"models_off": ["acme-off"]})
+        conf.write_text(conf.read_text().replace('model = "acme-bare"\n', ''))
         fakeadapter.install(home, claude="pass", codex="pass")
         now = time.time()
         cls.seats = {name: cls.seat(name, held, login, now) for name, (held, login) in (
-            *STAY.items(), ("moves", (["beta-one", "acme-any", "acme-two"], "default")))}
+            *STAY.items(),
+            ("moves", (["beta-one", "acme-bare", "acme-any", "acme-two"], "default")))}
 
         def reading(two):     # the week shared, and each model's own cap, `%` used
             meter = {"window_secs": 604800, "resets_at": now + 3 * 86400}

@@ -6528,17 +6528,18 @@ def continue_with(cfg, name, waiting, log):
     takes only by a restart is passed over.  Its record keeps the model it left (`back_to`) where
     it holds none, and when it moved (`auto_moved_at`): a seat moved less than DRY_FOR ago is not
     moved, so a move its harness refused, its record put back (`follow_model`), is not made again
-    at once.  Whether it moved.
+    at once.  Under the lock a settling decides and sends under (`seat_account`), so a turn is
+    told to go on by one of them.  Whether it moved.
 
     The owner, 1 Dec 2026, of the model marks of every role: "I want the following main models,
     but if out of usage, then continue with the following model/s"."""
     try:
         record = config.load_session(cfg, name, required=False) or {}
-        left, back_to, now = record.get("orchestrator"), record.get("back_to"), time.time()
+        left, back_to = record.get("orchestrator"), record.get("back_to")
         marks = (record.get("continue_with") or {}).get("orchestrator")
         # a deferred wait has usage back: only text in its field holds it
         if (not marks or waiting.get("field_deferred")
-                or now - (_stamp(record.get("auto_moved_at")) or 0) < usage.DRY_FOR):
+                or time.time() - (_stamp(record.get("auto_moved_at")) or 0) < usage.DRY_FOR):
             return False
         provider = config.model(cfg, left)["provider"]
         prov = usage.collect(cfg).get(provider) or {}
@@ -6547,24 +6548,33 @@ def continue_with(cfg, name, waiting, log):
     account = seat_subscription(cfg, provider, name)
     reading = prov if account is None else (prov.get("accounts") or {}).get(account, {})
     offered, off = config.offered(cfg), matrix.off(cfg)
-    for mark in marks:
-        if (mark == left or mark not in offered or mark in off
-                or config.model(cfg, mark)["provider"] != provider
-                or spent_on(cfg, mark, provider, reading)):
-            continue
 
-        def refused(saved, mark=mark):     # judged again as the record takes the move
-            held = config.load_session(saved, name, required=False) or {}
-            stays = (not seat_read(name).get("usage_wait") or seat_stopped_at(name)
-                     or seat_closed_by_owner(name)
-                     or (held.get("orchestrator"), held.get("back_to")) != (left, back_to)
-                     or mark not in ((held.get("continue_with") or {}).get("orchestrator") or ())
-                     or mark not in config.offered(saved) or mark in matrix.off(saved)
-                     or config.model(saved, mark)["harness"]
-                     != config.model(saved, left)["harness"])
-            return f"its wait, its record or {mark} changed meanwhile" if stays else ""
-        said = orch.switch_in_place(cfg, name, {"orchestrator": mark, "back_to": back_to or left,
-                                                "auto_moved_at": now}, None, refused)
+    def runs(mark):
+        try:
+            return (mark != left and mark in offered and mark not in off
+                    and config.model(cfg, mark)["provider"] == provider
+                    and not spent_on(cfg, mark, provider, reading))
+        except config.Error:
+            return False    # an entry offered that names no model to run
+
+    for mark in filter(runs, marks):
+        chosen = {"orchestrator": mark, "back_to": back_to or left, "auto_moved_at": None}
+
+        def refused(saved, mark=mark, chosen=chosen):     # judged again as the record takes it
+            held, seat = config.load_session(saved, name, required=False) or {}, orch.find(name)
+            was, now = config.model(saved, left), config.model(saved, mark)
+            if (not seat_read(name).get("usage_wait") or seat_stopped_at(name)
+                    or seat_closed_by_owner(name)
+                    or not seat or any(seat.get(key) for key in orch.CLOSED)
+                    or (held.get("orchestrator"), held.get("back_to")) != (left, back_to)
+                    or mark not in ((held.get("continue_with") or {}).get("orchestrator") or ())
+                    or mark not in config.offered(saved) or mark in matrix.off(saved)
+                    or (now["harness"], now["provider"]) != (was["harness"], was["provider"])):
+                return f"its wait, its seat, its record or {mark} changed meanwhile"
+            chosen["auto_moved_at"] = time.time()     # take_move writes `chosen` once judged
+            return ""
+        with state_lock():
+            said = orch.switch_in_place(cfg, name, chosen, None, refused)
         if said is None:
             continue
         log(f"WARN {name} stays on {left}: {said}" if said else
