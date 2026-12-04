@@ -7163,7 +7163,8 @@ def defaults_saved(cfg, selected, changed, before):
 
 def apply_defaults(cfg, back, clock=None):
     """`a` on a fresh window's `c`: every listed seat with a record but the weekly audit's takes
-    [defaults]'s executors and reviewers and the entries' efforts for the models it then runs,
+    [defaults]'s executors and reviewers, what new seats continue with in place of its own
+    (config.new_session), and the entries' efforts for the models it then runs,
     each ticked on a page of them (config_page) once `Apply` is picked on the card asked over
     it, which names each ticked seat that restarts; one not running [defaults]'s orchestrator
     at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
@@ -7270,7 +7271,8 @@ def apply_defaults(cfg, back, clock=None):
             config.change_efforts(name, given)
             # reviewers [defaults] does not name follow the executors there and here alike
             config.update_session(name, workers=defaults["workers"],
-                                  reviewers=defaults.get("reviewers"))
+                                  reviewers=defaults.get("reviewers"),
+                                  continue_with=defaults.get("continue_with"))
         except (config.Error, OSError) as exc:
             note = str(exc)
         else:
