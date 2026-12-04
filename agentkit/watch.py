@@ -1098,10 +1098,6 @@ def screen(harness):
              # a paste that editor would lose or never takes (`_may_paste`)
              "pasted": _pattern(block.get("pasted"), path),
              "rules": [_rule(entry, path) for entry in data.get("rule") or ()]}
-    for i, rule in enumerate(built["rules"]):
-        spec = {k: v.pattern if isinstance(v, re.Pattern) else v for k, v in rule.items()}
-        rule["key"] = hashlib.sha256(
-            json.dumps([harness, i, spec], sort_keys=True).encode()).hexdigest()[:16]
     _SCREEN[harness] = (data, built)
     return built
 
@@ -2502,7 +2498,9 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
         # not rewritten on every draw.
         state, source, why, evidence, began = "at_prompt", "", "none", \
             "no hook fact and no screen rule matched", None
-    rule_key = matched.get("key") if source == "screen" else None
+    rule_key = (hashlib.sha256(json.dumps([harness, {
+        k: [v.pattern, v.flags] if isinstance(v, re.Pattern) else v for k, v in matched.items()
+    }], sort_keys=True).encode()).hexdigest()[:16] if source == "screen" else None)
     if source and began is None:
         same = (previous.get("state") == state
                 and (not answerable or (rule_key is not None

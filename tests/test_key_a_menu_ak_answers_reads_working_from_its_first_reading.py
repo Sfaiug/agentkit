@@ -1,9 +1,8 @@
 """A menu ak answers itself reads `working` from when it is first read, whatever came before.
 
-Uses the fixtures of `test_key_a_menu_ak_answers_itself_never_reads_needs_you.py` (clock injected):
+Uses `test_key_a_menu_ak_answers_itself_never_reads_needs_you.py`'s fixtures (clock injected):
 an answerable menu reads `working` over a hook asking, after an older question or another rule
-sharing its ID, or on first sight of an older seat; a hook asking over no answerable rule stays
-`needs you`.
+sharing its ID, or on first sight; a hook asking over no answerable rule stays `needs you`.
 """
 
 import json, sys, unittest
@@ -90,10 +89,10 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
         self.assert_working_menu(self.read_at("zeta", 10_000.0, "codex"), 10_000.0)
         cross.show("grokbuild-limit-free-pane.txt")
         self.assert_working_menu(self.read_at("zeta", 10_300.0, "grokbuild"), 10_300.0)
-        self.home.write("adapters/claude.toml", (
-            '[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Question A$"\n'
-            '[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Menu B$"\nanswer = "Escape"\n'
-            '[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Menu C$"\nanswer = "0"\n'))
+        rules = ('[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Question A$"\n'
+                 '[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Menu B$"\nanswer = "Escape"\n'
+                 '[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Menu C$"\nanswer = "0"\n')
+        self.home.write("adapters/claude.toml", rules)
         env = {"AGENTKIT_ADAPTER_DIR": str(self.home.path / "adapters")}
         same = Seat(self.home, "eta", screen="Question A\n")
         first = self.read_at("eta", 10_000.0, "claude", env)
@@ -101,6 +100,9 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
         for screen, at in (("Menu B\n", 10_300.0), ("Menu C\n", 10_600.0)):
             same.show(screen)
             self.assert_working_menu(self.read_at("eta", at, "claude", env), at, "asking.menu")
+        self.home.write("adapters/claude.toml", '[[rule]]\nid="working.x"\nstate="working"\nrow="^Other$"\n' + rules)
+        still = self.read_at("eta", 10_900.0, "claude", env)
+        self.assertEqual((still["live"]["began"], still["state"]["word"]), (10_600.0, "needs you"))
 
     def test_a_hook_asking_without_an_answerable_rule_reads_needs_you(self):
         seat = self.hook_asking("eps")
