@@ -73,10 +73,11 @@ class SpentProvidersExcludedLineNamesSoonestReturn(unittest.TestCase):
         for other in (mid, late):
             self.assertNotIn(fmt(other), why.out)
         # Spent meter outlasting refusal delays its login; cap hold ends at cap reset; expired credit window does not waive hold; huge cap reset does not crash.
+        self.put(now, {"default": self.login(now, mid), "third": self.login(now, late), "second": self.login(now, soon, used=100, resets_at=late)})
+        self.assert_excluded(mid, (soon, late))
         cap = lambda at: {"name": "weekly_scoped", "scope": "Fable", "used": 20, "held": 40, "elapsed": 50, "window_secs": 604800, "resets_at": at}
         ses = {"name": "session", "used": 100, "elapsed": 50, "window_secs": 18000, "resets_at": now + 600}
         for want, others, d_kw in (
-            (mid, (soon, late), {"used": 100, "resets_at": late}),
             (soon, (mid, late), {"used": 60, "extra": (cap(soon),)}),
             (mid, (soon, late), {"used": 60, "credits": 12, "extra": (ses, cap(late))}),
             (soon, (mid, late), {"used": 60, "resets_at": None, "extra": (cap(2**63 - 1),)}),
