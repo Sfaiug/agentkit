@@ -85,8 +85,13 @@ class LiveCheckRunsOnlyLive(unittest.TestCase):
             proc = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            ran[command[-1]] = [line.removeprefix("ran ") for line in proc.stdout.splitlines()
-                                if line.startswith("ran ")]
+            out = proc.stdout
+            if command[-1] == "tests/landing.py":
+                prefix = re.compile("".join(rf"\nPASS  tests/{re.escape(n)}\.py \(\d+(?:\.\d+)?s\)\n"
+                                            for n in suite.STATIC_CHECKS)).match(out)
+                self.assertIsNotNone(prefix, out)
+                out = out[prefix.end():]
+            ran[command[-1]] = [line.removeprefix("ran ") for line in out.splitlines()]
         self.assertCountEqual(ran["tests/live.sh"], suite.LIVE_CHECKS)
         self.assertCountEqual(ran["tests/landing.py"], NAMED - suite.LIVE_CHECKS)
 

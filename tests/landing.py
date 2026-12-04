@@ -53,7 +53,12 @@ def run_static(check):
     took = time.monotonic() - began
     # Leading newline starts PASS on its own line (suite_times.PASSED) without piping the check.
     if code == 0 and chosen == command:
-        print(f"\nPASS  {check} ({took:.1f}s)", flush=True)
+        data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
+        try:
+            while data and (wrote := os.write(sys.stdout.fileno(), data)):
+                data = data[wrote:]
+        except OSError:
+            pass
     return code
 
 

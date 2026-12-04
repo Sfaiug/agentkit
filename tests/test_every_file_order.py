@@ -5,6 +5,7 @@ Offline: stand-in parts, injected host readings and a temporary HOME.
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 import suite_shares
-from agentkit import suite_times, worker
+from agentkit import worker
 
 
 class EveryFileOrder(unittest.TestCase):
@@ -38,6 +39,12 @@ class EveryFileOrder(unittest.TestCase):
         self.names = ("test_acme.py", "test_widget.py", "test_fix_api.py")
         for name in self.names:
             (self.root / "tests" / name).write_text('raise AssertionError("use the stand-in")\n')
+
+    def after_static(self, text):
+        match = re.compile("".join(rf"\nPASS  tests/{re.escape(n)}\.py \(\d+(?:\.\d+)?s\)\n"
+                                   for n in suite_shares.STATIC_CHECKS)).match(text)
+        self.assertIsNotNone(match, text)
+        return text[match.end():]
 
     def landing_env(self):
         tools, temp = self.sandbox / "bin", self.sandbox / "tmp"
@@ -90,13 +97,7 @@ sys.exit(int(os.environ["ACME_FILES"]))
                 proc = subprocess.run(["bash", "-c", self.landing_line()], cwd=self.root, env=env,
                                       capture_output=True, text=True, timeout=30)
                 self.assertEqual(proc.returncode, files or smoke or contract, proc.stdout + proc.stderr)
-                head, sep, tail = proc.stdout.partition("smoke stdout\n")
-                self.assertEqual(sep + tail, expected)
-                self.assertEqual([m[1] for line in head.splitlines()
-                                  if line and (m := suite_times.PASSED.match(line))],
-                                 [f"tests/{name}.py" for name in suite_shares.STATIC_CHECKS])
-                self.assertTrue(all(not line or suite_times.PASSED.match(line)
-                                    for line in head.splitlines()), head)
+                self.assertEqual(self.after_static(proc.stdout), expected)
                 self.assertEqual(proc.stderr, "")
                 self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [], "suite output buffers leaked")
 
@@ -158,9 +159,7 @@ touch smoke-ended
                 stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         self.assertFalse(killed, log.read_text())
         self.assertEqual(code, 0, log.read_text())
-        lines = [line for line in log.read_text().splitlines()
-                 if line and not suite_times.PASSED.match(line)]
-        self.assertEqual(lines,
+        self.assertEqual(self.after_static(log.read_text()).splitlines(),
                          [f"smoke {n}" for n in range(10)] + [f"files {n}" for n in range(20)])
 
 
