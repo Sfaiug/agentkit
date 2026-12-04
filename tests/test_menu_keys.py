@@ -65,7 +65,9 @@ def moving(*args, **kwargs):
 def draw(*args, **kwargs):
     drawing[0] += 1
     key, last_key[0] = last_key[0], None
-    tag = f" {key.char!r}" if isinstance(key, terminal.Key) and key.name == "char" else ""
+    tag = (f" {key.char!r}" if isinstance(key, terminal.Key) and key.name == "char"
+           else f" point {key.col},{key.row}" if isinstance(key, terminal.Key) and key.name == "point"
+           else "")
     print(f"<drawing {drawing[0]}{tag}>", end="", flush=True)
     time.sleep(float(os.environ["MENU_KEYS_SLOW"]))    # a draw a key can land in the middle of
     return real_draw(*args, **kwargs)
@@ -213,12 +215,16 @@ class Menu:
             return None
         return self.until(ready, "a drawn menu")
 
-    def after_key(self, key):
-        """Send one character `key` and return the menu frame drawn in response to it."""
+    def after_key(self, keys):
+        """Send one character key or SGR pointer move and return the menu frame drawn for it."""
         mark = len(self.text())
-        needle = re.compile(rf"<drawing \d+ {re.escape(repr(key.decode()))}>")
-        self.send(key)
-        found = self.until(lambda text: needle.search(text, mark), f"a draw after {key!r}")
+        if match := re.fullmatch(rb"\x1b\[<35;(\d+);(\d+)M", keys):
+            what = f"point {int(match[1])},{int(match[2])}"
+        else:
+            what = repr(keys.decode())
+        needle = re.compile(rf"<drawing \d+ {re.escape(what)}>")
+        self.send(keys)
+        found = self.until(lambda text: needle.search(text, mark), f"a draw after {keys!r}")
         return self.frame(after=found.end(), first=True)
 
     def highlighted(self, lines):

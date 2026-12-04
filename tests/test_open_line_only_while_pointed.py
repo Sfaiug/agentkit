@@ -75,9 +75,7 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         menu.send(move(20, row(lines, "acme-api")))
         lines = menu.frame(lambda lines: "Choose a schema." in "\n".join(lines))
         below = row(lines, "acme-web")
-        menu.send(move(20, below))                  # its text closes, and acme-web moves up
-        lines = menu.frame(lambda lines: any(line.startswith("›") and "acme-web" in line
-                                             for line in lines))
+        lines = menu.after_key(move(20, below))     # its text closes, and acme-web moves up
         self.assertIn("acme-web", menu.highlighted(lines))
         self.assertEqual(lines[below - 1].strip(), "")
         self.assertNotIn(ASKED, "\n".join(lines))
