@@ -43,6 +43,7 @@ _PRIMED = None  # in a forked menu: the reader's last read, for its first frame
 MARK = "AK_OWNER"   # what an `ak` command marks all it starts with (`owner`): the client's too
 TMUX_OWNER = "AK_TMUX_OWNER"   # the seat that tagged a side session (`guard`), no start of ak's
 READ = "AK_MENU_READ"   # the descriptor a menu starting itself again leaves its last read on
+COLD = "AK_WARM_COLD"   # set by `cold` so a popup fallen back from the server never waits again
 
 
 def place(repo):
@@ -117,6 +118,7 @@ def cold(repo, argv, state):
     next popup where an install is stamped, in a session of its own.  Never returns."""
     if os.path.exists(os.path.join(state, "installed-at")):
         _start(repo)
+    os.environ[COLD] = "1"   # the popup already waited on the server: no second wait in `latest`
     os.execv(sys.executable, [sys.executable, os.path.join(repo, "bin", "ak"), *argv])
 
 
@@ -126,7 +128,7 @@ def _start(repo):
         os.posix_spawn(sys.executable,
                        [sys.executable, os.path.join(repo, "agentkit", "warm.py"), "serve"],
                        {key: value for key, value in os.environ.items()
-                        if key not in (MARK, TMUX_OWNER)},
+                        if key not in (MARK, TMUX_OWNER, COLD)},
                        setsid=True,
                        file_actions=[(os.POSIX_SPAWN_OPEN, fd, os.devnull, os.O_RDWR, 0)
                                      for fd in (0, 1, 2)])
@@ -368,7 +370,7 @@ def _menu(conn, latest, names, own):
         if os.fsdecode(fields[0]) != str(config.REPO):
             raise OSError("not this checkout's")
         if not fds and fields[1] == b"read":
-            if latest and _same_env(_environ(fields[2:]), names, own):
+            if latest and _same_uid(conn) and _same_env(_environ(fields[2:]), names, own):
                 frame = os.fsencode(menu_mod.CODE) + b"\0" + latest
                 conn.sendall(len(frame).to_bytes(4, "big") + frame)
             os._exit(0)
@@ -430,33 +432,63 @@ def _menu(conn, latest, names, own):
     os._exit(code)         # Python's teardown would go over all the server holds, for nothing
 
 
+def _connect(conn, state, sock):
+    """Connect `conn` to `state`/`sock`, whatever `state`'s path length, without moving cwd or
+    requiring read permission on cwd."""
+    target = os.path.join(state, sock)
+    if len(os.fsencode(target)) < 100:
+        conn.connect(target)
+        return
+    if os.path.isdir("/proc/self/fd"):
+        # a descriptor's path under /proc stays short without touching the process's cwd
+        dirfd = os.open(state, getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0))
+        try:
+            conn.connect(f"/proc/self/fd/{dirfd}/{sock}")
+        finally:
+            os.close(dirfd)
+        return
+    here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
+    try:
+        os.chdir(state)
+        conn.connect(sock)
+    finally:
+        os.fchdir(here)
+        os.close(here)
+
+
+def _same_uid(conn):
+    """Whether `conn`'s peer runs as this effective user: a foreign peer in a writable STATE never
+    receives the environment or supplies bytes to unpickle."""
+    import socket
+    import struct
+    if hasattr(socket, "SO_PEERCRED"):
+        _, uid, _ = struct.unpack("iII", conn.getsockopt(
+            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII")))
+        return uid == os.geteuid()
+    if hasattr(conn, "getpeereid"):
+        return conn.getpeereid()[0] == os.geteuid()
+    return False
+
+
 def latest(code):
-    """The warm server's last read, where this checkout, its compared environment and `code`
-    match and the server answers within WAIT; else None."""
+    """The warm server's last read, where this checkout, its compared environment, this user and
+    `code` match and the server answers within WAIT; else None."""
     import pickle
     import socket
     from . import config
-    if WAIT is not None and WAIT <= 0:
+    if os.environ.pop(COLD, None) or (WAIT is not None and WAIT <= 0):
         return None
     repo = str(config.REPO)
     state, name = place(repo)
     sock = name + ".sock"
-    target = os.path.join(state, sock)
     deadline = None if WAIT is None else time.monotonic() + WAIT
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             if deadline is not None:
                 conn.settimeout(WAIT)
-            if len(os.fsencode(target)) < 100:
-                conn.connect(target)
-            else:
-                here = os.open(".", os.O_RDONLY)
-                try:
-                    os.chdir(state)   # the socket by its name: a sandbox's path is past 108 bytes
-                    conn.connect(sock)
-                finally:
-                    os.fchdir(here)
-                    os.close(here)
+            _connect(conn, state, sock)
+            if not _same_uid(conn):
+                return None
             # NUL is in no variable, as in `client`
             data = b"\0".join([os.fsencode(repo), b"read",
                                *(key + b"=" + value for key, value in os.environb.items())])
@@ -471,7 +503,7 @@ def latest(code):
             if not sep or made != os.fsencode(code):
                 return None
             read = pickle.loads(body)
-    except Exception:     # no server, silent, other checkout/env, or bytes that are no read
+    except Exception:     # no server, silent, other checkout/env/user, or bytes that are no read
         return None
     return read if isinstance(read, list) and len(read) == 2 else None
 
