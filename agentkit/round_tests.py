@@ -60,10 +60,11 @@ def chosen(lp):
                     if os.path.normpath(file) in changed})
     reds, piece, _ = history.test_audit(Path(lp.state["repo"]).name, _now() - WINDOW)
     # A run in the repository itself may aim at a branch origin has none of, which the line holds
-    # red on nothing: it holds a target red only by a tree origin has.  `refs/remotes/`, so a tag
-    # of the same name never stands in for the branch; a git that stopped raises all the same.
-    target = lp.state.get("target_sha") or f"refs/remotes/{lp.upstream}"
-    tree = gitcall.git(lp.wt, "rev-parse", "--verify", "--quiet", f"{target}^{{tree}}", check=own)
+    # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
+    # that exact ref, never a tag however named; a git that stopped raises all the same.
+    commit = lp.state.get("target_sha") or gitcall.git(
+        lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
+    tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
     red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
     held = {name for test in red for name in (test, test.partition("::")[0])}
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
