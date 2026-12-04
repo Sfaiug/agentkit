@@ -113,6 +113,25 @@ class Palette(unittest.TestCase):
                 self.sense()
                 self.assertIs(terminal._RGB, rgb)
 
+    def test_a_popup_handed_its_clients_terminal_draws_as_that_one_and_asks_tmux_nothing(self):
+        # a seat's tmux says RGB of every terminal (`orch.tmux_conf`), and the popup's own TERM is
+        # that tmux's, of 256 colours; a popup a binding handed no name draws as tmux says, and
+        # nothing but a popup takes a name
+        said, asked = subprocess.CompletedProcess([], 0, "256,RGB\n", ""), []
+        for popup, handed, drawn in ((True, "xterm", (8, False, False)),
+                                     (True, None, (24, True, True)),
+                                     (False, "xterm", (24, True, True))):
+            with self.subTest(popup=popup, handed=handed), patch.dict(os.environ, {
+                    "TMUX": "/tmp/tmux-1000/default,1,0",
+                    **({terminal.TERM_ENV: handed} if handed else {})}), \
+                    patch.object(terminal, "_POPUP", popup), \
+                    patch("curses.setupterm", side_effect=lambda term: asked.append(term)), \
+                    patch("curses.tigetnum", side_effect=lambda _: 256 if asked[-1] ==
+                          "xterm-256color" else 8), \
+                    patch.object(terminal.subprocess, "run", return_value=said) as tmux:
+                self.sense()
+                self.assertEqual((terminal.colour_depth(), terminal._RGB, tmux.called), drawn)
+
     def test_an_answer_puts_its_shades_in_force_and_keeps_them_for_none_in_time(self):
         self.assertFalse(self.sense(WHITE, ATTRIBUTES))
         self.assertEqual((terminal.THEME, terminal.kept()), (terminal.WHITE, terminal.WHITE))

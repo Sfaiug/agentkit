@@ -8,9 +8,12 @@ menu's answer last kept fits (`fits`), black where none is.  tests/test_boundari
 RGB written anywhere but here.  Run bare, `themes.py <config.toml> <role>...`, it says each role's
 colour as tmux draws it (`terminal.colour`'s `tmux`), in the theme kept in the state beside it, on
 one line; `themes.py <config.toml> look <role>...` says them in the look on the colour kept, where
-the look reads there (reads.look), that colour after them, else as the first form does:
-`Ctrl-b m`'s job asks that as the key is pressed (orch.FLOAT), and one start of Python that imports
-no more than this, and reads only where a colour is kept, holds the popup up least.
+the look reads there (reads.look), that colour after them, else as the first form does;
+`themes.py <config.toml> frame <term>` says `look dim border` as the tmux styles of the pane's dim
+and of the popup's border on that colour, the colour after them, the border in the terminal's own
+where the entry of a terminal named <term> counts fewer than 256 colours (`depth`): `Ctrl-b m`'s
+job asks that as the key is pressed (orch.FLOAT), and one start of Python that imports no more
+than this, and reads only where a colour is kept, holds the popup up least.
 """
 
 import os
@@ -70,9 +73,33 @@ def theme_of_rgb(rgb):
     return theme_of(red / 255, green / 255, blue / 255)
 
 
+def depth(term, colorterm="", no_colour=False, rgb=False):
+    """The colours ak draws in on a terminal named `term`: none (0) under NO_COLOR (`no_colour`);
+    the look's own (24) where COLORTERM or tmux (`rgb`) says it takes true colour, or where its
+    entry counts 256 or more, as ssh drops COLORTERM; else the eight basic ones (8) where it
+    counts eight.  The whole window asks it of its own terminal (`terminal.colour_depth`), the
+    menu over a seat of its client's, and that menu's frame of its client's name alone."""
+    if not term or term == "dumb" or no_colour:
+        return 0
+    if colorterm.lower() in ("truecolor", "24bit") or rgb:
+        return 24
+    try:
+        import curses
+        curses.setupterm(term=term)
+        colours = curses.tigetnum("colors")
+    except ImportError:
+        return 0
+    except curses.error:
+        return 0
+    return 24 if colours >= 256 else 8 if colours >= 8 else 0
+
+
 if __name__ == "__main__":
     path, roles = os.path.join(os.path.dirname(sys.argv[1]), "state", KEPT), sys.argv[2:]  # STATE
     words, look = said(path), None      # read once: what is said is all of one answer
+    term = roles[1] if roles[:1] == ["frame"] else None
+    if term is not None:
+        roles = ["look", "dim", "border"]
     if roles[:1] == ["look"]:
         roles, colour = roles[1:], "".join(words[1:2])
         # only a colour the menu handed it takes in the theme kept (terminal.sense), which its
@@ -81,7 +108,10 @@ if __name__ == "__main__":
             sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             from agentkit import reads
             look = reads.look(colour, fits(words))
-    if look:
-        print(*(look[role] for role in roles), colour)
-    else:
-        print(*(ROLES[role][fits(words)] for role in roles))
+    shown = [*(look[role] for role in roles), colour] if look else [
+        ROLES[role][fits(words)] for role in roles]
+    if term is not None:
+        dim, border, *on = shown
+        shown = [f"fg=#{dim}", ",bg=#".join([f"fg=#{border}", *on]) if depth(term) > 8 else
+                 "fg=terminal,bg=terminal", *on]
+    print(*shown)

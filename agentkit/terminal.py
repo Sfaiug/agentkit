@@ -20,7 +20,7 @@ from functools import lru_cache, wraps
 from itertools import groupby
 
 from . import config, guard, look, motion, reads, warm
-from .themes import BLACK, KEPT, ROLES, WHITE, fits, said, theme_of, theme_of_rgb
+from .themes import BLACK, KEPT, ROLES, WHITE, depth, fits, said, theme_of, theme_of_rgb
 
 # glyph, ASCII glyph, role of the theme, eight-colour tone, emphasis. Words remain the
 # contract with the classifier; every presentation (including tmux formats) comes from this
@@ -60,7 +60,8 @@ _ANSWERED = False  # the terminal answered OSC 11 at `sense`: `follow` asks it a
 _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic()
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 PAD_ENV = "AGENTKIT_PADDING"   # the cells a popup asks to be left blank inside its border
-FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... and its tmux client's terminal features
+TERM_ENV = "AGENTKIT_TERM"   # ... and the name of the terminal its tmux client is on
+FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... or, from a binding loaded before that, its features
 BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour kept, where the look reads on it
 _PAD = 0           # ... and those this process leaves (`inset`)
 _POPUP = False     # ... and whether it is a popup over a seat: painted whatever it answers
@@ -151,29 +152,24 @@ def state_label(word):
 
 
 def colour_depth():
-    return _depth(sys.stdout.isatty, os.environ.get("TERM", ""), os.environ.get("COLORTERM", ""),
-                  "NO_COLOR" in os.environ, _RGB)
+    """`themes.depth` of this terminal, or in a popup over a seat its client's (`client_term`)."""
+    return _depth(sys.stdout.isatty, client_term() or os.environ.get("TERM", ""),
+                  os.environ.get("COLORTERM", ""), "NO_COLOR" in os.environ, _RGB)
+
+
+def client_term():
+    """In a popup over a seat (`screens`), the name of the terminal its tmux client is on, as the
+    key handed it (TERM_ENV): the popup's own TERM is its tmux's, which says every terminal takes
+    true colour (`orch.tmux_conf`).  None elsewhere, and in a popup a binding handed none."""
+    return (_POPUP and os.environ.get(TERM_ENV)) or None
 
 
 @lru_cache(maxsize=8)
 def _depth(isatty, term, colorterm, no_colour, rgb):
     # Once per terminal: a frame asks for every cell it moves, a system call each, and setting up
-    # curses each time where the colours come from there.  An entry of 256 colours is true colour:
-    # ssh drops COLORTERM, and a seat's tmux tells every terminal it takes true colour
-    # (`orch.tmux_conf`), so the menu over a seat and the one in the whole window draw it alike.
-    if not isatty() or not term or term == "dumb" or no_colour:
-        return 0
-    if colorterm.lower() in ("truecolor", "24bit") or rgb:
-        return 24
-    try:
-        import curses
-        curses.setupterm(term=term)
-        colours = curses.tigetnum("colors")
-        return 24 if colours >= 256 else 8 if colours >= 8 else 0
-    except ImportError:
-        return 0
-    except curses.error:
-        return 0
+    # curses each time where the colours come from there.  A process sets up curses for the first
+    # terminal it asks of only, so a popup asks none before `screens` says it is one.
+    return depth(term, colorterm, no_colour, rgb) if isatty() else 0
 
 
 def ink(rgb, ground="38"):
@@ -1156,7 +1152,8 @@ def sense():
 
     True colour where COLORTERM does not say so: inside tmux, when its client has the `RGB`
     (or `Tc`) feature -- tmux and ssh both drop COLORTERM on the way in -- as the popup was
-    handed them (FEATURES_ENV), else as tmux says, which takes a process.  And whether the
+    handed them (FEATURES_ENV), else as tmux says, which takes a process: in a popup handed its
+    client's terminal, none (`client_term`), which draws as that terminal does.  And whether the
     background is light, from the terminal's answer to OSC 11 within a second, kept (`_keep`); no
     answer by then is the kept one.  Its attributes are asked for after it (DA1), which every
     terminal answers, and answers in turn: once they are in, an OSC 11 answer not in before them
@@ -1172,7 +1169,7 @@ def sense():
     the menu are of one read, whatever is kept meanwhile, a start in place (`hand_on`) too.
     """
     global _RGB, THEME, _BACKGROUND, LOOK, _KEYED, _ANSWERED, _ASKED_AT, _NOTED
-    features = os.environ.get(FEATURES_ENV)
+    features = "" if client_term() else os.environ.get(FEATURES_ENV)
     if features is None and os.environ.get("TMUX"):
         try:
             features = subprocess.run([guard.real("tmux"), "display", "-p",
