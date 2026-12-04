@@ -547,7 +547,9 @@ class Live:
     def recorded(self):
         """usage.json, the runs' moved mark, the background a menu kept (terminal.kept) and every
         seat record: each one's name, inode and mtime; and each project's feature switches as its
-        `list` last answered, so their landing is news too."""
+        `list` last answered, so their landing is news too; and whether one is due again
+        (`switches_due`), as only a read asks for it, and a quiet reader's (`warm`) would else
+        never come."""
         found = []
         for path in [config.STATE / "usage.json", config.runs_moved_path(), config.STATE /
                      terminal.KEPT, *(path for _, path in config.seat_files("seat"))]:
@@ -557,7 +559,8 @@ class Live:
                 continue
             found.append((path.name, stat.st_ino, stat.st_mtime_ns))
         with _SWITCHES_LOCK:
-            found += [(key, entry["rows"], entry["error"]) for key, entry in _SWITCHES.items()]
+            found += [(key, entry["rows"], entry["error"], switches_due(entry))
+                      for key, entry in _SWITCHES.items()]
         return found
 
     def configure(self):
@@ -7418,11 +7421,17 @@ def switches(checkout, every=FEATURES_EVERY):
     with _SWITCHES_LOCK:
         entry = _SWITCHES.setdefault(str(checkout), {"rows": None, "error": "", "asked": None,
                                                      "going": False, "set": 0, "flips": {}})
-        if not entry["going"] and (entry["asked"] is None
-                                   or motion.moment() - entry["asked"] >= every):
+        if switches_due(entry, every):
             entry["asked"], entry["going"] = motion.moment(), True     # the rule glides from it
             threading.Thread(target=_list_switches, args=(checkout, entry), daemon=True).start()
         return _HANDED.get(str(checkout)) if entry["rows"] is None else entry["rows"]
+
+
+def switches_due(entry, every=FEATURES_EVERY):
+    """Whether a checkout's `list` is asked again at its next `switches`: none going, and none
+    asked within `every` seconds.  Under `_SWITCHES_LOCK`."""
+    return not entry["going"] and (entry["asked"] is None
+                                   or motion.moment() - entry["asked"] >= every)
 
 
 def switch_rows(answer):
