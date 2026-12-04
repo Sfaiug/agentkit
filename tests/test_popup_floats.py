@@ -234,7 +234,7 @@ def popup_flags(popup):
 class FakeTmux:
     """A throwaway HOME whose tmux is the fake, agentkit's tmux.conf written into it."""
 
-    def __init__(self, case, version="tmux 3.5a", shim=False, relative_path=False):
+    def __init__(self, case, version="tmux 3.5a", shim=False, path_entry=None):
         """`shim`: a seat's PATH, ak's tmux shim ahead of tmux, the shim saying it ran."""
         home = tempfile.TemporaryDirectory(prefix="popup-floats-")
         case.addCleanup(home.cleanup)
@@ -244,11 +244,21 @@ class FakeTmux:
         case.addCleanup(client.wait)
         case.addCleanup(client.kill)
         self.client = str(client.pid)
-        (self.root / "bin").mkdir()
-        tmux = self.root / "bin" / "tmux"
+        if path_entry and "current" in path_entry:
+            tools = self.root / "install" / "tools"
+            tools.mkdir(parents=True)
+            (self.root / "current").symlink_to(tools, target_is_directory=True)
+            bin_dir = tools.parent / "bin"
+            bin_dir.mkdir()
+            entry = path_entry.format(root=self.root)
+        else:
+            bin_dir = self.root / "bin"
+            bin_dir.mkdir()
+            entry = path_entry or str(bin_dir)
+        tmux = bin_dir / "tmux"
         tmux.write_text(FAKE_TMUX)
         tmux.chmod(0o755)
-        path = ["bin" if relative_path else str(self.root / "bin"), os.environ.get("PATH", "")]
+        path = [entry, os.environ.get("PATH", "")]
         self.shimmed = self.root / "shimmed"
         if shim:
             folder = self.root / ".agentkit" / "bin"      # `guard.shim_dir` under this HOME
@@ -265,7 +275,7 @@ class FakeTmux:
                     "PATH": os.pathsep.join(path), "STANDIN_TMUX": str(tmux), "STANDIN_DIM": DIM,
                     "FAKE_TMUX_PANE": str(self.pane), "FAKE_TMUX_POPUPS": str(self.log)}
         was = Path.cwd()
-        if relative_path:
+        if path_entry:
             os.chdir(self.root)
         try:
             with patch.dict(os.environ, self.env), \
@@ -277,7 +287,7 @@ class FakeTmux:
                     self.case.enterContext(patch.object(config, name, self.root / name.lower()))
                 self.lines = orch.tmux_conf().read_text().splitlines()
         finally:
-            if relative_path:
+            if path_entry:
                 os.chdir(was)
 
     def branches(self):
@@ -426,13 +436,15 @@ class TheBinding(unittest.TestCase):
         self.assertNotIn("window-style", "\n".join(tmux.lines))
         self.assertNotIn("display-message", "\n".join(tmux.lines))
 
-    def test_a_tmux_before_floats_found_on_a_relative_path_still_opens_from_elsewhere(self):
-        tmux = FakeTmux(self, version="tmux 3.2a", relative_path=True)
-        tmux.env["STANDIN_DIM"] = ""
-        elsewhere = tmux.root / "elsewhere"
-        elsewhere.mkdir()
-        seen = tmux.press(cwd=elsewhere)
-        self.assertEqual((seen["term"], seen["client"]), (TERM, tmux.client))
+    def test_a_tmux_before_floats_found_on_a_relative_or_symlinked_path_still_opens(self):
+        for entry in ("bin", "current/../bin", "{root}/current/../bin"):
+            with self.subTest(entry=entry):
+                tmux = FakeTmux(self, version="tmux 3.2a", path_entry=entry)
+                tmux.env["STANDIN_DIM"] = ""
+                elsewhere = tmux.root / "elsewhere"
+                elsewhere.mkdir()
+                seen = tmux.press(cwd=elsewhere)
+                self.assertEqual((seen["term"], seen["client"]), (TERM, tmux.client))
 
 
 class ThePaneBehind(unittest.TestCase):

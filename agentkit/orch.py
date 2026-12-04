@@ -2240,9 +2240,10 @@ def server_conf():
         # background job reads the client's terminal and process as the key is pressed and hands
         # them only to the popup's command, leaving tmux's and the session's environment untouched.
         tmux = guard.real("tmux")
-        # Resolve relative PATH entries now: `run-shell` runs from the seat's directory, not here.
-        if os.sep in tmux:
-            tmux = os.path.abspath(tmux)
+        # Anchor relative PATH entries without collapsing `..` across symlinks: `run-shell` runs
+        # from the seat's directory, not here.
+        if os.sep in tmux and not os.path.isabs(tmux):
+            tmux = os.path.join(os.getcwd(), tmux)
         quote = ("q=; while :; do case $t in *\"'\"*) q=\"$q${t%%\"'\"*}'\\\\''\"; "
                  "t=${t#*\"'\"};; *) q=$q$t; break;; esac; done; ")
         command = (f'"export {terminal.TERM_ENV}=\'$q\' {terminal.PID_ENV}=\'$i\'; exec "'
