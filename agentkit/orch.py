@@ -95,14 +95,14 @@ FLOATS = (3, 3)            # the tmux that borders a popup its way, titles it, h
 # picked in it opens in (`attach`).  Nothing outside it holds the name (`tmux_env`, `warm.serve`).
 CLIENT_ENV = "AGENTKIT_CLIENT"
 # What `Ctrl-b m` runs in the background for a popup that floats (`tmux_conf`), `p` the pane it
-# opens over and `t` its client's terminal: `m` and `b`, the dim and border colours, are asked as
+# opens over and `t` its client's terminal: `m` and `b`, the dim and border styles, are asked as
 # the key is pressed (`roles`, themes.py run bare), so the pane and the popup's border are in the
 # theme a menu kept last then -- where the look reads on the colour kept, the border the look's on
-# that colour, a third word, which the popup is handed (`tmux_conf`) -- the border plain, and no
-# colour handed, where that terminal's entry counts fewer than 256 colours (`themes.depth`),
-# while every client sees the pane alike; the first popup over it keeps each style the pane has
-# of its own, if it has one (`h`), every one counts itself in, the pane draws in `m`, the popup is
-# held until it is down, and the last one down puts back exactly what the pane had.
+# that colour, a third word, which the popup is handed (`tmux_conf`) -- the border plain where
+# that terminal's entry counts fewer than 256 colours (`themes.depth`), while every client sees
+# the pane alike; the first popup over it keeps each style the pane has of its own, if it has one
+# (`h`), every one counts itself in, the pane draws in `m`, the popup is held until it is down,
+# and the last one down puts back exactly what the pane had.
 # Both styles go dim, because tmux draws the active pane in `window-active-style`'s colour over
 # `window-style`'s.  Each step holds the pane's own tmux lock, so two popups over one pane never
 # count, keep or put back over each other, and every lock is let go by a command of its own,
@@ -115,7 +115,7 @@ FLOAT = ('tmux() { command %(tmux)s "$@"; }; '
          'o() { tmux show-options -pqv -t "$p" "$1"; }; '
          'h() { [ -n "$(tmux show-options -pq -t "$p" "$1")" ]; }; '
          'l() { tmux wait-for "$1" "ak-float$p"; }; '
-         'set -- $(%(roles)s); m="fg=#$1" b="${2:+fg=#$2${3:+,bg=#$3}}"; '
+         'set -- $(%(roles)s); m=$1 b=$2; '
          '{ l -L; n=$(o @ak_floats); '
          'for s in window-style window-active-style; do '
          'if [ -z "$n" ] && h $s; then tmux set-option -p -t "$p" @ak_was_$s "$(o $s)"; fi; '
@@ -1187,14 +1187,13 @@ def tmux_env(client=False):
     and the server named on the command line is the only one that can be reached.  Only
     `switch-client` keeps it, because without it there is no client to switch.  The mark goes
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
-    and the popup's client (CLIENT_ENV), its terminal (`terminal.TERM_ENV`) and the colour it was
-    handed (`terminal.BACKGROUND_ENV`): any may start a server, whose global environment is the
-    starting client's, and a popup handed none takes it; a pane takes the PATH of the client that
-    spawns it, and both outlive the caller.
+    and the popup's client (CLIENT_ENV) and the colour it was handed (`terminal.BACKGROUND_ENV`):
+    any may start a server, whose global environment is the starting client's, and a popup
+    handed none takes it; a pane takes the PATH of the client that spawns it, and both outlive
+    the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.BACKGROUND_ENV)
-            and (client or k != "TMUX")}
+            if k not in (CLIENT_ENV, terminal.BACKGROUND_ENV) and (client or k != "TMUX")}
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,

@@ -61,6 +61,7 @@ _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.mon
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 PAD_ENV = "AGENTKIT_PADDING"   # the cells a popup asks to be left blank inside its border
 TERM_ENV = "AGENTKIT_TERM"   # ... and the name of the terminal its tmux client is on
+FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... or, from a binding loaded before that, its features
 BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour kept, where the look reads on it
 _PAD = 0           # ... and those this process leaves (`inset`)
 _POPUP = False     # ... and whether it is a popup over a seat: painted whatever it answers
@@ -151,18 +152,23 @@ def state_label(word):
 
 
 def colour_depth():
-    """`themes.depth` of this terminal; in a popup over a seat, of the one its client is on, which
-    the key handed it (TERM_ENV): the popup's own TERM is its tmux's, which says every terminal
-    takes true colour (`orch.tmux_conf`), and a popup a binding handed none draws as it says."""
-    return _depth(sys.stdout.isatty, os.environ.get(TERM_ENV) or os.environ.get("TERM", ""),
+    """`themes.depth` of this terminal, or in a popup over a seat its client's (`client_term`)."""
+    return _depth(sys.stdout.isatty, client_term() or os.environ.get("TERM", ""),
                   os.environ.get("COLORTERM", ""), "NO_COLOR" in os.environ, _RGB)
+
+
+def client_term():
+    """In a popup over a seat (`screens`), the name of the terminal its tmux client is on, as the
+    key handed it (TERM_ENV): the popup's own TERM is its tmux's, which says every terminal takes
+    true colour (`orch.tmux_conf`).  None elsewhere, and in a popup a binding handed none."""
+    return (_POPUP and os.environ.get(TERM_ENV)) or None
 
 
 @lru_cache(maxsize=8)
 def _depth(isatty, term, colorterm, no_colour, rgb):
     # Once per terminal: a frame asks for every cell it moves, a system call each, and setting up
-    # curses each time where the colours come from there; and a process sets up curses for one
-    # terminal only, the first it is asked of, which is why a popup never asks its own TERM.
+    # curses each time where the colours come from there.  A process sets up curses for the first
+    # terminal it asks of only, so a popup asks none before `screens` says it is one.
     return depth(term, colorterm, no_colour, rgb) if isatty() else 0
 
 
@@ -1145,8 +1151,9 @@ def sense():
     """What the terminal is, asked once per menu start on a keyboard `Keyboard.take` has taken.
 
     True colour where COLORTERM does not say so: inside tmux, when its client has the `RGB`
-    (or `Tc`) feature -- tmux and ssh both drop COLORTERM on the way in -- as tmux says, which
-    takes a process; never in a popup handed its client's terminal (TERM_ENV).  And whether the
+    (or `Tc`) feature -- tmux and ssh both drop COLORTERM on the way in -- as the popup was
+    handed them (FEATURES_ENV), else as tmux says, which takes a process: in a popup handed its
+    client's terminal, none (`client_term`), which draws as that terminal does.  And whether the
     background is light, from the terminal's answer to OSC 11 within a second, kept (`_keep`); no
     answer by then is the kept one.  Its attributes are asked for after it (DA1), which every
     terminal answers, and answers in turn: once they are in, an OSC 11 answer not in before them
@@ -1162,8 +1169,8 @@ def sense():
     the menu are of one read, whatever is kept meanwhile, a start in place (`hand_on`) too.
     """
     global _RGB, THEME, _BACKGROUND, LOOK, _KEYED, _ANSWERED, _ASKED_AT, _NOTED
-    features = ""
-    if os.environ.get("TMUX") and not os.environ.get(TERM_ENV):
+    features = "" if client_term() else os.environ.get(FEATURES_ENV)
+    if features is None and os.environ.get("TMUX"):
         try:
             features = subprocess.run([guard.real("tmux"), "display", "-p",
                                        "#{client_termfeatures}"],
@@ -1171,7 +1178,7 @@ def sense():
                                       text=True, timeout=1).stdout
         except (OSError, subprocess.SubprocessError):
             pass
-    _RGB = bool({"RGB", "Tc"} & set(features.strip().split(",")))
+    _RGB = bool({"RGB", "Tc"} & set((features or "").strip().split(",")))
     fd = sys.stdin.fileno()
     _ASKED_AT = time.monotonic()
     os.write(sys.stdout.fileno(), _OSC11 + b"\033[c")

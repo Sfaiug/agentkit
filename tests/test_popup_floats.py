@@ -362,19 +362,27 @@ class TheBinding(unittest.TestCase):
                          f"fg=#{themes.ROLES['border'][themes.WHITE]}")
         self.assertEqual(seen["styles"], dict.fromkeys(STYLES, white))
 
-    def test_below_256_colours_its_border_is_plain_and_the_pane_dims_as_on_any(self):
-        tmux = FakeTmux(self)
-        tmux.term = "xterm"         # whose entry counts eight
-        seen = tmux.press()
-        self.assertEqual(popup_flags(tmux.popups()[0])["-S"], "")
-        self.assertEqual((seen["term"], seen["styles"]), ("xterm", dict.fromkeys(STYLES, DIM)))
+    def test_below_256_colours_its_border_alone_is_plain(self):
+        tmux = FakeTmux(self)       # a menu kept a colour the look reads on
+        (tmux.root / ".agentkit" / "state" / themes.KEPT).write_text("dark 203040\n")
+        seen = []
+        for term in (TERM, "xterm"):        # the second's entry counts eight
+            tmux.term = term
+            seen.append(tmux.press())
+        wide, eight = tmux.popups()
+        self.assertEqual([pair for pair in zip(wide, eight) if pair[0] != pair[1]],
+                         [(popup_flags(wide)["-S"], "default"),
+                          (f"{terminal.TERM_ENV}={TERM}", f"{terminal.TERM_ENV}=xterm")])
+        self.assertIn(f"{terminal.BACKGROUND_ENV}=203040", eight)     # what its menu is drawn on
+        self.assertEqual([saw["term"] for saw in seen], [TERM, "xterm"])
+        self.assertEqual(seen[0]["styles"], seen[1]["styles"])     # the pane, every client's
 
-    def test_its_client_s_name_terminal_and_colour_reach_no_server_a_tmux_command_starts(self):
-        handed = {orch.CLIENT_ENV: CLIENT, terminal.TERM_ENV: TERM,
-                  terminal.BACKGROUND_ENV: "203040"}
-        with patch.dict(os.environ, {**handed, "TMUX": "/tmp/acme,1,0"}):
+    def test_its_client_s_name_and_colour_reach_no_server_a_tmux_command_starts(self):
+        with patch.dict(os.environ, {orch.CLIENT_ENV: CLIENT, terminal.BACKGROUND_ENV: "203040",
+                                     "TMUX": "/tmp/acme,1,0"}):
             for client in (False, True):
-                self.assertFalse(set(handed) & set(orch.tmux_env(client)))
+                self.assertFalse({orch.CLIENT_ENV, terminal.BACKGROUND_ENV} & set(
+                    orch.tmux_env(client)))
 
     def test_it_runs_tmux_itself_never_the_shim_a_seat_s_path_starts_with(self):
         tmux = FakeTmux(self, shim=True)

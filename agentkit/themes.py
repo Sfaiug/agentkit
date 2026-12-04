@@ -9,10 +9,11 @@ RGB written anywhere but here.  Run bare, `themes.py <config.toml> <role>...`, i
 colour as tmux draws it (`terminal.colour`'s `tmux`), in the theme kept in the state beside it, on
 one line; `themes.py <config.toml> look <role>...` says them in the look on the colour kept, where
 the look reads there (reads.look), that colour after them, else as the first form does;
-`themes.py <config.toml> frame <term>` says `look dim border` that way, but only the dim where the
-entry of a terminal named <term> counts fewer than 256 colours (`depth`): `Ctrl-b m`'s job asks
-that as the key is pressed (orch.FLOAT), and one start of Python that imports no more than this,
-and reads only where a colour is kept, holds the popup up least.
+`themes.py <config.toml> frame <term>` says `look dim border` as the tmux styles of the pane's dim
+and of the popup's border on that colour, the colour after them, the border `default` -- plain --
+where the entry of a terminal named <term> counts fewer than 256 colours (`depth`): `Ctrl-b m`'s
+job asks that as the key is pressed (orch.FLOAT), and one start of Python that imports no more
+than this, and reads only where a colour is kept, holds the popup up least.
 """
 
 import os
@@ -96,9 +97,9 @@ def depth(term, colorterm="", no_colour=False, rgb=False):
 if __name__ == "__main__":
     path, roles = os.path.join(os.path.dirname(sys.argv[1]), "state", KEPT), sys.argv[2:]  # STATE
     words, look = said(path), None      # read once: what is said is all of one answer
-    framed = roles[:1] == ["frame"]
-    if framed:
-        drawn, roles = depth(roles[1]), ["look", "dim", "border"]
+    term = roles[1] if roles[:1] == ["frame"] else None
+    if term is not None:
+        roles = ["look", "dim", "border"]
     if roles[:1] == ["look"]:
         roles, colour = roles[1:], "".join(words[1:2])
         # only a colour the menu handed it takes in the theme kept (terminal.sense), which its
@@ -109,4 +110,8 @@ if __name__ == "__main__":
             look = reads.look(colour, fits(words))
     shown = [*(look[role] for role in roles), colour] if look else [
         ROLES[role][fits(words)] for role in roles]
-    print(*(shown[:1] if framed and drawn <= 8 else shown))     # a frame drawn plain
+    if term is not None:
+        dim, border, *on = shown
+        shown = [f"fg=#{dim}", ",bg=#".join([f"fg=#{border}", *on]) if depth(term) > 8 else
+                 "default", *on]
+    print(*shown)
