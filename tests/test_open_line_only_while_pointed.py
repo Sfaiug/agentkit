@@ -24,24 +24,6 @@ def row(lines, name):
     return next(number for number, line in enumerate(lines, 1) if f" {name} " in f"{line} ")
 
 
-def next_draw(menu, keys):
-    """Send `keys` and return the menu frame written by the next `menu.draw` call."""
-    # `draws()` counts animation updates (`terminal.over`) too, so wait for `<drawing N>` first
-    tag = f"<drawing {menu.text().count('<drawing ') + 1}>"
-    menu.send(keys)
-    return menu.frame(after=menu.saw(tag).index(tag))
-
-
-def leave_after(menu, keys):
-    """Send `keys`, leave the menu, and return its last drawn frame once `keys` has been drawn."""
-    before = menu.text().count("<drawing ")
-    menu.send(keys)
-    menu.leave()
-    text = menu.written()
-    menu.case.assertGreater(text.count("<drawing "), before, text[-3000:])
-    return menu.frame()
-
-
 class OpensOnlyWhilePointed(unittest.TestCase):
     def test_the_line_opens_under_the_pointer_or_the_arrows_and_closes_off_every_row(self):
         menu = Menu(self, ["acme-plan", "acme-api", "acme-web"], drafts={"acme-plan": ASKED})
@@ -72,7 +54,8 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         menu.frame(lambda lines: "acme-api" in menu.highlighted(lines))
         menu.send(UP)
         menu.frame(lambda lines: ASKED in "\n".join(lines))
-        lines = leave_after(menu, b"i")
+        lines = menu.after_key(b"i")
+        menu.leave()
         self.assertIn(ASKED, "\n".join(lines))
 
     def test_back_from_a_seat_no_line_is_open_though_the_pointer_moved_while_its_number_was_typed(
@@ -81,7 +64,7 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         lines = menu.frame()
         menu.send(b"1" + move(20, row(lines, "acme-01")))   # while 1 waits for a second digit
         menu.saw("<opened acme-01>")
-        lines = menu.frame(after=menu.text().index("<opened acme-01>"))
+        lines = menu.frame(after=menu.text().index("<opened acme-01>"), first=True)
         menu.leave()
         self.assertNotIn(ASKED, "\n".join(lines))
 
@@ -92,10 +75,14 @@ class OpensOnlyWhilePointed(unittest.TestCase):
         menu.send(move(20, row(lines, "acme-api")))
         lines = menu.frame(lambda lines: "Choose a schema." in "\n".join(lines))
         below = row(lines, "acme-web")
-        lines = next_draw(menu, move(20, below))    # its text closes, and acme-web moves up
+        menu.send(move(20, below))                  # its text closes, and acme-web moves up
+        lines = menu.frame(lambda lines: any(line.startswith("›") and "acme-web" in line
+                                             for line in lines))
+        self.assertIn("acme-web", menu.highlighted(lines))
         self.assertEqual(lines[below - 1].strip(), "")
         self.assertNotIn(ASKED, "\n".join(lines))
-        lines = leave_after(menu, b"i")             # nor does a key that opens nothing
+        lines = menu.after_key(b"i")                # nor does a key that opens nothing
+        menu.leave()
         self.assertNotIn(ASKED, "\n".join(lines))
 
     def test_a_seat_gone_from_under_the_pointer_opens_no_line_on_the_one_highlighted_after(self):
@@ -112,7 +99,8 @@ class OpensOnlyWhilePointed(unittest.TestCase):
                            and not any("acme-web" in line for line in lines))
         self.assertIn("acme-plan", menu.highlighted(lines))
         self.assertNotIn(ASKED, "\n".join(lines))
-        lines = leave_after(menu, b"i")             # a key that opens nothing, drawn again
+        lines = menu.after_key(b"i")                # a key that opens nothing, drawn again
+        menu.leave()
         self.assertNotIn(ASKED, "\n".join(lines))
 
     def test_the_pointer_on_the_name_of_a_seat_with_a_plan_opens_its_line(self):
