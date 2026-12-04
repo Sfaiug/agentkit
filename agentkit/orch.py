@@ -369,14 +369,11 @@ def command(cfg, name, conversation=None, fresh=False, account=None, rulebook=No
     return cmd
 
 
-def takes_line(harness, *, move=False):
+def takes_line(harness):
     """Does that harness open on a first prompt its adapter puts on the command line?  Then a
-    relaunch's line goes in as that, and nothing is typed into a TUI still loading.  With `move`,
-    whether a seat moved to another login takes one (`first_prompt_on_move`, else `first_prompt`).
-    """
+    relaunch's line goes in as that, and nothing is typed into a TUI still loading."""
     block = config.manifest(harness).get("launch")
-    return (isinstance(block, dict) and block.get("first_prompt") is True
-            and (not move or block.get("first_prompt_on_move", True) is True))
+    return isinstance(block, dict) and block.get("first_prompt") is True
 
 
 def command_env(cmd):

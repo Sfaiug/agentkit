@@ -1,10 +1,10 @@
 """A Codex seat moved to another login is typed its line instead of taking a first prompt.
 
 Codex 0.172.0 drops a first prompt when resuming a thread whose last turn ended on 429
-usage_limit_reached, while a line typed into its composer is sent every time.  With `[launch]
-first_prompt_on_move = false` in `adapters/codex.toml`, `_resume_on` relaunches Codex without a
-first prompt and `switched turns` types `ACCOUNT_LINE` once; Claude Code still takes the line as
-its first prompt and has nothing typed.
+usage_limit_reached, while a line typed into its composer is sent every time.  With no `[launch]
+first_prompt` in `adapters/codex.toml`, `_resume_on` relaunches Codex without a first prompt and
+`switched turns` types `ACCOUNT_LINE` once; Claude Code still takes the line as its first prompt
+and has nothing typed.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, one
 `home.tick()`, on a Codex seat and a Claude Code seat of tests/fixtures/akseat.py, each on a

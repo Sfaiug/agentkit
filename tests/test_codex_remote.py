@@ -93,14 +93,14 @@ if 'kill-session' in sys.argv:
                 self.fail('fake seat did not reach expected state\n' + logs)
             time.sleep(.05)
 
-    def start(self, owned=None, name="acme-seat", receipt=None, ready=True, direct=False):
+    def start(self, owned=None, name="acme-seat", receipt=None, ready=True, direct=False, extra=()):
         receipt = receipt or codex.prepare(name, self.cwd, owned)
         env = {**os.environ, codex.RECEIPT_ENV: str(receipt), "AGENTKIT_SESSION": name}
         args = ['bash', str(REPO / 'adapters/codex.sh'), 'interactive', 'default', 'high']
         if owned:
             args.append(owned)
         command = shlex.split(subprocess.run(
-            args, env=env, text=True, capture_output=True, check=True).stdout)
+            args, env=env, text=True, capture_output=True, check=True).stdout) + list(extra)
         if direct:
             command = command[command.index(str(REPO / 'tools/codex-seat.py')) - 1:]
         log = (self.root / f'launch-{len(self.procs)}.log').open('w')
@@ -196,8 +196,7 @@ Path.write_text = paused_write
 
     def test_first_prompt_stays_after_every_option_the_wrapper_adds(self):
         # a message that reads like an option is still the TUI's first prompt, never the server's
-        with patch.dict(os.environ, {'AGENTKIT_FIRST_PROMPT': '-c --yolo'}):
-            proc, home, _ = self.start()
+        proc, home, _ = self.start(extra=['--', '-c --yolo'])
         server = json.loads((home / 'fake-server.json').read_text())['argv']
         tui = json.loads((home / 'fake-tui.json').read_text())['argv']
         self.assertEqual(tui[tui.index('--'):], ['--', '-c --yolo'])

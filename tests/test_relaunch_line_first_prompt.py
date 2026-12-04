@@ -24,12 +24,11 @@ REAL_COMMAND = orch.command          # the stage stands one in; the adapter's ow
 class FirstPrompt(SeatMove):
     def setUp(self):
         super().setUp()
-        # Claude Code takes a first prompt but no move in place; this test's Codex takes no prompt
+        # Claude Code takes a first prompt but no move in place; Codex takes no first prompt
         adapters = Path(tempfile.mkdtemp(dir=self.root))
         (adapters / "claude.toml").write_text(
             (REPO / "adapters/claude.toml").read_text().replace('model = "/model {model}"', ""))
-        (adapters / "codex.toml").write_text(
-            (REPO / "adapters/codex.toml").read_text().replace("first_prompt = true", ""))
+        (adapters / "codex.toml").write_text((REPO / "adapters/codex.toml").read_text())
         self.stack.enter_context(patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}))
         self.adapters, self.lines, self.typed = adapters, [], []
         command = orch.command.side_effect
