@@ -1447,9 +1447,11 @@ def save(cfg, defaults=None):
     value unchanged.  The text is built whole before anything is touched, then moved into
     place, so a value that will not write leaves the file it found behind.  The file keeps
     the 0600 install.sh gave it: a replace inherits the temp file's mode, not the old one's.
-    `[defaults]` is written as `defaults`, a creation's (remember_defaults), and otherwise as
-    the file has it, whatever `cfg` holds, since a menu open for hours holds an older one: a
-    model `cfg` no longer has passed over (passed_over).  Every seat first holds the efforts
+    `[defaults]`' marks are written as `defaults`, a creation's (remember_defaults) or new
+    seats' on `c`, and otherwise as the file has them, whatever `cfg` holds, since a menu open
+    for hours holds an older one: a model `cfg` no longer has passed over (passed_over).  The
+    rest of `[defaults]` that `defaults` leaves out, what new seats continue with, stays the
+    file's, so one giving only the marks never takes it out.  Every seat first holds the efforts
     the entries load gives it, the shipped default's for a file with none (keep_efforts), so
     none moves with them.  All of it under the config lock, so no other write lands between
     the file read and the file written, nor on the same temp file.
@@ -1459,13 +1461,15 @@ def save(cfg, defaults=None):
     path = HOME / CONFIG_NAME
     ensure_dirs()       # the lock is the directory's
     with _config_lock():
+        try:
+            held = (_read_toml(path) or {}).get("defaults")
+        except Error:
+            held = None       # nothing readable to keep: `cfg`'s are written
         if defaults is None:
-            try:
-                defaults = (_read_toml(path) or {}).get("defaults")
-            except Error:
-                defaults = None       # nothing readable to keep: `cfg`'s are written
-            if isinstance(defaults, dict):
-                defaults = passed_over(defaults, cfg)
+            defaults = passed_over(held, cfg) if isinstance(held, dict) else held
+        elif isinstance(held, dict) and isinstance(defaults, dict):
+            defaults = {**{key: value for key, value in held.items() if key not in _DEFAULTS_ORDER},
+                        **defaults}
         text = dump(rename_policy(cfg if defaults is None else {**cfg, "defaults": defaults}))
         try:
             before = load()
@@ -2063,16 +2067,13 @@ def remember_defaults(record):
     write keeps it as it was and says why, else ""."""
     defaults = {key: record[key] for key in _DEFAULTS_ORDER if key in record}
 
-    def meant(table):     # reviewers it leaves out are its workers; none of them loads one
-        return ({"reviewers": table["workers"], **table}
-                if isinstance(table, dict) and table.get("workers") else table)
+    def meant(table):     # its marks; reviewers it leaves out are its workers
+        marks = {key: table[key] for key in _DEFAULTS_ORDER if key in table}
+        return {"reviewers": marks["workers"], **marks} if marks.get("workers") else marks
     try:
         with _config_lock():
             current = (_read_toml(HOME / CONFIG_NAME) or {}).get("defaults")
-            # what new seats continue with stays the file's: no seat's creation chooses it
-            if isinstance(current, dict) and "continue_with" in current:
-                defaults["continue_with"] = current["continue_with"]
-            if meant(current) == meant(defaults):
+            if isinstance(current, dict) and meant(current) == meant(defaults):
                 return ""
             save(load(), defaults)
     except (Error, OSError) as exc:
