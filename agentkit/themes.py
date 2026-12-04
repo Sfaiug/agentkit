@@ -108,8 +108,9 @@ def client_said(pid):
             import ctypes
             size = ctypes.c_size_t(os.sysconf("SC_ARG_MAX"))
             told = ctypes.create_string_buffer(size.value)
-            if ctypes.CDLL(None).sysctl((ctypes.c_int * 3)(1, 49, pid), ctypes.c_uint(3), told,
-                                        ctypes.byref(size), None, ctypes.c_size_t(0)):
+            asked = (ctypes.c_int * 3)(1, 49, pid)      # CTL_KERN, KERN_PROCARGS2
+            if ctypes.CDLL(None).sysctl(asked, ctypes.c_uint(3), told, ctypes.byref(size), None,
+                                        ctypes.c_size_t(0)):
                 return None
             argc, told = int.from_bytes(told.raw[:4], sys.byteorder), told.raw[4:size.value]
             words = told.partition(b"\0")[2].lstrip(b"\0").split(b"\0")[argc:]
