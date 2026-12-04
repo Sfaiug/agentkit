@@ -6398,9 +6398,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         resets = []
         for account in (accounts or [current]) if owned else [current]:
             reading = readings.get(account, {})
-            meters, _ = usage._gating_meters(cfg, model, usage.unheld({provider: reading}))
-            ends = [m.get("resets_at") for m in meters if m.get("used", 0) >= 100]
-            ends.append(usage.parked_until(cfg, model, reading, now))
+            ends = [usage.back_at(cfg, model, usage.unheld({provider: reading})[provider], now)]
             if account == current:
                 ends.append(marked)
             ends = [end for end in ends

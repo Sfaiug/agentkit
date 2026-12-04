@@ -610,6 +610,15 @@ def _number(value):
     return value if math.isfinite(value) else None
 
 
+def _clock_time(value):
+    """`value` as a float `time.localtime` accepts, else None."""
+    at = _number(value)
+    try:
+        return None if at is None else (time.localtime(at), at)[1]
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _text(value):
     """`value` when it is a string with something in it, else None: an adapter's odd answer
     is no column of a row SQLite refuses whole."""
@@ -1654,7 +1663,7 @@ def _split_week(cfg, provider, prov):
     return {"all_used": week["used"], "gap": gap, "scoped": scoped}
 
 
-def _gating_meters(cfg, name, providers):
+def _gating_meters(cfg, name, providers, now=None):
     """The meters that actually constrain this model.
 
     Never a cap that is another model's: `weekly_scoped` is Fable's, so it must not gate Opus
@@ -1679,8 +1688,8 @@ def _gating_meters(cfg, name, providers):
     own = words(entry["model"]) | words(config.model_name(cfg, name))
     every = providers.get(entry["provider"], {}).get("meters", [])
     meters = [m for m in every if not m.get("scope") or words(m["scope"]) <= own]
-    week = _holding_week(meters)
-    meters = [_leaving(m, [cap for cap in every if cap not in meters]) if m is week else m
+    week = _holding_week(meters, now)
+    meters = [_leaving(m, [cap for cap in every if cap not in meters], now) if m is week else m
               for m in meters]
     want = entry.get("meter")
     if want:
@@ -1703,8 +1712,15 @@ def _leaving(week, caps, now=None):
                and (_number(cap.get("held")) or 0) > 0 and not _past(cap, now)]
     if not holding or used is None or used >= 100:
         return week
-    return {**week, "used": min(100, used + sum(cap["held"] for cap in holding)),
-            "read": week["used"],
+    total = used + sum(cap["held"] for cap in holding)
+    until = {}
+    if total >= 100:
+        ends = sorted({e for cap in holding if (e := _clock_time(cap.get("resets_at"))) is not None and e > now})
+        first = next((end for end in ends
+                      if used + sum(cap["held"] for cap in holding if not _past(cap, end)) < 100), None)
+        until = {"held_until": min((t for t in (first, _clock_time(week.get("resets_at")))
+                                    if t is not None and t > now), default=None)}
+    return {**week, "used": min(100, total), "read": week["used"], **until,
             "held_for": " and ".join(dict.fromkeys(str(cap["scope"]) for cap in holding))}
 
 
@@ -1977,11 +1993,29 @@ def parked_until(cfg, name, prov, now=None):
                 if _parks(cfg, name, prov, mark)), default=None)
 
 
-def model_exhausted(cfg, name, providers):
+def back_at(cfg, name, prov, now=None):
+    """When `prov`, one login's reading, has `name` back: the latest of its spent gating meters'
+    resets and of its parking refusals in force, or None where neither names a time ahead."""
+    now = time.time() if now is None else now
+    provider = config.model(cfg, name)["provider"]
+    reading = {k: v for k, v in prov.items() if k != "accounts"} if isinstance(prov, dict) else {}
+    spent = [m for m in _gating_meters(cfg, name, {provider: reading}, now=now)[0]
+             if (_number(m.get("used")) or 0) >= 100]
+    parked = parked_until(cfg, name, reading, now)
+    if credits_left(reading):
+        full = [m for m in spent if _seen(m) >= 100]
+        spent = [] if any(not _past(m, parked or now) for m in full) else [m for m in spent if m not in full]
+    ends = [*(m.get("held_until", m.get("resets_at")) for m in spent), parked]
+    return max((end for raw in ends if (end := _clock_time(raw)) is not None and end > now), default=None)
+
+
+def model_exhausted(cfg, name, providers, *, reading=None):
     """(exhausted, why) for the meters gating this model: one of them reads 100% used.
 
     Or its provider refused a worker outright, which is the same answer from the only party
-    that really knows: a meter below 100 is not permission to be refused again.
+    that really knows: a meter below 100 is not permission to be refused again.  Where the
+    provider's reading holds several logins and the worker's login is parked, the text names
+    the soonest of those logins' returns (`back_at`).
 
     Tier B requires a later probe before spending a full meter again, even without a reset
     timestamp. Tier A retains its existing cached flags in `model_spent`.
@@ -1989,12 +2023,17 @@ def model_exhausted(cfg, name, providers):
     Credits left keep it out of usage only past a meter that read 100% (`on_credits`): one that
     only the part of the week held for another model's cap fills spends that part, credits or not.
     """
-    providers = _worker_reading(cfg, name, providers)
-    meters, _ = _gating_meters(cfg, name, providers)
+    read = _worker_reading(cfg, name, providers) if reading is None else reading
+    meters, _ = _gating_meters(cfg, name, read)
     provider = config.model(cfg, name)["provider"]
-    prov = providers.get(provider, {})
-    until = parked_until(cfg, name, prov)
+    prov = read.get(provider, {})
+    now = time.time()
+    until = parked_until(cfg, name, prov, now)
     if until is not None:
+        logins = _logins(_on_disk(cfg), provider, _record(providers.get(provider)))
+        if len(logins) > 1:
+            until = min((t for login in logins.values() if (t := back_at(cfg, name, login, now)) is not None),
+                        default=until)
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         return True, f"{provider} ran dry; nothing is picked on it until {when}"
     spent = [m for m in meters if m["used"] >= 100]
@@ -2102,7 +2141,7 @@ def _candidates(cfg, providers, names, *, off=None):
 
     off = matrix.off(cfg) if off is None else off
     reads = {n: _worker_reading(cfg, n, providers) for n in names if n not in off}
-    gates = {n: (True, matrix.OFF) if n in off else model_exhausted(cfg, n, reads[n])
+    gates = {n: (True, matrix.OFF) if n in off else model_exhausted(cfg, n, providers, reading=reads[n])
              for n in names}
     candidates = [n for n in names if not gates[n][0]]
     subs = [n for n in candidates if mode(n) != "payg"]
