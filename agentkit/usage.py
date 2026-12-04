@@ -2034,8 +2034,9 @@ def model_exhausted(cfg, name, providers, *, reading=None):
         if len(logins) > 1:
             until = min((t for login in logins.values() if (t := back_at(cfg, name, login, now)) is not None),
                         default=until)
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
-        return True, f"{provider} ran dry; nothing is picked on it until {when}"
+        at = _clock_time(until)
+        when = f" until {time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}" if at is not None else ""
+        return True, f"{provider} ran dry; nothing is picked on it{when}"
     spent = [m for m in meters if m["used"] >= 100]
     full = [m for m in spent if _seen(m) >= 100]
     if not spent or full and credits_left(prov):
