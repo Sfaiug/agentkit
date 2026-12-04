@@ -987,15 +987,24 @@ class _Pieces:
                         self.there -= 1
                         self.cond.notify_all()
                     return None
+            mine, full = [], False
+
+            def claim():
+                nonlocal full
+                with self.cond:
+                    mine[:] = self.mine(there)[:1]
+                    if mine:
+                        self.waiting.remove(mine[0])
+                        self.out += 1
+                        full = not there and self.there > 0
+                        self.cond.notify_all()    # the suite's wait for a turn here may end
+                return mine
+
             turn = True if there or not self.hold else self.hold.take(
-                lambda: ended() or not self.mine(None), wanted=lambda: len(self.mine(None)))
-            with self.cond:
-                mine = turn is not None and self.mine(there)
-                if mine:
-                    self.waiting.remove(mine[0])
-                    self.out += 1
-                    full = not there and self.there > 0
-                    self.cond.notify_all()    # the suite's wait for a turn here may end
+                lambda: ended() or not self.mine(None), wanted=lambda: len(self.mine(None)),
+                claim=claim)
+            if turn is True:
+                claim()
             if mine:
                 self.spare()    # it may have been the last to start
                 return mine[0], turn, full
@@ -1061,13 +1070,17 @@ class _GateHold:
             self.slots += freed
             self.idle += freed
 
-    def take(self, stopped, wanted=lambda: 1):
-        """A held turn no other piece runs on, or None once `stopped()`; `give` it back.
+    def take(self, stopped, wanted=lambda: 1, claim=lambda: True):
+        """A held turn no other piece runs on, or None once `stopped()` or none `claim()`s it;
+        `give` it back.
 
-        One piece takes at a time.  While any piece waits, the suite is one waiter holding
-        turns, at the place it was admitted at (`queued`), and the piece taking asks the host
-        for the turns freed since (`more`), keeping one for each of the `wanted()` pieces that
-        wait for one, its own among them: the others go at once to the next holder in rank.
+        One piece takes at a time, and `claim()`s its turn, under the hold's lock, before the
+        next looks: one claimed after read as still waiting, and the next asked the host for a
+        turn for it, holding one no piece ran on until it shed it.  While any piece waits, the
+        suite is one waiter holding turns, at the place it was admitted at (`queued`), and the
+        piece taking asks the host for the turns freed since (`more`), keeping one for each of
+        the `wanted()` pieces that wait for one, its own among them: the others go at once to
+        the next holder in rank.
         Beside a piece of its own it takes an idle turn only while the host's cores, less the
         threads that want one now, fit one more piece (`host.cpu_room`): CPU used never passes
         the cores, however many threads wait for one.  Room it waits for as for a turn, but as
@@ -1088,7 +1101,7 @@ class _GateHold:
                         # the last running sibling may have ended during the look
                         cost, idle, looked, fits = self.cost, bool(self.idle), fits, None
                         if idle and (looked or not cost or len(self.idle) == len(self.slots)):
-                            return self.idle.pop()
+                            return self.idle.pop() if claim() else None
                         if looked is False:
                             self.uneven = True
                             self.queue.close()
