@@ -1,5 +1,5 @@
 """A Mac with Apple silicon that ssh reaches, for black-box tests of tools/helper/mac.sh: a HOME and
-macOS's programs, on its charger until its `battery` file is made, `caffeinate` logging its flags.
+macOS's programs, on its charger until `battery` exists, `caffeinate` logging pid and args, `sleep 60` waiting for `wake`.
 """
 import shutil, sys
 from .akmachine import SSH
@@ -74,7 +74,10 @@ def install(home):
             "sysctl": '#!/bin/sh\ncase $2 in hw.ncpu) echo 8 ;; hw.memsize) echo 34359738368 ;;'
                       ' vm.loadavg) echo "{ 0.5 0.5 0.5 }" ;; esac\n',
             "memory_pressure": '#!/bin/sh\necho "System-wide memory free percentage: 50%"\n',
-            "caffeinate": f'#!/bin/sh\necho "$1" >>{mac}/caffeinate\nshift\nexec "$@"\n',
+            "caffeinate": f'#!/bin/sh\nprintf "%s\\n" "$$ $*" >>{mac}/caffeinate\n'
+                          'while [ "${1#-}" != "$1" ]; do shift; done\nexec "$@"\n',
+            "sleep": f'#!/bin/sh\n[ "$1" != 60 ] && exec {shutil.which("sleep")} "$@"\n'
+                     f'while [ -d "{mac}" ] && [ ! -e "{mac}/wake" ]; do {shutil.which("sleep")} 0.05; done\n',
             "lockf": '#!/bin/sh\n[ "$1" != -k ] || shift\nexec flock "$@"\n',
             "curl": "#!/bin/sh\nexit 7\n", "mv": MV,
             "tail": TAIL, "tar": TAR, "container": f"#!{sys.executable}\n{CONTAINER}"}.items():

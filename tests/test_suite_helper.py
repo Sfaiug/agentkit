@@ -56,6 +56,7 @@ MAC_TOOLS = {
               ' hw.memsize) echo 17179869184;; esac',
     "memory_pressure": 'echo "System-wide memory free percentage: 50%"',
     "caffeinate": 'shift; exec "$@"',
+    "sleep": f'[ "$1" = 60 ] && exit 0; exec {shutil.which("sleep")} "$@"',
     "container": 'vms() { { echo "acme-db 4096 running"; echo "ak-ended 4096 stopped"\n'
                  '  for vm in "$FAKE"/vm-*; do mb=$(cat "$vm" 2>/dev/null) && echo "${vm##*/vm-} $mb running"\n'
                  '  done; } | jq -R -s \'split("\\n")[:-1] | map(split(" ")\'\\\n'

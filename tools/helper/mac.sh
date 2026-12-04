@@ -109,6 +109,14 @@ darwin() {
     [ "$built" = 0 ] || exit 253
     expire
   }
+  # awake, from `run`, `turn` and `collect`: keeps the Mac awake from the verb's start until 60s
+  # after it ends, detached with no open file of the verb so ssh ends with the verb.
+  awake() {
+    ( trap '' HUP
+      for fd in /dev/fd/*; do fd=${fd##*/}; [ "$fd" -gt 2 ] && eval "exec $fd>&-"; done
+      caffeinate -is sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; sleep 60' _ $$ &
+    ) </dev/null >/dev/null 2>&1
+  }
   # start, from `run`, with piece.sh's arguments: the piece's VM. psi=1: the suite sizes its pool
   # from pressure; an unmasked /proc lets its sandbox mount one.
   start() {
@@ -186,6 +194,7 @@ held() { rm "$1"; until [ -e "$1" ] || ! kill -0 "$2"; do sleep 0.1; done; rm -f
 # named IMAGE, from `prepare`: the name the suite's image has here, ak's unless the machine's kind
 # names it its own way.
 named() { echo "$1"; }
+awake() { :; }
 # under_cap CAP: stdin lists active turn keys, one per line; exits 0 while fewer than CAP distinct
 # keys are listed, else 252. Compares decimal digits as text so any TOML integer works.
 under_cap() {
@@ -346,6 +355,7 @@ run)       # KEY _ NAME CPUS MEMORY_MB REPO, then piece.sh's arguments
   D="$ROOT/$2" name=$4 cpus=$5 memory=$6 M="$MIRRORS/$7" cap=
   shift 7
   on_power || exit 251
+  awake
   # The piece names its failed tests in /out (piece.sh), which `failed` reads once it ends.
   out="$D/$name.out"
   read -r image <"$D/image/name" && [ -d "$M" ] && rm -rf "$out" && mkdir -m 777 "$out" || exit 253
@@ -366,6 +376,7 @@ turn)      # KEY _ MEMORY_MB REPO, volumes PART:PATH[:ro] of its parcel, `home` 
   while IFS= read -r -d '' path; do lent+=("$D/home/$path"); done <"$D/lent"
   trap 'locked "$ROOT/lent.lock" drop_lent "${lent[@]}"' EXIT
   on_power || exit 251
+  awake
   read -r image <"$D/image/name" || exit 253
   home=${1#home:}
   while [ "${1:---}" != -- ]; do
@@ -387,6 +398,7 @@ turn)      # KEY _ MEMORY_MB REPO, volumes PART:PATH[:ro] of its parcel, `home` 
   admitted streamed "$@" ;;
 collect)   # KEY FOLDER...: an ended turn's out dir, the bundle and exit turn.sh left and those
   # folders of its HOME, as a tar on stdout
+  awake
   cd "$ROOT/$2" && [ -f code ] && shift 2 && mkdir -p "${@/#/home/}" &&
     tar -c out back.bundle code "${@/#/home/}" || exit 253 ;;
 finish)    # `lent` first, in a moment: a replacement under way must not write as the tree goes
