@@ -48,9 +48,11 @@ class ClientsColours(unittest.TestCase):
         opened = cls.home.ak("orch", "acme", "--model", "opus", "--workers", "opus", tty=True,
                              env={"NO_COLOR": None})
         assert opened.code == 0, opened.err
-        # a person's own popup border, in colours an eight-colour terminal has none of
-        styled = cls.home.tmux("set-option", "-g", "popup-border-style", "fg=#414243,bg=#101112")
-        assert styled.code == 0, styled.err
+        # a person's own popup, its border and inside, in colours an eight-colour terminal has
+        # none of
+        for option in ("popup-border-style", "popup-style"):
+            styled = cls.home.tmux("set-option", "-g", option, "fg=#414243,bg=#101112")
+            assert styled.code == 0, styled.err
 
     def test_on_eight_colours_it_draws_as_the_whole_window_does_and_its_popup_no_more(self):
         whole = settled(Terminal(self.home, env={"TERM": "xterm"}), "esc leave")

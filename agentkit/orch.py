@@ -2204,9 +2204,11 @@ def server_conf():
     popup, and says nothing): a rounded border in the theme's border with ` agentkit ` set into
     its top edge, where the look reads on the colour a menu kept the look's border on that colour,
     which its menu is handed to draw in (`terminal.BACKGROUND_ENV`), so frame and menu are of the
-    key's one read; a column and a row of padding inside it -- the menu's to leave, since tmux
-    pads nothing (`terminal.inset`) -- and none on a phone, which spares no cell.  While it is up
-    the pane it opened over draws its default text dim (FLOAT).  The popup is opened from a
+    key's one read; inside it the terminal's own colours, whatever a person's `popup-style`, as
+    the menu paints what it colours itself and at eight colours or none paints nothing; a column
+    and a row of padding inside it -- the menu's to leave, since tmux pads nothing
+    (`terminal.inset`) -- and none on a phone, which spares no cell.  While it is up the pane it
+    opened over draws its default text dim (FLOAT).  The popup is opened from a
     `run-shell` job rather than by the binding, because a binding's commands are its client's
     and go with it: the job's `display-popup` returns once the popup is down, whatever took it
     down -- its menu ending, a crash, a kill, `display-popup -C`, its client going -- and the
@@ -2214,7 +2216,8 @@ def server_conf():
     """
     small, large = f"display-popup -E {POPUP_FULL}", f"display-popup -E {POPUP_SIZE}"
     if tmux_version() >= FLOATS:
-        border = f'-b rounded -S "$b" -T {shlex.quote(POPUP_TITLE)}'    # FLOAT's border
+        border = (f'-b rounded -S "$b" -T {shlex.quote(POPUP_TITLE)} '   # FLOAT's border
+                  '-s fg=terminal,bg=terminal')
         roles = shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" /
                                                             "themes.py"),
                             str(config.HOME / config.CONFIG_NAME), "frame"]) + ' "$t"'
