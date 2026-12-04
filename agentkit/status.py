@@ -664,16 +664,18 @@ def cmd_status(argv):
             (d, {"launched_session": job.get("seat")}) for d, job in receipts).get(seat, [])}
         receipts = [(d, job) for d, job in receipts if d in owned]
     from . import menu
-    # Whether a run was superseded asks every record, whichever run or job is shown, but
-    # never the smoke suite's own, as on the menu. A listing reads each record once, for the
-    # index and its rows alike, on a home of thousands of runs; a look by id streams the index
-    # past them and reads its own run's once it is marked looked at.
-    dirs = run_record.run_dirs()
-    records = None if wanted else [(directory, run_record.read_state(directory)) for directory in dirs]
     resolved = {}
-    index = None if machine else transitions.supersession_index(
-        state for state in (map(run_record.read_state, dirs) if wanted else (s for _, s in records))
-        if state and not menu.smoke_run(state, resolved))
+
+    def superseding(states):
+        # Whether a run was superseded asks every record, whichever run or job is shown, but
+        # never the smoke suite's own, as on the menu.
+        return transitions.supersession_index(
+            state for state in states if state and not menu.smoke_run(state, resolved))
+
+    # A look by id reads every record for the index; a listing hands it the records it reads
+    # for its rows below, each read once, on a home of thousands of runs.
+    index = (superseding(map(run_record.read_state, run_record.run_dirs()))
+             if wanted and not machine else None)
     if wanted:
         for directory, job in receipts:
             if directory.name == wanted:
@@ -695,6 +697,7 @@ def cmd_status(argv):
                     print(line)
                 print(f"  record/log: {jobs.receipt_path(directory)} {directory}/log.txt")
                 return 0
+    dirs = run_record.run_dirs()
     if wanted:
         dirs = [d for d in dirs if d.name == wanted]
         if not dirs:
@@ -708,7 +711,6 @@ def cmd_status(argv):
                     looked.add(single)
             except (OSError, ValueError):
                 pass
-        records = [(directory, run_record.read_state(directory)) for directory in dirs]
     if not machine:
         # The header reads the live host, so it prints only once the target
         # resolved: an unknown id errors without any host inspection.
@@ -717,6 +719,9 @@ def cmd_status(argv):
             # an empty answer here is this seat's, never the host's
             print(f"seat {seat}'s runs only; ak orch list shows every seat's")
     found, hidden = [], 0
+    records = [(directory, run_record.read_state(directory)) for directory in dirs]
+    if not wanted and not machine:
+        index = superseding(state for _, state in records)
     if seat:
         records = transitions.runs_by_seat((d, s) for d, s in records if s).get(seat, [])
     for directory, state in records:
