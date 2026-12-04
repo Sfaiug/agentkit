@@ -102,11 +102,12 @@ class AMacSHelperRunsAModelTurn(unittest.TestCase):
         self.assertEqual((turn.wait(timeout=30), streams, (self.root / "k/home/.cred").exists()),
                          (0, [first + b"cut\nend", b"begun\nended"], False))
         run, = map(json.loads, (self.mac / "container/runs.jsonl").read_text().splitlines())
-        self.assertEqual((run["flags"], run["image"], (self.mac / "caffeinate").read_text()), ({
+        caff = sorted(line.split()[1:3] for line in (self.mac / "caffeinate").read_text().splitlines())
+        self.assertEqual((run["flags"], run["image"], caff), ({
             "--rm": True, "--init": True, "--progress": "none", "--kernel-arg": "psi=1",
             "--masked-path": "NONE", "--read-only-path": "NONE",
             "--user": f"{os.getuid()}:{os.getgid()}", "--memory": "2048m", "--name": "ak-k-turn"},
-            f"{IMAGE}-{os.getuid()}-{os.getgid()}", "-is\n"))
+            f"{IMAGE}-{os.getuid()}-{os.getgid()}", [["-is", "container"], ["-is", "sh"]]))
         self.assertEqual(set(run["links"]), {"/in", "/mirror", "/harness", str(self.home.path), str(work), str(out)})
         self.assertTrue(all(p.startswith(f"{self.root}/") for p in run["links"].values()))
         collect = self.helper("collect", "k", ".acme")
