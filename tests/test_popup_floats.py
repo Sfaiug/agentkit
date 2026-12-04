@@ -130,7 +130,8 @@ while True:
 saw = os.environ["STANDIN_SAW"]
 with open(saw + ".part", "w") as out:
     json.dump({"styles": styles, "padding": os.environ.get("AGENTKIT_PADDING"),
-               "term": os.environ.get("AGENTKIT_TERM"), "pid": os.getpid()}, out)
+               "term": os.environ.get("AGENTKIT_TERM"),
+               "client": os.environ.get("AGENTKIT_CLIENT_PID"), "pid": os.getpid()}, out)
 os.replace(saw + ".part", saw)
 end = os.environ["STANDIN_END"]
 if end == "crash":
@@ -400,12 +401,23 @@ class TheBinding(unittest.TestCase):
         self.assertFalse(tmux.shimmed.exists())
 
     def test_a_tmux_without_them_gets_the_plain_popup_and_no_word_about_it(self):
-        tmux = FakeTmux(self, version="tmux 3.2a")
-        for branch in tmux.branches():
-            words = tmux_words(branch)
-            self.assertEqual(words[0], "display-popup")
-            self.assertFalse({"-b", "-S", "-T", "-e"} & set(words), words)
+        tmux = FakeTmux(self, version="tmux 3.2a", shim=True)
+        tmux.env["STANDIN_DIM"] = ""
+        for small in (True, False):
+            seen = tmux.press(small=small)
+            self.assertEqual(seen["styles"], dict.fromkeys(STYLES, ""))
+            self.assertIsNone(seen["padding"])
+            self.assertEqual((seen["term"], seen["client"]), (TERM, tmux.client))
+        phone, larger = (popup_flags(popup) for popup in tmux.popups())
+        for flags in (phone, larger):
+            self.assertIs(flags["-E"], True)
+            self.assertFalse({"-b", "-S", "-s", "-T", "-e"} & set(flags), flags)
+        self.assertEqual((phone["-w"], phone["-h"]), ("100%", "100%"))
+        self.assertEqual((larger["-w"], larger["-h"]), ("80%", "70%"))
+        self.assertEqual(tmux.options(), {})
+        self.assertFalse(tmux.shimmed.exists())
         self.assertNotIn("window-style", "\n".join(tmux.lines))
+        self.assertNotIn("display-message", "\n".join(tmux.lines))
 
 
 class ThePaneBehind(unittest.TestCase):
