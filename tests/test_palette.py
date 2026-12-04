@@ -139,9 +139,16 @@ class Palette(unittest.TestCase):
         # read on Linux in /proc and on a Mac in sysctl's KERN_PROCARGS2, faked: the count of
         # arguments, the program's path and padding, the arguments -- one here like a variable --
         # the environment, then the system's own words
-        client = subprocess.Popen(["sleep", "60"], env={"NO_COLOR": "", "TERM": "xterm"})
+        # wait for the child's first byte so execve has finished setting /proc/<pid>/environ:
+        # Popen can return while /proc still shows the parent's or an empty environment
+        client = subprocess.Popen(["/bin/sh", "-c", "echo; read _"],
+                                  env={"NO_COLOR": "", "TERM": "xterm"},
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(client.stdout.close)
+        self.addCleanup(client.stdin.close)
         self.addCleanup(client.wait)
         self.addCleanup(client.kill)
+        self.assertEqual(client.stdout.readline(), b"\n")
         arguments = [b"tmux", b"NO_COLOR=1"]
         told = [b"TERM=xterm", b"COLORTERM=24bit", b"", b"ptr_munge="]
 
@@ -205,21 +212,22 @@ class Palette(unittest.TestCase):
         # and one typed after them is the keyboard's own
         self.sense(b"j", WHITE, b"k", ATTRIBUTES, b"l")
         self.assertEqual(terminal.THEME, terminal.WHITE)
-        for char in "jkl":
-            self.assertEqual(terminal.read_key(0.2), terminal.Key("char", char))
-        self.assertIsNone(terminal.read_key(0.2))
-        # answers come after their second are swallowed whole by read_key
-        self.sense()
-        self.assertIsNone(terminal.THEME)
-        os.write(self.master, WHITE + ATTRIBUTES + b"k")
-        self.assertEqual(terminal.read_key(0.5), terminal.Key("char", "k"))
-        os.write(self.master, b"\033]11;rgb:ffff/ffff/ffff\007")
-        self.assertIsNone(terminal.read_key(0.2))
-        # and one cut short by the second is swallowed from where it was cut
-        self.sense(WHITE[:9])
-        os.write(self.master, WHITE[9:] + ATTRIBUTES + b"q")
-        self.assertEqual(terminal.read_key(0.5), terminal.Key("char", "q"))
-        self.assertIsNone(terminal.read_key(0.2))
+        with patch.object(terminal, "time", Still()):
+            for char in "jkl":
+                self.assertEqual(terminal.read_key(0.2), terminal.Key("char", char))
+            self.assertIsNone(terminal.read_key(0.2))
+            # answers come after their second are swallowed whole by read_key
+            self.sense()
+            self.assertIsNone(terminal.THEME)
+            os.write(self.master, WHITE + ATTRIBUTES + b"k")
+            self.assertEqual(terminal.read_key(0.5), terminal.Key("char", "k"))
+            os.write(self.master, b"\033]11;rgb:ffff/ffff/ffff\007")
+            self.assertIsNone(terminal.read_key(0.2))
+            # and one cut short by the second is swallowed from where it was cut
+            self.sense(WHITE[:9])
+            os.write(self.master, WHITE[9:] + ATTRIBUTES + b"q")
+            self.assertEqual(terminal.read_key(0.5), terminal.Key("char", "q"))
+            self.assertIsNone(terminal.read_key(0.2))
 
 
 class Bars(Sandbox):
