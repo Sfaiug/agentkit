@@ -7993,7 +7993,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                              pointing=pointing, doing="starting")
                     else:
                         terminal.doing("starting", shown["titled"])
-                    made, newborn, back = newborn, None, True
+                    made, newborn, back, pointing = newborn, None, True, False   # the seat opens
                     live.away()
                     try:
                         name = start_born(made, dry_run, keyboard.give)
@@ -8084,6 +8084,16 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
             if terminal.is_sequence(key):
                 continue          # an arrow key is neither Esc nor a key: draw again, silently
             key = key.lower()
+            # its row is typed on the menu, which Esc gives back as it was, any line open
+            if key == "n" and drawn is not None and cfg:
+                try:
+                    newborn = born(found)     # typed where it will be
+                    clock.touch(("born",))    # news: its row comes up
+                except Back:
+                    pass
+                except config.Error as exc:
+                    pause(f"new session: {exc}")
+                continue
             pointing = False      # the key opens something: the menu back opens no line
             if key == "x" and drawn is not None and word is not None:
                 # the popup's own seat, whichever row is highlighted: a done one closes at once,
@@ -8110,15 +8120,6 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                         continue
                 stop_behind(own, dry_run)
                 return 0                      # the popup over it goes first
-            if key == "n" and drawn is not None and cfg:
-                try:
-                    newborn = born(found)     # typed where it will be
-                    clock.touch(("born",))    # news: its row comes up
-                except Back:
-                    pass
-                except config.Error as exc:
-                    pause(f"new session: {exc}")
-                continue
             if not key.isdigit() and key not in ("c", "n", "p", "r"):
                 keyboard.give()           # whatever the key opens has the terminal as it was,
                                           # a seat as `open_session` gives it
