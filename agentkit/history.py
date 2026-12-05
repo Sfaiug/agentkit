@@ -1802,17 +1802,53 @@ def findings(since, until):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
-                return [dict(row) for row in connection.execute(
-                    "SELECT f.*, runs.*, EXISTS (SELECT 1 FROM findings earlier "
-                    "WHERE earlier.run_id=f.run_id AND earlier.path=f.path AND earlier.proof=f.proof "
-                    "AND earlier.kind='finding' AND earlier.round<f.round) AS raised_again "
-                    "FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? AND "
-                    "(f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
+                connection.execute("BEGIN")     # one snapshot for the rows and the rounds before
+                rows = [dict(row, raised_again=0) for row in connection.execute(
+                    "SELECT f.*, runs.* FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? "
+                    "AND (f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
                     f"AND {REAL_WORK}", (until, since))]
+                _raise_again(connection, rows)
+                return rows
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return []
+
+
+def _raise_again(connection, rows):
+    """Set `raised_again` on each of `findings`' `rows` that an earlier blocking round of its run
+    raised by the same path and proof, in one pass over the table.
+
+    Each waits, among the rows of its run and path, for a finding of a round before its own.
+    SQLite asks `waiting` of a finding's run and path before it loads the proof `raised` takes,
+    and the pass ends with the last row raised, so it reads no proof the query it replaces left
+    alone.  That query asked the table of each row in turn and scanned it whole for each, the
+    table having no index and a read making none; a sort in its place put every proof ever kept
+    through temporary files, and a disk refusing them left the board no findings.  NULL is the
+    same as nothing, and a round that is no whole number orders nothing."""
+    waiting = {}    # (run, path) -> {proof: their rows no earlier round has raised, latest last}
+    for row in sorted((row for row in rows if isinstance(row["round"], int)
+                       and None not in (row["path"], row["proof"])), key=lambda row: row["round"]):
+        waiting.setdefault((row["run_id"], row["path"]), {}).setdefault(row["proof"], []).append(row)
+
+    def raised(run_id, path, proof, round_):
+        proofs = waiting[run_id, path]
+        same = proofs.get(proof)
+        while same and same[-1]["round"] > round_:
+            same.pop()["raised_again"] = 1
+        if same == []:
+            del proofs[proof]
+            if not proofs:
+                del waiting[run_id, path]
+
+    if waiting:
+        connection.create_function("waiting", 2, lambda run_id, path: (run_id, path) in waiting)
+        connection.create_function("raised", 4, raised)
+        earlier = connection.execute(
+            "SELECT raised(run_id, path, proof, round) FROM findings WHERE kind='finding' "
+            "AND typeof(round)='integer' AND waiting(run_id, path)")
+        while waiting and earlier.fetchone():       # no further than the last of them
+            pass
 
 
 def run_findings(run_id):
