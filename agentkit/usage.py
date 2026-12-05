@@ -610,11 +610,29 @@ def _number(value):
     return value if math.isfinite(value) else None
 
 
+def _timestamp(value):
+    """`value` when it is a non-NaN number (preserving exact ints), else None."""
+    return (value if isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value == value else None)
+
+
 def _clock_time(value):
-    """`value` as a float `time.localtime` accepts, else None."""
-    at = _number(value)
+    """`value` when `time.localtime` accepts it (preserving exact ints), else None."""
+    if _timestamp(value) is None or (isinstance(value, float) and not math.isfinite(value)):
+        return None
     try:
-        return None if at is None else (time.localtime(at), at)[1]
+        time.localtime(value)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return value
+
+
+def _format_clock(value, fmt="%Y-%m-%d %H:%M"):
+    """`value` formatted in local time with `fmt`, or None where `localtime`/`strftime` refuse it."""
+    if _timestamp(value) is None or (isinstance(value, float) and not math.isfinite(value)):
+        return None
+    try:
+        return time.strftime(fmt, time.localtime(value))
     except (OverflowError, OSError, ValueError):
         return None
 
@@ -2006,7 +2024,7 @@ def back_at(cfg, name, prov, now=None):
         full = [m for m in spent if _seen(m) >= 100]
         spent = [] if any(not _past(m, parked or now) for m in full) else [m for m in spent if m not in full]
     ends = [*(m.get("held_until", m.get("resets_at")) for m in spent), parked]
-    return max((end for raw in ends if (end := _clock_time(raw)) is not None and end > now), default=None)
+    return max((t for raw in ends if (t := _timestamp(raw)) is not None and t > now), default=None)
 
 
 def model_exhausted(cfg, name, providers, *, reading=None):
@@ -2033,9 +2051,9 @@ def model_exhausted(cfg, name, providers, *, reading=None):
         logins = _logins(_on_disk(cfg), provider, _record(providers.get(provider)))
         if len(logins) > 1:
             until = min((t for login in logins.values() if (t := back_at(cfg, name, login, now)) is not None),
-                        default=until)
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
-        return True, f"{provider} ran dry; nothing is picked on it until {when}"
+                        default=None)
+        when = _format_clock(until)
+        return True, f"{provider} ran dry; nothing is picked on it" + (f" until {when}" if when else "")
     spent = [m for m in meters if m["used"] >= 100]
     full = [m for m in spent if _seen(m) >= 100]
     if not spent or full and credits_left(prov):
