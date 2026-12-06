@@ -2458,6 +2458,13 @@ def screen_state(harness, pane):
     return (rule["state"], rule["id"], evidence) if rule else (None, "", "")
 
 
+def _rule_key(harness, rule):
+    """Stable identity of one screen rule of `harness`, shared by `classify` and `dismiss`."""
+    return hashlib.sha256(json.dumps([harness, {
+        k: [v.pattern, v.flags] if isinstance(v, re.Pattern) else v for k, v in rule.items()
+    }], sort_keys=True).encode()).hexdigest()[:16]
+
+
 def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     """What that live seat is doing, since when, and what decided it.  A pure function.
 
@@ -2504,9 +2511,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
         # not rewritten on every draw.
         state, source, why, evidence, began = "at_prompt", "", "none", \
             "no hook fact and no screen rule matched", None
-    rule_key = (hashlib.sha256(json.dumps([harness, {
-        k: [v.pattern, v.flags] if isinstance(v, re.Pattern) else v for k, v in matched.items()
-    }], sort_keys=True).encode()).hexdigest()[:16] if source == "screen" else None)
+    rule_key = _rule_key(harness, matched) if source == "screen" else None
     if source and began is None:
         same = (previous.get("state") == state
                 and (not answerable or (rule_key is not None
@@ -2590,6 +2595,13 @@ def _seat_put(name, data, fields):
     tmp.write_text(json.dumps(data) + "\n")
     tmp.replace(path)
     return data
+
+
+def _mark_stood(name, found, sent):
+    """Record that a pass's key left this reading standing (`stood = [rule_key, began]`)."""
+    key, began = found.get("rule_key"), _stamp(found.get("began"))
+    if sent and found.get("authority") == "screen" and key in sent and began is not None:
+        seat_write(name, stood=[key, began])
 
 
 def wait_mark(name, wait, **marks):
@@ -3140,9 +3152,12 @@ def announce_state(session, cfg=None, look=False, **facts):
     name = session["name"]
     on_look = facts.pop("on_look", None)
     looked = facts.pop("looked", False)
+    dismissed = facts.pop("dismissed", None)
     with announcing(name):
         if look:
             facts["harness"], facts["live"] = look_at(session, cfg=cfg, **({"saw": on_look} if on_look is not None else {}))
+            if dismissed:
+                _mark_stood(name, facts["live"], dismissed)
             follow_model(config.load() if cfg is None else cfg, name)
         previous = seat_read(name)
         if facts.get("live") is None:
@@ -3282,14 +3297,14 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     # tick; asked on 4 Dec 2026 whether to keep asking the tick (measured: a seat reopened on its
     # second login 1.4 s after the event), the owner: "Keep as built".  A manifest somebody is in
     # the middle of writing has no rule, as `live_state` reads it.
-    asked = False
+    dismissed = set()
     with suppress(config.Error):
         if (any(rule["answer"] for rule in screen(harness)["rules"])
-                and orch.launch_pane(name, orch.seat_socket(session)) in (None, pane)
-                and dismiss(dict(session, pane=pane), harness)):
-            seat_pass.ask(name)
-            start_tick()
-            asked = True
+                and orch.launch_pane(name, orch.seat_socket(session)) in (None, pane)):
+            dismissed = dismiss(dict(session, pane=pane), harness)
+            if dismissed:
+                seat_pass.ask(name)
+                start_tick()
     # A harness whose manifest marks no `failed` event ends a refused turn with no hook, so the
     # look when its screen rests would otherwise wait for the next tick (up to three minutes).
     # Measured on a 0.172.0 harness, 30 Nov 2026 (loopback server answering 429, every hook name
@@ -3337,8 +3352,8 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
                 handled_at is not None and prompted_at(name) > max(handled_at, 0))
 
     answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
-                            on_look=check_refusal if harness and not failed and not asked else None,
-                            looked=True)
+                            on_look=check_refusal if harness and not failed and not dismissed else None,
+                            looked=True, dismissed=dismissed)
     if ask_pass:
         seat_pass.ask(name)
         start_tick()
@@ -3684,21 +3699,21 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         waiting = None
     if harness and not gone and found.get("state") == "asking":
         # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
-        # `working` while less than `ANSWER_WAIT` has passed since `began` (legacy seats get no
-        # key and stay `needs you`): past that ceiling any menu still standing is the owner's.
-        # Measured: on a 1.0.92 harness, 30 Nov 2026, in a sealed box with no tick, the
-        # free-limit card read `needs you` at P+0.76 s and ak's key went at P+0.83 s; on a
-        # 2.1.329 harness, 22 Nov 2026, a limit menu drawn after another event's fact read
-        # `needs you` until the tick's pass, three minutes at most.  The owner, 19 Nov 2026:
-        # "seems like a bug in ak, where this shows needs you even through its just asking what
-        # I want to do. Should always pick stop and wait for limit to reset"; of every harness,
-        # 26 Nov 2026: "All should work the same way with ak."  No failure record is kept: one
-        # written by `dismiss` (4 Dec 2026) left paths that kept it stale or erased it (a capture
-        # timing out at the deadline, a menu redrawn in place of another, an older read clearing
-        # a newer record); the reading and the clock alone decide.
-        began = _stamp(found.get("began"))
+        # `working` while less than `ANSWER_WAIT` has passed since `began` and no pass's key left
+        # this reading standing (`stood == [rule_key, began]`; legacy seats get no key and stay
+        # `needs you`).  The owner, 19 Nov 2026: "seems like a bug in ak, where this shows needs
+        # you even through its just asking what I want to do. Should always pick stop and wait
+        # for limit to reset"; 26 Nov 2026: "All should work the same way with ak."; 6 Dec 2026,
+        # on a pass that comes late: "Keep trying for exact".  Not chosen: `dismiss` writing a
+        # record of its own (4 Dec 2026) or its own reads deciding what stood (6 Dec 2026) -- a
+        # capture timing out at the deadline, an older read clearing a newer record; the mark in
+        # the classifier's reading (6 Dec 2026) -- an unlocked typing preflight overwrote it;
+        # `word` and `word_from` deciding (6 Dec 2026) -- a login's `needs you` passed to an
+        # untried menu, and telling readings apart grew a pane id in every reading.
+        began, key = _stamp(found.get("began")), found.get("rule_key")
+        stood = key is not None and began is not None and marks.get("stood") == [key, began]
         if (found.get("answerable") and not session.get("legacy")
-                and began is not None and at - began < ANSWER_WAIT):
+                and began is not None and not stood and at - began < ANSWER_WAIT):
             return {"word": "working", "reason": "closing a menu ak answers itself",
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())
@@ -6468,11 +6483,11 @@ def dismiss(session, harness):
     DISMISS_WAIT at most, wait for one tmux gave, not blank, to find no such rule, answering any
     other such rule drawn in its place the same way (each rule at most once a call, restarting
     the wait).  Never on a closed seat, whose pane still shows what its harness drew last, nor
-    on a legacy one: ak types nothing on the owner's own server.  Return whether a rule's key
-    was sent."""
+    on a legacy one: ak types nothing on the owner's own server.  Return the `rule_key` of each
+    rule tmux took a key for (empty when none was sent)."""
     if (not any(rule["answer"] for rule in screen(harness)["rules"]) or session.get("legacy")
             or any(session.get(key) for key in orch.CLOSED)):
-        return False
+        return set()
 
     def drawn(timeout=None):
         # whether tmux gave a screen, not blank, and the rule with an `answer` it reads as
@@ -6484,11 +6499,11 @@ def dismiss(session, harness):
 
     seen = drawn()[1]
     if seen is None:
-        return False
+        return set()
     session = pinned(session)
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
-        return False      # unpinned, `=name:` is whichever pane the owner selects next
-    sent = []
+        return set()      # unpinned, `=name:` is whichever pane the owner selects next
+    sent, took = [], set()
 
     def send(rule, deadline=None):
         def left():
@@ -6510,12 +6525,15 @@ def dismiss(session, harness):
             return False
         # Record before invoking tmux: a killed or timed-out client can still have queued the key.
         sent.append(rule)
-        return not orch.tmux_out("send-keys", "-t", _pane(session), rule["answer"],
-                                 socket=orch.seat_socket(session), timeout=budget)[0]
+        if orch.tmux_out("send-keys", "-t", _pane(session), rule["answer"],
+                         socket=orch.seat_socket(session), timeout=budget)[0]:
+            return False
+        took.add(_rule_key(harness, rule))
+        return True
 
     with notify.session_lock(session["name"]):
         if not send(seen):
-            return False
+            return set()
         # A dismissed dialog can draw another answerable rule in its place: a 0.172.0 harness
         # refused at a workspace spend cap draws `Request increase?`, then `Approaching rate
         # limits` (`asking.limit`) on its Escape.  Measured on 2ddb06785, 1 Dec 2026 (real
@@ -6539,7 +6557,7 @@ def dismiss(session, harness):
                     continue
             if (wait := deadline - time.monotonic()) > 0:
                 time.sleep(min(SENT_POLL, wait))
-        return True
+        return took
 
 
 def settle_account(cfg, session, log, records=None):
@@ -6769,6 +6787,7 @@ def health(cfg, state, dry_run, log, names=None):
         try:
             if name in sync_seen(state, load_state()):
                 continue
+            dismissed = set()
             if not dry_run:
                 try:
                     orch.bind_pane(session)
@@ -6779,7 +6798,7 @@ def health(cfg, state, dry_run, log, names=None):
                     sync_title(session, log)
                 except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                     log(f"WARN {name}: title update did not finish: {exc}")
-                dismiss(session, harness)
+                dismissed = dismiss(session, harness)
             # captured, read and written down under the lock every publisher takes, so a look
             # the seat's own hook makes meanwhile lands wholly before this one or after it
             with nullcontext() if dry_run else announcing(name):
@@ -6797,6 +6816,7 @@ def health(cfg, state, dry_run, log, names=None):
                 live = ({} if blank or dry_run or session.get("exited")
                         else live_state(session, harness, pane=pane, cfg=cfg))
                 if live:
+                    _mark_stood(name, live, dismissed)
                     follow_model(cfg, name, asked)
                     harness, provider = seat_model(cfg, name)   # a harness can span providers
                 ask_kept_back(name, harness, live)
