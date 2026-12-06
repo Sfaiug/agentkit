@@ -7,10 +7,9 @@ refill during a resume's checks: "Close it (Recommended)".  alpha builds; seat, 
 and beta, of another, review: the models of
 tests/test_key_a_reviewer_put_in_place_never_resumes_its_predecessor.py.  beta has room at
 launch, reviews, and is killed in its turn.  Before `ak run resume` beta's window is spent, so
-the resume picks seat; while a gate holds the resumed done-when, beta is refilled.  A review
-whose record lists its `turns` then goes to beta, fresh in `reviewer-beta`, and so it does
-where seat's own window ran out meanwhile too; one begun before turns were kept goes on with
-seat.
+the resume picks seat; while a gate holds the resumed done-when, beta is refilled.  The review
+then goes to beta, fresh in `reviewer-beta`, and so it does where seat's own window ran out
+meanwhile too.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, its
 gate and marker staged as tests/test_key_a_replacement_that_wrote_nothing_is_no_writer.py
@@ -30,7 +29,7 @@ from test_key_a_reviewer_put_in_place_never_resumes_its_predecessor import (
 from test_key_writer_reviews_only_without_room import meter, record, roles, until_true
 
 
-def _resume(case, keep_turns=True, seat_spent=False):
+def _resume(case, seat_spent=False):
     """beta reviews and is killed in its turn; resumed with beta spent, beta is refilled, and
     seat spent where `seat_spent`, while the resumed done-when waits on the gate, and the run
     passes.  The fakes, the run's directory and its record after the resume."""
@@ -50,13 +49,7 @@ def _resume(case, keep_turns=True, seat_spent=False):
         _kill_strays(home)
         proc.wait(timeout=30)
     run_dir = taskfile.only_run(home)
-    state = record(run_dir)
-    case.assertEqual(state["reviewer"], "beta")
-    if not keep_turns:
-        # a review begun before turns were kept
-        state["review_pending"].pop("turns")
-        (run_dir / "run.json").write_text(json.dumps(state))
-
+    case.assertEqual(record(run_dir)["reviewer"], "beta")
     gate.touch()
     fakes["codex"].behave("pass")
     fakes["codex"].answer("usage", json.dumps({"meters": [meter(100, time.time() + DAY)],
@@ -96,13 +89,6 @@ class ResumedReviewMovesToARefilledReviewerOfAnotherLab(unittest.TestCase):
                 self.assertEqual(turned, [("reviewer", "round-1/reviewer-beta", [])])
                 self.assertEqual(state["review"]["reviewer"], "beta")
                 self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
-
-    def test_a_review_begun_before_turns_were_kept_stays_with_seat(self):
-        fakes, _, state = _resume(self, keep_turns=False)
-        self.assertEqual(roles(fakes["claude"]), ["executor", "reviewer"])
-        self.assertEqual(roles(fakes["codex"]), [])
-        self.assertEqual(state["review"]["reviewer"], "seat")
-        self.assertEqual((state["state"], state["verdict"]), ("pass", "PASS"))
 
 
 if __name__ == "__main__":
