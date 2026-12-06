@@ -50,6 +50,12 @@ REMOTE = 45     # seconds for each call that reaches the remote
 # How long a watch reads one lease unchanged, by the younger of its clocks, before it sends a
 # standby's swap or a home's removal: twice `pause.STALE`, so the machine whose lease it is has
 # stood still a while by then.  A number, as `pause` imports this module.
+# The owner, 6 Dec 2026, asked whether to keep these twenty minutes or take over after about
+# ten, having picked "Take over by itself" on 29 Oct 2026: "Keep 20 minutes".  They are the time
+# a home that restarts or updates is allowed to recover in, by the watch's count (`watch`), and
+# no promise that it does: its next turn's swap or what the watch sends, whichever the remote
+# takes first, says whether it still holds the lease.  And a home need not freeze
+# (`pause.STALE`) over a remote that is away for five.
 STILL = 20 * 60
 VALUE = rb"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})"
 # One address, of printable bytes without a space, that is no option: the one string git
