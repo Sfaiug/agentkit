@@ -139,17 +139,18 @@ def main(screen_path, typed_path, composer="❯", asks=None, editor=False):
         # a resize redraws, as a harness does: tmux drops the rows under a cursor when a pane
         # shrinks, and this cursor sits on the composer's
         stat = screen_path.stat()
-        now = (stat.st_ino, stat.st_mtime_ns)
+        now = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
         shape = os.get_terminal_size(0)
         if now != stamp_seen or got or shape != size:
             if card is None:
                 with screen_path.open("rb") as shown:
-                    # Record the opened file's own identity so a concurrent swap never leaves a
-                    # duplicate redraw pending; read size after opening so a resize propagated
-                    # before the swap lands on this same frame.
+                    # Record the opened file's own identity and byte count so a concurrent swap
+                    # never leaves a duplicate redraw pending and an in-place rewrite caught
+                    # after truncation redraws once its bytes land; read size after opening so a
+                    # resize propagated before the swap lands on this same frame.
                     opened = os.fstat(shown.fileno())
-                    stamp_seen = (opened.st_ino, opened.st_mtime_ns)
                     screen = shown.read()
+                    stamp_seen = (opened.st_ino, opened.st_mtime_ns, len(screen))
             else:
                 stamp_seen = now
                 screen = card.encode()

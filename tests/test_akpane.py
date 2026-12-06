@@ -31,11 +31,14 @@ class Pane(unittest.TestCase):
 
     def show(self, screen, start=False):
         """The pane's next frame, once its title says it is drawn behind every key typed."""
-        self.screen.write_text(screen, encoding="utf-8")
+        swap = self.screen.with_suffix(".swap")
+        swap.write_text(screen, encoding="utf-8")
+        swap.replace(self.screen)
         if start:
             done = self.home.tmux("new-session", "-d", "-x", "20", "-y", "5", "-P", "-F",
                                   "#{pane_id}", shlex.join([sys.executable, str(PANE),
                                                             str(self.screen), str(self.typed)]))
+            self.assertEqual(done.code, 0, done.err)
             self.pane = done.out.strip()
         until(lambda: self.title() == stamp(screen.encode(), self.count()), "the frame drawn")
         return self.home.tmux("capture-pane", "-p", "-t", self.pane).out
@@ -50,8 +53,9 @@ class Pane(unittest.TestCase):
         """Keys reaching the pane in a read of their own: each is sent once the last landed."""
         for key in keys:
             before = self.count()
+            want = before + (len(key.encode("utf-8")) if literal else 1)
             self.home.tmux("send-keys", "-t", self.pane, *(["-l"] if literal else []), key)
-            until(lambda: self.count() > before, f"the pane read {key!r}")
+            until(lambda: self.count() >= want, f"the pane read {key!r}")
 
     def lines(self, count):
         """The lines entered once there are `count` of them."""
@@ -67,6 +71,7 @@ class Pane(unittest.TestCase):
         self.home.tmux("set-buffer", "-b", "clip", "first\n\tsecond")
         self.home.tmux("paste-buffer", "-p", "-b", "clip", "-t", self.pane)
         self.keys("Enter")
+        self.lines(1)
         # split inside a mark, and right after its Esc
         self.keys("\x1b[20", "0~ship\x1b[201~\r", literal=True)
         self.keys("\x1b", "[200~it\x1b[201~\r", literal=True)
