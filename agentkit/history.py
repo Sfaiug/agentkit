@@ -1802,13 +1802,27 @@ def findings(since, until):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
-                return [dict(row) for row in connection.execute(
-                    "SELECT f.*, runs.*, EXISTS (SELECT 1 FROM findings earlier "
-                    "WHERE earlier.run_id=f.run_id AND earlier.path=f.path AND earlier.proof=f.proof "
-                    "AND earlier.kind='finding' AND earlier.round<f.round) AS raised_again "
-                    "FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? AND "
-                    "(f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
+                connection.execute("BEGIN")     # both reads see one state of the table
+                rows = [dict(row) for row in connection.execute(
+                    "SELECT f.*, runs.* FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? "
+                    "AND (f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
                     f"AND {REAL_WORK}", (until, since))]
+                # The first blocking round to raise each row's path and proof in its run: one
+                # pass over the table for all of them, where asking of each row apart was a pass
+                # a row, minutes on a home with months of findings.
+                asked = {(row["run_id"], row["path"], row["proof"]) for row in rows}
+                first = {}
+                for *key, round_ in asked and connection.execute(
+                        "SELECT run_id, path, proof, round FROM findings WHERE kind='finding' AND "
+                        "path IS NOT NULL AND proof IS NOT NULL AND round IS NOT NULL"):
+                    key = tuple(key)
+                    if key in asked and round_ < first.get(key, round_ + 1):
+                        first[key] = round_
+                for row in rows:
+                    earlier = first.get((row["run_id"], row["path"], row["proof"]))
+                    row["raised_again"] = int(
+                        None not in (earlier, row["round"]) and earlier < row["round"])
+                return rows
             finally:
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
