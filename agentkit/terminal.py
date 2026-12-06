@@ -291,7 +291,9 @@ class _Screen:
 
 def _painted(text):
     """`text` on the background of the theme in force, none where the look reads (`LOOK`) but in
-    a popup, which paints the one it was handed, in its text where it sets no colour (`_Screen`)."""
+    a popup, which paints the one it was handed, in its text where it sets no colour (`_Screen`).
+    A terminal that never said its colour is painted, so the text reads whatever that colour is:
+    the owner, 6 Dec 2026, "Keep painting" over sitting on it with a guessed theme."""
     back = "49" if LOOK and not _POPUP else ink(colour("background"), "48")
     fore = ink(colour("text"), "38")
     again = {"": f"0;{back};{fore}", "0": f"0;{back};{fore}", "39": fore, "49": back}
@@ -1224,6 +1226,11 @@ def follow(ask=False):
     cleared so that draw is whole, and True is returned so nothing on it is news.  A popup over
     a seat neither applies nor asks, and a terminal that did not answer the start is asked
     nothing more.
+
+    Only the ak screen and `c` ask; any other page takes the colour once it is left for one.
+    The owner, 6 Dec 2026, dropped every page asking ("as you recommend"): asked from a page,
+    an answer either reaches the program a key there opens or, waited for, takes the keys
+    typed meanwhile from it -- two attempts found no third way.
     """
     global THEME, _BACKGROUND, LOOK, _NOTED, _UP, _ASKED_AT
     if _POPUP:

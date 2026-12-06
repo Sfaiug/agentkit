@@ -215,6 +215,16 @@ class AnOpenMenuFollowsItsTerminal(unittest.TestCase):
                 self.assertEqual(pty_menu.buf.count(QUERY), 1)
                 self.assertEqual((home.path / KEPT).read_text().strip(), "dark 000000")
 
+    def test_a_pty_that_never_answers_is_painted_in_its_theme(self):
+        """The owner (6 Dec 2026), of a terminal that never says its colour: "Keep painting" --
+        the black theme's background under the screen, so its text reads whatever that is."""
+        with Home() as home:
+            Seat(home, "acme")
+            with PtyMenu(home) as pty_menu:
+                pty_menu.read_until(lambda buf: START_QUERY in buf)
+                draws = whole_draws(pty_menu.wait_shade(BLACK_ACCENT))
+                self.assertIn(b"48;2;0;0;0", draws[-1])
+
 
 if __name__ == "__main__":
     unittest.main()
