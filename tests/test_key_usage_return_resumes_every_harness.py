@@ -183,6 +183,59 @@ class UsageReturnResumesEveryHarness(unittest.TestCase):
             self.assertIn("Fix the login redirect", seat.capture())
             self.assertEqual(seat.typed(), "")
 
+    def test_usage_return_reads_the_tracked_harness_pane_with_another_window_selected(self):
+        with Home() as home:
+            akconfig.write(home, ["grok", "spark", "opus"])
+            fakes = fakeadapter.install(home, grokbuild="pass", muse="pass", claude="pass")
+            now = time.time()
+            owned = parked(home, "grokbuild", now)
+            resume_pane(home, owned, "grokbuild", fakes["grokbuild"])
+            in_place = Seat(home, "fix-api-unowned", model="spark", screen="muse-prompt-pane.txt",
+                            asks={"continue": "muse-working-pane.txt"})
+            usage_wait(home, in_place, "muse", now, continuing=True)
+            drafted = parked(home, "claude", now)
+            drafted.show("claude-draft-pane.txt")
+            # Select another window on each seat: shell windows on the empty seats, and an empty
+            # prompt window on the drafted seat so reading the selected window would get it wrong.
+            for seat, cmd, wait_for in (
+                (owned, "sleep 120", None),
+                (in_place, "sleep 120", None),
+                (drafted, shlex.join([sys.executable, str(PANE),
+                                      str(FIXTURES / "claude-prompt-pane.txt"),
+                                      str(home.root / "other-typed")]), "❯"),
+            ):
+                other = home.tmux("new-window", "-t", f"={seat.name}:", "-P", "-F", "#{pane_id}", cmd)
+                self.assertEqual(other.code, 0, other.err)
+                other_pane = other.out.strip()
+                self.assertNotEqual(other_pane, seat.pane)
+                if wait_for:
+                    deadline = time.monotonic() + 30
+                    while wait_for not in home.tmux("capture-pane", "-p", "-t", other_pane).out:
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.05)
+
+            tick = refill(home, fakes, now)
+            self.assertEqual(tick.code, 0, tick.out + tick.err)
+
+            owned_state = json.loads((home.path / f".agentkit/state/seat-{owned.name}.json").read_text())
+            self.assertIsNone(owned_state["usage_wait"], owned_state)
+            self.assertEqual(owned_state["word"], "working")
+            launch, = fakes["grokbuild"].calls("interactive")
+            self.assertIn(owned.record["conversation"], launch["argv"])
+            self.assertEqual(launch["env"]["AGENTKIT_FIRST_PROMPT"], ACCOUNT_LINE)
+
+            in_place_state = json.loads((home.path / f".agentkit/state/seat-{in_place.name}.json").read_text())
+            self.assertIsNone(in_place_state["usage_wait"], in_place_state)
+            self.assertEqual(in_place_state["word"], "working")
+            self.assertEqual(in_place.lines(), ["continue"])
+            self.assertIn("Thinking", in_place.capture())
+
+            drafted_state = json.loads((home.path / f".agentkit/state/seat-{drafted.name}.json").read_text())
+            self.assertTrue((drafted_state["usage_wait"] or {}).get("field_deferred"), drafted_state)
+            self.assertIn("empty the input field", drafted_state["usage_wait"]["reason"])
+            self.assertEqual(fakes["claude"].calls("interactive"), [])
+            self.assertIn("Fix the login redirect", drafted.capture())
+
 
 if __name__ == "__main__":
     unittest.main()
