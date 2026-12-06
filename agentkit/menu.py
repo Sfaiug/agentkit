@@ -520,8 +520,9 @@ class Live:
             last[:], self.seen, self.looking = primed, None, True
             switches_handed(primed[1])
         else:
-            began, self.seen = CLOCK(), self.recorded()
+            began, now = CLOCK(), self.recorded()
             self.read(look=True, began=began)
+            self.seen = now
         if self.watcher is None:
             self.watcher = threading.Thread(target=self._watch, daemon=True)
             self.watcher.start()
@@ -600,19 +601,14 @@ class Live:
         everything read again and one draw asked for.  Whether it asked."""
         began, now = CLOCK(), self.recorded()
         self.configure()
-        # A feature list falling due is news once (`recorded`).  Left unasked by a read that raised,
-        # it is news to no later round: on a home where nothing is happening, its project's count
-        # of hidden features waits for the read `loop` asks for as its wait ends on the clock.
-        # Reading on a clock instead was tried twice (4 Dec 2026): each try failed review on what
-        # a read that raises must leave right.
         if now == self.seen and not self.asked.is_set():
             return False
         self.asked.clear()
         look = self.looking
         if look:
             self.looking = False     # a look asked for since is this one: it starts after
-        self.seen = now
         self.read(look, began=began)
+        self.seen = now              # only once the read lands, so one that raises tries again
         self._wake()
         return True
 
