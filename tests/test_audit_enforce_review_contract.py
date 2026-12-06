@@ -398,15 +398,6 @@ sys.exit(row["code"])
         self.assertEqual(run.review(lp, "saved work", True, "passed"), "PASS")
         self.assertEqual([r["model"] for r in self.calls()[count + 1:]], ["astra", "spark"])
 
-    def test_a_saved_same_lab_pair_keeps_a_review_one_of_whose_turns_ran(self):
-        directory, state = self.legacy("fable")
-        # `since`, written as the review was entered: what fable handed in stays with fable
-        state["review_pending"] = {"round": 1, "summary": "saved work", "since": ""}
-        lp = self.loop_for(directory, state)
-        count = len(self.calls())
-        self.assertEqual(run.review(lp, "saved work", True, "passed"), "PASS")
-        self.assertEqual([r["model"] for r in self.calls()[count:]], ["fable"])
-
     def test_done_when_failure_still_overrides_successful_review(self):
         directory, state = self.legacy()
         lp = self.loop_for(directory, state)

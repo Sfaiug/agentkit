@@ -1268,12 +1268,21 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         or lp.state.get("verdict") is not None or lp.state.get("review") is not None)
     since = pending["since"] if continuing_pending else str(
         turns.review_turn(rd, lp.review_sid) or "")
-    # the reviewer turns this review took from `free_dir`, kept as `since` is: each turn of it
-    # starts from the newest hand-in file among them, whatever its session.  A record holding
-    # `since` without them was begun before they were kept, and goes on as it began.
-    review_turns = pending.get("turns") if continuing_pending else []
     prior = (sorted(p.name for p in turns._prefixed_dirs(rd, "reviewer")) if fresh_review
              else list(pending.get("prior") or ()) if continuing_pending else [])
+    # the reviewer turns this review took from `free_dir`, kept as `since` is: each turn of it
+    # starts from the newest hand-in file among them, whatever its session
+    review_turns = pending.get("turns") if continuing_pending else []
+    if review_turns is None:
+        # A record holding `since` without them was begun before they were kept.  It is given
+        # the one turn a resume read for it then: the latest of the round's newest reviewer
+        # attempt, read before any pick names another directory, unless that is the turn
+        # `since` names, an earlier review's.  Where an earlier review of this round ran on
+        # another session, `since` cannot tell its turns from this one's: the newest reads as
+        # this one's.
+        newest = turns.open_review(rd, skip=prior)[0]
+        last = newest and turns.latest_turn(rd, newest)
+        review_turns = [last.name] if last and str(last) != since else []
     saved_commit = pending.get("reviewed_commit") if continuing_pending else None
     # the commit the last review judged (`delta_from`, written by every review) and its findings,
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
@@ -1286,8 +1295,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     handed = this_round and pending.get("handed", False)
     lp.state.update(verdict=None, review=None,
                     review_pending={"round": lp.rnd, "summary": summary, "since": since,
-                                    "earlier": earlier, "failed": failed,
-                                    **({"turns": review_turns} if review_turns is not None else {}),
+                                    "earlier": earlier, "failed": failed, "turns": review_turns,
                                     **({"prior": prior} if prior else {}),
                                     **({"reviewed_commit": saved_commit} if saved_commit else {}),
                                     **({"handed": True} if handed else {}),
@@ -1469,16 +1477,15 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             name = replace_reviewer(offered[0])
 
     writers = staffing.review_writers(lp.state)
-    if (review_turns is not None and not named
-            and any(staffing.pair_tier(lp.cfg, wrote, lp.reviewer) for wrote in writers)):
+    if not named and any(staffing.pair_tier(lp.cfg, wrote, lp.reviewer) for wrote in writers):
         # A review begins, and is entered again, as a fallback picks: one of a writer's lab
         # gives way while a marked reviewer of another can run here with usage left.  One
         # entered again loses nothing it handed in: its `turns` hand their records to whichever
         # reviewer takes its next turn, and one put in place starts a conversation of its own.
         # So a reviewer of another lab that got usage back during the checks its resume ran
         # after its pick (`resume_models`) takes it, as the owner chose on 4 Dec 2026 ("Close
-        # it (Recommended)").  One whose record holds `since` without `turns` goes on as it
-        # began.
+        # it (Recommended)"), and one whose record was begun before `turns` were kept, given
+        # them as it is entered, does too, as the owner chose on 6 Dec 2026 ("Close them too").
         # Only a reviewer of a writer's lab is left out beside them, so only then are the
         # meters read.  The pick beside them names one of another lab first wherever one has
         # room (`ready_order`), and that one takes the review whether its reviewer has room or
@@ -1519,7 +1526,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         return out_name
     # Earlier finding replays have finished cleaning the run's scope before this check starts.
     proof = start_check() if start_check else None
-    ask = None      # where the answer that gave no verdict is, for the call asking once more
+    ask = False     # whether the answer just read gave no verdict: the next call asks once more
     # The open attempt is read once, before free_dir creates the next directory: a reviewer
     # just put in place, a fallback in this loop, or any turn predating this review (`prior`
     # or `since`) is never a host-ended turn of this review.
@@ -1534,30 +1541,25 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         exec_provider, review_provider = transitions.review_providers(lp.cfg, lp.executor, lp.reviewer)
         out = turns.free_dir(lp, name)
         body = rbody if lp.review_sid else rbody_whole
-        asked_body, note, resume = body, None, {}
+        asked_body, note = body, None
+        # a conversation that cannot resume after all starts fresh on the whole change
+        resume = {"fresh_body": rbody_whole, "carry_records": True,
+                  "previous": turns.latest_hand_in(rd, review_turns)}
         if ask:
-            asked_body, resume, ask = turns.NO_VERDICT_ASK, {"fresh_body": rbody_whole, "previous": ask}, None
+            asked_body, ask = turns.NO_VERDICT_ASK, False
         elif turn_kind == "resume":
             asked_body = turns.host_ended_prompt(lp.state)
             lp.review_sid = turn_sid
             note = {"at": time.time(), "role": "reviewer", "restarted": False}
             lp.state["resume_notice"] = note
-            resume = {"fresh_body": rbody_whole, "resume_note": note, "previous": latest}
+            resume["resume_note"] = note
         elif turn_kind == "fresh":
             asked_body = rbody_whole
             lp.review_sid = None
             note = {"at": time.time(), "role": "reviewer", "restarted": True}
             lp.state["resume_notice"] = note
-        else:
-            # a conversation that cannot resume after all starts fresh on the whole change
-            prior_turn = turns.review_turn(rd, lp.review_sid, since)
-            if prior_turn is not None and prior_turn.name in prior_set:
-                prior_turn = None
-            resume = {"previous": prior_turn, "fresh_body": rbody_whole}
-        if review_turns is not None:
-            resume.update(previous=turns.latest_hand_in(rd, review_turns), carry_records=True)
-            review_turns.append(str(out.relative_to(rd)))
-            lp.save()
+        review_turns.append(str(out.relative_to(rd)))
+        lp.save()
         turn_kind, turn_sid = None, None
         why, ending = "died on API/transport errors", turns.Exhausted
         model = lp.reviewer     # a fallback below moves on from it before its tokens are read
@@ -1628,7 +1630,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             name = fall_back("gave no verdict twice", out)
             continue
         lp.log(f"reviewer {lp.reviewer} gave no verdict; asking once more")
-        ask = prompts.written_answer(out, text).parent
+        ask = True
 
     if proof is not None:
         # Join before saving any verdict: a death while waiting must resume the proof too.

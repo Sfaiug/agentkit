@@ -344,20 +344,15 @@ def latest_hand_in(round_dir, names):
     return None
 
 
-def review_turn(round_dir, session, since=""):
-    """The round's latest reviewer turn on `session`, unless it is the one named `since`.
+def review_turn(round_dir, session):
+    """The round's latest reviewer turn on `session`.
 
-    A review is pending until its verdict is saved, not until its reviewer says `done`, and
-    its pending record keeps where its session stood when it began.  Parked before the
-    verdict (a spent window, an expired login, a stop while its proofs replay), it goes on in
-    a conversation that has handed in what it found already: the next turn starts from the
-    records of the latest turn since, or its `done` alone would pass the work.  A turn from
-    before belongs to a review whose verdict is on the record, and hands on nothing.
+    A review beginning on it keeps it as where it began (`roundloop._review`'s `since`): a
+    turn from before belongs to a review whose verdict is on the record, and hands on nothing.
     """
     turns = [path for path in Path(round_dir).glob("reviewer*")
              if session and path.is_dir() and session_of(path) == session]
-    latest = max(turns, key=lambda path: (path.stat().st_mtime_ns, path.name), default=None)
-    return None if latest is None or str(latest) == since else latest
+    return max(turns, key=lambda path: (path.stat().st_mtime_ns, path.name), default=None)
 
 
 def saved_worker_answer(round_dir):
@@ -1009,7 +1004,7 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
     otherwise the same one). The new session id replaces the old.
 
     A call keeps the hand-in records of the call before it on its session (`previous` before
-    the first); with `carry_records`, a listed review's (`roundloop._review`), those of the
+    the first); with `carry_records`, a review's (`roundloop._review`), those of the
     newest earlier call whose hand-in file reads, whatever its session.
 
     A turn killed for emitting no event for `limit` seconds is one of those retries: nothing
