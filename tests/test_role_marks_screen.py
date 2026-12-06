@@ -266,16 +266,21 @@ class RoleMarks(Sandbox):
             self.assertFalse(menu.born_models(born, None))
         self.assertEqual(born["selected"], picked)
 
-    def test_the_new_row_s_models_page_never_asks_the_terminal_its_colour(self):
+    def test_the_new_row_s_models_page_neither_asks_the_terminal_its_colour_nor_takes_it(self):
         born = {"cfg": self.cfg, "providers": {}, "selected": {
             "orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}}
+        white = b"rgb:ffff/ffff/ffff"       # an answer to the ak screen's last question
         with patch.object(terminal, "_POPUP", False), patch.object(terminal, "_ANSWERED", True), \
-                patch.object(terminal, "_ASKED_AT", 0.0), \
+                patch.object(terminal, "_ASKED_AT", 0.0), patch.object(terminal, "_NOTED", white), \
+                patch.object(terminal, "THEME", terminal.BLACK), patch.object(terminal, "LOOK", None), \
+                patch.object(terminal, "_BACKGROUND", ""), patch.object(terminal, "_keep"), \
                 patch.object(terminal.time, "monotonic", return_value=terminal.TICK + 1), \
                 patch.object(terminal.os, "write") as write, \
                 patch.object(terminal, "read_key", side_effect=[terminal.Key("esc")]), \
                 redirect_stdout(Mock(encoding="utf-8")):    # a fileno, so a question reaches os.write
             self.assertFalse(menu.born_models(born, None))
+            # the answer left for the screen it goes back to
+            self.assertEqual((terminal.theme(), terminal._NOTED), (terminal.BLACK, white))
         self.assertNotIn(terminal._OSC11, [call.args[1] for call in write.call_args_list])
 
     def test_a_click_on_a_meter_over_the_new_row_s_models_opens_it_and_starts_nothing(self):
