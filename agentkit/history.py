@@ -204,6 +204,8 @@ CREATE TABLE IF NOT EXISTS findings (
 )
 """
 FINDING_MIGRATIONS = (("inside_fix", "INTEGER"),)
+# `findings` asks of each row whether its run raised it before: by run, never the whole table again.
+FINDINGS_BY_RUN = "CREATE INDEX IF NOT EXISTS findings_by_run ON findings (run_id)"
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
 # rename or reused seat name moves it. NULL with no record, an unknown conversation or an older row.
@@ -345,6 +347,7 @@ def _connect(*, readonly=False):
     connection.execute(CONFLICTS_SCHEMA)
     connection.execute(REVIEWS_SCHEMA)
     connection.execute(FINDINGS_SCHEMA)
+    connection.execute(FINDINGS_BY_RUN)
     connection.execute(OWNER_SCHEMA)
     connection.execute(DONES_SCHEMA)
     connection.execute(DONE_RUNS_SCHEMA)
@@ -1798,6 +1801,11 @@ def findings(since, until):
     was added). Keep their run's change and whether an earlier blocking round raised the same
     path and proof, even before the inclusive range."""
     try:
+        with contextlib.closing(_connect(readonly=True)) as connection:
+            indexed = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'findings_by_run'").fetchone()
+        if not indexed:     # written before FINDINGS_BY_RUN: a writing connection makes it,
+            _write(lambda connection: None)     # where it can; else the read scans as it did
         with _LOCK:
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
