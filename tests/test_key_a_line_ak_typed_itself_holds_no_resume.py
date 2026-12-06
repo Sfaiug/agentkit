@@ -18,8 +18,7 @@ class OwnLineHoldsNoNeedsYou(unittest.TestCase):
     def setup_seat(self, text, *, fallback=False, receipts=(), conv=True):
         now = time.time()
         akconfig.write(self.home, {"grok": {}, "acme-fallback": "grokbuild"} if fallback else [MODELS["grokbuild"]])
-        adapter = fakeadapter.install(self.home, grokbuild="pass")["grokbuild"]
-        seat = parked(self.home, "grokbuild", now)
+        adapter, seat = fakeadapter.install(self.home, grokbuild="pass")["grokbuild"], parked(self.home, "grokbuild", now)
         prompt, extra = seat.screen, {**({"continue_with": {"orchestrator": ["acme-fallback"]}} if fallback else {}), **({} if conv else {"conversation": None, "id_source": None})}
         if extra:
             self.home.write(f".agentkit/state/session-{seat.name}.json", {**seat.record, **extra})
@@ -33,8 +32,7 @@ class OwnLineHoldsNoNeedsYou(unittest.TestCase):
         return seat, adapter, Hooks(self.home, "grokbuild"), prompt, now
 
     def published(self, seat, word):
-        state = json.loads((self.home.path / f".agentkit/state/seat-{seat.name}.json").read_text())
-        bar = self.home.tmux("show-options", "-qv", "-t", f"={seat.name}:", "@ak_top")
+        state, bar = json.loads((self.home.path / f".agentkit/state/seat-{seat.name}.json").read_text()), self.home.tmux("show-options", "-qv", "-t", f"={seat.name}:", "@ak_top")
         self.assertTrue(state["word"] == word and word in bar.out and ("needs you" in bar.out) == (word == "needs you"), (state, bar.out))
         return state["usage_wait"]
 
@@ -56,15 +54,16 @@ class OwnLineHoldsNoNeedsYou(unittest.TestCase):
             wait = self.check_held(seat, adapter, before, "out of usage", hooks)
             self.assertTrue("until" in wait and not wait.get("field_deferred"), wait)
             for main_spent in (False, True):
+                if main_spent:
+                    self.assertEqual(self.home.tmux("new-window", "-t", f"={seat.name}:", "sleep 120").code, 0)
                 self.stage_usage(adapter, now, main_spent=main_spent)
-                tick = self.home.tick()
-                self.assertEqual(tick.code, 0, tick.out + tick.err)
+                self.assertEqual((tick := self.home.tick()).code, 0, tick.out + tick.err)
                 self.assertEqual(json.loads((self.home.path / f".agentkit/state/session-{seat.name}.json").read_text())["orchestrator"], "grok")
                 self.check_held(seat, adapter, before, "out of usage", typed=None)
+            self.assertEqual(self.home.tmux("kill-window", "-t", f"={seat.name}:").code, 0)
             self.stage_usage(adapter, now)
             seat.show(prompt)
-            tick = self.home.tick()
-            self.assertEqual(tick.code, 0, tick.out + tick.err)
+            self.assertEqual((tick := self.home.tick()).code, 0, tick.out + tick.err)
             self.assertIsNone(self.published(seat, "working"))
             launch, = adapter.calls("interactive")
             self.assertTrue(seat.record["conversation"] in launch["argv"] and launch["env"]["AGENTKIT_FIRST_PROMPT"] == ACCOUNT_LINE, launch)
@@ -81,7 +80,6 @@ class OwnLineHoldsNoNeedsYou(unittest.TestCase):
                 seat, adapter, hooks, _, _ = self.setup_seat(text, receipts=receipts, conv=conv)
                 wait = self.check_held(seat, adapter, seat.capture(), "needs you", hooks)
                 self.assertTrue("until" not in wait and wait["field_deferred"] and "usage is back" in wait["reason"] and "empty the input field" in wait["reason"], wait)
-
 
 if __name__ == "__main__":
     unittest.main()

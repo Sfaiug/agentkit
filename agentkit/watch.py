@@ -6680,7 +6680,10 @@ def continue_with(cfg, name, waiting, log):
                 or (_stamp(record.get("auto_moved_at")) or 0) > time.time() - usage.DRY_FOR):
             return False
         provider, harness = config.model(cfg, left)["provider"], config.model(cfg, left)["harness"]
-        if waiting and (seat := orch.find(name)) and _held_own_line(name, harness, seat, cfg, mark=seat_read(name).get("midturn"), owner=False):
+        def holding_own(seat, conf, mark):
+            pane = seat and orch.launch_pane(name, orch.seat_socket(seat))
+            return bool(waiting and pane and _held_own_line(name, harness, dict(seat, pane=pane), conf, mark=mark, owner=False))
+        if holding_own(orch.find(name), cfg, seat_read(name).get("midturn")):
             return False
         prov = usage.collect(cfg).get(provider) or {}
     except (config.Error, OSError):
@@ -6710,7 +6713,7 @@ def continue_with(cfg, name, waiting, log):
             if ((live := seat_read(name)).get("usage_wait") != waiting or seat_stopped_at(name)
                     or seat_closed_by_owner(name)
                     or not seat or any(seat.get(key) for key in orch.CLOSED)
-                    or waiting and _held_own_line(name, harness, seat, saved, mark=live.get("midturn"), owner=False)
+                    or holding_own(seat, saved, live.get("midturn"))
                     or (held.get("orchestrator"), held.get("back_to"), held.get("account"))
                     != (left, back_to, record.get("account"))
                     or mark not in marks_of(held)
