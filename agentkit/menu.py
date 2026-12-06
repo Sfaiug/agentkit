@@ -728,7 +728,7 @@ def asking(clock, around, going=lambda: None, title=""):
     waited for, as on a page that draws nothing more.  Its highlight comes up with it, and news
     that moves the card, a count landing, moves the highlight with it (`motion.Clock.hold`):
     only a key or the pointer moves it on the card.
-    `ask.title` holds `title` for a wait that follows an answer on that screen (`switch_waited`)."""
+    `ask.title` holds `title` for the waits of a move asked on that screen (`switch_waited`)."""
     def wait():
         fetching, moves = going(), clock.wait() is not None
         if fetching or moves:     # no TICK's redraw where nothing moves: it scrolls eight rows
@@ -884,7 +884,7 @@ class Fetch(threading.Thread):
     def run(self):
         try:
             self.got["answer"] = self.work()
-        except Exception as exc:        # raised again on the drawing thread, as if asked there
+        except BaseException as exc:    # raised again on the drawing thread, as if asked there
             self.got["error"] = exc
 
     def answer(self):
@@ -4514,13 +4514,13 @@ def restart_asked(cfg, name, model, ask, effort=None):
 
 def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, refused=None):
     """`orch.switch_orchestrator` run off the drawing thread so its card (`restart_asked`) and
-    its wait (`waited`) both stay on the drawing thread: hides the two-thread handoff so one
-    switch runs as before, the card is answered False if anything ends it without an answer so
-    the worker never hangs, and the wait runs with `back=False` once `Restart` is picked."""
+    its waits (`waited`) all stay on the drawing thread: hides the two-thread handoff so one
+    switch runs as before, and the card is answered False if anything ends it without an answer
+    so the worker never hangs.  From the press until the card is asked or the move ends it is
+    waited on as `switching <seat> to <model>`, its model and effort as the seat's row says
+    them (config.model_at), and once `Restart` is picked as `restarting <seat> on <model>`: no
+    key leaves either, a move under way being past calling off."""
     card = restart_asked(cfg, name, model, ask, effort)
-    if not card:
-        return orch.switch_orchestrator(cfg, name, model, providers=providers, effort=effort,
-                                        refused=refused)
     ready, answered = threading.Event(), threading.Event()
     asked, reply, started, done = [], [False], [], []
 
@@ -4533,28 +4533,32 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, refus
     def run():
         started.append(True)
         try:
-            return orch.switch_orchestrator(cfg, name, model, providers=providers, asked=bridge,
-                                            effort=effort, refused=refused)
+            return orch.switch_orchestrator(cfg, name, model, providers=providers,
+                                            asked=card and bridge, effort=effort, refused=refused)
         finally:
             done.append(True)
             ready.set()
 
+    def wait(work, job, where):
+        return waited(work, " · ".join(filter(None, (getattr(ask, "title", ""), job))),
+                      doing=f"{job} {name} {where}", back=False)
+
+    shown = (config.model_said(cfg, model, effort) if effort is not None
+             else config.model_at(cfg, selection_of(cfg, name), model, "orchestrator"))
     fetch = None
     try:
         fetch = Fetch(run)
-        ready.wait()
+        wait(ready.wait, "switching", f"to {shown}")
         if not asked:
             return fetch.answer()
         if not card(asked[0]):
             answered.set()
             return fetch.answer()
-        title = " · ".join(filter(None, (getattr(ask, "title", ""), "restarting")))
-        doing = f"restarting {name} on {config.model_name(cfg, model)}"
         fetch.began = motion.moment()
         with _uninterruptible():
             reply[0] = True
             answered.set()
-            return waited(fetch, title, doing=doing, back=False)
+            return wait(fetch, "restarting", f"on {config.model_name(cfg, model)}")
     except BaseException:
         answered.set()
         with _uninterruptible():

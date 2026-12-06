@@ -79,7 +79,8 @@ class OrchestratorMarkAsksFirst(Sandbox):
                 if isinstance(waiting[-1], menu.Fetch):
                     waiting[-1].join(timeout)
                 return None
-            return next(queued)
+            key = next(queued)
+            return key() if callable(key) else key
 
         with patch.object(menu, "waited", side_effect=wait), \
                 patch.object(terminal, "read_key", side_effect=read), \
@@ -98,8 +99,9 @@ class OrchestratorMarkAsksFirst(Sandbox):
         self.assertEqual((self.orchestrator(), self.launched), ("fable", ["fable"]))
 
     def test_a_slow_restart_waits_without_spending_the_next_key(self):
-        # Hold the restart past one frame so `waited` enters its `read_key` loop; release on
-        # exit too so an error inside `waited` never deadlocks `switch_waited`'s `fetch.join()`.
+        # Hold the restart past one frame so `waited` enters its `read_key` loop; release on an
+        # error too so one inside `waited` never deadlocks `switch_waited`'s `fetch.join()`, but
+        # not as the wait before the card ends, which would let the restart outrun its frame.
         release, shown, frame, waited = threading.Event(), [], terminal.frame, menu.waited
 
         def framed(title, *args, **kw):
@@ -111,8 +113,9 @@ class OrchestratorMarkAsksFirst(Sandbox):
         def unwound(*args, **kw):
             try:
                 return waited(*args, **kw)
-            finally:
+            except BaseException:
                 release.set()
+                raise
 
         def slow_launch(_name, model, *_a, **_kw):
             release.wait()
@@ -130,20 +133,13 @@ class OrchestratorMarkAsksFirst(Sandbox):
 
         def resized():          # the terminal narrows while the question is up
             size[0] = 40
-        keys = iter([Key("space"), resized, Key("esc"), Key("esc")])
-
-        def read(*_a, **_kw):
-            key = next(keys)
-            return key() if callable(key) else key
 
         def framed(title, body=(), *args, **kw):
             drawn.append((size[0], list(body)))
             return frame(title, body, *args, **kw)
         with patch.object(terminal, "width", side_effect=lambda: size[0]), \
-                patch.object(terminal, "frame", side_effect=framed), \
-                patch.object(terminal, "read_key", side_effect=read), \
-                redirect_stdout(io.StringIO()):
-            menu.show_config(False, Keyboard(), "fix-api")
+                patch.object(terminal, "frame", side_effect=framed):
+            self.screen(Key("space"), resized, Key("esc"))
         self.assertEqual(len(self.asked), 1)
         narrow = [line for width, body in drawn if width == 40 for line in body]
         self.assertTrue(narrow)
