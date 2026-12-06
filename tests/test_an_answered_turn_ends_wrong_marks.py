@@ -255,15 +255,21 @@ class AnsweredTurnEndsWrongMarks(unittest.TestCase):
         self.assert_raises_leaving_the_snapshot(OSError)
 
     def test_a_snapshot_that_cannot_be_read_raises_before_change_and_leaves_it(self):
-        cache = config.STATE / "usage.json"
+        cache, called = config.STATE / "usage.json", []
         for target, error in ((cache.name, OSError), ("missing/usage.json", FileNotFoundError)):
-            with self.subTest(target=target):
-                cache.unlink(missing_ok=True)
-                cache.symlink_to(target)
-                called = []
-                with self.assertRaises(error):
-                    usage._write(lambda *_: called.append(True))
-                self.assertEqual((called, cache.is_symlink(), os.readlink(cache)), ([], True, target))
+            cache.unlink(missing_ok=True)
+            cache.symlink_to(target)
+            with self.assertRaises(error):
+                usage._write(lambda *_: called.append(True))
+            self.assertEqual((called, cache.is_symlink(), os.readlink(cache)), ([], True, target))
+        cache.unlink()
+        before = b'{"fetched_at": 1, "providers": {"acme": {"meters": [{"used": 40}]}}}'
+        cache.write_bytes(before)
+        failure = FileNotFoundError(2, "No such file or directory", str(cache))
+        with patch.object(Path, "read_text", side_effect=failure), \
+                self.assertRaises(FileNotFoundError) as raised:
+            usage._write(lambda *_: called.append(True))
+        self.assertEqual((called, raised.exception is failure, cache.read_bytes()), ([], True, before))
 
     def test_a_reading_of_another_shape_raises_and_leaves_the_snapshot(self):
         self.refuse("second", "one", NOW)
