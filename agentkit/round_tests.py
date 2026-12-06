@@ -14,7 +14,8 @@ suite that runs uncut or no landing ran whole in pieces yet.  A test taken by it
 file is taken too is not handed, as the file runs it; the piece a ceiling, its time goes to no
 other.  Left out are one the record times by neither name, one whose file is gone, and one the
 target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
-which no round can fix; one it was red on and repaired runs again.  A project with no record runs
+which no round can fix, an edited one too: the change's own edits to it are checked by the whole
+suite at landing; one it was red on and repaired runs again.  A project with no record runs
 none: only a runner that reports to ak keeps one, and nothing is declared.  The whole suite runs
 at landing alone (10 Nov 2026); on 3-16 Nov a replay costing 2.0-2.5% of it would have caught
 62-67% of the reds a landing blamed on a change, each of which ran its whole stack's suite again
@@ -56,8 +57,6 @@ def chosen(lp):
     if not times:
         return None
     changed = set(suite_times.origins(lp.wt, lp.base_sha))
-    tests = sorted({file for file in (test.partition("::")[0] for test in times)
-                    if os.path.normpath(file) in changed})
     reds, piece, _ = history.test_audit(Path(lp.state["repo"]).name, _now() - WINDOW)
     # A run in the repository itself may aim at a branch origin has none of, which the line holds
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
@@ -67,6 +66,11 @@ def chosen(lp):
     tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
     red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
     held = {name for test in red for name in (test, test.partition("::")[0])}
+    # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
+    # target is red on now: "Leave it out".  No round can fix what the target already fails; the
+    # change's own edits to it are checked by the whole suite at landing.
+    tests = sorted({file for file in (test.partition("::")[0] for test in times)
+                    if os.path.normpath(file) in changed and file not in held})
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
