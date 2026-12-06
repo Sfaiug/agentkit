@@ -97,8 +97,11 @@ class TheHeaderSaysASessionIsStarting(unittest.TestCase):
                          0)
         self.menu.keys("Enter")
         why = "new session: tmux already holds a session named 'fix-login'"
-        note = self.menu.wait(lambda screen: why in " ".join(screen.split()))
-        self.assertTrue(lines(note)[0].startswith("agentkit · note "), note)
+        self.menu.wait(lambda screen: why in " ".join(screen.split()))
+        # it comes up as a page does: named in the header once the held clock is past its fade
+        self.home.write("clock.new", "1001").replace(self.home.path / "clock")
+        self.menu.wait(lambda screen: lines(screen)[0].startswith("agentkit · note ")
+                       and why in " ".join(screen.split()))
         self.menu.keys("Escape")
         self.menu.wait(lambda screen: lines(screen)[-1].strip().endswith("esc leave"))
         self.assertFalse((self.state / "session-fix-login.json").exists())
