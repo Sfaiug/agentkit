@@ -7655,8 +7655,8 @@ def show_features(checkout, dry_run=False):
                 if alone(drawn, states):
                     seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
                     clock.seen, clock.touched = seen, touched
-                else:
-                    clock.hold()    # the highlight moves by news, not a key: drawn at rest
+                else:   # drawn as it now is: what was still moving, page and highlight, at rest
+                    clock.forget()
             drawn = states
         here = here if here in rows else rows[0] if rows else None
         moves = []

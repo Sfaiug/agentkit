@@ -118,10 +118,12 @@ class AFeatureGoneAloneFadesWhereItStood(list_comes_up.ComesUp, unittest.TestCas
         self.assertEqual(sole[1:], rested[1:])
         self.leave(self.term, "1 hidden feature")
 
-    def _at_rest(self, rows, name):
-        """`name`'s row in `rows` drawn at rest, none of it in the background's ink."""
-        self.assertTrue(all(ink != back for ink, back in map(
-            machines.inked, rows[machines.row_of(rows, name)])), f"{name} came up")
+    def _at_rest(self, first, name):
+        """`name`'s row as `first` drew it on the held clock is at rest: it reads the same once
+        the clock has moved past whatever moves -- a row or page coming up, a mark filling."""
+        row = machines.row_of(first, name)
+        self.at(self.now + 1)
+        self.assertEqual(settled(self.term, name)[row], first[row], f"{name} was still moving")
 
     def test_two_features_gone_at_once_land_at_once(self):
         self.home.write("acme-features/features.json", [features_screen.ROWS[0]])
@@ -133,16 +135,19 @@ class AFeatureGoneAloneFadesWhereItStood(list_comes_up.ComesUp, unittest.TestCas
 
     def test_a_removal_with_a_surviving_feature_changed_lands_at_once(self):
         raw = self._watch()
+        # Dark mode turned on for you as Beta search goes: its mark drawn on, not filling
         self.home.write("acme-features/features.json",
-                        [features_screen.ROWS[0], {**features_screen.ROWS[2], "name": "Frozen"}])
+                        [{**features_screen.ROWS[0], "you": True}, features_screen.ROWS[2]])
+
+        def landed(screen):
+            return ("Beta search" not in screen
+                    and "●" in features_screen.row(screen, "Dark mode"))
         self.at(self.now + machines.PAST)
         self.term.wait(lambda screen: self._fading(raw, "Beta search", "Dark mode")
-                       or ("Frozen" in screen and "Beta search" not in screen))
+                       or landed(screen))
         self.assertFalse(self._fading(raw, "Beta search", "Dark mode"),
                          "removed feature faded despite a surviving feature changing")
-        first = settled(self.term, lambda screen: "Frozen" in screen
-                        and "Beta search" not in screen)
-        self._at_rest(first, "Frozen")
+        self._at_rest(settled(self.term, landed), "Dark mode")
         self.leave(self.term, "2 hidden features")
 
 
