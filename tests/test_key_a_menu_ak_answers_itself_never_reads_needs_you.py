@@ -3,7 +3,7 @@
 Black-box on the fixtures of `test_key_a_reading_another_reader_published_is_still_looked_at.py`
 except where the clock is injected: a Claude limit menu no look has answered reads and publishes
 `working` with `closing a menu ak answers itself`, reads `working` one moment before
-`ANSWER_WAIT` and `needs you` once `ANSWER_WAIT` has passed since `began` (and at once on a
+`TICK_HUNG` and `needs you` once `TICK_HUNG` has passed since `began` (and at once on a
 legacy seat), while a question no rule answers and a hook-authored permission read `needs you`.
 """
 
@@ -22,8 +22,8 @@ ASK_STATE = (
     "name = sys.argv[2]\n"
     "began = watch.seat_read(name)['began']\n"
     "print(json.dumps({\n"
-    "    'before': watch.session_state(name, now=began + watch.ANSWER_WAIT - 0.5),\n"
-    "    'at_ceiling': watch.session_state(name, now=began + watch.ANSWER_WAIT),\n"
+    "    'before': watch.session_state(name, now=began + watch.TICK_HUNG - 0.5),\n"
+    "    'at_ceiling': watch.session_state(name, now=began + watch.TICK_HUNG),\n"
     "    'legacy': watch.session_state(name, now=began, session={'name': name, 'legacy': True}),\n"
     "}))\n"
 )
@@ -51,7 +51,7 @@ class MenuAkAnswersItself(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         return done.out
 
-    def test_a_limit_menu_reads_working_until_answer_wait_then_needs_you(self):
+    def test_a_limit_menu_reads_working_until_tick_hung_then_needs_you(self):
         self.idle_then("acme", "claude-limit-menu-pane.txt")
         out = self.why("acme")
         self.assertEqual(out.splitlines()[0], "acme  working")
