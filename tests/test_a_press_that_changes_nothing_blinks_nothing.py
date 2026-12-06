@@ -31,52 +31,62 @@ class APressThatChangesNothingBlinksNothing(Screens):
         checkout = self.root / "code" / "ACME"
         entry = {"rows": [dict(row) for row in ROWS], "error": "", "asked": None, "going": False,
                  "set": 0, "flips": {}}
-        started, hold, held = threading.Event(), threading.Event(), []
-        self.addCleanup(lambda: (hold.set(), [worker.join(5) for worker in held]))
+        started, hold, workers, waiting = threading.Event(), threading.Event(), [], []
+        ready = threading.Event()
+        self.addCleanup(lambda: (hold.set(), [worker.join(5) for worker in workers]))
+        real_fetch, real_matrix = menu.Fetch, menu.matrix_key
 
-        class StartedFetch(menu.Fetch):
+        class TrackedFetch(real_fetch):
             def __init__(self, work):
-                held.append(self)
+                workers.append(self)
+                waiting.append(self)
                 super().__init__(work)
-                assert started.wait(5), "held set worker did not start"
 
-        class SettledFetch(menu.Fetch):
-            def __init__(self, work):
-                super().__init__(work)
-                self.join(5)
-                assert not self.is_alive(), "set worker did not finish"
+        def tracked_matrix(*args, **kwargs):
+            if waiting and not waiting[-1].is_alive() and kwargs.get("began") is None:
+                ready.set()
+            return real_matrix(*args, **kwargs)
+
+        def press_and_wait(answer):
+            waiting.clear()
+            ready.clear()
+            with patch.object(menu, "features_run", return_value=answer):
+                screens = run(lambda: menu.show_features(checkout),
+                              b" ", lambda: ready.wait(5), ESC)[1]
+            self.assertEqual(len(waiting), 1)
+            self.assertTrue(ready.is_set(), "Features closed before set answered")
+            return screens
 
         with patch.object(menu, "switches", return_value=entry["rows"]), \
                 patch.dict(menu._SWITCHES, {str(checkout): entry}), \
-                patch.object(menu, "blink") as blinked, no_frame_passes():
-            with patch.object(menu, "Fetch", StartedFetch), \
-                    patch.object(menu, "features_run",
-                                 side_effect=lambda *_, **__: (
-                                     started.set(), hold.wait(), (None, ""))[2]) as asked:
+                patch.object(menu, "Fetch", TrackedFetch), \
+                patch.object(menu, "matrix_key", tracked_matrix), \
+                patch.object(menu, "blink") as blinked:
+            with patch.object(menu, "features_run",
+                              side_effect=lambda *_, **__: (
+                                  started.set(), hold.wait(), (None, ""))[2]) as asked, \
+                    no_frame_passes():
                 screens = run(lambda: menu.show_features(checkout), DOWN + DOWN + b" " + ESC)[1]
                 self.assertEqual(blinked.call_args_list, [])
                 self.assertEqual(asked.call_count, 0)
                 row = at(screens[0], "Dark mode")[1]
                 # held and a second Space while waited on: nothing blinked, second Space let go
-                run(lambda: menu.show_features(checkout), b" ", b" ", ESC)
+                run(lambda: menu.show_features(checkout),
+                    b" ", lambda: started.wait(5), b" ", ESC)
+                self.assertTrue(started.is_set(), "held set worker did not start")
                 self.assertEqual(blinked.call_args_list, [])
                 self.assertEqual(asked.call_count, 1)
             hold.set()
-            for worker in held:
+            for worker in workers:
                 worker.join(5)
-            with patch.object(menu, "Fetch", SettledFetch):
-                with patch.object(menu, "features_run", return_value=(None, "refused")):
-                    screens = run(lambda: menu.show_features(checkout), b" ", ESC)[1]
-                self.assertIn("refused", "\n".join(texts(screens[-1])))
-                self.assertEqual(blinked.call_args_list, [])
-                with patch.object(menu, "features_run", return_value=(dict(ROWS[0]), "")):
-                    run(lambda: menu.show_features(checkout), b" ", ESC)
-                self.assertGreater(entry["set"], 0)
-                self.assertEqual(blinked.call_args_list, [])
-                with patch.object(menu, "features_run",
-                                  return_value=({**ROWS[0], "you": True}, "")):
-                    screens = run(lambda: menu.show_features(checkout), b" ", ESC)[1]
-                self.assertIn("●", texts(screens[-1])[row - 1])
+            screens = press_and_wait((None, "refused"))
+            self.assertIn("refused", "\n".join(texts(screens[-1])))
+            self.assertEqual(blinked.call_args_list, [])
+            press_and_wait((dict(ROWS[0]), ""))
+            self.assertGreater(entry["set"], 0)
+            self.assertEqual(blinked.call_args_list, [])
+            screens = press_and_wait(({**ROWS[0], "you": True}, ""))
+            self.assertIn("●", texts(screens[-1])[row - 1])
         self.assertEqual(blinked.call_count, 1)
         (cells,), _ = blinked.call_args
         self.assertEqual([cell[0] for cell in cells], [row])
