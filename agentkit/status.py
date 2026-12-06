@@ -720,6 +720,11 @@ def cmd_status(argv):
             # an empty answer here is this seat's, never the host's
             print(f"seat {seat}'s runs only; ak orch list shows every seat's")
     found, hidden = [], 0
+    # Every record is read on each listing, about 2 s on a home of 7,800 runs: the owner's call
+    # on 6 Dec 2026, "Stop here".  A kept, smaller copy of each run's facts would list in under
+    # 0.5 s; two tries at one (4 Dec 2026) failed review on what such a copy must keep right.
+    # The records stay near 30 days of work: gc removes a run's directory `gc.RUN_DIR_AGE` on,
+    # once its session is gone.
     records = [(directory, run_record.saved(directory)) for directory in dirs]
     if not wanted and not machine:
         index = superseding(state for _, state in records)

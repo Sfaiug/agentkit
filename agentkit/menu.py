@@ -600,6 +600,10 @@ class Live:
         everything read again and one draw asked for.  Whether it asked."""
         began, now = CLOCK(), self.recorded()
         self.configure()
+        # A menu whose records stay still reads nothing, so a project's count of hidden features
+        # waits for its next read.  Reading on a clock instead was tried twice (4 Dec 2026):
+        # each try failed review on what a read that raises must leave right, for a count on a
+        # home where nothing is happening.
         if now == self.seen and not self.asked.is_set():
             return False
         self.asked.clear()
