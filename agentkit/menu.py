@@ -7621,19 +7621,16 @@ def show_features(checkout, dry_run=False):
         switches(checkout, TICK)
         setting = flip is not None
         with _SWITCHES_LOCK:
-            done = flip is not None and (bool(answered) or not flip.is_alive())
             began = fetched()       # looked at before what it lands in is read
+            done = flip is not None and (bool(answered) or not flip.is_alive())
             features = _SWITCHES[str(checkout)]["rows"]
         if done:
             note, flip = flip.answer(), None
             feature, flipped_col, before = flipped
             if note:
                 clock.touch(("mark", feature, flipped_col))  # refused: the mark shakes
-            else:
-                after = answered[0] if answered else next(
-                    (row for row in features or () if row["id"] == feature), None)
-                if after is not None and _feature_state(after)[2 + flipped_col] != before:
-                    blink(held_cells(places, ("feature", feature), flipped_col))
+            elif answered and _feature_state(answered[0])[2 + flipped_col] != before:
+                blink(held_cells(places, ("feature", feature), flipped_col))
             answered = []
             with _SWITCHES_LOCK:
                 began = fetched()
