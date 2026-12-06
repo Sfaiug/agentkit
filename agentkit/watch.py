@@ -957,9 +957,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
 
 
 def _own_lines(name, harness, session, *, mark=None, pane=None, owner=True):
-    """The lines ak owns in that seat's composer: a standing `midturn` mark's, ak's fixed lines,
-    the harness's resume key, and any line ak typed into its current conversation (`own_line`).
-    One home, read by `finish_own_lines` and `seat_account`."""
+    """Lines ak owns in that seat's composer (mark, fixed, resume key, or `own_line`);
+    one home read by `finish_own_lines`, `seat_account` and `continue_with`."""
     resume = config.manifest(harness).get("resume")
     key = resume.get("key") if isinstance(resume, dict) else None
     marked = (mark.get("line") or MIDTURN_LINE) if isinstance(mark, dict) else None
@@ -969,9 +968,9 @@ def _own_lines(name, harness, session, *, mark=None, pane=None, owner=True):
 
 def _held_own_line(name, harness, session, cfg, *, mark=None, pane=None, owner=True):
     """Which line of ak's own (`_own_lines`) that seat's composer holds alone, else None."""
-    lines = _own_lines(name, harness, session, mark=mark, pane=pane, owner=owner)
-    return next((line for line in lines if line and composer_holds(
-        name, session, line, cfg, exact=True, harness=harness, pane=pane, owner=owner) == "line"), None)
+    pane = pane_text(session) if pane is None else pane
+    return next((line for line in _own_lines(name, harness, session, mark=mark, pane=pane, owner=owner)
+                 if line and composer_holds(name, session, line, cfg, exact=True, harness=harness, pane=pane, owner=owner) == "line"), None)
 
 
 def finish_own_lines(cfg, log):
@@ -4872,8 +4871,7 @@ def own_line(name, harness, session, pane=None, *, owner=True):
     else None: ak's to send, never the owner's unsent text.  On 14 Nov 2026 a line its harness
     never took was back whole in a seat's composer after an idle compaction, eleven lines and a
     day after ak typed it."""
-    held = re.sub(r"\s+", "", "".join(
-        _composer_rows(harness, pane_text(session) if pane is None else pane, exact=True) or ()))
+    held = re.sub(r"\s+", "", "".join(_composer_rows(harness, pane_text(session) if pane is None else pane, exact=True) or ()))
     return next(reversed(_joined(name, held, owner=owner) or ()), None) if held else None
 
 
@@ -4886,11 +4884,11 @@ def _joined(name, held, *, owner=True):
     names no conversation: receipts of two launches that named none look alike.  With `owner`
     false, a latest match touching an owner receipt returns None so no fixed line overrides it."""
     seat = notify.conversation_of(name)
-    if seat is None or not seat[3]:
-        return []
+    if seat is None or (owner and not seat[3]):
+        return None if seat is None and not owner else []
     plugin, conversation = seat[0], seat[3]
     receipts = [sent for sent in entries(config.seat_file("input", name))
-                if sent.get("harness") == plugin.name and plugin.went_into(sent) == conversation]
+                if sent.get("harness") == plugin.name and (plugin.went_into(sent) or None) == (conversation or None)]
     bare = [re.sub(r"\s+", "", str(sent.get("text"))) for sent in receipts]
     for end in range(len(bare), 0, -1):     # the latest first
         start = end
@@ -4898,7 +4896,7 @@ def _joined(name, held, *, owner=True):
             start -= 1
         if "".join(bare[start:end]) == held:
             return (None if not owner and any(sent.get("source") == "owner" for sent in receipts[start:end])
-                    else [str(sent.get("text")) for sent in receipts[start:end]])
+                    else [str(sent.get("text")) for sent in receipts[start:end]] if conversation else [])
     return []
 
 
@@ -6425,18 +6423,14 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 seat_write(name, usage_wait=None, usage_refusal=observed or None)
                 return "continued"
             if waiting:
-                # A line ak typed itself, still awaiting its Enter `KEY_GAP` later, is not the
-                # owner's draft: record no wait for the field and leave the wait as it stands.
-                # Measured on 4 Dec 2026, a 1.0.100 harness in a sealed box, ak 6a43f2b27,
-                # one login whose usage had come back: the tick typed `/rename acme` 0.37 s after
-                # it began, `seat_account` read that text 0.40 s later and recorded the seat as
-                # held for the field, the seat read `needs you` for 0.7 s, the Enter went at
-                # 0.90 s, and the same tick relaunched the seat at 1.45 s. In 1 of 2 runs.  The
-                # owner, 19 Nov 2026: "seems like a bug in ak, where this shows needs you even
-                # through its just asking what I want to do."; of every harness, 26 Nov 2026:
-                # "All should work the same way with ak."
-                if draft and _held_own_line(name, harness, current_seat, cfg,
-                                            mark=current_live.get("midturn"), pane=pane, owner=False):
+                # A line ak typed itself, awaiting its Enter `KEY_GAP` later, is not the owner's draft: leave
+                # the wait as it stands. Measured on 4 Dec 2026, a 1.0.100 harness in a sealed box, ak 6a43f2b27,
+                # one login whose usage had come back: the tick typed `/rename acme` 0.37 s in, `seat_account`
+                # read it 0.40 s later and held for the field (`needs you` for 0.7 s), Enter went at 0.90 s, and
+                # the same tick relaunched at 1.45 s (1 of 2 runs). The owner, 19 Nov 2026: "seems like a bug in
+                # ak, where this shows needs you even through its just asking what I want to do."; of every
+                # harness, 26 Nov 2026: "All should work the same way with ak."
+                if draft and _held_own_line(name, harness, current_seat, cfg, mark=current_live.get("midturn"), pane=pane, owner=False):
                     return "deferred"
                 action = ("clear the screen or input field" if draft is None
                           else "empty the input field")
@@ -6636,12 +6630,11 @@ def usage_waits(cfg, state, log):
             continue_with(cfg, name, None, log)
         else:
             outcome = settle_account(cfg, session, log)
-            relaunched = outcome == "relaunched"
             after = seat_read(name).get("usage_wait")
             if after and outcome != "deferred" and continue_with(cfg, name, after, log):
                 continue    # the move ended its wait, told its turn to go on and drew its bar
             if after != waiting:
-                changed[name] = session, not after and not relaunched
+                changed[name] = session, not after and outcome != "relaunched"
                 if not after:
                     reopened.append(name)
     # ... and told to go on now where its harness took no first prompt: `switched turns`, which
@@ -6686,7 +6679,9 @@ def continue_with(cfg, name, waiting, log):
         if (not marks or (waiting or {}).get("field_deferred")
                 or (_stamp(record.get("auto_moved_at")) or 0) > time.time() - usage.DRY_FOR):
             return False
-        provider = config.model(cfg, left)["provider"]
+        provider, harness = config.model(cfg, left)["provider"], config.model(cfg, left)["harness"]
+        if waiting and (seat := orch.find(name)) and _held_own_line(name, harness, seat, cfg, mark=seat_read(name).get("midturn"), owner=False):
+            return False
         prov = usage.collect(cfg).get(provider) or {}
     except (config.Error, OSError):
         return False    # a record or model that cannot be read moves nowhere
@@ -6712,9 +6707,10 @@ def continue_with(cfg, name, waiting, log):
             # the wait (none for a move back), the login read above, the mark as the record and
             # the config now judge it on that reading, and each model's harness (its pane), id
             # (its lines) and provider as the tick took them
-            if (seat_read(name).get("usage_wait") != waiting or seat_stopped_at(name)
+            if ((live := seat_read(name)).get("usage_wait") != waiting or seat_stopped_at(name)
                     or seat_closed_by_owner(name)
                     or not seat or any(seat.get(key) for key in orch.CLOSED)
+                    or waiting and _held_own_line(name, harness, seat, saved, mark=live.get("midturn"), owner=False)
                     or (held.get("orchestrator"), held.get("back_to"), held.get("account"))
                     != (left, back_to, record.get("account"))
                     or mark not in marks_of(held)
