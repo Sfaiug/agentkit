@@ -166,6 +166,10 @@ def run(screen, *keys, cols=100, rows=40, depth=24):
 
     def feed():
         for chunk in keys[1:]:
+            if callable(chunk):
+                if not done.is_set():
+                    chunk()
+                continue
             size = -1
             while not done.is_set() and (select.select([read], [], [], 0)[0]
                                          or not size or size != len(out.getvalue())):
