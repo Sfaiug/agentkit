@@ -1131,6 +1131,12 @@ def terminal(harness):
     return value if isinstance(value, str) and value else None
 
 
+def restores_prompt(harness):
+    """Whether that harness puts a refused prompt back into its input field (`[stall]`)."""
+    block = config.manifest(harness).get("stall")
+    return isinstance(block, dict) and block.get("restores_prompt") is True
+
+
 def auth_expiry(harness):
     """(title, remedy, signatures): its words for an expired login, and how to fix it.
 
@@ -6024,6 +6030,31 @@ def spent_on(cfg, model, provider, reading):
     return usage.model_exhausted(cfg, model, usage.unheld({provider: reading}))[0]
 
 
+def _last_user_prompt(name):
+    """The last text the user side said in that seat's conversation (`Harness.said`), else None."""
+    seat = notify.conversation_of(name)
+    if not seat or not seat[3]:
+        return None
+    try:
+        turns_said = seat[0].said(*seat[1:])
+    except (OSError, ValueError, config.Error):
+        return None
+    last = next((turn.get("text") for turn in reversed(turns_said or ())
+                 if isinstance(turn, dict) and turn.get("who") == "user"), None)
+    return last if isinstance(last, str) and last.strip() else None
+
+
+def _resend_refused_prompt(session, name, harness, cfg, log):
+    """Give a refused prompt its locked Enter when it stands alone in the seat's composer."""
+    prompt = _last_user_prompt(name)
+    if (not prompt
+            or composer_holds(name, session, prompt, cfg, exact=True, harness=harness) != "line"):
+        return False
+    return bool(type_checked(session, prompt, log, harness, pending=True,
+                             guard=lambda: notify.session_lock(name),
+                             veto=lambda held: _last_user_prompt(held) != prompt))
+
+
 def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=None):
     """Keep a seat on its model's usable subscriptions, preserving its live conversation, on the
     run `records` its caller read, else its own read.
@@ -6354,6 +6385,13 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                           or limit_ended(harness, name))
         if (target is not None and (owned or continuing)
                 and (draft := composer_draft(harness, pane)) != ""):
+            if (waiting and target == current and continuing and draft
+                    and restores_prompt(harness)
+                    and _resend_refused_prompt(current_seat, name, harness, cfg, log)):
+                if refusal:
+                    observed = {"line": line, "at": now, "handled": True}
+                seat_write(name, usage_wait=None, usage_refusal=observed or None)
+                return "continued"
             if waiting:
                 action = ("clear the screen or input field" if draft is None
                           else "empty the input field")
