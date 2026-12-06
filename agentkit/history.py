@@ -204,7 +204,9 @@ CREATE TABLE IF NOT EXISTS findings (
 )
 """
 FINDING_MIGRATIONS = (("inside_fix", "INTEGER"),)
-# `findings` asks of each row whether its run raised it before: by run, never the whole table again.
+# `findings` asks of each row whether its run raised it before, through this index by run and
+# never the whole table again.  That read makes the index and no writing connection does: a
+# build that finds no room left would take the write the connection opened for down with it.
 FINDINGS_BY_RUN = "CREATE INDEX IF NOT EXISTS findings_by_run ON findings (run_id)"
 
 # The owner's time, one row per moment, keyed by harness and conversation as dones are: no
@@ -347,7 +349,6 @@ def _connect(*, readonly=False):
     connection.execute(CONFLICTS_SCHEMA)
     connection.execute(REVIEWS_SCHEMA)
     connection.execute(FINDINGS_SCHEMA)
-    connection.execute(FINDINGS_BY_RUN)
     connection.execute(OWNER_SCHEMA)
     connection.execute(DONES_SCHEMA)
     connection.execute(DONE_RUNS_SCHEMA)
@@ -430,10 +431,10 @@ def _ensure_tokens_recounted():
 
 
 @contextlib.contextmanager
-def _writing():
+def _writing(wait=True):
     """One writer of history.db at a time (`waiter.writing`), and one thread of this process."""
     path().parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK, waiter.writing(path()):
+    with _LOCK, waiter.writing(path(), wait):
         yield
 
 
@@ -1802,10 +1803,17 @@ def findings(since, until):
     path and proof, even before the inclusive range."""
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
-            indexed = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE name = 'findings_by_run'").fetchone()
-        if not indexed:     # written before FINDINGS_BY_RUN: a writing connection makes it,
-            _write(lambda connection: None)     # where it can; else the read scans as it did
+            unindexed = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'findings' AND NOT EXISTS "
+                "(SELECT 1 FROM sqlite_master WHERE name = 'findings_by_run')").fetchone()
+        if unindexed:
+            # A history from before findings never gets here: no writing connection changes
+            # it.  Behind another writer, or where the build fails as for want of room, this
+            # read scans as it did: history's lock is asked for, never awaited, and a later
+            # read makes the index.
+            with contextlib.suppress(OSError, sqlite3.Error), _writing(wait=False), \
+                    contextlib.closing(waiter.connect(path())) as connection:
+                connection.execute(FINDINGS_BY_RUN)
         with _LOCK:
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
