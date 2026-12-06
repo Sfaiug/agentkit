@@ -1,6 +1,7 @@
 """A feature gone alone from the features screen fades out where it stood, then the list without it
-is drawn as it is, not anew; two gone at once bring the screen up anew, as today.  The owner, 24
-and 28 Nov 2026: a removed row fades out when nothing else in the list changes at that moment.
+is drawn as it is, not anew; two gone at once, or one beside a feature changed, land at once.  The
+owner, 24 and 28 Nov 2026: a removed row fades out when nothing else in the list changes at that
+moment; 6 Dec 2026: "a batch lands at once".
 
 Black-box: `AK_BIN` in a true-colour terminal on the held `AK_MOTION_CLOCK`, over
 tests/test_key_a_list_whose_rows_came_or_went_comes_up.py's features home and command, judged as
@@ -117,15 +118,20 @@ class AFeatureGoneAloneFadesWhereItStood(list_comes_up.ComesUp, unittest.TestCas
         self.assertEqual(sole[1:], rested[1:])
         self.leave(self.term, "1 hidden feature")
 
-    def test_two_features_gone_at_once_bring_the_screen_up_anew(self):
+    def _at_rest(self, rows, name):
+        """`name`'s row in `rows` drawn at rest, none of it in the background's ink."""
+        self.assertTrue(all(ink != back for ink, back in map(
+            machines.inked, rows[machines.row_of(rows, name)])), f"{name} came up")
+
+    def test_two_features_gone_at_once_land_at_once(self):
         self.home.write("acme-features/features.json", [features_screen.ROWS[0]])
         self.at(self.now + machines.PAST)
         first = settled(self.term, lambda screen: "Dark mode" in screen
                         and "Beta search" not in screen and "Locked" not in screen)
-        self.comes_up(first, "Dark mode", rest=1)
+        self._at_rest(first, "Dark mode")
         self.leave(self.term, "1 hidden feature")
 
-    def test_a_removal_with_a_surviving_feature_changed_brings_the_screen_up_anew(self):
+    def test_a_removal_with_a_surviving_feature_changed_lands_at_once(self):
         raw = self._watch()
         self.home.write("acme-features/features.json",
                         [features_screen.ROWS[0], {**features_screen.ROWS[2], "name": "Frozen"}])
@@ -136,7 +142,7 @@ class AFeatureGoneAloneFadesWhereItStood(list_comes_up.ComesUp, unittest.TestCas
                          "removed feature faded despite a surviving feature changing")
         first = settled(self.term, lambda screen: "Frozen" in screen
                         and "Beta search" not in screen)
-        self.comes_up(first, "Frozen", rest=1)
+        self._at_rest(first, "Frozen")
         self.leave(self.term, "2 hidden features")
 
 
