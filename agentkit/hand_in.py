@@ -48,6 +48,13 @@ def proof_failed(proof):
             and not proof.get("killed"))
 
 
+def fails_as(proof, proven):
+    """Whether `proof`, run again, fails as `proven` did, with its exit code.  One failing
+    otherwise shows no defect: its own `timeout` on a loaded host ends a proof of exit 1 with
+    124, and a fix renaming the private name a proof imports ends it in an ImportError's 1."""
+    return proof_failed(proof) and proof["returncode"] == proven["returncode"]
+
+
 def plan_check(command, root=None):
     """Whether `command` can check a follow-up: its fix run's done-when runs it on a fresh
     checkout of the default branch, as one shell command on one line, without backticks or this

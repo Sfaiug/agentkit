@@ -570,10 +570,9 @@ def earlier_sites(lp, head, since):
 
 def replay_findings(lp, rows, head):
     """Each earlier `--run` finding proven again on `head`: (the row, its evidence now, whether
-    it blocks).  A proof failing as it was proven, with the same exit code, blocks whatever the
+    it blocks).  A proof failing as it was proven (`hand_in.fails_as`) blocks whatever the
     reviewer hands in; one that cannot run or finish is a note, as in the first round, and so
-    is one failing otherwise: its own `timeout` on a loaded host ends a proof of exit 1 with
-    124, which shows no defect, while a hang proven with 124 still blocks as it hangs."""
+    is one failing otherwise, while a hang proven with 124 still blocks as it hangs."""
     replayed = []
     if rows:
         lp.round_dir.mkdir(parents=True, exist_ok=True)   # the replay logs come before the turn
@@ -581,8 +580,7 @@ def replay_findings(lp, rows, head):
         command = row["evidence"]["run"]
         now = {"run": command, "commit": head,
                **proof_on(lp, command, lp.round_dir / f"replay-{index}.log", head)}
-        replayed.append((row, now, hand_in.proof_failed(now)
-                         and now["returncode"] == row["evidence"]["returncode"]))
+        replayed.append((row, now, hand_in.fails_as(now, row["evidence"])))
     return replayed
 
 
@@ -652,7 +650,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                     evidence = {"run": command, "commit": head, **proof_on(
                         lp, command, lp.round_dir / f"proof-{index}-commit.log", head),
                         "base": {"sha": lp.base_sha, **base}}
-                    if hand_in.proof_failed(evidence) and base["returncode"] == 0 and not base["killed"]:
+                    if hand_in.fails_as(evidence, row["evidence"]) and base["returncode"] == 0 and not base["killed"]:
                         kind = "finding"
                     deferred = not (hand_in.proof_failed(evidence) and hand_in.proof_failed(base))
         elif "quote" in evidence:
@@ -665,7 +663,7 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             if not lp.scratch:
                 evidence["base"] = {"sha": lp.base_sha, **proof_on(
                     lp, command, lp.round_dir / f"proof-{index}-base.log", lp.base_sha, head)}
-            if not hand_in.proof_failed(evidence):
+            if not hand_in.fails_as(evidence, row["evidence"]):
                 kind = "note"
             elif not lp.scratch and not changed_line(lp, row, head):
                 base = evidence["base"]
