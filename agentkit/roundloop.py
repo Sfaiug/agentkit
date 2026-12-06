@@ -1279,7 +1279,10 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         # attempt, read before any pick names another directory, unless that is the turn
         # `since` names, an earlier review's.  Where an earlier review of this round ran on
         # another session, `since` cannot tell its turns from this one's: the newest reads as
-        # this one's.
+        # this one's.  The owner left it so on 6 Dec 2026 ("Leave it"): every record handed on
+        # is proven again on the commit under review (`prompts.weigh_review`), so an earlier
+        # review's can neither block good work nor pass bad, while handing on nothing where
+        # the two cannot be told apart could pass work an earlier finding still fails.
         newest = turns.open_review(rd, skip=prior)[0]
         last = newest and turns.latest_turn(rd, newest)
         review_turns = [last.name] if last and str(last) != since else []
