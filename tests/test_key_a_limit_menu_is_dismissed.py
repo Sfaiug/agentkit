@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import BOXED, REAL_TMUX, Home, boxable
 from fixtures.akseat import FIXTURES, PANE, Seat
 from fixtures.hookdrive import Hooks
 
@@ -68,7 +68,7 @@ while True:
     typed += got
     with open(sys.argv[2], "ab") as keep:
         keep.write(got)
-    if re.search(rb"\x1b(?!\[)", got):
+    if not STANDS and re.search(rb"\x1b(?!\[)", got):
         screen = Path(FIXTURES, "claude-prompt-pane.txt").read_bytes()
 """
 
@@ -76,11 +76,11 @@ while True:
 class LimitSeat:
     """A unittest.TestCase's seat whose turn the limit refused, its hooks and its word."""
 
-    def seat(self, screen, second=False, legacy=False, heard=True):
+    def seat(self, screen, second=False, legacy=False, heard=True, stands=False):
         """Seat acme on its login `default`, spent, and with `second` on a second with room too,
         in its turn the transcript records as refused, HARNESS drawing `screen` in its pane; with
         `legacy` on the owner's own tmux server; that turn's prompt heard by its hook, unless not
-        `heard`."""
+        `heard`; with `stands`, drawing the menu again at Escape instead of its prompt."""
         self.home = home = Home()
         self.addCleanup(home.close)
         with socket.socket() as probe:     # a port nobody listens on: the tick reaches no board
@@ -94,7 +94,7 @@ class LimitSeat:
         seat = Seat(home, "acme", screen=screen, alive=False,
                     record={"conversation": CONVERSATION, "account": "default"})
         seat.program = home.root / "panes" / "limit.py"
-        seat.program.write_text(f"FIXTURES = {str(FIXTURES)!r}\n{HARNESS}")
+        seat.program.write_text(f"FIXTURES = {str(FIXTURES)!r}\nSTANDS = {bool(stands)!r}\n{HARNESS}")
         seat.start()
         folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
         home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", "".join(
@@ -125,9 +125,9 @@ class LimitSeat:
         self.assertEqual(fired.code, 0, fired)
 
     def tick(self):
-        if not boxable():
+        if not BOXED and not boxable():
             self.skipTest("no bwrap able to box a tick here")
-        done = self.home.ak("watch", boxed=True, env={"AK_HOST_READINGS": json.dumps(FINE)})
+        done = self.home.ak("watch", boxed=not BOXED, env={"AK_HOST_READINGS": json.dumps(FINE)})
         self.assertEqual(done.code, 0, done.out + done.err)
 
     def word(self):
