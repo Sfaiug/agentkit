@@ -1279,7 +1279,9 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         # attempt, read before any pick names another directory, unless that is the turn
         # `since` names, an earlier review's.  Where an earlier review of this round ran on
         # another session, `since` cannot tell its turns from this one's: the newest reads as
-        # this one's.
+        # this one's.  The owner left it so on 6 Dec 2026 ("Leave it"): handing the findings on
+        # lets `prompts.weigh_review` run their proofs again and keep one still failing in
+        # view; handing on nothing there would drop it.
         newest = turns.open_review(rd, skip=prior)[0]
         last = newest and turns.latest_turn(rd, newest)
         review_turns = [last.name] if last and str(last) != since else []

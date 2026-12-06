@@ -8,6 +8,8 @@ killed, and `turns` is taken out of the record before `ak run resume`.  The reco
 that turn, so whoever reviews next starts from its finding and its `done` alone fails the work:
 beta refilled while the resumed done-when waits, fresh in `reviewer-beta`, or beta kept by the
 resume.  Where `since` names that turn, the review has run none, and its next `done` passes.
+Where an earlier review of the round ran on another session, the newest turn reads as this
+review's: asked on 6 Dec 2026 whether to hand on nothing there instead, the owner: "Leave it".
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py.
 """
