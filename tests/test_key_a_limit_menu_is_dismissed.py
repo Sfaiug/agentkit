@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home, boxable
+from fixtures.akbin import BOXED, REAL_TMUX, Home, boxable
 from fixtures.akseat import FIXTURES, PANE, Seat
 from fixtures.hookdrive import Hooks
 
@@ -125,9 +125,9 @@ class LimitSeat:
         self.assertEqual(fired.code, 0, fired)
 
     def tick(self):
-        if not boxable():
+        if not BOXED and not boxable():
             self.skipTest("no bwrap able to box a tick here")
-        done = self.home.ak("watch", boxed=True, env={"AK_HOST_READINGS": json.dumps(FINE)})
+        done = self.home.ak("watch", boxed=not BOXED, env={"AK_HOST_READINGS": json.dumps(FINE)})
         self.assertEqual(done.code, 0, done.out + done.err)
 
     def word(self):

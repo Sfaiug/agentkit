@@ -3688,7 +3688,8 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
     gone = any(session.get(key) for key in orch.CLOSED)
     # A seat waiting for its usage to come back was refused mid-turn: whatever its screen
     # shows, no turn is in flight until ak resumes it (3b).
-    marks = {} if gone or seat_closed_by_owner(name) else seat_read(name)
+    record = {} if gone else seat_read(name)
+    marks = {} if gone or seat_closed_by_owner(name) else record
     waiting = marks.get("usage_wait")
     # One no limit cut off, its work done and live and nothing left to tell it, has nothing the
     # usage would continue, so it keeps its own word.  The owner, 2 Nov 2026: "Out of usage should
@@ -3711,7 +3712,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # `word` and `word_from` deciding (6 Dec 2026) -- a login's `needs you` passed to an
         # untried menu, and telling readings apart grew a pane id in every reading.
         began, key = _stamp(found.get("began")), found.get("rule_key")
-        stood = key is not None and began is not None and marks.get("stood") == [key, began]
+        stood = key is not None and began is not None and record.get("stood") == [key, began]
         if (found.get("answerable") and not session.get("legacy")
                 and began is not None and not stood and at - began < ANSWER_WAIT):
             return {"word": "working", "reason": "closing a menu ak answers itself",
