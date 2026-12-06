@@ -4865,7 +4865,9 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     if not born:
         _held = cfg, NOT_READ
     while True:
-        if terminal.follow(ask=True):   # its terminal's new shades, as the ak screen follows it
+        # its terminal's new shades, as the ak screen follows it; the born row's page asks
+        # nothing, its Enter opening a seat an answer would reach (terminal.follow)
+        if terminal.follow(ask=not born):
             clock.forget()
         if not born:        # a file that will not load is tried each pass (holding)
             cfg = holding(cfg)

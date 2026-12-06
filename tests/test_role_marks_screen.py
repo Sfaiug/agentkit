@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -265,6 +265,18 @@ class RoleMarks(Sandbox):
                 redirect_stdout(io.StringIO()):
             self.assertFalse(menu.born_models(born, None))
         self.assertEqual(born["selected"], picked)
+
+    def test_the_new_row_s_models_page_never_asks_the_terminal_its_colour(self):
+        born = {"cfg": self.cfg, "providers": {}, "selected": {
+            "orchestrator": "opus", "workers": ["opus"], "reviewers": ["astra"]}}
+        with patch.object(terminal, "_POPUP", False), patch.object(terminal, "_ANSWERED", True), \
+                patch.object(terminal, "_ASKED_AT", 0.0), \
+                patch.object(terminal.time, "monotonic", return_value=terminal.TICK + 1), \
+                patch.object(terminal.os, "write") as write, \
+                patch.object(terminal, "read_key", side_effect=[terminal.Key("esc")]), \
+                redirect_stdout(Mock(encoding="utf-8")):    # a fileno, so a question reaches os.write
+            self.assertFalse(menu.born_models(born, None))
+        self.assertNotIn(terminal._OSC11, [call.args[1] for call in write.call_args_list])
 
     def test_a_click_on_a_meter_over_the_new_row_s_models_opens_it_and_starts_nothing(self):
         born = {"cfg": self.cfg, "providers": {}, "selected": {
