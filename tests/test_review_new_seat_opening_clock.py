@@ -18,7 +18,7 @@ REST = 1.0          # seconds after its first frame the row has long come up
 
 class NewSeatOpening(Screens):
     def test_the_new_seat_comes_up_from_its_first_frame_after_a_slow_draw(self):
-        for slowed in ("born_lines", "grow_line"):      # laying the row out, or what moves after
+        for slowed in ("born_name", "grow_line"):      # laying the row out, or what moves after
             with self.subTest(slowed=slowed):
                 self.comes_up(slowed)
 

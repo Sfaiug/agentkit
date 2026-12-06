@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from contextlib import redirect_stdout
 
 REPO = Path(__file__).resolve().parents[1]
@@ -22,6 +22,8 @@ from agentkit import menu, orch, terminal
 
 MADE = """
 config.harness_present = lambda *_, **_kw: True
+from agentkit import worker
+worker.auth_ok = lambda *_, **_kw: (True, "signed in")    # no login first (`start_born`)
 orch.create = lambda cfg, name, cwd, **kw: print(
     f"<made {name} under {kw.get('repo')} by {kw['selection'][1][0]}>", flush=True) or ["true"]
 """
@@ -164,9 +166,8 @@ class Row(unittest.TestCase):
 
     def test_on_a_phone_its_crew_is_one_muted_line_cut_to_its_room(self):
         info = {"born": {}, "crew": (["astra"], ["fable"])}
-        with patch.object(menu, "born_refusal", lambda born: ""), \
-                patch.object(terminal, "colour_depth", lambda: 24):
-            self.assertEqual(menu.born_lines(info, 25),
+        with patch.object(terminal, "colour_depth", lambda: 24):
+            self.assertEqual(menu.detail(info, 25),
                              [terminal.styled("build: astra   review:…", "muted")])
 
     def test_a_seat_left_unnamed_is_named_off_the_names_taken_now(self):
@@ -181,7 +182,7 @@ class Row(unittest.TestCase):
                 patch.object(orch, "refuse_start", lambda *_args, **_kw: None), \
                 patch.object(menu, "open_session", lambda *_args: None), \
                 redirect_stdout(printed):
-            self.assertEqual(menu.start_born(born, dry_run=True, give=lambda: None), "new-2")
+            self.assertEqual(menu.start_born(born, dry_run=True, keyboard=Mock()), "new-2")
         self.assertIn("would start new-2", printed.getvalue())
 
 

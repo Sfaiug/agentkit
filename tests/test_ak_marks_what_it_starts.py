@@ -22,7 +22,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import REPO, Sandbox  # noqa: E402
-from agentkit import config, gc, menu, orch, owner, update, warm, watch  # noqa: E402
+from agentkit import config, gc, menu, orch, owner, update, warm, watch, worker  # noqa: E402
 
 MARKED = "4026531836 4242 777 4200 ak watch"
 # `ak usage` through bin/ak, its body a stand-in reporting what it runs under
@@ -152,7 +152,7 @@ class AkMarksWhatItStarts(Sandbox):
     def verbs(self, *verbs):
         keyboard = Mock()
         with patch.object(menu, "pause"), redirect_stdout(io.StringIO()), \
-                patch.object(menu.worker, "auth_ok", return_value=(True, "ok")):
+                patch.object(worker, "auth_ok", return_value=(True, "ok")):
             failed = menu._adapter_verbs(keyboard, "relay", verbs, "Zeta", provider="zeta")
         self.assertEqual(keyboard.method_calls, [call.give(), call.take()])   # the keys back
         return failed
