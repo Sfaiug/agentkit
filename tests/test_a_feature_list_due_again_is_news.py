@@ -53,6 +53,23 @@ class Due(Sandbox):
             self.read(menu.TICK)
             self.assertEqual(self.live.recorded(), quiet)
 
+    def test_a_due_list_is_tried_again_after_a_read_that_raises(self):
+        self.read()
+        self.live.seen = self.live.recorded()
+        self.now = menu.FEATURES_EVERY
+        failure = OSError("read raised before asking for the feature list")
+        with patch.object(self.live, "read",
+                          side_effect=[failure, lambda *_a, **_kw: self.read()]) as read:
+            with self.assertRaises(OSError) as raised:
+                self.live.poll()
+            self.assertIs(raised.exception, failure)
+            self.assertEqual(read.call_count, 1)
+            self.assertFalse(self.live.drain())
+            self.now += menu.STIR
+            self.assertTrue(self.live.poll())
+            self.assertEqual(read.call_count, 2)
+            self.assertTrue(self.live.drain())
+
 
 if __name__ == "__main__":
     unittest.main()
