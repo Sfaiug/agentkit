@@ -600,6 +600,11 @@ class Live:
         everything read again and one draw asked for.  Whether it asked."""
         began, now = CLOCK(), self.recorded()
         self.configure()
+        # A feature list falling due is news once (`recorded`).  Left unasked by a read that raised,
+        # it is news to no later round: on a home where nothing is happening, its project's count
+        # of hidden features waits for the read `loop` asks for as its wait ends on the clock.
+        # Reading on a clock instead was tried twice (4 Dec 2026): each try failed review on what
+        # a read that raises must leave right.
         if now == self.seen and not self.asked.is_set():
             return False
         self.asked.clear()
