@@ -9,6 +9,8 @@ config, its record changed behind an open screen's back.
 
 from pathlib import Path
 import sys
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -67,6 +69,40 @@ class SeatEffortSteps(Sandbox):
         with patch.object(usage, "collect", return_value={}):
             note = menu.apply_held(self.cfg, ("fix-api", self.selected), held, lambda *card: True)
         self.assertIn("session-fix-api.json", note)
+
+    def test_a_save_within_motion_wait_shows_nothing_new(self):
+        clock, duration, release = [0.0], menu.motion.WAIT * 2 / 3, threading.Event()
+        waits, frames, change = [], [], config.change_efforts
+
+        def save(name, update):
+            self.assertTrue(release.wait(5), "simulated lock was never released")
+            return change(name, update)
+
+        class TimedFetch(menu.Fetch):
+            def __init__(self, work):
+                waits.append(self)
+                super().__init__(work)
+
+            def join(self, timeout=None):
+                clock[0] = duration if timeout is None else min(duration, clock[0] + timeout)
+                if clock[0] >= duration:
+                    release.set()
+                    super().join(5)
+
+        held = self.stepped("executor")
+        with patch.object(config, "change_efforts", side_effect=save), \
+                patch.object(menu, "Fetch", TimedFetch), \
+                patch.object(menu, "moving", side_effect=lambda *a, **kw: waits[0].join(menu.motion.FRAME)), \
+                patch.object(menu.motion, "moment", side_effect=lambda: clock[0]), \
+                patch.object(menu.terminal, "taken", return_value=True), \
+                patch.object(menu.terminal, "width", return_value=100), \
+                patch.object(menu.terminal, "height", return_value=30), \
+                patch.object(menu.terminal, "drop_keys"), \
+                patch.object(menu.terminal, "show", side_effect=lambda lines, *a: frames.append(lines)):
+            note = menu.apply_held(self.cfg, ("fix-api", self.selected), held,
+                                   SimpleNamespace(title="config"))
+        self.assertEqual((note, held, frames), ("", {}, []))
+        self.assertEqual(self.held()["opus"]["exec_effort"], "low")
 
 
 if __name__ == "__main__":

@@ -441,7 +441,7 @@ class NewSessionKeyboard(Sandbox):
         with patch.object(orch, "ask_name", return_value="acme"), \
                 patch.object(orch, "taken_names", return_value=[]), \
                 patch.object(menu, "waited",
-                             side_effect=lambda fn, title, keyboard=None:
+                             side_effect=lambda fn, title, keyboard=None, **_kw:
                              events.append(("waited", keyboard)) or {}), \
                 patch.object(orch, "select", return_value=("opus", None, ["opus"], ["astra"])), \
                 patch.object(orch, "seat_cwd", return_value=str(self.root)), \

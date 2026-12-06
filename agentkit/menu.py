@@ -931,18 +931,19 @@ def spinner_lines(doing, began, above, keys):
     return said if 3 + above + len(said) + keys < terminal.height() else []
 
 
-def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True):
+def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True,
+           after=motion.FRAME):
     """What `work()` answers, asked off the drawing thread while the screen it is asked on waits
     on it: `title` over the lines `body()` lays out at the terminal's width and `keys`, as
     terminal.frame draws it, then, where the screen has room, what it waits on in words,
     `doing`, a spinner turning beside it (motion.spinning).  `work` may also be a `Fetch`
     already running.
 
-    A fetch that lands within a frame is simply had, and so is one with no keyboard to read, as
-    it always was.  Over one that takes longer, on the keyboard a screen has -- or `keyboard`,
-    taken for the wait -- the screen is drawn, and again after a resize, and its rule glides
-    once the fetch is past motion.WAIT (motion.fetching), on the clock's own frames.  Esc, the
-    end of input or a click on `esc back` raises Back, `work` left to finish on its own
+    A fetch that lands within `after` (one frame by default) is simply had, and so is one with no
+    keyboard to read, as it always was.  Over one that takes longer, on the keyboard a screen has
+    -- or `keyboard`, taken for the wait -- the screen is drawn, and again after a resize, and its
+    rule glides once the fetch is past motion.WAIT (motion.fetching), on the clock's own frames.
+    Esc, the end of input or a click on `esc back` raises Back, `work` left to finish on its own
     and its answer unused; any other key is let go, and the pointer draws it again.
     With `back=False`, the wait cannot be left: no key line is drawn, Ctrl+C, Ctrl+\\, Esc, a
     click and every other key are let go (including any already queued when it ends), and at
@@ -950,7 +951,7 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
     """
     with _uninterruptible() if not back else nullcontext():
         fetch = work if isinstance(work, Fetch) else Fetch(work)
-        fetch.join(motion.FRAME)
+        fetch.join(after)
         given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
                  and keyboard.take())
         keys = keys if back else ""
@@ -4485,18 +4486,19 @@ def _held_steps(cfg, held):
     return [(model, key, now) for (model, key), (_, now) in held.items() if model in cfg["models"]]
 
 
-def _wait_job(work, ask, job, doing):
+def _wait_job(work, ask, job, doing, after=motion.FRAME):
     """Run `work` under `waited` with no key leaving it, `ask`'s screen title and `job` in the
     header and `doing` beside the spinner (`apply_held`, `switch_waited`)."""
     return waited(work, " · ".join(filter(None, (getattr(ask, "title", ""), job))),
-                  doing=doing, back=False)
+                  doing=doing, back=False, after=after)
 
 
 def apply_held(cfg, seat, held, ask, providers=None):
     """What a seat's page holds (held_over) applied once, then held no more, `seat` (name, record):
     the effort of the orchestrator its record names now as one move, asked first where that
     restarts it by `ask` (seat_effort), every other written at once (efforts_saved), waited on
-    with `waited` (`saving <seat>'s efforts`, `back=False`) as `switch_waited` waits."""
+    with `waited` (`saving <seat>'s efforts`, `back=False`, drawing nothing if answered within
+    `motion.WAIT`) as `switch_waited` waits."""
     name, record = seat
     steps = _held_steps(cfg, held) if name else []
     if name is None:    # a seat not made yet takes what its page draws (born_models)
@@ -4506,7 +4508,8 @@ def apply_held(cfg, seat, held, ask, providers=None):
     lead = [step for step in steps if step[:2] == (record["orchestrator"], "effort")]
     rest = [step for step in steps if step not in lead]
     said = [_wait_job(lambda: efforts_saved(cfg, name, record, rest),
-                      ask, "saving", f"saving {name}'s efforts")] if rest else []
+                      ask, "saving", f"saving {name}'s efforts",
+                      after=motion.WAIT)] if rest else []
     for model, _, effort in lead:
         said.append(seat_effort(cfg, name, record, model, effort, ask, providers=providers))
     held.clear()
