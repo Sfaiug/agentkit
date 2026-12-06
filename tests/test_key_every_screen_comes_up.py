@@ -67,7 +67,9 @@ def inks(out, text):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class EveryScreenComesUp(unittest.TestCase):
+class Screens(unittest.TestCase):
+    """The menu up on a clock the test moves, and how a screen it opens is judged (`comes_up`)."""
+
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
@@ -159,6 +161,8 @@ class EveryScreenComesUp(unittest.TestCase):
             self.term.resize(*SIZES[self.sized])
         self.assertEqual(set(self.inks(text, since)), {ink})
 
+
+class EveryScreenComesUp(Screens):
     def test_the_company_list_and_your_runs_come_up_and_the_lists_marks_move_as_cs(self):
         self.term.keys("c")
         self.term.wait("r your runs")

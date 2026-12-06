@@ -31,7 +31,7 @@ from fixtures.akterm import SERVER, Terminal
 import test_key_a_meter_glides_on_subscriptions as glides
 import test_key_new_subscription_signs_in_afresh as adding
 from test_key_new_subscription_signs_in_afresh import (
-    ADD, MAIN_KEYS, PAGE, lines, row_at, title)
+    LIST_KEYS, MAIN_KEYS, PAGE, lines, row_at, title)
 
 FADE = 0.15                     # motion.FADE
 GLIDE = 0.7                     # motion.GLIDE
@@ -51,7 +51,6 @@ class Page:
     """`Subscriptions` on this home, a login signed in on it, the motion clock held."""
     setUp = adding.NewSubscriptionSignsInAfresh.setUp
     to = adding.NewSubscriptionSignsInAfresh.to
-    add_list = adding.NewSubscriptionSignsInAfresh.add_list
     pick = adding.NewSubscriptionSignsInAfresh.pick
 
     def at(self, seconds):
@@ -81,6 +80,15 @@ class Page:
         self.term.wait("+ add a subscription")
         self.at(OPENED)
         self.term.wait(lambda screen: title(screen) == PAGE, bound=10)
+
+    def add_list(self, row=None):
+        """`+ add a subscription` (`adding`'s) at rest on the held clock: it comes up as a page
+        does, and a key that changes nothing settles it."""
+        self.to("+ add a subscription")
+        self.term.keys("Enter")
+        self.term.wait(lambda screen: LIST_KEYS in lines(screen))     # its first frame, faded
+        self.term.keys("x")
+        return adding.NewSubscriptionSignsInAfresh.listed(self, row)
 
     def sub_lines(self, rows, label):
         """Row indices of `label` and the indented lines it opens directly under it."""
@@ -165,9 +173,7 @@ class ALoginJustAddedComesUp(Page, unittest.TestCase):
     def test_an_act_that_signs_nothing_in_leaves_every_row_at_rest(self):
         self.open_page()
         # leaving `+ add a subscription` with Esc
-        self.to("+ add a subscription")
-        self.term.keys("Enter")
-        self.term.wait(lambda screen: title(screen) == ADD)
+        self.add_list()
         self.at(BACK)
         self.term.keys("Escape")
         self.term.wait(lambda screen: title(screen) == PAGE

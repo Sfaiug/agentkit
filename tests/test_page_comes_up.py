@@ -173,9 +173,14 @@ class PageComesUp(Sandbox):
         left."""
         pages = dict(self.pages())
         adds = [Key("down")] * len(menu.usage_rows(self.cfg))
+
+        def left():           # Esc on `+ add a subscription`, its own clock let go: one is judged
+            _, added = self.made
+            self.made.remove(added)
+            return Key("esc")
         for name, keys in (("weekly audit", [Key("down"), Key("enter"), Key("esc")]),
                            ("discord", [Key("enter"), Key("esc")]),
-                           ("subscriptions", [*adds, Key("enter"), Key("esc")])):
+                           ("subscriptions", [*adds, Key("enter"), left])):
             with self.subTest(name):
                 output, clock = self.read(pages[name], keys)
                 back = terminal.ANSI.sub("", output.rsplit("\033[H", 1)[-1])

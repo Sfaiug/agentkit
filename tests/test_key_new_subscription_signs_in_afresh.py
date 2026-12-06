@@ -91,9 +91,13 @@ class NewSubscriptionSignsInAfresh(unittest.TestCase):
         self.fail(f"the highlight never reached {row}")
 
     def add_list(self, row=None):
-        """`+ add a subscription`, and the rows it offers, `row` among them when one is named."""
+        """`+ add a subscription`, and the rows it offers (`listed`)."""
         self.to("+ add a subscription")
         self.term.keys("Enter")
+        return self.listed(row)
+
+    def listed(self, row=None):
+        """The rows `+ add a subscription` offers, `row` among them when one is named."""
         # every row drawn, and `row` whole: the last one read can be half written
         return offered(self.term.wait(lambda screen: title(screen) == ADD
                                       and LIST_KEYS in lines(screen) and offered(screen)
