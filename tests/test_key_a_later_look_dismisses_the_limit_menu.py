@@ -94,6 +94,19 @@ class ALaterLookDismissesTheLimitMenu(LimitSeat, unittest.TestCase):
         self.fire("PostToolUse", ENDED, pane=seat)
         self.assertEqual((seat.typed(), typed()), ("\x1b", ""))
 
+    def test_a_failed_turn_look_from_another_pane_leaves_the_harness_menu(self):
+        seat = self.seat(MENU, heard=False)
+        other, typed = self.window(seat)
+        self.home.write(".agentkit/state/hook-acme.json", {
+            "session": "acme", "event": "StopFailure", "kind": "",
+            "text": "You've hit your weekly limit", "at": time.time()})
+        done = self.home.run(sys.executable, "-c",
+                             "from agentkit import watch; print(watch.hook_look('acme', records=[]))",
+                             cwd=ROOT, env=_env(self.home, "acme", other, None))
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual((seat.typed(), typed()), ("", ""))
+        self.assertIn(STOP, seat.capture())
+
     def test_a_session_naming_no_launch_pane_is_keyed_at_the_looks_own_pane(self):
         seat = self.seat(MENU, heard=False)
         done = self.home.tmux("set-option", "-u", "-t", "=acme:", "@ak_harness_pane")

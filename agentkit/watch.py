@@ -1549,6 +1549,12 @@ def _harness_session(session):
     return dict(session, pane=pane) if pane else session
 
 
+def _same_pane(session):
+    """Whether a bound seat's pane is still its harness pane (`orch.harness_pane`)."""
+    return (not session.get("pane")
+            or orch.harness_pane(session["name"], orch.seat_socket(session)) == session["pane"])
+
+
 def pinned(session):
     """That seat held to its pane (`_pane`), by id: what is read and typed for one line goes
     to that pane, whichever pane the owner selects meanwhile; as it was where tmux cannot say.
@@ -3268,7 +3274,8 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     failed = marked_events(harness, "failed")
     until = time.monotonic() + RECORD_WAIT
     fact = hook_facts(name)
-    settling = bool(failed and hook_state(harness, fact)[1] in failed)
+    settling = bool(failed and hook_state(harness, fact)[1] in failed
+                    and orch.launch_pane(name, orch.seat_socket(session)) in (None, pane))
     if settling:
         settle_seat = _harness_session(session)
         words = str(fact.get("text") or "").strip()
@@ -6387,8 +6394,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 or not moved_failed(current_live.get("midturn"), recorded)
                 or not current_seat or any(current_seat.get(key) for key in orch.CLOSED)):
             return True
-        current_seat = (dict(current_seat, pane=session["pane"])
-                        if session.get("pane") else _harness_session(current_seat))
+        current_seat = _harness_session(current_seat)
+        if session.get("pane") and current_seat.get("pane") != session["pane"]:
+            return True
         if own_turn and target is not None:
             # Ending a wait types nothing: a pane redrawn meanwhile, as a working harness's
             # spinner is every second, never keeps it, but a refusal of that turn since does.
@@ -6465,8 +6473,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             try:
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too
-                    _resume_on(cfg, name, log, target, continuing, lambda at: field_empty(
-                        harness, pane_text(dict(session, pane=at))))
+                    _resume_on(cfg, name, log, target, continuing, lambda at: (
+                        not current_seat.get("pane") or at == current_seat["pane"]
+                    ) and field_empty(harness, pane_text(dict(current_seat, pane=at))))
                 elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
@@ -6975,7 +6984,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
                     continue
                 with nullcontext() if dry_run else state_lock():
-                    if (name in sync_seen(state, load_state()) or
+                    if (name in sync_seen(state, load_state()) or not _same_pane(session) or
                             stalls.get(name, {}).get("told") or pane_text(session) != pane):
                         continue
                     keys = keystroke(harness, tail)
@@ -7000,7 +7009,7 @@ def health(cfg, state, dry_run, log, names=None):
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
                 if now - entry["since"] >= GIVE_UP:
                     with nullcontext() if dry_run else state_lock():
-                        if (name in sync_seen(state, load_state()) or
+                        if (name in sync_seen(state, load_state()) or not _same_pane(session) or
                                 stalls.get(name, {}).get("told") or pane_text(session) != pane):
                             continue
                         text = stuck_notice(name, harness)
@@ -7057,7 +7066,8 @@ def health(cfg, state, dry_run, log, names=None):
             # Re-read the lifecycle generation and pane after potentially slow meter I/O.
             # The same lock keeps a resolved stall from being recreated by a stale tick.
             with nullcontext() if dry_run else state_lock():
-                if name in sync_seen(state, load_state()) or stalls.get(name, {}).get("told"):
+                if (name in sync_seen(state, load_state()) or not _same_pane(session)
+                        or stalls.get(name, {}).get("told")):
                     continue
                 notice = notify.last(name)
                 if owner_question(notice):
