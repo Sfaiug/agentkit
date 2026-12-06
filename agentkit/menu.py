@@ -138,7 +138,7 @@ import time
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
-from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage, worker
+from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import carried, done_check, logins, look, machines, money, open_runs, parsed, record, releases
 from . import size_table, standby, takers, warm
 from .harness import load as harness_plugin
@@ -1871,8 +1871,6 @@ def detail(info, room):
     there is no highlight to open one."""
     if not info:
         return []
-    if "born" in info:
-        return born_lines(info, room)
     unsent = [terminal.styled(line, "needs you") for line in
               terminal.wrap(unsent_mark(info["unsent"]), room)] if info.get("unsent") else []
     who = crew(info, room=room)
@@ -2072,12 +2070,19 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
              + [info["name"] for info in project["seats"]]]
     if past_offered(found):
         keys = keys.replace("c config", "p past   c config", 1)
-    asking, card = ask or (None, ())
-    asked = list(card) if asking in words else []
     # Seat columns are sized once per draw from every row on screen, so the
     # sentence column starts at the same column under every project.
     widths = v5o_column_widths([seat for project in ordered
                                 for seat in project["seats"]], width)
+    said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
+    indent = " " * (2 + widths["num"] + 2)     # under the name
+    # why Enter on the new row makes nothing, or made nothing last (`start_born`): amber, its
+    # card, budgeted with the keys as `x`'s question is, so no row's lines push it off
+    newrow = next((info["born"] for info in infos if "born" in info), None)
+    warned = newrow and (born_refusal(newrow) or newrow.get("said"))
+    asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
+                                   terminal.wrap(warned, said_room)]) if warned else (None, ()))
+    asked = list(card) if asking in words else []
     # one reading of the wall clock, cached meters and logins for the whole draw, so the grid
     # the screen is laid out around, its news and every frame of a gliding meter are of those
     # cells, and a click signs in what was drawn amber
@@ -2095,7 +2100,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     paged_keys = key_text + ("" if owned else "   " + PAGE_KEYS)
     # A question under a row is budgeted with the key line, so it never pushes a row off.
     k_single = len(terminal.key_line(key_text, width)) + len(asked)
-    k_paged = len(terminal.key_line(paged_keys, width, page_mark(98, 99, owned))) + len(asked)
+    # the new row's keys turn no pages (`born_key`), so its key line has no page mark
+    k_paged = k_single if newrow else len(terminal.key_line(
+        paged_keys, width, page_mark(98, 99, owned))) + len(asked)
 
     def _flat(blocks):
         flat = []
@@ -2108,7 +2115,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
 
     # What opens under a row (`detail`): from a pipe under every row, as nothing is highlighted
     # there; with the keyboard under the highlighted row alone, below.
-    said_room = max(1, widths["room"] - (2 + widths["num"] + 2))
     # A seat out of usage opens what any row opens and offers nothing: ak takes it on when its
     # usage is back.  The owner, 12 Nov 2026, of `Wait for` and `Go on now with` under it: "I
     # dont like either. I want both to be removed", "the same view as needs you and done".
@@ -2200,7 +2206,7 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                      if any(name == cursor for _, name in lines)), page)
     page = min(max(page, 0), len(pages) - 1)
     key_lines = terminal.key_line(key_text, width)
-    if len(pages) > 1 and not ask:        # a question's key line is its own: no page turns
+    if len(pages) > 1 and not ask and not newrow:   # a question's, the new row's: no page turns
         needing = [any(words.get(name) == "needs you" for _, name in lines) for lines in pages]
         key_lines = terminal.key_line(paged_keys, width, page_mark(
             page, len(pages), owned, (any(needing[:page]), any(needing[page + 1:]))))
@@ -2224,7 +2230,6 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     own_rows = [number for number, (_, name) in enumerate(body, 1) if name == cursor]
     under = max(own_rows, default=0)
     info = next((info for info in infos if info["name"] == cursor), None)
-    indent = " " * (2 + widths["num"] + 2)     # under the name
     newborn = info is not None and "born" in info      # whose line is open while it is typed
     lines = (said.get(cursor, []) if opens and under and info and (pointing or newborn)
              and not terminal.away() else [])
@@ -2239,7 +2244,10 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     opened = range(top + under + 1, top + under + 1 + len(lines))   # the rows they are on
     at = max((number for number, (_, name) in enumerate(body, 1) if name == asking), default=0)
     if asked and at:
-        body = body[:at] + [(line, None) for line in asked] + body[at:]
+        # a screen too short for all of the new row's warning keeps the lines it has room for,
+        # never pushing the row off it
+        fits = len(asked) + (0 if ask else min(0, _room(meters, paged, compact)))
+        body = body[:at] + [(line, None) for line in asked[:max(0, fits)]] + body[at:]
     else:
         at = 0
     # the meter the pointer, else the highlight, is on
@@ -2669,15 +2677,6 @@ def born_refusal(born):
     return orch.role_refusal(born["cfg"], born["selected"], born["providers"])
 
 
-def born_lines(info, room):
-    """What the born row opens under itself: who will build and review (`crew`) -- or, amber on
-    lines of its own, wrapped whole for a phone, why Enter makes nothing."""
-    refusal = born_refusal(info["born"])
-    if refusal:
-        return [terminal.styled(line, "amber") for line in terminal.wrap(refusal, room)]
-    return [crew(info, room=room)]
-
-
 def born_key(born, key, drawn):
     """One key on the born row: "start", "back" and "models" for Enter, Esc and Tab or a click
     on their keys, "gone" for a keyboard that is gone, else None, having typed a name's
@@ -2705,34 +2704,47 @@ def born_models(born, keyboard):
                          selected=born["selected"], providers=born["providers"], born=True)
 
 
-def start_born(born, dry_run, give):
+def start_born(born, dry_run, keyboard):
     """Make the born seat and open it, filed under its project: by the name typed, else the
     one the row showed, which its orchestrator replaces (`unnamed`); a dry run only says what it
-    would start.  The name, or None where `orch.create` made nothing.  The names taken are read
+    would start.  The name, or None where nothing was made.  The names taken are read
     again: another menu may have made a seat since the row opened, and `create` would write
-    over its record, so a name taken since is another free character's.  `give` gives the
-    terminal back once the seat is made, for it to open on, or where its harness takes this
-    terminal itself (`orch.create`)."""
+    over its record, so a name taken since is another free character's.  Refused first as
+    `orch.create` would refuse it, so no login runs for a seat that cannot start; then, where
+    the orchestrator's harness says it has no login for the account the seat opens on
+    (`seat_auth` False), that harness's `login` runs on this terminal, as `config · add a
+    subscription` runs one (_adapter_verbs): one that does not finish makes nothing, and says
+    so under the row (`said`).  `keyboard` gives the terminal back once the seat is made, for
+    it to open on, or where its harness takes this terminal itself (`orch.create`)."""
+    born["said"] = ""
     taken = orch.taken_names()
     unnamed = not born["typed"]
     name = (orch.session_name(born["typed"]) if not unnamed else born["name"]
             if born["name"] not in taken else orch.character_name(taken))
-    selected = born["selected"]
+    cfg, selected = born["cfg"], born["selected"]
+    model = selected["orchestrator"]
+    orch.refuse_name(name, taken)
+    account = orch.refuse_start(cfg, model, born.get("providers") or {}, True)
     if dry_run:
-        orch.refuse_name(name, taken)         # as `orch.create` would
-        orch.refuse_start(born["cfg"], selected["orchestrator"],
-                          born.get("providers") or {}, True)
-        print(f"would start {name}: {selected['orchestrator']}, workers "
+        print(f"would start {name}: {model}, workers "
               f"{' '.join(selected['workers'])}, reviewers {' '.join(selected['reviewers'])}")
-    elif orch.create(born["cfg"], name, orch.seat_cwd(), prompting=True,
-                     selection=(born["providers"], (selected["orchestrator"], born["reason"]
-                                if selected["orchestrator"] == born["default"] else "selected",
-                                selected["workers"], selected["reviewers"],
-                                selected.get("efforts") or {})),
-                     unnamed=unnamed, taken=taken, give=give) is None:
-        return None
-    give()
-    open_session(born["cfg"], {"name": name}, dry_run)
+    else:
+        entry = config.model(cfg, model)
+        harness, provider = entry["harness"], entry["provider"]
+        if (harness_plugin(harness).seat_auth(account, provider)[0] is False
+                and _adapter_verbs(keyboard, harness, ("login",), model, account, provider)):
+            born["said"] = (f"{config.harness_name(harness)} login did not finish; "
+                            "no session was started")
+            return None
+        if orch.create(cfg, name, orch.seat_cwd(), prompting=True,
+                       selection=(born["providers"], (model, born["reason"]
+                                  if model == born["default"] else "selected",
+                                  selected["workers"], selected["reviewers"],
+                                  selected.get("efforts") or {})),
+                       unnamed=unnamed, taken=taken, give=keyboard.give) is None:
+            return None
+    keyboard.give()
+    open_session(cfg, {"name": name}, dry_run)
     return name
 
 
@@ -5247,8 +5259,8 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                                   ).returncode
             # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless the
             # harness says it has no login for it now -- no answer lets it stand
-            if not code and verb.startswith("login") and worker.auth_ok(
-                    harness, seat=True, account=account, provider=provider)[0] is False:
+            if not code and verb.startswith("login") and harness_plugin(harness).seat_auth(
+                    account, provider)[0] is False:
                 code = 1
         except (config.Error, OSError) as exc:
             print(f"{harness}: {exc}")
@@ -8104,7 +8116,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     made, newborn, back, pointing = newborn, None, True, False   # the seat opens
                     live.away()
                     try:
-                        name = start_born(made, dry_run, keyboard.give)
+                        name = start_born(made, dry_run, keyboard)
                     except config.Error as exc:
                         name = None
                         if not dry_run:
@@ -8113,6 +8125,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     if name and overlay:
                         return 0          # the popup's client is on the new seat
                     cursor = name or cursor
+                    if made["said"]:
+                        newborn = made    # back on its row, which says why nothing started
                 if act != "gone":
                     continue
                 newborn = None            # a keyboard that is gone leaves, as Esc on the menu

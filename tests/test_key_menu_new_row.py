@@ -153,7 +153,7 @@ class NewRowPage(unittest.TestCase):
         term.keys("Up")
         term.wait(lambda screen: first_page(screen) and meter(screen) and "esc leave" in screen)
         term.keys("n")
-        term.wait(lambda screen: "2 / 2" in screen and "esc back" in screen)
+        term.wait(lambda screen: "▏" in screen and "esc back" in screen)    # the new row
         term.keys("Escape")
         after = term.wait(lambda screen: meter(screen) and "esc leave" in screen)
         self.assertTrue(first_page(after), after)
