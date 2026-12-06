@@ -92,10 +92,19 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         group = {"effort": "orchestrator", "exec_effort": "workers", "review_effort": "reviewers"}
         self.term.keys("Left", "Down", "Space")     # Fable 5.1's mark
         self.until(lambda: "fable" in self.record()[group[role]], "Fable was never picked")
+        self.marked("Fable 5.1")
         # Opus's mark takes the orchestrator back; Fable's own lets it go from a group
         self.term.keys(*(("Up", "Space") if role == "effort" else ("Space", "Up")))
         self.until(lambda: "fable" not in self.record()[group[role]], "Fable never left")
+        self.marked("Opus 5.5")
         self.term.keys("Right")
+
+    def marked(self, model):
+        """`model`'s mark under the highlight drawn filled: an orchestrator's move has ended,
+        and with it its wait, which lets go of what is typed while the move runs (menu.waited)."""
+        self.term.wait(lambda screen: any(
+            line.startswith(f"› {model}") and ("[●]" in line or "[■]" in line)
+            for line in screen.split("\n")))
 
     def closed(self):
         self.term.keys("Escape")
