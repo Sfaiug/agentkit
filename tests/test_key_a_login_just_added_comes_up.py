@@ -36,7 +36,6 @@ from test_key_new_subscription_signs_in_afresh import (
 FADE = 0.15                     # motion.FADE
 GLIDE = 0.7                     # motion.GLIDE
 OPENED = 1000.0                 # Subscriptions opened, past its own fade
-LISTED = OPENED + 1             # `+ add a subscription` opened at OPENED, past its own fade
 BACK = 1003.0                   # the page drawn back from an act
 INSIDE = BACK + FADE / 2        # held inside motion.FADE
 PAST = BACK + FADE + 0.05       # held past motion.FADE
@@ -83,12 +82,12 @@ class Page:
         self.term.wait(lambda screen: title(screen) == PAGE, bound=10)
 
     def add_list(self, row=None):
-        """`+ add a subscription` (`adding`'s), come up as a page does: drawn on the clock held
-        at OPENED, then held past its fade."""
+        """`+ add a subscription` (`adding`'s) at rest on the held clock: it comes up as a page
+        does, and a key that changes nothing settles it."""
         self.to("+ add a subscription")
         self.term.keys("Enter")
         self.term.wait(lambda screen: LIST_KEYS in lines(screen))     # its first frame, faded
-        self.at(LISTED)
+        self.term.keys("x")
         return adding.NewSubscriptionSignsInAfresh.listed(self, row)
 
     def sub_lines(self, rows, label):
