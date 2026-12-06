@@ -852,19 +852,20 @@ def held_cells(places, row, *columns):
 
 
 def listed_seats(ordered):
-    """`ordered`'s seats as `(checkout, name)` in screen order, for `alone`."""
+    """`ordered`'s seats as `(checkout, name)` in screen order, for `alone`: one moved under
+    another project has not stood as it was."""
     return [(project["checkout"], info["name"])
             for project in ordered for info in project["seats"]]
 
 
 def alone(fewer, more):
-    """The one seat of `more` that `fewer` lacks, the rest standing under the same projects in the
-    same order in both, else None: a seat gone alone fades out and one arriving alone comes up, for
-    "the row fades only when nothing else in the list changes at that moment, otherwise it goes at
-    once" (the owner, 28 Nov 2026).  Each side is `listed_seats`' `[(checkout, seat), ...]`."""
+    """The one row of `more` that `fewer` lacks, the rest standing as they were in the same order
+    in both, else None: a row gone alone fades out and one arriving alone comes up, for "the row
+    fades only when nothing else in the list changes at that moment, otherwise it goes at once"
+    (the owner, 28 Nov 2026), on every list: "A single change animates and a batch lands at once"
+    (6 Dec 2026)."""
     if len(more) == len(fewer) + 1:
-        return next((seat for n, (_, seat) in enumerate(more) if more[:n] + more[n + 1:] == fewer),
-                    None)
+        return next((row for n, row in enumerate(more) if more[:n] + more[n + 1:] == fewer), None)
     return None
 
 
@@ -6704,7 +6705,8 @@ def config_machines(cfg):
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
     line making a new machine one it adds (machines.join_line, under its field; machines.found),
     and writes each to config.toml once it answers (machines.add), else says why not; a save
-    that held brings the page up anew (Anew)."""
+    that held brings the page up anew (Anew) over one machine, and draws it as it is over several,
+    as a list lands a batch (`alone`)."""
     on, off = ("●", "○") if terminal.utf8() else ("*", ".")
 
     def add_field(draw):
@@ -6735,7 +6737,7 @@ def config_machines(cfg):
             return why
         before = copy.deepcopy(cfg)
         cfg.setdefault("machines", {}).update({name: {} for name in names})
-        return _saved(cfg, cfg, before) or Anew()
+        return _saved(cfg, cfg, before) or (Anew() if len(names) == 1 else "")
 
     def runs_row(where, held, *said):
         """`runs at once` (the owner, 25 Nov 2026: "one number per machine"), `max_runs` in the
@@ -7583,18 +7585,6 @@ def features_flip(checkout, feature, column, *, row=None, answered=None):
     return ""
 
 
-def _feature_gone_alone(before, after, placed):
-    """The screen rows (from 1) `placed` held for the one feature `before` had that `after`
-    lacks, every other feature standing as it was in the same order, else none."""
-    if len(before) != len(after) + 1:
-        return []
-    for n, state in enumerate(before):
-        if before[:n] + before[n + 1:] == after:
-            return sorted(at for at, (what, *_) in placed.items()
-                          if what == ("feature", state[0]))
-    return []
-
-
 @terminal.clicks_its_own
 def show_features(checkout, dry_run=False):
     """`agentkit · <project>`: its feature switches, flipped with the matrix's keys until Esc.
@@ -7605,7 +7595,8 @@ def show_features(checkout, dry_run=False):
     of landing: the first rows on a screen opened before them coming up where they land, as a
     page's rows do (`motion.fading`), under the header and rule as they stand; then one feature
     gone alone fading out where it stood (`fade_out`) before the list without it is drawn as it
-    is, and any other change bringing the screen up anew on a fresh clock (motion.Clock).
+    is, one arriving alone bringing the screen up anew on a fresh clock (motion.Clock), and any
+    other change drawn as it is at once (`alone`).
     ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a click flips a
     mark by calling the project's `set` at once, off the drawing thread, the rule gliding the
     same way; once `set` answers with another mark for that switch than it had when pressed,
@@ -7655,16 +7646,17 @@ def show_features(checkout, dry_run=False):
                 clock.hold()
             elif drawn is not None and [state[0] for state in states] != [
                     state[0] for state in drawn]:
-                leaving = ([] if setting or not clock.up
-                           or clock.size != (terminal.width(), terminal.height())
-                           else _feature_gone_alone(drawn, states, placed))
-                if leaving:
-                    fade_out(clock, leaving)
-                    clock.hold()    # the highlight moves by news, not a key: drawn at rest
+                gone = alone(states, drawn)
+                if (gone and not setting and clock.up
+                        and clock.size == (terminal.width(), terminal.height())):
+                    fade_out(clock, sorted(at for at, (what, *_) in placed.items()
+                                           if what == ("feature", gone[0])))
                     began = fetched()
-                else:
+                if alone(drawn, states):
                     seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
                     clock.seen, clock.touched = seen, touched
+                else:   # drawn as it now is: what was still moving, page and highlight, at rest
+                    clock.forget()
             drawn = states
         here = here if here in rows else rows[0] if rows else None
         moves = []
@@ -8077,10 +8069,12 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     and not newborn and clock.up):
                 drew, seats = shown["seats"], listed_seats(groups[0])
                 if gone := alone(seats, drew):    # the screen up's rows: none laid out
+                    _, gone = gone
                     fade_out(clock, [
                         *(row for row, (what, *_) in shown["spots"].items() if what == gone),
                         *shown["headings"].get(gone, ())])
                 if arrived := alone(drew, seats):
+                    _, arrived = arrived
                     came.add(arrived)
                     clock.touch(("came", arrived))    # news: its rows come up where it lands
             listed = (keys if drawn is None else BORN_KEYS if newborn

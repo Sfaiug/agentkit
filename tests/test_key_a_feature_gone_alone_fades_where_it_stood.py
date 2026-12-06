@@ -1,6 +1,7 @@
 """A feature gone alone from the features screen fades out where it stood, then the list without it
-is drawn as it is, not anew; two gone at once bring the screen up anew, as today.  The owner, 24
-and 28 Nov 2026: a removed row fades out when nothing else in the list changes at that moment.
+is drawn as it is, not anew; two gone at once, or one beside a feature changed, land at once.  The
+owner, 24 and 28 Nov 2026: a removed row fades out when nothing else in the list changes at that
+moment; 6 Dec 2026: "a batch lands at once".
 
 Black-box: `AK_BIN` in a true-colour terminal on the held `AK_MOTION_CLOCK`, over
 tests/test_key_a_list_whose_rows_came_or_went_comes_up.py's features home and command, judged as
@@ -117,26 +118,36 @@ class AFeatureGoneAloneFadesWhereItStood(list_comes_up.ComesUp, unittest.TestCas
         self.assertEqual(sole[1:], rested[1:])
         self.leave(self.term, "1 hidden feature")
 
-    def test_two_features_gone_at_once_bring_the_screen_up_anew(self):
+    def _at_rest(self, first, name):
+        """`name`'s row as `first` drew it on the held clock is at rest: it reads the same once
+        the clock has moved past whatever moves -- a row or page coming up, a mark filling."""
+        row = machines.row_of(first, name)
+        self.at(self.now + 1)
+        self.assertEqual(settled(self.term, name)[row], first[row], f"{name} was still moving")
+
+    def test_two_features_gone_at_once_land_at_once(self):
         self.home.write("acme-features/features.json", [features_screen.ROWS[0]])
         self.at(self.now + machines.PAST)
         first = settled(self.term, lambda screen: "Dark mode" in screen
                         and "Beta search" not in screen and "Locked" not in screen)
-        self.comes_up(first, "Dark mode", rest=1)
+        self._at_rest(first, "Dark mode")
         self.leave(self.term, "1 hidden feature")
 
-    def test_a_removal_with_a_surviving_feature_changed_brings_the_screen_up_anew(self):
+    def test_a_removal_with_a_surviving_feature_changed_lands_at_once(self):
         raw = self._watch()
+        # Dark mode turned on for you as Beta search goes: its mark drawn on, not filling
         self.home.write("acme-features/features.json",
-                        [features_screen.ROWS[0], {**features_screen.ROWS[2], "name": "Frozen"}])
+                        [{**features_screen.ROWS[0], "you": True}, features_screen.ROWS[2]])
+
+        def landed(screen):
+            return ("Beta search" not in screen
+                    and "●" in features_screen.row(screen, "Dark mode"))
         self.at(self.now + machines.PAST)
         self.term.wait(lambda screen: self._fading(raw, "Beta search", "Dark mode")
-                       or ("Frozen" in screen and "Beta search" not in screen))
+                       or landed(screen))
         self.assertFalse(self._fading(raw, "Beta search", "Dark mode"),
                          "removed feature faded despite a surviving feature changing")
-        first = settled(self.term, lambda screen: "Frozen" in screen
-                        and "Beta search" not in screen)
-        self.comes_up(first, "Frozen", rest=1)
+        self._at_rest(settled(self.term, landed), "Dark mode")
         self.leave(self.term, "2 hidden features")
 
 

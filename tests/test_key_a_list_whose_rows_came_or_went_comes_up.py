@@ -1,6 +1,7 @@
-"""A list whose rows came or went comes up anew on a fresh clock, as it does when it opens; a
-refresh with the same rows or an Esc back draws it as it is.  The owner, 24 Nov 2026: a removed
-row fades out and a new one comes up, on every list.
+"""A list whose row came comes up anew on a fresh clock, as it does when it opens; a refresh with
+the same rows, an Esc back or a batch -- several rows come or gone at once -- draws it as it is.
+The owner, 24 Nov 2026: a removed row fades out and a new one comes up, on every list; 6 Dec 2026:
+"a batch lands at once".
 
 Black-box: `AK_BIN` in colour on the held `AK_MOTION_CLOCK` of
 tests/test_key_a_machine_just_added_comes_up.py, over tests/test_key_features_screen.py's home and
@@ -79,7 +80,7 @@ class FeaturesListComesUp(ComesUp, unittest.TestCase):
         dark = machines.row_of(self.before, "Dark mode")
         self.assertTrue(all(ink != back for ink, back in map(machines.inked, self.before[dark])))
 
-    def test_a_list_with_rows_added_or_gone_comes_up_and_the_same_rows_stay_at_rest(self):
+    def test_a_list_with_a_row_added_comes_up_and_the_same_rows_or_a_batch_stay_at_rest(self):
         self.home.write("acme-features/features.json", [*features_screen.ROWS, ADDED])
         self.at(self.now + machines.PAST)   # past TICK: the screen asks `list` again and holds
         first = settled(self.term, "Fast mode")
@@ -95,12 +96,13 @@ class FeaturesListComesUp(ComesUp, unittest.TestCase):
         self.assertEqual(again[row + 1:], past[row + 1:])
         self.assertEqual([look for _, look in again[row]], [look for _, look in past[row]])
 
-        # two rows gone at once: one gone alone fades out where it stood instead
+        # two rows gone at once land at once: one gone alone fades out where it stood instead
         self.home.write("acme-features/features.json", features_screen.ROWS[:-1])
         self.at(self.now + machines.PAST)
         gone = settled(self.term, lambda screen: "Dark mode" in screen
                        and "Fast lane" not in screen and "Locked" not in screen)
-        self.comes_up(gone, "Dark mode", rest=1)
+        self.assertTrue(all(ink != back for ink, back in map(
+            machines.inked, gone[machines.row_of(gone, "Dark mode")])), "drawn anew")
         self.leave(self.term, "2 hidden features")
 
 
