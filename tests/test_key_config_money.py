@@ -128,7 +128,7 @@ class ConfigMoney(unittest.TestCase):
                     "openai": {"default": "plus"}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month · 2 logins"),
+                            ("Anthropic · ULTRA", "$200 a month · 2 logins"),
                             ("Anthropic · pro", "$20 a month"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$440 a month")))
@@ -137,13 +137,13 @@ class ConfigMoney(unittest.TestCase):
         self.plans({"anthropic": {"default": "max 20x"}, "openai": {"default": "plus"}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month"),
+                            ("Anthropic · ULTRA", "$200 a month"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$220 a month")))
         self.term.keys("Space")
         self.term.wait(page(("Currency", "€ euros"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "€180 a month"),
+                            ("Anthropic · ULTRA", "€180 a month"),
                             ("OpenAI · plus", "no price in euros"),
                             ("In all", "€180 a month · 1 login not counted")))
 
@@ -164,7 +164,7 @@ class ConfigMoney(unittest.TestCase):
                    money={"paid": {"USD": {"anthropic": {"max 20x": 175.5}}}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$175.50 a month · your price · 2 logins"),
+                            ("Anthropic · ULTRA", "$175.50 a month · your price · 2 logins"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$371 a month")))
 
@@ -173,19 +173,19 @@ class ConfigMoney(unittest.TestCase):
                    money={"paid": {"EUR": {"openai": {"plus": 180}}}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month"),
+                            ("Anthropic · ULTRA", "$200 a month"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$220 a month")))
         self.term.keys("Space")
         self.term.wait(page(("Currency", "€ euros"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "€180 a month"),
+                            ("Anthropic · ULTRA", "€180 a month"),
                             ("OpenAI · plus", "€180 a month · your price"),
                             ("In all", "€360 a month")))
         self.term.keys("Space")
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month"),
+                            ("Anthropic · ULTRA", "$200 a month"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$220 a month")))
 
@@ -194,14 +194,14 @@ class ConfigMoney(unittest.TestCase):
                     "openai": {"default": "plus"}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month · 2 logins"),
+                            ("Anthropic · ULTRA", "$200 a month · 2 logins"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$420 a month")))
         self.term.keys("Down", "Down", "Enter")
         self.term.wait(shows(r"    a month · empty: the list price", r"  ⏎ save   esc back"))
         self.term.type("175.50")
         self.term.keys("Enter")
-        self.term.wait(shows(r"› Anthropic · max 20x +\$175\.50 a month · your price · 2 logins",
+        self.term.wait(shows(r"› Anthropic · ULTRA +\$175\.50 a month · your price · 2 logins",
                              r"  OpenAI · plus +\$20 a month",
                              r"  In all +\$371 a month"))
         self.assertEqual(self.currency(), {"paid": {"USD": {"anthropic": {"max 20x": 175.5}}}})
@@ -223,17 +223,17 @@ class ConfigMoney(unittest.TestCase):
                    money={"paid": {"USD": {"anthropic": {"max 20x": 180}}}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$180 a month · your price"),
+                            ("Anthropic · ULTRA", "$180 a month · your price"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$200 a month")))
         self.term.keys("Down", "Down", "Enter")
         self.term.wait("⏎ save")
         self.term.keys("Escape")
-        self.term.wait(shows(r"› Anthropic · max 20x +\$180 a month · your price"))
+        self.term.wait(shows(r"› Anthropic · ULTRA +\$180 a month · your price"))
         self.term.keys("Enter")
         self.term.wait("⏎ save")
         self.term.keys("Enter")
-        self.term.wait(shows(r"› Anthropic · max 20x +\$200 a month",
+        self.term.wait(shows(r"› Anthropic · ULTRA +\$200 a month",
                              r"  In all +\$220 a month"))
         self.assertIsNone(self.currency())
 
@@ -241,20 +241,20 @@ class ConfigMoney(unittest.TestCase):
         self.plans({"anthropic": {"default": "max 20x"}, "openai": {"default": "plus"}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month"),
+                            ("Anthropic · ULTRA", "$200 a month"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$220 a month")))
         config = self.home.path / ".agentkit/config.toml"
         before = config.read_bytes()
         self.term.keys("Down", "Down")
-        self.term.wait(shows(r"› Anthropic · max 20x +\$200 a month"))
+        self.term.wait(shows(r"› Anthropic · ULTRA +\$200 a month"))
         for bad in ("abc", " 180", "0", "1.234", "1000001", " ", "18\t0", "\t"):
             with self.subTest(bad=bad):
                 self.term.keys("Enter")
                 self.term.wait("⏎ save")
                 self.term.type(bad)
                 self.term.keys("Enter")
-                self.term.wait(shows(r"› Anthropic · max 20x +\$200 a month",
+                self.term.wait(shows(r"› Anthropic · ULTRA +\$200 a month",
                                      r"  a price is a number like 180 or 180\.50"))
                 self.assertEqual(config.read_bytes(), before)
 
@@ -264,7 +264,7 @@ class ConfigMoney(unittest.TestCase):
                    money={"paid": {"USD": {"openai": {"plus": 18}}}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month · 2 logins"),
+                            ("Anthropic · ULTRA", "$200 a month · 2 logins"),
                             ("OpenAI · plus", "$18 a month · your price"),
                             ("In all", "$418 a month")))
         self.term.keys("Down", "Enter")
@@ -273,7 +273,7 @@ class ConfigMoney(unittest.TestCase):
         self.term.type("8.1")
         self.term.keys("Enter")
         self.term.wait(shows(r"› VAT +8\.1% · added to list prices",
-                             r"  Anthropic · max 20x +\$216\.20 a month · 2 logins",
+                             r"  Anthropic · ULTRA +\$216\.20 a month · 2 logins",
                              r"  OpenAI · plus +\$18 a month · your price",
                              r"  In all +\$450\.40 a month"))
         self.assertEqual(self.currency(), {"paid": {"USD": {"openai": {"plus": 18}}}, "vat": 8.1})
@@ -283,7 +283,7 @@ class ConfigMoney(unittest.TestCase):
                    money={"vat": 19})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "19% · added to list prices"),
-                            ("Anthropic · max 20x", "$238 a month"),
+                            ("Anthropic · ULTRA", "$238 a month"),
                             ("OpenAI · plus", "$23.80 a month"),
                             ("In all", "$261.80 a month")))
         self.term.keys("Down", "Enter")
@@ -293,7 +293,7 @@ class ConfigMoney(unittest.TestCase):
         self.term.keys("Enter")
         self.term.wait("⏎ save")
         self.term.keys("Enter")
-        self.term.wait(shows(r"› VAT +none", r"  Anthropic · max 20x +\$200 a month",
+        self.term.wait(shows(r"› VAT +none", r"  Anthropic · ULTRA +\$200 a month",
                              r"  OpenAI · plus +\$20 a month", r"  In all +\$220 a month"))
         self.assertIsNone(self.currency())
         # nothing left to take out: no save, which would replace the file (config.save)
@@ -309,7 +309,7 @@ class ConfigMoney(unittest.TestCase):
         self.plans({"anthropic": {"default": "max 20x"}, "openai": {"default": "plus"}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month"),
+                            ("Anthropic · ULTRA", "$200 a month"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$220 a month")))
         config = self.home.path / ".agentkit/config.toml"
@@ -330,7 +330,7 @@ class ConfigMoney(unittest.TestCase):
                     "openai": {"default": "plus"}})
         self.term.wait(page(("Currency", "$ US dollars"),
                             ("VAT", "none"),
-                            ("Anthropic · max 20x", "$200 a month"),
+                            ("Anthropic · ULTRA", "$200 a month"),
                             ("Anthropic · pro", "$20 a month"),
                             ("OpenAI · plus", "$20 a month"),
                             ("In all", "$240 a month")))
@@ -349,10 +349,10 @@ class ConfigMoney(unittest.TestCase):
         self.term.type("175")
         shown = lines(self.term.wait(shows(r"    175")))
         at = next(number for number, line in enumerate(shown)
-                  if line.startswith("  Anthropic · max 20x"))
+                  if line.startswith("  Anthropic · ULTRA"))
         self.assertEqual(shown[at + 1], "    175", shown)
         self.term.keys("Enter")
-        self.term.wait(shows(r"› Anthropic · max 20x +\$175 a month · your price",
+        self.term.wait(shows(r"› Anthropic · ULTRA +\$175 a month · your price",
                              r"  In all +\$215 a month"))
         self.assertEqual(self.currency(), {"paid": {"USD": {"anthropic": {"max 20x": 175}}}})
 

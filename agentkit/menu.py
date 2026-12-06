@@ -3565,6 +3565,12 @@ def company_name(cfg, provider):
     return COMPANIES.get(provider) or config.provider_name(cfg, provider)
 
 
+def plan_name(cfg, provider, plan):
+    """What a screen calls `plan` of `provider`, one `login-end` names: the `plan_name` of the
+    harness that signs its logins in (`logins.harness`), else `plan` itself."""
+    return harness_plugin(logins.harness(cfg, provider)).plan_name(plan)
+
+
 # What `− remove` asks, and what it means; then the same about one subscription of a provider.
 REMOVE_PROVIDER_ASK = ("Remove {} and its models?",
                        "Its models leave the config, and its logins are signed out on this machine.")
@@ -5675,7 +5681,7 @@ def _subscriptions(cfg, keyboard, whose):
                     clock.seen = {("usage", login): (was[0], None, None)}
             acts = dict(subscription_acts(cfg, keyboard, sub, ends, on_spent))
             on = on if on in acts else None
-            plan = harness_plugin(logins.harness(cfg, name)).plan_name(plan)
+            plan = plan_name(cfg, name, plan)
             kind = "amber" if ends else "dim"
             told = [(ending_note(email, ends) if ends else email, kind), (plan, kind),
                     (not beside and held, "info")]
@@ -6496,11 +6502,11 @@ def config_money(cfg):
 
 def plan_rows(cfg, counts, write):
     """One row per `(provider, plan)` in `counts`, named as `config · subscriptions` names the
-    provider (company_name), then the plan, or alone, `plan not read yet`, where the plan is not
-    known; its price a month in the config's currency (money.price, written by usage.amount),
-    with `your price` when kept under `[money.paid]` (money.typed), else `no price in` the
-    currency, its logins counted where more than one and `no login now` where zero.  Enter on a
-    plan's row opens a field for what you pay a month in that currency, written to
+    provider and plan (company_name, plan_name), or the provider alone, `plan not read yet`, where
+    the plan is not known; its price a month in the config's currency (money.price, written by
+    usage.amount), with `your price` when kept under `[money.paid]` (money.typed), else `no price
+    in` the currency, its logins counted where more than one and `no login now` where zero.  Enter
+    on a plan's row opens a field for what you pay a month in that currency, written to
     `[money.paid.<currency>.<provider>]` at once through `write`, or empty takes it out; a row
     with no plan stays one that only shows.  Then `In all`, each price times its logins, the
     logins of a row with no price `not counted`, so a row with zero logins counts in neither.
@@ -6556,7 +6562,8 @@ def plan_rows(cfg, counts, write):
                 else f"{usage.amount(code, price)} a month")
         parts = [said, *(["your price"] if yours is not None else []),
                  *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
-        rows.append((company_name(cfg, provider) + ("" if on is None else f" · {on}"),
+        rows.append((company_name(cfg, provider)
+                     + ("" if on is None else f" · {plan_name(cfg, provider, on)}"),
                      " · ".join(parts), None if on is None else take(provider, on)))
     if rows:
         rows.append(("In all", f"{usage.amount(code, total)} a month" + (
