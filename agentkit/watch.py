@@ -6046,13 +6046,17 @@ def _last_user_prompt(name):
 
 def _resend_refused_prompt(session, name, harness, cfg, log):
     """Give a refused prompt its locked Enter when it stands alone in the seat's composer."""
+    session = pinned(session)
+    if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
+        return False
     prompt = _last_user_prompt(name)
-    if (not prompt
+    if (not prompt or pane_unread(session)
             or composer_holds(name, session, prompt, cfg, exact=True, harness=harness) != "line"):
         return False
     return bool(type_checked(session, prompt, log, harness, pending=True,
                              guard=lambda: notify.session_lock(name),
-                             veto=lambda held: _last_user_prompt(held) != prompt))
+                             veto=lambda held: _last_user_prompt(held) != prompt
+                             or pinned(session) != session or pane_unread(session)))
 
 
 def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=None):
