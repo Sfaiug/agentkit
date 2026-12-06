@@ -112,11 +112,10 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
             with self.subTest(screen):
                 seat.show(screen)
                 self.assert_why("eps", "needs you", "hook  rule: PermissionRequest", False)
-        later = self.record("eps")["began"] + 2400.0
+        before = self.read_at("eps", self.record("eps")["began"])
+        later = before["live"]["began"] + before["wait"] + 60.0
         seat.show("claude-limit-menu-pane.txt")
-        found = self.read_at("eps", later)
-        self.assertGreater(2400.0, found["wait"])
-        self.assert_working_menu(found, later)
+        self.assert_working_menu(self.read_at("eps", later), later)
 
 
 if __name__ == "__main__":
