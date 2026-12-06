@@ -140,8 +140,8 @@ class PageComesUp(Sandbox):
 
     def read(self, opens, keys, step=motion.FADE / 6):
         """What `opens()` writes read with `keys`, each `step` seconds after the one before,
-        then left (`Left`); and the clock it made.  A key may be a call, read at once, giving
-        the key."""
+        then left (`Left`); and the clock it made first, its own, before any a page it opens
+        makes.  A key may be a call, read at once, giving the key."""
         keys = iter(keys)
 
         def read_key(*_args, **_kwargs):
@@ -157,8 +157,7 @@ class PageComesUp(Sandbox):
         with patch.object(terminal, "taken", return_value=True), suppress(Left), \
                 patch.object(terminal, "read_key", side_effect=read_key), redirect_stdout(output):
             opens()
-        clock, = self.made
-        return output.getvalue(), clock
+        return output.getvalue(), self.made[0]
 
     def test_cs_pages_come_up_under_their_header_as_they_open(self):
         for name, opens in self.pages():

@@ -997,18 +997,21 @@ def pause(*lines):
     in a frame while the menu holds the screen, whose pages ↑/↓ turn, so none of a note taller
     than the screen is lost; else printed where the terminal was given back, with only the keys
     taken so Esc goes back at once here too.  Its lines are no row: no pointer takes a highlight
-    off them, which Enter would then only bring back (`terminal.unseen`)."""
+    off them, which Enter would then only bring back (`terminal.unseen`).  It comes up as a page
+    does."""
     if terminal.taken():
-        top = 0
+        top, clock = 0, motion.Clock(page=True)
         while True:
             body = ["  " + part for line in lines for part in
                     (terminal.wrap(line, terminal.layout_width() - 2) or [""])]
             room = max(1, page_room([], "esc back"))
             top = max(0, min(top, len(body) - room))
-            spots = terminal.frame("note", body[top:top + room])
-            key = terminal.read_key()
-            if key is None:
+            spots = terminal.frame("note", body[top:top + room],
+                                   drawn=lambda: clock.drawn((), None))
+            key = terminal.read_key() if clock.wait() is None else moving(clock)
+            if key is None or key.name == "point":
                 continue
+            clock.settle()
             if (key.name in ("esc", "enter", "eof")
                     or key.name == "click" and terminal.under(key, spots).cell == "esc"):
                 return
@@ -5084,7 +5087,7 @@ def config_add(cfg, keyboard, through):
     out from the models raises Back.  Nothing is typed, so no model or effort the catalog does
     not offer is ever written.  The new model is offered as orchestrator and as worker at
     once, and holds no seat's role until it is marked there.  The name it was added under, or
-    None.  It comes up as a page does.
+    None.  Each list comes up as a page does.
     """
     picked, ats, top, note = [], [0], 0, ""   # (value, texts) of each step chosen; its highlight
     clock = motion.Clock(page=True)
@@ -5189,7 +5192,7 @@ def config_add(cfg, keyboard, through):
             if not adding:
                 picked.append(choices[at])
                 ats.append(0)
-                finding = None
+                finding, clock = None, motion.Clock(page=True)     # the next list comes up
                 continue
             (harness, provider), model = values
             effort, taken = choices[at][0], _runs(cfg, harness, model["id"], choices[at][0])
@@ -5335,7 +5338,8 @@ def config_add_provider(cfg, keyboard):
     names it.  It holds no seat's role until it is marked there.  Where a model of that name
     is here already nothing is installed or added, since the table would name that model
     instead.  A verb that fails adds nothing, and waits until what it said has been read.  Esc
-    goes back with nothing done.  What to say under the matrix, or "".
+    goes back with nothing done.  It comes up as a page does.  What to say under the matrix, or
+    "".
     """
     shipped, hosts = config.shipped(), config.provider_hosts()
     # Random, never `default` nor the next free name: a login once on disk under either would
@@ -5357,6 +5361,7 @@ def config_add_provider(cfg, keyboard):
     offers += [(label, "another provider", ("through", harness, None))
                for harness, label in hosts.items()]
     rows, here, top = [("row", number) for number in range(len(offers))], ("row", 0), 0
+    clock = motion.Clock(page=True)
     while True:       # Esc in a harness's list comes back here, that harness highlighted
         body, places, at = [], {}, None if terminal.away() else here
         room = terminal.layout_width()
@@ -5368,7 +5373,8 @@ def config_add_provider(cfg, keyboard):
                 body.append(terminal.highlight(f"  {part}", mark=not line)
                             if at == ("row", number) else f"  {part}")
         act, here, _, top = matrix_key("config · add a subscription", body, places, rows, here,
-                                       top, "", terminal.keys("esc back", enter="add"))
+                                       top, "", terminal.keys("esc back", enter="add"),
+                                       clock=clock)
         if act == "back":
             return ""
         if act != "enter" or not offers:
