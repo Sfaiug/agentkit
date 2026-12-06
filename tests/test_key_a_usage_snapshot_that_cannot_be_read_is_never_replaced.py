@@ -37,11 +37,6 @@ class AUsageSnapshotThatCannotBeReadIsNeverReplaced(unittest.TestCase):
     def answer(self):
         return self.home.run(sys.executable, "-c", ANSWER, str(REPO), repr(NOW + 10))
 
-    def assert_writes_empty(self):
-        done = self.answer()
-        self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual(json.loads(self.cache.read_text()), EMPTY)
-
     def test_a_mode_0200_snapshot_keeps_its_meters_and_parking_mark(self):
         before = json.dumps(SNAPSHOT).encode()
         self.cache.write_bytes(before)
@@ -60,15 +55,16 @@ class AUsageSnapshotThatCannotBeReadIsNeverReplaced(unittest.TestCase):
         self.cache.chmod(0o600)
         self.assertEqual(self.cache.read_bytes(), before)
 
-    def test_no_snapshot_leaves_one_as_today(self):
-        self.assertFalse(self.cache.exists())
-        self.assert_writes_empty()
-
-    def test_a_file_that_is_no_snapshot_is_replaced_as_today(self):
-        for bad in (b"not json", b"\xff\xfe", b'{"fetched_at": 1.0}'):
-            with self.subTest(bad=bad):
-                self.cache.write_bytes(bad)
-                self.assert_writes_empty()
+    def test_missing_or_non_snapshot_is_replaced_as_today(self):
+        for raw in (None, b"not json", b"\xff\xfe", b'{"fetched_at": 1.0}'):
+            with self.subTest(raw=raw):
+                if raw is None:
+                    self.cache.unlink(missing_ok=True)
+                else:
+                    self.cache.write_bytes(raw)
+                done = self.answer()
+                self.assertEqual(done.code, 0, done.out + done.err)
+                self.assertEqual(json.loads(self.cache.read_text()), EMPTY)
 
 
 if __name__ == "__main__":
