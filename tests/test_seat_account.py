@@ -1374,6 +1374,27 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
                 self.assertEqual((self.commands, self.typed), ([], []))
                 self.assertIsNotNone(watch.seat_read(NAME)["usage_wait"])
 
+    def test_settlement_aborts_if_a_same_named_legacy_seat_replaces_the_managed_one(self):
+        self.meters(10, 20)
+        self.pane = "❯"
+        watch.seat_write(NAME, state="at_prompt", usage_wait={
+            "reason": "anthropic out of usage", "continue": True, "since": self.now - 60})
+        legacy = dict(self.seat, legacy=True)
+        found = [self.seat]
+        real_collect = usage.collect
+
+        def replaced_during_read(cfg):
+            found[0] = legacy
+            return real_collect(cfg)
+
+        with patch.object(orch, "find", side_effect=lambda _n: found[0]), \
+                patch.object(orch, "harness_pane", return_value="%7"), \
+                patch.object(orch, "resumable", return_value=False), \
+                patch.object(usage, "collect", side_effect=replaced_during_read):
+            watch.settle_account(self.cfg, self.seat, self.logs.append, records=[])
+        self.assertEqual((self.commands, self.typed), ([], []))
+        self.assertIsNotNone(watch.seat_read(NAME)["usage_wait"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6392,7 +6392,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 or current_live.get("opened_at") != live.get("opened_at")
                 or current_live.get("usage_wait") != waiting
                 or not moved_failed(current_live.get("midturn"), recorded)
-                or not current_seat or any(current_seat.get(key) for key in orch.CLOSED)):
+                or not current_seat or current_seat.get("legacy")
+                or current_seat.get("created") != session.get("created")
+                or any(current_seat.get(key) for key in orch.CLOSED)):
             return True
         current_seat = _harness_session(current_seat)
         if session.get("pane") and current_seat.get("pane") != session["pane"]:
