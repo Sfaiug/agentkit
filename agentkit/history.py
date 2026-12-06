@@ -1802,44 +1802,36 @@ def findings(since, until):
             connection = _connect(readonly=True)
             connection.row_factory = sqlite3.Row
             try:
-                connection.execute("BEGIN")     # one snapshot for the rows and their runs' earlier ones
-                rows, asking = [], {}       # by run and by rowid, each row not yet found raised before
+                # The rows read wait, by their run's rowid and their own, in a table of this read's in
+                # memory, of the snapshot they come from.  Every blocking finding of a run with rows
+                # waiting is then put, through that table, to those rows alone, and a row it raised
+                # leaves the table before the next is put.  So no finding is put to another run's
+                # rows, and the table holds three numbers for each row read and nothing of any other
+                # finding: an index of them all takes room in history and its lock to keep, or memory
+                # to make at each read.
+                connection.executescript(
+                    "PRAGMA temp_store=MEMORY; BEGIN; CREATE TEMP TABLE asking "
+                    "(run INTEGER, finding INTEGER, place INTEGER, PRIMARY KEY (run, finding)) WITHOUT ROWID")
+                rows = []
                 for found in connection.execute(    # last, under one name: its run's rowid and its own
                         "SELECT f.*, runs.*, runs.rowid AS raised_again, f.rowid AS raised_again "
                         "FROM findings f JOIN runs USING (run_id) WHERE f.at <= ? AND "
                         "(f.at >= ? OR f.kind='follow-up' OR f.outcome IS NOT NULL) "
                         f"AND {REAL_WORK}", (until, since)):
+                    connection.execute("INSERT INTO temp.asking VALUES (?, ?, ?)", (*found[-2:], len(rows)))
                     rows.append(dict(found, raised_again=0))
-                    asking.setdefault(found[-2], {})[found[-1]] = rows[-1]
-                # Every finding is passed once.  Those of one run within some thirty rows of each
-                # other are put as one stretch of the table to the rows of that run still asking, as
-                # SQLite passes that many rows in the time another statement takes.  So the read
-                # keeps no finding but the rows it returns: an index of them all takes room in history
-                # and its lock to keep, or memory to make at each read.
-                raised = ("SELECT 1 FROM findings f WHERE f.rowid=:finding AND EXISTS ("
-                          "SELECT 1 FROM findings earlier WHERE earlier.rowid{} AND earlier.run_id=f.run_id "
-                          "AND earlier.path=f.path AND earlier.proof=f.proof "
-                          "AND earlier.kind='finding' AND earlier.round<f.round)")
-                one, some = raised.format("=:first"), raised.format(" BETWEEN :first AND :last")
-                near = {}       # by run, the first and last of its findings just passed
-
-                def put():      # the stretch passed longest ago, to the rows of its run still asking
-                    run, (first, last) = next(iter(near.items()))
-                    del near[run]
-                    for finding in [*asking[run]]:
-                        if connection.execute(one if first == last else some,
-                                              {"finding": finding, "first": first, "last": last}).fetchone():
-                            asking[run].pop(finding)["raised_again"] = 1
-
-                for run, earlier in connection.execute(
-                        "SELECT (SELECT rowid FROM runs WHERE run_id=findings.run_id), rowid "
-                        "FROM findings ORDER BY rowid"):
-                    while near and earlier - next(iter(near.values()))[1] > 32:
-                        put()
-                    if asking.get(run):
-                        near[run] = near.pop(run, (earlier,))[0], earlier
-                while near:
-                    put()
+                its_run = "run=(SELECT rowid FROM runs WHERE run_id=earlier.run_id)"
+                for (earlier,) in connection.execute(
+                        "SELECT rowid FROM findings earlier WHERE kind='finding' "
+                        f"AND EXISTS (SELECT 1 FROM temp.asking WHERE {its_run})"):
+                    for run, finding, place in connection.execute(
+                            "SELECT run, finding, place FROM findings earlier CROSS JOIN temp.asking "
+                            f"CROSS JOIN findings f ON f.rowid=finding WHERE earlier.rowid=? AND {its_run} "
+                            "AND earlier.path=f.path AND earlier.proof=f.proof AND earlier.round<f.round",
+                            (earlier,)).fetchall():
+                        rows[place]["raised_again"] = 1
+                        connection.execute("DELETE FROM temp.asking WHERE run=? AND finding=?",
+                                           (run, finding))
                 return rows
             finally:
                 connection.close()
