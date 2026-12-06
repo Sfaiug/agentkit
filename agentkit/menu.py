@@ -728,7 +728,7 @@ def asking(clock, around, going=lambda: None, title=""):
     waited for, as on a page that draws nothing more.  Its highlight comes up with it, and news
     that moves the card, a count landing, moves the highlight with it (`motion.Clock.hold`):
     only a key or the pointer moves it on the card.
-    `ask.title` holds `title` for the waits of a move asked on that screen (`switch_waited`)."""
+    `ask.title` holds `title` for a screen's waits (`apply_held`, `switch_waited`)."""
     def wait():
         fetching, moves = going(), clock.wait() is not None
         if fetching or moves:     # no TICK's redraw where nothing moves: it scrolls eight rows
@@ -4485,10 +4485,18 @@ def _held_steps(cfg, held):
     return [(model, key, now) for (model, key), (_, now) in held.items() if model in cfg["models"]]
 
 
+def _wait_job(work, ask, job, doing):
+    """Run `work` under `waited` with no key leaving it, `ask`'s screen title and `job` in the
+    header and `doing` beside the spinner (`apply_held`, `switch_waited`)."""
+    return waited(work, " · ".join(filter(None, (getattr(ask, "title", ""), job))),
+                  doing=doing, back=False)
+
+
 def apply_held(cfg, seat, held, ask, providers=None):
     """What a seat's page holds (held_over) applied once, then held no more, `seat` (name, record):
     the effort of the orchestrator its record names now as one move, asked first where that
-    restarts it by `ask` (seat_effort), every other written at once (efforts_saved)."""
+    restarts it by `ask` (seat_effort), every other written at once (efforts_saved), waited on
+    with `waited` (`saving <seat>'s efforts`, `back=False`) as `switch_waited` waits."""
     name, record = seat
     steps = _held_steps(cfg, held) if name else []
     if name is None:    # a seat not made yet takes what its page draws (born_models)
@@ -4497,7 +4505,8 @@ def apply_held(cfg, seat, held, ask, providers=None):
         seat_read(cfg, name, record)
     lead = [step for step in steps if step[:2] == (record["orchestrator"], "effort")]
     rest = [step for step in steps if step not in lead]
-    said = [efforts_saved(cfg, name, record, rest)] if rest else []
+    said = [_wait_job(lambda: efforts_saved(cfg, name, record, rest),
+                      ask, "saving", f"saving {name}'s efforts")] if rest else []
     for model, _, effort in lead:
         said.append(seat_effort(cfg, name, record, model, effort, ask, providers=providers))
     held.clear()
@@ -4540,8 +4549,7 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, refus
             ready.set()
 
     def wait(work, job, where):
-        return waited(work, " · ".join(filter(None, (getattr(ask, "title", ""), job))),
-                      doing=f"{job} {name} {where}", back=False)
+        return _wait_job(work, ask, job, f"{job} {name} {where}")
 
     shown = (config.model_said(cfg, model, effort) if effort is not None
              else config.model_at(cfg, selection_of(cfg, name), model, "orchestrator"))
