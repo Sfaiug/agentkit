@@ -1541,6 +1541,20 @@ def _pane(session):
     return session.get("pane") or f"={session['name']}:"
 
 
+def _harness_session(session):
+    """That seat bound to its harness's pane (`orch.harness_pane`), when live and unbound."""
+    if session.get("pane") or any(session.get(key) for key in orch.CLOSED):
+        return session
+    pane = orch.harness_pane(session["name"], orch.seat_socket(session))
+    return dict(session, pane=pane) if pane else session
+
+
+def _same_pane(session):
+    """Whether a bound seat's pane is still its harness pane (`orch.harness_pane`)."""
+    return (not session.get("pane")
+            or orch.harness_pane(session["name"], orch.seat_socket(session)) == session["pane"])
+
+
 def pinned(session):
     """That seat held to its pane (`_pane`), by id: what is read and typed for one line goes
     to that pane, whichever pane the owner selects meanwhile; as it was where tmux cannot say.
@@ -3260,14 +3274,16 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     failed = marked_events(harness, "failed")
     until = time.monotonic() + RECORD_WAIT
     fact = hook_facts(name)
-    settling = bool(failed and hook_state(harness, fact)[1] in failed)
+    settling = bool(failed and hook_state(harness, fact)[1] in failed
+                    and orch.launch_pane(name, orch.seat_socket(session)) in (None, pane))
     if settling:
+        settle_seat = _harness_session(session)
         words = str(fact.get("text") or "").strip()
         while (left := until - time.monotonic()) > 0:
             if not words or recorded_error(harness, name, words=True) in (None, words):
                 if (left := until - time.monotonic()) <= 0:
                     break
-                captured = pane_capture(session, timeout=left)
+                captured = pane_capture(settle_seat, timeout=left)
                 if captured is not None and screen_state(harness, captured)[0] != "working":
                     break
             if (until - time.monotonic() <= 0 or hook_facts(name) != fact
@@ -6034,7 +6050,7 @@ def between_turns(name, harness, record, opened_at, pane=None):
                    for key in ("orchestrator", "conversation", "account"))
             or seat_read(name).get("opened_at") != opened_at):
         return False
-    seat = dict(seat, pane=pane or orch.harness_pane(name, orch.seat_socket(seat)))
+    seat = dict(seat, pane=pane) if pane else _harness_session(seat)
     rc, tty = orch.tmux_out("display-message", "-p", "-t", _pane(seat), "#{pane_tty}",
                             socket=orch.seat_socket(seat))
     try:
@@ -6376,7 +6392,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 or current_live.get("opened_at") != live.get("opened_at")
                 or current_live.get("usage_wait") != waiting
                 or not moved_failed(current_live.get("midturn"), recorded)
-                or not current_seat or any(current_seat.get(key) for key in orch.CLOSED)):
+                or not current_seat or current_seat.get("legacy")
+                or current_seat.get("created") != session.get("created")
+                or any(current_seat.get(key) for key in orch.CLOSED)):
+            return True
+        current_seat = _harness_session(current_seat)
+        if session.get("pane") and current_seat.get("pane") != session["pane"]:
             return True
         if own_turn and target is not None:
             # Ending a wait types nothing: a pane redrawn meanwhile, as a working harness's
@@ -6391,7 +6412,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             # The host may have slept through the deadline. Never replace that old
             # refusal with a new shared-cache park; retry it once in the existing pane.
             if until is not None and until <= now:
-                if type_into(session, keystroke(harness, cue), log, asked=True):
+                if type_into(current_seat, keystroke(harness, cue), log, asked=True):
                     seat_write(name, usage_refusal={"line": line, "at": now, "handled": True})
                 return True
             # A bare 429/rate limit is not proof a subscription is empty. Retry the
@@ -6405,7 +6426,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                                      event_id=f"stall:{name}:{observed['at']}") == 0:
                         seat_write(name, usage_refusal={**observed, "told": now})
                 elif now - observed.get("nudged_at", 0) >= NUDGE_EVERY:
-                    if type_into(session, keystroke(harness, cue), log):
+                    if type_into(current_seat, keystroke(harness, cue), log):
                         seat_write(name, usage_refusal={**observed, "nudged_at": now})
                 return True
         # An unrecognized screen can count as in flight with no known start. It does
@@ -6454,9 +6475,10 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             try:
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too
-                    _resume_on(cfg, name, log, target, continuing, lambda at: field_empty(
-                        harness, pane_text(dict(session, pane=at))))
-                elif continuing and not type_into(session, keystroke(harness, cue), log,
+                    _resume_on(cfg, name, log, target, continuing, lambda at: (
+                        not current_seat.get("pane") or at == current_seat["pane"]
+                    ) and field_empty(harness, pane_text(dict(current_seat, pane=at))))
+                elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
             except (config.Error, OSError) as exc:
@@ -6599,11 +6621,12 @@ def settle_account(cfg, session, log, records=None):
     harness, provider = seat_model(cfg, session["name"])
     until, first = time.monotonic() + RECORD_WAIT, True
     while True:
-        dismiss(session, harness)
-        with announcing(session["name"]):
-            pane = pane_text(session)
-            look_at(session, cfg=cfg, pane=pane)
-        answer = seat_account(cfg, session, harness, provider, pane, False, log, records)
+        seat = _harness_session(session)
+        dismiss(seat, harness)
+        with announcing(seat["name"]):
+            pane = pane_text(seat)
+            look_at(seat, cfg=cfg, pane=pane)
+        answer = seat_account(cfg, seat, harness, provider, pane, False, log, records)
         if answer != "redrawn" or (left := until - time.monotonic()) <= 0:
             return answer
         if first:
@@ -6634,7 +6657,7 @@ def usage_waits(cfg, state, log):
             if after and outcome != "deferred" and continue_with(cfg, name, after, log):
                 continue    # the move ended its wait, told its turn to go on and drew its bar
             if after != waiting:
-                changed[name] = session, not after and outcome != "relaunched"
+                changed[name] = _harness_session(session), not after and outcome != "relaunched"
                 if not after:
                     reopened.append(name)
     # ... and told to go on now where its harness took no first prompt: `switched turns`, which
@@ -6824,6 +6847,8 @@ def health(cfg, state, dry_run, log, names=None):
                     sync_title(session, log)
                 except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                     log(f"WARN {name}: title update did not finish: {exc}")
+            session = _harness_session(session)
+            if not dry_run:
                 dismissed = dismiss(session, harness)
             # captured, read and written down under the lock every publisher takes, so a look
             # the seat's own hook makes meanwhile lands wholly before this one or after it
@@ -6961,7 +6986,7 @@ def health(cfg, state, dry_run, log, names=None):
                 if entry.get("nudged_at") or now - entry["since"] < STALL_WAIT:
                     continue
                 with nullcontext() if dry_run else state_lock():
-                    if (name in sync_seen(state, load_state()) or
+                    if (name in sync_seen(state, load_state()) or not _same_pane(session) or
                             stalls.get(name, {}).get("told") or pane_text(session) != pane):
                         continue
                     keys = keystroke(harness, tail)
@@ -6986,7 +7011,7 @@ def health(cfg, state, dry_run, log, names=None):
                     entry = stalls[name] = {"kind": "quiet", "pane": pane, "since": now}
                 if now - entry["since"] >= GIVE_UP:
                     with nullcontext() if dry_run else state_lock():
-                        if (name in sync_seen(state, load_state()) or
+                        if (name in sync_seen(state, load_state()) or not _same_pane(session) or
                                 stalls.get(name, {}).get("told") or pane_text(session) != pane):
                             continue
                         text = stuck_notice(name, harness)
@@ -7043,7 +7068,8 @@ def health(cfg, state, dry_run, log, names=None):
             # Re-read the lifecycle generation and pane after potentially slow meter I/O.
             # The same lock keeps a resolved stall from being recreated by a stale tick.
             with nullcontext() if dry_run else state_lock():
-                if name in sync_seen(state, load_state()) or stalls.get(name, {}).get("told"):
+                if (name in sync_seen(state, load_state()) or not _same_pane(session)
+                        or stalls.get(name, {}).get("told")):
                     continue
                 notice = notify.last(name)
                 if owner_question(notice):
