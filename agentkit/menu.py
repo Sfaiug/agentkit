@@ -7543,11 +7543,12 @@ def feature_switchable(rows, feature, column):
     return None if row is None or column == 0 and row.get("you_switchable") is False else row
 
 
-def features_flip(checkout, feature, column, *, row=None):
+def features_flip(checkout, feature, column, *, row=None, answered=None):
     """One mark flipped by the project's own `set`, and the row it answers with drawn; what to
     say under the rows, or "".  A failed `set` changes no mark and says why in one line, and
     one of a feature asked again before it answered -- from the screen opened again after Esc
-    -- is not drawn: the later one is."""
+    -- is not drawn: the later one is.  Where `answered` is given, the row `set` answered is
+    appended under `_SWITCHES_LOCK` alongside `entry["rows"]`."""
     with _SWITCHES_LOCK:
         entry = _SWITCHES[str(checkout)]
         if row is None:
@@ -7566,6 +7567,8 @@ def features_flip(checkout, feature, column, *, row=None):
             return ""
         entry["rows"] = [answer if row["id"] == feature else row for row in entry["rows"]]
         entry["set"] = time.monotonic()
+        if answered is not None:
+            answered.append(answer)
     return ""
 
 
@@ -7593,34 +7596,48 @@ def show_features(checkout, dry_run=False):
     gone alone fading out where it stood (`fade_out`) before the list without it is drawn as it
     is, and any other change bringing the screen up anew on a fresh clock (motion.Clock).
     ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a click flips a
-    mark by calling the project's `set` at once, off the drawing thread, and blinks its cell
-    (`blink`), the rule gliding the same way, and draws the row it answers with, a mark it
-    changed filling or emptying; a flip before that is let go.  What a `set` could not do is
-    one dim line under the rows, the mark as it was and shaking, until the next key; a `list`
-    that failed is one too, for as long as the rows drawn are older than it.  A dry run draws
-    it once.
+    mark by calling the project's `set` at once, off the drawing thread, the rule gliding the
+    same way; once `set` answers with another mark for that switch than it had when pressed,
+    its cell blinks where the screen last drew it (`blink`) before the answered row is drawn,
+    a mark it changed filling or emptying; a flip before that is let go.  What a `set` could
+    not do is one dim line under the rows, the mark as it was and shaking, until the next key;
+    a `list` that failed is one too, for as long as the rows drawn are older than it.  A dry
+    run draws it once.
     """
     here, column, top, note, clock = None, 0, 0, "", motion.Clock(page=True)
     keys = terminal.keys("esc back", space="mark", enter=None)
 
     flip = flipped = drawn = None   # the `set` asked from here, its mark, and the rows last drawn
+    answered = []                   # the row the `set` now going answered with, under _SWITCHES_LOCK
     first = None                    # the rows the first list brought to the screen up before it
     placed = {}                     # screen rows the last frame placed each feature on
 
     def fetched():      # when the `set` or else the list now going was asked, till it lands
         entry = _SWITCHES[str(checkout)]
-        return (flip.began if flip and flip.is_alive() else entry["asked"] if entry["going"]
-                else None)
+        return (flip.began if flip and not answered and flip.is_alive()
+                else entry["asked"] if entry["going"] else None)
 
     while True:
         switches(checkout, TICK)
-        began = fetched()       # looked at before what it lands in is read
         setting = flip is not None
-        if flip and not flip.is_alive():
+        with _SWITCHES_LOCK:
+            done = flip is not None and (bool(answered) or not flip.is_alive())
+            began = fetched()       # looked at before what it lands in is read
+            features = _SWITCHES[str(checkout)]["rows"]
+        if done:
             note, flip = flip.answer(), None
+            feature, flipped_col, before = flipped
             if note:
-                clock.touch(flipped)  # refused: the mark shakes
-        features = _SWITCHES[str(checkout)]["rows"]
+                clock.touch(("mark", feature, flipped_col))  # refused: the mark shakes
+            else:
+                after = answered[0] if answered else next(
+                    (row for row in features or () if row["id"] == feature), None)
+                if after is not None and _feature_state(after)[2 + flipped_col] != before:
+                    blink(held_cells(places, ("feature", feature), flipped_col))
+            answered = []
+            with _SWITCHES_LOCK:
+                began = fetched()
+                features = _SWITCHES[str(checkout)]["rows"]
         rows = [("feature", row["id"]) for row in features or ()]
         if features is not None:
             states = [_feature_state(row) for row in features]
@@ -7671,10 +7688,10 @@ def show_features(checkout, dry_run=False):
             column = 1 if act == "right" else 0
         elif (act == "space" and here and flip is None
               and (row := feature_switchable(features, here[1], column))):
-            flipped = ("mark", here[1], column)
-            flip = Fetch(lambda feature=here[1], column=column, row=row:
-                         features_flip(checkout, feature, column, row=row))
-            blink(held_cells(places, here, column))
+            flipped = (here[1], column, _feature_state(row)[2 + column])
+            answered = []
+            flip = Fetch(lambda feature=here[1], column=column, row=row, answered=answered:
+                         features_flip(checkout, feature, column, row=row, answered=answered))
 
 
 def past_offered(found):

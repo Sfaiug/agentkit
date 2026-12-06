@@ -1,9 +1,10 @@
-"""A press on a feature switch that asks the project to set it blinks its mark's cell while the
-clock stands, the `set` already running off the drawing thread: Space on `Dark mode` under `you`,
-and a click on `Beta search` under `everyone` with the highlight on `everyone`, those cells on the
-accent and all else as before.  Past motion.FADE and the `set` let go, the screen matches one
-opened afresh on that home at rest, the mark flipped (the owner, 12 and 28 Nov 2026); presses that
-ask nothing are held in tests/test_a_press_that_changes_nothing_blinks_nothing.py.
+"""A press on a feature switch that changes it blinks its mark's cell once the project's `set`
+answers, while the clock stands: Space on `Dark mode` under `you`, and a click on `Beta search`
+under `everyone` with the highlight on `everyone`, those cells on the accent and all else as the
+screen last drew it.  Past motion.FADE, the screen matches one opened afresh on that home at rest,
+the mark flipped (the owner, 12 and 28 Nov 2026); presses that change nothing are held in
+tests/test_a_press_that_changes_nothing_blinks_nothing.py and
+tests/test_key_a_refused_feature_switch_flashes_nothing.py.
 Black-box: on tests/test_key_features_screen.py's home and command in tmux, clock in AK_MOTION_CLOCK."""
 
 from pathlib import Path
@@ -64,12 +65,11 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
         """Whether every cell of `cells` on `row` stands off the screen's plain background."""
         return all(background(cell) != self.plain_bg for cell in row[cells.start:cells.stop])
 
-    def past(self, row, cells, hold, move=()):
-        """End the blink on `row`, let `hold` go, and wait until the screen matches one opened
-        afresh on this home at rest (moved by `move` to the same cell), the mark flipped."""
+    def past(self, row, cells, move=()):
+        """End the blink on `row` and wait until the screen matches one opened afresh on this home
+        at rest (moved by `move` to the same cell), the mark flipped."""
         self.shows(lambda rows: self.at(self.now + 0.5) or all(
             self.accent not in look for _, look in rows[row]))
-        hold.unlink()
         self.shows(lambda rows: "●" in plain(rows[row])[cells.start:cells.stop])
         fresh = self.opened()
         if move:
@@ -81,7 +81,7 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
                             for cell in target[row][cells.start:cells.stop]))
         return self.shows(lambda rows: rows == target)
 
-    def test_a_flipped_switch_blinks_its_mark_while_the_set_runs(self):
+    def test_a_flipped_switch_blinks_its_mark_once_the_set_answers(self):
         self.term = self.opened()
         first = self.settled()
         mark = next(row[0][1] for row in first if plain(row).startswith("›"))
@@ -97,10 +97,11 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
 
         hold = self.home.write("acme-features/hold", "")
         self.term.keys("Space")
-        self.blinks(first, dark, you)
         self.shows(lambda _: ["set", "dark", "you", "on"] in features_screen.FeaturesScreen.calls(
             self))
-        after = self.past(dark, you, hold)
+        hold.unlink()
+        self.blinks(first, dark, you)
+        after = self.past(dark, you)
         self.assertNotEqual(plain(after[dark]), plain(first[dark]))
 
         self.term.keys("Right")
@@ -111,10 +112,15 @@ class APressOnAFeatureSwitchBlinksItsMark(unittest.TestCase):
         hold = self.home.write("acme-features/hold", "")
         col = plain(before[beta]).index("○", everyone.start) + 1
         self.term.type(f"\x1b[<0;{col};{beta + 1}M\x1b[<0;{col};{beta + 1}m")
-        self.blinks(before, beta, everyone)
-        self.shows(lambda _: ["set", "beta", "everyone", "on"]
-                   in features_screen.FeaturesScreen.calls(self))
-        after = self.past(beta, everyone, hold, ("Down", "Right"))
+        waiting = None
+        while (rows := self.shows(
+            lambda rows: plain(rows[beta]).startswith("›")
+            and ["set", "beta", "everyone", "on"] in features_screen.FeaturesScreen.calls(self)
+        )) != waiting:
+            waiting = time.sleep(0.05) or rows
+        hold.unlink()
+        self.blinks(waiting, beta, everyone)
+        after = self.past(beta, everyone, ("Down", "Right"))
         self.assertNotEqual(plain(after[beta]), plain(before[beta]))
 
 

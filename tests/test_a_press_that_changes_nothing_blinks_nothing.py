@@ -29,20 +29,33 @@ class APressThatChangesNothingBlinksNothing(Screens):
 
     def test_space_on_a_locked_switch_blinks_nothing(self):
         checkout = self.root / "code" / "ACME"
-        entry = {"rows": list(ROWS), "error": "", "asked": None, "going": False, "set": 0,
-                 "flips": {}}
+        entry = {"rows": [dict(row) for row in ROWS], "error": "", "asked": None, "going": False,
+                 "set": 0, "flips": {}}
         hold = threading.Event()
         self.addCleanup(hold.set)
         with patch.object(menu, "switches", return_value=entry["rows"]), \
                 patch.dict(menu._SWITCHES, {str(checkout): entry}), \
-                patch.object(menu, "features_flip",
-                             side_effect=lambda *_, **__: hold.wait() and ""), \
-                patch.object(menu, "blink") as blinked, no_frame_passes():
-            screens = run(lambda: menu.show_features(checkout), DOWN + DOWN + b" " + ESC)[1]
+                patch.object(menu, "blink") as blinked:
+            with patch.object(menu, "features_run",
+                              side_effect=lambda *_, **__: (hold.wait(), (None, ""))[1]) as asked, \
+                    no_frame_passes():
+                screens = run(lambda: menu.show_features(checkout), DOWN + DOWN + b" " + ESC)[1]
+                self.assertEqual(blinked.call_args_list, [])
+                self.assertEqual(asked.call_count, 0)
+                row = at(screens[0], "Dark mode")[1]
+                # held and a second Space while waited on: nothing blinked, second Space let go
+                run(lambda: menu.show_features(checkout), b" ", b" ", ESC)
+                self.assertEqual(blinked.call_args_list, [])
+                self.assertEqual(asked.call_count, 1)
+            hold.set()
+            with patch.object(menu, "features_run", return_value=(None, "refused")):
+                run(lambda: menu.show_features(checkout), b" ", ESC)
             self.assertEqual(blinked.call_args_list, [])
-            row = at(screens[0], "Dark mode")[1]
-            # the second Space lands while the first flip is still waited on: blinked once
-            run(lambda: menu.show_features(checkout), b" ", b" ", ESC)
+            with patch.object(menu, "features_run", return_value=(dict(ROWS[0]), "")):
+                run(lambda: menu.show_features(checkout), b" ", ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            with patch.object(menu, "features_run", return_value=({**ROWS[0], "you": True}, "")):
+                run(lambda: menu.show_features(checkout), b" ", ESC)
         self.assertEqual(blinked.call_count, 1)
         (cells,), _ = blinked.call_args
         self.assertEqual([cell[0] for cell in cells], [row])
