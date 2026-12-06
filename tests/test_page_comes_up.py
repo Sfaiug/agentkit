@@ -140,8 +140,8 @@ class PageComesUp(Sandbox):
 
     def read(self, opens, keys, step=motion.FADE / 6):
         """What `opens()` writes read with `keys`, each `step` seconds after the one before,
-        then left (`Left`); and the clock it made first, its own, before any a page it opens
-        makes.  A key may be a call, read at once, giving the key."""
+        then left (`Left`); and the clock it made.  A key may be a call, read at once, giving
+        the key."""
         keys = iter(keys)
 
         def read_key(*_args, **_kwargs):
@@ -157,7 +157,8 @@ class PageComesUp(Sandbox):
         with patch.object(terminal, "taken", return_value=True), suppress(Left), \
                 patch.object(terminal, "read_key", side_effect=read_key), redirect_stdout(output):
             opens()
-        return output.getvalue(), self.made[0]
+        clock, = self.made
+        return output.getvalue(), clock
 
     def test_cs_pages_come_up_under_their_header_as_they_open(self):
         for name, opens in self.pages():
@@ -172,9 +173,14 @@ class PageComesUp(Sandbox):
         left."""
         pages = dict(self.pages())
         adds = [Key("down")] * len(menu.usage_rows(self.cfg))
+
+        def left():           # Esc on `+ add a subscription`, its own clock let go: one is judged
+            _, added = self.made
+            self.made.remove(added)
+            return Key("esc")
         for name, keys in (("weekly audit", [Key("down"), Key("enter"), Key("esc")]),
                            ("discord", [Key("enter"), Key("esc")]),
-                           ("subscriptions", [*adds, Key("enter"), Key("esc")])):
+                           ("subscriptions", [*adds, Key("enter"), left])):
             with self.subTest(name):
                 output, clock = self.read(pages[name], keys)
                 back = terminal.ANSI.sub("", output.rsplit("\033[H", 1)[-1])
