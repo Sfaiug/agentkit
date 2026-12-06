@@ -25,9 +25,11 @@ class MenuLeftStandingReadsNeedsYou(LimitSeat, unittest.TestCase):
 
     def hold_tick(self):
         # Hold the tick lock so a detached tick started by a hook look cannot race or publish.
-        lock = (self.home.path / ".agentkit/state/watch.tick.lock").open("a+")
+        home = self.home
+        lock = (home.path / ".agentkit/state/watch.tick.lock").open("a+")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.addCleanup(lambda: (self.home.close(), lock.close()))
+        self.addCleanup(lock.close)
+        self.addCleanup(home.close)
 
     def test_a_standing_menu_reads_needs_you_after_a_failed_turns_hook_looks(self):
         seat = self.seat(MENU, stands=True)
