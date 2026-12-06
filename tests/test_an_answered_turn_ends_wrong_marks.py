@@ -254,6 +254,14 @@ class AnsweredTurnEndsWrongMarks(unittest.TestCase):
         path.symlink_to(path.name)     # a loop: there, and nothing to read
         self.assert_raises_leaving_the_snapshot(OSError)
 
+    def test_a_snapshot_that_cannot_be_read_raises_before_change_and_leaves_it(self):
+        cache = config.STATE / "usage.json"
+        cache.symlink_to(cache.name)     # a loop: there, and nothing to read
+        called = []
+        with self.assertRaises(OSError):
+            usage._write(lambda *_: called.append(True))
+        self.assertEqual((called, cache.is_symlink(), os.readlink(cache)), ([], True, cache.name))
+
     def test_a_reading_of_another_shape_raises_and_leaves_the_snapshot(self):
         self.refuse("second", "one", NOW)
         cache = config.STATE / "usage.json"

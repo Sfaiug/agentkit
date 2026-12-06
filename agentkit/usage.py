@@ -791,10 +791,14 @@ def _write(change, fetched_at=None):
     config.ensure_dirs()
     with cache.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # Only a missing file or one read as no snapshot starts empty; any other OSError leaves
+        # _write before `change` with the file untouched.  Measured in review of #4049, 22 Nov
+        # 2026: a mode-0200 snapshot holding one provider's meters and a parking mark, then
+        # `usage.answered` for another provider, left `{"fetched_at": 0.0, "providers": {}}`.
         try:
             blob = json.loads(cache.read_text(encoding="utf-8"))
             providers = dict(blob["providers"])
-        except (OSError, ValueError, TypeError, KeyError):
+        except (FileNotFoundError, ValueError, TypeError, KeyError):
             blob, providers = {}, {}
         out = change(providers, time.time())
         if fetched_at is None:
