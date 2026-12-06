@@ -137,7 +137,7 @@ class Weighed(unittest.TestCase):
         # one whose command passes on the reviewed commit proves nothing: a note, dropped
         submitted, row = self.weigh(followup("api.py:1", "mode is wrong", probe('api.mode == "branch"')))
         self.assertEqual(submitted.verdict, "PASS")
-        self.assertEqual((row["kind"], row["dropped"]), ("note", "the command did not fail on this commit"))
+        self.assertEqual((row["kind"], row["dropped"]), ("note", "the command did not fail on this commit as it was proven"))
         self.assertEqual(submitted.followups, [])
         # one from before the task is proven on base, as ever
         submitted, row = self.weigh(followup("api.py:1", "mode is wrong", probe('api.mode == "fixed"'),

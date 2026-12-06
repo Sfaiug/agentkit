@@ -102,19 +102,19 @@ class ProofMustRun(unittest.TestCase):
                     self.assertNotIn("Traceback", result["output"])
                 self.assertIn(f"[exit {code}]", self.lp.state["notes"][0])
 
-    def test_a_missing_script_reporting_exit_two_reaches_the_fixer(self):
-        self.lp.state["rounds"] = 2
-        calls = self.rounds([{
-            "commands": [proof.finding("api.py:1", "reviewer script", "python3 probe.py")],
-            "edits": {"probe.py": "raise AssertionError('fixture defect')\n"}}, {}])
-        self.assertEqual([role for role, _ in calls], ["executor", "fixer"])
-        self.assertIn("[exit 2]", calls[1][1])
-        # the reviewer's probe.py never lands, so ak's replay of its proof exits 2 again and blocks
-        self.assertEqual(self.lp.state["verdict"], "FAIL")
-        self.assertEqual([row.get("replayed") for row in self.lp.state["review_records"]
-                          if row["kind"] == "finding"],
-                         ["still failing; it blocks until its proof passes; the fix changed its line"])
+    def test_a_proof_failing_otherwise_on_the_commit_is_a_note(self):
+        # the reviewer's own probe.py fails with exit 1 where it ran; it never lands, so on the
+        # reviewed commit python3 exits 2 for want of it, which shows no defect of the change,
+        # though base, where the probe is never reached, passes
+        command = "if grep -q branch api.py; then python3 probe.py; fi"
+        self.assertEqual(self.review(
+            proof.finding("api.py:1", "reviewer script", command),
+            ["follow-up", "api.py:2", "reviewer follow-up", "breaks callers", "--run", command],
+            edits={"probe.py": "raise AssertionError('fixture defect')\n"}), "PASS")
         self.assertEqual(self.lp.state["followups"], [])
+        self.assertEqual(len(self.lp.state["notes"]), 2)
+        for note in self.lp.state["notes"]:
+            self.assertIn("[exit 2]", note)
 
     def test_a_proof_that_cannot_start_on_base_does_not_prove_an_old_defect(self):
         for command, code in (("./keep.txt", 126), ("./absent", 127)):
