@@ -852,7 +852,8 @@ def held_cells(places, row, *columns):
 
 
 def listed_seats(ordered):
-    """`ordered`'s seats as `(checkout, name)` in screen order, for `alone`."""
+    """`ordered`'s seats as `(checkout, name)` in screen order, for `alone`: one moved under
+    another project has not stood as it was."""
     return [(project["checkout"], info["name"])
             for project in ordered for info in project["seats"]]
 
