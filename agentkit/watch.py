@@ -88,8 +88,6 @@ SENT_WAIT = 5.0         # how long a typed line gets to show whole in its compos
 SENT_POLL = 0.5         # ... polling the pane this often for its absence
 DISMISS_WAIT = 5.0      # how long a screen a rule's `answer` went to has to leave (`dismiss`): past
                         # it, the screen stands
-ANSWER_WAIT = 180 + DISMISS_WAIT    # cron's three minutes plus DISMISS_WAIT: ceiling a menu ak
-                                    # answers itself reads `working` before reading `needs you`
 MOVE_STANDS = 3 * SENT_WAIT     # a move's lines unchanged this long are the tick's: a harness
                         # drew what it asks up to 4 s after the line, at a load of 68 on 18 cores
                         # (11 Nov 2026)
@@ -2496,7 +2494,7 @@ def classify(harness, pane, fact, opened_at, previous, now, interrupted=None):
     if stopped:
         hooked, spoken = "at_prompt", "the owner interrupted its turn"
     # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), whatever the
-    # seat's hook fact still says; its wait (`ANSWER_WAIT`) begins when that rule is first read,
+    # seat's hook fact still says; its wait (`TICK_HUNG`) begins when that rule is first read,
     # never from an earlier question or the seat's opening.  The owner, 19 Nov 2026: "seems like
     # a bug in ak, where this shows needs you even through its just asking what I want to do.
     # Should always pick stop and wait for limit to reset"; of every harness, 26 Nov 2026: "All
@@ -3700,9 +3698,11 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         waiting = None
     if harness and not gone and found.get("state") == "asking":
         # A screen rule with an `answer` is a menu ak puts away itself (`dismiss`), so it reads
-        # `working` while less than `ANSWER_WAIT` has passed since `began` and no pass's key left
+        # `working` while less than `TICK_HUNG` has passed since `began` and no pass's key left
         # this reading standing (`stood == [rule_key, began]`; legacy seats get no key and stay
-        # `needs you`).  The owner, 19 Nov 2026: "seems like a bug in ak, where this shows needs
+        # `needs you`).  `TICK_HUNG` reuses ak's one bound on a hung tick (9.8% of gaps in
+        # watch.log ran past 185 s, up to 436 s; not a shorter wait of its own a slower tick
+        # outruns).  The owner, 19 Nov 2026: "seems like a bug in ak, where this shows needs
         # you even through its just asking what I want to do. Should always pick stop and wait
         # for limit to reset"; 26 Nov 2026: "All should work the same way with ak."; 6 Dec 2026,
         # on a pass that comes late: "Keep trying for exact".  Not chosen: `dismiss` writing a
@@ -3714,7 +3714,7 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         began, key = _stamp(found.get("began")), found.get("rule_key")
         stood = key is not None and began is not None and record.get("stood") == [key, began]
         if (found.get("answerable") and not session.get("legacy")
-                and began is not None and not stood and at - began < ANSWER_WAIT):
+                and began is not None and not stood and at - began < TICK_HUNG):
             return {"word": "working", "reason": "closing a menu ak answers itself",
                     "since": began}
         asked = " ".join(str(found.get("evidence") or "").split())

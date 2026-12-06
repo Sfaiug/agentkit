@@ -17,7 +17,7 @@ READ_AT = (
     "import json, sys; sys.path.insert(0, sys.argv[1]); from agentkit import orch, watch\n"
     "n, t, h = sys.argv[2], float(sys.argv[3]), sys.argv[4] or None; s = orch.find(n)\n"
     "live = watch.live_state(s, harness=h, now=t)\n"
-    "print(json.dumps({'live': live, 'wait': watch.ANSWER_WAIT,"
+    "print(json.dumps({'live': live, 'wait': watch.TICK_HUNG,"
     " 'state': watch.session_state(n, now=t, session=s, live=live, harness=h)}))\n"
 )
 
@@ -86,9 +86,11 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
 
     def test_different_rules_sharing_an_id_reset_began(self):
         cross = Seat(self.home, "zeta", screen="codex-limit-chooser-pane.txt")
-        self.assert_working_menu(self.read_at("zeta", 10_000.0, "codex"), 10_000.0)
+        started = self.read_at("zeta", 10_000.0, "codex")
+        step = started["wait"] + 60.0
+        self.assert_working_menu(started, 10_000.0)
         cross.show("grokbuild-limit-free-pane.txt")
-        self.assert_working_menu(self.read_at("zeta", 10_300.0, "grokbuild"), 10_300.0)
+        self.assert_working_menu(self.read_at("zeta", 10_000.0 + step, "grokbuild"), 10_000.0 + step)
         rules = ('[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Question A$"\n'
                  '[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Menu B$"\nanswer = "Escape"\n'
                  '[[rule]]\nid = "asking.menu"\nstate = "asking"\nrow = "^Menu C$"\nanswer = "0"\n')
@@ -97,12 +99,12 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
         same = Seat(self.home, "eta", screen="Question A\n")
         first = self.read_at("eta", 10_000.0, "claude", env)
         self.assertEqual((first["live"]["answerable"], first["state"]["word"]), (False, "needs you"))
-        for screen, at in (("Menu B\n", 10_300.0), ("Menu C\n", 10_600.0)):
+        for screen, at in (("Menu B\n", 10_000.0 + step), ("Menu C\n", 10_000.0 + 2 * step)):
             same.show(screen)
             self.assert_working_menu(self.read_at("eta", at, "claude", env), at, "asking.menu")
         self.home.write("adapters/claude.toml", '[[rule]]\nid="working.x"\nstate="working"\nrow="^Other$"\n' + rules)
-        still = self.read_at("eta", 10_900.0, "claude", env)
-        self.assertEqual((still["live"]["began"], still["state"]["word"]), (10_600.0, "needs you"))
+        still = self.read_at("eta", 10_000.0 + 3 * step, "claude", env)
+        self.assertEqual((still["live"]["began"], still["state"]["word"]), (10_000.0 + 2 * step, "needs you"))
 
     def test_a_hook_asking_without_an_answerable_rule_reads_needs_you(self):
         seat = self.hook_asking("eps")
@@ -110,10 +112,10 @@ class MenuAkAnswersReadsWorkingFromFirstReading(unittest.TestCase):
             with self.subTest(screen):
                 seat.show(screen)
                 self.assert_why("eps", "needs you", "hook  rule: PermissionRequest", False)
-        later = self.record("eps")["began"] + 300.0
+        later = self.record("eps")["began"] + 2400.0
         seat.show("claude-limit-menu-pane.txt")
         found = self.read_at("eps", later)
-        self.assertGreater(300.0, found["wait"])
+        self.assertGreater(2400.0, found["wait"])
         self.assert_working_menu(found, later)
 
 
