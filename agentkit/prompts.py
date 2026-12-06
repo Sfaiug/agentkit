@@ -650,9 +650,10 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
                     evidence = {"run": command, "commit": head, **proof_on(
                         lp, command, lp.round_dir / f"proof-{index}-commit.log", head),
                         "base": {"sha": lp.base_sha, **base}}
-                    if hand_in.fails_as(evidence, row["evidence"]) and base["returncode"] == 0 and not base["killed"]:
+                    failing = hand_in.fails_as(evidence, row["evidence"])
+                    if failing and base["returncode"] == 0 and not base["killed"]:
                         kind = "finding"
-                    deferred = not (hand_in.proof_failed(evidence) and hand_in.proof_failed(base))
+                    deferred = not (failing and hand_in.proof_failed(base))
         elif "quote" in evidence:
             # a quote shows where to look; only a failing command decides what must be fixed
             kind = "note"
@@ -691,9 +692,9 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
             reason = ("no base commit" if lp.scratch else
                       "needs a --run proof" + ("" if deferred else " that fails on base")
                       if "run" not in evidence else
-                      ("the command did not fail on this commit" if deferred
-                       else "the command did not fail on base") if not hand_in.proof_failed(
-                          evidence if deferred else evidence.get("base", evidence)) else
+                      ("the command did not fail on this commit as it was proven" if deferred
+                       else "the command did not fail on base") if not (
+                          failing if deferred else hand_in.proof_failed(evidence.get("base", evidence))) else
                       "--before names no commit in base's history or quote present at base"
                       if not deferred and not before_at_base(lp, row) else "")
             if reason:

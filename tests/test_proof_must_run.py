@@ -104,11 +104,17 @@ class ProofMustRun(unittest.TestCase):
 
     def test_a_proof_failing_otherwise_on_the_commit_is_a_note(self):
         # the reviewer's own probe.py fails with exit 1 where it ran; it never lands, so on the
-        # reviewed commit python3 exits 2 for want of it, which shows no defect of the change
-        self.assertEqual(self.review(proof.finding("api.py:1", "reviewer script", "python3 probe.py"),
-                                     edits={"probe.py": "raise AssertionError('fixture defect')\n"}), "PASS")
+        # reviewed commit python3 exits 2 for want of it, which shows no defect of the change,
+        # though base, where the probe is never reached, passes
+        command = "if grep -q branch api.py; then python3 probe.py; fi"
+        self.assertEqual(self.review(
+            proof.finding("api.py:1", "reviewer script", command),
+            ["follow-up", "api.py:2", "reviewer follow-up", "breaks callers", "--run", command],
+            edits={"probe.py": "raise AssertionError('fixture defect')\n"}), "PASS")
         self.assertEqual(self.lp.state["followups"], [])
-        self.assertIn("[exit 2]", self.lp.state["notes"][0])
+        self.assertEqual(len(self.lp.state["notes"]), 2)
+        for note in self.lp.state["notes"]:
+            self.assertIn("[exit 2]", note)
 
     def test_a_proof_that_cannot_start_on_base_does_not_prove_an_old_defect(self):
         for command, code in (("./keep.txt", 126), ("./absent", 127)):
