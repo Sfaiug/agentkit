@@ -233,6 +233,19 @@ refusals = ["provider.rate-limit", "provider.quota", "rate limit", "429", "quota
             "at capacity"]
 quotas = ["provider.rate-limit", "provider.quota", "provider.free-limit", "rate limit", "429",
           "quota"]
+# OpenCode puts a refused prompt back into its input field by itself, for the user to send again.
+# Measured on 4 Dec 2026 (real OpenCode 2.4.4, sealed box, ak 6a43f2b27, one login): after a
+# free-limit refusal (429, `provider.free-limit`) the prompt was drawn in the input field in the
+# same frame as the refusal, 0.62 to 0.86 s after the prompt, in 4 of 4 runs (after a quota
+# refusal the field stayed empty); once the window ended, ak saw usage back at its first tick and
+# held the resume as `needs you` until the run ended 97 s later, never relaunched and sent
+# nothing, in 3 of 3 runs; Enter on that text once the window ended sent the prompt again and was
+# answered 200, the session keeping the prompt twice with the refusal between them; the session
+# kept the refused prompt as its last user message, and OpenCode recorded nowhere that it had put
+# the text back.  The owner, 19 Nov 2026: "Obvisouly the account should switch if another has
+# usage remaining. This should happen as fast as possible."; of every harness, 26 Nov 2026: "All
+# should work the same way with ak."
+restores_prompt = true
 # No `terminal`: a trivial turn ends on `text`, a tool turn on `step_finish`, a refused one on
 # `error` -- there is no single terminal kind, and the error record declares itself a failure.
 
