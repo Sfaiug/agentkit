@@ -9,12 +9,13 @@ on a run whose record is a FIFO nobody writes until the test lets it go, as
 tests/test_key_a_card_counting_on_eight_rows_is_drawn_once.py holds it.  Judges the screen
 only at held moments of the clock, never a frame between, and only whole frames: tmux ignores
 synchronized updates, so a read can land in a frame half written -- the card's first, larger
-than the terminal's buffer, read with the menu's `esc leave` still under it.  Nor are two reads
-alike whole when a write pauses across them, so a light counts only whole (`whole`): a redraw
-read part way shows the rule plain or part lit.
+than the terminal's buffer, read with the menu's `esc leave` still under it, or a frame's rows
+before its light -- for as long as the write pauses there.  So a read counts only with no
+update under way in ak's bytes, read from tmux's `pipe-pane` (`wait_rule`).
 """
 
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -23,8 +24,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.akterm import SERVER, Terminal
 from test_key_a_card_counting_on_eight_rows_is_drawn_once import ANSI, COUNTING, NAME, QUESTION
+from test_key_new_code_leaves_the_screen_up import HOLD, RELEASE
 from test_key_restart_says_restarting import lines
 
 COUNTED = "No runs stop with it"     # the held run's record let go empty: none of the seat's
@@ -55,6 +57,11 @@ class CountMovesTheRule(unittest.TestCase):
         self.menu = Terminal(self.home, "attach", "--overlay", size=(100, 30),
                              env={"COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock),
                                   "AGENTKIT_SESSION": NAME})
+        self.bytes = self.home.root / "bytes"      # every write of ak's, as tmux reads it
+        self.bytes.touch()
+        piped = self.home.tmux("pipe-pane", "-t", self.menu.pane,
+                               f"cat >>{shlex.quote(str(self.bytes))}", server=SERVER)
+        self.assertEqual(piped.code, 0, piped.err)
         self.menu.wait(NAME)
         held = self.home.path / ".agentkit" / "runs" / "20260101-0000-held"
         held.mkdir(parents=True)
@@ -80,14 +87,16 @@ class CountMovesTheRule(unittest.TestCase):
         return self.menu.screen(colours=True).split("\n")
 
     def wait_rule(self, holds, why, bound=10):
-        """The screen's rows (`coloured`) once `holds` them, read alike a frame apart: the clock
-        held, every frame drawn is the last one again, so they are whole but for a paused write."""
-        deadline, rows = time.monotonic() + bound, None
-        while (now := self.coloured()) != rows or not holds(rows):
-            self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{now!r}")
-            rows = now
-            time.sleep(0.05)
-        return rows
+        """The screen's rows (`coloured`) once `holds` them in a whole frame: read with ak's bytes
+        the same from before the read to a frame after it, every update in them ended."""
+        deadline = time.monotonic() + bound
+        while True:
+            written, rows = self.bytes.read_bytes(), self.coloured()
+            time.sleep(0.05)            # what tmux shows reaches the pipe a moment after
+            if (written.rfind(HOLD) < written.rfind(RELEASE)
+                    and self.bytes.read_bytes() == written and holds(rows)):
+                return rows
+            self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{rows!r}")
 
     def card(self, screen):
         shown = lines(screen)
