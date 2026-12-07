@@ -2729,9 +2729,9 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
 def reopen(cfg, name, **kw):
     """`resume`'s relaunch of that seat's ended harness, told what the end cut off
     (`watch.cut_off`), read before the relaunch moves its hook facts aside: as the first prompt
-    where its conversation came back (`watch.relaunched`, starting a tick where its harness
-    takes none), and owed, saying so, where it came back fresh, as the tick's reopen owes it
-    (`watch.revive`).  A seat the owner closed or stopped ended on purpose: told nothing.
+    where its conversation came back (`watch.relaunched`, so the tick types it for a harness
+    that takes none), and owed, saying so, where it came back fresh, as the tick's reopen owes
+    it (`watch.revive`).  A seat the owner closed or stopped ended on purpose: told nothing.
     """
     from . import watch   # here, not at the top: it imports this module
     ended = watch.seat_stopped_at(name) or watch.seat_closed_by_owner(name)

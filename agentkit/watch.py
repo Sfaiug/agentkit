@@ -258,6 +258,7 @@ def tick_running():
 
 
 TICK_FOLLOW_ENV = "AK_TICK_FOLLOW"  # set on a tick started by an ending tick: starts no chain
+_TICK_TRIED = None                  # continuation marks that already spent a try in this tick
 
 
 def _tick_env():
@@ -891,10 +892,10 @@ def prompted_since(name, at):
     return prompted_at(name) > at
 
 
-def continue_turns(cfg, log, accounts=False, names=None, fresh=False):
+def continue_turns(cfg, log, accounts=False, names=None):
     """Continue rebooted seats or have them ask again, or (`accounts`) continue seats reopened
-    on another subscription; of `names` only, where given, and untried marks only with `fresh`.
-    Return seats observed taking a prompt and publish their new screens on account moves.
+    on another subscription; of `names` only, where given. Return seats observed taking a prompt
+    and publish their new screens on account moves.
 
     The mark goes on once the relaunch is back and comes off once the line has landed, so a
     send that failed -- or a tick killed in the warmup -- is tried again by the next tick,
@@ -916,7 +917,10 @@ def continue_turns(cfg, log, accounts=False, names=None, fresh=False):
     prompted = {}
     for name in config.session_records() if names is None else names:
         mark = seat_read(name).get("midturn")
-        if not isinstance(mark, dict) or bool(mark.get("account")) != accounts or (fresh and mark.get("tries")):
+        if not isinstance(mark, dict) or bool(mark.get("account")) != accounts:
+            continue
+        tried_key = (name, mark.get("boot"), mark.get("at"), mark.get("line"), accounts)
+        if _TICK_TRIED is not None and (*tried_key, mark.get("tries")) in _TICK_TRIED:
             continue
         at = mark.get("at") if isinstance(mark.get("at"), (int, float)) else 0
         line = mark.get("line") or MIDTURN_LINE
@@ -928,6 +932,7 @@ def continue_turns(cfg, log, accounts=False, names=None, fresh=False):
                     prompted[name] = session
                 elif waited < MIDTURN_TRIES:
                     replace_midturn(name, mark, {**mark, "tries": waited})
+                    _TICK_TRIED is not None and _TICK_TRIED.add((*tried_key, waited))
                     continue
         elif session and not session.get("exited"):
             wait = at + INBOX_WARMUP - time.time()
@@ -958,6 +963,7 @@ def continue_turns(cfg, log, accounts=False, names=None, fresh=False):
                     continue
                 elif tries < MIDTURN_TRIES:
                     replace_midturn(name, mark, {**mark, "tries": tries})
+                    _TICK_TRIED is not None and _TICK_TRIED.add((*tried_key, tries))
                     log(f"WARN {name}: its line did not land; the next tick tries again")
                     continue
                 else:
@@ -10129,6 +10135,14 @@ def local_passes(state, dry_run, log):
 
 
 @contextmanager
+def _tick_tries():
+    global _TICK_TRIED
+    previous, _TICK_TRIED = _TICK_TRIED, set()
+    try: yield
+    finally: _TICK_TRIED = previous
+
+
+@contextmanager
 def _follow_asking(held, followed):
     try:
         yield
@@ -10214,7 +10228,7 @@ def main(argv):
     followed = held is not None and bool(os.environ.pop(TICK_FOLLOW_ENV, ""))
     # one reading of the process table for the whole tick: every seat it looks at is told
     # from a watcher loop by the same `ps`
-    with _follow_asking(held, followed), held if held is not None else nullcontext(), orch.one_reading():
+    with _follow_asking(held, followed), held if held is not None else nullcontext(), orch.one_reading(), _tick_tries():
         state, began, slowest = load_state(), time.time(), (0.0, "")
 
         def timed(name, step):
@@ -10234,15 +10248,12 @@ def main(argv):
             # remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether
             # to drop the switch at a dialog put away: "Restructure and build".  The tick stays
             # the only process that passes over a seat, and passes over any seat asked for
-            # between its other passes instead of waiting for the next tick -- running only
-            # those of rebooted turns, seat health and switched turns already past in this tick.
+            # between its other passes instead of waiting for the next tick.
             if dry_run or not (names := seat_pass.take()):
                 return
-            passes = (
-                ("rebooted turns", lambda: continue_turns(config.load(), log, names=names, fresh=True)),
-                ("seat health", lambda: health(config.load(), state, False, log, names)),
-                ("switched turns", lambda: continue_turns(config.load(), log, accounts=True, names=names, fresh=True)),
-            )
+            passes = (("rebooted turns", lambda: continue_turns(config.load(), log, names=names)),
+                      ("seat health", lambda: health(config.load(), state, False, log, names)),
+                      ("switched turns", lambda: continue_turns(config.load(), log, accounts=True, names=names)))
             for step_name, step in passes[:stage]:
                 try:
                     timed(step_name, step)
