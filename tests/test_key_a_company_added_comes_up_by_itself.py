@@ -1,9 +1,9 @@
 """A company added on the company list comes up where it lands, by itself, in FADE: its row with
 its models; the header, the rule and every company that was listed are drawn as they are at rest
 from the first draw back, the highlight on the company added, and past FADE the list is the one
-opened afresh.  The owner, 24 Nov 2026: "a removed row fades out and a new one comes up, on every
-list"; 6 Dec 2026: "A single change animates and a batch lands at once ... It works the same way
-on every list."
+opened afresh; with another company gone meanwhile, a batch, the list back lands at once.
+The owner, 24 Nov 2026: "a removed row fades out and a new one comes up, on every list"; 6 Dec
+2026: "A single change animates and a batch lands at once ... It works the same way on every list."
 
 Black-box: `AK_BIN` in colour on the held `AK_MOTION_CLOCK`, over the boards, home and helpers of
 tests/test_key_a_list_whose_rows_came_or_went_comes_up.py's company case.  A clock never moved
@@ -11,6 +11,7 @@ since `a` tells a row coming up by itself from a list coming up anew, whose head
 out again and whose companies start in the background's ink.
 """
 
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -52,6 +53,22 @@ class ACompanyAddedComesUpByItself(list_comes_up.ComesUp, company_list.Opened):
         self.term.wait(LIT)
         self.at(self.now + machines.PAST)
         self.assertEqual(timeless(settled(self.term, LIT)), timeless(past))
+
+    def test_with_another_company_gone_meanwhile_the_list_lands_at_once(self):
+        self.term.keys("a")
+        self.whole(self.term, last=company_list.ADD_KEYS)
+        stored = self.home.path / ".agentkit/state/matrix.json"
+        held = json.loads(stored.read_text())
+        for row in held["matrix"]["lineup"]:
+            if row["release"] == "crux-2":
+                row["values"] = {}          # Crux's only release unscored: Crux leaves the list
+        self.home.write(".agentkit/state/matrix.json", held)
+        self.term.keys("Enter")
+        first = settled(self.term, lambda screen: LIT in screen and "Crux 2" not in screen
+                        and company_list.KEYS in screen)
+        dyne = first[machines.row_of(first, "Dyne")]
+        self.assertTrue(all(ink != back for ink, back in map(machines.inked, dyne)),
+                        "Dyne came up in a batch")
 
 
 if __name__ == "__main__":

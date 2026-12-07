@@ -4110,10 +4110,11 @@ def company_list(cfg, title):
     pressed blinking where that said nothing (`blink`).  `a`, or
     ⏎ or a click on `+ add a company`, adds one all on (company_add).  Esc drops each company
     left with none on from `companies`, and all its releases from `models_off`.  What to say,
-    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and a
-    company an add held comes up where it lands, by itself, the rest drawn as it is."""
+    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and back
+    from the add page one company arriving alone comes up where it lands, by itself, the rest
+    drawn as it is, any other change landing at once."""
     title, here, column, top, note, acted = f"{title} · models", None, 0, 0, "", False
-    fetch, clock = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True)
+    fetch, clock, left = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True), None
     fetch.join(motion.FRAME)
     while True:
         if fetch is not None and not fetch.is_alive():
@@ -4123,6 +4124,11 @@ def company_list(cfg, title):
         (makers, yours), room = companies_listed(cfg), terminal.layout_width()
         off, now = set(cfg.get("models_off") or ()), matrix.compared(cfg)
         rows = [*(("company", maker) for maker in yours if maker in makers), ADD_COMPANY]
+        # back from the add page, one company arriving alone comes up by itself; any other change
+        # since the list was left, a lineup landing meanwhile, lands at once (`alone`)
+        if left and (came := alone(left, rows)):
+            clock.touch(("came", came))
+        left = None
         here = here if here in rows else rows[0]
         column = min(column, 0 if here == ADD_COMPANY else len(makers[here[1]]))
         giving = sum(bool(now & models.keys()) for models in makers.values())
@@ -4167,14 +4173,12 @@ def company_list(cfg, title):
                                  ) if gone else ""
         if act == "a" or act == "enter" and here == ADD_COMPANY:
             clock.forget()            # another screen: the list back from it is drawn as it is
-            picked = company_add(cfg, title, fetch)
+            picked, left = company_add(cfg, title, fetch), rows
             if picked is not None:      # "", the maker the boards leave unnamed, is one
                 (added, seen), (makers, yours) = picked, companies_listed(cfg)
                 # all on: the models the add page drew, and those a lineup landing since lists
                 note = models_listed(cfg, [*yours, added], off - seen - set(makers.get(added, ())))
                 here, column = ("company", added), 0
-                if not note:
-                    clock.touch(("came", here))
         elif act in ("left", "right"):
             column = max(0, min(column + (1 if act == "right" else -1), len(models)))
         elif act == "space" and models:
