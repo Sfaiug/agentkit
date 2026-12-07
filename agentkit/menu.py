@@ -3750,8 +3750,8 @@ def your_runs_screen(cfg, session, selected, held, providers):
     """`r your runs` on `c`, `config · your runs · <seat>` or `· new seats`: the lines
     `ak models` prints for the team now as `c` draws `selected`, `held` over it (held_over;
     own.lines), read as `config · limits` reads history (matrix.counted) and asking no board.
-    ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and a
-    click or the pointer onto one, the pointer off them putting it out; the page follows it no
+    ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
+    pointer onto one, the pointer off them putting it out; the page follows it no
     further than it must (matrix_page), but to the team line on the first row and the note on
     the last, at any size, and one too short for any of their lines keeps its header, as `p`'s
     note keeps its start; where the first row and the team line, or the last row and the note,
@@ -3775,8 +3775,9 @@ def your_runs_screen(cfg, session, selected, held, providers):
     up among its efforts (efforts_now) from the row's effort (a row of none recorded: from the
     one held), saved as on `c` (config_effort), the row stepped blinking as Space's does, and
     landing on its row at the new effort, kept though no task or use holds it, stopping silently
-    at either end or on a model config.toml no longer offers.  Enter, or a click on `⏎ open`, on
-    any row opens its model's own page (`model_page`); `p` opens the company list; Esc goes back.
+    at either end or on a model config.toml no longer offers.  Enter, or a click on a row
+    (anywhere but its mark) or on `⏎ open`, opens its model's own page (`model_page`); `p` opens
+    the company list; Esc goes back.
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
     global _held
@@ -3842,7 +3843,8 @@ def _your_runs(cfg, session, selected, held, providers):
         act, step = key.char if key.name == "char" else key.name, 0
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
             here, past = spot.what, 0
-            act = "space" if act == "click" and spot.cell == own.MARK else act
+            if act == "click":
+                act = "space" if spot.cell == own.MARK else "enter"
         elif act == "click":
             act = {"esc": "back", "␣": "space", "⏎": "enter"}.get(spot.cell, spot.cell or "")
         elif step := terminal.step(key):
@@ -3866,7 +3868,7 @@ def _your_runs(cfg, session, selected, held, providers):
             model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
                        own.by_pair(runs["teams"], role, row), role, cfg, paid)
             continue
-        if act in ("click", "") or step:
+        if not act or step:
             clock.settle()
             note = ""
             continue
@@ -3993,7 +3995,8 @@ def _your_runs(cfg, session, selected, held, providers):
 
 @terminal.clicks_its_own
 def model_page(title, pairs, role, cfg, paid):
-    """A row's own page, Enter (or a click on `⏎ open`) on it on `config · your runs`: every
+    """A row's own page, Enter or a click on it (anywhere but its mark) or on `⏎ open` on
+    `config · your runs`: every
     pair of models in the two other roles it worked with and where its usage went
     (`own.pair_lines`), turning with ↑/↓, k/j and the wheel where taller than the pane, its key
     line naming `↑↓ move` only there; Esc, or a click on `esc back`, goes back."""
