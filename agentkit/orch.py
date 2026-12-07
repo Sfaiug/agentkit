@@ -2220,12 +2220,12 @@ def server_conf():
     job then puts the pane's style back, when no other client's popup is still up over it.
     """
     small, large = f"display-popup -E {POPUP_FULL}", f"display-popup -E {POPUP_SIZE}"
+    themes = [sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "themes.py"),
+              str(config.HOME / config.CONFIG_NAME)]
     if tmux_version() >= FLOATS:
         border = (f'-b rounded -S "$b" -T {shlex.quote(POPUP_TITLE)} '   # FLOAT's border
                   '-s fg=terminal,bg=terminal')
-        roles = shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" /
-                                                            "themes.py"),
-                            str(config.HOME / config.CONFIG_NAME), "frame"]) + ' "$t" "$i"'
+        roles = shlex.join([*themes, "frame"]) + ' "$t" "$i"'
         handed = (f'-e "{terminal.TERM_ENV}=$t" -e "{terminal.PID_ENV}=$i" -e "{CLIENT_ENV}=$c" '
                   f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}}')
         small, large = (
@@ -2238,12 +2238,16 @@ def server_conf():
     else:
         # Before FLOATS `display-popup` has no `-e` and expands no formats in its command;
         # `run-shell -C` expands the client's terminal and process inside tmux itself and hands
-        # them only to the popup's command, leaving tmux's and the session's environment untouched.
-        # Inside tmux's `'...'`, each `'` in `client_termname` becomes `'\''` for the popup shell.
+        # them, with the colour kept as the key is pressed (themes.py `look`), only to the
+        # popup's command, leaving tmux's and the session's environment untouched.  Inside tmux's
+        # `'...'`, each `'` in `client_termname` becomes `'\''` for the popup shell.
         term = "#{s/'/'\"'\"'\\\\'\"''\"'/:client_termname}"
+        kept = shlex.join([*themes, "look"])
+        body = (f'b=$({kept}); unset {terminal.BACKGROUND_ENV}; '
+                f'[ -n "$b" ] && export {terminal.BACKGROUND_ENV}="$b"; exec {popup_command()}')
         command = (f"'export {terminal.TERM_ENV}='\"'\"'{term}'\"'\"' "
-                   f"{terminal.PID_ENV}=#{{client_pid}}; exec '"
-                   + tmux_text(tmux_word(popup_command())))
+                   f"{terminal.PID_ENV}=#{{client_pid}}; '"
+                   + tmux_text(tmux_word(body)))
         small, large = (
             "run-shell -C " + tmux_word(f"{popup} {command}")
             for popup in (small, large))
