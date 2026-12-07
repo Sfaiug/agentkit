@@ -23,7 +23,7 @@ from fixtures.aklooks import plain
 from test_key_no_name_has_a_colour import LIT, POINT, Screens, cells, meter, row
 
 LABELS = ("Gemini", "ChatGPT")      # the subscription the page opens on, the keys', and another
-CLICK = "\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m"     # pressed and let go, at a cell from 1
+CLICK = "\x1b[<0;{0};{1}M\x1b[<0;{0};{1}m"     # pressed and let go at a column and line from 1
 
 
 class SubscriptionsLightOnlyWhatAClickActsOn(Screens):
@@ -34,20 +34,19 @@ class SubscriptionsLightOnlyWhatAClickActsOn(Screens):
         cls.subscriptions()
         cls.term.keys("Right")              # onto Gemini's one act
         shown = cls.rest(lambda text: "⏎ remove" in text)
-        # each subscription's screen with the pointer past its share, on its meter, and back on it
-        # after a click there: the pointer comes from away each time, so the click is read first
+        # each subscription's screen with the pointer past its share, then on its meter, then
+        # there again after a click on it: each from away, so it is the pointer's move answered
         cls.screens = {}
         for label in LABELS:
             away = cls.away("esc back", shown)
-            at = cells(away, label)[0]
-            cls.term.type(POINT.format(column=len(plain(away[at]).rstrip()) + 2, row=at + 1))
+            # the line's last cell, under the rule's: past its share and the blanks its cell pads
+            cls.term.type(POINT.format(column=len(plain(away[1])), row=cells(away, label)[0] + 1))
             cls.screens[label, "past"] = shown = cls.rest(lambda text: f"› {label} " in text)
-            for step in ("meter", "clicked"):
-                if step == "clicked":
-                    column, line = meter(shown, label)
-                    cls.term.type(CLICK.format(column=column, row=line))
-                cls.screens[label, step] = shown = cls.point(cls.away("esc back", shown), label,
-                                                             f"› {label} ")
+            cls.screens[label, "meter"] = shown = cls.point(cls.away("esc back", shown), label,
+                                                            f"› {label} ")
+            cls.term.type(CLICK.format(*meter(shown, label)))
+            cls.screens[label, "clicked"] = shown = cls.point(cls.away("esc back", shown), label,
+                                                              f"› {label} ")
         cls.saved = saved, cls.config.read_bytes()
 
     def assert_same(self, now, was):
