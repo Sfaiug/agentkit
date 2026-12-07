@@ -127,7 +127,13 @@ class Loop:
 
     @property
     def upstream(self):
-        """`origin/<target>`, the branch the work lands on, or None for a scratch run."""
+        """`origin/<target>`, the branch the work lands on, or None for a scratch run.
+
+        A short name: where a repository holds a tag named `origin/<target>`, made there or
+        fetched, git reads the tag first.  Some readers name the branch in full instead,
+        `refs/remotes/origin/<target>`.  The owner, 7 Dec 2026, asked whether the rest should
+        too: "Leave it" -- only someone who can push to origin can put such a tag there, and
+        none of the owner's repositories held one."""
         if self.target:
             return self.target if self.target.startswith("origin/") else f"origin/{self.target}"
         return None
