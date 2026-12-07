@@ -6079,15 +6079,9 @@ def config_page(name, page, move=True, ask=None):
         body, pointed = [*body, *under], here[1]
         space, enter = does(here)
         keys = terminal.keys("esc back", space=space, enter=enter or asked, move=move)
-        room_keys = max(
-            (terminal.keys("esc back", space=s, enter=e or asked, move=move)
-             for s, e in {does(row) for row in ids}),
-            key=lambda line: len(terminal.key_line(line)),
-            default=keys,
-        )
         below = note_lines("\n".join(filter(None, (said, note))))
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
-                                        clock=clock, moves=moves, under=below, room_keys=room_keys)
+                                        clock=clock, moves=moves, under=below)
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
