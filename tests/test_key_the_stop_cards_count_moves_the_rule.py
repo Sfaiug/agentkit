@@ -9,7 +9,9 @@ on a run whose record is a FIFO nobody writes until the test lets it go, as
 tests/test_key_a_card_counting_on_eight_rows_is_drawn_once.py holds it.  Judges the screen
 only at held moments of the clock, never a frame between, and only whole frames: tmux ignores
 synchronized updates, so a read can land in a frame half written -- the card's first, larger
-than the terminal's buffer, read with the menu's `esc leave` still under it.
+than the terminal's buffer, read with the menu's `esc leave` still under it.  Each wait holds out
+for the state it expects, never a mere change: a read inside a periodic redraw (`terminal.TICK`)
+can find the rule plain a moment while its light is drawn back.
 """
 
 import os
@@ -103,14 +105,13 @@ class CountMovesTheRule(unittest.TestCase):
         self.assertEqual(self.card(self.menu.screen()), card)
 
         self.at(1001.0)
-        second = self.wait_rule(lambda rows: rows[1] != first, "rule did not move on")[1]
-        self.assertNotEqual(second, still)
+        self.wait_rule(lambda rows: rows[1] not in (first, still), "rule did not move on")
         self.assertEqual(lines(self.menu.screen())[1], chars)
         self.assertEqual(self.card(self.menu.screen()), card)
 
         self.release()
-        landed = self.wait_rule(lambda rows: COUNTED in plain(rows), "the count never landed")
-        self.assertEqual(landed[1], still, "the rule lit beside the landed count")
+        self.wait_rule(lambda rows: COUNTED in plain(rows) and rows[1] == still,
+                       "the count never landed with the rule still")
 
 
 if __name__ == "__main__":
