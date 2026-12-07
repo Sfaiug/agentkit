@@ -104,7 +104,8 @@ def style_of(word):
     return STATE_STYLES.get(word) or STATE_STYLES.get(str(word).split(" ")[0])
 
 
-_KEPT = [None, BLACK]    # the kept answer's stat as `kept` last read it, and the theme it fits
+_THEMES = tuple({role: shades[shade] for role, shades in ROLES.items()} for shade in (WHITE, BLACK))
+_KEPT = [None, (BLACK, _THEMES[BLACK])]    # the kept answer's stat, its theme and its roles
 
 
 def _kept():
@@ -115,10 +116,14 @@ def _kept():
         # no menu has read a terminal's background yet: black's until one has.  A listing or a
         # bar never asks the terminal itself, whose answer could land at a shell prompt as stray
         # characters; the owner, 30 Nov 2026, asked whether they should: "Leave it"
-        return BLACK
+        return BLACK, _THEMES[BLACK]
     stamp = (path, seen.st_ino, seen.st_mtime_ns, seen.st_size)
     if _KEPT[0] != stamp:
-        _KEPT[:] = stamp, fits(said(path))
+        words = said(path)
+        shade = fits(words)
+        rgb = "".join(words[1:2])
+        found = reads.look(rgb, shade) if theme_of_rgb(rgb) == shade else None
+        _KEPT[:] = stamp, (shade, found or _THEMES[shade])
     return _KEPT[1]
 
 
@@ -126,7 +131,13 @@ def kept():
     """The theme a menu's kept answer fits (themes.fits) as the file is now: every draw asks, so
     nothing that draws for hours, a seat's bar or the warm popup server, keeps an old one.  Read
     again only once the file moved, and once per pass (`look.once`)."""
-    return look.once("kept theme", _kept)
+    return look.once("kept theme", _kept)[0]
+
+
+def kept_look():
+    """Each role's colour as the kept answer draws it: the look on the colour kept where it reads
+    (`reads.look`), else the theme that answer fits (`kept`), read once per pass."""
+    return look.once("kept theme", _kept)[1]
 
 
 def theme():
@@ -136,14 +147,20 @@ def theme():
 
 def colour(word, tmux=False, shade=None):
     """`word`'s colour -- a role's, a state's, or a kind's as `styled` reads it -- in the theme in
-    force; with `tmux`, in a tmux format (a seat's bar, a popup's border), in the kept one
-    whichever process writes it: tmux shows it on a terminal ak never asks, and the
-    menu's writes and the tick's never disagree; without, LOOK's where the look reads.  In
-    `shade` where given: a theme its caller read once, for colours that must agree."""
+    force; with `tmux`, in a tmux format (a seat's bar, a popup's border), in the kept look
+    (`kept_look`) whichever process writes it: tmux shows it on a terminal ak never asks, and the
+    menu's writes and the tick's never disagree; without, LOOK's where the look reads, or the
+    kept look where `sense` settled no theme.  In `shade` where given: a theme its caller read
+    once, for colours that must agree."""
     role = word if word in ROLES else STATE_STYLES[KINDS.get(word, word)][2]
     if shade is not None:
         return ROLES[role][shade]
-    return LOOK[role] if LOOK and not tmux else ROLES[role][kept() if tmux else theme()]
+    if not tmux:
+        if LOOK:
+            return LOOK[role]
+        if THEME is not None:
+            return ROLES[role][THEME]
+    return kept_look()[role]
 
 
 def glyph(word):
@@ -1132,19 +1149,23 @@ def hand_on():
     not yet made, whether read (`read_key`) or not: what is up is not laid out for the size there
     is.  The size is read first, as a resize after the look is the new program's to find."""
     try:
-        drawn = _drawn_for()
-        if not _UP or select.select([_TAKEN.again[0]], [], [], 0)[0]:
+        drawn = _drawn_for(_UP_OF[1:]) if _UP_OF else ""
+        if not _UP or not drawn or select.select([_TAKEN.again[0]], [], [], 0)[0]:
             return {}
         return warm.cross(FRAME, "\n".join([drawn, *_PAINTED]).encode())
     except Exception:
         return {}
 
 
-def _drawn_for():
-    """What a frame up is drawn for: the terminal's size, and its answer (`sense`), which picked
-    the shades its rows are in; so one the release before this handed on, under its size alone,
-    never goes up."""
-    return f"{width()} {height()} {_BACKGROUND}"
+def _drawn_for(shades=None):
+    """What a frame up is drawn for: the terminal's size, and its answer (`sense`), or where it
+    gave none, the theme and background colour its rows were drawn in (`_UP_OF`), which pick
+    every role's shade; so a frame drawn for another kept tint, or one an older release handed
+    on with no answer, never goes up, while one handed on with a matching answer still does."""
+    if _BACKGROUND:
+        return f"{width()} {height()} {_BACKGROUND}"
+    shade, back = (theme(), colour("background")) if shades is None else shades
+    return f"{width()} {height()} {shade} {back}"
 
 
 def _last_frame():
@@ -1206,10 +1227,11 @@ def sense():
             pass
     _RGB = bool({"RGB", "Tc"} & set((features or "").strip().split(",")))
     heard = _ask()
-    _BACKGROUND = heard.decode(errors="replace")
+    _BACKGROUND = ""
     THEME = LOOK = None
     _ANSWERED, _NOTED, ANSWER = False, None, ""
     if weighed := _weigh(heard):
+        _BACKGROUND = heard.decode(errors="replace")
         THEME, rgb, LOOK = weighed
         _ANSWERED = True
         _keep(THEME, rgb)
@@ -1979,7 +2001,7 @@ def written(lines, frame="", rising=False, screen=None):
     prompt goes.  `frame` goes in the same update (`over`); lines `rising` are its to write, never
     first as they are, on a cleared screen."""
     global _UP, _UP_OF, _WHOLE
-    starts, screen = _starts(lines), (screen, theme())
+    starts, screen = _starts(lines), (screen, theme(), colour("background"))
     if (rising or not _UP or screen != _UP_OF or len(lines) >= height()
             or time.monotonic() >= _WHOLE + TICK):
         _WHOLE, text = time.monotonic(), "\033[H" + "".join(
