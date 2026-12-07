@@ -2,12 +2,15 @@
 
 Hides the swap loop, session `mouse` refcounting/lock (`ak-mouse<S>`), tmux quoting (`tmux_word`,
 `tmux_literal`), and linked-session client-switch retry so a popup that does not swap spawns no
-controller and makes no extra tmux calls.  Runs bare under `python3 -S -I`.
+controller and makes no extra tmux calls.  Runs bare under `python3 -S -I`, so agentkit is
+imported only by the menu's side, `plain`.
 """
 
-import os, secrets, stat, subprocess, sys
+import contextlib, os, secrets, stat, subprocess, sys
 
 SWAP_ENV, REATTACH_ENV, RETRY_LIMIT = "AGENTKIT_POPUP_SWAP", "AGENTKIT_POPUP_REATTACH", 5
+HANDOFF_WAIT = 10.0  # how long a menu waits for the popup it asked for to reattach
+_PLAIN = False       # a `plain` is open: one inside it is already plain
 
 
 def tmux_word(text):
@@ -26,14 +29,15 @@ def _run(tmux, *args):
     return subprocess.run([tmux, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
 
-def _client_session(tmux, client):
-    p = _run(tmux, "list-clients", "-F", "#{session_id}\t#{client_name}")
+def _client_session(tmux, client, key="client_name"):
+    p = _run(tmux, "list-clients", "-F", f"#{{session_id}}\t#{{{key}}}")
     return next((s for l in (p.stdout.splitlines() if p.returncode == 0 else ())
                  for s, sep, n in (l.partition("\t"),) if sep and s and n == client), None)
 
 
-def _mouse(tmux, session, client=None):
-    """Hold session `mouse off` (`client` set) or release one ref (`client=None`) under lock."""
+def _mouse(tmux, session, off=True, client=None):
+    """Hold session `mouse off` (`off`) or release one ref under lock; with `client`, None
+    unless that client is on `session`."""
     lock = f"ak-mouse{session}"
     if _run(tmux, "wait-for", "-L", lock).returncode != 0: return False
     opt = lambda k: (p.stdout.strip() if (p := _run(tmux, "show-options", "-qv", "-t", session, k)).returncode == 0 else None)
@@ -41,8 +45,8 @@ def _mouse(tmux, session, client=None):
     try:
         if client is not None and _client_session(tmux, client) != session: return None
         if (cur := opt("@ak_mouse_off")) is None: return False
-        n = int(cur) if cur.isdigit() else (0 if client is not None else 1)
-        if client is not None:
+        n = int(cur) if cur.isdigit() else (0 if off else 1)
+        if off:
             if n == 0 and (prior := opt("mouse")) is None: return False
             save = ((*s("@ak_was_mouse", prior), ";") if prior else (*u("@ak_was_mouse"), ";")) if n == 0 else ()
             return _run(tmux, *save, *s("mouse", "off"), ";", *s("@ak_mouse_off", str(n + 1))).returncode == 0
@@ -78,13 +82,13 @@ def _open_plain(tmux, pane, client, swap_file, sock, reattach_cmd, held):
     for _ in range(RETRY_LIMIT):
         if not (target := _client_session(tmux, client)): return False
         if held[0] != target:
-            if held[0] is not None: _mouse(tmux, held[0]); held[0] = None
-            if (got := _mouse(tmux, target, client)) is None: continue
+            if held[0] is not None: _mouse(tmux, held[0], off=False); held[0] = None
+            if (got := _mouse(tmux, target, client=client)) is None: continue
             if not got: return False
             held[0] = target
         nonce = f"ak-swap-{secrets.token_hex(8)}"
         if nonce in _run(tmux, "if-shell", "-F", "-t", held[0], cond, popup, f"display-message -p {nonce}").stdout.splitlines():
-            _mouse(tmux, held[0]); held[0] = None; continue
+            _mouse(tmux, held[0], off=False); held[0] = None; continue
         return True
     return False
 
@@ -99,12 +103,91 @@ def main(argv=None):
             if mode == "plain":
                 if not _open_plain(tmux, pane, client, swap_file, sock, reattach_cmd, held): break
             elif mode == "menu":
-                if held[0] is not None: _mouse(tmux, held[0]); held[0] = None
+                if held[0] is not None: _mouse(tmux, held[0], off=False); held[0] = None
                 _run(tmux, "display-popup", *(tmux_literal(w) for w in (*flags, "-c", client, "-t", pane, "-e", f"{REATTACH_ENV}={sock}", reattach_cmd)))
             else: break
     finally:
         _unlink(swap_file)
-        if held[0] is not None: _mouse(tmux, held[0])
+        if held[0] is not None: _mouse(tmux, held[0], off=False)
     return 0
+
+
+def _handoff(mode, srv, sock, warm):
+    """Ask the controller for the `mode` popup, let this one go, and take the terminal of the
+    popup that reattaches on `srv`; OSError where none does within HANDOFF_WAIT."""
+    import socket, tempfile
+    sys.stdout.flush(); sys.stderr.flush()   # all the popup is owed, before it is asked down
+    swap = os.environ[SWAP_ENV]
+    with open(os.devnull, "r+b", buffering=0) as null:
+        fd, part = tempfile.mkstemp(dir=os.path.dirname(swap))   # whole or absent to the controller
+        try:
+            with os.fdopen(fd, "wb") as out: out.write(os.fsencode(f"{mode}\n{sock}\n"))
+            os.replace(part, swap)
+            for fd in (0, 1, 2): os.dup2(null.fileno(), fd)   # nothing more for the popup going down
+        except BaseException: _unlink(part); _unlink(swap); raise   # no request for a popup kept
+    warm.release_client()   # its popup ends, and the controller reads the request
+    srv.settimeout(HANDOFF_WAIT)
+    conn, fds = srv.accept()[0], []
+    try:
+        conn.settimeout(HANDOFF_WAIT)
+        head, fds, _, _ = socket.recv_fds(conn, 4, 4)
+        warm._exactly(conn, int.from_bytes(head + warm._exactly(conn, 4 - len(head)), "big"))
+        if len(fds) != 4 or not warm._same_uid(conn): raise OSError("not this user's popup")
+        conn.sendall(b"R" + os.getpgrp().to_bytes(4, "big"))
+        if warm._exactly(conn, 1) != b"G": raise OSError("not taken")
+        for number, fd in enumerate(fds[:3]): os.dup2(fd, number)
+    except BaseException: conn.close(); raise
+    finally:
+        for fd in fds: os.close(fd)
+    warm.set_client(conn)
+
+
+@contextlib.contextmanager
+def plain():
+    """The menu's popup, for the body, the whole screen with no border, mouse or padding, so a
+    link it prints is the terminal's to click; then the floating popup again.  Warm or cold, the
+    menu lets its popup go and is reattached (`warm`) to the one the controller opens; on a tmux
+    older than FLOATS, whose popup cannot swap, the popup stays and its session's mouse goes."""
+    global _PLAIN
+    from . import guard, terminal, warm
+    if _PLAIN or not terminal._POPUP or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        yield
+        return
+    _PLAIN = True
+    try:
+        warm.claim_release()
+        if os.environ.get(SWAP_ENV) and warm.can_release():
+            import socket, tempfile
+            folder = tempfile.mkdtemp()
+            if "\n" in folder:   # the request is lines
+                os.rmdir(folder); folder = tempfile.mkdtemp(dir="/tmp")
+            sock = os.path.join(folder, "menu.sock")
+            try:
+                with socket.socket(socket.AF_UNIX) as srv:
+                    warm._at(srv.bind, folder, "menu.sock")
+                    srv.listen(1)
+                    _handoff("plain", srv, sock, warm)
+                    pad, terminal._PAD, done = terminal._PAD, 0, False
+                    try:
+                        yield
+                        done = True
+                    finally:
+                        terminal._PAD = pad
+                        try: _handoff("menu", srv, sock, warm)
+                        except OSError:
+                            if done: raise
+            finally:
+                _unlink(sock); os.rmdir(folder)
+        elif (idx := os.environ.get("TMUX", "").rpartition(",")[2]).isdigit():
+            # the session the popup's client (handed in by ak's key) is on now, as a seat picked
+            # in the popup may move it; else the popup's own, whose id ends $TMUX: no other's
+            tmux = guard.real("tmux")
+            session = _client_session(tmux, os.environ.get(terminal.PID_ENV), "client_pid") or f"${idx}"
+            held = _mouse(tmux, session)
+            try: yield
+            finally:
+                if held: _mouse(tmux, session, off=False)
+        else: yield
+    finally: _PLAIN = False
 
 if __name__ == "__main__": raise SystemExit(main())

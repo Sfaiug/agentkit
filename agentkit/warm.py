@@ -27,7 +27,7 @@ their own, are the reader's, a process apart.  And it stays in memory (`_residen
 for hours is what a busy host swaps out first, and a menu forked from it read it back page by
 page before its first frame, most of a second.  This file is the client too, run as a script, so
 nothing above `serve` imports agentkit.  To swap popups without exiting, a menu uses
-`claim_release`, `release_client`, `reattach`, `set_client` and `finish`.
+`claim_release`, `can_release`, `release_client`, `reattach`, `set_client` and `finish`.
 """
 
 import os
@@ -201,6 +201,11 @@ def claim_release():
             _RELEASE_FD = fd
     except (KeyError, ValueError, OSError):
         pass
+
+
+def can_release():
+    """Whether this menu has a popup client to let go (`claim_release`, `set_client`)."""
+    return _RELEASE_FD is not None or _CLIENT_CONN is not None
 
 
 def set_client(conn):
@@ -535,25 +540,25 @@ def _menu(conn, latest, names, own):
     os._exit(code)         # Python's teardown would go over all the server holds, for nothing
 
 
-def _connect(conn, state, sock):
-    """Connect `conn` to `state`/`sock`, whatever `state`'s path length, without moving cwd or
-    requiring read permission on cwd."""
+def _at(act, state, sock):
+    """`act`, a socket's `connect` or `bind`, on `state`/`sock`, whatever `state`'s path length,
+    without moving cwd or requiring read permission on cwd."""
     target = os.path.join(state, sock)
     if len(os.fsencode(target)) < 100:
-        conn.connect(target)
+        act(target)
         return
     if os.path.isdir("/proc/self/fd"):
         # a descriptor's path under /proc stays short without touching the process's cwd
         dirfd = os.open(state, getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0))
         try:
-            conn.connect(f"/proc/self/fd/{dirfd}/{sock}")
+            act(f"/proc/self/fd/{dirfd}/{sock}")
         finally:
             os.close(dirfd)
         return
     here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
     try:
         os.chdir(state)
-        conn.connect(sock)
+        act(sock)
     finally:
         os.fchdir(here)
         os.close(here)
@@ -602,7 +607,7 @@ def latest(code):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             if deadline is not None:
                 conn.settimeout(WAIT)
-            _connect(conn, state, sock)
+            _at(conn.connect, state, sock)
             if not _same_uid(conn):
                 return None
             # NUL is in no variable, as in `client`

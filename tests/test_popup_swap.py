@@ -1,0 +1,146 @@
+"""A popup menu's `plain` (`agentkit/popup_swap.py`): the whole screen, no border or mouse, and back."""
+
+import fcntl, io, os, pty, re, shlex, shutil, struct, subprocess, sys, tempfile, termios, threading, time, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]; sys.path[:0] = [str(REPO), str(REPO / "tests")]
+from agentkit import config, guard, orch, popup_swap, terminal, warm
+from test_warm_menu import Home, UNHURRIED
+
+REAL_TMUX = shutil.which("tmux")
+URL = "https://example.com/acme/" + "x" * 175
+# the menu: its padding and whether it is the warm server's fork, a press, then `plain` twice, a link drawn
+# and a press in each
+MENU = f"URL = {URL!r}\n" + r"""import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from agentkit import popup_swap, terminal
+terminal.screens(popup=True)
+for n in (1, 2, 3):
+    print(f"menu{n}-pad{terminal._PAD}-{'cold' if os.environ.get('AK_WARM_COLD') else 'warm'}", flush=True); os.read(0, 64)
+    if n < 3:
+        with popup_swap.plain():
+            print(URL, f"\033]8;;{URL}\033\\link\033]8;;\033\\", f"plain{n}-pad{terminal._PAD}", sep="\n", flush=True); os.read(0, 64)
+"""
+OFF, ON = b"\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l", b"\x1b[?1006h\x1b[?1000h\x1b[?1002h"
+
+
+def until(check, what):
+    end = time.monotonic() + 20
+    while not (got := check()):
+        if time.monotonic() > end: raise AssertionError(f"never {what}")
+        time.sleep(0.02)
+    return got
+
+
+@unittest.skipUnless(REAL_TMUX and orch.tmux_version() >= orch.FLOATS, "tmux >= 3.3 required")
+class Swapped(unittest.TestCase):
+    def swap(self, served):
+        """`Ctrl-b m` pressed on a real client, its menu taken through `plain` twice and ended."""
+        repo = Path(tempfile.mkdtemp(prefix="plain-")); self.addCleanup(shutil.rmtree, repo, True)
+        shutil.copytree(REPO / "agentkit", repo / "agentkit", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(REPO / "config.default.toml", repo); (repo / "bin").mkdir(); (repo / "bin" / "ak").write_text(MENU)
+        home = Home(self, stamped=False, repo=repo); (home.root / "tmp").mkdir()
+        # the caller's PATH, not Home's failing tmux: a tmux shim on it finds the real one there
+        env = {**home.env, "PATH": os.environ["PATH"]}
+        if served: home.serve()
+        sock, key, unhurried = str(home.root / "t.sock"), home.root / "key.conf", home.root / "unhurried.py"
+        unhurried.write_text(UNHURRIED)   # a file: one line binds the key
+        tmux = lambda *a: subprocess.run([REAL_TMUX, "-S", sock, *a], env=env, capture_output=True, text=True).stdout.strip()
+        tmux("-f", os.devnull, "new-session", "-d", "-s", "s1", "sleep 600"); self.addCleanup(tmux, "kill-server")
+        tmux("set", "-g", "mouse", "on"); tmux("set", "-as", "terminal-features", ",*:hyperlinks")
+        bare = lambda *a: shlex.join([sys.executable, "-S", "-I", *a])
+        with patch.dict(os.environ, env), patch.object(guard, "real", return_value=REAL_TMUX), \
+                patch.multiple(config, HOME=home.root / ".agentkit", STATE=home.state, TMP=home.root / "tmp"), \
+                patch.object(orch, "popup_command", return_value=bare(str(unhurried), str(home.warm), "attach", "--overlay")), \
+                patch.object(orch, "reattach_command", return_value=bare(str(home.warm), "reattach")):
+            key.write_text(next(l for l in orch.tmux_conf().read_text().splitlines() if l.startswith("bind-key m ")))
+        tmux("source-file", str(key)); pane = tmux("list-panes", "-t", "s1", "-F", "#{pane_id}")
+        master, slave = pty.openpty(); fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+        out = bytearray()
+        def drain():
+            try:
+                while chunk := os.read(master, 65536): out.extend(chunk)
+            except OSError: pass
+        threading.Thread(target=drain, daemon=True).start()
+        client = subprocess.Popen([REAL_TMUX, "-S", sock, "attach", "-t", "s1"], stdin=slave, stdout=slave, stderr=slave, env=env,
+                                  preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
+        os.close(slave); self.addCleanup(os.close, master); self.addCleanup(lambda: (client.kill(), client.wait()))
+        until(lambda: b"[s1]" in out, "drawn")   # a key typed before its first draw can be lost
+        os.write(master, b"\x02m")
+        mouse = lambda: (tmux("show-options", "-qv", "-t", "s1", "mouse"), tmux("show-options", "-qv", "-t", "s1", "@ak_mouse_off"))
+        at = 0
+        for n in (1, 2, 3):
+            until(lambda: f"menu{n}-pad1-{'warm' if served else 'cold'}".encode() in out[at:], f"menu {n} with its padding")
+            self.assertEqual(mouse(), ("", ""))
+            if n > 1: self.assertIn(ON, out[at:])   # back from plain, the client reports the mouse again
+            at = len(out); os.write(master, b"\r")
+            if n == 3: break
+            until(lambda: f"plain{n}-pad0".encode() in out[at:], f"plain {n} without padding")
+            seen = bytes(out[at:]); self.assertEqual(mouse(), ("off", "1"))
+            self.assertIn(OFF, seen); self.assertNotIn(b"\x1b[?1006h", seen)
+            # the link in one run from the top-left cell: no border, no cursor moved within it
+            self.assertRegex(seen, rb"\x1b\[H(\x1b\[[0-9;?]*[A-Za-z])*" + re.escape(URL.encode()))
+            self.assertRegex(seen, rb"\x1b\]8;[^;]*;" + re.escape(URL.encode()) + rb"\x1b\\link")
+            at = len(out); os.write(master, b"\r")
+        until(lambda: not tmux("show-options", "-pqv", "-t", pane, "@ak_floats"), "the popup down")
+        self.assertEqual(mouse(), ("", ""))
+
+    def test_warm_menu_swaps_to_plain_and_back(self): self.swap(served=True)
+
+    def test_cold_menu_swaps_to_plain_and_back(self): self.swap(served=False)
+
+
+class Fallback(unittest.TestCase):
+    def setUp(self):
+        master, slave = os.openpty(); self.addCleanup(os.close, master)
+        tty, keys = open(slave, "w"), open(os.dup(slave)); self.addCleanup(tty.close); self.addCleanup(keys.close)
+        for p in (patch.object(sys, "stdout", tty), patch.object(sys, "stdin", keys), patch.object(terminal, "_POPUP", True), patch.object(warm, "_RELEASE_FD", None),
+                  patch.object(warm, "_CLIENT_CONN", None), patch.dict(os.environ, {popup_swap.SWAP_ENV: "/nowhere"})):
+            p.start(); self.addCleanup(p.stop)
+        for key in ("TMUX", warm.RELEASE_ENV, terminal.PID_ENV): os.environ.pop(key, None)
+
+    @unittest.skipUnless(REAL_TMUX, "tmux required")
+    def test_a_popup_that_cannot_swap_holds_the_session_s_mouse_off(self):
+        root = Path(tempfile.mkdtemp(prefix="plain-")); self.addCleanup(shutil.rmtree, root, True)
+        tmux = lambda *a: subprocess.run([REAL_TMUX, "-S", str(root / "t.sock"), *a], capture_output=True, text=True).stdout.strip()
+        tmux("-f", os.devnull, "new-session", "-d", "-s", "s1", "sleep 600"); self.addCleanup(tmux, "kill-server")
+        tmux("new-session", "-d", "-s", "s2", "sleep 600")   # the newer: the session tmux finds with no client named
+        for s in ("s1", "s2"): tmux("set", "-t", s, "mouse", "on")
+        os.environ["TMUX"] = ",".join((str(root / "t.sock"), tmux("display-message", "-p", "#{pid}"), "0"))   # as in a popup
+        mouse = lambda: (tmux("show-options", "-qv", "-t", "s1", "mouse"), tmux("show-options", "-qv", "-t", "s1", "@ak_mouse_off"))
+        with patch.object(guard, "real", return_value=REAL_TMUX):
+            with popup_swap.plain():
+                with popup_swap.plain(): self.assertEqual((mouse(), tmux("show-options", "-qv", "-t", "s2", "mouse")), (("off", "1"), "on"))
+            self.assertEqual(mouse(), ("on", ""))
+            with self.assertRaises(KeyError), popup_swap.plain():
+                self.assertEqual(mouse(), ("off", "1")); raise KeyError("acme")
+            self.assertEqual(mouse(), ("on", ""))
+            # the client ak's key hands the popup, moved to s2 by a seat picked in it: s2's mouse goes
+            master, slave = os.openpty(); name = os.ttyname(slave); self.addCleanup(os.close, master)
+            client = subprocess.Popen([REAL_TMUX, "-S", str(root / "t.sock"), "attach", "-t", "s1"], stdin=slave, stdout=slave, stderr=slave,
+                                      env={"TERM": "xterm"}, preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
+            os.close(slave); self.addCleanup(lambda: (client.kill(), client.wait()))
+            until(lambda: tmux("list-clients", "-F", "#{client_pid}") == str(client.pid), "attached")
+            tmux("switch-client", "-c", name, "-t", "s2"); os.environ[terminal.PID_ENV] = str(client.pid)
+            with popup_swap.plain(): self.assertEqual((mouse(), tmux("show-options", "-qv", "-t", "s2", "mouse")), (("on", ""), "off"))
+            self.assertEqual(tmux("show-options", "-qv", "-t", "s2", "mouse"), "on")
+
+    def test_a_request_the_popup_cannot_go_down_for_is_taken_back(self):
+        swap = Path(tempfile.mkdtemp(prefix="swap-")) / "popup-swap-1"; self.addCleanup(shutil.rmtree, swap.parent, True)
+        with patch.dict(os.environ, {popup_swap.SWAP_ENV: str(swap)}), patch.object(os, "dup2", side_effect=OSError("acme")), \
+                patch.object(warm, "release_client") as release, self.assertRaises(OSError):
+            popup_swap._handoff("plain", None, "/tmp/acme.sock", warm)
+        release.assert_not_called(); self.assertEqual(list(swap.parent.iterdir()), [])
+
+    def test_outside_tmux_or_a_popup_it_is_nothing(self):
+        with patch.object(popup_swap, "_run") as run:
+            with popup_swap.plain(): pass
+            os.environ["TMUX"] = "/tmp/acme.sock,1,0"
+            with patch.object(terminal, "_POPUP", False), popup_swap.plain(): pass
+            with patch.object(sys, "stdin", io.StringIO()), patch.object(warm, "can_release", return_value=True), \
+                    patch.object(popup_swap, "_handoff") as handoff, popup_swap.plain(): pass   # keys piped in stay the body's
+        run.assert_not_called(); handoff.assert_not_called()
+
+
+if __name__ == "__main__": unittest.main()
