@@ -230,6 +230,17 @@ class Palette(unittest.TestCase):
                 self.assertEqual(terminal.kept(), later[0])
                 self.assertEqual(terminal.theme(), expected)
 
+    def test_a_popup_handed_a_theme_word_uses_it_whatever_is_kept_or_answered(self):
+        # Ctrl-b m hands `dark`/`light` when no readable colour was kept, so frame and menu are of
+        # that one read even if `kept` changed before `sense` ran or the terminal answers OSC 11
+        terminal._keep(terminal.WHITE, "e8e4d8")
+        for word, expected in (("dark", terminal.BLACK), ("light", terminal.WHITE)):
+            with self.subTest(word=word), patch.object(terminal, "_POPUP", True), \
+                    patch.dict(os.environ, {terminal.BACKGROUND_ENV: word}):
+                self.assertFalse(self.sense(WHITE, ATTRIBUTES))
+                self.assertEqual((terminal.THEME, terminal.theme(), terminal.LOOK,
+                                  terminal._BACKGROUND), (expected, expected, None, word))
+
     def test_the_answer_never_reaches_read_key_as_keys(self):
         # a key typed while the answers were awaited is kept for read_key, the answers are not,
         # and one typed after them is the keyboard's own
