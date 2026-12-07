@@ -2602,12 +2602,9 @@ def attach(name, log=print, wait=False, session=None):
         log(note)
     cmd = tmux_argv(socket, "attach-session", "-t", f"={name}")
     env = tmux_env()      # $TMUX gone: from a client on another server this one nests on purpose
-    answer, typed = terminal.answer()
-    if typed:
-        # read while the terminal was asked, so tmux never will: the seat's, as they were sent
-        tmux_out("send-keys", "-t", f"={name}:", "-H", *(f"{byte:x}" for byte in typed),
-                 socket=socket)
-    if answer:
+    # a key typed while the answer is awaited is dropped: only the tick types into a seat
+    # (tests/test_boundaries.py)
+    if answer := terminal.answer():
         # what this terminal answered, for Ctrl-b m on the client to paint, in the arguments of a
         # shell that starts it (`themes.client_said`): tmux copies of a client's environment into
         # its session what a person's `update-environment` names

@@ -1240,18 +1240,14 @@ def sense():
 
 
 def answer():
-    """What this terminal answered, its words as kept (ANSWER), and the keys typed while that was
-    awaited: asked here as a menu asks at its start (`sense`), on its keys alone and the screen
-    left as it is, where nothing in this process has asked it yet; else what that ask heard, and
-    no keys, as what a menu read is its own."""
-    global _KEYED
-    if _ASKED_AT:
-        return ANSWER, b""
-    with closing(Keyboard(screen=False)) as keyboard:
-        if keyboard.take():
-            sense()
-    typed, _KEYED = _KEYED, b""
-    return ANSWER, typed
+    """What this terminal answered, its words as kept (ANSWER): asked here as a menu asks at its
+    start (`sense`), on its keys alone and the screen left as it is, where nothing in this process
+    has asked it yet."""
+    if not _ASKED_AT:
+        with closing(Keyboard(screen=False)) as keyboard:
+            if keyboard.take():
+                sense()
+    return ANSWER
 
 
 def follow(ask=False):
