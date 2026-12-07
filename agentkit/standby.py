@@ -90,9 +90,8 @@ from . import (box, command_help, config, host, lease, machine_turn, move, notif
 def _kept():
     """This machine's own in ak's folder, which a pass neither sends nor deletes: which server it
     is a client of, its ak install and whether its install.sh is owed, the pages it sent and owes
-    (`back` pages from here), the menu's census of runs and its journal, which the home's menus
-    write while a pass would read them and a menu here fills from the runs' files it lacks, and
-    what each machine keeps through a move."""
+    (`back` pages from here), the menu's census of runs, which the home's menus write while a pass
+    reads it and a menu fills from the runs' files, and what each machine keeps through a move."""
     from . import menu     # here, as menu imports this module
     census = config.STATE / menu.RUN_RECORDS
     return tuple(path for path in (config.STATE / "server", versions.repository(),
@@ -326,7 +325,7 @@ def _copy(alias, home, copied):
     unread = [Path(os.fsdecode(path)) for path in names[gap + 1:]]
     # Each harness path a source of its own, and ~/code: one the home lacks is never read as a
     # deletion.  The home's rsync expands each `*` (-s), not its login shell, which as zsh fails on
-    # one matching nothing.
+    # one matching nothing.  What this machine keeps stays out, as a harness's folder may hold it.
     # Then ak's folder, last, so no seat's record here names a conversation the copy lacks.  A
     # home without the folder fails rsync's sender, 23, and rsync then deletes nothing here: as a
     # deletion it would empty the copy.  Times are compared to the nanosecond, as rsync's whole
@@ -347,13 +346,14 @@ def _copy(alias, home, copied):
     # alone, which takes all inside a run before a name is tried on it; the rest crosses after.
     # rsync keeps a hard link within one transfer alone: a file with names in a run and outside
     # the runs, as a package cache links one into each checkout, crosses as two of the same bytes.
-    at = config.PLACES["RUNS"]
-    rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in _kept()),
+    at, kept = config.PLACES["RUNS"], _kept()
+    rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in kept),
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
              *_left_out(unread, config.HOME, config.HOME)]
     names = b"".join(os.fsencode(f"/{at}/{_literal(run)}") + b"\0" for run in runs)
     for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args",
                           *_left_out(unread, config.CODE, home),
+                          *(f"--exclude=/{path.relative_to(home)}" for path in kept),
                           *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"], None),
                         ([*rules, f"--filter=-p /{at}/**/tmp*/", f"--filter=+ /{at}/*/**",
                           "--from0", "--include-from=-",

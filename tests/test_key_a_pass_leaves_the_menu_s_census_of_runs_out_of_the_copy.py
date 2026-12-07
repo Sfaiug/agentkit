@@ -21,6 +21,8 @@ class APassLeavesTheCensusOutOfTheCopy(unittest.TestCase):
         self.addCleanup(machines.close)
         home, here = machines
         here.client_of(home)
+        # a harness whose conversations start in ak's state folder, which a pass copies with it
+        here.write("agentkit/adapters/acme.toml", '[worker]\nsessions = ["~/.agentkit/state/{id}"]')
         for path in (STATE, *CENSUS):
             home.write(path, f"the home's {path}")
         own = {path: here.write(path, f"this machine's {path}").read_bytes() for path in CENSUS}
