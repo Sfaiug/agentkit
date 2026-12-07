@@ -3730,9 +3730,9 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # you even through its just asking what I want to do. Should always pick stop and wait
         # for limit to reset"; 26 Nov 2026: "All should work the same way with ak."; 6 Dec 2026,
         # on a pass that comes late: "Keep trying for exact"; 7 Dec 2026, asked whether `TICK_HUNG`
-        # may stay as the net for a menu no key of ak's reaches (a seat ak cannot type into, or no
-        # pass running), which would otherwise read `working` with nobody told: "Keep 30-minute
-        # net".  Not chosen: `dismiss` writing a
+        # may stay as the net for a menu no key of ak's reaches (no pass running, or tmux taking
+        # none for its pane), which would otherwise read `working` with nobody told: "Keep
+        # 30-minute net".  Not chosen: `dismiss` writing a
         # record of its own (4 Dec 2026) or its own reads deciding what stood (6 Dec 2026) -- a
         # capture timing out at the deadline, an older read clearing a newer record; the mark in
         # the classifier's reading (6 Dec 2026) -- an unlocked typing preflight overwrote it;
