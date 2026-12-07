@@ -9,7 +9,9 @@ on a run whose record is a FIFO nobody writes until the test lets it go, as
 tests/test_key_a_card_counting_on_eight_rows_is_drawn_once.py holds it.  Judges the screen
 only at held moments of the clock, never a frame between, and only whole frames: tmux ignores
 synchronized updates, so a read can land in a frame half written -- the card's first, larger
-than the terminal's buffer, read with the menu's `esc leave` still under it.
+than the terminal's buffer, read with the menu's `esc leave` still under it.  Nor are two reads
+alike whole when a write pauses across them, so a light counts only whole (`whole`): a redraw
+read part way shows the rule plain or part lit.
 """
 
 import os
@@ -31,6 +33,14 @@ COUNTED = "No runs stop with it"     # the held run's record let go empty: none 
 def plain(rows):
     """The text of rows read with their colours (`coloured`)."""
     return ANSI.sub("", "\n".join(rows))
+
+
+def whole(rule):
+    """Whether the rule's row, read with its colours (`coloured`), shows a light whole: the rule's
+    ink, six cells each in a colour of its own (tests/test_moving_lights_are_the_rainbow.py), the
+    rule's ink again."""
+    inks = ANSI.findall(rule)
+    return len(inks) == 8 and inks[0] == inks[-1] and len(set(inks)) == 7
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -70,8 +80,8 @@ class CountMovesTheRule(unittest.TestCase):
         return self.menu.screen(colours=True).split("\n")
 
     def wait_rule(self, holds, why, bound=10):
-        """The screen's rows (`coloured`) once `holds` them in a whole frame: the clock held,
-        every frame drawn is the last one again, so rows read the same a frame later are whole."""
+        """The screen's rows (`coloured`) once `holds` them, read alike a frame apart: the clock
+        held, every frame drawn is the last one again, so they are whole but for a paused write."""
         deadline, rows = time.monotonic() + bound, None
         while (now := self.coloured()) != rows or not holds(rows):
             self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{now!r}")
@@ -97,14 +107,13 @@ class CountMovesTheRule(unittest.TestCase):
             time.sleep(0.05)
 
         self.at(1000.5)
-        first = self.wait_rule(lambda rows: rows[1] != still,
+        first = self.wait_rule(lambda rows: whole(rows[1]),
                                "rule did not light past motion.WAIT")[1]
         self.assertEqual(lines(self.menu.screen())[1], chars)
         self.assertEqual(self.card(self.menu.screen()), card)
 
         self.at(1001.0)
-        second = self.wait_rule(lambda rows: rows[1] != first, "rule did not move on")[1]
-        self.assertNotEqual(second, still)
+        self.wait_rule(lambda rows: whole(rows[1]) and rows[1] != first, "rule did not move on")
         self.assertEqual(lines(self.menu.screen())[1], chars)
         self.assertEqual(self.card(self.menu.screen()), card)
 
