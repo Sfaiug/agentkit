@@ -6115,15 +6115,27 @@ def _last_user_prompt(name):
     return last if isinstance(last, str) and last.strip() else None
 
 
-def _resend_refused_prompt(session, name, harness, cfg, log):
-    """Give a refused prompt its locked Enter when it stands alone in the seat's composer."""
+def _holds_refused_prompt(session, name, harness, cfg, *, pane=None, prompt=None):
+    """The `(pinned session, prompt)` when `session`'s pinned pane holds nothing unread and
+    `composer_holds(..., exact=True)` reads its composer as `_last_user_prompt(name)` (and
+    `prompt`, when given), else None."""
     session = pinned(session)
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
+        return None
+    current = _last_user_prompt(name)
+    if (not current or prompt is not None and current != prompt or pane_unread(session)
+            or composer_holds(name, session, current, cfg, exact=True, harness=harness,
+                              pane=pane) != "line"):
+        return None
+    return session, current
+
+
+def _resend_refused_prompt(session, name, harness, cfg, log):
+    """Give a refused prompt its locked Enter when it stands alone in the seat's composer."""
+    held = _holds_refused_prompt(session, name, harness, cfg)
+    if not held:
         return False
-    prompt = _last_user_prompt(name)
-    if (not prompt or pane_unread(session)
-            or composer_holds(name, session, prompt, cfg, exact=True, harness=harness) != "line"):
-        return False
+    session, prompt = held
     return bool(type_checked(session, prompt, log, harness, pending=True,
                              guard=lambda: notify.session_lock(name),
                              veto=lambda held: _last_user_prompt(held) != prompt
@@ -6463,8 +6475,22 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         continuing = bool((waiting or {}).get("continue") or refusal
                           or flight and not own_turn and (not waiting or began is not None)
                           or limit_ended(harness, name))
+        # A `restores_prompt` harness puts a refused prompt back into its field.  Measured
+        # 3 Dec 2026 (real 2.4.3 harness in a sealed box, two logins, the first refusing
+        # for its free limit): the prompt was back 0.2 s after the refusal, and the seat
+        # stood on the spent login for the 90 s watched.  Two attempts on 7 Dec 2026 failed
+        # three reviews each after adding field readings of their own, so this asks the
+        # same `_holds_refused_prompt` question `_resend_refused_prompt` asks, and checks
+        # it again at the move's last look.  The owner, 19 Nov 2026: "Obvisouly the account
+        # should switch if another has usage remaining. This should happen as fast as
+        # possible."; 5 Nov 2026: "the text in the input field should never be deleted";
+        # 7 Dec 2026: "Build the switch" and "Build: spacing-only edits may be lost".
+        restored = None
         if (target is not None and (owned or continuing)
-                and (draft := composer_draft(harness, pane)) != ""):
+                and (draft := composer_draft(harness, pane)) != ""
+                and not (restores_prompt(harness) and target != current and owned and refusal
+                         and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
+                                                                pane=pane)))):
             if (waiting and target == current and continuing and draft
                     and restores_prompt(harness)
                     and _resend_refused_prompt(current_seat, name, harness, cfg, log)):
@@ -6504,9 +6530,16 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             try:
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too
-                    _resume_on(cfg, name, log, target, continuing, lambda at: (
-                        not current_seat.get("pane") or at == current_seat["pane"]
-                    ) and field_empty(harness, pane_text(dict(current_seat, pane=at))))
+                    def still(at):
+                        bound = restored[0]["pane"] if restored else current_seat.get("pane")
+                        if bound and at != bound:
+                            return False
+                        target_seat = dict(current_seat, pane=at)
+                        if restored:
+                            return bool(_holds_refused_prompt(target_seat, name, harness, cfg,
+                                                              prompt=restored[1]))
+                        return field_empty(harness, pane_text(target_seat))
+                    _resume_on(cfg, name, log, target, continuing, still)
                 elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
