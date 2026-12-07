@@ -4110,8 +4110,8 @@ def company_list(cfg, title):
     pressed blinking where that said nothing (`blink`).  `a`, or
     ⏎ or a click on `+ add a company`, adds one all on (company_add).  Esc drops each company
     left with none on from `companies`, and all its releases from `models_off`.  What to say,
-    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and comes
-    up anew once an add holds."""
+    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and a
+    company an add held comes up where it lands, by itself, the rest drawn as it is."""
     title, here, column, top, note, acted = f"{title} · models", None, 0, 0, "", False
     fetch, clock = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True)
     fetch.join(motion.FRAME)
@@ -4134,6 +4134,8 @@ def company_list(cfg, title):
         moves, adding = [], here == ADD_COMPANY     # it opens a page: Enter's, not Space's
         body, places = companies_body(makers, yours, off, None if terminal.away() else here,
                                       column, moves)
+        moves += [(line, ("came", row), None, motion.fading(body[line]))
+                  for line, (row, _) in places.items()]
         act, here, clicked, top = matrix_key(
             title, body, places, rows, here, top, note, terminal.keys(
                 "a add a company", "esc back", space=None if adding else "mark",
@@ -4172,7 +4174,7 @@ def company_list(cfg, title):
                 note = models_listed(cfg, [*yours, added], off - seen - set(makers.get(added, ())))
                 here, column = ("company", added), 0
                 if not note:
-                    clock = motion.Clock(page=True)
+                    clock.touch(("came", here))
         elif act in ("left", "right"):
             column = max(0, min(column + (1 if act == "right" else -1), len(models)))
         elif act == "space" and models:
