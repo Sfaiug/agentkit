@@ -7,7 +7,9 @@ popup over a real seat of tests/fixtures/akseat.py in a person's true-colour ter
 (tests/fixtures/akterm.py) with its motion clock held (`AK_MOTION_CLOCK`).  The count is held
 on a run whose record is a FIFO nobody writes until the test lets it go, as
 tests/test_key_a_card_counting_on_eight_rows_is_drawn_once.py holds it.  Judges the screen
-only at held moments of the clock, never a frame between.
+only at held moments of the clock, never a frame between, and only whole frames: tmux ignores
+synchronized updates, so a read can land in a frame half written -- the card's first, larger
+than the terminal's buffer, read with the menu's `esc leave` still under it.
 """
 
 import os
@@ -24,6 +26,11 @@ from test_key_a_card_counting_on_eight_rows_is_drawn_once import ANSI, COUNTING,
 from test_key_restart_says_restarting import lines
 
 COUNTED = "No runs stop with it"     # the held run's record let go empty: none of the seat's
+
+
+def plain(rows):
+    """The text of rows read with their colours (`coloured`)."""
+    return ANSI.sub("", "\n".join(rows))
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -63,10 +70,12 @@ class CountMovesTheRule(unittest.TestCase):
         return self.menu.screen(colours=True).split("\n")
 
     def wait_rule(self, holds, why, bound=10):
-        """The screen's rows (`coloured`) once `holds` them."""
-        deadline = time.monotonic() + bound
-        while not holds(rows := self.coloured()):
-            self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{rows!r}")
+        """The screen's rows (`coloured`) once `holds` them in a whole frame: the clock held,
+        every frame drawn is the last one again, so rows read the same a frame later are whole."""
+        deadline, rows = time.monotonic() + bound, None
+        while (now := self.coloured()) != rows or not holds(rows):
+            self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{now!r}")
+            rows = now
             time.sleep(0.05)
         return rows
 
@@ -76,10 +85,12 @@ class CountMovesTheRule(unittest.TestCase):
 
     def test_the_rule_glides_while_the_runs_are_counted(self):
         self.menu.keys("x")
-        shown = self.menu.wait(lambda screen: QUESTION in screen and COUNTING in screen)
-        card, chars = self.card(shown), lines(shown)[1]
+        rows = self.wait_rule(lambda rows: all(text in plain(rows) for text in (
+            QUESTION, COUNTING, "esc back")) and "esc leave" not in plain(rows),
+            "the card never came up whole, its key line `esc back`")
+        shown = plain(rows)
+        card, chars, still = self.card(shown), lines(shown)[1], rows[1]
         self.assertEqual(chars, "─" * len(chars))
-        still = self.coloured()[1]
         self.at(1000.1)                 # the count's clock stands before motion.WAIT
         for _ in range(10):             # frames come on: none lights the rule
             self.assertEqual(self.coloured()[1], still, "the rule lit before motion.WAIT")
@@ -98,8 +109,7 @@ class CountMovesTheRule(unittest.TestCase):
         self.assertEqual(self.card(self.menu.screen()), card)
 
         self.release()
-        landed = self.wait_rule(lambda rows: COUNTED in ANSI.sub("", "\n".join(rows)),
-                                "the count never landed")
+        landed = self.wait_rule(lambda rows: COUNTED in plain(rows), "the count never landed")
         self.assertEqual(landed[1], still, "the rule lit beside the landed count")
 
 
