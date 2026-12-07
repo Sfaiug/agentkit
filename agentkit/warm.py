@@ -76,7 +76,7 @@ def client(repo, argv, sock=None):
     target = target if sock is not None else target + ".sock"
     here = conn = None
     try:
-        here = os.open(".", os.O_RDONLY)   # the popup's directory, handed on whatever its path
+        here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
         if folder:
             os.chdir(folder)         # the socket by its name: a sandbox's path is past 108 bytes
         conn = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
@@ -93,7 +93,7 @@ def client(repo, argv, sock=None):
         if ready[:1] != b"R":
             raise OSError("refused")
         pid = int.from_bytes(ready[1:], "big")
-        if pid <= 1 or pid == os.getpgrp():
+        if pid <= 1 or pid >= 1 << 31 or pid == os.getpgrp():
             raise OSError("bad pid")
         _forward(pid)
         conn.sendall(b"G")       # the terminal is the menu's from here: nothing goes cold after
@@ -141,17 +141,19 @@ def cold(repo, argv, state):
         _start(repo)
     os.environ[COLD] = "1"   # the popup already waited on the server: no second wait in `latest`
     cmd = [sys.executable, os.path.join(repo, "bin", "ak"), *argv]
-    if not os.environ.get(POPUP_SWAP_ENV):
+    if POPUP_SWAP_ENV not in os.environ:
         os.execv(sys.executable, cmd)
     import _signal
     sigs = [getattr(_signal, name) for name in FORWARDED]
     swap_r, swap_w = os.pipe()
     old_mask = _signal.pthread_sigmask(_signal.SIG_BLOCK, sigs)
+    old_chld = _signal.signal(_signal.SIGCHLD, _signal.SIG_DFL)
     pid = os.fork()
     if pid == 0:
         os.close(swap_r)
         os.setsid()              # own session & pgrp so releasing this popup leaves the menu up
         os.write(swap_w, b"R")
+        _signal.signal(_signal.SIGCHLD, old_chld)
         _signal.pthread_sigmask(_signal.SIG_SETMASK, old_mask)
         os.set_inheritable(swap_w, True)
         os.environ[RELEASE_ENV] = str(swap_w)
