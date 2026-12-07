@@ -9,8 +9,9 @@ the colour, which draws in the look there: the band and the rule the menu in its
 on that terminal, every other cell painted the colour, as the terminal a seat is seen from may
 not be the one that answered.  Whatever is kept meanwhile reaches only the next popup.  Where
 only a word, nothing, or a colour the look does not read on is kept, frame and menu are as they
-were, and so is what no colour is handed: the form an older binding asks themes.py in, and
-`ak attach --overlay` run by hand.
+were, and so is the form an older binding asks themes.py in, which hands no colour; `ak attach
+--overlay` run by hand, handed none, is in the look on its own terminal's answer, whatever is
+kept (tests/test_key_the_menu_over_a_seat_takes_its_terminals_answer.py).
 
 Black-box, through tests/fixtures/akterm.py: a seat ak opens, a fake `claude` in it, attached in
 a person's terminal of 24-bit colour, whose background a test sets, and the menu in its own
@@ -162,16 +163,17 @@ class CtrlBMHandsTheMenuItsTerminalsColour(unittest.TestCase):
                 self.assertEqual(self.popup(seat), today(theme))
                 self.down(seat)
 
-    def test_d_with_a_colour_kept_what_is_handed_none_is_as_today(self):
+    def test_d_with_a_colour_kept_an_older_binding_is_as_today_and_a_menu_by_hand_its_own(self):
         self.home.write(KEPT, f"dark {DARK}\n")
         said = subprocess.run([sys.executable, "-S", "-I", str(REPO / "agentkit" / "themes.py"),
                                str(self.home.path / ".agentkit" / "config.toml"), "border", "dim"],
                               capture_output=True, text=True, timeout=30)
         self.assertEqual((said.returncode, said.stdout), (0, BORDER_DIM + "\n"), said.stderr)
-        overlay = self.open("attach", "--overlay", background=DARK,
+        overlay = self.open("attach", "--overlay", background=LIGHT,
                             env={"AGENTKIT_SESSION": "acme", "AGENTKIT_PADDING": "1"})
         shown = drawn(settled(overlay, "esc leave", bound=60))
-        self.assertEqual(shown, {name: today(BLACK)[name] for name in shown})
+        light = self.framed(LIGHT, self.menu(LIGHT))
+        self.assertEqual(shown, {name: light[name] for name in shown})
 
 
 if __name__ == "__main__":
