@@ -131,8 +131,10 @@ class FirstPrompt(SeatMove):
                     patch.object(watch, "gh_json", return_value=(None, "offline")), patch.object(orch, "resume", return_value="resumed"):
                 self.assertEqual(watch.main([]), 0)
             self.assertEqual((self.typed, watch.seat_read(SEAT).get("midturn"), seat_pass.standing()), ([want], None, False))
+        config.hook_facts_path(SEAT).unlink(missing_ok=True)
         for accounts in (False, True):
             watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, NOW, account=accounts, launched=False)
+            watch.seat_write(SEAT, midturn={**watch.seat_read(SEAT)["midturn"], "at": [], "line": [], "tries": []})
             with watch._tick_tries(), patch.object(watch, "type_into", return_value=False):
                 watch.continue_turns(self.cfg, lambda _: None, accounts=accounts)
                 watch.continue_turns(self.cfg, lambda _: None, accounts=accounts, names={SEAT})

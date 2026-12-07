@@ -919,8 +919,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
         mark = seat_read(name).get("midturn")
         if not isinstance(mark, dict) or bool(mark.get("account")) != accounts:
             continue
-        tried_key = (name, mark.get("boot"), mark.get("at"), mark.get("line"), accounts)
-        if _TICK_TRIED is not None and (*tried_key, mark.get("tries")) in _TICK_TRIED:
+        mark_key = lambda entry: (name, json.dumps(entry, sort_keys=True, default=repr))
+        if _TICK_TRIED is not None and mark_key(mark) in _TICK_TRIED:
             continue
         at = mark.get("at") if isinstance(mark.get("at"), (int, float)) else 0
         line = mark.get("line") or MIDTURN_LINE
@@ -931,8 +931,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
                 if prompted_since(name, at):
                     prompted[name] = session
                 elif waited < MIDTURN_TRIES:
-                    replace_midturn(name, mark, {**mark, "tries": waited})
-                    _TICK_TRIED is not None and _TICK_TRIED.add((*tried_key, waited))
+                    replace_midturn(name, mark, updated := {**mark, "tries": waited})
+                    _TICK_TRIED is not None and _TICK_TRIED.add(mark_key(updated))
                     continue
         elif session and not session.get("exited"):
             wait = at + INBOX_WARMUP - time.time()
@@ -962,8 +962,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
                 elif sent is None or quiet == [False]:
                     continue
                 elif tries < MIDTURN_TRIES:
-                    replace_midturn(name, mark, {**mark, "tries": tries})
-                    _TICK_TRIED is not None and _TICK_TRIED.add((*tried_key, tries))
+                    replace_midturn(name, mark, updated := {**mark, "tries": tries})
+                    _TICK_TRIED is not None and _TICK_TRIED.add(mark_key(updated))
                     log(f"WARN {name}: its line did not land; the next tick tries again")
                     continue
                 else:

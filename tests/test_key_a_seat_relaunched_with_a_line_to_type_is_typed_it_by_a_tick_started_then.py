@@ -57,22 +57,19 @@ class ASeatRelaunchedWithALineToTypeIsTypedItByATickStartedThen(unittest.TestCas
             fake, seat, reopened, now = self.setup_seat(home, "mimo", "opencode", sid, "opencode-prompt-pane.txt",
                                                         "┃  Ask anything…", ("┃  Ask anything…", str(screens)))
             fake.answer("usage", json.dumps(reading))
-            home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now,
-                       "providers": {"mimo": {**reading, "accounts": {"default": reading}}}})
+            home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now, "providers": {"mimo": {**reading, "accounts": {"default": reading}}}})
             home.write(".agentkit/state/gc.json", {"started_at": now})
-            fired = home.run("bash", str(ROOT / "hooks/seat-state.sh"), env={"AGENTKIT_SESSION": "acme"},
-                             input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid, "prompt": "go"}))
-            self.assertEqual(fired.code, 0, fired.err)
+            self.assertEqual(home.run("bash", str(ROOT / "hooks/seat-state.sh"), env={"AGENTKIT_SESSION": "acme"},
+                                      input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid, "prompt": "go"})).code, 0)
             end_pane(home, seat, now)
-            lines_file, watch_state = reopened.with_name(reopened.name + ".lines"), home.path / ".agentkit/state/watch.json"
-            log, deadline = home.path / ".agentkit/tmp/watch.log", time.monotonic() + 60
+            lines_file, watch_state, log = reopened.with_name(reopened.name + ".lines"), home.path / ".agentkit/state/watch.json", home.path / ".agentkit/tmp/watch.log"
+            deadline = time.monotonic() + 60
             while True:
                 lines = [json.loads(r) for r in lines_file.read_text().splitlines() if r] if lines_file.exists() else []
                 try: tick = json.loads(watch_state.read_text()).get("tick") or {}
                 except (OSError, ValueError): tick = {}
                 if lines and tick.get("ended_at"): break
-                self.assertLess(time.monotonic(), deadline, log.read_text(errors="replace") if log.exists() else "no watch.log")
-                time.sleep(0.1)
+                self.assertLess(time.monotonic(), deadline, log.read_text(errors="replace") if log.exists() else "no watch.log"); time.sleep(0.1)
             wait_ticks(home)
             launches, typed = fake.calls("interactive"), reopened.read_bytes()
             self.assertEqual((len(launches), sid in launches[0]["argv"], bool(launches[0]["env"].get("AGENTKIT_FIRST_PROMPT")),
