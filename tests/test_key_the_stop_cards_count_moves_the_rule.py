@@ -9,12 +9,14 @@ on a run whose record is a FIFO nobody writes until the test lets it go, as
 tests/test_key_a_card_counting_on_eight_rows_is_drawn_once.py holds it.  Judges the screen
 only at held moments of the clock, never a frame between, and only whole frames: tmux ignores
 synchronized updates, so a read can land in a frame half written -- the card's first, larger
-than the terminal's buffer, read with the menu's `esc leave` still under it.  Nor are two reads
-alike whole when a write pauses across them, so a light counts only whole (`whole`): a redraw
-read part way shows the rule plain or part lit.
+than the terminal's buffer, read with the menu's `esc leave` still under it, or a frame's rows
+before its light -- for as long as the write pauses there.  So a read counts only once every
+update in ak's bytes before it has ended, as tmux's control mode tells them (`wait_rule`).
 """
 
 import os
+import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -23,8 +25,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
-from fixtures.akterm import Terminal
+from fixtures.akterm import SERVER, Terminal
 from test_key_a_card_counting_on_eight_rows_is_drawn_once import ANSI, COUNTING, NAME, QUESTION
+from test_key_new_code_leaves_the_screen_up import HOLD, RELEASE
 from test_key_restart_says_restarting import lines
 
 COUNTED = "No runs stop with it"     # the held run's record let go empty: none of the seat's
@@ -55,6 +58,14 @@ class CountMovesTheRule(unittest.TestCase):
         self.menu = Terminal(self.home, "attach", "--overlay", size=(100, 30),
                              env={"COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock),
                                   "AGENTKIT_SESSION": NAME})
+        # a client of the terminal's tmux sizing nothing, told ak's bytes as tmux reads them
+        self.tap = subprocess.Popen([REAL_TMUX, "-L", SERVER, "-C", "attach-session", "-f",
+                                     "ignore-size", "-t", self.menu.pane], env=self.home.env,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(self.tap.communicate)       # its input ended, it leaves
+        while not self.told().startswith(b"%end "):    # attached: told every byte from here on
+            pass
+        self.written = b""
         self.menu.wait(NAME)
         held = self.home.path / ".agentkit" / "runs" / "20260101-0000-held"
         held.mkdir(parents=True)
@@ -80,14 +91,30 @@ class CountMovesTheRule(unittest.TestCase):
         return self.menu.screen(colours=True).split("\n")
 
     def wait_rule(self, holds, why, bound=10):
-        """The screen's rows (`coloured`) once `holds` them, read alike a frame apart: the clock
-        held, every frame drawn is the last one again, so they are whole but for a paused write."""
-        deadline, rows = time.monotonic() + bound, None
-        while (now := self.coloured()) != rows or not holds(rows):
-            self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{now!r}")
-            rows = now
+        """The screen's rows (`coloured`) once `holds` them in a whole frame: every update ended
+        in ak's bytes told before the read's reply.  tmux's control mode tells each byte it shows
+        before any reply showing it, however late the tap reads."""
+        deadline = time.monotonic() + bound
+        while True:
+            self.tap.stdin.write(f"capture-pane -p -e -t {self.menu.pane}\n".encode())
+            self.tap.stdin.flush()
+            while not (line := self.told()).startswith(b"%begin "):
+                if line.startswith(b"%output "):      # each byte under a space or `\` in octal
+                    self.written += re.sub(rb"\\(\d{3})", lambda code: bytes([int(code[1], 8)]),
+                                           line.split(b" ", 2)[2][:-1])
+            rows = []
+            while not (line := self.told()).startswith((b"%end ", b"%error ")):
+                rows.append(line[:-1].decode())
+            if self.written.rfind(HOLD) < self.written.rfind(RELEASE) and holds(rows):
+                return rows
+            self.assertLess(time.monotonic(), deadline, f"{why}; screen:\n{rows!r}")
             time.sleep(0.05)
-        return rows
+
+    def told(self):
+        """The tap's next line, ended by its newline."""
+        line = self.tap.stdout.readline()
+        self.assertTrue(line, "tmux's control mode ended")
+        return line
 
     def card(self, screen):
         shown = lines(screen)
