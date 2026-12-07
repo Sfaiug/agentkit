@@ -4783,7 +4783,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
     given, it holds the screen's spots from that draw.
     """
-    sized = room_keys or keys     # widest key line the screen shows, so hover never scrolls rows
+    sized = room_keys or keys     # one a hover does not change, so hover never scrolls rows
     said = note_lines(note)
     waits = spinner_lines(doing, began, len(over) + len(body) + len(under) + len(said),
                           len(terminal.key_line(sized, first=lead)))
@@ -5986,6 +5986,7 @@ def config_page(name, page, move=True, ask=None):
     reads as the card answered, else asks it again as it reads now."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
     rows, listed = [], []              # the page and open list's choices, as last asked
+    sized = None                       # the key line the page's room is sized by (matrix_key)
     clock = motion.Clock(page=True)   # it comes up as `c` does, and its marks move as `c`'s
 
     def kind(act):                    # a mark's or a step's word, else None
@@ -6079,9 +6080,12 @@ def config_page(name, page, move=True, ask=None):
         body, pointed = [*body, *under], here[1]
         space, enter = does(here)
         keys = terminal.keys("esc back", space=space, enter=enter or asked, move=move)
+        # the room the key line left as the keys last had the highlight: one the pointer moves,
+        # its key line wrapping onto the frame's spare line, moves no row under the pointer
+        sized = keys if terminal.pointer() is None and not terminal.away() else sized
         below = note_lines("\n".join(filter(None, (said, note))))
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
-                                        clock=clock, moves=moves, under=below)
+                                        clock=clock, moves=moves, under=below, room_keys=sized)
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
