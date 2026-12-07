@@ -86,13 +86,21 @@ import time
 from . import (box, command_help, config, host, lease, machine_turn, move, notify, orch,
                pair_clock, record, terminal, update, versions, worker)
 
-# This machine's own in ak's folder, which a pass neither sends nor deletes: which server it is
-# a client of, its ak install and whether its install.sh is owed, the pages it sent and owes
-# (`back` pages from here), and what each machine keeps through a move.
-KEPT = tuple(path for path in (config.STATE / "server", versions.repository(),
-                               config.HOME / versions.VERSIONS, config.STATE / update.PENDING,
-                               notify.outbox(), *move.KEPT)
-             if path.is_relative_to(config.HOME))
+
+def _kept():
+    """This machine's own in ak's folder, which a pass neither sends nor deletes: which server it
+    is a client of, its ak install and whether its install.sh is owed, the pages it sent and owes
+    (`back` pages from here), the menu's census of runs and its journal, which the home's menus
+    write while a pass would read them and a menu here fills from the runs' files it lacks, and
+    what each machine keeps through a move."""
+    from . import menu     # here, as menu imports this module
+    census = config.STATE / menu.RUN_RECORDS
+    return tuple(path for path in (config.STATE / "server", versions.repository(),
+                                   config.HOME / versions.VERSIONS, config.STATE / update.PENDING,
+                                   notify.outbox(), census, Path(f"{census}-journal"), *move.KEPT)
+                 if path.is_relative_to(config.HOME))
+
+
 # The ask's exit for a home where each of these is a link, which rsync would put here in place
 # of the folder: the runs' folder, which a pass writes into, and ~/code.
 LINKED = {3: config.RUNS, 4: config.CODE}
@@ -340,7 +348,7 @@ def _copy(alias, home, copied):
     # rsync keeps a hard link within one transfer alone: a file with names in a run and outside
     # the runs, as a package cache links one into each checkout, crosses as two of the same bytes.
     at = config.PLACES["RUNS"]
-    rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in KEPT),
+    rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in _kept()),
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
              *_left_out(unread, config.HOME, config.HOME)]
     names = b"".join(os.fsencode(f"/{at}/{_literal(run)}") + b"\0" for run in runs)
@@ -760,7 +768,7 @@ def main(argv):
     parts = {home / part for path in copied for folder in Path(path).parents[:-1]
              for part in glob.glob(str(folder), root_dir=home)}
     # So would it at the runs' folder, which it writes into.
-    parts |= {part for path in (*KEPT, config.RUNS) for part in (path, *path.parents)
+    parts |= {part for path in (*_kept(), config.RUNS) for part in (path, *path.parents)
               if config.HOME in part.parents}
     refused += [f"{config.tilde(part)} is a link here" for part in sorted(parts)
                 if part.is_symlink()]
