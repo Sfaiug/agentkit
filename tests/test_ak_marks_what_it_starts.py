@@ -126,7 +126,7 @@ class AkMarksWhatItStarts(Sandbox):
 
         def popen(argv, **kw):
             started.append(kw.get("env"))
-            return SimpleNamespace(pid=0)
+            return SimpleNamespace(pid=0, returncode=0)
         starts = {
             "gc.schedule_gc": lambda: gc.schedule_gc(print),
             "update.start": lambda: update.start("claude"),
@@ -134,9 +134,12 @@ class AkMarksWhatItStarts(Sandbox):
             "menu.stop_behind": lambda: menu.stop_behind("acme", True),
             "watch.start_look": lambda: watch.start_look("acme"),
             "watch.start_carried_back": lambda: watch.start_carried_back("acme"),
+            "orch.stop_scope": lambda: orch.stop_scope("agentkit-run-fix-api", wait=False),
         }
-        with patch.object(subprocess, "Popen", popen), \
+        with patch.object(subprocess, "Popen", popen), patch.object(subprocess, "run", popen), \
                 patch.object(update, "agentkit_dir", return_value=config.REPO), \
+                patch.object(orch, "user_manager", return_value=True), \
+                patch.object(orch.host, "cgroup_contains", return_value=False), \
                 patch.dict(os.environ, {"TMUX": "/tmp/tmux-1/default,1,0", "TMUX_PANE": "%1"}):
             for name, start in starts.items():
                 with self.subTest(start=name):

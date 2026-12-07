@@ -1,6 +1,5 @@
-"""An exhausted ending holds its run's lock, which every launch and resume takes, from its park to
-its last step: a tick may resume the run at once (`roundloop.rounds`).  Asked from a process of its
-own, as a tick asks; in the ending's own thread the lock is reentrant (`record.recovery_lock`)."""
+"""An exhausted ending holds its run's lock, which a tick's resume takes, from its park until its
+scope's stop is queued and its last step done; probed from a process of its own, as a tick is."""
 
 from contextlib import nullcontext
 import subprocess
@@ -16,8 +15,7 @@ PROBE = "import fcntl, sys; fcntl.flock(open(sys.argv[1], 'a'), fcntl.LOCK_EX | 
 
 class Ending(Sandbox):
     def test_an_exhausted_ending_holds_its_run_from_its_park_to_its_last_step(self):
-        directory = run.config.RUNS / "fix-api"
-        directory.mkdir(parents=True)
+        (directory := run.config.RUNS / "fix-api").mkdir(parents=True)
         record.save_state(directory, {"run_id": "fix-api", "state": "running", "scope": "a.scope"})
         held = []
 
@@ -25,6 +23,7 @@ class Ending(Sandbox):
             probe = subprocess.run([sys.executable, "-c", PROBE, directory / record.RECOVERY_LOCK],
                                    capture_output=True)
             held.append(probe.returncode != 0)
+            return probe
 
         parks = turns.QuotaDry("workers wait to go back to acme-one", back_round=2)
         with (patch.multiple(run, loop=Mock(side_effect=parks), run_slot=lambda *_: nullcontext(),

@@ -131,8 +131,7 @@ class Unmoved(Round, unittest.TestCase):
     marks = {}
 
     def test_with_nothing_continued_round_two_is_built_with_no_park(self):
-        self.assertEqual((self.waiting["state"], verdicts(self.waiting)),
-                         ("pass", ["FAIL", "PASS"]))
+        self.assertEqual([self.waiting["state"], *verdicts(self.waiting)], ["pass", "FAIL", "PASS"])
         self.assertNotIn("back_round", self.waiting)
 
 
