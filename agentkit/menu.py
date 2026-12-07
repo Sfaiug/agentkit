@@ -6059,8 +6059,14 @@ def config_page(name, page, move=True, ask=None):
         # an open list comes up under its row as the line under the menu's highlighted row does
         moves += [(line, ("opened",), opened[0], motion.fading(body[line]))
                   for line, (row, _) in places.items() if len(row) == 3]
-        # a click on what a mark's line draws acts as Space does (matrix_key's `marks`)
-        places = {line: (row, [(1, terminal.layout_width(), 0)] if does(row)[0] else cells)
+        asked = ask and ask[0]()
+        # a click on what a mark's line draws acts as Space does (matrix_key's `marks`); a row
+        # with no act takes no pointer or click (a cell over no column keeps it the row's for
+        # paging while terminal.under reads it as nothing)
+        places = {line: (row, [(1, terminal.layout_width(), 0)] if does(row)[0]
+                         else cells if does(row)[1] or len(row) == 2 and (
+                             kind(rows[row[1]][2]) == "step" or asked)
+                         else [(1, 0, None)])
                   for line, (row, cells) in places.items()}
         # the pointed row's lines under the rows, its own: ↓ and ↑ turn their pages before they
         # leave it, as a tall row's (matrix_key), from the row each time the pointer comes to it
@@ -6070,7 +6076,7 @@ def config_page(name, page, move=True, ask=None):
                       for number in range(len(under)))
         body, pointed = [*body, *under], here[1]
         space, enter = does(here)
-        keys = terminal.keys("esc back", space=space, enter=enter or ask and ask[0](), move=move)
+        keys = terminal.keys("esc back", space=space, enter=enter or asked, move=move)
         below = note_lines("\n".join(filter(None, (said, note))))
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below)
@@ -7562,17 +7568,18 @@ def features_body(rows, at=None, column=0, moves=None):
         "dim")]
     places = {}
     for feature, name, you, everyone in states:
-        texts = (glyph[you], glyph[everyone])
         shown = terminal.cut(name, label)
         line = "  " + shown + " " * (label - terminal.cells(shown))
         cells, first = [], 2 + label + 1
-        for number, (text, width) in enumerate(zip(texts, widths)):
-            kind = "dim" if text in (off, fixed) else ("accent", "ok")[number]
+        for number, (value, width) in enumerate(zip((you, everyone), widths)):
+            text = glyph[value]
+            kind = "dim" if not value else ("accent", "ok")[number]
             line += "  " + terminal.toggle(text, width, kind, at == feature and number == column)
             if moves is not None:
                 moves.append((len(lines), ("mark", feature, number), text, motion.toggled(
                     text, width, kind, at == feature, first + 2)))
-            cells.append((first + 2, first + 1 + width, number))
+            if value is not None:
+                cells.append((first + 2, first + 1 + width, number))
             first += 2 + width
         places[len(lines)] = (("feature", feature), cells)
         line = line.rstrip()
@@ -7638,7 +7645,6 @@ def show_features(checkout, dry_run=False):
     run draws it once.
     """
     here, column, top, note, clock = None, 0, 0, "", motion.Clock(page=True)
-    keys = terminal.keys("esc back", space="mark", enter=None)
 
     flip = flipped = drawn = None   # the `set` asked from here, its mark, and the rows last drawn
     answered = []                   # the row the `set` now going answered with, under _SWITCHES_LOCK
@@ -7705,6 +7711,11 @@ def show_features(checkout, dry_run=False):
             terminal.frame(checkout.name, body + [terminal.styled("  " + line, "dim")
                                                   for line in said], "esc back")
             return
+        keys = terminal.keys(
+            "esc back",
+            space="mark" if here and feature_switchable(features, here[1], column) else None,
+            enter=None,
+        )
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
                                              "\n".join(said), keys, STIR, began=began,
                                              going=lambda: fetched() == began,
