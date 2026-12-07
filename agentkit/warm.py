@@ -26,7 +26,8 @@ thread, so each fork is a whole copy of it: the reads, whose feature switches ru
 their own, are the reader's, a process apart.  And it stays in memory (`_resident`): a server idle
 for hours is what a busy host swaps out first, and a menu forked from it read it back page by
 page before its first frame, most of a second.  This file is the client too, run as a script, so
-nothing above `serve` imports agentkit.
+nothing above `serve` imports agentkit.  To swap popups without exiting, a menu uses
+`claim_release`, `release_client`, `reattach`, `set_client` and `finish`.
 """
 
 import os
