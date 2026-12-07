@@ -14,8 +14,9 @@ the look reads there (reads.look), that colour after them, else as the first for
 dim and of the popup's border on that colour, the colour (or `light` / `dark` where the look does
 not read on one) after them, the border in the terminal's
 own where a terminal named <term>, as its tmux client <pid> was started (`client_said`), draws
-fewer than 256 colours (`depth`), all on the answer that client carries in place of the one kept
-where it carries one: `Ctrl-b m` asks that as the key is pressed (orch.FLOAT, orch.tmux_conf), and
+fewer than 256 colours (`depth`), all on the answer ak started that client with in place of the
+one kept where it started it with one: `Ctrl-b m` asks that as the key is pressed (orch.FLOAT,
+orch.tmux_conf), and
 one start of Python that imports no more than this, and reads only where a colour is kept, holds
 the popup up least.
 """
@@ -25,8 +26,8 @@ import sys
 
 WHITE, BLACK = 0, 1     # each theme's column
 KEPT = "background"     # the file in ak's state the last answer is kept in (`terminal._keep`)
-# ... and the answer a tmux client ak starts carries, its terminal's to the menu that started it
-# (`orch.attach`): the terminal a seat is seen from may not be the one that answered last
+# ... and the answer a tmux client ak starts is started with, its terminal's to the menu that
+# started it (`orch.attach`): the terminal a seat is seen from may not be the one that answered last
 ANSWER_ENV = "AGENTKIT_ANSWER"
 ROLES = {
     "background": ("ffffff", "000000"),
@@ -101,15 +102,12 @@ def depth(term, colorterm="", no_colour=False, rgb=False):
     return 24 if colours >= 256 else 8 if colours >= 8 else 0
 
 
-def client_said(pid):
-    """COLORTERM, whether NO_COLOR is set, and the words of the answer it carries (ANSWER_ENV), as
-    `said` reads them, as the process `pid`, a tmux client, was started: what `depth` takes of the
-    terminal that client is on, and that terminal's colour, and nothing else of its environment is
-    kept.  None where it cannot be read: no pid; a process gone, or ended, whose environment reads
-    empty; another user's, which a Mac reads as its arguments alone.  A popup
-    over a seat asks it, as its own environment is its tmux's, whatever started that server.
-    Linux says it in /proc; a Mac, which has none, through sysctl (KERN_PROCARGS2), after the
-    program's path and arguments."""
+def _told(pid):
+    """COLORTERM, NO_COLOR and the answer (ANSWER_ENV), by name, of the environment the process
+    `pid` was started with, where it has them.  None where it cannot be read: no pid; a process
+    gone, or ended, whose environment reads empty; another user's, which a Mac reads as its
+    arguments alone.  Linux says it in /proc; a Mac, which has none, through sysctl
+    (KERN_PROCARGS2), after the program's path and arguments."""
     try:
         pid = int(pid)
         if sys.platform == "darwin":
@@ -127,11 +125,42 @@ def client_said(pid):
                 words = environ.read().split(b"\0")
     except (TypeError, ValueError, OSError):
         return None
-    if not any(words):      # a tmux client's environment is never empty: this one was not read
+    if not any(words):      # a process's environment is never empty: this one was not read
         return None
-    found = dict(word.decode(errors="replace").split("=", 1) for word in words
-                 if word.startswith((b"COLORTERM=", b"NO_COLOR=", f"{ANSWER_ENV}=".encode())))
-    return found.get("COLORTERM", ""), "NO_COLOR" in found, found.get(ANSWER_ENV, "").split()
+    return dict(word.decode(errors="replace").split("=", 1) for word in words
+                if word.startswith((b"COLORTERM=", b"NO_COLOR=", f"{ANSWER_ENV}=".encode())))
+
+
+def _parent(pid):
+    """The process `pid`'s parent, None where it cannot be read: Linux says it in /proc, a Mac
+    through proc_pidinfo (PROC_PIDTBSDINFO), whose struct proc_bsdinfo has it at its fifth word."""
+    try:
+        if sys.platform == "darwin":
+            import ctypes
+            info = ctypes.create_string_buffer(136)     # sizeof(struct proc_bsdinfo)
+            if ctypes.CDLL(None).proc_pidinfo(int(pid), 3, ctypes.c_uint64(0), info, 136) != 136:
+                return None
+            return int.from_bytes(info.raw[16:20], sys.byteorder)
+        with open(f"/proc/{int(pid)}/stat", "rb") as stat:     # its name, in (), may hold any
+            return int(stat.read().rpartition(b")")[2].split()[1])
+    except (TypeError, ValueError, IndexError, OSError, AttributeError):
+        return None
+
+
+def client_said(pid):
+    """COLORTERM, whether NO_COLOR is set, and the words of the answer its terminal gave the menu
+    that started it (ANSWER_ENV), as `said` reads them, as the process `pid`, a tmux client, was
+    started: what `depth` takes of the terminal that client is on, and that terminal's colour,
+    and nothing else of its environment is kept.  The answer is its parent's alone, the shell
+    `orch.attach` starts it from, which holds it out of tmux's reach: [] for any other client,
+    and for one whose shell is gone.  None where the client's own cannot be read (`_told`).  A
+    popup over a seat asks it, as its own environment is its tmux's, whatever started that
+    server."""
+    told = _told(pid)
+    if told is None:
+        return None
+    held = _told(_parent(pid)) or {}
+    return told.get("COLORTERM", ""), "NO_COLOR" in told, held.get(ANSWER_ENV, "").split()
 
 
 if __name__ == "__main__":

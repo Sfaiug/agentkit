@@ -424,7 +424,7 @@ class TheBinding(unittest.TestCase):
 
     def test_its_client_s_name_terminal_and_colour_reach_no_server_a_tmux_command_starts(self):
         handed = {orch.CLIENT_ENV: CLIENT, terminal.TERM_ENV: TERM, terminal.PID_ENV: "4321",
-                  terminal.BACKGROUND_ENV: "203040", terminal.ANSWER_ENV: "dark 203040"}
+                  terminal.BACKGROUND_ENV: "203040"}
         with patch.dict(os.environ, {**handed, "TMUX": "/tmp/acme,1,0"}):
             for client in (False, True):
                 self.assertFalse(set(handed) & set(orch.tmux_env(client)))

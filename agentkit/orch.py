@@ -97,10 +97,10 @@ CLIENT_ENV = "AGENTKIT_CLIENT"
 # What `Ctrl-b m` runs in the background for a popup that floats (`tmux_conf`), `p` the pane it
 # opens over, `t` its client's terminal and `i` that client's process: `m` and `b`, the dim and
 # border styles, are asked as the key is pressed (`roles`, themes.py run bare), so the pane and
-# the popup's border are in the theme of the answer that client carries (`attach`), else of the
-# one a menu kept last then -- where the look reads on its colour, the border the look's on that
-# colour, a third word, which the popup is handed
-# (`tmux_conf`) -- the border plain where that terminal draws fewer than 256 colours
+# the popup's border are in the theme of the answer ak started that client with (`attach`), else
+# of the one a menu kept last then -- where the look reads on its colour, the border the look's on
+# that colour, a third word, which the popup is handed (`tmux_conf`) -- the border plain where that
+# terminal draws fewer than 256 colours
 # (`themes.depth`), while every client sees the pane alike; the first popup over it keeps each
 # style the pane has of its own, if it has one (`h`), every one counts itself in, the pane draws
 # in `m`, the popup is held until it is down, and the last one down puts back exactly what the
@@ -1192,14 +1192,13 @@ def tmux_env(client=False):
     `switch-client` keeps it, because without it there is no client to switch.  The mark goes
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
     and the popup's client (CLIENT_ENV), its terminal and process (`terminal.TERM_ENV`,
-    `terminal.PID_ENV`), the colour it was handed (`terminal.BACKGROUND_ENV`) and the answer a
-    client carries (`terminal.ANSWER_ENV`, `attach`'s own): any may start a server, whose global
-    environment is the starting client's, and a popup handed none takes it; a pane takes the
-    PATH of the client that spawns it, and both outlive the caller.
+    `terminal.PID_ENV`) and the colour it was handed (`terminal.BACKGROUND_ENV`): any may start a
+    server, whose global environment is the starting client's, and a popup handed none takes it;
+    a pane takes the PATH of the client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV,
-                         terminal.ANSWER_ENV) and (client or k != "TMUX")}
+            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
+            and (client or k != "TMUX")}
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
@@ -2209,8 +2208,8 @@ def server_conf():
 
     The popup floats, on a tmux that has what it takes (FLOATS; an older one draws the plain
     popup, and says nothing): a rounded border in the theme's border with ` agentkit ` set into
-    its top edge, where the look reads on the colour its client carries (`attach`), else on the
-    one a menu kept, the look's border on that colour, which its menu is handed to draw in
+    its top edge, where the look reads on the colour ak started its client with (`attach`), else
+    on the one a menu kept, the look's border on that colour, which its menu is handed to draw in
     (`terminal.BACKGROUND_ENV`), so frame and menu are of the key's one read; inside it the
     terminal's own colours, whatever a person's `popup-style`, as the menu paints what it colours
     itself and at eight colours or none paints nothing; a column and a row of padding inside it
@@ -2602,9 +2601,13 @@ def attach(name, log=print, wait=False, session=None):
     if note:
         log(note)
     cmd = tmux_argv(socket, "attach-session", "-t", f"={name}")
-    # $TMUX gone: from a client on another server this one nests on purpose; and this client alone
-    # is handed what this terminal answered (`terminal.sense`), for Ctrl-b m on it (themes.py)
-    env = {**tmux_env(), terminal.ANSWER_ENV: terminal.ANSWER}
+    env = tmux_env()    # $TMUX gone: from a client on another server this one nests on purpose
+    if terminal.ANSWER:
+        # what this terminal answered (`terminal.sense`), for Ctrl-b m on the client to paint, is
+        # held by the shell that starts it without it (`themes.client_said`): tmux copies of a
+        # client's environment into its session what a person's `update-environment` names
+        cmd = ["/bin/sh", "-c", f'unset {terminal.ANSWER_ENV}; "$@"; exit', "sh", *cmd]
+        env[terminal.ANSWER_ENV] = terminal.ANSWER
     seen_by_user(name, session)   # before the exec below, which never comes back here
     try:
         if wait:

@@ -138,51 +138,64 @@ class Palette(unittest.TestCase):
         # the popup's own environment is its tmux's, whatever started that server; its client's is
         # read on Linux in /proc and on a Mac in sysctl's KERN_PROCARGS2, faked: the count of
         # arguments, the program's path and padding, the arguments -- one here like a variable --
-        # the environment, then the system's own words
-        # wait for the child's first byte so execve has finished setting /proc/<pid>/environ:
-        # Popen can return while /proc still shows the parent's or an empty environment
-        client = subprocess.Popen(["/bin/sh", "-c", "echo; read _"],
-                                  env={"NO_COLOR": "", "TERM": "xterm",
-                                       themes.ANSWER_ENV: "dark 2e3440"},
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        self.addCleanup(client.stdout.close)
-        self.addCleanup(client.stdin.close)
-        self.addCleanup(client.wait)
-        self.addCleanup(client.kill)
-        self.assertEqual(client.stdout.readline(), b"\n")
+        # the environment, then the system's own words.  The answer is its parent's, a shell
+        # started with it that starts the client without it (orch.attach), found on a Mac through
+        # proc_pidinfo, faked too.  The client says its pid once execve has set its environment:
+        # Popen can return while /proc still shows the parent's or an empty one
+        holder = subprocess.Popen(
+            ["/bin/sh", "-c", f"unset {themes.ANSWER_ENV}; /bin/sh -c 'echo $$; read _'; exit"],
+            env={"NO_COLOR": "", "TERM": "xterm", themes.ANSWER_ENV: "dark 2e3440"},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(holder.stdin.close)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        client = int(holder.stdout.readline())
         arguments = [b"tmux", b"NO_COLOR=1"]
-        told = [b"TERM=xterm", b"COLORTERM=24bit", b"AGENTKIT_ANSWER=light ffffff", b"",
-                b"ptr_munge="]
+        told = {client: [b"TERM=xterm", b"COLORTERM=24bit", b"AGENTKIT_ANSWER=dark 203040", b"",
+                         b"ptr_munge="],
+                holder.pid: [b"AGENTKIT_ANSWER=light ffffff", b"", b"ptr_munge="]}
 
         def sysctl(mib, length, buffer, size, *_):
-            if list(mib) != [1, 49, client.pid] or length.value != 3:
+            if list(mib)[:2] != [1, 49] or mib[2] not in told or length.value != 3:
                 return -1
             said = (len(arguments).to_bytes(4, sys.byteorder) + b"/usr/bin/tmux\0\0\0" +
-                    b"\0".join([*arguments, *told]) + b"\0\0\0")
+                    b"\0".join([*arguments, *told[mib[2]]]) + b"\0\0\0")
             ctypes.memmove(buffer, said, len(said))
             size._obj.value = len(said)
             return 0
+
+        def proc_pidinfo(pid, flavor, arg, buffer, size):
+            if (pid, flavor, size) != (client, 3, 136):     # PROC_PIDTBSDINFO
+                return 0
+            ctypes.memmove(buffer, bytes(16) + holder.pid.to_bytes(4, sys.byteorder), 20)
+            return 136
 
         def said(platform, own=None):
             """What the client says on `platform`, and the depth a popup over it draws at whose
             own environment adds `own`."""
             with patch.object(sys, "platform", platform), \
-                    patch("ctypes.CDLL", return_value=SimpleNamespace(sysctl=sysctl)), \
+                    patch("ctypes.CDLL", return_value=SimpleNamespace(
+                        sysctl=sysctl, proc_pidinfo=proc_pidinfo)), \
                     patch.object(terminal, "_POPUP", True), \
-                    patch.dict(os.environ, {terminal.PID_ENV: str(client.pid), **(own or {})}):
+                    patch.dict(os.environ, {terminal.PID_ENV: str(client), **(own or {})}):
                 self.assertIsNone(themes.client_said(None))     # a binding that handed none
-                return themes.client_said(client.pid), terminal.colour_depth()
+                return themes.client_said(client), terminal.colour_depth()
 
         self.assertEqual(said("linux"), (("", True, ["dark", "2e3440"]), 0))
         self.assertEqual(said("darwin", {"NO_COLOR": "1"}),
                          (("24bit", False, ["light", "ffffff"]), 24))
-        told = [b"\0" * 64]        # another user's, its environment and after it zeroed
+        # a process started with it itself takes none: a client any tmux passes it to too
+        self.assertEqual(themes.client_said(holder.pid), ("", True, []))
+        told[client] = [b"\0" * 64]     # another user's, its environment and after it zeroed
         self.assertEqual(said("darwin", {"COLORTERM": "truecolor", "NO_COLOR": "1"}), (None, 0))
-        client.kill()               # ended, not yet reaped: its environment reads empty
-        os.waitid(os.P_PID, client.pid, os.WEXITED | os.WNOWAIT)
-        self.assertEqual(said("linux", {"COLORTERM": "24bit", "NO_COLOR": "1"}), (None, 0))
-        client.wait()
-        self.assertIsNone(themes.client_said(client.pid))       # gone: the popup's own, as before
+        holder.kill()               # ended, not yet reaped: its environment reads empty
+        os.waitid(os.P_PID, holder.pid, os.WEXITED | os.WNOWAIT)
+        self.assertIsNone(themes.client_said(holder.pid))
+        # its answer gone with the shell that held it: what is kept, as for any other client
+        self.assertEqual(themes.client_said(client), ("", True, []))
+        holder.wait()
+        self.assertIsNone(themes.client_said(holder.pid))       # gone: the popup's own, as before
 
     def test_an_answer_puts_its_shades_in_force_and_keeps_them_for_none_in_time(self):
         self.assertFalse(self.sense(WHITE, ATTRIBUTES))

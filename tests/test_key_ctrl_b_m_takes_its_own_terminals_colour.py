@@ -8,6 +8,8 @@ terminals, one on Nord's #2e3440 and one on #ffffff, each opening the seat from 
 Nord one first; then over the seat on the Nord one no cell of the popup is on #ffffff or the white
 theme's selection, its highlighted row on the background the whole window's highlight takes on
 #2e3440; on the white one, the white one's.  The same under a tmux answering `tmux 3.2a` to `-V`.
+And the seat's session takes neither answer, though a person's own rule copies every variable a
+client was started with into it (`update-environment`): a pane or client started there would.
 Black-box on `AK_BIN` through tests/fixtures/akterm.py, whose tmux answers OSC 11 with a pane's
 `window-style` background, the seat set up as
 tests/test_key_the_menu_over_a_seat_draws_in_its_clients_colours.py and
@@ -55,6 +57,8 @@ class OwnColour:
         return term, whole
 
     def test_ctrl_b_m_paints_the_colour_of_the_terminal_the_seat_was_opened_on(self):
+        copied = self.home.tmux("set-option", "-g", "update-environment[99]", "*")
+        self.assertEqual(copied.code, 0, copied.err)
         opened = {background: self.opened(background) for background in (NORD, WHITE)}
         for background, (term, whole) in opened.items():
             other = WHITE if background == NORD else NORD
@@ -66,6 +70,10 @@ class OwnColour:
                 self.assertEqual(highlight(cells), whole)
                 term.keys("Escape")
                 term.wait(lambda screen: self.corner not in screen)
+        session = self.home.tmux("show-environment", "-t", "=acme")
+        self.assertEqual(session.code, 0, session.err)
+        for background in (NORD, WHITE):
+            self.assertNotIn(background[1:], session.out)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
