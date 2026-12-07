@@ -10,6 +10,7 @@ theme's selection, its highlighted row on the background the whole window's high
 #2e3440; on the white one, the white one's.  The same under a tmux answering `tmux 3.2a` to `-V`.
 And the seat's session takes neither answer, though a person's own rule copies every variable a
 client was started with into it (`update-environment`): a pane or client started there would.
+tmux is reached through a wrapper that waits for it, as a person's own may be.
 Black-box on `AK_BIN` through tests/fixtures/akterm.py, whose tmux answers OSC 11 with a pane's
 `window-style` background, the seat set up as
 tests/test_key_the_menu_over_a_seat_draws_in_its_clients_colours.py and
@@ -39,6 +40,8 @@ class OwnColour:
     def setUpClass(cls):
         super().setUpClass()                        # the seat, as the class mixed in sets it up
         Terminal(cls.home, "--help").exit_code()    # the terminals' tmux is up to be set
+        tmux = cls.home.bin / "tmux"                # the client a process below what started it
+        tmux.write_text(tmux.read_text().replace("\nexec ", "\n") + "exit\n")
 
     def opened(self, background):
         """A terminal of that background, once ak on it has opened the seat from its screen, and
