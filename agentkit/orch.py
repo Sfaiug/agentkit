@@ -2739,7 +2739,7 @@ def reopen(cfg, name, **kw):
     watch.asking_again(name, line)
     back = resume(cfg, name, hand_over=False, line=line, **kw)
     if line and back == "resumed":
-        watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at)
+        watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at, tick=True)
     elif line and back == "fresh":
         watch.owe_line(name, None, {"line": line + watch.FRESH_NOTE})
     return back
@@ -5047,7 +5047,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 except (config.Error, OSError, ValueError):
                     pass    # the note below already says the restart failed
         if line and not failed:
-            watch.relaunched(name, new_harness, line, at)
+            watch.relaunched(name, new_harness, line, at, tick=True)
         if not (kept or failed):    # the old conversation's notice, while the lock is the
             notify.clear(name)      # switch's: past it the text's return may hold it a while
     if failed:

@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import REPO
 from test_seat_move_keeps_conversation import NOW, OWN, SEAT, SeatMove
-from agentkit import config, orch, watch
+from agentkit import config, orch, seat_pass, watch
 
 REAL_COMMAND = orch.command          # the stage stands one in; the adapter's own case runs this
 
@@ -81,6 +81,7 @@ class FirstPrompt(SeatMove):
         self.assertEqual(self.move("fable"), "")
         self.assertEqual(self.lines, [watch.MIDTURN_LINE])
         self.assertTrue(watch.seat_read(SEAT)["midturn"]["launched"])
+        self.assertEqual((seat_pass.take(), watch.start_tick.call_count), (set(), 0))
         self.tick()                                  # its TUI is still loading the conversation
         self.assertEqual(self.typed, [])
         self.assertIsNotNone(watch.seat_read(SEAT).get("midturn"))
@@ -97,10 +98,51 @@ class FirstPrompt(SeatMove):
     def test_a_harness_that_takes_no_first_prompt_has_its_line_typed_as_before(self):
         self.mid_turn()
         self.assertEqual(self.move("astra"), "")
-        mark = watch.seat_read(SEAT)["midturn"]
-        self.assertNotIn("launched", mark)
+        self.assertNotIn("launched", watch.seat_read(SEAT)["midturn"])
+        self.assertEqual((seat_pass.take(), watch.start_tick.call_count), ({SEAT}, 1))
         self.tick()
         self.assertEqual(self.typed, [watch.MOVED_LINE])
+        watch.start_tick.reset_mock()
+        config.hook_facts_path(SEAT).unlink(missing_ok=True)
+        self.assertEqual((self.move("astra", effort="medium"), seat_pass.take(), watch.start_tick.call_count), ("", set(), 0))
+        self.mid_turn()
+        with patch.object(orch, "resume", side_effect=("resumed", "fresh")):
+            orch.reopen(self.cfg, SEAT)
+            self.assertEqual((seat_pass.take(), watch.start_tick.call_count), ({SEAT}, 1))
+            watch.start_tick.reset_mock()
+            orch.reopen(self.cfg, SEAT)
+        watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, NOW, boot="boot-2")
+        self.assertEqual((seat_pass.take(), watch.start_tick.call_count), (set(), 0))
+
+    def test_a_running_tick_types_a_relaunch_asked_for_after_rebooted_turns(self):
+        orig = watch.local_passes
+        for after, do, want in ((False, lambda: self.move("astra"), watch.MOVED_LINE),
+                                (True, lambda: orch.reopen(self.cfg, SEAT), watch.MIDTURN_LINE)):
+            self.typed.clear(); self.mid_turn(); watch.seat_write(SEAT, midturn=None)
+            def passes(state, dry_run, log, after=after, act=do):
+                by = {n: (n, s, d) for n, s, d in orig(state, dry_run, log)}
+                yield by["rebooted turns"]
+                if not after: yield ("relaunch", act, False)
+                yield by["seat health"]
+                if after: yield ("relaunch", act, False)
+            with patch.object(watch, "local_passes", side_effect=passes), patch.object(watch, "health"), \
+                    patch.object(watch, "stamp_log"), patch.object(watch, "tick_log"), patch.object(watch, "tick_notice"), \
+                    patch.object(watch.versions, "final"), patch.object(config, "load", return_value=self.cfg), \
+                    patch.object(watch, "gh_json", return_value=(None, "offline")), patch.object(orch, "resume", return_value="resumed"):
+                self.assertEqual(watch.main([]), 0)
+            self.assertEqual((self.typed, watch.seat_read(SEAT).get("midturn"), seat_pass.standing()), ([want], None, False))
+        config.hook_facts_path(SEAT).unlink(missing_ok=True)
+        for accounts in (False, True):
+            watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, NOW, account=accounts, launched=False)
+            watch.seat_write(SEAT, midturn={**watch.seat_read(SEAT)["midturn"], "at": [], "line": [], "tries": []})
+            with watch._tick_tries(), patch.object(watch, "type_into", return_value=False):
+                watch.continue_turns(self.cfg, lambda _: None, accounts=accounts)
+                watch.continue_turns(self.cfg, lambda _: None, accounts=accounts, names={SEAT})
+            self.assertEqual(watch.seat_read(SEAT)["midturn"]["tries"], 1)
+            with watch._tick_tries(), patch.object(watch, "type_into", side_effect=(None, True)):
+                watch.continue_turns(self.cfg, lambda _: None, accounts=accounts)
+                watch.continue_turns(self.cfg, lambda _: None, accounts=accounts, names={SEAT})
+            self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
 
     def test_a_first_prompt_no_hook_stamps_is_never_typed_again(self):
         self.mid_turn()
