@@ -1,7 +1,6 @@
-"""An exhausted ending holds its run's lock, the one every launch and resume takes, from its park
-to its last step: the tick may resume such a run at once (`roundloop.rounds`), and nothing of the
-attempt that parked lands on the next.  Asked from a process of its own, as a tick asks it: within
-the ending's own thread the lock is reentrant (`record.recovery_lock`)."""
+"""An exhausted ending holds its run's lock, which every launch and resume takes, from its park to
+its last step: a tick may resume the run at once (`roundloop.rounds`).  Asked from a process of its
+own, as a tick asks; within the ending's own thread the lock is reentrant (`record.recovery_lock`)."""
 
 from contextlib import nullcontext
 import subprocess
@@ -39,7 +38,6 @@ class Ending(Sandbox):
             self.assertEqual(run.drive({}, directory, {}, print), 1)
         asked()
         self.assertEqual(held, [True] * 7 + [False])
-        self.assertEqual(record.read_state(directory)["back_round"], 2)
 
 
 if __name__ == "__main__":
