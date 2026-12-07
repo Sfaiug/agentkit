@@ -4509,11 +4509,12 @@ def _wait_job(work, job, doing, after=motion.FRAME):
 
 def _saving(work, doing):
     """What `work`, a save made on a page that stays up, answers: waited on as `doing`
-    (_wait_job) once past motion.WAIT, and before that no wait at all, nothing drawn and no key
-    typed meanwhile let go, so a key typed after a mark acts on the page as it always has."""
+    (_wait_job), drawn the moment it is past motion.WAIT, and before that no wait at all,
+    nothing drawn and no key typed meanwhile let go, so a key typed after a mark acts on the
+    page as it always has."""
     fetch = Fetch(work)
     fetch.join(motion.WAIT)
-    return _wait_job(fetch, "saving", doing) if fetch.is_alive() else fetch.answer()
+    return _wait_job(fetch, "saving", doing, after=0) if fetch.is_alive() else fetch.answer()
 
 
 def apply_held(cfg, seat, held, ask, providers=None):
