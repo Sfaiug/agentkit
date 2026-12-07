@@ -69,15 +69,16 @@ def down(model, child=CHILD):
     return child.replace("with closing(", "usage.unready = lambda cfg, name, providers: "
                          f"'not logged in' if name == {model!r} else None\nwith closing(", 1)
 # A terminal's answer, to the child: no key (terminal.read_key), read only once the child is done
-# with every key before it.
-PROBE = b"\x1b]\x07"
+# with every key before it; and private OSC marks bracketing a non-leavable wait (`menu.waited`),
+# so `Screen.frame` ignores wait frames at any terminal width without hiding keyless config draws.
+PROBE, WAIT_IN, WAIT_OUT = b"\x1b]\x07", b"\x1b]99;1\x07", b"\x1b]99;0\x07"
 # Run before every child's own code: each page as drawn from its first frame, nothing fading, so
 # the frame read after a key is the page it drew, not the menu's next idle redraw or a fade; and
 # PROBE, as its own bytes are read, said back after what the child drew (Screen.through).
 FADELESS = """
 import os, sys
 sys.path.insert(0, os.environ["MATRIX_REPO"])
-from agentkit import motion
+from agentkit import menu, motion
 motion.FADE = 0
 motion.Clock.light = lambda clock, now, moves: None
 def _probed(fd, size, read=os.read, probe=%r, seen=[b""]):
@@ -89,7 +90,22 @@ def _probed(fd, size, read=os.read, probe=%r, seen=[b""]):
             os.write(sys.stdout.fileno(), probe)
     return got
 os.read = _probed
-""" % PROBE
+def _marked_wait(*args, waited=menu.waited, depth=[0], **kwargs):
+    if kwargs.get("back", args[6] if len(args) > 6 else True):
+        return waited(*args, **kwargs)
+    depth[0] += 1
+    if depth[0] == 1:
+        sys.stdout.flush()
+        os.write(sys.stdout.fileno(), %r)
+    try:
+        return waited(*args, **kwargs)
+    finally:
+        depth[0] -= 1
+        if depth[0] == 0:
+            sys.stdout.flush()
+            os.write(sys.stdout.fileno(), %r)
+menu.waited = _marked_wait
+""" % (PROBE, WAIT_IN, WAIT_OUT)
 HAIKU = """
 [models.haiku]
 harness = "claude"
@@ -191,7 +207,13 @@ class Screen:
     def frame(self, where=None, after=0):
         """The lines of the last whole screen written over in place, as the screen shows them,
         row 1 first; the first one `where` accepts."""
+        start, stop = WAIT_IN.decode(), WAIT_OUT.decode()
+
         def ready(text):
+            end = text.rfind("\x1b[?2026l")
+            if (text.rfind(start) > text.rfind(stop)
+                    or end != -1 and text.rfind(start, 0, end) > text.rfind(stop, 0, end)):
+                return None
             for part in draws(text, after):
                 if "\x1b[J" not in part:
                     continue                  # still being written
@@ -202,13 +224,6 @@ class Screen:
                                   for number, line in enumerate(raw)
                                   for found in [SELECTED.search(line)] if found), None)
                 if lines and lines[0].startswith("agentkit ·"):    # a narrow one sheds `config`
-                    # a non-leavable wait (`_wait_job`) draws its job in the header and no key line
-                    title = lines[0].rsplit(None, 1)[0].rsplit(" · ", 1)[-1]
-                    if not lines[-1] and any(
-                            title == job or len(title) > 1 and title.endswith("…")
-                            and job.startswith(title[:-1])
-                            for job in ("saving", "switching", "restarting")):
-                        return None
                     return lines if where is None or where(lines) else None
             return None
         return self.until(ready, "the config screen")
