@@ -97,9 +97,10 @@ CLIENT_ENV = "AGENTKIT_CLIENT"
 # What `Ctrl-b m` runs in the background for a popup that floats (`tmux_conf`), `p` the pane it
 # opens over, `t` its client's terminal and `i` that client's process: `m` and `b`, the dim and
 # border styles, are asked as the key is pressed (`roles`, themes.py run bare), so the pane and
-# the popup's border are in the theme a menu kept last then -- where the look reads on the colour
-# kept, the border the look's on that colour, a third word, which the popup is handed
-# (`tmux_conf`) -- the border plain where that terminal draws fewer than 256 colours
+# the popup's border are in the theme of the answer ak started that client with (`attach`), else
+# of the one a menu kept last then -- where the look reads on its colour, the border the look's on
+# that colour, a third word, which the popup is handed (`tmux_conf`) -- the border plain where that
+# terminal draws fewer than 256 colours
 # (`themes.depth`), while every client sees the pane alike; the first popup over it keeps each
 # style the pane has of its own, if it has one (`h`), every one counts itself in, the pane draws
 # in `m`, the popup is held until it is down, and the last one down puts back exactly what the
@@ -2207,12 +2208,13 @@ def server_conf():
 
     The popup floats, on a tmux that has what it takes (FLOATS; an older one draws the plain
     popup, and says nothing): a rounded border in the theme's border with ` agentkit ` set into
-    its top edge, where the look reads on the colour a menu kept the look's border on that colour,
-    which its menu is handed to draw in (`terminal.BACKGROUND_ENV`), so frame and menu are of the
-    key's one read; inside it the terminal's own colours, whatever a person's `popup-style`, as
-    the menu paints what it colours itself and at eight colours or none paints nothing; a column
-    and a row of padding inside it -- the menu's to leave, since tmux pads nothing
-    (`terminal.inset`) -- and none on a phone, which spares no cell.  While it is up the pane it
+    its top edge, where the look reads on the colour ak started its client with (`attach`), else
+    on the one a menu kept, the look's border on that colour, which its menu is handed to draw in
+    (`terminal.BACKGROUND_ENV`), so frame and menu are of the key's one read; inside it the
+    terminal's own colours, whatever a person's `popup-style`, as the menu paints what it colours
+    itself and at eight colours or none paints nothing; a column and a row of padding inside it
+    -- the menu's to leave, since tmux pads nothing (`terminal.inset`) -- and none on a phone,
+    which spares no cell.  While it is up the pane it
     opened over draws its default text dim (FLOAT).  The popup is opened from a
     `run-shell` job rather than by the binding, because a binding's commands are its client's
     and go with it: the job's `display-popup` returns once the popup is down, whatever took it
@@ -2238,13 +2240,13 @@ def server_conf():
     else:
         # Before FLOATS `display-popup` has no `-e` and expands no formats in its command;
         # `run-shell -C` expands the client's terminal and process inside tmux itself and hands
-        # them, with the colour kept as the key is pressed (themes.py `look`), only to the
-        # popup's command, leaving tmux's and the session's environment untouched.  Inside tmux's
-        # `'...'`, each `'` in `client_termname` becomes `'\''` for the popup shell.
+        # them, with the colour as the key is pressed (themes.py `frame`'s third word), only to
+        # the popup's command, leaving tmux's and the session's environment untouched.  Inside
+        # tmux's `'...'`, each `'` in `client_termname` becomes `'\''` for the popup shell.
         term = "#{s/'/'\"'\"'\\\\'\"''\"'/:client_termname}"
-        kept = shlex.join([*themes, "look"])
-        body = (f'b=$({kept}); unset {terminal.BACKGROUND_ENV}; '
-                f'[ -n "$b" ] && export {terminal.BACKGROUND_ENV}="$b"; exec {popup_command()}')
+        frame = shlex.join([*themes, "frame"]) + f' "${terminal.TERM_ENV}" "${terminal.PID_ENV}"'
+        body = (f'set -- $({frame}); unset {terminal.BACKGROUND_ENV}; '
+                f'[ -n "$3" ] && export {terminal.BACKGROUND_ENV}="$3"; exec {popup_command()}')
         command = (f"'export {terminal.TERM_ENV}='\"'\"'{term}'\"'\"' "
                    f"{terminal.PID_ENV}=#{{client_pid}}; '"
                    + tmux_text(tmux_word(body)))
@@ -2600,6 +2602,11 @@ def attach(name, log=print, wait=False, session=None):
         log(note)
     cmd = tmux_argv(socket, "attach-session", "-t", f"={name}")
     env = tmux_env()      # $TMUX gone: from a client on another server this one nests on purpose
+    if terminal.ANSWER:
+        # what this terminal answered (`terminal.sense`), for Ctrl-b m on the client to paint, in
+        # the arguments of a shell that starts it (`themes.client_said`): tmux copies of a client's
+        # environment into its session what a person's `update-environment` names
+        cmd = ["/bin/sh", "-c", terminal.HOLDER, terminal.ANSWER, *cmd]
     seen_by_user(name, session)   # before the exec below, which never comes back here
     try:
         if wait:
