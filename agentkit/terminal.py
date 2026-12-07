@@ -1227,10 +1227,11 @@ def sense():
             pass
     _RGB = bool({"RGB", "Tc"} & set((features or "").strip().split(",")))
     heard = _ask()
-    _BACKGROUND = heard.decode(errors="replace")
+    _BACKGROUND = ""
     THEME = LOOK = None
     _ANSWERED, _NOTED, ANSWER = False, None, ""
     if weighed := _weigh(heard):
+        _BACKGROUND = heard.decode(errors="replace")
         THEME, rgb, LOOK = weighed
         _ANSWERED = True
         _keep(THEME, rgb)

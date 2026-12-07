@@ -80,11 +80,14 @@ class BordersFollowATintedTerminal(unittest.TestCase):
                     self.assertIn(f"#[fg=#{border}]", terminal.share_line(0, 4, tmux=True))
 
     def test_restart_drops_handed_frame_when_kept_tint_changes_and_keeps_it_when_same(self):
-        def restart(first, after, change_before_hand_on=False):
+        def restart(first, after, change_before_hand_on=False, reply=b"", popup=False):
             with TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
-                    patch.object(terminal, "_ask", return_value=b""), \
-                    patch.object(terminal, "colour_depth", return_value=24):
-                terminal._keep(BLACK, first)
+                    patch.object(terminal, "_ask", return_value=reply), \
+                    patch.object(terminal, "colour_depth", return_value=24), \
+                    patch.object(terminal, "_POPUP", popup), \
+                    patch.dict(os.environ, {terminal.FEATURES_ENV: "",
+                                            terminal.BACKGROUND_ENV: ""}):
+                terminal._keep(*first)
                 terminal.sense()
                 read, write = os.pipe()
                 try:
@@ -92,26 +95,31 @@ class BordersFollowATintedTerminal(unittest.TestCase):
                             patch.object(terminal, "_UP", []), redirect_stdout(io.StringIO()):
                         terminal.show([terminal.rule_line(8)], {})
                         if change_before_hand_on:
-                            terminal._keep(BLACK, after)
+                            terminal._keep(*after)
                         handed = terminal.hand_on()
                 finally:
                     os.close(read)
                     os.close(write)
                 self.assertIn(terminal.FRAME, handed)
                 if not change_before_hand_on:
-                    terminal._keep(BLACK, after)
+                    terminal._keep(*after)
                 captured = io.StringIO()
                 with patch.dict(os.environ, handed), \
                         redirect_stdout(terminal._Screen(captured)):
                     terminal.sense()
                 return captured.getvalue()
 
-        # changing the kept tint (either before or after hand_on) drops the stale frame
-        self.assertEqual(restart("000000", "2e3440"), "")
-        self.assertEqual(restart("000000", "2e3440", change_before_hand_on=True), "")
+        # changing the kept tint (before or after hand_on, with no reply or an unrecognized one)
+        # drops the stale frame
+        self.assertEqual(restart((BLACK, "000000"), (BLACK, "2e3440")), "")
+        self.assertEqual(restart((BLACK, "000000"), (BLACK, "2e3440"),
+                                 change_before_hand_on=True), "")
+        self.assertEqual(restart((BLACK, "000000"), (BLACK, "2e3440"), reply=b"#2e3440"), "")
+        self.assertEqual(restart((BLACK, "000000"), (WHITE, "ffffff"), reply=b"#2e3440",
+                                 popup=True), "")
         # keeping the same tint restores the frame immediately with that tint's border
         nord = reads.look("2e3440", BLACK)["border"]
-        self.assertIn(terminal.ink(nord), restart("2e3440", "2e3440"))
+        self.assertIn(terminal.ink(nord), restart((BLACK, "2e3440"), (BLACK, "2e3440")))
 
     def test_restart_keeps_a_pre_update_frame_whose_osc11_answer_matches(self):
         answer = b"rgb:2e2e/3434/4040"
