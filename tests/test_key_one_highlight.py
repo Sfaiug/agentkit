@@ -516,10 +516,8 @@ class OneHighlight(unittest.TestCase):
         self.term.keys("Enter")
         self.rest(lambda shown: starts(shown, "› × Restart"))
 
-    def test_in_eight_colours_a_seat_has_its_mark_alone(self):
-        # a name every terminfo holds: ak runs one this box has none for as xterm-256color
-        # (orch.unknown_term)
-        self.assertEqual(grounds(self.main(TERM="xterm")), {None})
+    def test_in_sixteen_colours_a_seat_has_its_mark_alone(self):
+        self.assertEqual(grounds(self.main(TERM="xterm-16color")), {None})
 
 
 if __name__ == "__main__":

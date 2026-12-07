@@ -7,7 +7,9 @@ once nothing moves no cell is in a colour outside the theme's thirteen.
 Nor does anything wash into a company's colour under the pointer: the subscription under it is
 lit on the theme's selection over its whole cell, every colour in it kept, on the ak screen and
 on `c`, a `c` too short for its usage to stay on top too, and nothing else on the screen changes
-colour.
+colour; on its Subscriptions page, where the pointer lights none of it
+(tests/test_key_subscriptions_light_only_what_a_click_acts_on.py, over these screens), it is bright
+as the row the keys are on, every colour kept.
 
 Black-box: the program AK_BIN names, in a 24-bit terminal on the black theme (akterm.py), its
 harnesses fakes, the pointer typed as a terminal sends it, each cell judged once the screen rests
@@ -46,6 +48,8 @@ POINT = "\x1b[<35;{column};{row}M"      # the pointer moved, no button down, to 
 METER = "━╸─"                           # a meter's cells (terminal.share_parts)
 SAID = ("  Gemini  resets ", "  ChatGPT  resets ")     # the line under the grid, of one pointed
 SHORT = (120, 12)                       # too short for c to keep its usage over its page
+PAGE = ("Gemini", "ChatGPT")            # on Subscriptions, the one the keys are on and another
+CLICK = "\x1b[<0;{0};{1}M\x1b[<0;{0};{1}m"     # pressed and let go at a column and line from 1
 
 
 def ink(shown):
@@ -78,7 +82,7 @@ def meter(lines, label):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class Screens(unittest.TestCase):
-    """The ak screen up over the four subscriptions and two seats, and how a screen is read."""
+    """The four subscriptions and two seats, each screen's looks taken once (`screens`)."""
 
     @classmethod
     def setUpClass(cls):
@@ -103,16 +107,51 @@ class Screens(unittest.TestCase):
         Seat(home, SEATS[0], model="gemini", screen="antigravity-prompt-pane.txt")
         Seat(home, SEATS[1], model="opus")
         cls.term = term = Terminal(home, size=(120, 40), env={"COLORTERM": "truecolor"})
+        # each screen's looks once it rests, the pointer away and on the Gemini subscription
+        cls.screens = screens = {}
         term.wait(lambda text: "esc leave" in text and all(seat in text for seat in SEATS)
                   and all(f"{label} " in text for label, _, _ in SUBSCRIPTIONS.values()), 60)
-
-    @classmethod
-    def subscriptions(cls):
-        """`c` → Subscriptions from the ak screen, once it rests."""
-        cls.term.keys("c", *["Down"] * (len(MODELS) + 1))       # past the models and `Models`
+        screens["ak away"] = cls.away("esc leave", cls.rest(lambda text: "% left" in text))
+        screens["ak on"] = cls.point(screens["ak away"], "Gemini")
+        term.keys("c")
+        ready = cls.rest(lambda text: "agentkit · config" in text and "% left" in text)
+        screens["c away"] = cls.away("esc back", ready)
+        screens["c on"] = cls.point(screens["c away"], "Gemini")
+        term.keys("Escape")
+        cls.rest(lambda text: "esc leave" in text)
+        term.keys("c", *["Down"] * len(MODELS))             # past the models
+        cls.rest(lambda text: "› Models" in text)
+        term.keys("Enter")
+        ready = cls.rest(lambda text: "config · models" in text
+                         and all(name in text for name in HARNESSES))
+        screens["models away"] = cls.away("esc back", ready)
+        for back in ("r your runs", "esc leave"):        # onto `c`, then the ak screen
+            term.keys("Escape")
+            cls.rest(lambda text: back in text)
+        term.keys("c", *["Down"] * (len(MODELS) + 1))       # past the models and `Models`
         cls.rest(lambda text: "› Subscriptions" in text)
-        cls.term.keys("Enter")
-        return cls.rest(lambda text: "config · subscriptions" in text and "% left" in text)
+        term.keys("Enter")
+        ready = cls.rest(lambda text: "config · subscriptions" in text and "% left" in text)
+        screens["page away"] = cls.away("esc back", ready)
+        screens["page on"] = cls.point(screens["page away"], "Gemini", "› Gemini ")
+        # the keys onto Gemini's act; then for each of PAGE the pointer from away past its share,
+        # then on its meter, then a click there, left still, config.toml as each click leaves it
+        term.keys("Right")
+        screens["page keyed"] = shown = cls.rest(lambda text: "⏎ remove" in text)
+        cls.saved = {"keyed": cls.config.read_bytes()}
+        for label in PAGE:
+            away = cls.away("esc back", shown)
+            # the line's last cell, under the rule's: past its share and the blanks its cell pads
+            term.type(POINT.format(column=len(plain(away[1])), row=cells(away, label)[0] + 1))
+            screens[f"page past {label}"] = cls.rest(lambda text: f"› {label} " in text)
+            screens[f"page meter {label}"] = shown = cls.point(
+                cls.away("esc back", screens[f"page past {label}"]), label, f"› {label} ")
+            term.type(CLICK.format(*meter(shown, label)))
+            screens[f"page clicked {label}"] = cls.rest(lambda text: f"› {label} " in text)
+            cls.saved[label] = cls.config.read_bytes()
+        for back in ("r your runs", "esc leave"):        # onto `c`, then the ak screen
+            term.keys("Escape")
+            cls.rest(lambda text: back in text)
 
     @classmethod
     def rest(cls, ready):
@@ -136,34 +175,6 @@ class Screens(unittest.TestCase):
 
 
 class NoNameHasAColour(Screens):
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        term = cls.term
-        # each screen's looks once it rests, the pointer away and on the Gemini subscription
-        cls.screens = screens = {}
-        screens["ak away"] = cls.away("esc leave", cls.rest(lambda text: "% left" in text))
-        screens["ak on"] = cls.point(screens["ak away"], "Gemini")
-        term.keys("c")
-        ready = cls.rest(lambda text: "agentkit · config" in text and "% left" in text)
-        screens["c away"] = cls.away("esc back", ready)
-        screens["c on"] = cls.point(screens["c away"], "Gemini")
-        term.keys("Escape")
-        cls.rest(lambda text: "esc leave" in text)
-        term.keys("c", *["Down"] * len(MODELS))             # past the models
-        cls.rest(lambda text: "› Models" in text)
-        term.keys("Enter")
-        ready = cls.rest(lambda text: "config · models" in text
-                         and all(name in text for name in HARNESSES))
-        screens["models away"] = cls.away("esc back", ready)
-        for back in ("r your runs", "esc leave"):        # onto `c`, then the ak screen
-            term.keys("Escape")
-            cls.rest(lambda text: back in text)
-        screens["page away"] = cls.away("esc back", cls.subscriptions())
-        for back in ("r your runs", "esc leave"):        # onto `c`, then the ak screen
-            term.keys("Escape")
-            cls.rest(lambda text: back in text)
-
     def assert_lit_alone(self, before, on):
         """Gemini's label and meter lit on `on`, each cell in what it is drawn in `before`, and
         every other cell too: only the line under the grid says the rest of it, and the keys what
@@ -221,6 +232,21 @@ class NoNameHasAColour(Screens):
         for screen in ("ak", "c"):
             with self.subTest(screen):
                 self.assert_lit_alone(self.screens[f"{screen} away"], self.screens[f"{screen} on"])
+
+    def test_on_subscriptions_the_pointer_changes_no_colour(self):
+        before, on = self.screens["page away"], self.screens["page on"]
+        at, columns = cells(before, "Gemini")
+        lit = row(on, lambda line: "Gemini " in line and "% left" in line)
+        for column in columns:
+            # bright, as the row the keys are on
+            self.assertEqual(ink(on[lit][column][1]) - {"1"}, ink(before[at][column][1]), column)
+        # every other line as it was, wherever the line the pointed row opens moves it
+        was = {plain(line).rstrip(): line for line in before}
+        for number, line in enumerate(on):
+            if number != lit and plain(line).rstrip() in was:
+                self.assertEqual([ink(shown) for _, shown in line],
+                                 [ink(shown) for _, shown in was[plain(line).rstrip()]],
+                                 plain(line))
 
     def test_on_a_c_too_short_for_its_usage_to_stay_on_top_it_lights_alike(self):
         term = self.term
