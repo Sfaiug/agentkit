@@ -7706,8 +7706,8 @@ def show_features(checkout, dry_run=False):
     of landing: the first rows on a screen opened before them coming up where they land, as a
     page's rows do (`motion.fading`), under the header and rule as they stand; then one feature
     gone alone fading out where it stood (`fade_out`) before the list without it is drawn as it
-    is, one arriving alone coming up where it lands, by itself, and any other change drawn as it
-    is at once (`alone`).
+    is, one arriving alone coming up where it lands by itself, the rule still meanwhile, and any
+    other change drawn as it is at once (`alone`).
     ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a click flips a
     mark by calling the project's `set` at once, off the drawing thread, the rule gliding the
     same way; once `set` answers with another mark for that switch than it had when pressed,
@@ -7776,6 +7776,9 @@ def show_features(checkout, dry_run=False):
             moves += [(n, ("rows",), None, motion.fading(line)) for n, line in enumerate(body)]
         moves += [(n, ("came", what[1]), None, motion.fading(body[n]))
                   for n, (what, _) in places.items()]
+        # it comes up by itself: a `set` still asked glides the rule only once it is up
+        coming = any(what == "came" and since + motion.FADE > motion.moment()
+                     for (what, *_), since in clock.touched.items())
         # under the rows, not after them: scrolled to the last feature, a stale list still says
         # so; each one line whatever it says, so the rows stay where a click is read against them
         said = [terminal.cut(line, terminal.layout_width() - 2) for line in (
@@ -7790,7 +7793,8 @@ def show_features(checkout, dry_run=False):
         keys = (full if here and feature_switchable(features, here[1], column)
                 else terminal.keys("esc back", space=None, enter=None))
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
-                                             "\n".join(said), keys, STIR, began=began,
+                                             "\n".join(said), keys, STIR,
+                                             began=None if coming else began,
                                              going=lambda: fetched() == began,
                                              clock=clock, moves=moves, placed=placed,
                                              room_keys=full)

@@ -1,6 +1,7 @@
 """One feature arriving alone in a project's `list` comes up where it lands, by itself, in FADE:
 the header, the rule and every row that was there are drawn as they are at rest from the first
-draw that has it, the highlight where it was, and past FADE the page is the one opened afresh.
+draw that has it, the highlight where it was, and past FADE the page is the one opened afresh; a
+`set` still asked glides the rule again once the row is up.
 The owner, 24 Nov 2026: "a removed row fades out and a new one comes up, on every list"; 6 Dec
 2026: "A single change animates and a batch lands at once ... It works the same way on every list."
 
@@ -45,12 +46,33 @@ class AFeatureArrivingAloneComesUpByItself(list_comes_up.ComesUp, unittest.TestC
     def setUp(self):
         list_comes_up.FeaturesListComesUp.setUp(self)
 
-    def test_its_row_comes_up_and_the_rows_that_were_there_stand(self):
-        # under Dark mode, highlighted: Beta search and Locked move down a row
+    def arrive(self):
+        """Fast mode lands under Dark mode, highlighted, Beta search and Locked moving down a row:
+        the screen once it holds it, the clock never moved since."""
         self.home.write("acme-features/features.json",
                         [features_screen.ROWS[0], list_comes_up.ADDED, *features_screen.ROWS[1:]])
         self.at(self.now + machines.PAST)   # past TICK: the screen asks `list` again and holds
-        first = settled(self.term, "Fast mode")
+        return settled(self.term, "Fast mode")
+
+    def test_a_set_still_asked_glides_the_rule_only_once_the_row_is_up(self):
+        def glides(screen):
+            return len({look for _, look in screen[1]}) > 1
+        hold = self.home.write("acme-features/hold", "")
+        self.addCleanup(hold.unlink, missing_ok=True)
+        self.term.keys("Space")             # Dark mode on for you, its `set` held
+        self.at(self.now + 1)
+        self.when(glides)
+        first = self.arrive()
+        self.assertEqual(stood(first), stood(self.before), "the rule glided as the row came up")
+        self.comes_up(first, "Fast mode", rest=1, stood=stood)
+        self.when(glides)
+        hold.unlink()               # its answer blinks on the clock: each look moves it on
+        self.term.wait(lambda screen: self.at(self.now + 1) or "●" in features_screen.row(
+            screen, "Dark mode"))
+        self.leave(self.term, "4 hidden features")
+
+    def test_its_row_comes_up_and_the_rows_that_were_there_stand(self):
+        first = self.arrive()
         self.assertEqual(stood(first), stood(self.before), "the page came up anew")
         past = self.comes_up(first, "Fast mode", rest=1, stood=stood)
         self.assertEqual(stood(past), stood(self.before))
