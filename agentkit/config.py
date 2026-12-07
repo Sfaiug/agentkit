@@ -162,14 +162,14 @@ def max_runs():
     return max_runs_at()[1]
 
 
-def max_runs_at():
+def max_runs_at(cfg=None):
     """(the keys of config.toml's table whose `max_runs` caps this host, the cap in force, 0 for
     none): the top's, but on a host that is a listed machine (machines.itself) that machine's,
     the top line then a stand-in's copy of the home's, another machine's number; AK_MAX_RUNS's
-    where it is set, the table's then unread.  Both from one reading of the file and of the
-    record, so a save or a tick meanwhile is read whole."""
+    where it is set, the table's then unread.  Reads `cfg`, or config.toml where omitted, and
+    the record once, so a save or a tick meanwhile is read whole."""
     from . import machines      # here, not at the top: machines imports this module
-    cfg = _read_toml(HOME / CONFIG_NAME) or {}
+    cfg = (_read_toml(HOME / CONFIG_NAME) or {}) if cfg is None else cfg
     own = machines.itself(cfg)
     if "AK_MAX_RUNS" in os.environ:
         return ("machines", own) if own else (), max_runs()
@@ -512,17 +512,29 @@ def _read_toml(path):
         data = tomllib.loads(raw)
     except (ValueError, RecursionError) as exc:   # bad TOML, or past Python's digit or depth limit
         raise Error(f"{path}: {exc}")
-    # Keep `[money] vat` and manifest plan list prices as ExactFloat so binary float conversion
-    # never rounds a written rate across 0, 100 or a half-cent boundary, or alters it on save.
+    # Keep `[money]` floats (`vat` and `[money.paid.*]`) and manifest plan list prices as
+    # ExactFloat so binary float conversion never rounds a written rate or price across 0, 100
+    # or a half-cent boundary, or alters it on save.
+    def _has_float(value):
+        return (isinstance(value, float)
+                or isinstance(value, dict) and any(_has_float(item) for item in value.values()))
+
+    def _keep_exact(target, source):
+        for key, value in source.items():
+            if isinstance(value, ExactFloat):
+                target[key] = value
+            elif isinstance(value, dict) and isinstance(target.get(key), dict):
+                _keep_exact(target[key], value)
+
     money = data.get("money")
-    has_vat = isinstance(money, dict) and isinstance(money.get("vat"), float)
+    has_money = isinstance(money, dict) and _has_float(money)
     plan_tables = [name for name in ("plans", "plans_eur")
                    if isinstance(data.get(name), dict)
                    and any(isinstance(value, float) for value in data[name].values())]
-    if has_vat or plan_tables:
+    if has_money or plan_tables:
         exact = tomllib.loads(raw, parse_float=ExactFloat)
-        if has_vat:
-            money["vat"] = exact["money"]["vat"]
+        if has_money:
+            _keep_exact(money, exact["money"])
         for name in plan_tables:
             for key, value in exact[name].items():
                 if isinstance(value, ExactFloat):

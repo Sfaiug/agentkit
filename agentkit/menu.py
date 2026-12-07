@@ -6907,7 +6907,7 @@ def config_machines(cfg):
 
     def home_page(sessions, short_first, hours, week):
         def page():
-            where, held = config.max_runs_at()
+            where, held = config.max_runs_at(cfg)
             here[:] = where
             config.load()       # as on Machines' own page
             return [mark_row(machines.HERE, "turns", "builds and reviews",

@@ -2,6 +2,7 @@
 
 In-process on tests/test_hover.py's `run` and `Screens`, with `menu.blink` recorded."""
 
+import os
 from pathlib import Path
 import sys
 import threading
@@ -186,6 +187,8 @@ class APressThatChangesNothingBlinksNothing(Screens):
 
     def test_money_fields_blink_only_when_their_save_changes_their_setting(self):
         config.save(self.cfg)
+        path = config.HOME / config.CONFIG_NAME
+        base = path.read_text()
         money = lambda *keys: run(lambda: menu.config_money(self.cfg), *keys)[1]
         with patch.object(menu.usage, "plan", side_effect=lambda provider, _: (
                 "max 20x" if provider == "anthropic" else None)), \
@@ -238,6 +241,14 @@ class APressThatChangesNothingBlinksNothing(Screens):
             self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = 180.0
             money(DOWN + DOWN + b"\r180\r" + ESC)
             self.assertEqual(blinked.call_args_list, [])
+            # Loaded from config.toml, [money.paid] keeps ExactFloat precision: 19.0 == 19,
+            # 19.0000000000000000000001 != 19
+            for literal, want in (("19.0", 0), ("19.0000000000000000000001", 1)):
+                path.write_text(f'{base}\n[money.paid.USD.anthropic]\n"max 20x" = {literal}\n')
+                loaded = config.load()
+                run(lambda: menu.config_money(loaded), DOWN + DOWN + b"\r19\r" + ESC)
+                self.assertEqual(blinked.call_count, want)
+                blinked.reset_mock()
             # A boolean in config is not the int 1: replacing it with 1 blinks
             self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = True
             money(DOWN + DOWN + b"\r1\r" + ESC)
@@ -269,6 +280,27 @@ class APressThatChangesNothingBlinksNothing(Screens):
             # Clearing with 0 blinks once
             machine(b"\r" + DOWN + DOWN + b"\r0\r" + ESC, ESC)
             blinked.assert_called_once_with([(runs, 1, 100)])
+        # A second writer after _saved releases the lock never replaces what the blink shows
+        self.cfg.pop("max_runs", None)
+        config.save(self.cfg)
+        loaded, real_saved, flashed = config.load(), menu._saved, []
+
+        def two_writers(*args, **kwargs):
+            result = real_saved(*args, **kwargs)
+            other = config.load()
+            other["max_runs"] = 9
+            config.save(other)
+            return result
+
+        def capture(cells):
+            flashed.extend(terminal.plain(terminal.on_screen()[row - 1]) for row, _, _ in cells)
+
+        with patch.dict(os.environ), patch.object(menu.machines, "itself", return_value=None), \
+                patch.object(menu, "_saved", side_effect=two_writers), \
+                patch.object(menu, "blink", side_effect=capture), no_frame_passes():
+            os.environ.pop("AK_MAX_RUNS", None)
+            run(lambda: menu.config_machines(loaded), b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+        self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
 
 def load_tests(loader, tests, pattern):
     """Only this file's own cases: Screens' own run in tests/test_hover.py."""
