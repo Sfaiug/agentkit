@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 from collections import namedtuple
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import lru_cache, wraps
 from itertools import groupby
 
@@ -59,7 +59,7 @@ _BACKGROUND = ""   # ... and that answer, "" where it gave none: what a frame up
 ANSWER = ""        # ... its words as kept (`_keep`): what a seat opened here holds (HOLDER)
 LOOK = None        # ... each role's colour where the look reads on its background (reads.look)
 _ANSWERED = False  # the terminal answered OSC 11 at `sense`: `follow` asks it again
-_ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic()
+_ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic(); 0, never
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 PAD_ENV = "AGENTKIT_PADDING"   # the cells a popup asks to be left blank inside its border
 TERM_ENV = "AGENTKIT_TERM"   # ... and the name of the terminal its tmux client is on
@@ -1237,6 +1237,21 @@ def sense():
         elif THEME is None:
             THEME = kept()
     _last_frame()
+
+
+def answer():
+    """What this terminal answered, its words as kept (ANSWER), and the keys typed while that was
+    awaited: asked here as a menu asks at its start (`sense`), on its keys alone and the screen
+    left as it is, where nothing in this process has asked it yet; else what that ask heard, and
+    no keys, as what a menu read is its own."""
+    global _KEYED
+    if _ASKED_AT:
+        return ANSWER, b""
+    with closing(Keyboard(screen=False)) as keyboard:
+        if keyboard.take():
+            sense()
+    typed, _KEYED = _KEYED, b""
+    return ANSWER, typed
 
 
 def follow(ask=False):
