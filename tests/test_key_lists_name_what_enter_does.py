@@ -40,52 +40,57 @@ def downs_to_opencode(term):
     return sum(line[:2] in ("  ", "› ") for line in shown[2:shown.index("  another provider")])
 
 
+def on(term, row, enter):
+    """The screen once the highlight is on the line that starts `row` and the key line
+    names Enter as `enter`."""
+    return term.wait(lambda screen: any(line.startswith(f"› {row}") for line in lines(screen))
+                     and key_line(screen) == KEYS.format(enter))
+
+
+def open_opencode(case):
+    """A Home with fake claude, codex and opencode (MiMo paid for, Zeta Cloud to log in to),
+    and a NO_COLOR terminal walked through `c` -> Subscriptions -> `+ add a subscription` ->
+    OpenCode's `another provider` onto `MiMo V2.6 Pro`: (home, term, screen)."""
+    home = Home()
+    case.addCleanup(home.close)
+    fakes = fakeadapter.install(home, claude="pass", codex="pass", opencode="pass")
+    fakes["opencode"].script.write_text(fakes["opencode"].script.read_text().replace(
+        "#!/bin/sh\n", "#!/bin/sh\n" + OPENCODE, 1))
+    akconfig.write(home, {"fable": "claude", "astra": "codex"})
+    now = time.time()
+    week = {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800}], "error": None}
+    home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
+        "anthropic": week, "openai": week}})
+    term = Terminal(home, size=(100, 40), env={"NO_COLOR": "1"})
+    case.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane,
+                    "sleep 86400", server=SERVER)
+    term.wait(lambda screen: MAIN_KEYS in lines(screen) and "ChatGPT" in screen)
+    term.keys("c")
+    term.wait("› Fable 5.1")
+    for _ in range(3):                                # past 6 Astra and `Models`
+        term.keys("Down")
+    term.wait("› Subscriptions")
+    term.keys("Enter")
+    term.wait("+ add a subscription")
+    term.keys("Down", "Down")                         # past ChatGPT
+    term.wait(KEYS.format("open"))
+    term.keys("Enter")
+    on(term, "Claude II", "add")                      # another subscription
+    term.keys(*["Down"] * downs_to_opencode(term))
+    on(term, "another provider", "add")               # a harness that lists providers
+    term.keys("Enter")
+    return home, term, on(term, "  MiMo V2.6 Pro", "open")
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ListsNameWhatEnterDoes(unittest.TestCase):
-    def setUp(self):
-        self.home = Home()
-        self.addCleanup(self.home.close)
-        fakes = fakeadapter.install(self.home, claude="pass", codex="pass", opencode="pass")
-        fakes["opencode"].script.write_text(fakes["opencode"].script.read_text().replace(
-            "#!/bin/sh\n", "#!/bin/sh\n" + OPENCODE, 1))
-        akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
-        now = time.time()
-        week = {"meters": [{"name": "weekly", "used": 40, "window_secs": 604800}], "error": None}
-        self.home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
-            "anthropic": week, "openai": week}})
-        self.term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
-                        "sleep 86400", server=SERVER)
-        self.term.wait(lambda screen: MAIN_KEYS in lines(screen) and "ChatGPT" in screen)
-
-    def on(self, row, enter):
-        """The screen once the highlight is on the line that starts `row` and the key line
-        names Enter as `enter`."""
-        return self.term.wait(lambda screen: any(line.startswith(f"› {row}")
-                                                 for line in lines(screen))
-                              and key_line(screen) == KEYS.format(enter))
-
     def test_add_a_subscription_names_add_open_and_log_in(self):
-        self.term.keys("c")
-        self.term.wait("› Fable 5.1")
-        for _ in range(3):                            # past 6 Astra and `Models`
-            self.term.keys("Down")
-        self.term.wait("› Subscriptions")
-        self.term.keys("Enter")
-        self.term.wait("+ add a subscription")
-        self.term.keys("Down", "Down")                # past ChatGPT
-        self.term.wait(KEYS.format("open"))
-        self.term.keys("Enter")
-        self.on("Claude II", "add")                   # another subscription
-        self.term.keys(*["Down"] * downs_to_opencode(self.term))
-        self.on("another provider", "add")            # a harness that lists providers
-        self.term.keys("Enter")
-        self.on("  MiMo V2.6 Pro", "open")
-        self.term.keys("Space", "Down")               # Space first: had it opened, Down moves
-        shown = self.on("  Zeta Cloud", "log in")   # among the efforts
+        _, term, _ = open_opencode(self)
+        term.keys("Space", "Down")                    # Space first: had it opened, Down moves
+        shown = on(term, "  Zeta Cloud", "log in")    # among the efforts
         self.assertNotIn("  effort", lines(shown))
-        self.term.keys("Up", "Enter")
-        shown = self.on("  none", "add")
+        term.keys("Up", "Enter")
+        shown = on(term, "  none", "add")
         self.assertIn("  effort", lines(shown))
 
 

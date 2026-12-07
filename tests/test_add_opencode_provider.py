@@ -249,6 +249,43 @@ class AddOpenCodeProvider(unittest.TestCase):
                                           for line in lines))
         screen.press(ESC, lambda lines: title(lines) == ADD)
 
+    def test_clicking_enter_key_logs_in_opens_and_adds_and_restores_hidden_highlight(self):
+        screen = Screen(self, child=CHILD, text=ONE)
+        through(screen)
+        lines = screen.press(DOWN * 2, lambda lines: "⏎ log in" in lines[-1])
+        lines = screen.click(lines[-1].index("⏎ log in") + 1, len(lines),
+                             lambda lines: "Comet 2" in str(lines) and "⏎ open" in lines[-1])
+        self.assertTrue(highlighted(lines).startswith("›   Comet 2"), lines)
+        col, row = lines[-1].index("⏎ open") + 1, len(lines)
+        # pointer onto the key line hides the highlight; the first click there only brings it back
+        screen.press(f"\x1b[<35;{col};{row}M".encode(),
+                     lambda lines: not any(line.startswith("›") for line in lines))
+        lines = screen.click(col, row, lambda lines: any(line.startswith("›") for line in lines))
+        self.assertIn("  model", lines)
+        self.assertNotIn("  effort", lines)
+        lines = screen.click(col, row, lambda lines: "  effort" in lines and "⏎ add" in lines[-1])
+        screen.click(lines[-1].index("⏎ add") + 1, len(lines), lambda lines: title(lines) == PAGE)
+        self.assertEqual(screen.saved()["models"]["comet"]["model"], "zeta/comet-2")
+        back(screen)
+        screen.leave()
+
+    def test_clicking_ascii_enter_key_opens_and_adds(self):
+        screen = Screen(self, child=CHILD, text=ONE, env={"LANG": "C", "LC_ALL": "C"})
+        screen.press(b"", lambda lines: "Subscriptions" in str(lines))
+        screen.press(DOWN * 2, lambda lines: "> Subscriptions" in lines)
+        screen.press(ENTER, lambda lines: "+ add a subscription" in str(lines))
+        screen.press(DOWN, lambda lines: "> + add a subscription" in lines)
+        screen.press(ENTER, lambda lines: "another provider" in str(lines))
+        screen.press(DOWN * 20, lambda lines: "> another provider" in lines)
+        lines = screen.press(ENTER, lambda lines: "  model" in lines and "enter open" in lines[-1])
+        lines = screen.click(lines[-1].index("enter open") + 1, len(lines),
+                             lambda lines: "  effort" in lines and "enter add" in lines[-1])
+        screen.click(lines[-1].index("enter add") + 1, len(lines),
+                     lambda lines: "+ add a subscription" in str(lines))
+        self.assertEqual(screen.saved()["models"]["rocket"]["model"], "opencode/rocket-1")
+        screen.press(ESC, lambda lines: "> Subscriptions" in lines)
+        screen.leave()
+
 
 if __name__ == "__main__":
     unittest.main()
