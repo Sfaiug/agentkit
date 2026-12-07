@@ -175,6 +175,22 @@ class CtrlBMHandsTheMenuItsTerminalsColour(unittest.TestCase):
         light = self.framed(LIGHT, self.menu(LIGHT))
         self.assertEqual(shown, {name: light[name] for name in shown})
 
+    def test_e_with_neither_colour_a_theme_kept_while_it_is_up_reaches_only_the_next_popup(self):
+        forget(self.home)
+        seat = self.up()
+        before = self.popup(seat)
+        self.assertEqual(before, today(BLACK))
+        light = self.framed(LIGHT, self.menu(LIGHT))
+        seat.keys("c")                  # another screen, then the menu drawn again whole
+        seat.wait("esc back", 30)
+        seat.keys("Escape")
+        self.assertEqual(self.popup(seat, lambda text: "esc leave" in text
+                                    and "esc back" not in text), before)
+        self.down(seat)
+        seat.keys("C-b", "m")
+        self.assertEqual(self.popup(seat), light)
+        self.down(seat)
+
 
 if __name__ == "__main__":
     unittest.main()
