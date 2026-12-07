@@ -1149,19 +1149,21 @@ def hand_on():
     not yet made, whether read (`read_key`) or not: what is up is not laid out for the size there
     is.  The size is read first, as a resize after the look is the new program's to find."""
     try:
-        drawn = _drawn_for()
-        if not _UP or select.select([_TAKEN.again[0]], [], [], 0)[0]:
+        drawn = _drawn_for(_UP_OF[1:]) if _UP_OF else ""
+        if not _UP or not drawn or select.select([_TAKEN.again[0]], [], [], 0)[0]:
             return {}
         return warm.cross(FRAME, "\n".join([drawn, *_PAINTED]).encode())
     except Exception:
         return {}
 
 
-def _drawn_for():
-    """What a frame up is drawn for: the terminal's size, and its answer (`sense`), which picked
-    the shades its rows are in; so one the release before this handed on, under its size alone,
-    never goes up."""
-    return f"{width()} {height()} {_BACKGROUND}"
+def _drawn_for(shades=None):
+    """What a frame up is drawn for: the terminal's size, its answer (`sense`), and the theme and
+    background colour its rows were drawn in (`_UP_OF`), which pick every role's shade even when
+    the terminal gave no answer; so one drawn for another kept tint, or handed on by an older
+    release without them, never goes up."""
+    shade, back = (theme(), colour("background")) if shades is None else shades
+    return f"{width()} {height()} {_BACKGROUND} {shade} {back}"
 
 
 def _last_frame():

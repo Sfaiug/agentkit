@@ -7,9 +7,13 @@ Dracula and Solarized it stands from the terminal's colour at least as the palet
 from its own background, where the palette's grey itself would all but vanish.
 """
 
+from contextlib import redirect_stdout
+import io
+import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -74,6 +78,40 @@ class BordersFollowATintedTerminal(unittest.TestCase):
                     self.assertEqual(options["pane-border-style"], f"fg=#{border}")
                     self.assertEqual(options["copy-mode-match-style"], f"bg=#{selection}")
                     self.assertIn(f"#[fg=#{border}]", terminal.share_line(0, 4, tmux=True))
+
+    def test_restart_drops_handed_frame_when_kept_tint_changes_and_keeps_it_when_same(self):
+        def restart(first, after, change_before_hand_on=False):
+            with TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
+                    patch.object(terminal, "_ask", return_value=b""), \
+                    patch.object(terminal, "colour_depth", return_value=24):
+                terminal._keep(BLACK, first)
+                terminal.sense()
+                read, write = os.pipe()
+                try:
+                    with patch.object(terminal, "_TAKEN", SimpleNamespace(again=(read, write))), \
+                            patch.object(terminal, "_UP", []), redirect_stdout(io.StringIO()):
+                        terminal.show([terminal.rule_line(8)], {})
+                        if change_before_hand_on:
+                            terminal._keep(BLACK, after)
+                        handed = terminal.hand_on()
+                finally:
+                    os.close(read)
+                    os.close(write)
+                self.assertIn(terminal.FRAME, handed)
+                if not change_before_hand_on:
+                    terminal._keep(BLACK, after)
+                captured = io.StringIO()
+                with patch.dict(os.environ, handed), \
+                        redirect_stdout(terminal._Screen(captured)):
+                    terminal.sense()
+                return captured.getvalue()
+
+        # changing the kept tint (either before or after hand_on) drops the stale frame
+        self.assertEqual(restart("000000", "2e3440"), "")
+        self.assertEqual(restart("000000", "2e3440", change_before_hand_on=True), "")
+        # keeping the same tint restores the frame immediately with that tint's border
+        nord = reads.look("2e3440", BLACK)["border"]
+        self.assertIn(terminal.ink(nord), restart("2e3440", "2e3440"))
 
 
 if __name__ == "__main__":
