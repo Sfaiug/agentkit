@@ -13,14 +13,14 @@ median piece of the latest landing check that ran it whole, or its slowest entry
 suite that runs uncut or no landing ran whole in pieces yet.  A test taken by its own name whose
 file is taken too is not handed, as the file runs it; the piece a ceiling, its time goes to no
 other.  Left out are one the record times by neither name, one whose file is gone, and one the
-target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
-which no round can fix, an edited one too: the change's own edits to it are checked by the whole
-suite at landing; one it was red on and repaired runs again.  A project with no record runs
-none: only a runner that reports to ak keeps one, and nothing is declared.  The whole suite runs
-at landing alone (10 Nov 2026); on 3-16 Nov a replay costing 2.0-2.5% of it would have caught
-62-67% of the reds a landing blamed on a change, each of which ran its whole stack's suite again
-(16 Nov 2026), though that replay also ran every test file the change adds and a fixed list of
-whole-repository checks, neither guaranteed by this set.
+target is red on now by its landing line's record (`land.red_tests`), a file by a test or a block
+of it and a part by all of its file, which no round can fix, an edited one too: the change's own
+edits to it are checked by the whole suite at landing; one it was red on and repaired runs again.
+A project with no record runs none: only a runner that reports to ak keeps one, and nothing is
+declared.  The whole suite runs at landing alone (10 Nov 2026); on 3-16 Nov a replay costing
+2.0-2.5% of it would have caught 62-67% of the reds a landing blamed on a change, each of which
+ran its whole stack's suite again (16 Nov 2026), though that replay also ran every test file the
+change adds and a fixed list of whole-repository checks, neither guaranteed by this set.
 """
 
 from decimal import Decimal
@@ -42,23 +42,19 @@ def _now():
     return float(Path(clock).read_text()) if clock else time.time()
 
 
-def _named(test):
-    """`test` with its file's path as `Path` reads it: a record's `./tests/a.py` is git's
-    `tests/a.py`, and a `..` stays, as a symlink may stand before it.  What follows a `::` is no
-    path, and stays as written."""
-    file, mark, part = test.partition("::")
-    return str(Path(file)) + mark + part
-
-
-def _file(wt, test):
-    """The file the red `test` is in: its name up to `::`, cut at its last `#`, a smoke block's
-    mark (`tests/smoke.sh#10`), until the checkout `wt` holds a file by it, as a file's own name
-    may hold a `#`: with no such file, the name up to its first `#`, as the line reads it
-    (`land._file`)."""
-    file = test.partition("::")[0]
-    while "#" in file and not os.path.isfile(os.path.join(wt, file)):
-        file = file.rpartition("#")[0]
-    return file
+def _path(root, file, follow=True):
+    """The file the name `file` leads to in the checkout at `root`, as its path from there: its
+    directories, each `..` and every link taken as they stand on disk, a link to a file that
+    file, or with `follow` off itself, as git names it.  So a record's `./tests/a.py` is git's
+    `tests/a.py`, and its `tests/x/../a.py` too where `tests/x` is a directory, no link
+    elsewhere.  A name whose directories the checkout lacks, or no path can hold (a NUL), leads
+    nowhere and stands as written, `./` and `//` aside."""
+    try:
+        head, tail = os.path.split(os.path.join(root, file))
+        path = os.path.join(os.path.realpath(head, strict=True), tail)
+        return os.path.relpath(os.path.realpath(path) if follow else path, root)
+    except (OSError, ValueError):
+        return str(Path(file))
 
 
 def chosen(lp):
@@ -84,12 +80,33 @@ def chosen(lp):
         lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
     tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
     red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
-    held = {_named(name) for test in red for name in (test, _file(lp.wt, test))}
+    root = os.path.realpath(lp.wt)
+    # A `#` marks a smoke block (`tests/smoke.sh#10`) unless the name with it is a file's in the
+    # target's tree, which the red is of: a change may add or remove a file so named.
+    there = (set(gitcall.git(lp.wt, "ls-tree", "-r", "-z", "--name-only", tree).split("\0"))
+             if any("#" in test for test in red) else ())
+    held = {}   # by file, the parts of it the target is red on now: "" for all of it
+    for test in red:
+        file, _, part = test.partition("::")
+        while "#" in file and _path(root, file, follow=False) not in there:
+            file = file.rpartition("#")[0]
+        held.setdefault(_path(root, file), set()).add(part)
+
+    def red_on(name):
+        """Whether the target is red on `name`: on its file, and for a part of it (`::`) on that
+        part or on all of the file."""
+        file, _, part = name.partition("::")
+        parts = held.get(_path(root, file), ())
+        return bool(parts) and (not part or "" in parts or part in parts)
+
+    # The change edits a test file by the path git has for its name, a link's its own, or by the
+    # file that name leads to.
+    edited = {file for file in (test.partition("::")[0] for test in times)
+              if not changed.isdisjoint((_path(root, file), _path(root, file, follow=False)))}
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
     # target is red on now: "Leave it out".  No round can fix what the target already fails; the
     # change's own edits to it are checked by the whole suite at landing.
-    tests = sorted({file for file in (test.partition("::")[0] for test in times)
-                    if _named(file) in changed and _named(file) not in held})
+    tests = sorted(file for file in edited if not red_on(file))
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
@@ -105,7 +122,7 @@ def chosen(lp):
     for name, _ in sorted(runs.items(), key=lambda item: (-item[1], times[item[0]], item[0])):
         file = name.partition("::")[0]
         cost = Decimal(str(times[name]))
-        if (spent + cost <= budget and _named(name) not in held and file not in tests
+        if (spent + cost <= budget and not red_on(name) and file not in tests
                 and os.path.isfile(os.path.join(lp.wt, file))):
             taken.append(name)
             spent += cost
