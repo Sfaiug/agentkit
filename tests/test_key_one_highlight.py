@@ -298,8 +298,15 @@ class OneHighlight(unittest.TestCase):
         shown, col, _ = self.moved_under()
         _, row = self.row(shown, "› Claude II ")
         self.term.type(point(col, row))
-        shown = self.rest(lambda shown: col in lit_rows(shown).get(row, []))
-        self.assertEqual([at for at, columns in lit_rows(shown).items() if col in columns], [row])
+        # on its label, as anywhere on its line, the pointer lights none of it, nor another row
+        shown = self.rest(lambda shown: starts(shown, "› Claude II ", row))
+        self.assertEqual(lit_rows(shown), {})
+        # Right, read after the move, lights its act alone: Claude II is the row the keys are on
+        self.term.keys("Right")
+        shown = self.rest(lambda shown: bool(lit_rows(shown)))
+        self.assertEqual(list(lit_rows(shown)), [self.row(shown, REMOVE)[1]])
+        self.assertEqual([at for at, line in enumerate(shown, 1) if plain(line).startswith("›")],
+                         [row])
 
     def test_a_key_a_resize_moves_under_the_still_pointer_is_lit_as_it_next_lands_alone(self):
         row = self.row(self.config(), "Done check")[1]
