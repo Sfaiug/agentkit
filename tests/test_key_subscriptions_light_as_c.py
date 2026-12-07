@@ -26,7 +26,7 @@ ADD = "+ add a subscription"          # the page's last line
 HEADER = re.compile(r"agentkit([^\x1b\n]*?) +\d\d:\d\d")    # each header written, its name
 SGR = re.compile(r"\x1b\[([\d;]*)m")
 POINT = "\x1b[<35;8;{row}M"           # the pointer moved, no button down, at column 8 of a row
-# the opened line part of the way up, its acts at rest: the pointer on the row lights its own cell
+# the opened line part of the way up: its last act in a colour of the fade, past `→ log in again`
 FADING = re.compile(r"\x1b\[38;2;[\d;]+m[^\x1b]*− remove")
 
 
