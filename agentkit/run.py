@@ -20,7 +20,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -2238,7 +2238,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         or os.environ.get(_CHECKOUT_CHECKED_ENV) == str(run_dir)
     )
     sampler = history.Sampler(run_dir.name, log=log)
-    stop_after_finally = False
+    stop_after_finally, held = False, ExitStack()
     sampler.start()
     try:
         if prior and not job and not already_checked:
@@ -2287,12 +2287,15 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         # Both leave work a later run can pick up -- a provider that is spent, or a git or gh
         # that stopped -- and `exhausted` is the state the menu and `ak run resume` offer
         # recovery for.  An `error` here would be a remedy nothing can act on.  Which of them
-        # the tick resumes by itself is `transitions.park_exhausted`'s to say.
+        # the tick resumes by itself is `transitions.park_exhausted`'s to say.  One may be its
+        # at once (`roundloop.rounds`), so the run's lock, which every launch and resume takes,
+        # is held from the park to the ending's last step: nothing of it lands on the next.
+        held.enter_context(run_record.recovery_lock(run_dir))
         log(f"exhausted: {exc}")
         state = mark_state(run_dir, "exhausted", exc, log)
         record_result(run_dir, state, log, cfg)
         announce(state, run_dir, log, cfg)
-        stop_after_finally = state
+        stop_after_finally = True
         return 1
     except config.Error as exc:
         # why it stopped -- a killed git or gh call says what to do about it -- belongs in
@@ -2300,7 +2303,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         state = mark_state(run_dir, "error", str(exc), log)
         record_result(run_dir, state, log, cfg)
         announce(state, run_dir, log, cfg)
-        stop_after_finally = state
+        stop_after_finally = True
         raise
     except Exception as exc:  # noqa: BLE001 - a crashed run must still leave its state on disk
         if starved(exc):
@@ -2309,7 +2312,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         state = mark_state(run_dir, "error", repr(exc), log)
         record_result(run_dir, state, log, cfg)   # the hand-back names it; it has to exist
         announce(state, run_dir, log, cfg)
-        stop_after_finally = state
+        stop_after_finally = True
         return 2
     finally:
         os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
@@ -2323,9 +2326,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
             state["peak_rss_mb"] = max(float(state.get("peak_rss_mb") or 0), latest)
             run_record.save_state(run_dir, state)
         if stop_after_finally:
-            # the tree of the record its ending wrote, never one read since: a run parked to go
-            # back to its main marks (`roundloop.rounds`) is a tick's to resume at once
-            stop_run_tree(stop_after_finally, log)
+            stop_run_tree(run_record.read_state(run_dir) or state, log)
         # Endings that raise never reach finish(); the checkout and the tabs still go.
         try:
             settled = run_record.read_state(run_dir) or state
@@ -2333,6 +2334,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
             settled = None  # the stop landed before the loop saved anything
         if isinstance(settled, dict):
             worktrees.settle_run(settled, run_dir, log)
+        held.close()
     if state.get("state") == "waiting" and (state.get("waiting_on") or {}).get("line"):
         release_line(run_dir, log)
         return 0
