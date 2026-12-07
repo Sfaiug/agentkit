@@ -1893,6 +1893,18 @@ def rounds(lp):
     while transitions.round_allowed(lp):
         lp.rnd += 1
         cut = continuation(lp)
+        continued = lp.state.get("continued")
+        if cut is None and lp.rnd > 1 and continued and lp.state.get("back_round") != lp.rnd:
+            # The owner, 1 Dec 2026: "I want the following main models, but if out of usage, then
+            # continue with the following model/s"; 3 Dec 2026: "when the main model comes back,
+            # then the system should switch automatically back from the fallback model".  A fix
+            # round about to begin parks as a run out of usage parks, so nobody is told, and the
+            # tick's pass over parked runs (`watch.resume_exhausted`), the one pick of a parked
+            # run's marks, resumes it on those its roles left where one can run, else as it ran;
+            # the park's write takes the round, so whichever it is builds it.
+            raise turns.QuotaDry("; ".join(f"{role} wait to go back to {', '.join(marks)}"
+                                           for role, marks in continued.items()),
+                                 back_round=lp.rnd)
         if cut in ("reviewer", "done-when"):
             # The worker already answered. A done-when that was cut off runs again;
             # a review that was the open step is continued, not preceded by another
