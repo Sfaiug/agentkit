@@ -445,18 +445,19 @@ class TheBinding(unittest.TestCase):
             self.assertIsNone(seen["padding"])
             self.assertEqual((seen["term"], seen["client"]), (TERM, tmux.client))
             self.assertIsNone(seen["background"])
+        phone, larger = (popup_flags(popup) for popup in tmux.popups())
+        for flags in (phone, larger):
+            self.assertIs(flags["-E"], True)
+            self.assertFalse({"-b", "-S", "-s", "-T", "-e"} & set(flags), flags)
+        self.assertEqual((phone["-w"], phone["-h"]), ("100%", "100%"))
+        self.assertEqual((larger["-w"], larger["-h"]), ("80%", "70%"))
         kept = tmux.root / ".agentkit" / "state" / themes.KEPT
         kept.write_text("dark 203040\n")
         self.assertEqual(tmux.press()["background"], "203040")
         for text in ("light 808080\n", "dark\n"):
             kept.write_text(text)
             self.assertIsNone(tmux.press()["background"])
-        phone, larger = (popup_flags(popup) for popup in tmux.popups()[:2])
-        for flags in (phone, larger):
-            self.assertIs(flags["-E"], True)
-            self.assertFalse({"-b", "-S", "-s", "-T", "-e"} & set(flags), flags)
-        self.assertEqual((phone["-w"], phone["-h"]), ("100%", "100%"))
-        self.assertEqual((larger["-w"], larger["-h"]), ("80%", "70%"))
+        self.assertEqual(len(tmux.popups()), 5)
         self.assertEqual(tmux.options(), {})
         self.assertFalse(tmux.shimmed.exists())
         self.assertNotIn("window-style", "\n".join(tmux.lines))
