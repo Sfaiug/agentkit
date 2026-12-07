@@ -5607,8 +5607,7 @@ def config_subscriptions(cfg, keyboard, number=None):
     opens, a new company's heading with it, and one a reset was just spent on gliding to its new
     reading before a light crosses its bar (meter_lit).
     The act lit (`on`) is kept by what it is, so one going from under
-    it lights nothing in its place, and is at rest while the pointer lights its row's own cell,
-    the label, meter and share.  A meter glides to a new reading on its line as drawn here
+    it lights nothing in its place.  A meter glides to a new reading on its line as drawn here
     (`meter_moves`).
 
     Whichever screen opens it, it is made of config.toml read as it opens, `cfg` where that will
@@ -5661,9 +5660,6 @@ def _subscriptions(cfg, keyboard, whose):
             # login `number`'s line: lit, it has no band, Enter acting on its act, never the row
             tail = terminal.styled(" · ", "dim") + terminal.styled(held, "info") if said else ""
             return terminal.highlight(line + tail, band=False) if number == lit else line
-        # its whole cell, a cell of its row, the pointer lights as any cell (-1, no act)
-        own = [(*usage_cell(width, 0), -1)] if meters else []
-        owned = terminal.pointer_spot().cell == -1      # the pointer on one, as last drawn
         body, places, acts, moves, spots, lights, coming = [], {}, {}, [], [], {}, set()
         heads = {}      # a company's heading's line: its first login, which it comes up with
         for number, (sub, line) in enumerate(zip(subs, drawn), 1):
@@ -5674,10 +5670,10 @@ def _subscriptions(cfg, keyboard, whose):
                 if terminal.cells(heading) > width:
                     heading = terminal.cut(heading, width, spaced=True)
                 body.append(terminal.styled(heading, "bold"))
-            # the row, all its line its own cell leaves, comes under the pointer to open its acts;
-            # it has no band, its acts being what Enter and a click act on (terminal.under)
+            # the row, all its line, meter too, comes under the pointer to open its acts; it has
+            # no band, its acts being what Enter and a click act on (terminal.under)
             row = [(1, width, None)]
-            places[len(body)] = (("sub", number), [*own, *row])
+            places[len(body)] = (("sub", number), row)
             spots.append(len(body))
             body.append(lined(number, line))
             if number != lit:
@@ -5704,8 +5700,7 @@ def _subscriptions(cfg, keyboard, whose):
             kind = "amber" if ends else "dim"
             told = [(ending_note(email, ends) if ends else email, kind), (plan, kind),
                     (not beside and held, "info")]
-            # the pointer on its own cell lights that, so its act is at rest: one thing lit
-            for shown, spans in opened_line(told, list(acts), None if owned else on, width - 4):
+            for shown, spans in opened_line(told, list(acts), on, width - 4):
                 places[len(body)] = (("sub", number), [*spans, *row])
                 moves.append((len(body), ("opened",), lit, motion.fading(shown)))
                 body.append(shown)
@@ -5773,9 +5768,7 @@ def _subscriptions(cfg, keyboard, whose):
             clock.touched = {key: lights.get(key, since) for key, since in clock.touched.items()
                              if (key[0] != "spent" or key in lights)
                              and (key[0] != "added" or key in coming)}
-        if clicked == -1:             # a subscription's own cell, lit by the pointer: no act
-            clicked = None
-        elif clicked is not None:
+        if clicked is not None:
             on = list(acts)[clicked]
         here = moved
         if act is None:
