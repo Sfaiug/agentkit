@@ -1023,7 +1023,7 @@ def stop_scope(scope, log=lambda _: None, wait=True):
             # waited on, so no stop of this name is still on its way as the next holder starts.
             subprocess.run([*command, *units, "--no-block"], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=SLICE_WAIT,
-                           start_new_session=True, env=bus_env(owner.unmarked()))
+                           start_new_session=True, env=bus_env())
             return True
         # one unit at a time: for several, systemctl answers with the first one's error, and
         # the scope's "not loaded" would hide the service's refusal to stop
