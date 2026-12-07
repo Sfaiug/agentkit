@@ -47,8 +47,7 @@ class ASeatRelaunchedWithALineToTypeIsTypedItByATickStartedThen(unittest.TestCas
             home.env["AK_HOST_READINGS"] = json.dumps(FINE)
             akconfig.write(home, ["mimo"])
             fake = fakeadapter.install(home, opencode="pass")["opencode"]
-            now, sid = time.time(), "ses_acme"
-            reading = {"provider": "mimo", "resets": 0, "meters": []}
+            now, sid, reading = time.time(), "ses_acme", {"provider": "mimo", "resets": 0, "meters": []}
             fake.answer("usage", json.dumps(reading))
             home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now,
                        "providers": {"mimo": {**reading, "accounts": {"default": reading}}}})
@@ -63,7 +62,6 @@ class ASeatRelaunchedWithALineToTypeIsTypedItByATickStartedThen(unittest.TestCas
                              input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sid, "prompt": "go"}))
             self.assertEqual(fired.code, 0, fired.err)
             end_pane(home, seat, now)
-
             lines_file, watch_state = reopened.with_name(reopened.name + ".lines"), home.path / ".agentkit/state/watch.json"
             log, deadline = home.path / ".agentkit/tmp/watch.log", time.monotonic() + 60
             while True:
@@ -74,14 +72,13 @@ class ASeatRelaunchedWithALineToTypeIsTypedItByATickStartedThen(unittest.TestCas
                 self.assertLess(time.monotonic(), deadline, log.read_text(errors="replace") if log.exists() else "no watch.log")
                 time.sleep(0.1)
             wait_ticks(home)
-
             launches = fake.calls("interactive")
             self.assertEqual((len(launches), sid in launches[0]["argv"], bool(launches[0]["env"].get("AGENTKIT_FIRST_PROMPT"))),
                              (1, True, False), launches)
-            self.assertEqual(lines, [MIDTURN_LINE])
             typed = reopened.read_bytes()
-            self.assertEqual(compose(typed.decode("utf-8", errors="replace"))[:2], ("", [MIDTURN_LINE]))
-            self.assertEqual((typed.count(MIDTURN_LINE.encode()), typed.count(b"\r") + typed.count(b"\n")), (1, 1), typed)
+            self.assertEqual((lines, compose(typed.decode("utf-8", errors="replace"))[:2],
+                              typed.count(MIDTURN_LINE.encode()), typed.count(b"\r") + typed.count(b"\n")),
+                             ([MIDTURN_LINE], ("", [MIDTURN_LINE]), 1, 1), typed)
 
     def test_a_first_prompt_seat_ended_mid_turn_opens_on_its_line_and_starts_no_tick(self):
         with Home() as home:
@@ -94,13 +91,11 @@ class ASeatRelaunchedWithALineToTypeIsTypedItByATickStartedThen(unittest.TestCas
             home.write(conversation(home, seat), json.dumps({"type": "user", "message": {"role": "user", "content": "go"}}) + "\n")
             reopened = home.root / "panes/acme.reopened.typed"
             fake.answer("interactive", shlex.join([sys.executable, str(PANE), str(seat.screen_file), str(reopened)]))
-            fired = Hooks(home, "claude").fire("UserPromptSubmit", {"prompt": "go"}, seat="acme", finished=True)
-            self.assertEqual(fired.code, 0, fired)
+            self.assertEqual(Hooks(home, "claude").fire("UserPromptSubmit", {"prompt": "go"}, seat="acme", finished=True).code, 0)
             lock, watch_state = home.path / ".agentkit/state/watch.tick.lock", home.path / ".agentkit/state/watch.json"
             watch_log, asks = home.path / ".agentkit/tmp/watch.log", home.path / ".agentkit/state/seat-pass"
             self.assertEqual((lock.exists(), watch_state.exists()), (False, False))
             end_pane(home, seat, now)
-
             launches = fake.calls("interactive")
             self.assertEqual((len(launches), sid in launches[0]["argv"], launches[0]["env"].get("AGENTKIT_FIRST_PROMPT")),
                              (1, True, MIDTURN_LINE), launches)

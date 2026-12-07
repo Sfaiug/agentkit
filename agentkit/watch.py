@@ -891,10 +891,10 @@ def prompted_since(name, at):
     return prompted_at(name) > at
 
 
-def continue_turns(cfg, log, accounts=False, names=None):
+def continue_turns(cfg, log, accounts=False, names=None, fresh=False):
     """Continue rebooted seats or have them ask again, or (`accounts`) continue seats reopened
-    on another subscription; of `names` only, where given. Return seats observed taking a prompt
-    and publish their new screens on account moves.
+    on another subscription; of `names` only, where given, and untried marks only with `fresh`.
+    Return seats observed taking a prompt and publish their new screens on account moves.
 
     The mark goes on once the relaunch is back and comes off once the line has landed, so a
     send that failed -- or a tick killed in the warmup -- is tried again by the next tick,
@@ -916,7 +916,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
     prompted = {}
     for name in config.session_records() if names is None else names:
         mark = seat_read(name).get("midturn")
-        if not isinstance(mark, dict) or bool(mark.get("account")) != accounts:
+        if not isinstance(mark, dict) or bool(mark.get("account")) != accounts or (fresh and mark.get("tries")):
             continue
         at = mark.get("at") if isinstance(mark.get("at"), (int, float)) else 0
         line = mark.get("line") or MIDTURN_LINE
@@ -10239,9 +10239,9 @@ def main(argv):
             if dry_run or not (names := seat_pass.take()):
                 return
             passes = (
-                ("rebooted turns", lambda: continue_turns(config.load(), log, names=names)),
+                ("rebooted turns", lambda: continue_turns(config.load(), log, names=names, fresh=True)),
                 ("seat health", lambda: health(config.load(), state, False, log, names)),
-                ("switched turns", lambda: continue_turns(config.load(), log, accounts=True, names=names)),
+                ("switched turns", lambda: continue_turns(config.load(), log, accounts=True, names=names, fresh=True)),
             )
             for step_name, step in passes[:stage]:
                 try:

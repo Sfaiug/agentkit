@@ -136,6 +136,13 @@ class FirstPrompt(SeatMove):
                     patch.object(watch, "gh_json", return_value=(None, "offline")), patch.object(orch, "resume", return_value="resumed"):
                 self.assertEqual(watch.main([]), 0)
             self.assertEqual((self.typed, watch.seat_read(SEAT).get("midturn"), seat_pass.standing()), ([want], None, False))
+        # An asking in the same tick never spends a retry on a mark already tried.
+        for accounts in (False, True):
+            watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, NOW, account=accounts, launched=False)
+            with patch.object(watch, "type_into", return_value=False):
+                watch.continue_turns(self.cfg, lambda _: None, accounts=accounts)
+                watch.continue_turns(self.cfg, lambda _: None, accounts=accounts, names={SEAT}, fresh=True)
+            self.assertEqual(watch.seat_read(SEAT)["midturn"]["tries"], 1)
 
     def test_a_first_prompt_no_hook_stamps_is_never_typed_again(self):
         self.mid_turn()
