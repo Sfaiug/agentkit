@@ -29,8 +29,8 @@ def _run(tmux, *args):
     return subprocess.run([tmux, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
 
-def _client_session(tmux, client):
-    p = _run(tmux, "list-clients", "-F", "#{session_id}\t#{client_name}")
+def _client_session(tmux, client, key="client_name"):
+    p = _run(tmux, "list-clients", "-F", f"#{{session_id}}\t#{{{key}}}")
     return next((s for l in (p.stdout.splitlines() if p.returncode == 0 else ())
                  for s, sep, n in (l.partition("\t"),) if sep and s and n == client), None)
 
@@ -123,8 +123,8 @@ def _handoff(mode, srv, sock, warm):
         try:
             with os.fdopen(fd, "wb") as out: out.write(os.fsencode(f"{mode}\n{sock}\n"))
             os.replace(part, swap)
-        except BaseException: _unlink(part); raise
-        for fd in (0, 1, 2): os.dup2(null.fileno(), fd)   # nothing more for the popup going down
+            for fd in (0, 1, 2): os.dup2(null.fileno(), fd)   # nothing more for the popup going down
+        except BaseException: _unlink(part); _unlink(swap); raise   # no request for a popup kept
     warm.release_client()   # its popup ends, and the controller reads the request
     srv.settimeout(HANDOFF_WAIT)
     conn, fds = srv.accept()[0], []
@@ -179,8 +179,10 @@ def plain():
             finally:
                 _unlink(sock); os.rmdir(folder)
         elif (idx := os.environ.get("TMUX", "").rpartition(",")[2]).isdigit():
-            # the popup's own session, whose id tmux ends $TMUX with: no other client's, no hook's
-            tmux, session = guard.real("tmux"), f"${idx}"
+            # the session the popup's client (handed in by ak's key) is on now, as a seat picked
+            # in the popup may move it; else the popup's own, whose id ends $TMUX: no other's
+            tmux = guard.real("tmux")
+            session = _client_session(tmux, os.environ.get(terminal.PID_ENV), "client_pid") or f"${idx}"
             held = _mouse(tmux, session)
             try: yield
             finally:

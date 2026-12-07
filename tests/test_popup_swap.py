@@ -98,7 +98,7 @@ class Fallback(unittest.TestCase):
         for p in (patch.object(sys, "stdout", tty), patch.object(sys, "stdin", keys), patch.object(terminal, "_POPUP", True), patch.object(warm, "_RELEASE_FD", None),
                   patch.object(warm, "_CLIENT_CONN", None), patch.dict(os.environ, {popup_swap.SWAP_ENV: "/nowhere"})):
             p.start(); self.addCleanup(p.stop)
-        os.environ.pop("TMUX", None); os.environ.pop(warm.RELEASE_ENV, None)
+        for key in ("TMUX", warm.RELEASE_ENV, terminal.PID_ENV): os.environ.pop(key, None)
 
     @unittest.skipUnless(REAL_TMUX, "tmux required")
     def test_a_popup_that_cannot_swap_holds_the_session_s_mouse_off(self):
@@ -116,6 +116,22 @@ class Fallback(unittest.TestCase):
             with self.assertRaises(KeyError), popup_swap.plain():
                 self.assertEqual(mouse(), ("off", "1")); raise KeyError("acme")
             self.assertEqual(mouse(), ("on", ""))
+            # the client ak's key hands the popup, moved to s2 by a seat picked in it: s2's mouse goes
+            master, slave = os.openpty(); name = os.ttyname(slave); self.addCleanup(os.close, master)
+            client = subprocess.Popen([REAL_TMUX, "-S", str(root / "t.sock"), "attach", "-t", "s1"], stdin=slave, stdout=slave, stderr=slave,
+                                      env={"TERM": "xterm"}, preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
+            os.close(slave); self.addCleanup(lambda: (client.kill(), client.wait()))
+            until(lambda: tmux("list-clients", "-F", "#{client_pid}") == str(client.pid), "attached")
+            tmux("switch-client", "-c", name, "-t", "s2"); os.environ[terminal.PID_ENV] = str(client.pid)
+            with popup_swap.plain(): self.assertEqual((mouse(), tmux("show-options", "-qv", "-t", "s2", "mouse")), (("on", ""), "off"))
+            self.assertEqual(tmux("show-options", "-qv", "-t", "s2", "mouse"), "on")
+
+    def test_a_request_the_popup_cannot_go_down_for_is_taken_back(self):
+        swap = Path(tempfile.mkdtemp(prefix="swap-")) / "popup-swap-1"; self.addCleanup(shutil.rmtree, swap.parent, True)
+        with patch.dict(os.environ, {popup_swap.SWAP_ENV: str(swap)}), patch.object(os, "dup2", side_effect=OSError("acme")), \
+                patch.object(warm, "release_client") as release, self.assertRaises(OSError):
+            popup_swap._handoff("plain", None, "/tmp/acme.sock", warm)
+        release.assert_not_called(); self.assertEqual(list(swap.parent.iterdir()), [])
 
     def test_outside_tmux_or_a_popup_it_is_nothing(self):
         with patch.object(popup_swap, "_run") as run:
