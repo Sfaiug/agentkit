@@ -4752,7 +4752,8 @@ def note_lines(note):
 
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
-               over_places=None, lead=None, keyed=None, placed=None, doing=""):
+               over_places=None, lead=None, keyed=None, placed=None, doing="",
+               room_keys=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -4782,12 +4783,13 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
     given, it holds the screen's spots from that draw.
     """
+    sized = room_keys or keys     # widest key line the screen shows, so hover never scrolls rows
     said = note_lines(note)
     waits = spinner_lines(doing, began, len(over) + len(body) + len(under) + len(said),
-                          len(terminal.key_line(keys, first=lead)))
+                          len(terminal.key_line(sized, first=lead)))
     said = [*said, *waits]
     below = [*under, *said]
-    top, room = matrix_page(body, places, here, top, below, keys, over, lead, keyed)
+    top, room = matrix_page(body, places, here, top, below, sized, over, lead, keyed)
     shown, first = body[top:top + room], 3 + len(over)     # the screen row of the page's first
     if began is not None and clock is None:
         clock = motion.Clock()
@@ -4835,7 +4837,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     step = terminal.step(key)
     if step and rows:
         mine = [line for line, (row, _) in places.items() if row == here]
-        turned = matrix_page(body, places, here, top + step * room, below, keys, over, lead,
+        turned = matrix_page(body, places, here, top + step * room, below, sized, over, lead,
                              keyed)[0]
         if mine and (mine[-1] >= top + room if step > 0 else mine[0] < top) and turned != top:
             top = turned          # a row taller than the page: its next page before the next row
@@ -6077,9 +6079,15 @@ def config_page(name, page, move=True, ask=None):
         body, pointed = [*body, *under], here[1]
         space, enter = does(here)
         keys = terminal.keys("esc back", space=space, enter=enter or asked, move=move)
+        room_keys = max(
+            (terminal.keys("esc back", space=s, enter=e or asked, move=move)
+             for s, e in {does(row) for row in ids}),
+            key=lambda line: len(terminal.key_line(line)),
+            default=keys,
+        )
         below = note_lines("\n".join(filter(None, (said, note))))
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
-                                        clock=clock, moves=moves, under=below)
+                                        clock=clock, moves=moves, under=below, room_keys=room_keys)
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
@@ -7711,15 +7719,14 @@ def show_features(checkout, dry_run=False):
             terminal.frame(checkout.name, body + [terminal.styled("  " + line, "dim")
                                                   for line in said], "esc back")
             return
-        keys = terminal.keys(
-            "esc back",
-            space="mark" if here and feature_switchable(features, here[1], column) else None,
-            enter=None,
-        )
+        full = terminal.keys("esc back", space="mark", enter=None)
+        keys = (full if here and feature_switchable(features, here[1], column)
+                else terminal.keys("esc back", space=None, enter=None))
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
                                              "\n".join(said), keys, STIR, began=began,
                                              going=lambda: fetched() == began,
-                                             clock=clock, moves=moves, placed=placed)
+                                             clock=clock, moves=moves, placed=placed,
+                                             room_keys=full)
         column = column if clicked is None else clicked
         if act is None:
             continue                  # a resize, the pointer, or a look at whether it landed

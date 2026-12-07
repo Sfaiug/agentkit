@@ -67,13 +67,15 @@ class _PointerChecks:
                 self.term.type(point(col, row))
                 hovered = self.calm(lambda shown: not starts(shown, "›") and not lit_rows(shown))
                 self.assertEqual(unclocked(hovered), unclocked(blank))
-                # click, then move to `esc back` so we know the click was read before checking
-                self.term.type(click(col, row) + point(*back))
+                # click alone first, so any change to the screen is caught before moving away
+                self.term.type(click(col, row))
+                clicked = self.calm(lambda shown: not starts(shown, "›") and not lit_rows(shown))
+                self.assertEqual(unclocked(clicked), unclocked(blank))
+                check_unchanged()
+                # move to `esc back` so we know the click was read, then re-verify state
+                self.term.type(point(*back))
                 self.calm(lambda shown: list(lit_rows(shown)) == [keys_row])
                 check_unchanged()
-                self.term.type(point(col, row))
-                after = self.calm(lambda shown: not lit_rows(shown))
-                self.assertEqual(unclocked(after), unclocked(blank))
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -154,11 +156,15 @@ class FeaturesPointer(_PointerChecks, unittest.TestCase):
         dash_col = locked_line.index("—", locked_col) + 1
         everyone_col = locked_line.index("○", dash_col) + 1
         saved = (self.home.path / "acme-features" / "features.json").read_bytes()
+        config_toml = self.home.path / ".agentkit" / "config.toml"
+        saved_config = config_toml.read_bytes() if config_toml.exists() else None
 
         def unchanged():
             self.assertEqual([call for call in self.calls() if call != ["list"]], [])
             self.assertEqual((self.home.path / "acme-features" / "features.json").read_bytes(),
                              saved)
+            self.assertEqual(config_toml.read_bytes() if config_toml.exists() else None,
+                             saved_config)
 
         self.check_ignored(
             (dark_you, dark_row),
