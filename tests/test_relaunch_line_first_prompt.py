@@ -119,6 +119,24 @@ class FirstPrompt(SeatMove):
         watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, NOW, boot="boot-2")
         self.assertEqual((seat_pass.take(), watch.start_tick.call_count), (set(), 0))
 
+    def test_a_running_tick_types_a_relaunch_asked_for_after_rebooted_turns(self):
+        orig = watch.local_passes
+        for after, do, want in ((False, lambda: self.move("astra"), watch.MOVED_LINE),
+                                (True, lambda: orch.reopen(self.cfg, SEAT), watch.MIDTURN_LINE)):
+            self.typed.clear(); self.mid_turn(); watch.seat_write(SEAT, midturn=None)
+            def passes(state, dry_run, log, after=after, act=do):
+                by = {n: (n, s, d) for n, s, d in orig(state, dry_run, log)}
+                yield by["rebooted turns"]
+                if not after: yield ("relaunch", act, False)
+                yield by["seat health"]
+                if after: yield ("relaunch", act, False)
+            with patch.object(watch, "local_passes", side_effect=passes), patch.object(watch, "health"), \
+                    patch.object(watch, "stamp_log"), patch.object(watch, "tick_log"), patch.object(watch, "tick_notice"), \
+                    patch.object(watch.versions, "final"), patch.object(config, "load", return_value=self.cfg), \
+                    patch.object(watch, "gh_json", return_value=(None, "offline")), patch.object(orch, "resume", return_value="resumed"):
+                self.assertEqual(watch.main([]), 0)
+            self.assertEqual((self.typed, watch.seat_read(SEAT).get("midturn"), seat_pass.standing()), ([want], None, False))
+
     def test_a_first_prompt_no_hook_stamps_is_never_typed_again(self):
         self.mid_turn()
         self.move("fable")

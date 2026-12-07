@@ -10229,21 +10229,25 @@ def main(argv):
                     log(f"{name} took {took:.1f} s")
                 slowest = max(slowest, (took, name))
 
-        def asked(drop=False):
+        def asked(stage=3):
             # The owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage
             # remaining. This should happen as fast as possible."; asked on 28 Nov 2026 whether
             # to drop the switch at a dialog put away: "Restructure and build".  The tick stays
             # the only process that passes over a seat, and passes over any seat asked for
-            # between its other passes instead of waiting for the next tick.
-            if dry_run:
+            # between its other passes instead of waiting for the next tick -- running only
+            # those of rebooted turns, seat health and switched turns already past in this tick.
+            if dry_run or not (names := seat_pass.take()):
                 return
-            try:
-                names = seat_pass.take()
-                if names and not drop:
-                    timed("seat health",
-                          lambda: health(config.load(), state, False, log, names))
-            except PASS_ERRORS as exc:
-                log(f"WARN seat health did not run: {exc}")
+            passes = (
+                ("rebooted turns", lambda: continue_turns(config.load(), log, names=names)),
+                ("seat health", lambda: health(config.load(), state, False, log, names)),
+                ("switched turns", lambda: continue_turns(config.load(), log, accounts=True, names=names)),
+            )
+            for step_name, step in passes[:stage]:
+                try:
+                    timed(step_name, step)
+                except PASS_ERRORS as exc:
+                    log(f"WARN {step_name} did not run: {exc}")
 
         crashed = False
         try:
@@ -10258,17 +10262,17 @@ def main(argv):
                         and began - previous < TICK_HUNG):
                     tick_notice(since=since, line="🔴 ak ticks stopped ending · no tick has "
                                 f"ended for {int((began - since) // 60)} min", log=log)
-            after_health = False
+            stage = 0
             for name, step, also_dry in local_passes(state, dry_run, log):
                 if also_dry or not dry_run:
-                    if after_health or name == "seat health":
-                        asked(drop=not after_health)
+                    if stage or name in ("rebooted turns", "seat health"):
+                        asked(stage)
                     try:
                         timed(name, step)
                     except PASS_ERRORS as exc:
                         log(f"WARN {name} did not run: {exc}")
-                    if name == "seat health":
-                        after_health = True
+                    stage = max(stage, {"rebooted turns": 1, "seat health": 2,
+                                        "switched turns": 3}.get(name, 0))
             asked()
             user, why = timed("github user", lambda: gh_json(config.RUNS, "api", "user"))
             me = user.get("login") if isinstance(user, dict) else None
