@@ -184,6 +184,92 @@ class APressThatChangesNothingBlinksNothing(Screens):
         on = []
         self.assertEqual(len(self.catalog(lambda: on.append(1), lambda: bool(on))), 1)
 
+    def test_money_fields_blink_only_when_their_save_changes_their_setting(self):
+        config.save(self.cfg)
+        money = lambda *keys: run(lambda: menu.config_money(self.cfg), *keys)[1]
+        with patch.object(menu.usage, "plan", side_effect=lambda provider, _: (
+                "max 20x" if provider == "anthropic" else None)), \
+                patch.object(menu, "blink") as blinked, no_frame_passes():
+            screens = money(ESC)
+            vat = at(screens[0], "VAT")[1]
+            plan = at(screens[0], "Anthropic")[1]
+            # VAT: empty when unset, Esc, refused, failed save blink nothing
+            money(DOWN + b"\r\r" + ESC)
+            money(DOWN + b"\r19", ESC, ESC)
+            money(DOWN + b"\rabc\r" + ESC)
+            with patch.object(config, "save", side_effect=OSError("read-only")):
+                money(DOWN + b"\r19\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # VAT: new value blinks its row once; same value (even as save tidies) blinks nothing
+            money(DOWN + b"\r19\r" + ESC)
+            blinked.assert_called_once_with([(vat, 1, 100)])
+            blinked.reset_mock()
+            self.cfg["turns_on_machines"] = True
+            money(DOWN + b"\r19\r" + ESC)
+            self.assertNotIn("turns_on_machines", self.cfg)
+            self.assertEqual(blinked.call_args_list, [])
+            # ExactFloat: 19.0 equals 19 (no blink), 19.0000000000000000000001 does not (blinks)
+            self.cfg["money"]["vat"] = config.ExactFloat("19.0")
+            money(DOWN + b"\r19\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            self.cfg["money"]["vat"] = config.ExactFloat("19.0000000000000000000001")
+            money(DOWN + b"\r19\r" + ESC)
+            blinked.assert_called_once_with([(vat, 1, 100)])
+            blinked.reset_mock()
+            # VAT cleared blinks once
+            money(DOWN + b"\r\r" + ESC)
+            blinked.assert_called_once_with([(vat, 1, 100)])
+            blinked.reset_mock()
+
+            # Plan price: empty when unset, Esc, refused, failed save blink nothing
+            money(DOWN + DOWN + b"\r\r" + ESC)
+            money(DOWN + DOWN + b"\r175", ESC, ESC)
+            money(DOWN + DOWN + b"\rabc\r" + ESC)
+            with patch.object(config, "save", side_effect=OSError("read-only")):
+                money(DOWN + DOWN + b"\r175\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # Plan price: new value blinks its row; same value (and 180.0 vs 180) blinks nothing
+            money(DOWN + DOWN + b"\r175.50\r" + ESC)
+            blinked.assert_called_once_with([(plan, 1, 100)])
+            blinked.reset_mock()
+            self.cfg["turns_on_machines"] = True
+            money(DOWN + DOWN + b"\r175.5\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = 180.0
+            money(DOWN + DOWN + b"\r180\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # A boolean in config is not the int 1: replacing it with 1 blinks
+            self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = True
+            money(DOWN + DOWN + b"\r1\r" + ESC)
+            blinked.assert_called_once_with([(plan, 1, 100)])
+            blinked.reset_mock()
+            # Plan price cleared blinks once
+            money(DOWN + DOWN + b"\r\r" + ESC)
+            blinked.assert_called_once_with([(plan, 1, 100)])
+
+    def test_machine_runs_at_once_blinks_only_when_its_save_changes_max_runs(self):
+        config.save(self.cfg)
+        machine = lambda *keys: run(lambda: menu.config_machines(self.cfg), *keys)[1]
+        with patch.object(menu, "blink") as blinked, no_frame_passes():
+            # Empty / 0 when unset, refused, Esc, and failed save blink nothing
+            screens = machine(b"\r" + DOWN + DOWN + b"\r\r\r0\r\rabc\r\r4", ESC, ESC, ESC)
+            runs = next(at(screen, "runs at once")[1] for screen in screens
+                        if "runs at once" in "\n".join(texts(screen)))
+            with patch.object(config, "save", side_effect=OSError("read-only")):
+                machine(b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # New value blinks once; same value (even as save tidies) blinks nothing
+            machine(b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            blinked.assert_called_once_with([(runs, 1, 100)])
+            blinked.reset_mock()
+            self.cfg["turns_on_machines"] = True
+            machine(b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            self.assertNotIn("turns_on_machines", self.cfg)
+            self.assertEqual(blinked.call_args_list, [])
+            # Clearing with 0 blinks once
+            machine(b"\r" + DOWN + DOWN + b"\r0\r" + ESC, ESC)
+            blinked.assert_called_once_with([(runs, 1, 100)])
+
 def load_tests(loader, tests, pattern):
     """Only this file's own cases: Screens' own run in tests/test_hover.py."""
     return unittest.TestSuite([
