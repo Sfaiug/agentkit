@@ -14,11 +14,11 @@ the look reads there (reads.look), that colour after them, else as the first for
 dim and of the popup's border on that colour, the colour (or `light` / `dark` where the look does
 not read on one) after them, the border in the terminal's
 own where a terminal named <term>, as its tmux client <pid> was started (`client_said`), draws
-fewer than 256 colours (`depth`), all on the answer ak started that client with in place of the
-one kept where it started it with one: `Ctrl-b m` asks that as the key is pressed (orch.FLOAT,
-orch.tmux_conf), and one start of Python that imports no more than this -- and, on Linux, what
-reads a client's parent (host.proc_stat) -- and reads only where a colour is kept, holds the popup
-up least.
+fewer than 256 colours (`depth`), all on the answer the shell ak started that client from holds
+in place of the one kept where one does (HOLDER): `Ctrl-b m` asks that as the key is pressed
+(orch.FLOAT, orch.tmux_conf), and one start of Python that imports no more than this -- and, on
+Linux, what reads a process's parent (host.proc_stat) -- and reads only where a colour is kept,
+holds the popup up least.
 """
 
 import os
@@ -26,9 +26,11 @@ import sys
 
 WHITE, BLACK = 0, 1     # each theme's column
 KEPT = "background"     # the file in ak's state the last answer is kept in (`terminal._keep`)
-# ... and the answer a tmux client ak starts is started with, its terminal's to the menu that
-# started it (`orch.attach`): the terminal a seat is seen from may not be the one that answered last
-ANSWER_ENV = "AGENTKIT_ANSWER"
+# ... and the shell a tmux client ak starts runs under (`orch.attach`), whose $0 is what its
+# terminal answered the menu that started it: the terminal a seat is seen from may not be the one
+# that answered last, and nothing a process starts takes on its arguments, as it does its
+# environment
+HOLDER = '"$@"; exit  # agentkit: $0 is the answer of the terminal this runs on'
 ROLES = {
     "background": ("ffffff", "000000"),
     "selection": ("dcecff", "08305d"),
@@ -102,12 +104,11 @@ def depth(term, colorterm="", no_colour=False, rgb=False):
     return 24 if colours >= 256 else 8 if colours >= 8 else 0
 
 
-def _told(pid):
-    """COLORTERM, NO_COLOR and the answer (ANSWER_ENV), by name, of the environment the process
-    `pid` was started with, where it has them.  None where it cannot be read: no pid; a process
-    gone, or ended, whose environment reads empty; another user's, which a Mac reads as its
-    arguments alone.  Linux says it in /proc; a Mac, which has none, through sysctl
-    (KERN_PROCARGS2), after the program's path and arguments."""
+def _started(pid):
+    """The words of the arguments and of the environment the process `pid` was started with; None
+    where they cannot be read: no pid, a process gone, another user's environment on Linux.  Linux
+    says them in /proc; a Mac, which has none, through sysctl (KERN_PROCARGS2), after the
+    program's path, another user's environment zeroed."""
     try:
         pid = int(pid)
         if sys.platform == "darwin":
@@ -119,16 +120,13 @@ def _told(pid):
                                         ctypes.c_size_t(0)):
                 return None
             argc, told = int.from_bytes(told.raw[:4], sys.byteorder), told.raw[4:size.value]
-            words = told.partition(b"\0")[2].lstrip(b"\0").split(b"\0")[argc:]
-        else:
-            with open(f"/proc/{pid}/environ", "rb") as environ:
-                words = environ.read().split(b"\0")
+            words = told.partition(b"\0")[2].lstrip(b"\0").split(b"\0")
+            return words[:argc], words[argc:]
+        with open(f"/proc/{pid}/cmdline", "rb") as arguments, \
+                open(f"/proc/{pid}/environ", "rb") as environ:
+            return arguments.read().split(b"\0"), environ.read().split(b"\0")
     except (TypeError, ValueError, OSError):
         return None
-    if not any(words):      # a process's environment is never empty: this one was not read
-        return None
-    return dict(word.decode(errors="replace").split("=", 1) for word in words
-                if word.startswith((b"COLORTERM=", b"NO_COLOR=", f"{ANSWER_ENV}=".encode())))
 
 
 def _parent(pid):
@@ -151,21 +149,26 @@ def _parent(pid):
 
 def client_said(pid):
     """COLORTERM, whether NO_COLOR is set, and the words of the answer its terminal gave the menu
-    that started it (ANSWER_ENV), as `said` reads them, as the process `pid`, a tmux client, was
-    started: what `depth` takes of the terminal that client is on, and that terminal's colour,
-    and nothing else of its environment is kept.  The answer is the nearest's of it and the
-    processes above it, the shell `orch.attach` starts a client from holding one out of tmux's
-    reach: what that shell starts runs on its terminal, through a wrapper of tmux's too, while a
-    client in a pane runs under a tmux server, which runs under none, and one whose shell is gone
-    under none: [].  None where the client's own cannot be read (`_told`).  A popup over a seat
+    that started it, as `said` reads them, as the process `pid`, a tmux client, was started: what
+    `depth` takes of the terminal that client is on, and that terminal's colour, and nothing else
+    of its environment is kept.  The answer is the $0 of the nearest process above it that is the
+    shell `orch.attach` starts a client from (HOLDER): what that shell starts runs on its
+    terminal, through whatever wrapper of tmux's, while a client in a pane runs under a tmux
+    server, which runs under none, and one whose shell is gone under none: [].  None where the
+    client's environment cannot be read, or reads empty, as one ended does.  A popup over a seat
     asks it, as its own environment is its tmux's, whatever started that server."""
-    told = held = _told(pid)
-    if told is None:
+    started = _started(pid)
+    if started is None or not any(started[1]):
         return None
-    while held is not None and ANSWER_ENV not in held:
+    told = dict(word.decode(errors="replace").split("=", 1) for word in started[1]
+                if word.startswith((b"COLORTERM=", b"NO_COLOR=")))
+    held = []
+    while pid and not held:
         pid = _parent(pid)
-        held = _told(pid)
-    return told.get("COLORTERM", ""), "NO_COLOR" in told, (held or {}).get(ANSWER_ENV, "").split()
+        arguments = (_started(pid) or ([], []))[0]
+        if arguments[1:3] == [b"-c", HOLDER.encode()]:
+            held = b"".join(arguments[3:4]).decode(errors="replace").split()
+    return told.get("COLORTERM", ""), "NO_COLOR" in told, held
 
 
 if __name__ == "__main__":

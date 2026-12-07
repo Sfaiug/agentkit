@@ -2601,13 +2601,12 @@ def attach(name, log=print, wait=False, session=None):
     if note:
         log(note)
     cmd = tmux_argv(socket, "attach-session", "-t", f"={name}")
-    env = tmux_env()    # $TMUX gone: from a client on another server this one nests on purpose
+    env = tmux_env()      # $TMUX gone: from a client on another server this one nests on purpose
     if terminal.ANSWER:
-        # what this terminal answered (`terminal.sense`), for Ctrl-b m on the client to paint, is
-        # held by the shell that starts it without it (`themes.client_said`): tmux copies of a
-        # client's environment into its session what a person's `update-environment` names
-        cmd = ["/bin/sh", "-c", f'unset {terminal.ANSWER_ENV}; "$@"; exit', "sh", *cmd]
-        env[terminal.ANSWER_ENV] = terminal.ANSWER
+        # what this terminal answered (`terminal.sense`), for Ctrl-b m on the client to paint, in
+        # the arguments of a shell that starts it (`themes.client_said`): tmux copies of a client's
+        # environment into its session what a person's `update-environment` names
+        cmd = ["/bin/sh", "-c", terminal.HOLDER, terminal.ANSWER, *cmd]
     seen_by_user(name, session)   # before the exec below, which never comes back here
     try:
         if wait:

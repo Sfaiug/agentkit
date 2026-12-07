@@ -138,32 +138,36 @@ class Palette(unittest.TestCase):
         # the popup's own environment is its tmux's, whatever started that server; its client's is
         # read on Linux in /proc and on a Mac in sysctl's KERN_PROCARGS2, faked: the count of
         # arguments, the program's path and padding, the arguments -- one here like a variable --
-        # the environment, then the system's own words.  The answer is held above it, by a shell
-        # started with it that starts the client without it (orch.attach), here through a wrapper
-        # that waits for it; each one's parent read on a Mac through proc_pidinfo, faked too.  The
-        # client says its pid and its wrapper's once execve has set its environment: Popen can
-        # return while /proc still shows the parent's or an empty one
+        # the environment, then the system's own words.  The answer is the $0 of the shell above
+        # it that starts a client (orch.attach), here through a wrapper started with an empty
+        # environment, whose own $0 is no answer, and found on a Mac through proc_pidinfo, faked
+        # too; an answer in an environment is none.  The client says its pid and its wrapper's
+        # once execve has set its environment: Popen can return while /proc still shows the
+        # parent's or an empty one
         holder = subprocess.Popen(
-            ["/bin/sh", "-c", f'unset {themes.ANSWER_ENV}; "$@"; exit', "sh",
-             "/bin/sh", "-c", '"$@"; exit', "sh", "/bin/sh", "-c", "echo $$ $PPID; read _"],
-            env={"NO_COLOR": "", "TERM": "xterm", themes.ANSWER_ENV: "dark 2e3440"},
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            ["/bin/sh", "-c", themes.HOLDER, "dark 2e3440",
+             "/usr/bin/env", "-i", "/bin/sh", "-c", '"$@"; exit', "light ffffff",
+             "/usr/bin/env", "NO_COLOR=", "TERM=xterm", "/bin/sh", "-c", "echo $$ $PPID; read _"],
+            env={"AGENTKIT_ANSWER": "light ffffff"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.addCleanup(holder.stdout.close)
         self.addCleanup(holder.stdin.close)
         self.addCleanup(holder.wait)
         self.addCleanup(holder.kill)
         client, wrapper = map(int, holder.stdout.readline().split())
-        arguments = [b"tmux", b"NO_COLOR=1"]
-        told = {client: [b"TERM=xterm", b"COLORTERM=24bit", b"", b"ptr_munge="],
-                wrapper: [b"TERM=xterm", b"", b"ptr_munge="],
-                holder.pid: [b"AGENTKIT_ANSWER=light ffffff", b"", b"ptr_munge="]}
+        started = {client: ([b"tmux", b"NO_COLOR=1"],
+                            [b"TERM=xterm", b"COLORTERM=24bit", b"", b"ptr_munge="]),
+                   wrapper: ([b"/bin/sh", b"-c", b'"$@"; exit', b"dark 2e3440", b"tmux"],
+                             [b"", b"ptr_munge="]),
+                   holder.pid: ([b"/bin/sh", b"-c", themes.HOLDER.encode(), b"light ffffff",
+                                 b"tmux"], [b"AGENTKIT_ANSWER=dark 2e3440", b"", b"ptr_munge="])}
         parents = {client: wrapper, wrapper: holder.pid}
 
         def sysctl(mib, length, buffer, size, *_):
-            if list(mib)[:2] != [1, 49] or mib[2] not in told or length.value != 3:
+            if list(mib)[:2] != [1, 49] or mib[2] not in started or length.value != 3:
                 return -1
+            arguments, environment = started[mib[2]]
             said = (len(arguments).to_bytes(4, sys.byteorder) + b"/usr/bin/tmux\0\0\0" +
-                    b"\0".join([*arguments, *told[mib[2]]]) + b"\0\0\0")
+                    b"\0".join([*arguments, *environment]) + b"\0\0\0")
             ctypes.memmove(buffer, said, len(said))
             size._obj.value = len(said)
             return 0
@@ -188,7 +192,7 @@ class Palette(unittest.TestCase):
         self.assertEqual(said("linux"), (("", True, ["dark", "2e3440"]), 0))
         self.assertEqual(said("darwin", {"NO_COLOR": "1"}),
                          (("24bit", False, ["light", "ffffff"]), 24))
-        told[client] = [b"\0" * 64]     # another user's, its environment and after it zeroed
+        started[client] = ([b"tmux"], [b"\0" * 64])    # another user's, its environment zeroed
         self.assertEqual(said("darwin", {"COLORTERM": "truecolor", "NO_COLOR": "1"}), (None, 0))
         holder.kill()               # ended, not yet reaped: its environment reads empty
         os.waitid(os.P_PID, holder.pid, os.WEXITED | os.WNOWAIT)

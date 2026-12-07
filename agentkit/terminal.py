@@ -20,7 +20,7 @@ from functools import lru_cache, wraps
 from itertools import groupby
 
 from . import config, guard, look, motion, reads, warm
-from .themes import (ANSWER_ENV, BLACK, KEPT, ROLES, WHITE, client_said, depth, fits, said,
+from .themes import (BLACK, HOLDER, KEPT, ROLES, WHITE, client_said, depth, fits, said,
                      theme_of, theme_of_rgb)
 
 # glyph, ASCII glyph, role of the theme, eight-colour tone, emphasis. Words remain the
@@ -56,7 +56,7 @@ KINDS = {"accent": "working", "ok": "done", "amber": "needs you", "attention": "
 _RGB = False       # the terminal takes true colour though COLORTERM does not say so (`sense`)
 THEME = None       # the theme `sense` settled on (answer, handed, or a popup's kept), else None
 _BACKGROUND = ""   # ... and that answer, "" where it gave none: what a frame up is drawn for
-ANSWER = ""        # ... its words as kept (`_keep`): what a seat opened here is started with
+ANSWER = ""        # ... its words as kept (`_keep`): what a seat opened here holds (HOLDER)
 LOOK = None        # ... each role's colour where the look reads on its background (reads.look)
 _ANSWERED = False  # the terminal answered OSC 11 at `sense`: `follow` asks it again
 _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic()
