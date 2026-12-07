@@ -188,6 +188,10 @@ def add(name):
     return ""
 
 
+# The owner, 7 Dec 2026, asked whether a joined Linux machine on their Tailscale network should
+# appear by itself while `add a machine` is open: "Leave it as it is".  Enter on the empty
+# field stays the one ask: it would save one key on Linux alone, as Tailscale names no Mac's
+# user, and would knock at every peer every few seconds for it.
 def found():
     """Each machine that ran the line (join_line) on the home's Tailscale network: of each peer
     online, on Linux, of the home's Tailscale user and no machine already (a listed one known by
