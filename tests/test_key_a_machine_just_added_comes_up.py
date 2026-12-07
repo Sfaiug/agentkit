@@ -1,11 +1,11 @@
-"""A machine just added on `c` → Machines comes up as the page does when `c` opens it; Esc or a
-refused add leaves the page as it was.  The owner, 24 Nov 2026: a new row comes up, on every list.
+"""A machine just added on `c` → Machines comes up where it lands, by itself
+(tests/test_key_a_machine_added_comes_up_by_itself.py); Esc or a refused add leaves the page as it
+was.  The owner, 24 Nov 2026: a new row comes up, on every list.
 
 Black-box: `AK_BIN` on the home, fake ssh and helpers of tests/test_key_a_machine_is_added_on_c.py
 in colour, its motion clock held through `AK_MOTION_CLOCK`.  A clock never moved once the field
-opens is enough: the draw that takes the field off is the page's first on its clock, where a page
-coming up has its rows in the background's ink, as the add that answers shows, and one drawn as it
-is has them at rest.  So Esc and a refused add pass on a page at rest and fail on one coming up.
+opens is enough: on the draw that takes the field off, a row coming up is in the background's ink,
+as the add that answers shows, and a page drawn as it is has every row at rest.
 """
 
 from pathlib import Path
@@ -82,6 +82,9 @@ class AMachineJustAddedComesUp(unittest.TestCase):
         self.when(lambda rows: len(rows) > row and all(
             cell != was for cell, was in zip(rows[row], mid[row])))
         past = settled(self.term, LIT)
+        # the rows that were there stood at rest; the new row alone came up
+        for text in ("this one", LIT):
+            self.assertEqual(first[row_of(past, text)], past[row_of(past, text)], text)
         # its resting characters throughout, half way in an ink between rest's and the background's
         self.assertEqual({plain(first[row]), plain(mid[row])}, {plain(past[row])})
         for (ink, back), (rest, _) in zip(map(inked, mid[row]), map(inked, past[row])):
