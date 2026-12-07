@@ -43,17 +43,22 @@ class OwnColour:
         tmux = cls.home.bin / "tmux"                # the client a process below what started it
         tmux.write_text(tmux.read_text().replace("\nexec ", "\n") + "exit\n")
 
-    def opened(self, background):
-        """A terminal of that background, once ak on it has opened the seat from its screen, and
-        the highlight its whole window draws there."""
+    def terminal(self, background, *args):
+        """A terminal of that background, ak on it run with `args`."""
         on = self.home.tmux("set-option", "-g", "window-style", f"bg={background}", server=SERVER)
         self.assertEqual(on.code, 0, on.err)
-        term = Terminal(self.home, size=(100, 30), env={"COLORTERM": "truecolor"})
+        term = Terminal(self.home, *args, size=(100, 30), env={"COLORTERM": "truecolor"})
         self.addCleanup(self.home.tmux, "kill-session", "-t", term.pane, server=SERVER)
         # its own from here on, whatever the next terminal is set to
         own = self.home.tmux("set-option", "-p", "-t", term.pane, "window-style",
                              f"bg={background}", server=SERVER)
         self.assertEqual(own.code, 0, own.err)
+        return term
+
+    def opened(self, background):
+        """A terminal of that background, once ak on it has opened the seat from its screen, and
+        the highlight its whole window draws there."""
+        term = self.terminal(background)
         whole = highlight(settled(term, "esc leave", bound=60))
         term.keys("Enter")                  # its highlighted row, the seat
         term.wait("Ctrl-b m", 60)           # the seat's bar is up: it has the keys

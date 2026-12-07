@@ -2,13 +2,13 @@
 
 The owner (24 Nov 2026), of ak in the whole window and opened inside a session: "the colors are
 different here and there. This should not be ... they should take the color from the same code."
-A tmux before 3.3 (`orch.FLOATS`) has no `display-popup -e`, so `Ctrl-b m` reads the colour kept
-as the key is pressed and hands it to the menu in the plain popup, leaving tmux's and the
-session's environment untouched: on a terminal whose own background is Nord's #2e3440, no cell
-of the popup is on #000000 or #08305d, and its highlighted row is on the background the whole
-window's highlight takes there; where nothing is kept, or the look does not read on it, the popup
-paints in its theme.  Black-box on `AK_BIN` through tests/fixtures/akterm.py, tmux answering
-`tmux 3.2a` to `-V`.
+A tmux before 3.3 (`orch.FLOATS`) has no `display-popup -e`, so `Ctrl-b m` on a seat opened from
+a terminal that answers no colour reads the colour kept as the key is pressed and hands it to the
+menu in the plain popup, leaving tmux's and the session's environment untouched: kept from a
+terminal whose own background is Nord's #2e3440, no cell of the popup is on #000000 or #08305d,
+and its highlighted row is on the background the whole window's highlight takes there; where
+nothing is kept, or the look does not read on it, the popup paints in its theme.  Black-box on
+`AK_BIN` through tests/fixtures/akterm.py, tmux answering `tmux 3.2a` to `-V`.
 """
 
 import sys
@@ -44,14 +44,17 @@ class OlderTmuxKeptColour(OlderTmux, unittest.TestCase):
         super().setUpClass()
         Terminal(cls.home, "--help").exit_code()    # its tmux keeps a background only while up
 
-    def on(self, background):
-        done = self.home.tmux("set-option", "-g", "window-style", f"bg=#{background}",
-                              server=SERVER)
+    def on(self, style):
+        done = self.home.tmux("set-option", "-g", "window-style", style, server=SERVER)
         self.assertEqual(done.code, 0, done.err)
+
+    def seat(self, **env):
+        self.on("default")      # a terminal that answers no colour: its seat's client holds none
+        return super().seat(**env)
 
     def menu(self, background):
         """What a whole-window menu on `background`, which it keeps, draws in; then close it."""
-        self.on(background)
+        self.on(f"bg=#{background}")
         term = self.open(COLORTERM="truecolor")
         shown = drawn(settled(term, "esc leave", bound=60))
         self.home.tmux("kill-session", "-t", term.pane, server=SERVER)

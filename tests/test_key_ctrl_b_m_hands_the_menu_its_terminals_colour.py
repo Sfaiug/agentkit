@@ -14,9 +14,11 @@ were, and so is the form an older binding asks themes.py in, which hands no colo
 kept (tests/test_key_the_menu_over_a_seat_takes_its_terminals_answer.py).
 
 Black-box, through tests/fixtures/akterm.py: a seat ak opens, a fake `claude` in it, attached in
-a person's terminal of 24-bit colour, whose background a test sets, and the menu in its own
-window on another; each cell judged by how it looks (tests/fixtures/aklooks.py).  It compares the
-colours, not the screens cell for cell: they differ in size.  The tests run in their order.
+a person's terminal of 24-bit colour, whose background a test sets once it has attached, so the
+client holds no answer of its own (tests/test_key_ctrl_b_m_takes_its_own_terminals_colour.py),
+and the menu in its own window on another; each cell judged by how it looks
+(tests/fixtures/aklooks.py).  It compares the colours, not the screens cell for cell: they differ
+in size.  The tests run in their order.
 """
 
 import fcntl
@@ -80,9 +82,9 @@ class CtrlBMHandsTheMenuItsTerminalsColour(unittest.TestCase):
         Terminal(home, "--help").exit_code()    # its tmux keeps a background only while it is up
 
     def open(self, *args, background, env=None):
-        """`args` run on a true-colour terminal of that background."""
-        done = self.home.tmux("set-option", "-g", "window-style", f"bg=#{background}",
-                              server=SERVER)
+        """`args` run on a true-colour terminal of that background, or answering none."""
+        style = ["window-style", f"bg=#{background}"] if background else ["-u", "window-style"]
+        done = self.home.tmux("set-option", "-g", *style, server=SERVER)
         self.assertEqual(done.code, 0, done.err)
         term = Terminal(self.home, *args, size=(100, 30),
                         env={"COLORTERM": "truecolor", **(env or {})})
@@ -96,10 +98,18 @@ class CtrlBMHandsTheMenuItsTerminalsColour(unittest.TestCase):
         self.home.tmux("kill-session", "-t", menu.pane, server=SERVER)
         return shown
 
+    def seat(self, background=DARK):
+        """The seat seen from a terminal of that background, which answered none as it attached."""
+        seat = self.open("orch", "acme", background=None)
+        seat.wait("Ctrl-b m", 60)               # its bar is up: the seat has the keys
+        done = self.home.tmux("set-option", "-p", "-t", seat.pane, "window-style",
+                              f"bg=#{background}", server=SERVER)
+        self.assertEqual(done.code, 0, done.err)
+        return seat
+
     def up(self, background=DARK):
         """Ctrl-b m's popup over the seat, seen from a terminal of that background."""
-        seat = self.open("orch", "acme", background=background)
-        seat.wait("Ctrl-b m", 60)               # its bar is up: the seat has the keys
+        seat = self.seat(background)
         seat.keys("C-b", "m")
         return seat
 
@@ -194,8 +204,7 @@ class CtrlBMHandsTheMenuItsTerminalsColour(unittest.TestCase):
 
     def test_f_a_theme_kept_between_framing_and_sense_never_splits_frame_and_interior(self):
         forget(self.home)
-        seat = self.open("orch", "acme", background=DARK)
-        seat.wait("Ctrl-b m", 60)
+        seat = self.seat()
         lock = (self.home.path / ".agentkit/state/watch.lock").open("a")
         self.addCleanup(lock.close)
         fcntl.flock(lock, fcntl.LOCK_EX)

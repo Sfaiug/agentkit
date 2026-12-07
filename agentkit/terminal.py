@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 from collections import namedtuple
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import lru_cache, wraps
 from itertools import groupby
 
@@ -59,7 +59,7 @@ _BACKGROUND = ""   # ... and that answer, "" where it gave none: what a frame up
 ANSWER = ""        # ... its words as kept (`_keep`): what a seat opened here holds (HOLDER)
 LOOK = None        # ... each role's colour where the look reads on its background (reads.look)
 _ANSWERED = False  # the terminal answered OSC 11 at `sense`: `follow` asks it again
-_ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic()
+_ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic(); 0, never
 _NOTED = None      # the OSC 11 colour last read to its end (`_sequence`), for `follow`
 PAD_ENV = "AGENTKIT_PADDING"   # the cells a popup asks to be left blank inside its border
 TERM_ENV = "AGENTKIT_TERM"   # ... and the name of the terminal its tmux client is on
@@ -1194,7 +1194,7 @@ def sense():
     (`hand_on`) too.  With neither handed value nor answer, a popup keeps the theme `kept` gave at
     start, so a theme kept meanwhile never turns its interior against its border.
     """
-    global _RGB, THEME, _BACKGROUND, ANSWER, LOOK, _KEYED, _ANSWERED, _ASKED_AT, _NOTED
+    global _RGB, THEME, _BACKGROUND, ANSWER, LOOK, _ANSWERED, _NOTED
     features = "" if client_term() else os.environ.get(FEATURES_ENV)
     if features is None and os.environ.get("TMUX"):
         try:
@@ -1205,6 +1205,29 @@ def sense():
         except (OSError, subprocess.SubprocessError):
             pass
     _RGB = bool({"RGB", "Tc"} & set((features or "").strip().split(",")))
+    heard = _ask()
+    _BACKGROUND = heard.decode(errors="replace")
+    THEME = LOOK = None
+    _ANSWERED, _NOTED, ANSWER = False, None, ""
+    if weighed := _weigh(heard):
+        THEME, rgb, LOOK = weighed
+        _ANSWERED = True
+        _keep(THEME, rgb)
+    if _POPUP:
+        handed = os.environ.get(BACKGROUND_ENV, "")
+        if theme_of_rgb(handed) is not None:
+            _BACKGROUND, THEME = handed, theme_of_rgb(handed)
+            LOOK = reads.look(handed, THEME)
+        elif handed in ("light", "dark"):
+            _BACKGROUND, THEME, LOOK = handed, fits([handed]), None
+        elif THEME is None:
+            THEME = kept()
+    _last_frame()
+
+
+def _ask():
+    """The terminal's answer to OSC 11, its body, b"" where it gave none, asked as `sense` says."""
+    global _KEYED, _ASKED_AT
     fd = sys.stdin.fileno()
     _ASKED_AT = time.monotonic()
     os.write(sys.stdout.fileno(), _OSC11 + b"\033[c")
@@ -1220,23 +1243,18 @@ def sense():
     found = _ANSWER.search(heard)
     rest = heard[:found.start()] + heard[found.end():] if found else heard
     _KEYED = _ATTRIBUTES.sub(b"", rest, count=1) + _KEYED
-    _BACKGROUND = found.group(1).decode(errors="replace") if found else ""
-    THEME = LOOK = None
-    _ANSWERED, _NOTED, ANSWER = False, None, ""
-    if found and (weighed := _weigh(found.group(1))):
-        THEME, rgb, LOOK = weighed
-        _ANSWERED = True
-        _keep(THEME, rgb)
-    if _POPUP:
-        handed = os.environ.get(BACKGROUND_ENV, "")
-        if theme_of_rgb(handed) is not None:
-            _BACKGROUND, THEME = handed, theme_of_rgb(handed)
-            LOOK = reads.look(handed, THEME)
-        elif handed in ("light", "dark"):
-            _BACKGROUND, THEME, LOOK = handed, fits([handed]), None
-        elif THEME is None:
-            THEME = kept()
-    _last_frame()
+    return found.group(1) if found else b""
+
+
+def answer():
+    """What this terminal answers, in the words a menu keeps (ANSWER): asked here as a menu asks
+    at its start (`sense`), on its keys alone and the screen left as it is, where nothing in this
+    process has asked it yet, and kept nowhere, as what cannot ask takes what a menu kept."""
+    if _ASKED_AT:
+        return ANSWER
+    with closing(Keyboard(screen=False)) as keyboard:
+        weighed = keyboard.take() and _weigh(_ask())
+    return _words(*weighed[:2]) if weighed else ""
 
 
 def follow(ask=False):
@@ -1286,7 +1304,7 @@ def _keep(theme, rgb):
     a seat opened from here and in a file for any other.  Moved in whole from a file of its own,
     so menus keeping theirs at once each leave a whole one."""
     global ANSWER
-    ANSWER = f"{'light' if theme == WHITE else 'dark'} {rgb}"
+    ANSWER = _words(theme, rgb)
     part = None
     try:
         for place in (os.path.dirname(config.STATE), config.STATE):   # owner-only: ensure_dirs
@@ -1301,6 +1319,11 @@ def _keep(theme, rgb):
                 os.unlink(part)
             except OSError:
                 pass
+
+
+def _words(theme, rgb):
+    """An answer as kept (`_keep`), `light ffffff`: the word of the `theme` it fits, its colour."""
+    return f"{'light' if theme == WHITE else 'dark'} {rgb}"
 
 
 def _byte(fd, wait=None):

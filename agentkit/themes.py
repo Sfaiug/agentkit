@@ -27,8 +27,8 @@ import sys
 WHITE, BLACK = 0, 1     # each theme's column
 KEPT = "background"     # the file in ak's state the last answer is kept in (`terminal._keep`)
 # ... and the shell a tmux client ak starts runs under (`orch.attach`), whose $0 is what its
-# terminal answered the menu that started it: the terminal a seat is seen from may not be the one
-# that answered last, and nothing a process starts takes on its arguments, as it does its
+# terminal answered as it was started (`terminal.answer`): the terminal a seat is seen from may not
+# be the one that answered last, and nothing a process starts takes on its arguments, as it does its
 # environment
 HOLDER = '"$@"; exit  # agentkit: $0 is the answer of the terminal this runs on'
 ROLES = {
@@ -148,8 +148,8 @@ def _parent(pid):
 
 
 def client_said(pid):
-    """COLORTERM, whether NO_COLOR is set, and the words of the answer its terminal gave the menu
-    that started it, as `said` reads them, as the process `pid`, a tmux client, was started: what
+    """COLORTERM, whether NO_COLOR is set, and the words of the answer its terminal gave as it was
+    started, as `said` reads them, as the process `pid`, a tmux client, was started: what
     `depth` takes of the terminal that client is on, and that terminal's colour, and nothing else
     of its environment is kept.  The answer is the $0 of the nearest process above it that is the
     shell `orch.attach` starts a client from (HOLDER): what that shell starts runs on its
