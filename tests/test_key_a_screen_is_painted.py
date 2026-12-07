@@ -32,8 +32,8 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
 DARK, LIGHT, GREY = "#203040", "#e8e4d8", "#808080"     # terminals' own, neither theme's
-# the white theme's background, text and selection
-WHITE = ("ffffff", "181c22", "dcecff")
+# a theme's background, text and selection
+BLACK, WHITE = ("000000", "e2e8ef", "08305d"), ("ffffff", "181c22", "dcecff")
 # ... and on DARK and LIGHT, where the look reads: on none, and the highlight the rule gives
 ON_DARK, ON_LIGHT = (None, "e2e8ef", "234366"), (None, "181c22", "c6d2d8")
 SIZE = (100, 30)
