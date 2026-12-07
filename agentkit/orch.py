@@ -2218,7 +2218,7 @@ def server_conf():
                   '-s fg=terminal,bg=terminal')
         roles = shlex.join([*themes, "frame"]) + ' "$t" "$i"'
         handed = (f'-e "{terminal.TERM_ENV}=$t" -e "{terminal.PID_ENV}=$i" -e "{CLIENT_ENV}=$c" '
-                  f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}} -e "{POPUP_SWAP_ENV}=$w"')
+                  f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}} -e "{POPUP_SWAP_ENV}=$w"')  # opts cold fallback into warm.cold's release fork
         swap = shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "popup_swap.py")])
         small, large = (
             "run-shell -b " + tmux_word("p='#{pane_id}' c='#{client_name}' "

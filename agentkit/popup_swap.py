@@ -1,8 +1,8 @@
 """Controller for `Ctrl-b m` floating popup swaps (`orch.FLOAT`).
 
 Hides the swap loop, session `mouse` refcounting/lock (`ak-mouse<S>`), tmux quoting (`tmux_word`,
-`tmux_literal`), and linked-session client-switch retry so a normal open spawns nothing extra.
-Runs bare under `python3 -S -I`.
+`tmux_literal`), and linked-session client-switch retry so a popup that does not swap spawns no
+controller and makes no extra tmux calls.  Runs bare under `python3 -S -I`.
 """
 
 import os, secrets, stat, subprocess, sys
@@ -54,7 +54,7 @@ def _mouse(tmux, session, client=None):
 
 
 def _unlink(path):
-    try: stat.S_ISREG(os.lstat(path).st_mode) and os.unlink(path)
+    try: os.unlink(path)
     except OSError: pass
 
 
@@ -67,7 +67,7 @@ def _read_request(path):
     _unlink(path)
     mode, sep, rest = data.partition("\n")
     sock = rest.partition("\n")[0]
-    return (mode, sock) if sep and mode and sock else None
+    return (mode, sock) if sep and mode and sock and "\x00" not in mode and "\x00" not in sock else None
 
 
 def _open_plain(tmux, pane, client, swap_file, sock, reattach_cmd, held):
@@ -76,36 +76,35 @@ def _open_plain(tmux, pane, client, swap_file, sock, reattach_cmd, held):
     pat = "".join("\\" + c if c in "\\*?[]" else c for c in client).replace("#", "##").replace(",", "#,").replace("}", "#}")
     cond = f"#{{m:*#,{pat}#,*,#,#{{session_attached_list}}#,}}"
     for _ in range(RETRY_LIMIT):
-        if not (target := _client_session(tmux, client)): return held, False
-        if held != target:
-            if held is not None: _mouse(tmux, held); held = None
+        if not (target := _client_session(tmux, client)): return False
+        if held[0] != target:
+            if held[0] is not None: _mouse(tmux, held[0]); held[0] = None
             if (got := _mouse(tmux, target, client)) is None: continue
-            if not got: return None, False
-            held = target
+            if not got: return False
+            held[0] = target
         nonce = f"ak-swap-{secrets.token_hex(8)}"
-        if nonce in _run(tmux, "if-shell", "-F", "-t", held, cond, popup, f"display-message -p {nonce}").stdout.splitlines():
-            _mouse(tmux, held); held = None; continue
-        return held, True
-    return held, False
+        if nonce in _run(tmux, "if-shell", "-F", "-t", held[0], cond, popup, f"display-message -p {nonce}").stdout.splitlines():
+            _mouse(tmux, held[0]); held[0] = None; continue
+        return True
+    return False
 
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if len(args) < 6 or args[5] != "--": return 1
-    tmux, pane, client, swap_file, reattach_cmd, flags, held = *args[:5], args[6:], None
+    tmux, pane, client, swap_file, reattach_cmd, flags, held = *args[:5], args[6:], [None]
     try:
         while req := _read_request(swap_file):
             mode, sock = req
             if mode == "plain":
-                held, ok = _open_plain(tmux, pane, client, swap_file, sock, reattach_cmd, held)
-                if not ok: break
+                if not _open_plain(tmux, pane, client, swap_file, sock, reattach_cmd, held): break
             elif mode == "menu":
-                if held is not None: _mouse(tmux, held); held = None
+                if held[0] is not None: _mouse(tmux, held[0]); held[0] = None
                 _run(tmux, "display-popup", *(tmux_literal(w) for w in (*flags, "-c", client, "-t", pane, "-e", f"{REATTACH_ENV}={sock}", reattach_cmd)))
             else: break
     finally:
         _unlink(swap_file)
-        if held is not None: _mouse(tmux, held)
+        if held[0] is not None: _mouse(tmux, held[0])
     return 0
 
 if __name__ == "__main__": raise SystemExit(main())

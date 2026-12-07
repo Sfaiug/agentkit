@@ -109,9 +109,10 @@ class PopupFloatSwap(unittest.TestCase):
         conn.sendall(b"R" + tgt.pid.to_bytes(4, "big")); self.assertEqual(warm._exactly(conn, 1), b"G"); conn.sendall(b"\x00"); conn.close(); self.assertEqual(job.wait(15), 0)
         # incomplete/unknown/symlink requests + crash/kill mid-plain + explicit prior mouse
         linked = self.root / "keep.txt"; linked.write_text("plain\n/tmp/x.sock\n")
-        for i, step in enumerate([{"write": "plain\n"}, {"write": "bogus\n/tmp/x.sock\n"}, {"symlink": str(linked)}]):
+        for i, step in enumerate([{"write": "plain\n"}, {"write": "bogus\n/tmp/x.sock\n"}, {"write": "plain\n/tmp/x\x00.sock\n"}, {"symlink": str(linked)}]):
             job, d = self.start(client, cpid, [step, {}], sub=f"bad-{i}")
-            self.assertEqual((job.wait(15), (d / "saw-1.json").exists(), linked.exists()), (0, False, True))
+            self.assertEqual((job.wait(15), (d / "saw-1.json").exists(), os.path.lexists(self.wait_saw(d, 0)["swap"]), linked.read_text(), self.opt(self.sid, "mouse"), self.opt(self.sid, "@ak_mouse_off")),
+                             (0, False, False, "plain\n/tmp/x.sock\n", "", ""))
         for prior in ("on", "off"):
             self.run_tmux("set-option", "-t", self.sid, "mouse", prior)
             job, d = self.start(client, cpid, [{"write": "plain\n/tmp/x.sock\n"}, {"crash": 70} if prior == "on" else {"wait": str(self.root / f"g-{prior}")}], sub=f"e-{prior}")
