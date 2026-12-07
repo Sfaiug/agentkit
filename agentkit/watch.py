@@ -1538,6 +1538,12 @@ def seat_model(cfg, name):
 def _pane(session):
     """The tmux target a seat is read at and typed into: the pane a pass or step on it is bound
     to (`pinned`, `drafts_back`), or `=name:` -- that session exactly, and its current pane."""
+    # So a look bound to no pane reads whichever window is selected.  A turn's own look is one
+    # (`hook_look`'s `announce_state`): with a window the owner opened by hand in the seat's
+    # session left selected, an answered turn's seat still read `working` in 3 of 3 runs, until
+    # a tick, whose pass binds the seat to its harness's pane (`_harness_session`), read it
+    # `idle` (measured 7 Dec 2026).  The owner, 7 Dec 2026, asked whether to leave a seat with
+    # such a window as it is: "Leave it".
     return session.get("pane") or f"={session['name']}:"
 
 
