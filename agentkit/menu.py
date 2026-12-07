@@ -946,13 +946,14 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
     and its answer unused; any other key is let go, and the pointer draws it again.
     With `back=False`, the wait cannot be left: no key line is drawn, Ctrl+C, Ctrl+\\, Esc, a
     click and every other key are let go (including any already queued when it ends), and at
-    the end of input it draws no more and still waits for the answer.
+    the end of input it draws no more and still waits for the answer.  One had within `after`
+    was no wait: what was typed meanwhile is the screen's, as a save's next key.
     """
     with _uninterruptible() if not back else nullcontext():
         fetch = work if isinstance(work, Fetch) else Fetch(work)
         fetch.join(after)
-        given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
-                 and keyboard.take())
+        waits = fetch.is_alive()
+        given = waits and not terminal.taken() and keyboard is not None and keyboard.take()
         keys = keys if back else ""
         eof = False
         try:
@@ -981,7 +982,7 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
                         key = moving(clock, timeout=TICK, going=fetch.is_alive)
                 return fetch.answer()
         finally:
-            if not back and terminal.taken():
+            if not back and waits and terminal.taken():
                 terminal.drop_keys()
             if given:
                 keyboard.give()
