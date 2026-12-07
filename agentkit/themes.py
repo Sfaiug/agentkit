@@ -153,16 +153,19 @@ def client_said(pid):
     """COLORTERM, whether NO_COLOR is set, and the words of the answer its terminal gave the menu
     that started it (ANSWER_ENV), as `said` reads them, as the process `pid`, a tmux client, was
     started: what `depth` takes of the terminal that client is on, and that terminal's colour,
-    and nothing else of its environment is kept.  The answer is its parent's alone, the shell
-    `orch.attach` starts it from, which holds it out of tmux's reach: [] for any other client,
-    and for one whose shell is gone.  None where the client's own cannot be read (`_told`).  A
-    popup over a seat asks it, as its own environment is its tmux's, whatever started that
-    server."""
-    told = _told(pid)
+    and nothing else of its environment is kept.  The answer is the nearest's of it and the
+    processes above it, the shell `orch.attach` starts a client from holding one out of tmux's
+    reach: what that shell starts runs on its terminal, through a wrapper of tmux's too, while a
+    client in a pane runs under a tmux server, which runs under none, and one whose shell is gone
+    under none: [].  None where the client's own cannot be read (`_told`).  A popup over a seat
+    asks it, as its own environment is its tmux's, whatever started that server."""
+    told = held = _told(pid)
     if told is None:
         return None
-    held = _told(_parent(pid)) or {}
-    return told.get("COLORTERM", ""), "NO_COLOR" in told, held.get(ANSWER_ENV, "").split()
+    while held is not None and ANSWER_ENV not in held:
+        pid = _parent(pid)
+        held = _told(pid)
+    return told.get("COLORTERM", ""), "NO_COLOR" in told, (held or {}).get(ANSWER_ENV, "").split()
 
 
 if __name__ == "__main__":

@@ -138,23 +138,26 @@ class Palette(unittest.TestCase):
         # the popup's own environment is its tmux's, whatever started that server; its client's is
         # read on Linux in /proc and on a Mac in sysctl's KERN_PROCARGS2, faked: the count of
         # arguments, the program's path and padding, the arguments -- one here like a variable --
-        # the environment, then the system's own words.  The answer is its parent's, a shell
-        # started with it that starts the client without it (orch.attach), found on a Mac through
-        # proc_pidinfo, faked too.  The client says its pid once execve has set its environment:
-        # Popen can return while /proc still shows the parent's or an empty one
+        # the environment, then the system's own words.  The answer is held above it, by a shell
+        # started with it that starts the client without it (orch.attach), here through a wrapper
+        # that waits for it; each one's parent read on a Mac through proc_pidinfo, faked too.  The
+        # client says its pid and its wrapper's once execve has set its environment: Popen can
+        # return while /proc still shows the parent's or an empty one
         holder = subprocess.Popen(
-            ["/bin/sh", "-c", f"unset {themes.ANSWER_ENV}; /bin/sh -c 'echo $$; read _'; exit"],
+            ["/bin/sh", "-c", f'unset {themes.ANSWER_ENV}; "$@"; exit', "sh",
+             "/bin/sh", "-c", '"$@"; exit', "sh", "/bin/sh", "-c", "echo $$ $PPID; read _"],
             env={"NO_COLOR": "", "TERM": "xterm", themes.ANSWER_ENV: "dark 2e3440"},
             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.addCleanup(holder.stdout.close)
         self.addCleanup(holder.stdin.close)
         self.addCleanup(holder.wait)
         self.addCleanup(holder.kill)
-        client = int(holder.stdout.readline())
+        client, wrapper = map(int, holder.stdout.readline().split())
         arguments = [b"tmux", b"NO_COLOR=1"]
-        told = {client: [b"TERM=xterm", b"COLORTERM=24bit", b"AGENTKIT_ANSWER=dark 203040", b"",
-                         b"ptr_munge="],
+        told = {client: [b"TERM=xterm", b"COLORTERM=24bit", b"", b"ptr_munge="],
+                wrapper: [b"TERM=xterm", b"", b"ptr_munge="],
                 holder.pid: [b"AGENTKIT_ANSWER=light ffffff", b"", b"ptr_munge="]}
+        parents = {client: wrapper, wrapper: holder.pid}
 
         def sysctl(mib, length, buffer, size, *_):
             if list(mib)[:2] != [1, 49] or mib[2] not in told or length.value != 3:
@@ -166,9 +169,9 @@ class Palette(unittest.TestCase):
             return 0
 
         def proc_pidinfo(pid, flavor, arg, buffer, size):
-            if (pid, flavor, size) != (client, 3, 136):     # PROC_PIDTBSDINFO
+            if pid not in parents or (flavor, size) != (3, 136):     # PROC_PIDTBSDINFO
                 return 0
-            ctypes.memmove(buffer, bytes(16) + holder.pid.to_bytes(4, sys.byteorder), 20)
+            ctypes.memmove(buffer, bytes(16) + parents[pid].to_bytes(4, sys.byteorder), 20)
             return 136
 
         def said(platform, own=None):
@@ -185,14 +188,12 @@ class Palette(unittest.TestCase):
         self.assertEqual(said("linux"), (("", True, ["dark", "2e3440"]), 0))
         self.assertEqual(said("darwin", {"NO_COLOR": "1"}),
                          (("24bit", False, ["light", "ffffff"]), 24))
-        # a process started with it itself takes none: a client any tmux passes it to too
-        self.assertEqual(themes.client_said(holder.pid), ("", True, []))
         told[client] = [b"\0" * 64]     # another user's, its environment and after it zeroed
         self.assertEqual(said("darwin", {"COLORTERM": "truecolor", "NO_COLOR": "1"}), (None, 0))
         holder.kill()               # ended, not yet reaped: its environment reads empty
         os.waitid(os.P_PID, holder.pid, os.WEXITED | os.WNOWAIT)
         self.assertIsNone(themes.client_said(holder.pid))
-        # its answer gone with the shell that held it: what is kept, as for any other client
+        # its answer gone with the shell that held it, the wrapper left under none: what is kept
         self.assertEqual(themes.client_said(client), ("", True, []))
         holder.wait()
         self.assertIsNone(themes.client_said(holder.pid))       # gone: the popup's own, as before
