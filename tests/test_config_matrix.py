@@ -202,8 +202,14 @@ class Screen:
                                   for number, line in enumerate(raw)
                                   for found in [SELECTED.search(line)] if found), None)
                 if lines and lines[0].startswith("agentkit ·"):    # a narrow one sheds `config`
-                    # a non-leavable wait (`saving`, `switching`, `restarting`) draws no key line
-                    return lines if lines[-1] and (where is None or where(lines)) else None
+                    # a non-leavable wait (`_wait_job`) draws its job in the header and no key line
+                    title = lines[0].rsplit(None, 1)[0].rsplit(" · ", 1)[-1]
+                    if not lines[-1] and any(
+                            title == job or len(title) > 1 and title.endswith("…")
+                            and job.startswith(title[:-1])
+                            for job in ("saving", "switching", "restarting")):
+                        return None
+                    return lines if where is None or where(lines) else None
             return None
         return self.until(ready, "the config screen")
 
