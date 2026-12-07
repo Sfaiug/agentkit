@@ -6196,8 +6196,10 @@ def config_page(name, page, move=True, ask=None):
             keys = terminal.keys("esc back", enter="save", move=False)
 
             def draw(lines):          # the page of matrix_key's height that holds the lines
+                nonlocal rows, here   # rows drawn behind the field are already up at rest
                 rows, note = page()
                 at = who(rows).index(field_row)
+                here = ("row", at)
                 body, places = page_body([(("row", number), shown(label), value)
                                           for number, (label, value, *_) in enumerate(rows)])
                 # under the row's last line, a value that wrapped included
