@@ -1194,7 +1194,7 @@ def sense():
     (`hand_on`) too.  With neither handed value nor answer, a popup keeps the theme `kept` gave at
     start, so a theme kept meanwhile never turns its interior against its border.
     """
-    global _RGB, THEME, _BACKGROUND, ANSWER, LOOK, _KEYED, _ANSWERED, _ASKED_AT, _NOTED
+    global _RGB, THEME, _BACKGROUND, ANSWER, LOOK, _ANSWERED, _NOTED
     features = "" if client_term() else os.environ.get(FEATURES_ENV)
     if features is None and os.environ.get("TMUX"):
         try:
@@ -1205,25 +1205,11 @@ def sense():
         except (OSError, subprocess.SubprocessError):
             pass
     _RGB = bool({"RGB", "Tc"} & set((features or "").strip().split(",")))
-    fd = sys.stdin.fileno()
-    _ASKED_AT = time.monotonic()
-    os.write(sys.stdout.fileno(), _OSC11 + b"\033[c")
-    heard, until = b"", time.monotonic() + 1     # a busy host takes most of one to pass it on
-    while not _ATTRIBUTES.search(heard):
-        left = until - time.monotonic()
-        if left <= 0 or not select.select([fd], [], [], left)[0]:
-            break
-        byte = os.read(fd, 1)
-        if not byte:
-            break
-        heard += byte
-    found = _ANSWER.search(heard)
-    rest = heard[:found.start()] + heard[found.end():] if found else heard
-    _KEYED = _ATTRIBUTES.sub(b"", rest, count=1) + _KEYED
-    _BACKGROUND = found.group(1).decode(errors="replace") if found else ""
+    heard = _ask()
+    _BACKGROUND = heard.decode(errors="replace")
     THEME = LOOK = None
     _ANSWERED, _NOTED, ANSWER = False, None, ""
-    if found and (weighed := _weigh(found.group(1))):
+    if weighed := _weigh(heard):
         THEME, rgb, LOOK = weighed
         _ANSWERED = True
         _keep(THEME, rgb)
@@ -1239,15 +1225,36 @@ def sense():
     _last_frame()
 
 
+def _ask():
+    """The terminal's answer to OSC 11, its body, b"" where it gave none, asked as `sense` says."""
+    global _KEYED, _ASKED_AT
+    fd = sys.stdin.fileno()
+    _ASKED_AT = time.monotonic()
+    os.write(sys.stdout.fileno(), _OSC11 + b"\033[c")
+    heard, until = b"", time.monotonic() + 1     # a busy host takes most of one to pass it on
+    while not _ATTRIBUTES.search(heard):
+        left = until - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            break
+        byte = os.read(fd, 1)
+        if not byte:
+            break
+        heard += byte
+    found = _ANSWER.search(heard)
+    rest = heard[:found.start()] + heard[found.end():] if found else heard
+    _KEYED = _ATTRIBUTES.sub(b"", rest, count=1) + _KEYED
+    return found.group(1) if found else b""
+
+
 def answer():
-    """What this terminal answered, its words as kept (ANSWER): asked here as a menu asks at its
-    start (`sense`), on its keys alone and the screen left as it is, where nothing in this process
-    has asked it yet."""
-    if not _ASKED_AT:
-        with closing(Keyboard(screen=False)) as keyboard:
-            if keyboard.take():
-                sense()
-    return ANSWER
+    """What this terminal answers, in the words a menu keeps (ANSWER): asked here as a menu asks
+    at its start (`sense`), on its keys alone and the screen left as it is, where nothing in this
+    process has asked it yet, and kept nowhere, as what cannot ask takes what a menu kept."""
+    if _ASKED_AT:
+        return ANSWER
+    with closing(Keyboard(screen=False)) as keyboard:
+        weighed = keyboard.take() and _weigh(_ask())
+    return _words(*weighed[:2]) if weighed else ""
 
 
 def follow(ask=False):
@@ -1297,7 +1304,7 @@ def _keep(theme, rgb):
     a seat opened from here and in a file for any other.  Moved in whole from a file of its own,
     so menus keeping theirs at once each leave a whole one."""
     global ANSWER
-    ANSWER = f"{'light' if theme == WHITE else 'dark'} {rgb}"
+    ANSWER = _words(theme, rgb)
     part = None
     try:
         for place in (os.path.dirname(config.STATE), config.STATE):   # owner-only: ensure_dirs
@@ -1312,6 +1319,11 @@ def _keep(theme, rgb):
                 os.unlink(part)
             except OSError:
                 pass
+
+
+def _words(theme, rgb):
+    """An answer as kept (`_keep`), `light ffffff`: the word of the `theme` it fits, its colour."""
+    return f"{'light' if theme == WHITE else 'dark'} {rgb}"
 
 
 def _byte(fd, wait=None):
