@@ -63,6 +63,8 @@ class CountMovesTheRule(unittest.TestCase):
                                      "ignore-size", "-t", self.menu.pane], env=self.home.env,
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.addCleanup(self.tap.communicate)       # its input ended, it leaves
+        while not self.told().startswith(b"%end "):    # attached: told every byte from here on
+            pass
         self.written = b""
         self.menu.wait(NAME)
         held = self.home.path / ".agentkit" / "runs" / "20260101-0000-held"
@@ -96,7 +98,7 @@ class CountMovesTheRule(unittest.TestCase):
         while True:
             self.tap.stdin.write(f"capture-pane -p -e -t {self.menu.pane}\n".encode())
             self.tap.stdin.flush()
-            while not (line := self.told()).startswith(b"%begin ") or not line.endswith(b" 1\n"):
+            while not (line := self.told()).startswith(b"%begin "):
                 if line.startswith(b"%output "):      # each byte under a space or `\` in octal
                     self.written += re.sub(rb"\\(\d{3})", lambda code: bytes([int(code[1], 8)]),
                                            line.split(b" ", 2)[2][:-1])
