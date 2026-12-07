@@ -28,6 +28,7 @@ from test_key_a_seat_gone_fades_out_on_the_ak_screen import CSI, UPDATE
 added = machines.added
 FIRST = added.ANSWERING[0]
 SECOND, SECOND_LABEL = added.ANSWERING[1], "acme-mini"
+WAIT_MARKS = set(" \t\r\n─-▖▘▝▗|/\\")   # glyphs a wait's spinner or gliding rule writes alone
 
 
 def timeless(screen):
@@ -85,14 +86,16 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
         return found[-1] if found else None
 
     def first_back(self, since):
-        """Bytes written up to the end of the first synchronized update after `since` that returns
-        to the Machines page (never requiring the add row to be highlighted, and skipping any wait
-        screen), or None before then."""
+        """Bytes written up to the end of the first synchronized update after `since` that is not
+        the open field or a wait screen (`asking` / `saving config` or its spinner/rule frame), or
+        None before then."""
         text = self.raw.read_bytes().decode("utf-8", "surrogateescape")
         for update in UPDATE.finditer(text, since):
             shown = CSI.sub("", update[1])
-            if added.ADD in shown or (SECOND_LABEL in shown and "asking " not in shown):
-                return text[:update.end()].encode("utf-8", "surrogateescape")
+            if (any(wait in shown for wait in ("asking ", "saving config", "⏎ save"))
+                    or set(shown) <= WAIT_MARKS):
+                continue
+            return text[:update.end()].encode("utf-8", "surrogateescape")
         return None
 
     def replay(self, data):
