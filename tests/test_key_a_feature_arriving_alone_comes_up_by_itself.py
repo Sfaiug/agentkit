@@ -60,6 +60,9 @@ class AFeatureArrivingAloneComesUpByItself(list_comes_up.ComesUp, unittest.TestC
         hold = self.home.write("acme-features/hold", "")
         self.addCleanup(hold.unlink, missing_ok=True)
         self.term.keys("Space")             # Dark mode on for you, its `set` held
+        # asked, so asked at the clock as it stood: its rule glides once the clock moves on
+        self.term.wait(lambda _: ["set", "dark", "you", "on"] in features_screen.FeaturesScreen
+                       .calls(self))
         self.at(self.now + 1)
         self.when(glides)
         first = self.arrive()
