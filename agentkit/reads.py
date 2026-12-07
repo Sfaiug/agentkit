@@ -58,7 +58,10 @@ def look(background, theme):
     has on the theme's own background, or READS, and on a highlight, the background moved `k`
     times what the theme's selection is from its own at the largest `k` up to 1 where it holds,
     what it has on that selection, or READS, the highlight having with the background what the
-    selection has, or SHOWS.  The border moves whole."""
+    selection has, or SHOWS.  The border moves whole: the owner, 7 Dec 2026, asked whether borders,
+    the header's rule and a meter's empty part keep the palette's exact grey on a tinted terminal
+    or follow it as the highlight does (22 Nov), had them follow ("do as you recommend"): in the
+    exact grey they all but vanish there, at 1.2 on Nord's background against 2.0 on black."""
     own = {role: shades[theme] for role, shades in ROLES.items()}
 
     def keeps(on, theirs):
