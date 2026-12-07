@@ -1538,6 +1538,11 @@ def seat_model(cfg, name):
 def _pane(session):
     """The tmux target a seat is read at and typed into: the pane a pass or step on it is bound
     to (`pinned`, `drafts_back`), or `=name:` -- that session exactly, and its current pane."""
+    # So a window the owner opened by hand in a seat's session and left selected is read in the
+    # harness's place by a pass bound to no pane: with usage back, such a seat reads `needs you`
+    # ("clear the screen or input field to resume") until its harness's window is selected again
+    # (review of #4682, 6 Dec 2026).  ak opens no such window.  The owner, 7 Dec 2026, asked
+    # whether to leave it: "Leave it".
     return session.get("pane") or f"={session['name']}:"
 
 
@@ -3729,7 +3734,10 @@ def _session_state(name, at, session, cfg, records, number, run_numbers, index, 
         # outruns).  The owner, 19 Nov 2026: "seems like a bug in ak, where this shows needs
         # you even through its just asking what I want to do. Should always pick stop and wait
         # for limit to reset"; 26 Nov 2026: "All should work the same way with ak."; 6 Dec 2026,
-        # on a pass that comes late: "Keep trying for exact".  Not chosen: `dismiss` writing a
+        # on a pass that comes late: "Keep trying for exact"; 7 Dec 2026, asked whether `TICK_HUNG`
+        # may stay as the net for a menu no key of ak's reaches (a seat ak cannot type into, or no
+        # pass running), which would otherwise read `working` with nobody told: "Keep 30-minute
+        # net".  Not chosen: `dismiss` writing a
         # record of its own (4 Dec 2026) or its own reads deciding what stood (6 Dec 2026) -- a
         # capture timing out at the deadline, an older read clearing a newer record; the mark in
         # the classifier's reading (6 Dec 2026) -- an unlocked typing preflight overwrote it;
