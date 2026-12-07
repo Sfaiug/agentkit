@@ -16,9 +16,9 @@ not read on one) after them, the border in the terminal's
 own where a terminal named <term>, as its tmux client <pid> was started (`client_said`), draws
 fewer than 256 colours (`depth`), all on the answer ak started that client with in place of the
 one kept where it started it with one: `Ctrl-b m` asks that as the key is pressed (orch.FLOAT,
-orch.tmux_conf), and
-one start of Python that imports no more than this, and reads only where a colour is kept, holds
-the popup up least.
+orch.tmux_conf), and one start of Python that imports no more than this -- and, on Linux, what
+reads a client's parent (host.proc_stat) -- and reads only where a colour is kept, holds the popup
+up least.
 """
 
 import os
@@ -132,19 +132,21 @@ def _told(pid):
 
 
 def _parent(pid):
-    """The process `pid`'s parent, None where it cannot be read: Linux says it in /proc, a Mac
-    through proc_pidinfo (PROC_PIDTBSDINFO), whose struct proc_bsdinfo has it at its fifth word."""
+    """The process `pid`'s parent, None where it cannot be read: a Mac says it through
+    proc_pidinfo (PROC_PIDTBSDINFO), whose struct proc_bsdinfo has it at its fifth word; Linux
+    in /proc, which host.proc_stat reads, imported only here."""
+    if sys.platform != "darwin":
+        from agentkit import host
+        stat = host.proc_stat(pid)
+        return stat and stat.ppid
     try:
-        if sys.platform == "darwin":
-            import ctypes
-            info = ctypes.create_string_buffer(136)     # sizeof(struct proc_bsdinfo)
-            if ctypes.CDLL(None).proc_pidinfo(int(pid), 3, ctypes.c_uint64(0), info, 136) != 136:
-                return None
-            return int.from_bytes(info.raw[16:20], sys.byteorder)
-        with open(f"/proc/{int(pid)}/stat", "rb") as stat:     # its name, in (), may hold any
-            return int(stat.read().rpartition(b")")[2].split()[1])
-    except (TypeError, ValueError, IndexError, OSError, AttributeError):
+        import ctypes
+        info = ctypes.create_string_buffer(136)     # sizeof(struct proc_bsdinfo)
+        if ctypes.CDLL(None).proc_pidinfo(int(pid), 3, ctypes.c_uint64(0), info, 136) != 136:
+            return None
+    except (TypeError, ValueError, AttributeError):
         return None
+    return int.from_bytes(info.raw[16:20], sys.byteorder)
 
 
 def client_said(pid):
@@ -165,6 +167,7 @@ def client_said(pid):
 
 if __name__ == "__main__":
     path, roles = os.path.join(os.path.dirname(sys.argv[1]), "state", KEPT), sys.argv[2:]  # STATE
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))    # agentkit
     term = pid = None
     if roles[:1] == ["frame"]:
         # a binding loaded before an update hands no client: its frame goes by the name alone
@@ -179,7 +182,6 @@ if __name__ == "__main__":
         # only a colour the menu handed it takes in the theme kept (terminal.sense), which its
         # rounding to rrggbb can tip at half way; what reads imports, only then
         if theme_of_rgb(colour) == shade:
-            sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             from agentkit import reads
             look = reads.look(colour, shade)
     shown = ([*(look[role] for role in roles), colour] if look else
