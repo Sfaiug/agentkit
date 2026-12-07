@@ -6816,7 +6816,7 @@ def config_machines(cfg):
         cfg.setdefault("machines", {}).update({name: {} for name in names})
         return _saved(cfg, cfg, before) or (Anew() if len(names) == 1 else "")
 
-    def runs_row(where, held, *said):
+    def runs_row(where, held, *said, on_save=None):
         """`runs at once` (the owner, 25 Nov 2026: "one number per machine"), `max_runs` in the
         table of cfg at the keys `where` names as the field saves, its top for none: `held`, the
         number in force, or `no limit`, then `said`, dim.  Enter opens a field: a whole number
@@ -6843,7 +6843,12 @@ def config_machines(cfg):
                 del table["max_runs"]
             else:
                 return ""
-            return _saved(cfg, cfg, before) or ("" if _same_value(was, number or None) else New())
+            err = _saved(cfg, cfg, before)
+            if err or _same_value(was, number or None):
+                return err
+            if on_save is not None:
+                on_save(number)
+            return New()
         return ("runs at once", [(config.whole(held) if held else "no limit", None),
                                  *((words, "dim") for words in said)], field)
 
@@ -6906,15 +6911,22 @@ def config_machines(cfg):
                 ("mark", flip))
 
     def home_page(sessions, short_first, hours, week):
+        saved = []              # [number] just saved by Enter, drawn once for its blink
+
         def page():
-            where, held = config.max_runs_at(cfg)
-            here[:] = where
+            if saved:
+                number = saved.pop()
+                held = config.max_runs() if "AK_MAX_RUNS" in os.environ else number
+            else:
+                where, held = config.max_runs_at()
+                here[:] = where
             config.load()       # as on Machines' own page
             return [mark_row(machines.HERE, "turns", "builds and reviews",
                              "runs here only when no other machine takes it"),
                     mark_row(machines.HERE, "tests", "tests",
                              "run here only when no other machine takes them"),
-                    runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
+                    runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ),
+                             on_save=saved.append),
                     ("short of first", short_first, None),
                     ("sessions at once", sessions, None), ("last 24 hours", hours, None),
                     ("last 7 days", week, None)], ""

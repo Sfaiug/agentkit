@@ -4,6 +4,7 @@ In-process on tests/test_hover.py's `run` and `Screens`, with `menu.blink` recor
 
 import os
 from pathlib import Path
+import socket
 import sys
 import threading
 import unittest
@@ -241,6 +242,9 @@ class APressThatChangesNothingBlinksNothing(Screens):
             self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = 180.0
             money(DOWN + DOWN + b"\r180\r" + ESC)
             self.assertEqual(blinked.call_args_list, [])
+            # Deep dotted tables under [money] still load without recursing in _read_toml
+            path.write_text(base + "\n[money." + ".".join(["deep"] * 650) + "]\nvalue = 1\n")
+            self.assertIn("deep", config.load()["money"])
             # Loaded from config.toml, [money.paid] keeps ExactFloat precision: 19.0 == 19,
             # 19.0000000000000000000001 != 19
             for literal, want in (("19.0", 0), ("19.0000000000000000000001", 1)):
@@ -280,27 +284,51 @@ class APressThatChangesNothingBlinksNothing(Screens):
             # Clearing with 0 blinks once
             machine(b"\r" + DOWN + DOWN + b"\r0\r" + ESC, ESC)
             blinked.assert_called_once_with([(runs, 1, 100)])
-        # A second writer after _saved releases the lock never replaces what the blink shows
+        # A second writer or a machines.json tick after _saved never replaces what the blink shows,
+        # while the redraw after the blink reads live again
         self.cfg.pop("max_runs", None)
+        self.cfg["machines"] = {"acme": {"max_runs": 9}}
         config.save(self.cfg)
-        loaded, real_saved, flashed = config.load(), menu._saved, []
+        real_saved, flashed = menu._saved, []
 
-        def two_writers(*args, **kwargs):
+        def capture(cells):
+            flashed.extend(terminal.plain(terminal.on_screen()[row - 1]) for row, _, _ in cells)
+
+        def after_write(*args, **kwargs):
             result = real_saved(*args, **kwargs)
             other = config.load()
             other["max_runs"] = 9
             config.save(other)
             return result
 
-        def capture(cells):
-            flashed.extend(terminal.plain(terminal.on_screen()[row - 1]) for row, _, _ in cells)
+        def after_tick(*args, **kwargs):
+            result = real_saved(*args, **kwargs)
+            said = dict(name=socket.gethostname(), memory_mb=16384, free_mb=8192, cores=8,
+                        load=1, battery=0)
+            menu.machines._write(lambda record: record.update({"acme": {"said": said}}))
+            return result
 
-        with patch.dict(os.environ), patch.object(menu.machines, "itself", return_value=None), \
-                patch.object(menu, "_saved", side_effect=two_writers), \
-                patch.object(menu, "blink", side_effect=capture), no_frame_passes():
+        with patch.dict(os.environ), no_frame_passes():
             os.environ.pop("AK_MAX_RUNS", None)
-            run(lambda: menu.config_machines(loaded), b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
-        self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
+            loaded = config.load()
+            with patch.object(menu.machines, "itself", return_value=None), \
+                    patch.object(menu, "_saved", side_effect=after_write), \
+                    patch.object(menu, "blink", side_effect=capture):
+                screens = run(lambda: menu.config_machines(loaded),
+                              b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)[1]
+            self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
+            # post-blink redraw picks up the live config.toml cap 9
+            self.assertTrue(any("runs at once" in line and line.rstrip().endswith(" 9")
+                                for screen in screens for line in texts(screen)))
+
+            flashed.clear()
+            config.save(self.cfg)
+            loaded = config.load()
+            with patch.object(menu, "_saved", side_effect=after_tick), \
+                    patch.object(menu, "blink", side_effect=capture):
+                run(lambda: menu.config_machines(loaded),
+                    b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
 
 def load_tests(loader, tests, pattern):
     """Only this file's own cases: Screens' own run in tests/test_hover.py."""
