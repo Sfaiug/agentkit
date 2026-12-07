@@ -330,6 +330,36 @@ class APressThatChangesNothingBlinksNothing(Screens):
                     b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
             self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
 
+            # With AK_MAX_RUNS set, the blink still shows the stored value saved (4, not 9)
+            flashed.clear()
+            config.save({**self.cfg, "max_runs": 2})
+            loaded = config.load()
+            with patch.dict(os.environ, {"AK_MAX_RUNS": "9"}), \
+                    patch.object(menu.machines, "itself", return_value=None), \
+                    patch.object(menu, "blink", side_effect=capture):
+                run(lambda: menu.config_machines(loaded),
+                    b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
+
+            # A malformed config written after _saved does not suppress the blink on home or helper
+            def after_break(*args, **kwargs):
+                result = real_saved(*args, **kwargs)
+                path = config.HOME / config.CONFIG_NAME
+                path.write_text(path.read_text() + "\n[models.\n")
+                return result
+
+            for nav in (b"\r", DOWN + b"\r"):
+                flashed.clear()
+                config.save({**self.cfg, "max_runs": 2})
+                loaded = config.load()
+                with patch.object(menu.machines, "itself", return_value=None), \
+                        patch.object(menu, "_saved", side_effect=after_break), \
+                        patch.object(menu, "blink", side_effect=capture), \
+                        self.assertRaises(config.Error):
+                    run(lambda: menu.config_machines(loaded),
+                        nav + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+                self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
+
 def load_tests(loader, tests, pattern):
     """Only this file's own cases: Screens' own run in tests/test_hover.py."""
     return unittest.TestSuite([

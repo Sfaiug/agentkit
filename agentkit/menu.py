@@ -6915,18 +6915,17 @@ def config_machines(cfg):
 
         def page():
             if saved:
-                number = saved.pop()
-                held = config.max_runs() if "AK_MAX_RUNS" in os.environ else number
+                held, said = saved.pop(), ()
             else:
                 where, held = config.max_runs_at()
                 here[:] = where
-            config.load()       # as on Machines' own page
+                config.load()       # as on Machines' own page
+                said = ("set by AK_MAX_RUNS",) if "AK_MAX_RUNS" in os.environ else ()
             return [mark_row(machines.HERE, "turns", "builds and reviews",
                              "runs here only when no other machine takes it"),
                     mark_row(machines.HERE, "tests", "tests",
                              "run here only when no other machine takes them"),
-                    runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ),
-                             on_save=saved.append),
+                    runs_row(here, held, *said, on_save=saved.append),
                     ("short of first", short_first, None),
                     ("sessions at once", sessions, None), ("last 24 hours", hours, None),
                     ("last 7 days", week, None)], ""
@@ -6934,17 +6933,21 @@ def config_machines(cfg):
 
     def work_page(name, short_first, hours, week):
         # the first draw uses the reading `opens` took under `waited`; later draws refresh it
-        first = [hours]
+        first, saved, last_home = [hours], [], [()]
 
         def page():
-            cap = machines.max_runs(name, cfg)
-            config.load()       # as on Machines' own page
+            if saved:
+                cap, extra = saved.pop(), last_home[0]
+            else:
+                cap = machines.max_runs(name, cfg)
+                config.load()       # as on Machines' own page
+                extra = last_home[0] = home_rows(name)
             return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
-                    runs_row(("machines", name), cap),
+                    runs_row(("machines", name), cap, on_save=saved.append),
                     ("short of first", short_first, None),
                     ("last 24 hours", first.pop() if first else machine_hours(name), None),
-                    ("last 7 days", week, None), *home_rows(name)], ""
+                    ("last 7 days", week, None), *extra], ""
         return page
 
     def stand_in_opens(host):
