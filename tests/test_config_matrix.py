@@ -202,7 +202,8 @@ class Screen:
                                   for number, line in enumerate(raw)
                                   for found in [SELECTED.search(line)] if found), None)
                 if lines and lines[0].startswith("agentkit ·"):    # a narrow one sheds `config`
-                    return lines if where is None or where(lines) else None
+                    # a non-leavable wait (`saving`, `switching`, `restarting`) draws no key line
+                    return lines if lines[-1] and (where is None or where(lines)) else None
             return None
         return self.until(ready, "the config screen")
 
@@ -210,7 +211,7 @@ class Screen:
         """Keys, then the screen they drew."""
         mark, quiet = len(self.text()), time.monotonic() + .5     # no change, no write
         os.write(self.master, keys)
-        while where is None and len(self.text()) == mark and time.monotonic() < quiet:
+        while where is None and "\x1b[?2026h" not in self.text()[mark:] and time.monotonic() < quiet:
             time.sleep(.01)
         return self.frame(where, after=mark if "\x1b[?2026h" in self.text()[mark:] else 0)
 
@@ -363,7 +364,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(marks(lines), 1)
         self.assertEqual(screen.record()["orchestrator"], "fable")
         before = screen.session.read_bytes()
-        lines = screen.press(b" ")                        # the one there is cannot be unmarked
+        lines = screen.through(b" ")                      # the one there is cannot be unmarked
         self.assertIn("●", row(lines, "fable")[1])
         self.assertEqual(screen.session.read_bytes(), before)
         lines = screen.press(DOWN * 3 + SPACE, lambda lines: "●" in row(lines, "astra")[1])
@@ -372,14 +373,23 @@ class Matrix(unittest.TestCase):
         screen.leave()
 
     def test_the_last_worker_may_go_and_the_orchestrator_builds(self):
-        screen = Screen(self, workers=["opus"])
+        done = ('flip = menu.flip_mark\n'
+                'menu.flip_mark = lambda *a, **kw: (flip(*a, **kw),'
+                ' print("<flipped>", flush=True))[0]\nusage.collect =')
+        screen = Screen(self, workers=["opus"], child=CHILD.replace("usage.collect =", done))
         screen.frame()
-        lines = screen.press(DOWN + RIGHT * 2 + SPACE, lambda lines: screen.record()["workers"] == [])
+        screen.press(DOWN + RIGHT * 2, lambda lines: lit(lines, "opus") == "■")
+        mark = len(screen.text())
+        os.write(screen.master, SPACE)
+        screen.saw("<flipped>", after=mark)
+        lines = screen.through(b"")
+        self.assertEqual(screen.record()["workers"], [])
         self.assertIn("■", row(lines, "opus")[1])     # the orchestrator's own mark: it builds
         self.assertEqual(screen.record()["reviewers"], ["opus"])
         lines = screen.press(UP + SPACE, lambda lines: "■" in row(lines, "fable")[1])
         self.assertEqual(screen.record()["workers"], ["fable"])
-        lines = screen.press(DOWN, lambda lines: "□" in row(lines, "opus")[1])
+        lines = screen.press(DOWN, lambda lines: highlighted(lines).startswith("› Opus")
+                             and "□" in row(lines, "opus")[1])
         screen.leave()
 
     def test_arrows_move_through_every_column_the_effort_s_too(self):
@@ -392,7 +402,7 @@ class Matrix(unittest.TestCase):
         for cell in ("xhigh", "■", "xhigh", "■", "xhigh"):
             lines = screen.press(RIGHT, lambda lines: lit(lines, "opus") == cell)
         self.assertIn("Opus 5.5", highlighted(lines))
-        lines = screen.press(RIGHT)
+        lines = screen.through(RIGHT)
         self.assertTrue(on_effort(lines, "opus"), lines.lit)
         self.assertEqual(screen.session.read_bytes(), before)    # no arrow steps an effort
         # ← comes back to the reviewer mark, which Space flips
@@ -414,7 +424,7 @@ class Matrix(unittest.TestCase):
         # none is all there is
         built = lambda lines: row(lines, "haiku")[1].split()[-4:-2] == ["■", "none"]
         screen.press(DOWN + RIGHT * 2 + SPACE, built)
-        lines = screen.press(SPACE)
+        lines = screen.through(SPACE)
         self.assertTrue(built(lines), row(lines, "haiku")[1])
         self.assertEqual(screen.session.read_bytes(), record)     # held till the page closes
         screen.leave()
@@ -436,7 +446,9 @@ class Matrix(unittest.TestCase):
         screen = Screen(self, workers=["opus"], child=CHILD.replace("usage.collect =", racing))
         screen.frame()
         screen.press(DOWN + RIGHT * 3 + SPACE, lambda lines: "max" in row(lines, "opus")[1])
-        screen.press(UP + SPACE)
+        # Wait for the redraw after Space: apply_held runs a non-leavable wait that drops keys
+        # queued while it runs, so Esc sent on Up's frame is lost.
+        screen.press(UP + SPACE, lambda lines: "■" in row(lines, "fable")[1])
         screen.leave()
         self.assertEqual(screen.record()["workers"], ["opus", "fable"])
 
@@ -466,14 +478,14 @@ class Matrix(unittest.TestCase):
         screen = Screen(self)
         screen.frame()
         before = screen.path.read_bytes()
-        lines = screen.press(TAB)                         # on fable's orchestrator mark
+        lines = screen.through(TAB)                       # on fable's orchestrator mark
         self.assertEqual(lines[-1], KEYS)
         self.assertEqual(screen.path.read_bytes(), before)
         screen.press(SPACE,                               # still that mark: it moves the seat
                      lambda lines: "●" in row(lines, "fable")[1])
         screen.press(DOWN + RIGHT * 2, lambda lines: on_effort(lines, "opus"))  # its build's
         before = screen.path.read_bytes()
-        lines = screen.press(TAB)                         # on opus's effort
+        lines = screen.through(TAB)                       # on opus's effort
         self.assertTrue(on_effort(lines, "opus"), lines.lit)
         self.assertIn("Opus 5.5", highlighted(lines))
         self.assertEqual(screen.path.read_bytes(), before)
@@ -522,7 +534,8 @@ class Matrix(unittest.TestCase):
         before = screen.frame()
         number = before.index("  Opus 5.5") + 1
         self.assertEqual(before[number], "", "Opus 5.5's name is not the page's last line")
-        after = screen.click(18, number)      # the blank after its name, as on no row
+        # the blank after its name, as on no row
+        after = screen.through(f"\x1b[<0;18;{number}M\x1b[<0;18;{number}m".encode())
         self.assertEqual(after[1:], before[1:])
         screen.leave()
 
@@ -531,7 +544,11 @@ class Matrix(unittest.TestCase):
         lines = screen.frame()
         self.assertTrue(lines[2].startswith("    orch"), lines)       # Fable's, the page's first
         col = lines[2].index("○") + 1
-        self.assertIsNotNone(screen.press(f"\x1b[<35;{col};3M".encode()).lit)
+        # Move off first so moving onto Fable's `○` visibly lights it, proving the pointer landed
+        # before SIGWINCH arrives.
+        screen.press(b"\x1b[<35;1;1M", lambda lines: lines.lit is None)
+        self.assertIsNotNone(screen.press(f"\x1b[<35;{col};3M".encode(),
+                                          lambda lines: lines.lit is not None).lit)
         mark = len(screen.text())
         fcntl.ioctl(screen.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 20, 0, 0))
         screen.proc.send_signal(signal.SIGWINCH)
@@ -550,7 +567,7 @@ class Matrix(unittest.TestCase):
         lines = screen.press(DOWN * down, lambda lines: highlighted(lines).startswith("› Discord"))
         self.assertEqual(lines[-1], OPEN_KEYS)
         mark = len(screen.text())
-        screen.press(ENTER)                               # the step, then the screen again
+        screen.through(ENTER)                             # the step, then the screen again
         screen.saw("<discord step>", after=mark)
         self.assertNotIn("\x1b[?1049l", screen.text()[mark:])   # typed on the matrix's keys
         lines = screen.press(DOWN, lambda lines: highlighted(lines).startswith("› Done check"))
@@ -650,9 +667,15 @@ def read_key(*args, read=terminal.read_key, **kwargs):
         config.update_session(session, **{since!r})
     return key
 terminal.read_key = read_key
+mark = menu.continue_mark
+menu.continue_mark = lambda *a, **kw: (mark(*a, **kw), print("<marked>", flush=True))[0]
 with closing("""
         screen = Screen(self, child=down("astra").replace("with closing(", hook, 1))
-        shown = screen.through(RIGHT * column + b"w")
+        screen.frame()
+        mark = len(screen.text())
+        os.write(screen.master, RIGHT * column + b"w")
+        screen.saw("<marked>", after=mark)
+        shown = screen.through(b"")
         self.assertEqual({key: screen.record()[key] for key in since}, since)
         self.assertNotIn("continue_with", screen.record())
         return [line.strip() for line in shown]
