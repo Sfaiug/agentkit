@@ -2292,7 +2292,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         state = mark_state(run_dir, "exhausted", exc, log)
         record_result(run_dir, state, log, cfg)
         announce(state, run_dir, log, cfg)
-        stop_after_finally = True
+        stop_after_finally = state
         return 1
     except config.Error as exc:
         # why it stopped -- a killed git or gh call says what to do about it -- belongs in
@@ -2300,7 +2300,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         state = mark_state(run_dir, "error", str(exc), log)
         record_result(run_dir, state, log, cfg)
         announce(state, run_dir, log, cfg)
-        stop_after_finally = True
+        stop_after_finally = state
         raise
     except Exception as exc:  # noqa: BLE001 - a crashed run must still leave its state on disk
         if starved(exc):
@@ -2309,7 +2309,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         state = mark_state(run_dir, "error", repr(exc), log)
         record_result(run_dir, state, log, cfg)   # the hand-back names it; it has to exist
         announce(state, run_dir, log, cfg)
-        stop_after_finally = True
+        stop_after_finally = state
         return 2
     finally:
         os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
@@ -2323,7 +2323,9 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
             state["peak_rss_mb"] = max(float(state.get("peak_rss_mb") or 0), latest)
             run_record.save_state(run_dir, state)
         if stop_after_finally:
-            stop_run_tree(run_record.read_state(run_dir) or state, log)
+            # the tree of the record its ending wrote, never one read since: a run parked to go
+            # back to its main marks (`roundloop.rounds`) is a tick's to resume at once
+            stop_run_tree(stop_after_finally, log)
         # Endings that raise never reach finish(); the checkout and the tabs still go.
         try:
             settled = run_record.read_state(run_dir) or state

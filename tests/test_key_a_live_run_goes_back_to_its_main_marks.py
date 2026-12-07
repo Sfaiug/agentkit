@@ -6,6 +6,7 @@ signs claude back in, so it parks before round two naming the marks it waits for
 has acme-one build round two, or acme-two review it.  With acme-one spent, that tick has beta-one
 fix round two on its own session, parking no second time; with nothing continued, none at all."""
 
+import shlex
 import shutil
 import sys
 import time
@@ -29,7 +30,8 @@ def signed_out(fake):
     signed_in = answers.with_name(f"{fake.harness}.signed-in")
     shutil.copy(answers, signed_in)
     fake.answer("auth", "signed out", 1)
-    return f"cp {signed_in} {answers}.new && mv {answers}.new {answers}"
+    new = f"{answers}.new"
+    return f"{shlex.join(['cp', str(signed_in), new])} && {shlex.join(['mv', new, str(answers)])}"
 
 
 def roles(fake):
