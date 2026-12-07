@@ -6359,7 +6359,10 @@ def config_discord():
 def discord_secret(draw, name, hint):
     """One of `Discord`'s secrets typed under its row (terminal.field) and written the way
     install.sh writes it; Enter with nothing typed, or Esc, keeps what is there, and a user id
-    that is not digits is refused.  What to say under the rows, or ""."""
+    that is not digits is refused.  What to say under the rows, `New` where what it wrote
+    differs from the secret as the field opened on it, or ""."""
+    # the person's change is from what they opened on: install.sh may write it meanwhile
+    was = _secret(name)
     value = terminal.field("    ", hint, around=lambda line: draw([line]))
     value = "" if value is None or terminal.is_esc(value) else value.strip()
     if not value:
@@ -6373,7 +6376,7 @@ def discord_secret(draw, name, hint):
         os.chmod(path, 0o600)
     except OSError as exc:
         return f"discord: {exc}"
-    return ""
+    return "" if value == was else New()
 
 
 def audit_value(cfg):
