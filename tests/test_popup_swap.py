@@ -1,6 +1,6 @@
 """A popup menu's `plain` (`agentkit/popup_swap.py`): the whole screen, no border or mouse, and back."""
 
-import fcntl, os, pty, re, shlex, shutil, struct, subprocess, sys, tempfile, termios, threading, time, unittest
+import fcntl, io, os, pty, re, shlex, shutil, struct, subprocess, sys, tempfile, termios, threading, time, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -94,8 +94,8 @@ class Swapped(unittest.TestCase):
 class Fallback(unittest.TestCase):
     def setUp(self):
         master, slave = os.openpty(); self.addCleanup(os.close, master)
-        tty = open(slave, "w"); self.addCleanup(tty.close)
-        for p in (patch.object(sys, "stdout", tty), patch.object(terminal, "_POPUP", True), patch.object(warm, "_RELEASE_FD", None),
+        tty, keys = open(slave, "w"), open(os.dup(slave)); self.addCleanup(tty.close); self.addCleanup(keys.close)
+        for p in (patch.object(sys, "stdout", tty), patch.object(sys, "stdin", keys), patch.object(terminal, "_POPUP", True), patch.object(warm, "_RELEASE_FD", None),
                   patch.object(warm, "_CLIENT_CONN", None), patch.dict(os.environ, {popup_swap.SWAP_ENV: "/nowhere"})):
             p.start(); self.addCleanup(p.stop)
         os.environ.pop("TMUX", None); os.environ.pop(warm.RELEASE_ENV, None)
@@ -105,12 +105,13 @@ class Fallback(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="plain-")); self.addCleanup(shutil.rmtree, root, True)
         tmux = lambda *a: subprocess.run([REAL_TMUX, "-S", str(root / "t.sock"), *a], capture_output=True, text=True).stdout.strip()
         tmux("-f", os.devnull, "new-session", "-d", "-s", "s1", "sleep 600"); self.addCleanup(tmux, "kill-server")
-        tmux("set", "-t", "s1", "mouse", "on")
+        tmux("new-session", "-d", "-s", "s2", "sleep 600")   # the newer: the session tmux finds with no client named
+        for s in ("s1", "s2"): tmux("set", "-t", s, "mouse", "on")
         os.environ["TMUX"] = ",".join((str(root / "t.sock"), tmux("display-message", "-p", "#{pid}"), "0"))   # as in a popup
         mouse = lambda: (tmux("show-options", "-qv", "-t", "s1", "mouse"), tmux("show-options", "-qv", "-t", "s1", "@ak_mouse_off"))
         with patch.object(guard, "real", return_value=REAL_TMUX):
             with popup_swap.plain():
-                with popup_swap.plain(): self.assertEqual(mouse(), ("off", "1"))
+                with popup_swap.plain(): self.assertEqual((mouse(), tmux("show-options", "-qv", "-t", "s2", "mouse")), (("off", "1"), "on"))
             self.assertEqual(mouse(), ("on", ""))
             with self.assertRaises(KeyError), popup_swap.plain():
                 self.assertEqual(mouse(), ("off", "1")); raise KeyError("acme")
@@ -121,7 +122,9 @@ class Fallback(unittest.TestCase):
             with popup_swap.plain(): pass
             os.environ["TMUX"] = "/tmp/acme.sock,1,0"
             with patch.object(terminal, "_POPUP", False), popup_swap.plain(): pass
-        run.assert_not_called()
+            with patch.object(sys, "stdin", io.StringIO()), patch.object(warm, "can_release", return_value=True), \
+                    patch.object(popup_swap, "_handoff") as handoff, popup_swap.plain(): pass   # keys piped in stay the body's
+        run.assert_not_called(); handoff.assert_not_called()
 
 
 if __name__ == "__main__": unittest.main()

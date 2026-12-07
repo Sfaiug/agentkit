@@ -116,14 +116,15 @@ def _handoff(mode, srv, sock, warm):
     """Ask the controller for the `mode` popup, let this one go, and take the terminal of the
     popup that reattaches on `srv`; OSError where none does within HANDOFF_WAIT."""
     import socket, tempfile
+    sys.stdout.flush(); sys.stderr.flush()   # all the popup is owed, before it is asked down
     swap = os.environ[SWAP_ENV]
-    fd, part = tempfile.mkstemp(dir=os.path.dirname(swap))   # whole or absent to the controller
-    with os.fdopen(fd, "wb") as out: out.write(os.fsencode(f"{mode}\n{sock}\n"))
-    os.replace(part, swap)
-    sys.stdout.flush(); sys.stderr.flush()
-    null = os.open(os.devnull, os.O_RDWR)   # nothing more for the popup going down
-    for fd in (0, 1, 2): os.dup2(null, fd)
-    os.close(null)
+    with open(os.devnull, "r+b", buffering=0) as null:
+        fd, part = tempfile.mkstemp(dir=os.path.dirname(swap))   # whole or absent to the controller
+        try:
+            with os.fdopen(fd, "wb") as out: out.write(os.fsencode(f"{mode}\n{sock}\n"))
+            os.replace(part, swap)
+        except BaseException: _unlink(part); raise
+        for fd in (0, 1, 2): os.dup2(null.fileno(), fd)   # nothing more for the popup going down
     warm.release_client()   # its popup ends, and the controller reads the request
     srv.settimeout(HANDOFF_WAIT)
     conn, fds = srv.accept()[0], []
@@ -149,7 +150,7 @@ def plain():
     older than FLOATS, whose popup cannot swap, the popup stays and its session's mouse goes."""
     global _PLAIN
     from . import guard, terminal, warm
-    if _PLAIN or not terminal._POPUP or not sys.stdout.isatty():
+    if _PLAIN or not terminal._POPUP or not (sys.stdin.isatty() and sys.stdout.isatty()):
         yield
         return
     _PLAIN = True
@@ -160,27 +161,27 @@ def plain():
             folder = tempfile.mkdtemp()
             if "\n" in folder:   # the request is lines
                 os.rmdir(folder); folder = tempfile.mkdtemp(dir="/tmp")
-            sock, srv = os.path.join(folder, "menu.sock"), socket.socket(socket.AF_UNIX)
+            sock = os.path.join(folder, "menu.sock")
             try:
-                warm._at(srv.bind, folder, "menu.sock")
-                srv.listen(1)
-                _handoff("plain", srv, sock, warm)
-                pad, terminal._PAD, done = terminal._PAD, 0, False
-                try:
-                    yield
-                    done = True
-                finally:
-                    terminal._PAD = pad
-                    try: _handoff("menu", srv, sock, warm)
-                    except OSError:
-                        if done: raise
+                with socket.socket(socket.AF_UNIX) as srv:
+                    warm._at(srv.bind, folder, "menu.sock")
+                    srv.listen(1)
+                    _handoff("plain", srv, sock, warm)
+                    pad, terminal._PAD, done = terminal._PAD, 0, False
+                    try:
+                        yield
+                        done = True
+                    finally:
+                        terminal._PAD = pad
+                        try: _handoff("menu", srv, sock, warm)
+                        except OSError:
+                            if done: raise
             finally:
-                srv.close(); _unlink(sock); os.rmdir(folder)
-        elif os.environ.get("TMUX"):
-            tmux = guard.real("tmux")
-            p = _run(tmux, "display-message", "-p", "#{session_id}")
-            session = p.stdout.strip() if p.returncode == 0 else ""
-            held = bool(session) and _mouse(tmux, session)
+                _unlink(sock); os.rmdir(folder)
+        elif (idx := os.environ.get("TMUX", "").rpartition(",")[2]).isdigit():
+            # the popup's own session, whose id tmux ends $TMUX with: no other client's, no hook's
+            tmux, session = guard.real("tmux"), f"${idx}"
+            held = _mouse(tmux, session)
             try: yield
             finally:
                 if held: _mouse(tmux, session, off=False)
