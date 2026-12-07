@@ -693,9 +693,9 @@ def update_agentkit(progress=None, pull=True):
             # no move starts before the last is final (versions.final); an owed install still
             # runs.  A client with no keeper to put back one whose install.sh keeps failing moves
             # on with its home, a fix to that install.sh included: until one passes, the version
-            # it moved to stays live there, each update running its install.sh again, nothing put
-            # back and nobody paged.  The owner, asked on 7 Dec 2026 whether such a move should be
-            # put back and paged instead: "Leave it".
+            # it moved to stays live there, each update that follows its home (follow) running its
+            # install.sh again, nothing put back and nobody paged.  The owner, asked on 7 Dec 2026
+            # whether such a move should be put back and paged instead: "Leave it".
             say("update: agentkit: moves once a tick of the version live now completes")
             if not pending.exists():
                 return 0
