@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from fixtures.sandbox import REPO
 from test_seat_move_keeps_conversation import NOW, OWN, SEAT, SeatMove
-from agentkit import config, orch, watch
+from agentkit import config, orch, seat_pass, watch
 
 REAL_COMMAND = orch.command          # the stage stands one in; the adapter's own case runs this
 
@@ -81,6 +81,7 @@ class FirstPrompt(SeatMove):
         self.assertEqual(self.move("fable"), "")
         self.assertEqual(self.lines, [watch.MIDTURN_LINE])
         self.assertTrue(watch.seat_read(SEAT)["midturn"]["launched"])
+        self.assertEqual((seat_pass.take(), watch.start_tick.call_count), (set(), 0))
         self.tick()                                  # its TUI is still loading the conversation
         self.assertEqual(self.typed, [])
         self.assertIsNotNone(watch.seat_read(SEAT).get("midturn"))
@@ -99,8 +100,24 @@ class FirstPrompt(SeatMove):
         self.assertEqual(self.move("astra"), "")
         mark = watch.seat_read(SEAT)["midturn"]
         self.assertNotIn("launched", mark)
+        self.assertEqual((seat_pass.take(), watch.start_tick.call_count), ({SEAT}, 1))
         self.tick()
         self.assertEqual(self.typed, [watch.MOVED_LINE])
+        # An idle restart on a no-first-prompt harness asks nothing and starts no tick.
+        watch.start_tick.reset_mock()
+        config.hook_facts_path(SEAT).unlink(missing_ok=True)
+        self.assertEqual(self.move("astra", effort="medium"), "")
+        self.assertEqual((seat_pass.take(), watch.start_tick.call_count), (set(), 0))
+        # Reopening on that harness mid-turn asks and starts a tick; fresh or reboot does not.
+        self.mid_turn()
+        with patch.object(orch, "resume", return_value="resumed"):
+            orch.reopen(self.cfg, SEAT)
+        self.assertEqual((seat_pass.take(), watch.start_tick.call_count), ({SEAT}, 1))
+        watch.start_tick.reset_mock()
+        with patch.object(orch, "resume", return_value="fresh"):
+            orch.reopen(self.cfg, SEAT)
+        watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, NOW, boot="boot-2")
+        self.assertEqual((seat_pass.take(), watch.start_tick.call_count), (set(), 0))
 
     def test_a_first_prompt_no_hook_stamps_is_never_typed_again(self):
         self.mid_turn()

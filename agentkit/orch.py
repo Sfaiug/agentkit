@@ -2729,9 +2729,9 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
 def reopen(cfg, name, **kw):
     """`resume`'s relaunch of that seat's ended harness, told what the end cut off
     (`watch.cut_off`), read before the relaunch moves its hook facts aside: as the first prompt
-    where its conversation came back (`watch.relaunched`, so the tick types it for a harness
-    that takes none), and owed, saying so, where it came back fresh, as the tick's reopen owes
-    it (`watch.revive`).  A seat the owner closed or stopped ended on purpose: told nothing.
+    where its conversation came back (`watch.relaunched`, starting a tick where its harness
+    takes none), and owed, saying so, where it came back fresh, as the tick's reopen owes it
+    (`watch.revive`).  A seat the owner closed or stopped ended on purpose: told nothing.
     """
     from . import watch   # here, not at the top: it imports this module
     ended = watch.seat_stopped_at(name) or watch.seat_closed_by_owner(name)
@@ -2739,7 +2739,7 @@ def reopen(cfg, name, **kw):
     watch.asking_again(name, line)
     back = resume(cfg, name, hand_over=False, line=line, **kw)
     if line and back == "resumed":
-        watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at)
+        watch.relaunched(name, watch.seat_model(cfg, name)[0], line, at, tick=True)
     elif line and back == "fresh":
         watch.owe_line(name, None, {"line": line + watch.FRESH_NOTE})
     return back
@@ -5047,7 +5047,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 except (config.Error, OSError, ValueError):
                     pass    # the note below already says the restart failed
         if line and not failed:
-            watch.relaunched(name, new_harness, line, at)
+            watch.relaunched(name, new_harness, line, at, tick=True)
         if not (kept or failed):    # the old conversation's notice, while the lock is the
             notify.clear(name)      # switch's: past it the text's return may hold it a while
     if failed:

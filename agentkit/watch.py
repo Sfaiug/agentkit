@@ -805,19 +805,33 @@ def reopen_slept(cfg, log):
         config.update_session(name, asleep=None)
 
 
-def relaunched(name, harness, line, at, boot=None, account=False, launched=None):
+def relaunched(name, harness, line, at, boot=None, account=False, launched=None, tick=False):
     """Mark the line a seat relaunched at `at` goes on with, for `continue_turns`; `account`
     marks a move to another account, whose line the same tick types.
 
     Where its harness took the line as its first prompt (`orch.takes_line`, or `launched`
     when given) the mark only waits for that prompt; elsewhere the tick types it once the
     screen has read at its prompt with an empty composer for half a second (`INBOX_WARMUP`
-    at most).
+    at most).  With `tick`, ask for the seat and start a tick where the tick must type it.
     """
     took = orch.takes_line(harness) if launched is None else bool(launched)
+    name = config.resolve_session(name)
     seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "name": name, "line": line,
                               **({"launched": True} if took else {}),
                               **({"account": True} if account else {})})
+    if tick and not took:
+        # Without starting a tick, a seat reopened or restarted on a harness that takes no
+        # first prompt waits up to three minutes for cron's tick.  Measured 7 Dec 2026 on
+        # installed ak 1e74ed047 with two real harnesses (0.174.0 and 2.4.5) in a sealed box,
+        # a turn's request held open: killed mid-turn, relaunched by pane-died 0.3 to 1.5 s
+        # later, nothing typed in 15 s (4 of 4 runs) until a tick typed it 0.1 to 1.1 s after
+        # start; owner Restart on another model mid-turn, relaunched 0.03 to 0.07 s later,
+        # nothing typed in 15 s (4 of 4 runs) until a tick typed it 0.1 to 0.2 s after start.
+        # The owner, 19 Nov 2026: "This should happen as fast as possible."; of every harness,
+        # 26 Nov 2026: "All should work the same way with ak."  Ask for the seat and start a
+        # tick so the tick stays the only process that types a marked line.
+        seat_pass.ask(name)
+        start_tick()
 
 
 def _wait_prompt(session, harness, wait):
