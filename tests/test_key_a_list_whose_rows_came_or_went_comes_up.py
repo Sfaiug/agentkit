@@ -1,13 +1,14 @@
-"""A list whose row came comes up anew on a fresh clock, as it does when it opens; a refresh with
-the same rows, an Esc back or a batch -- several rows come or gone at once -- draws it as it is.
-The owner, 24 Nov 2026: a removed row fades out and a new one comes up, on every list; 6 Dec 2026:
-"a batch lands at once".
+"""A row that came to a list comes up -- a company's list anew on a fresh clock, as it does when it
+opens, a feature by itself (tests/test_key_a_feature_arriving_alone_comes_up_by_itself.py); a
+refresh with the same rows, an Esc back or a batch -- several rows come or gone at once -- draws
+it as it is.  The owner, 24 Nov 2026: a removed row fades out and a new one comes up, on every
+list; 6 Dec 2026: "a batch lands at once".
 
 Black-box: `AK_BIN` in colour on the held `AK_MOTION_CLOCK` of
 tests/test_key_a_machine_just_added_comes_up.py, over tests/test_key_features_screen.py's home and
 features command and tests/test_key_models_company_list.py's boards.  A clock never moved after the
-change tells them apart: a page coming up has its rows in the background's ink on its first draw,
-and one drawn as it is has them at rest.
+change tells them apart: a row coming up is in the background's ink on its first draw, and one
+drawn as it is at rest.
 """
 
 from pathlib import Path
@@ -29,9 +30,10 @@ class ComesUp:
     at = machines.AMachineJustAddedComesUp.at
     when = machines.AMachineJustAddedComesUp.when
 
-    def comes_up(self, first, *texts, rest=machines.PAST):
+    def comes_up(self, first, *texts, rest=machines.PAST, stood=lambda screen: None):
         """Each of `texts`' rows in `first` starts in the background's ink, is half way at
-        FADE/2, and settles at rest after `rest` seconds; returns the settled screen."""
+        FADE/2, and settles at rest after `rest` seconds, what `stood` reads of the screen half
+        way as it was in `first`; returns the settled screen."""
         rows = [machines.row_of(first, text) for text in texts]
 
         def lines(screen):
@@ -44,6 +46,7 @@ class ComesUp:
         self.at(self.now + machines.FADE / 2)
         mid = self.when(lambda screen: lines(screen) and all(
             ink != back for ink, back in map(machines.inked, cells(screen))))
+        self.assertEqual(stood(mid), stood(first))
         self.at(self.now + rest)
         self.when(lambda screen: lines(screen) and all(
             cell != was for cell, was in zip(cells(screen), cells(mid))))
@@ -80,7 +83,7 @@ class FeaturesListComesUp(ComesUp, unittest.TestCase):
         dark = machines.row_of(self.before, "Dark mode")
         self.assertTrue(all(ink != back for ink, back in map(machines.inked, self.before[dark])))
 
-    def test_a_list_with_a_row_added_comes_up_and_the_same_rows_or_a_batch_stay_at_rest(self):
+    def test_a_row_added_comes_up_and_the_same_rows_or_a_batch_stay_at_rest(self):
         self.home.write("acme-features/features.json", [*features_screen.ROWS, ADDED])
         self.at(self.now + machines.PAST)   # past TICK: the screen asks `list` again and holds
         first = settled(self.term, "Fast mode")
