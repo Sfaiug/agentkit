@@ -4783,7 +4783,11 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
     given, it holds the screen's spots from that draw.
     """
-    sized = room_keys or keys     # one a hover does not change, so hover never scrolls rows
+    # the key line the room is sized by, one a hover does not change, so hover never scrolls
+    # rows; the drawn one longer by more than the line page_room leaves spare sizes it, as the
+    # frame would pass the terminal's last line and scroll from under what a click is read on
+    sized = (room_keys if room_keys and len(terminal.key_line(keys, first=lead))
+             <= len(terminal.key_line(room_keys, first=lead)) + 1 else keys)
     said = note_lines(note)
     waits = spinner_lines(doing, began, len(over) + len(body) + len(under) + len(said),
                           len(terminal.key_line(sized, first=lead)))
