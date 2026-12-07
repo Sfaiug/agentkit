@@ -83,8 +83,8 @@ import sys
 import tempfile
 import time
 
-from . import (box, command_help, config, host, lease, machine_turn, move, notify, orch,
-               pair_clock, record, terminal, update, versions, worker)
+from . import (box, command_help, config, history, host, lease, machine_turn, move, notify,
+               orch, pair_clock, record, terminal, update, versions, worker)
 
 
 def _kept():
@@ -148,6 +148,33 @@ while folders:
         elif entry.is_file(follow_symlinks=False) and not os.access(entry.path, os.R_OK):
             sys.stdout.buffer.write(entry.path + b"\\0")
 """.encode()
+# The home's sender of the rest of ak's folder, started by these lines (`--rsync-path`), given
+# history.db's path and rsync's words.  history.db is in WAL mode and the home's tick alone
+# checkpoints it (`waiter.checkpoint`), on the minutes a pass runs too, while rsync reads it and
+# its WAL moments apart: a checkpoint ending as it reads the database, then a commit beginning the
+# WAL anew before it reads the WAL, would leave the copy pages in neither file whole.  While a
+# connection holds a read transaction, SQLite neither begins the WAL anew past it nor closes as
+# the last connection, so every frame a checkpoint moves into the database during the transfer is
+# still in the WAL the copy gets, and opening the copy replays it; a reader that reads the
+# database alone stops the checkpoint itself.  A pass cut between the two files landing is as any
+# cut pass.  Only a database in WAL mode is held: in another, the empty file a first write leaves
+# before it turns WAL among them, a read transaction is the lock every write waits on, and there
+# is no WAL to keep.  Where any of it fails, history.db no file or one it cannot reach, a python3
+# without SQLite or SQLite unable to read it, rsync runs all the same.  By whatever python3 the
+# home's ssh finds, as ASK is.
+READ = """import pathlib, subprocess, sys
+try:
+    import sqlite3
+    history = pathlib.Path(sys.argv[1])
+    if history.is_file():
+        held = sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)
+        if held.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+            held.execute("BEGIN")
+            held.execute("SELECT 1 FROM sqlite_master")
+except Exception:
+    pass
+sys.exit(subprocess.call(["rsync", *sys.argv[2:]]))
+"""
 # Seconds of silence from the home, or of a transfer whose `host.work_ticks` reading stays the
 # same, that fail a pass: fewer where a key sets AK_STANDBY_TIMEOUT to 1 to 99, so one can wait
 # out a machine or transfer that stalls.  Any other value leaves 300, as only shortening is of
@@ -359,8 +386,9 @@ def _copy(alias, home, copied):
                           "--from0", "--include-from=-",
                           f"--filter=- /{at}/*", f"--filter=+ /{at}/", "--filter=- /*",
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], names),
-                        ([f"--exclude=/{at}", *rules, f"{alias}:{config.HOME}/",
-                          f"{config.HOME}/"], None)):
+                        ([f"--exclude=/{at}", *rules, "--rsync-path=" + shlex.join(
+                            ["python3", "-I", "-c", READ, str(history.path())]),
+                          f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)):
         if why := _rsync([
             "rsync", "-aHz", "--no-D", "--delete", "--modify-window=-1", f"--timeout={TIMEOUT}",
             *(["--info=progress2"] if sys.stdout.isatty() else []), *args], given):
