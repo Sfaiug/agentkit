@@ -142,7 +142,8 @@ class Palette(unittest.TestCase):
         # wait for the child's first byte so execve has finished setting /proc/<pid>/environ:
         # Popen can return while /proc still shows the parent's or an empty environment
         client = subprocess.Popen(["/bin/sh", "-c", "echo; read _"],
-                                  env={"NO_COLOR": "", "TERM": "xterm"},
+                                  env={"NO_COLOR": "", "TERM": "xterm",
+                                       themes.ANSWER_ENV: "dark 2e3440"},
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.addCleanup(client.stdout.close)
         self.addCleanup(client.stdin.close)
@@ -150,7 +151,8 @@ class Palette(unittest.TestCase):
         self.addCleanup(client.kill)
         self.assertEqual(client.stdout.readline(), b"\n")
         arguments = [b"tmux", b"NO_COLOR=1"]
-        told = [b"TERM=xterm", b"COLORTERM=24bit", b"", b"ptr_munge="]
+        told = [b"TERM=xterm", b"COLORTERM=24bit", b"AGENTKIT_ANSWER=light ffffff", b"",
+                b"ptr_munge="]
 
         def sysctl(mib, length, buffer, size, *_):
             if list(mib) != [1, 49, client.pid] or length.value != 3:
@@ -171,8 +173,9 @@ class Palette(unittest.TestCase):
                 self.assertIsNone(themes.client_said(None))     # a binding that handed none
                 return themes.client_said(client.pid), terminal.colour_depth()
 
-        self.assertEqual(said("linux"), (("", True), 0))
-        self.assertEqual(said("darwin", {"NO_COLOR": "1"}), (("24bit", False), 24))
+        self.assertEqual(said("linux"), (("", True, ["dark", "2e3440"]), 0))
+        self.assertEqual(said("darwin", {"NO_COLOR": "1"}),
+                         (("24bit", False, ["light", "ffffff"]), 24))
         told = [b"\0" * 64]        # another user's, its environment and after it zeroed
         self.assertEqual(said("darwin", {"COLORTERM": "truecolor", "NO_COLOR": "1"}), (None, 0))
         client.kill()               # ended, not yet reaped: its environment reads empty
