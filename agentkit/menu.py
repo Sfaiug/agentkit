@@ -3668,7 +3668,7 @@ def _stepped(cfg, record, steps):
 def roles_saved(cfg, name, selected, change, steps=()):
     """Seat `name`'s record as `change` makes it, (record, why not), of the record and the
     config as they stand, each (model, key, effort) of `steps` set on it (_stepped), saved at
-    once (config.change_session), waited on as `saving <seat>'s roles` (_wait_job): nothing
+    once (config.change_session), waited on as `saving <seat>'s roles` (_saving): nothing
     else the screen holds is written, so another window's save since stays.  `selected` then
     holds the record as the screen reads it (seat_read), its bar redrawn
     (handback.redress_seat); a refusal or a save that fails leaves all alone.  What to say
@@ -3683,8 +3683,7 @@ def roles_saved(cfg, name, selected, change, steps=()):
             raise config.Error(note)
         return {**changed, "efforts": _stepped(now, changed, steps)} if steps else changed
     try:
-        saved = _wait_job(lambda: config.change_session(seat, judged), "saving",
-                          f"saving {name}'s roles", after=motion.WAIT)
+        saved = _saving(lambda: config.change_session(seat, judged), f"saving {name}'s roles")
     except config.Error as exc:
         return None if note is None else str(exc)
     except OSError as exc:
@@ -4411,7 +4410,7 @@ def _saved(cfg, table, before, defaults=None):
     under the config lock so no write lands between: over one another process changed since,
     whose change a whole write would take out, nothing is written, `table` goes back as it
     does for a save that fails, and Changed is raised.  It is waited on as `saving config`
-    (_wait_job), save on a thread holding that lock already, which saves in place: the lock is
+    (_saving), save on a thread holding that lock already, which saves in place: the lock is
     each thread's (config._locking), and a save off it would wait on its own process."""
     mine = _held[0] is cfg
 
@@ -4429,7 +4428,7 @@ def _saved(cfg, table, before, defaults=None):
         if getattr(config._locking, "held", False):
             save()
         else:
-            _wait_job(save, "saving", "saving config", after=motion.WAIT)
+            _saving(save, "saving config")
     except (config.Error, OSError) as exc:
         table.clear()
         table.update(before)
@@ -4506,6 +4505,15 @@ def _wait_job(work, job, doing, after=motion.FRAME):
     `job` in the header and `doing` beside the spinner."""
     return waited(work, " · ".join(filter(None, (terminal.named(), job))),
                   doing=doing, back=False, after=after)
+
+
+def _saving(work, doing):
+    """What `work`, a save made on a page that stays up, answers: waited on as `doing`
+    (_wait_job) once past motion.WAIT, and before that no wait at all, nothing drawn and no key
+    typed meanwhile let go, so a key typed after a mark acts on the page as it always has."""
+    fetch = Fetch(work)
+    fetch.join(motion.WAIT)
+    return _wait_job(fetch, "saving", doing) if fetch.is_alive() else fetch.answer()
 
 
 def apply_held(cfg, seat, held, ask, providers=None):

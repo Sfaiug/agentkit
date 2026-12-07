@@ -93,24 +93,17 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         self.term.keys("Left", "Down", "Space")     # Fable 5.1's mark
         self.until(lambda: "fable" in self.record()[group[role]], "Fable was never picked")
         self.marked("Fable 5.1")
-        # Opus's mark takes the orchestrator back; Fable's own lets it go from a group, the
-        # highlight moved back up once that save has ended
-        if role == "effort":
-            self.term.keys("Up", "Space")
-        else:
-            self.term.keys("Space")
-            self.marked("Fable 5.1", "□")
-            self.term.keys("Up")
+        # Opus's mark takes the orchestrator back; Fable's own lets it go from a group
+        self.term.keys(*(("Up", "Space") if role == "effort" else ("Space", "Up")))
         self.until(lambda: "fable" not in self.record()[group[role]], "Fable never left")
         self.marked("Opus 5.5")
         self.term.keys("Right")
 
-    def marked(self, model, marks="●■"):
-        """`model`'s mark under the highlight drawn as one of `marks`, filled by default: a save
-        or an orchestrator's move has ended, and with it its wait, which lets go of what is typed
-        while it runs (menu.waited)."""
+    def marked(self, model):
+        """`model`'s mark under the highlight drawn filled: an orchestrator's move has ended,
+        and with it its wait, which lets go of what is typed while the move runs (menu.waited)."""
         self.term.wait(lambda screen: any(
-            line.startswith(f"› {model}") and any(f"[{mark}]" in line for mark in marks)
+            line.startswith(f"› {model}") and ("[●]" in line or "[■]" in line)
             for line in screen.split("\n")))
 
     def closed(self):
