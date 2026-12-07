@@ -65,12 +65,14 @@ def chosen(lp):
         lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
     tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
     red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
-    held = {name for test in red for name in (test, test.partition("::")[0])}
+    # A red holds its file however the record names it: by a test of it (`::`), by a smoke block
+    # (`#`), with `./` or without.
+    held = {os.path.normpath(name) for test in red for name in (test, land._file(test))}
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
     # target is red on now: "Leave it out".  No round can fix what the target already fails; the
     # change's own edits to it are checked by the whole suite at landing.
     tests = sorted({file for file in (test.partition("::")[0] for test in times)
-                    if os.path.normpath(file) in changed and file not in held})
+                    if os.path.normpath(file) in changed and os.path.normpath(file) not in held})
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
@@ -86,7 +88,7 @@ def chosen(lp):
     for name, _ in sorted(runs.items(), key=lambda item: (-item[1], times[item[0]], item[0])):
         file = name.partition("::")[0]
         cost = Decimal(str(times[name]))
-        if (spent + cost <= budget and name not in held and file not in tests
+        if (spent + cost <= budget and os.path.normpath(name) not in held and file not in tests
                 and os.path.isfile(os.path.join(lp.wt, file))):
             taken.append(name)
             spent += cost

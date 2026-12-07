@@ -1,5 +1,5 @@
 """A quick set leaves out a test file the change edits that the target is red on now, a file by a
-test of it.  `round_tests.chosen` in-process, stubbed as in
+test of it, by a block of it (`#`) or by another spelling of its path (`./`).  `round_tests.chosen` in-process, stubbed as in
 tests/test_a_quick_set_takes_the_quickest_of_equally_red_tests_first.py, the change editing both.
 """
 
@@ -23,6 +23,9 @@ class AnEditedTestTheTargetIsRedOn(unittest.TestCase):
                              scratch=False, upstream="origin/main", base_sha="base")
         for red, chosen in ((["t/a.sh"], (UNCUT, ["t/b.sh"])),
                             (["t/a.sh::case"], (UNCUT, ["t/b.sh"])),
+                            (["t/a.sh#3"], (UNCUT, ["t/b.sh"])),
+                            (["./t/a.sh"], (UNCUT, ["t/b.sh"])),
+                            (["./t/a.sh::case[x#y]"], (UNCUT, ["t/b.sh"])),
                             ([], (UNCUT, ["t/a.sh", "t/b.sh"])), (["t/a.sh", "t/b.sh"], None)):
             with (self.subTest(red=red),
                   patch.object(gitcall, "declared_suite", return_value=UNCUT),
