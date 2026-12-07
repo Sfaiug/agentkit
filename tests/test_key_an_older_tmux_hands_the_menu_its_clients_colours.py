@@ -31,8 +31,9 @@ def popup(rows):
     return [row[left:right] for row in rows[top:bottom + 1]]
 
 
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class OlderTmuxClientsColours(unittest.TestCase):
+class OlderTmux:
+    """A seat on a tmux answering `tmux 3.2a` to `-V`, and helpers to open menus on it."""
+
     @classmethod
     def setUpClass(cls):
         cls.home = Home()
@@ -73,6 +74,10 @@ class OlderTmuxClientsColours(unittest.TestCase):
         seat.wait(lambda screen: "┌" not in screen)
         self.assertNotIn("agentkit", plain(cells[0]))   # plain popup: no title in its border
         return cells
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class OlderTmuxClientsColours(OlderTmux, unittest.TestCase):
 
     def test_under_no_color_no_cell_carries_a_colour_code(self):
         bare, coloured = self.seat(NO_COLOR="1"), self.seat()

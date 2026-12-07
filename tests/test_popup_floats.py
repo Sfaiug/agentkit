@@ -131,7 +131,8 @@ saw = os.environ["STANDIN_SAW"]
 with open(saw + ".part", "w") as out:
     json.dump({"styles": styles, "padding": os.environ.get("AGENTKIT_PADDING"),
                "term": os.environ.get("AGENTKIT_TERM"),
-               "client": os.environ.get("AGENTKIT_CLIENT_PID"), "pid": os.getpid()}, out)
+               "client": os.environ.get("AGENTKIT_CLIENT_PID"),
+               "background": os.environ.get("AGENTKIT_BACKGROUND"), "pid": os.getpid()}, out)
 os.replace(saw + ".part", saw)
 end = os.environ["STANDIN_END"]
 if end == "crash":
@@ -443,7 +444,14 @@ class TheBinding(unittest.TestCase):
             self.assertEqual(seen["styles"], dict.fromkeys(STYLES, ""))
             self.assertIsNone(seen["padding"])
             self.assertEqual((seen["term"], seen["client"]), (TERM, tmux.client))
-        phone, larger = (popup_flags(popup) for popup in tmux.popups())
+            self.assertIsNone(seen["background"])
+        kept = tmux.root / ".agentkit" / "state" / themes.KEPT
+        kept.write_text("dark 203040\n")
+        self.assertEqual(tmux.press()["background"], "203040")
+        for text in ("light 808080\n", "dark\n"):
+            kept.write_text(text)
+            self.assertIsNone(tmux.press()["background"])
+        phone, larger = (popup_flags(popup) for popup in tmux.popups()[:2])
         for flags in (phone, larger):
             self.assertIs(flags["-E"], True)
             self.assertFalse({"-b", "-S", "-s", "-T", "-e"} & set(flags), flags)
