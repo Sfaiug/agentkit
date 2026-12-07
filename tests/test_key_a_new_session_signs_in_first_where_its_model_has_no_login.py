@@ -70,7 +70,8 @@ class SignsInFirst(unittest.TestCase):
             with self.subTest(code=code):
                 self.claude.answer("login", said, code=code)
                 self.menu.keys("Enter")
-                self.menu.wait(said)
+                # read once it asks: a key typed while ak checks the login is let go
+                self.menu.wait(lambda screen: said in screen and "esc back" in screen)
                 self.menu.keys("Enter")       # what the login said, read
                 self.menu.wait(lambda screen: ROW_KEYS in screen and "fix-api" in screen
                                and SAID in " ".join(screen.split()))

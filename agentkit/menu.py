@@ -5263,7 +5263,9 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     """Each of `verbs` of `harness`'s adapter (one with its words, `login again`), run as
     install.sh runs them, for `account`'s
     login when one is named and of `provider` when one is (config.provider_env), with the
-    terminal given back for them, each said in one line as it starts, and taken again after.  The
+    terminal given back for them, each said in one line as it starts, and taken again after: a
+    login, last of them, that exits 0 takes it at once to wait (_wait_job) on whether its
+    harness has that login now (`seat_auth`), and one it says it has not did not finish.  The
     first that fails ends them, and waits until what it said has been read: what to say about
     it under the matrix, or "".  With `new`, `account` is a name no subscription lists yet, and
     one that fails first takes what the harness made for it with it (its adapter's `forget`):
@@ -5296,11 +5298,20 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                                        **config.account_env(account),
                                        **config.provider_env([provider] if provider else [])}
                                   ).returncode
-            # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless the
-            # harness says it has no login for it now -- no answer lets it stand
-            if not code and verb.startswith("login") and harness_plugin(harness).seat_auth(
-                    account, provider)[0] is False:
+            if not code and verb.startswith("login"):
+                # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless
+                # the harness says it has no login for it now -- no answer lets it stand.  Asking
+                # can take seconds, so ak's own screen waits on it: the login's lines standing
+                # still read as hung
+                keyboard.take()
                 code = 1
+                try:
+                    code = _wait_job(lambda: harness_plugin(harness).seat_auth(
+                        account, provider)[0], "signing in",
+                        f"checking the {config.harness_name(harness)} login") is False
+                finally:
+                    if code:          # it did not stand: its lines, and what ended it, to be read
+                        keyboard.give()
         except (config.Error, OSError) as exc:
             print(f"{harness}: {exc}")
             code = 1
