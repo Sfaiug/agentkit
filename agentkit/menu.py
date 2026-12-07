@@ -5959,13 +5959,27 @@ class New(str):
 
 def _same_value(was, now):
     """Whether two config values of one field are the same value: booleans match only booleans,
-    numbers match by their exact decimal value (so ExactFloat is not rounded through binary
-    float), and anything else by equality."""
+    numbers match by their exact decimal value without binary-float rounding or decimal-string
+    conversion of huge ints, and anything else by equality."""
     if isinstance(was, bool) or isinstance(now, bool):
         return type(was) is type(now) and was == now
     if isinstance(was, (int, float)) and isinstance(now, (int, float)):
         if type(was) is int and type(now) is int:
             return was == now
+        if type(was) is int or type(now) is int:
+            whole, frac = (was, now) if type(was) is int else (now, was)
+            parsed = config.parse_decimal(frac)
+            if parsed is None or parsed[3] < 0:
+                return False
+            sign, coeff, ndigits, exp10 = parsed
+            if coeff == 0:
+                return whole == 0
+            if (whole < 0) != (sign < 0):
+                return False
+            mag, bits = ndigits - 1 + exp10, abs(whole).bit_length()
+            if not (3 * mag < bits <= 4 * (mag + 1)):
+                return False
+            return abs(whole) == coeff * 10 ** exp10
         parsed_was, parsed_now = config.parse_decimal(was), config.parse_decimal(now)
         return parsed_was is not None and parsed_was == parsed_now
     return type(was) is type(now) and was == now

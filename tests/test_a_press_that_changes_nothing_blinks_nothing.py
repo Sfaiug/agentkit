@@ -246,11 +246,16 @@ class APressThatChangesNothingBlinksNothing(Screens):
             path.write_text(base + "\n[money." + ".".join(["deep"] * 650) + "]\nvalue = 1\n")
             self.assertIn("deep", config.load()["money"])
             # Loaded from config.toml, [money.paid] keeps ExactFloat precision: 19.0 == 19,
-            # 19.0000000000000000000001 != 19
-            for literal, want in (("19.0", 0), ("19.0000000000000000000001", 1)):
+            # 19.0000000000000000000001 != 19; replacing a huge hex int does not convert it to str
+            limit = sys.get_int_max_str_digits()
+            self.addCleanup(sys.set_int_max_str_digits, limit)
+            sys.set_int_max_str_digits(640)
+            for literal, typed, want in (("19.0", b"19", 0),
+                                         ("19.0000000000000000000001", b"19", 1),
+                                         (hex(10 ** 640), b"19.50", 1)):
                 path.write_text(f'{base}\n[money.paid.USD.anthropic]\n"max 20x" = {literal}\n')
                 loaded = config.load()
-                run(lambda: menu.config_money(loaded), DOWN + DOWN + b"\r19\r" + ESC)
+                run(lambda: menu.config_money(loaded), DOWN + DOWN + b"\r" + typed + b"\r" + ESC)
                 self.assertEqual(blinked.call_count, want)
                 blinked.reset_mock()
             # A boolean in config is not the int 1: replacing it with 1 blinks
