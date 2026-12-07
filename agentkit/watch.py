@@ -1538,11 +1538,6 @@ def seat_model(cfg, name):
 def _pane(session):
     """The tmux target a seat is read at and typed into: the pane a pass or step on it is bound
     to (`pinned`, `drafts_back`), or `=name:` -- that session exactly, and its current pane."""
-    # So a window the owner opened by hand in a seat's session and left selected is read in the
-    # harness's place by a pass bound to no pane: with usage back, such a seat reads `needs you`
-    # ("clear the screen or input field to resume") until its harness's window is selected again
-    # (review of #4682, 6 Dec 2026).  ak opens no such window.  The owner, 7 Dec 2026, asked
-    # whether to leave it: "Leave it".
     return session.get("pane") or f"={session['name']}:"
 
 
