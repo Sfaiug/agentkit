@@ -1,0 +1,75 @@
+"""Saving a seat's roles, or the config, waits as every wait does (menu.waited): while another
+writer holds the lock the save takes, `saving <seat>'s roles` or `saving config` stands beside
+the spinner, the header is the screen's own title followed by `saving`, no `esc back` is
+offered, and the rule's rainbow glides past `motion.WAIT` with its characters unchanged; once
+the lock is let go, the save lands as it always has.
+
+The owner (24 Nov 2026): every wait shows the header rule's light.  Black-box: Space on a
+reviewer mark on the seat's page of
+tests/test_key_saving_a_seats_held_efforts_waits_with_the_rule.py, the seat's record lock held,
+and Space on `Currency` on `config · money` (tests/test_key_config_money.py), the config lock
+(the directory config.toml is in) held, each held by this test until ak waits on it and
+judged as that test judges the efforts' wait.  Fails against `/bin/false`.
+"""
+
+import json
+from pathlib import Path
+import re
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akbin import REAL_TMUX
+import test_key_config_money as config_money
+import test_key_saving_a_seats_held_efforts_waits_with_the_rule as efforts
+from test_key_restart_says_restarting import SEAT, lines
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class SavingASeatsRolesWaitsWithTheRule(unittest.TestCase):
+    setUp, at, wait_rule, held, judged = (
+        efforts.SavingASeatsHeldEffortsWaitsWithTheRule.setUp,
+        efforts.SavingASeatsHeldEffortsWaitsWithTheRule.at,
+        efforts.SavingASeatsHeldEffortsWaitsWithTheRule.wait_rule,
+        efforts.SavingASeatsHeldEffortsWaitsWithTheRule.held,
+        efforts.SavingASeatsHeldEffortsWaitsWithTheRule.judged)
+
+    def test_a_reviewer_mark_waits_with_the_rule_then_the_record_holds_it(self):
+        self.at(1001.0)
+        # Opus 5.5 orchestrates and builds: four Rights land on its reviewer mark
+        with self.held(self.state / f".session-{SEAT}.lock",
+                       "Right", "Right", "Right", "Right", "Space"):
+            self.judged(f"saving {SEAT}'s roles", "config · saving")
+
+        self.term.wait(lambda screen: re.fullmatch(r"agentkit · config +\d\d:\d\d",
+                                                   lines(screen)[0]))
+        self.assertIn("opus", json.loads(self.record.read_text())["reviewers"])
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class SavingTheConfigWaitsWithTheRule(unittest.TestCase):
+    at, wait_rule, held, judged = (efforts.SavingASeatsHeldEffortsWaitsWithTheRule.at,
+                                   efforts.SavingASeatsHeldEffortsWaitsWithTheRule.wait_rule,
+                                   efforts.SavingASeatsHeldEffortsWaitsWithTheRule.held,
+                                   efforts.SavingASeatsHeldEffortsWaitsWithTheRule.judged)
+    money, currency = config_money.ConfigMoney.money, config_money.ConfigMoney.currency
+
+    def setUp(self):
+        config_money.ConfigMoney.setUp(self)
+        self.clock = self.home.root / "clock"
+        self.at(1000.0)
+        self.money("$ US dollars", {"COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
+        self.term.keys("Enter")
+        self.term.wait(config_money.shows(r"› Currency +\$ US dollars"))
+
+    def test_space_on_currency_waits_with_the_rule_then_writes_euros(self):
+        self.at(1001.0)
+        with self.held(self.home.path / ".agentkit", "Space"):
+            self.judged("saving config", "config · money · saving")
+
+        self.term.wait(config_money.shows(r"› Currency +€ euros"))
+        self.assertEqual(self.currency(), {"currency": "EUR"})
+
+
+if __name__ == "__main__":
+    unittest.main()
