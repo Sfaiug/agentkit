@@ -330,9 +330,9 @@ def note(own, cfg, paid):
 
 
 def plan_name(cfg, provider, plan):
-    """A plan as `config · money` names its row (`menu.company_name`, then `plan`), ` · ` between
-    (` - ` without UTF-8), each side plain with its spacing kept and escaped injectively where
-    stdout cannot write it so distinct non-ASCII names stay distinct."""
+    """A plan as `config · money` names its row (`menu.company_name`, then `menu.plan_name`),
+    ` · ` between (` - ` without UTF-8), each side plain with its spacing kept and escaped
+    injectively where stdout cannot write it so distinct non-ASCII names stay distinct."""
     stdout = getattr(sys.stdout, "encoding", None) or "ascii"
     enc = ("utf-8" if terminal.utf8()
            else "ascii" if codecs.lookup(stdout).name == "utf-8" else stdout)
@@ -356,7 +356,7 @@ def plan_name(cfg, provider, plan):
     company = clean(menu.company_name(cfg, provider))
     if not company.strip():
         company = clean(provider)
-    on = clean(plan)
+    on = clean(menu.plan_name(cfg, provider, plan))
     sep = " · " if terminal.utf8() else " - "
     return f"{company}{sep}{on}" if on.strip() else company
 
