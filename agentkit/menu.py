@@ -4110,10 +4110,11 @@ def company_list(cfg, title):
     pressed blinking where that said nothing (`blink`).  `a`, or
     ⏎ or a click on `+ add a company`, adds one all on (company_add).  Esc drops each company
     left with none on from `companies`, and all its releases from `models_off`.  What to say,
-    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and comes
-    up anew once an add holds."""
+    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and the
+    company an add saved, arriving alone, comes up where it lands, by itself; the rest, and the
+    list back from the add page otherwise, drawn as it is."""
     title, here, column, top, note, acted = f"{title} · models", None, 0, 0, "", False
-    fetch, clock = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True)
+    fetch, clock, left = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True), None
     fetch.join(motion.FRAME)
     while True:
         if fetch is not None and not fetch.is_alive():
@@ -4123,6 +4124,12 @@ def company_list(cfg, title):
         (makers, yours), room = companies_listed(cfg), terminal.layout_width()
         off, now = set(cfg.get("models_off") or ()), matrix.compared(cfg)
         rows = [*(("company", maker) for maker in yours if maker in makers), ADD_COMPANY]
+        # back from an add that held, the company saved, which the add left the highlight on,
+        # comes up by itself where it arrives alone; with any other change since the list was
+        # left, a lineup landing meanwhile, the list lands at once (`alone`)
+        if left and alone(left, rows) == here:
+            clock.touch(("came", here))
+        left = None
         here = here if here in rows else rows[0]
         column = min(column, 0 if here == ADD_COMPANY else len(makers[here[1]]))
         giving = sum(bool(now & models.keys()) for models in makers.values())
@@ -4134,6 +4141,8 @@ def company_list(cfg, title):
         moves, adding = [], here == ADD_COMPANY     # it opens a page: Enter's, not Space's
         body, places = companies_body(makers, yours, off, None if terminal.away() else here,
                                       column, moves)
+        moves += [(line, ("came", row), None, motion.fading(body[line]))
+                  for line, (row, _) in places.items()]
         act, here, clicked, top = matrix_key(
             title, body, places, rows, here, top, note, terminal.keys(
                 "a add a company", "esc back", space=None if adding else "mark",
@@ -4170,9 +4179,7 @@ def company_list(cfg, title):
                 (added, seen), (makers, yours) = picked, companies_listed(cfg)
                 # all on: the models the add page drew, and those a lineup landing since lists
                 note = models_listed(cfg, [*yours, added], off - seen - set(makers.get(added, ())))
-                here, column = ("company", added), 0
-                if not note:
-                    clock = motion.Clock(page=True)
+                here, column, left = ("company", added), 0, None if note else rows
         elif act in ("left", "right"):
             column = max(0, min(column + (1 if act == "right" else -1), len(models)))
         elif act == "space" and models:

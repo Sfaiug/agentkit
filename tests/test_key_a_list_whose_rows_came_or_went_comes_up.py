@@ -1,8 +1,9 @@
-"""A row that came to a list comes up -- a company's list anew on a fresh clock, as it does when it
-opens, a feature by itself (tests/test_key_a_feature_arriving_alone_comes_up_by_itself.py); a
-refresh with the same rows, an Esc back or a batch -- several rows come or gone at once -- draws
-it as it is.  The owner, 24 Nov 2026: a removed row fades out and a new one comes up, on every
-list; 6 Dec 2026: "a batch lands at once".
+"""A row that came to a list comes up by itself -- a company
+(tests/test_key_a_company_added_comes_up_by_itself.py), a feature
+(tests/test_key_a_feature_arriving_alone_comes_up_by_itself.py); a refresh with the same rows, an
+Esc back or a batch -- several rows come or gone at once -- draws it as it is.  The owner, 24 Nov
+2026: a removed row fades out and a new one comes up, on every list; 6 Dec 2026: "a batch lands at
+once".
 
 Black-box: `AK_BIN` in colour on the held `AK_MOTION_CLOCK` of
 tests/test_key_a_machine_just_added_comes_up.py, over tests/test_key_features_screen.py's home and
@@ -115,7 +116,7 @@ class CompanyListComesUp(ComesUp, company_list.Opened):
         self.at(1000.0)
         coloured = {k: v for k, v in env.items() if k != "NO_COLOR"}
         coloured.update(COLORTERM="truecolor", AK_MOTION_CLOCK=str(self.home.root / "clock"))
-        return super().menu(width, env=coloured, **settings)
+        return company_list.Opened.menu(self, width, env=coloured, **settings)
 
     def setUp(self):
         self.term, _ = self.open()
