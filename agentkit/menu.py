@@ -4768,7 +4768,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `marks` columns and, on another's, the cell of it clicked, from 0; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
     on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, None when the screen wants drawing again -- a
-    resize, the pointer, or `timeout` seconds with no key -- a character key's character, its
+    resize, the pointer, a click with no act, or `timeout` seconds with no key -- a character key's character, its
     key-line item's too (`r your runs`), and any other key's name, `enter` a click on `⏎`'s
     and `space` one on `␣`'s, `left` and `right` one on an arrow of `lead`, a page mark, or on
     a cell that is `left` or `right`.
@@ -4779,7 +4779,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     None, once it lands.
     `clock` moves what `moves` -- (line, key, value, start) -- says is news (`motion.Clock.look`)
     on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
-    key is waited for; a key, not the pointer, ends them on their last frames.  When `placed` is
+    key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
     given, it holds the screen's spots from that draw.
     """
     said = note_lines(note)
@@ -4809,8 +4809,6 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         key = moving(clock, timeout=timeout or TICK, going=going)
     if key is None:
         return None, here, None, top
-    if clock is not None and key.name != "point":
-        clock.settle()                # a key ends what moves on its last frame
     act, column = key.char if key.name == "char" else key.name, None
     if act in ("click", "point"):
         spot = terminal.under(key, spots)
@@ -4821,14 +4819,17 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         if spot.what is None:         # a key-line item does what its key does
             item = {"esc": "back", "⏎": "enter", "␣": "space", "←": "left", "<": "left",
                     "→": "right", ">": "right"}.get(spot.cell, spot.cell or "")
-            return (item if item in ("back", "enter", "space", "left", "right")
-                    or len(item) == 1 and item.isalpha()
-                    else ""), here, None, top
-        act = "enter" if here[0] in ("row", "usage") else ""      # a row runs its step
-        if column in ("left", "right"):
-            act = column          # an arrow drawn on a row (config_page's step)
-        elif column is not None:
-            act = "space" if column < marks else key.col - spot.first
+            act = (item if item in ("back", "enter", "space", "left", "right")
+                   or len(item) == 1 and item.isalpha()
+                   else None)
+        else:
+            act = "enter" if here[0] in ("row", "usage") else None      # a row runs its step
+            if column in ("left", "right"):
+                act = column          # an arrow drawn on a row (config_page's step)
+            elif column is not None:
+                act = "space" if column < marks else key.col - spot.first
+    if clock is not None and act is not None:
+        clock.settle()                # a key ends what moves on its last frame
     if act in ("esc", "eof"):
         return "back", here, column, top
     step = terminal.step(key)
