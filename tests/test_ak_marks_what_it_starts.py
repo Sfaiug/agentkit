@@ -149,19 +149,28 @@ class AkMarksWhatItStarts(Sandbox):
                     self.assertIsNotNone(started[0])      # None would hand on this one's own
                     self.assertNotIn(owner.MARK, started[0])
 
-    def verbs(self, *verbs):
+    def verbs(self, *verbs, keys=(call.give(), call.take()), auth=(True, "ok")):
+        """`verbs` run, their login checked as `auth` answers or raises, the keys handed as
+        `keys`; what to say under the matrix."""
         keyboard = Mock()
-        with patch.object(menu, "pause"), redirect_stdout(io.StringIO()), \
-                patch.object(worker, "auth_ok", return_value=(True, "ok")):
+        with patch.object(menu, "pause"), redirect_stdout(io.StringIO()) as self.out, \
+                patch.object(worker, "auth_ok", side_effect=[auth]):
             failed = menu._adapter_verbs(keyboard, "relay", verbs, "Zeta", provider="zeta")
-        self.assertEqual(keyboard.method_calls, [call.give(), call.take()])   # the keys back
+        self.assertEqual(keyboard.method_calls, list(keys))      # the keys back
         return failed
 
     def test_a_sign_in_is_unmarked_and_the_install_keeps_the_mark(self):
-        self.assertEqual(self.verbs("install", "login"), "")
-        self.assertEqual(self.verbs("login again"), "")
+        checked = (call.give(), call.take(), call.take())        # taken for its check, and after
+        self.assertEqual(self.verbs("install", "login", keys=checked), "")
+        self.assertEqual(self.verbs("login again", keys=checked), "")
         self.assertEqual(self.said.read_text().splitlines(),
                          [f"install {MARKED}", "login unmarked", "login unmarked"])
+
+    def test_a_check_that_fails_after_a_login_gives_its_lines_back_and_finishes_nothing(self):
+        failed = self.verbs("login", auth=config.Error("relay.toml: broken"),
+                            keys=(call.give(), call.take(), call.give(), call.take()))
+        self.assertEqual(failed, "relay login did not finish; Zeta is not added")
+        self.assertIn("relay: relay.toml: broken", self.out.getvalue())
 
     def test_a_malformed_manifest_fails_that_step_and_gives_the_keys_back(self):
         (self.adapters / "relay.toml").write_text("[launch\n")
