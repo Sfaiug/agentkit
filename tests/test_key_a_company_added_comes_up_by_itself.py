@@ -1,7 +1,8 @@
 """A company added on the company list comes up where it lands, by itself, in FADE: its row with
 its models; the header, the rule and every company that was listed are drawn as they are at rest
 from the first draw back, the highlight on the company added, and past FADE the list is the one
-opened afresh; with another company gone meanwhile, a batch, the list back lands at once.
+opened afresh; with another company come or gone meanwhile, a batch, or after Esc, the list back
+lands at once.
 The owner, 24 Nov 2026: "a removed row fades out and a new one comes up, on every list"; 6 Dec
 2026: "A single change animates and a batch lands at once ... It works the same way on every list."
 
@@ -54,22 +55,40 @@ class ACompanyAddedComesUpByItself(list_comes_up.ComesUp, company_list.Opened):
         self.at(self.now + machines.PAST)
         self.assertEqual(timeless(settled(self.term, LIT)), timeless(past))
 
+    def score(self, release, values):
+        """`release`'s scores in the stored lineup set to `values`, a release without any not
+        listed; what they were."""
+        stored = self.home.path / ".agentkit/state/matrix.json"
+        held = json.loads(stored.read_text())
+        row = next(row for row in held["matrix"]["lineup"] if row["release"] == release)
+        was, row["values"] = row["values"], values
+        self.home.write(".agentkit/state/matrix.json", held)
+        return was
+
+    def at_rest(self, screen, text):
+        return all(ink != back for ink, back in map(
+            machines.inked, screen[machines.row_of(screen, text)]))
+
     def test_with_another_company_gone_meanwhile_the_list_lands_at_once(self):
         self.term.keys("a")
         self.whole(self.term, last=company_list.ADD_KEYS)
-        stored = self.home.path / ".agentkit/state/matrix.json"
-        held = json.loads(stored.read_text())
-        for row in held["matrix"]["lineup"]:
-            if row["release"] == "crux-2":
-                row["values"] = {}          # Crux's only release unscored: Crux leaves the list
-        self.home.write(".agentkit/state/matrix.json", held)
+        self.score("crux-2", {})            # Crux's only release: Crux leaves the list
         self.term.keys("Enter")
         first = settled(self.term, lambda screen: LIT in screen and "Crux 2" not in screen
                         and company_list.KEYS in screen)
-        dyne = first[machines.row_of(first, "Dyne")]
-        self.assertTrue(all(ink != back for ink, back in map(machines.inked, dyne)),
-                        "Dyne came up in a batch")
+        self.assertTrue(self.at_rest(first, "Dyne"), "Dyne came up in a batch")
 
+    def test_esc_with_another_company_arriving_meanwhile_leaves_the_list_at_rest(self):
+        scores = self.score("crux-2", {})
+        self.term.keys("Right")             # the list drawn again, without Crux
+        self.term.wait(lambda screen: "Crux 2" not in screen)
+        self.term.keys("a")
+        self.whole(self.term, last=company_list.ADD_KEYS)
+        self.score("crux-2", scores)        # Crux arrives alone, but nothing was added
+        self.term.keys("Escape")
+        first = settled(self.term, lambda screen: "Crux 2" in screen
+                        and company_list.KEYS in screen)
+        self.assertTrue(self.at_rest(first, "Crux 2"), "Crux came up though nothing was added")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
