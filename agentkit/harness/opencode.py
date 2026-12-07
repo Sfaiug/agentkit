@@ -275,14 +275,24 @@ def mode(entry):
     return "subscription" if plan else "payg"
 
 
-def _data_dir():
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode"
+def _norm(path):
+    p = os.path.abspath(path)
+    return Path("/" + p.lstrip("/"))
 
 
-def database():
+def _data_dir(env=None):
+    env = os.environ if env is None else env
+    base = env.get("XDG_DATA_HOME") or os.path.join(
+        env["HOME"] if "HOME" in env else str(Path.home()), ".local", "share")
+    return _norm(os.path.join(base, "opencode"))
+
+
+def database(env=None):
     """opencode.db, which keeps every session: $OPENCODE_DB, a name under OpenCode's data folder
-    or a path of its own, the way OpenCode resolves it."""
-    return _data_dir() / os.environ.get("OPENCODE_DB", "opencode.db")
+    or a path of its own, the way OpenCode resolves it (lexical join/resolve, collapsing `..`
+    before following symlinks)."""
+    env = os.environ if env is None else env
+    return _norm(os.path.join(_data_dir(env), env.get("OPENCODE_DB", "opencode.db")))
 
 
 _SESSION_QUERY = ("m.type, m.time_created, m.data", "m.type IN ('user', 'assistant')", "m.seq")
@@ -527,10 +537,62 @@ def carry(session, binary, directory=None):
                 if sid == session: return 1
                 failed.add(sid)
     return 0
+def _switch_model(session, binary, cmd):
+    """Align a resumed session's stored `session_v2.model` with this launch's before the TUI opens."""
+    # Measured on OpenCode 2.4.5, 7 Dec 2026 (sealed box, loopback provider, dummy keys): a resumed
+    # session runs on `session_v2.model` (`{id, providerID, variant}`, `variant` absent when none,
+    # SQL NULL before its first turn); `OPENCODE_CONFIG_CONTENT`'s `model`, `agents.build.model`
+    # and `small_model` change nothing, so menu Restart sent the next request to the old model and
+    # effort and `watch.follow_model` moved the seat back.  `opencode api session.switchModel
+    # --param sessionID=<id> -d '{"model":{...}}' --standalone` changes it with no TUI running
+    # (0.3-1.5 s, no request sent, one `model-switched` row, next resume ran on the new model and
+    # variant in 2/2 runs; same model and variant is a no-op; no `variant` key stores none,
+    # `"variant": null` returns HTTP 400, ak's `none` variant is taken; `OPENCODE_DB` scopes it to
+    # that DB; checks nothing and exits 1 on unknown session).  Through menu Restart with a cut-off
+    # turn, calling it before the TUI where stored and launch differed sent the first request to
+    # the new model (2/2) and same model at the new effort (2/2), kept it across the turn and a
+    # tick 20 s later, typed ak's line once, and made no call on same-model reopen.  Owner, 7 Dec
+    # 2026: "Fix the OpenCode model switch in this session"; 26 Nov 2026: "All should work the same
+    # way with ak."
+    if "--" not in cmd: return
+    rest = cmd[cmd.index("--") + 1:]
+    if not rest or rest[0] != "env": return
+    env = dict(os.environ)
+    for word in rest[1:]:
+        if word == binary or "=" not in word: break
+        key, value = word.split("=", 1)
+        env[key] = value
+    try: tagged = json.loads(env["OPENCODE_CONFIG_CONTENT"])["model"]
+    except (KeyError, TypeError, ValueError): return
+    if not isinstance(tagged, str): return
+    base, _, variant = tagged.partition("#")
+    provider, sep, model_id = base.partition("/")
+    if not sep or not provider or not model_id: return
+    want = (provider, model_id, variant or None)
+    found, err = _read_db(database(env), "SELECT model FROM session_v2 WHERE id = ?", session)
+    if err is not None or not found: return
+    stored, raw = None, found[0][0]
+    if isinstance(raw, str):
+        try: doc = json.loads(raw)
+        except ValueError: doc = None
+        if isinstance(doc, dict):
+            sv = doc.get("variant")
+            stored = (doc.get("providerID"), doc.get("id"), None if sv in (None, "") else sv)
+    if stored == want: return
+    body = {"providerID": provider, "id": model_id, **({"variant": want[2]} if want[2] else {})}
+    try:
+        subprocess.run(
+            [binary, "api", "session.switchModel", "--param", f"sessionID={session}",
+             "-d", json.dumps({"model": body}, separators=(",", ":")), "--standalone"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    except OSError: pass
+
+
 def _carry_cli(argv):
     session, binary, *rest = argv
     if (rc := carry(session, binary)) != 0 or not rest: return rc
     cmd = rest[1:] if rest[:1] == ["--"] else rest
+    _switch_model(session, binary, cmd)
     try: os.execvp(cmd[0], cmd)
     except OSError as exc: print(f"opencode: could not exec {cmd[0]}: {exc}", file=sys.stderr); return 127
 
