@@ -129,12 +129,13 @@ class Loop:
     def upstream(self):
         """`origin/<target>`, the branch the work lands on, or None for a scratch run.
 
-        A short name: where a repository holds a tag named `origin/<target>`, git reads the tag
-        first.  The quick set's held tree and the `tests:` line read the exact ref
-        (`round_tests.chosen`, `gitcall.declared_suite`); every other reader keeps the short
-        name.  The owner, 7 Dec 2026, asked whether to change them all: "Leave it" -- only
-        someone who can push to the repository can make such a tag, none of the owner's
-        repositories held one, and those readers are the landing line and delivery."""
+        A short name: where a repository holds a tag named `origin/<target>`, made there or
+        fetched, git reads the tag first.  The quick set's held tree, the `tests:` line and the
+        fix check name the branch in full (`round_tests.chosen`, `gitcall.declared_suite`,
+        `check_fix_on_tip`); others read the short name, a run's base, the review's rebase, the
+        landing line and delivery among them.  The owner, 7 Dec 2026, asked whether to change
+        them all: "Leave it" -- only someone who can push to origin can put such a tag there,
+        and none of the owner's repositories held one."""
         if self.target:
             return self.target if self.target.startswith("origin/") else f"origin/{self.target}"
         return None
