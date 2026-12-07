@@ -1,10 +1,8 @@
 """A run continuing on its continue-with marks parks before each fix round; a tick takes it back.
 
-Black-box: a seat's run parked on beta-one, given a `continued` moving its builders off acme-one or
-its reviewers off acme-two, is resumed by a tick, claude signed out; its first review fails and
-signs claude back in, so it parks before round two naming the marks it waits for, and the next tick
-has acme-one build round two, or acme-two review it.  With acme-one spent, that tick has beta-one
-fix round two on its own session, parking no second time; with nothing continued, none at all."""
+Black-box: a run on beta-one continued off acme-one, or acme-two, parks as its first review fails;
+a tick has acme-one build round two, or acme-two review it, else beta-one fixes it on its session,
+parking no second time.  A run with nothing continued never parks."""
 
 import shlex
 import shutil
@@ -43,9 +41,8 @@ def verdicts(state):
 
 
 class Round:
-    """Seat fix-api's run holding `held`, parked as beta-one refuses its first turn for 3 s, given
-    `continued` `marks`, acme models `used`; then two ticks, the harnesses' turns after round
-    one's review `claude` and `codex`."""
+    """Seat fix-api's run on `held`, parked as beta-one refuses its first turn, `marks` continued,
+    acme used `used`; two ticks, the harnesses' turns after its first review `claude`, `codex`."""
     used, held, marks, claude, codex = 10, BETA, {"workers": ["acme-one"]}, "pass", (FIX, "pass")
 
     @classmethod
@@ -63,8 +60,7 @@ class Round:
         tick(cls.home)
         cls.waiting, cls.acme = record(cls.directory), roles(cls.fakes["claude"])
         cls.begun = (cls.directory / "round-2").exists()
-        cls.out = tick(cls.home)
-        cls.state = record(cls.directory)
+        cls.out, cls.state = tick(cls.home), record(cls.directory)
 
     def parks_before_round_two(self, why):
         self.assertEqual((self.waiting["state"], self.waiting["executor"]),
@@ -125,8 +121,7 @@ class Reviewers(Round, unittest.TestCase):
                          ("pass", ["acme-two"], "acme-two", "beta-one"))
         self.assertFalse(self.state["continued"])
         codex = self.fakes["codex"].runs()
-        self.assertEqual([run["role"] for run in codex],
-                         ["executor", "executor", "reviewer", "fixer"])
+        self.assertEqual(roles(self.fakes["codex"]), ["executor", "executor", "reviewer", "fixer"])
         self.assertEqual(codex[-1]["argv"][5:], [self.waiting["exec_session"]])
         self.assertEqual(roles(self.fakes["claude"]), ["reviewer"])
 

@@ -999,7 +999,7 @@ def stop_scope(scope, log=lambda _: None, wait=True):
     A placement records the bare unit name, and `start_in_slice` makes it a scope or, for a
     caller outside the user manager, a service: a bare name stops whichever of the two it is.
     Waited for, True only when the manager stopped one of them and refused neither, so a
-    caller falls back to ending the processes itself; unwaited, True once the stop is asked.
+    caller falls back to ending the processes itself; unwaited, True once the stop is queued.
     """
     if not isinstance(scope, str) or not scope or scope == "none" or scope.startswith("none ("):
         return False
@@ -1019,10 +1019,11 @@ def stop_scope(scope, log=lambda _: None, wait=True):
                 # Python clears callable handlers during shutdown; a delayed stop must
                 # still leave this process's exit status intact through that teardown.
                 atexit.register(signal.signal, signal.SIGTERM, signal.SIG_IGN)
-            # Do not wait on a stop that waits on this process to exit.
-            subprocess.Popen([*command, *units, "--no-block"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True, env=bus_env(owner.unmarked()))
+            # Queued, never waited on: the stop waits on this process to exit.  Its queueing is
+            # waited on, so no stop of this name is still on its way as the next holder starts.
+            subprocess.run([*command, *units, "--no-block"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=SLICE_WAIT,
+                           start_new_session=True, env=bus_env(owner.unmarked()))
             return True
         # one unit at a time: for several, systemctl answers with the first one's error, and
         # the scope's "not loaded" would hide the service's refusal to stop

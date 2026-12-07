@@ -33,7 +33,8 @@ class Ending(Sandbox):
               patch.multiple(run.history, Sampler=Mock(), close_step=asked,
                              sample_rss=Mock(return_value=None)),
               patch.object(run.worker, "kill_marked", side_effect=asked),
-              patch.object(run.orch, "stop_scope", side_effect=asked),
+              patch.multiple(run.orch, user_manager=Mock(return_value=True),
+                             subprocess=Mock(spec=["run", "DEVNULL"], run=asked)),
               patch.object(run.worktrees, "settle_run", side_effect=asked)):
             self.assertEqual(run.drive({}, directory, {}, print), 1)
         asked()
