@@ -41,14 +41,16 @@ class Swapped(unittest.TestCase):
         shutil.copytree(REPO / "agentkit", repo / "agentkit", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(REPO / "config.default.toml", repo); (repo / "bin").mkdir(); (repo / "bin" / "ak").write_text(MENU)
         home = Home(self, stamped=False, repo=repo); (home.root / "tmp").mkdir()
+        # the caller's PATH, not Home's failing tmux: a tmux shim on it finds the real one there
+        env = {**home.env, "PATH": os.environ["PATH"]}
         if served: home.serve()
         sock, key, unhurried = str(home.root / "t.sock"), home.root / "key.conf", home.root / "unhurried.py"
         unhurried.write_text(UNHURRIED)   # a file: one line binds the key
-        tmux = lambda *a: subprocess.run([REAL_TMUX, "-S", sock, *a], env=home.env, capture_output=True, text=True).stdout.strip()
+        tmux = lambda *a: subprocess.run([REAL_TMUX, "-S", sock, *a], env=env, capture_output=True, text=True).stdout.strip()
         tmux("-f", os.devnull, "new-session", "-d", "-s", "s1", "sleep 600"); self.addCleanup(tmux, "kill-server")
         tmux("set", "-g", "mouse", "on"); tmux("set", "-as", "terminal-features", ",*:hyperlinks")
         bare = lambda *a: shlex.join([sys.executable, "-S", "-I", *a])
-        with patch.dict(os.environ, home.env), patch.object(guard, "real", return_value=REAL_TMUX), \
+        with patch.dict(os.environ, env), patch.object(guard, "real", return_value=REAL_TMUX), \
                 patch.multiple(config, HOME=home.root / ".agentkit", STATE=home.state, TMP=home.root / "tmp"), \
                 patch.object(orch, "popup_command", return_value=bare(str(unhurried), str(home.warm), "attach", "--overlay")), \
                 patch.object(orch, "reattach_command", return_value=bare(str(home.warm), "reattach")):
@@ -61,7 +63,7 @@ class Swapped(unittest.TestCase):
                 while chunk := os.read(master, 65536): out.extend(chunk)
             except OSError: pass
         threading.Thread(target=drain, daemon=True).start()
-        client = subprocess.Popen([REAL_TMUX, "-S", sock, "attach", "-t", "s1"], stdin=slave, stdout=slave, stderr=slave, env=home.env,
+        client = subprocess.Popen([REAL_TMUX, "-S", sock, "attach", "-t", "s1"], stdin=slave, stdout=slave, stderr=slave, env=env,
                                   preexec_fn=lambda: (os.setsid(), fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
         os.close(slave); self.addCleanup(os.close, master); self.addCleanup(lambda: (client.kill(), client.wait()))
         until(lambda: b"[s1]" in out, "drawn")   # a key typed before its first draw can be lost
