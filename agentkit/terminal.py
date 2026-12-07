@@ -1271,7 +1271,11 @@ def follow(ask=False):
     Only the ak screen and `c` ask; any other page takes the colour once it is left for one.
     The owner, 6 Dec 2026, dropped every page asking ("as you recommend"): asked from a page,
     an answer either reaches the program a key there opens or, waited for, takes the keys
-    typed meanwhile from it -- two attempts found no third way.
+    typed meanwhile from it -- two attempts found no third way.  And Ctrl-b m's popup takes the
+    answer ak started its tmux client with, else the one a menu kept last as the key is pressed
+    (themes.py), though that client's terminal has gone from dark to light since: tmux answers a
+    popup's OSC 11 with nothing, and says a client's theme only from 3.6 and only of a terminal
+    that reports it.  The owner, 7 Dec 2026, left it so ("do as you recommend").
     """
     global THEME, _BACKGROUND, LOOK, _NOTED, _UP, _ASKED_AT
     if _POPUP:
