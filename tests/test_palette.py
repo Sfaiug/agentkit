@@ -207,6 +207,40 @@ class Palette(unittest.TestCase):
         self.assertEqual((terminal.THEME, terminal.theme()), (None, terminal.BLACK))
         self.assertIsNone(terminal.read_key(0.2))
 
+    def test_a_popup_with_neither_colour_pins_its_fallback_theme_at_start(self):
+        # no handed colour and no OSC 11 answer: `sense` fixes the fallback theme so a newer kept
+        # answer changes only later popups, never an open one whose border stays in the first theme
+        kept = os.path.join(config.STATE, themes.KEPT)
+        for before, expected, later in (
+            (None, terminal.BLACK, (terminal.WHITE, "e8e4d8")),
+            ("dark\n", terminal.BLACK, (terminal.WHITE, "e8e4d8")),
+            ("light 808080\n", terminal.WHITE, (terminal.BLACK, "203040")),
+        ):
+            with self.subTest(before=before), patch.object(terminal, "_POPUP", True):
+                if before is None:
+                    if os.path.exists(kept):
+                        os.unlink(kept)
+                else:
+                    with open(kept, "w", encoding="utf-8") as file:
+                        file.write(before)
+                self.assertFalse(self.sense(ATTRIBUTES))
+                self.assertEqual((terminal.THEME, terminal.theme(), terminal.LOOK),
+                                 (expected, expected, None))
+                terminal._keep(*later)
+                self.assertEqual(terminal.kept(), later[0])
+                self.assertEqual(terminal.theme(), expected)
+
+    def test_a_popup_handed_a_theme_word_uses_it_whatever_is_kept_or_answered(self):
+        # Ctrl-b m hands `dark`/`light` when no readable colour was kept, so frame and menu are of
+        # that one read even if `kept` changed before `sense` ran or the terminal answers OSC 11
+        terminal._keep(terminal.WHITE, "e8e4d8")
+        for word, expected in (("dark", terminal.BLACK), ("light", terminal.WHITE)):
+            with self.subTest(word=word), patch.object(terminal, "_POPUP", True), \
+                    patch.dict(os.environ, {terminal.BACKGROUND_ENV: word}):
+                self.assertFalse(self.sense(WHITE, ATTRIBUTES))
+                self.assertEqual((terminal.THEME, terminal.theme(), terminal.LOOK,
+                                  terminal._BACKGROUND), (expected, expected, None, word))
+
     def test_the_answer_never_reaches_read_key_as_keys(self):
         # a key typed while the answers were awaited is kept for read_key, the answers are not,
         # and one typed after them is the keyboard's own

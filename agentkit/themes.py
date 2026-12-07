@@ -8,9 +8,11 @@ menu's answer last kept fits (`fits`), black where none is.  tests/test_boundari
 RGB written anywhere but here.  Run bare, `themes.py <config.toml> <role>...`, it says each role's
 colour as tmux draws it (`terminal.colour`'s `tmux`), in the theme kept in the state beside it, on
 one line; `themes.py <config.toml> look <role>...` says them in the look on the colour kept, where
-the look reads there (reads.look), that colour after them, else as the first form does;
+the look reads there (reads.look), that colour after them, else as the first form does (or `light`
+/ `dark` alone where no role is asked for);
 `themes.py <config.toml> frame <term> <pid>` says `look dim border` as the tmux styles of the pane's
-dim and of the popup's border on that colour, the colour after them, the border in the terminal's
+dim and of the popup's border on that colour, the colour (or `light` / `dark` where the look does
+not read on one) after them, the border in the terminal's
 own where a terminal named <term>, as its tmux client <pid> was started (`client_said`), draws
 fewer than 256 colours (`depth`): `Ctrl-b m`'s job asks that as the key is pressed (orch.FLOAT),
 and one start of Python that imports no more than this, and reads only where a colour is kept,
@@ -130,23 +132,26 @@ def client_said(pid):
 if __name__ == "__main__":
     path, roles = os.path.join(os.path.dirname(sys.argv[1]), "state", KEPT), sys.argv[2:]  # STATE
     words, look = said(path), None      # read once: what is said is all of one answer
+    shade = fits(words)
+    word = "light" if shade == WHITE else "dark"
     term = roles[1] if roles[:1] == ["frame"] else None
     if term is not None:
         # a binding loaded before an update hands no client: its frame goes by the name alone
         roles, pid = ["look", "dim", "border"], "".join(roles[2:3])
-    if roles[:1] == ["look"]:
+    asking = roles[:1] == ["look"]
+    if asking:
         roles, colour = roles[1:], "".join(words[1:2])
         # only a colour the menu handed it takes in the theme kept (terminal.sense), which its
         # rounding to rrggbb can tip at half way; what reads imports, only then
-        if theme_of_rgb(colour) == fits(words):
+        if theme_of_rgb(colour) == shade:
             sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             from agentkit import reads
-            look = reads.look(colour, fits(words))
-    shown = [*(look[role] for role in roles), colour] if look else [
-        ROLES[role][fits(words)] for role in roles]
+            look = reads.look(colour, shade)
+    shown = ([*(look[role] for role in roles), colour] if look else
+             [ROLES[role][shade] for role in roles] or ([word] if asking else []))
     if term is not None:
         dim, border, *on = shown
         wide = depth(term, *client_said(pid) or ()) > 8
         shown = [f"fg=#{dim}", ",bg=#".join([f"fg=#{border}", *on]) if wide else
-                 "fg=terminal,bg=terminal", *on]
+                 "fg=terminal,bg=terminal", *(on or [word])]
     print(*shown)

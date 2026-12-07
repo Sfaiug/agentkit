@@ -19,6 +19,7 @@ window on another; each cell judged by how it looks (tests/fixtures/aklooks.py).
 colours, not the screens cell for cell: they differ in size.  The tests run in their order.
 """
 
+import fcntl
 import subprocess
 import sys
 from pathlib import Path
@@ -174,6 +175,36 @@ class CtrlBMHandsTheMenuItsTerminalsColour(unittest.TestCase):
         shown = drawn(settled(overlay, "esc leave", bound=60))
         light = self.framed(LIGHT, self.menu(LIGHT))
         self.assertEqual(shown, {name: light[name] for name in shown})
+
+    def test_e_with_neither_colour_a_theme_kept_while_it_is_up_reaches_only_the_next_popup(self):
+        forget(self.home)
+        seat = self.up()
+        before = self.popup(seat)
+        self.assertEqual(before, today(BLACK))
+        light = self.framed(LIGHT, self.menu(LIGHT))
+        seat.keys("c")                  # another screen, then the menu drawn again whole
+        seat.wait("esc back", 30)
+        seat.keys("Escape")
+        self.assertEqual(self.popup(seat, lambda text: "esc leave" in text
+                                    and "esc back" not in text), before)
+        self.down(seat)
+        seat.keys("C-b", "m")
+        self.assertEqual(self.popup(seat), light)
+        self.down(seat)
+
+    def test_f_a_theme_kept_between_framing_and_sense_never_splits_frame_and_interior(self):
+        forget(self.home)
+        seat = self.open("orch", "acme", background=DARK)
+        seat.wait("Ctrl-b m", 60)
+        lock = (self.home.path / ".agentkit/state/watch.lock").open("a")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        seat.keys("C-b", "m")
+        self.assertNotIn("esc leave", seat.wait("╭", 30))
+        self.home.write(KEPT, f"light {LIGHT}\n")
+        lock.close()
+        self.assertEqual(self.popup(seat), today(BLACK))
+        self.down(seat)
 
 
 if __name__ == "__main__":

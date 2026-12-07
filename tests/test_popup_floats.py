@@ -391,7 +391,7 @@ class TheBinding(unittest.TestCase):
         handed = [[popup[at + 1] for at, word in enumerate(popup[:-1]) if word == "-e"]
                   for popup in tmux.popups()]
         names = (f"{terminal.TERM_ENV}={TERM}", f"{terminal.PID_ENV}={tmux.client}",
-                 f"{orch.CLIENT_ENV}={CLIENT}")
+                 f"{orch.CLIENT_ENV}={CLIENT}", f"{terminal.BACKGROUND_ENV}=dark")
         self.assertEqual(handed, [[*names],                   # a phone spares no cell
                                   [*names, f"{terminal.PAD_ENV}=1"]])
         self.assertNotIn("set-hook", "\n".join(tmux.lines))   # no other session is touched
@@ -404,6 +404,7 @@ class TheBinding(unittest.TestCase):
         self.assertNotEqual(white, DIM)
         self.assertEqual(popup_flags(tmux.popups()[0])["-S"],
                          f"fg=#{themes.ROLES['border'][themes.WHITE]}")
+        self.assertEqual(seen["background"], "light")
         self.assertEqual(seen["styles"], dict.fromkeys(STYLES, white))
 
     def test_below_256_colours_its_border_alone_is_plain(self):
@@ -444,7 +445,7 @@ class TheBinding(unittest.TestCase):
             self.assertEqual(seen["styles"], dict.fromkeys(STYLES, ""))
             self.assertIsNone(seen["padding"])
             self.assertEqual((seen["term"], seen["client"]), (TERM, tmux.client))
-            self.assertIsNone(seen["background"])
+            self.assertEqual(seen["background"], "dark")
         phone, larger = (popup_flags(popup) for popup in tmux.popups())
         for flags in (phone, larger):
             self.assertIs(flags["-E"], True)
@@ -454,9 +455,9 @@ class TheBinding(unittest.TestCase):
         kept = tmux.root / ".agentkit" / "state" / themes.KEPT
         kept.write_text("dark 203040\n")
         self.assertEqual(tmux.press()["background"], "203040")
-        for text in ("light 808080\n", "dark\n"):
+        for text, expected in (("light 808080\n", "light"), ("dark\n", "dark")):
             kept.write_text(text)
-            self.assertIsNone(tmux.press()["background"])
+            self.assertEqual(tmux.press()["background"], expected)
         self.assertEqual(len(tmux.popups()), 5)
         self.assertEqual(tmux.options(), {})
         self.assertFalse(tmux.shimmed.exists())

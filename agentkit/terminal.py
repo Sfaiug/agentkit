@@ -54,7 +54,7 @@ STATE_STYLES = {
 KINDS = {"accent": "working", "ok": "done", "amber": "needs you", "attention": "needs you",
          "good": "done", "spent": "out of usage"}
 _RGB = False       # the terminal takes true colour though COLORTERM does not say so (`sense`)
-THEME = None       # the theme the terminal's answer fits (`sense`), None where it gave none
+THEME = None       # the theme `sense` settled on (answer, handed, or a popup's kept), else None
 _BACKGROUND = ""   # ... and that answer, "" where it gave none: what a frame up is drawn for
 LOOK = None        # ... each role's colour where the look reads on its background (reads.look)
 _ANSWERED = False  # the terminal answered OSC 11 at `sense`: `follow` asks it again
@@ -64,7 +64,7 @@ PAD_ENV = "AGENTKIT_PADDING"   # the cells a popup asks to be left blank inside 
 TERM_ENV = "AGENTKIT_TERM"   # ... and the name of the terminal its tmux client is on
 PID_ENV = "AGENTKIT_CLIENT_PID"   # ... and that client's process (`themes.client_said`)
 FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... or, from a binding loaded before that, its features
-BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour kept, where the look reads on it
+BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour or theme (`light`/`dark`) kept
 _PAD = 0           # ... and those this process leaves (`inset`)
 _POPUP = False     # ... and whether it is a popup over a seat: painted whatever it answers
 _LINES = False     # ... and whether its screens are read a line at a time: no colour (`screens`)
@@ -129,7 +129,7 @@ def kept():
 
 
 def theme():
-    """The theme in force as a screen draws: the terminal's answer's (`THEME`), else `kept`."""
+    """The theme in force as a screen draws: `THEME` where `sense` settled one, else `kept`."""
     return kept() if THEME is None else THEME
 
 
@@ -1185,10 +1185,12 @@ def sense():
     `read_key`, and one that comes later is `_sequence`'s.  Then the frame a restart left up goes
     back up where it was drawn for what it found (`_last_frame`), the hold it was given back under
     hiding the wait.  LOOK is the look on the background it answered, where it reads
-    (`reads.look`), but in a popup over a seat (`screens`) on the colour `Ctrl-b m` read kept as
-    it was pressed, where it handed one (BACKGROUND_ENV), which a frame up is then drawn for.
-    That colour wins over any answer, so the popup's frame, which the key drew from that read,
-    and the menu are of one read, whatever is kept meanwhile, a start in place (`hand_on`) too.
+    (`reads.look`), but in a popup over a seat (`screens`) on the colour or theme (`light`/`dark`)
+    `Ctrl-b m` read kept as it was pressed, where it handed one (BACKGROUND_ENV), which a frame up
+    is then drawn for.  What is handed wins over any answer, so the popup's frame, which the key
+    drew from that read, and the menu are of one read, whatever is kept meanwhile, a start in place
+    (`hand_on`) too.  With neither handed value nor answer, a popup keeps the theme `kept` gave at
+    start, so a theme kept meanwhile never turns its interior against its border.
     """
     global _RGB, THEME, _BACKGROUND, LOOK, _KEYED, _ANSWERED, _ASKED_AT, _NOTED
     features = "" if client_term() else os.environ.get(FEATURES_ENV)
@@ -1223,10 +1225,15 @@ def sense():
         THEME, rgb, LOOK = weighed
         _ANSWERED = True
         _keep(THEME, rgb)
-    handed = os.environ.get(BACKGROUND_ENV, "") if _POPUP else ""
-    if theme_of_rgb(handed) is not None:
-        _BACKGROUND, THEME = handed, theme_of_rgb(handed)
-        LOOK = reads.look(handed, THEME)
+    if _POPUP:
+        handed = os.environ.get(BACKGROUND_ENV, "")
+        if theme_of_rgb(handed) is not None:
+            _BACKGROUND, THEME = handed, theme_of_rgb(handed)
+            LOOK = reads.look(handed, THEME)
+        elif handed in ("light", "dark"):
+            _BACKGROUND, THEME, LOOK = handed, fits([handed]), None
+        elif THEME is None:
+            THEME = kept()
     _last_frame()
 
 
