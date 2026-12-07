@@ -275,14 +275,24 @@ def mode(entry):
     return "subscription" if plan else "payg"
 
 
-def _data_dir():
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode"
+def _norm(path):
+    p = os.path.abspath(path)
+    return Path("/" + p.lstrip("/"))
 
 
-def database():
+def _data_dir(env=None):
+    env = os.environ if env is None else env
+    base = env.get("XDG_DATA_HOME") or os.path.join(
+        env["HOME"] if "HOME" in env else str(Path.home()), ".local", "share")
+    return _norm(os.path.join(base, "opencode"))
+
+
+def database(env=None):
     """opencode.db, which keeps every session: $OPENCODE_DB, a name under OpenCode's data folder
-    or a path of its own, the way OpenCode resolves it."""
-    return _data_dir() / os.environ.get("OPENCODE_DB", "opencode.db")
+    or a path of its own, the way OpenCode resolves it (lexical join/resolve, collapsing `..`
+    before following symlinks)."""
+    env = os.environ if env is None else env
+    return _norm(os.path.join(_data_dir(env), env.get("OPENCODE_DB", "opencode.db")))
 
 
 _SESSION_QUERY = ("m.type, m.time_created, m.data", "m.type IN ('user', 'assistant')", "m.seq")
@@ -559,7 +569,7 @@ def _switch_model(session, binary, cmd):
     provider, sep, model_id = base.partition("/")
     if not sep or not provider or not model_id: return
     want = (provider, model_id, variant or None)
-    found, err = _read_db(database(), "SELECT model FROM session_v2 WHERE id = ?", session)
+    found, err = _read_db(database(env), "SELECT model FROM session_v2 WHERE id = ?", session)
     if err is not None or not found: return
     stored, raw = None, found[0][0]
     if isinstance(raw, str):
