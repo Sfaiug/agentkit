@@ -5191,8 +5191,8 @@ def config_add(cfg, keyboard, through):
         if act == "click":
             if spot.what is not None:
                 at, act = spot.what, "enter"
-            elif spot.cell == "esc":
-                act = "esc"
+            else:
+                act = {"⏎": "enter", "enter": "enter", "esc": "esc"}.get(spot.cell, act)
         if act == "eof":
             return None
         if finding is not None and act in ("esc", "backspace", "char", "space"):
