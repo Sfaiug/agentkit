@@ -1192,13 +1192,14 @@ def tmux_env(client=False):
     `switch-client` keeps it, because without it there is no client to switch.  The mark goes
     from every one (`owner`), and so does the version a run is pinned to (`versions.unpinned`),
     and the popup's client (CLIENT_ENV), its terminal and process (`terminal.TERM_ENV`,
-    `terminal.PID_ENV`) and the colour it was handed (`terminal.BACKGROUND_ENV`): any may start a
-    server, whose global environment is the starting client's, and a popup handed none takes it;
-    a pane takes the PATH of the client that spawns it, and both outlive the caller.
+    `terminal.PID_ENV`), the colour it was handed (`terminal.BACKGROUND_ENV`) and the answer a
+    client carries (`terminal.ANSWER_ENV`, `attach`'s own): any may start a server, whose global
+    environment is the starting client's, and a popup handed none takes it; a pane takes the
+    PATH of the client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
-            and (client or k != "TMUX")}
+            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV,
+                         terminal.ANSWER_ENV) and (client or k != "TMUX")}
 
 
 def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shim=False,
@@ -2601,9 +2602,8 @@ def attach(name, log=print, wait=False, session=None):
     if note:
         log(note)
     cmd = tmux_argv(socket, "attach-session", "-t", f"={name}")
-    # $TMUX gone: from a client on another server this one nests on purpose.  The client carries
-    # what this terminal answered (`terminal.sense`) for Ctrl-b m on it to paint (themes.py), and
-    # tmux hands a session of a client's environment only what `update-environment` names
+    # $TMUX gone: from a client on another server this one nests on purpose; and this client alone
+    # is handed what this terminal answered (`terminal.sense`), for Ctrl-b m on it (themes.py)
     env = {**tmux_env(), terminal.ANSWER_ENV: terminal.ANSWER}
     seen_by_user(name, session)   # before the exec below, which never comes back here
     try:
