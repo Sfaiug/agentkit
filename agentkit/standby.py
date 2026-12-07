@@ -157,17 +157,22 @@ while folders:
 # the last connection, so every frame a checkpoint moves into the database during the transfer is
 # still in the WAL the copy gets, and opening the copy replays it; a reader that reads the
 # database alone stops the checkpoint itself.  A pass cut between the two files landing is as any
-# cut pass.  Where history.db is no file, or SQLite cannot read it, rsync runs all the same.  By
-# whatever python3 the home's ssh finds, as ASK is.
-READ = """import pathlib, sqlite3, subprocess, sys
-history = pathlib.Path(sys.argv[1])
-if history.is_file():
-    try:
+# cut pass.  Only a database in WAL mode is held: in another, the empty file a first write leaves
+# before it turns WAL among them, a read transaction is the lock every write waits on, and there
+# is no WAL to keep.  Where any of it fails, history.db no file or one it cannot reach, a python3
+# without SQLite or SQLite unable to read it, rsync runs all the same.  By whatever python3 the
+# home's ssh finds, as ASK is.
+READ = """import pathlib, subprocess, sys
+try:
+    import sqlite3
+    history = pathlib.Path(sys.argv[1])
+    if history.is_file():
         held = sqlite3.connect(history.as_uri() + "?mode=ro", uri=True)
-        held.execute("BEGIN")
-        held.execute("SELECT 1 FROM sqlite_master")
-    except sqlite3.Error:
-        pass
+        if held.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+            held.execute("BEGIN")
+            held.execute("SELECT 1 FROM sqlite_master")
+except Exception:
+    pass
 sys.exit(subprocess.call(["rsync", *sys.argv[2:]]))
 """
 # Seconds of silence from the home, or of a transfer whose `host.work_ticks` reading stays the

@@ -2,7 +2,8 @@
 history.db: a checkpoint asked meanwhile, which would begin its WAL anew, answers busy, one asked
 after the pass does not, and the copy opens holding every row the home committed before the pass,
 rows only in the home's WAL among them.  A pass from a home with no history.db, or one that is no
-database, ends as before.  Black-box, through tests/fixtures/twohomes.py.
+database, ends as before, and one whose history.db is the empty file a first write leaves holds no
+lock that write waits on to turn it WAL.  Black-box, through tests/fixtures/twohomes.py.
 """
 
 import os
@@ -20,14 +21,20 @@ from fixtures.twohomes import Machines
 DB = ".agentkit/history.db"
 ROWS = [("fix-api",), ("add-docs",)]
 REAL = shutil.which("rsync", path=os.pathsep.join(SYSTEM))    # past any fake of it
-CHECKPOINT = ("import sqlite3, sys; print(sqlite3.connect(sys.argv[1], timeout=0)"
-              ".execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0])")
-# The home's rsync: each sender of ak's folder but a pass's first, the runs', which holds no
-# history.db, writes down what a checkpoint beginning its WAL anew answers, 1 for busy, then sends.
-FAKE = f"""#!/bin/sh
+PYTHON = shlex.quote(sys.executable)
+ASK = ("import sqlite3, sys; "
+       "print(sqlite3.connect(sys.argv[1], timeout=0).execute(sys.argv[2]).fetchone()[0])")
+CHECKPOINT = "PRAGMA wal_checkpoint(TRUNCATE)"     # beginning the WAL anew: 1 for busy
+TO_WAL = "PRAGMA journal_mode=WAL"      # a first write's, on the empty file it left: wal once done
+
+
+def asking(pragma):
+    """The home's rsync: each sender of ak's folder but a pass's first, the runs', which holds no
+    history.db, writes down what `pragma` answers on it, then sends."""
+    return f"""#!/bin/sh
 for last; do :; done
 if [ "$last" = "$HOME/.agentkit/" ]; then
-    [ -e /tmp/sent ] && {shlex.quote(sys.executable)} -c "{CHECKPOINT}" "$HOME/{DB}" >>/tmp/busy
+    [ -e /tmp/sent ] && {PYTHON} -c "{ASK}" "$HOME/{DB}" "{pragma}" >>/tmp/answer
     : >>/tmp/sent
 fi
 exec {REAL} "$@"
@@ -52,11 +59,11 @@ class APassReadsTheHomesHistoryInsideAReadTransaction(unittest.TestCase):
         db.execute("PRAGMA wal_autocheckpoint=0")
         db.execute("CREATE TABLE said (name TEXT)")
         db.executemany("INSERT INTO said VALUES (?)", ROWS)
-        home.fake("rsync", FAKE)
+        home.fake("rsync", asking(CHECKPOINT))
         done = here.ak("standby", home.name)
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertEqual((home.root / "tmp/busy").read_text().split(), ["1"])
-        self.assertEqual(db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+        self.assertEqual((home.root / "tmp/answer").read_text().split(), ["1"])
+        self.assertEqual(db.execute(CHECKPOINT).fetchone()[0], 0)
         copy = sqlite3.connect(here.path / DB)
         self.addCleanup(copy.close)
         self.assertEqual(copy.execute("SELECT name FROM said").fetchall(), ROWS)
@@ -70,6 +77,14 @@ class APassReadsTheHomesHistoryInsideAReadTransaction(unittest.TestCase):
                 done = here.ak("standby", home.name)
                 self.assertEqual(done.code, 0, done.out + done.err)
                 self.assertEqual(here.tree().get(DB), home.tree().get(DB))
+
+    def test_an_empty_history_is_never_held_from_the_homes_first_write(self):
+        home, here = self.home, self.here
+        home.write(DB, "")
+        home.fake("rsync", asking(TO_WAL))
+        done = here.ak("standby", home.name)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual((home.root / "tmp/answer").read_text().split(), ["wal"])
 
 
 if __name__ == "__main__":
