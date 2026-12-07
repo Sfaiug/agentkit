@@ -14,9 +14,10 @@ the look reads there (reads.look), that colour after them, else as the first for
 dim and of the popup's border on that colour, the colour (or `light` / `dark` where the look does
 not read on one) after them, the border in the terminal's
 own where a terminal named <term>, as its tmux client <pid> was started (`client_said`), draws
-fewer than 256 colours (`depth`): `Ctrl-b m`'s job asks that as the key is pressed (orch.FLOAT),
-and one start of Python that imports no more than this, and reads only where a colour is kept,
-holds the popup up least.
+fewer than 256 colours (`depth`), all on the answer that client carries in place of the one kept
+where it carries one: `Ctrl-b m` asks that as the key is pressed (orch.FLOAT, orch.tmux_conf), and
+one start of Python that imports no more than this, and reads only where a colour is kept, holds
+the popup up least.
 """
 
 import os
@@ -24,6 +25,9 @@ import sys
 
 WHITE, BLACK = 0, 1     # each theme's column
 KEPT = "background"     # the file in ak's state the last answer is kept in (`terminal._keep`)
+# ... and the answer a tmux client ak starts carries, its terminal's to the menu that started it
+# (`orch.attach`): the terminal a seat is seen from may not be the one that answered last
+ANSWER_ENV = "AGENTKIT_ANSWER"
 ROLES = {
     "background": ("ffffff", "000000"),
     "selection": ("dcecff", "08305d"),
@@ -98,8 +102,9 @@ def depth(term, colorterm="", no_colour=False, rgb=False):
 
 
 def client_said(pid):
-    """COLORTERM, and whether NO_COLOR is set, as the process `pid`, a tmux client, was started:
-    what `depth` takes of the terminal that client is on, and nothing else of its environment is
+    """COLORTERM, whether NO_COLOR is set, and the words of the answer it carries (ANSWER_ENV), as
+    `said` reads them, as the process `pid`, a tmux client, was started: what `depth` takes of the
+    terminal that client is on, and that terminal's colour, and nothing else of its environment is
     kept.  None where it cannot be read: no pid; a process gone, or ended, whose environment reads
     empty; another user's, which a Mac reads as its arguments alone.  A popup
     over a seat asks it, as its own environment is its tmux's, whatever started that server.
@@ -124,20 +129,21 @@ def client_said(pid):
         return None
     if not any(words):      # a tmux client's environment is never empty: this one was not read
         return None
-    found = dict(word.split(b"=", 1) for word in words
-                 if word.startswith((b"COLORTERM=", b"NO_COLOR=")))
-    return found.get(b"COLORTERM", b"").decode(errors="replace"), b"NO_COLOR" in found
+    found = dict(word.decode(errors="replace").split("=", 1) for word in words
+                 if word.startswith((b"COLORTERM=", b"NO_COLOR=", f"{ANSWER_ENV}=".encode())))
+    return found.get("COLORTERM", ""), "NO_COLOR" in found, found.get(ANSWER_ENV, "").split()
 
 
 if __name__ == "__main__":
     path, roles = os.path.join(os.path.dirname(sys.argv[1]), "state", KEPT), sys.argv[2:]  # STATE
-    words, look = said(path), None      # read once: what is said is all of one answer
+    term = pid = None
+    if roles[:1] == ["frame"]:
+        # a binding loaded before an update hands no client: its frame goes by the name alone
+        term, pid, roles = roles[1], "".join(roles[2:3]), ["look", "dim", "border"]
+    colorterm, no_colour, answer = client_said(pid) or ("", False, [])
+    words, look = answer or said(path), None    # read once: what is said is all of one answer
     shade = fits(words)
     word = "light" if shade == WHITE else "dark"
-    term = roles[1] if roles[:1] == ["frame"] else None
-    if term is not None:
-        # a binding loaded before an update hands no client: its frame goes by the name alone
-        roles, pid = ["look", "dim", "border"], "".join(roles[2:3])
     asking = roles[:1] == ["look"]
     if asking:
         roles, colour = roles[1:], "".join(words[1:2])
@@ -151,7 +157,7 @@ if __name__ == "__main__":
              [ROLES[role][shade] for role in roles] or ([word] if asking else []))
     if term is not None:
         dim, border, *on = shown
-        wide = depth(term, *client_said(pid) or ()) > 8
+        wide = depth(term, colorterm, no_colour) > 8
         shown = [f"fg=#{dim}", ",bg=#".join([f"fg=#{border}", *on]) if wide else
                  "fg=terminal,bg=terminal", *(on or [word])]
     print(*shown)

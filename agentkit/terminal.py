@@ -20,8 +20,8 @@ from functools import lru_cache, wraps
 from itertools import groupby
 
 from . import config, guard, look, motion, reads, warm
-from .themes import (BLACK, KEPT, ROLES, WHITE, client_said, depth, fits, said, theme_of,
-                     theme_of_rgb)
+from .themes import (ANSWER_ENV, BLACK, KEPT, ROLES, WHITE, client_said, depth, fits, said,
+                     theme_of, theme_of_rgb)
 
 # glyph, ASCII glyph, role of the theme, eight-colour tone, emphasis. Words remain the
 # contract with the classifier; every presentation (including tmux formats) comes from this
@@ -56,6 +56,7 @@ KINDS = {"accent": "working", "ok": "done", "amber": "needs you", "attention": "
 _RGB = False       # the terminal takes true colour though COLORTERM does not say so (`sense`)
 THEME = None       # the theme `sense` settled on (answer, handed, or a popup's kept), else None
 _BACKGROUND = ""   # ... and that answer, "" where it gave none: what a frame up is drawn for
+ANSWER = ""        # ... its words as kept (`_keep`): what a seat opened here carries (ANSWER_ENV)
 LOOK = None        # ... each role's colour where the look reads on its background (reads.look)
 _ANSWERED = False  # the terminal answered OSC 11 at `sense`: `follow` asks it again
 _ASKED_AT = 0.0    # when OSC 11 was last asked (`sense`, `follow`), on time.monotonic()
@@ -178,7 +179,8 @@ def _depth(isatty, term, client, colorterm, no_colour, rgb):
     # client's environment and setting up curses each time where the colours come from there.  A
     # process sets up curses for the first terminal it asks of only, so a popup asks none before
     # `screens` says it is one.
-    return depth(term, *client_said(client) or (colorterm, no_colour), rgb) if isatty() else 0
+    colorterm, no_colour, _ = client_said(client) or (colorterm, no_colour, [])
+    return depth(term, colorterm, no_colour, rgb) if isatty() else 0
 
 
 def ink(rgb, ground="38"):
@@ -1192,7 +1194,7 @@ def sense():
     (`hand_on`) too.  With neither handed value nor answer, a popup keeps the theme `kept` gave at
     start, so a theme kept meanwhile never turns its interior against its border.
     """
-    global _RGB, THEME, _BACKGROUND, LOOK, _KEYED, _ANSWERED, _ASKED_AT, _NOTED
+    global _RGB, THEME, _BACKGROUND, ANSWER, LOOK, _KEYED, _ANSWERED, _ASKED_AT, _NOTED
     features = "" if client_term() else os.environ.get(FEATURES_ENV)
     if features is None and os.environ.get("TMUX"):
         try:
@@ -1220,7 +1222,7 @@ def sense():
     _KEYED = _ATTRIBUTES.sub(b"", rest, count=1) + _KEYED
     _BACKGROUND = found.group(1).decode(errors="replace") if found else ""
     THEME = LOOK = None
-    _ANSWERED, _NOTED = False, None
+    _ANSWERED, _NOTED, ANSWER = False, None, ""
     if found and (weighed := _weigh(found.group(1))):
         THEME, rgb, LOOK = weighed
         _ANSWERED = True
@@ -1280,15 +1282,18 @@ def follow(ask=False):
 
 def _keep(theme, rgb):
     """The terminal's answer kept for what cannot ask: the `theme` it fits (`kept`), and after
-    it the colour, `rgb`, `light ffffff`, for Ctrl-b m to hand its menu (themes.py).  Moved in
-    whole from a file of its own, so menus keeping theirs at once each leave a whole one."""
+    it the colour, `rgb`, `light ffffff`, for Ctrl-b m to hand its menu (themes.py), in ANSWER for
+    a seat opened from here and in a file for any other.  Moved in whole from a file of its own,
+    so menus keeping theirs at once each leave a whole one."""
+    global ANSWER
+    ANSWER = f"{'light' if theme == WHITE else 'dark'} {rgb}"
     part = None
     try:
         for place in (os.path.dirname(config.STATE), config.STATE):   # owner-only: ensure_dirs
             os.makedirs(place, mode=0o700, exist_ok=True)
         handle, part = tempfile.mkstemp(dir=config.STATE, prefix=f".{KEPT}-")     # 0600
         with os.fdopen(handle, "w", encoding="utf-8") as file:
-            file.write(f"{'light' if theme == WHITE else 'dark'} {rgb}\n")
+            file.write(ANSWER + "\n")
         os.replace(part, os.path.join(config.STATE, KEPT))
     except OSError:          # nothing kept: what cannot ask stays in the one kept before
         if part:
