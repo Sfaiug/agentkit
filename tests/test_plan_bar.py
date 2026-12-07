@@ -21,7 +21,7 @@ from agentkit import config, history, menu, terminal
 from agentkit import record
 
 NOW = 1_800_000_000
-WORKING, AMBER, BORDER, MUTED = (terminal.colour(word, tmux=True)
+WORKING, AMBER, BORDER, MUTED = (terminal.colour(word, shade=terminal.BLACK)
                                  for word in ("working", "needs you", "border", "muted"))
 
 
