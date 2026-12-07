@@ -4412,8 +4412,8 @@ def _saved(cfg, table, before, defaults=None):
     under the config lock so no write lands between: over one another process changed since,
     whose change a whole write would take out, nothing is written, `table` goes back as it
     does for a save that fails, and Changed is raised.  It is waited on as `saving config`
-    (_wait_job), but by a thread holding that lock already: the lock is each thread's
-    (config._locking), and a save off it would wait on its own process."""
+    (_wait_job), save on a thread holding that lock already, which saves in place: the lock is
+    each thread's (config._locking), and a save off it would wait on its own process."""
     mine = _held[0] is cfg
 
     def save():
