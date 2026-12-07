@@ -2,7 +2,9 @@
 
 In-process on tests/test_hover.py's `run` and `Screens`, with `menu.blink` recorded."""
 
+import os
 from pathlib import Path
+import socket
 import sys
 import threading
 import unittest
@@ -183,6 +185,185 @@ class APressThatChangesNothingBlinksNothing(Screens):
         self.assertEqual(self.catalog(drawing, asked=lambda: saved and terminal.show(*saved)), [])
         on = []
         self.assertEqual(len(self.catalog(lambda: on.append(1), lambda: bool(on))), 1)
+
+    def test_money_fields_blink_only_when_their_save_changes_their_setting(self):
+        config.save(self.cfg)
+        path = config.HOME / config.CONFIG_NAME
+        base = path.read_text()
+        money = lambda *keys: run(lambda: menu.config_money(self.cfg), *keys)[1]
+        with patch.object(menu.usage, "plan", side_effect=lambda provider, _: (
+                "max 20x" if provider == "anthropic" else None)), \
+                patch.object(menu, "blink") as blinked, no_frame_passes():
+            screens = money(ESC)
+            vat = at(screens[0], "VAT")[1]
+            plan = at(screens[0], "Anthropic")[1]
+            # VAT: empty when unset, Esc, refused, failed save blink nothing
+            money(DOWN + b"\r\r" + ESC)
+            money(DOWN + b"\r19", ESC, ESC)
+            money(DOWN + b"\rabc\r" + ESC)
+            with patch.object(config, "save", side_effect=OSError("read-only")):
+                money(DOWN + b"\r19\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # VAT: new value blinks its row once; same value (even as save tidies) blinks nothing
+            money(DOWN + b"\r19\r" + ESC)
+            blinked.assert_called_once_with([(vat, 1, 100)])
+            blinked.reset_mock()
+            self.cfg["turns_on_machines"] = True
+            money(DOWN + b"\r19\r" + ESC)
+            self.assertNotIn("turns_on_machines", self.cfg)
+            self.assertEqual(blinked.call_args_list, [])
+            # ExactFloat: 19.0 equals 19 (no blink), 19.0000000000000000000001 does not (blinks)
+            self.cfg["money"]["vat"] = config.ExactFloat("19.0")
+            money(DOWN + b"\r19\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            self.cfg["money"]["vat"] = config.ExactFloat("19.0000000000000000000001")
+            money(DOWN + b"\r19\r" + ESC)
+            blinked.assert_called_once_with([(vat, 1, 100)])
+            blinked.reset_mock()
+            # VAT cleared blinks once
+            money(DOWN + b"\r\r" + ESC)
+            blinked.assert_called_once_with([(vat, 1, 100)])
+            blinked.reset_mock()
+
+            # Plan price: empty when unset, Esc, refused, failed save blink nothing
+            money(DOWN + DOWN + b"\r\r" + ESC)
+            money(DOWN + DOWN + b"\r175", ESC, ESC)
+            money(DOWN + DOWN + b"\rabc\r" + ESC)
+            with patch.object(config, "save", side_effect=OSError("read-only")):
+                money(DOWN + DOWN + b"\r175\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # Plan price: new value blinks its row; same value (and 180.0 vs 180) blinks nothing
+            money(DOWN + DOWN + b"\r175.50\r" + ESC)
+            blinked.assert_called_once_with([(plan, 1, 100)])
+            blinked.reset_mock()
+            self.cfg["turns_on_machines"] = True
+            money(DOWN + DOWN + b"\r175.5\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = 180.0
+            money(DOWN + DOWN + b"\r180\r" + ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # Deep dotted tables under [money] still load without recursing in _read_toml
+            path.write_text(base + "\n[money." + ".".join(["deep"] * 650) + "]\nvalue = 1\n")
+            self.assertIn("deep", config.load()["money"])
+            # Loaded from config.toml, [money.paid] keeps ExactFloat precision: 19.0 == 19,
+            # 19.0000000000000000000001 != 19; replacing a huge hex int does not convert it to str
+            limit = sys.get_int_max_str_digits()
+            self.addCleanup(sys.set_int_max_str_digits, limit)
+            sys.set_int_max_str_digits(640)
+            for literal, typed, want in (("19.0", b"19", 0),
+                                         ("19.0000000000000000000001", b"19", 1),
+                                         (hex(10 ** 640), b"19.50", 1)):
+                path.write_text(f'{base}\n[money.paid.USD.anthropic]\n"max 20x" = {literal}\n')
+                loaded = config.load()
+                run(lambda: menu.config_money(loaded), DOWN + DOWN + b"\r" + typed + b"\r" + ESC)
+                self.assertEqual(blinked.call_count, want)
+                blinked.reset_mock()
+            # A boolean in config is not the int 1: replacing it with 1 blinks
+            self.cfg["money"]["paid"]["USD"]["anthropic"]["max 20x"] = True
+            money(DOWN + DOWN + b"\r1\r" + ESC)
+            blinked.assert_called_once_with([(plan, 1, 100)])
+            blinked.reset_mock()
+            # Plan price cleared blinks once
+            money(DOWN + DOWN + b"\r\r" + ESC)
+            blinked.assert_called_once_with([(plan, 1, 100)])
+
+    def test_machine_runs_at_once_blinks_only_when_its_save_changes_max_runs(self):
+        config.save(self.cfg)
+        machine = lambda *keys: run(lambda: menu.config_machines(self.cfg), *keys)[1]
+        with patch.object(menu, "blink") as blinked, no_frame_passes():
+            # Empty / 0 when unset, refused, Esc, and failed save blink nothing
+            screens = machine(b"\r" + DOWN + DOWN + b"\r\r\r0\r\rabc\r\r4", ESC, ESC, ESC)
+            runs = next(at(screen, "runs at once")[1] for screen in screens
+                        if "runs at once" in "\n".join(texts(screen)))
+            with patch.object(config, "save", side_effect=OSError("read-only")):
+                machine(b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            self.assertEqual(blinked.call_args_list, [])
+            # New value blinks once; same value (even as save tidies) blinks nothing
+            machine(b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            blinked.assert_called_once_with([(runs, 1, 100)])
+            blinked.reset_mock()
+            self.cfg["turns_on_machines"] = True
+            machine(b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            self.assertNotIn("turns_on_machines", self.cfg)
+            self.assertEqual(blinked.call_args_list, [])
+            # Clearing with 0 blinks once
+            machine(b"\r" + DOWN + DOWN + b"\r0\r" + ESC, ESC)
+            blinked.assert_called_once_with([(runs, 1, 100)])
+        # A second writer or a machines.json tick after _saved never replaces what the blink shows,
+        # while the redraw after the blink reads live again
+        self.cfg.pop("max_runs", None)
+        self.cfg["machines"] = {"acme": {"max_runs": 9}}
+        config.save(self.cfg)
+        real_saved, flashed = menu._saved, []
+
+        def capture(cells):
+            flashed.extend(terminal.plain(terminal.on_screen()[row - 1]) for row, _, _ in cells)
+
+        def after_write(*args, **kwargs):
+            result = real_saved(*args, **kwargs)
+            other = config.load()
+            other["max_runs"] = 9
+            config.save(other)
+            return result
+
+        def after_tick(*args, **kwargs):
+            result = real_saved(*args, **kwargs)
+            said = dict(name=socket.gethostname(), memory_mb=16384, free_mb=8192, cores=8,
+                        load=1, battery=0)
+            menu.machines._write(lambda record: record.update({"acme": {"said": said}}))
+            return result
+
+        with patch.dict(os.environ), no_frame_passes():
+            os.environ.pop("AK_MAX_RUNS", None)
+            loaded = config.load()
+            with patch.object(menu.machines, "itself", return_value=None), \
+                    patch.object(menu, "_saved", side_effect=after_write), \
+                    patch.object(menu, "blink", side_effect=capture):
+                screens = run(lambda: menu.config_machines(loaded),
+                              b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)[1]
+            self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
+            # post-blink redraw picks up the live config.toml cap 9
+            self.assertTrue(any("runs at once" in line and line.rstrip().endswith(" 9")
+                                for screen in screens for line in texts(screen)))
+
+            flashed.clear()
+            config.save(self.cfg)
+            loaded = config.load()
+            with patch.object(menu, "_saved", side_effect=after_tick), \
+                    patch.object(menu, "blink", side_effect=capture):
+                run(lambda: menu.config_machines(loaded),
+                    b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
+
+            # With AK_MAX_RUNS set, the blink still shows the stored value saved (4, not 9)
+            flashed.clear()
+            config.save({**self.cfg, "max_runs": 2})
+            loaded = config.load()
+            with patch.dict(os.environ, {"AK_MAX_RUNS": "9"}), \
+                    patch.object(menu.machines, "itself", return_value=None), \
+                    patch.object(menu, "blink", side_effect=capture):
+                run(lambda: menu.config_machines(loaded),
+                    b"\r" + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+            self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
+
+            # A malformed config written after _saved does not suppress the blink on home or helper
+            def after_break(*args, **kwargs):
+                result = real_saved(*args, **kwargs)
+                path = config.HOME / config.CONFIG_NAME
+                path.write_text(path.read_text() + "\n[models.\n")
+                return result
+
+            for nav in (b"\r", DOWN + b"\r"):
+                flashed.clear()
+                config.save({**self.cfg, "max_runs": 2})
+                loaded = config.load()
+                with patch.object(menu.machines, "itself", return_value=None), \
+                        patch.object(menu, "_saved", side_effect=after_break), \
+                        patch.object(menu, "blink", side_effect=capture), \
+                        self.assertRaises(config.Error):
+                    run(lambda: menu.config_machines(loaded),
+                        nav + DOWN + DOWN + b"\r4\r" + ESC, ESC)
+                self.assertEqual([line.rstrip().split()[-1] for line in flashed], ["4"])
 
 def load_tests(loader, tests, pattern):
     """Only this file's own cases: Screens' own run in tests/test_hover.py."""

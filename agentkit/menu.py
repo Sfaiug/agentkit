@@ -4753,7 +4753,7 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None):
+               room_keys=None, flash=None):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -4781,7 +4781,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `clock` moves what `moves` -- (line, key, value, start) -- says is news (`motion.Clock.look`)
     on the lines shown, `over`'s counted back from the page's first, -1 its last, each by `start(clock, row, since, before)`, its frames drawn while the
     key is waited for; a key or acting click, not the pointer, ends them on their last frames.  When `placed` is
-    given, it holds the screen's spots from that draw.
+    given, it holds the screen's spots from that draw.  A `flash` row blinks once drawn (`blink`,
+    `held_cells`), the read then ending None so it is drawn again.
     """
     # the key line the room is sized by, one a hover does not change, so hover never scrolls
     # rows; the drawn one longer by more than the line page_room leaves spare sizes it, as the
@@ -4807,6 +4808,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     if placed is not None:
         placed.clear()
         placed.update(spots or ())
+    if flash is not None:
+        blink(held_cells(places, flash))
+        return None, here, None, top
     if waits:                 # the last line drawn
         clock.start([(first + len(shown) + len(below) - 1, 3)], motion.spinning(began))
     if clock is None or clock.wait() is None and began is None:    # nothing moves or lands
@@ -5949,6 +5953,38 @@ class Anew(str):
     """A `config_page` act's return whose page comes up again as it opens (motion.Clock)."""
 
 
+class New(str):
+    """A `config_page` field's return where its save changed the setting it edits."""
+
+
+def _same_value(was, now):
+    """Whether two config values of one field are the same value: booleans match only booleans,
+    numbers match by their exact decimal value without binary-float rounding or decimal-string
+    conversion of huge ints, and anything else by equality."""
+    if isinstance(was, bool) or isinstance(now, bool):
+        return type(was) is type(now) and was == now
+    if isinstance(was, (int, float)) and isinstance(now, (int, float)):
+        if type(was) is int and type(now) is int:
+            return was == now
+        if type(was) is int or type(now) is int:
+            whole, frac = (was, now) if type(was) is int else (now, was)
+            parsed = config.parse_decimal(frac)
+            if parsed is None or parsed[3] < 0:
+                return False
+            sign, coeff, ndigits, exp10 = parsed
+            if coeff == 0:
+                return whole == 0
+            if (whole < 0) != (sign < 0):
+                return False
+            mag, bits = ndigits - 1 + exp10, abs(whole).bit_length()
+            if not (3 * mag < bits <= 4 * (mag + 1)):
+                return False
+            return abs(whole) == coeff * 10 ** exp10
+        parsed_was, parsed_now = config.parse_decimal(was), config.parse_decimal(now)
+        return parsed_was is not None and parsed_was == parsed_now
+    return type(was) is type(now) and was == now
+
+
 @terminal.clicks_its_own
 def config_page(name, page, move=True, ask=None):
     """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each,
@@ -5960,7 +5996,8 @@ def config_page(name, page, move=True, ask=None):
     (motion.Clock), and a mark leading a value fills or empties as it flips (motion.toggled),
     after the row a press flipped it on, or the arrow one stepped a value through, or the row
     whose act's word Enter did, saying and drawing nothing, blinks (blink); one gone back to
-    from a list or a field is drawn as it is, unless its act returns `Anew`, which draws it
+    from a list or a field is drawn as it is, blinking the field's row once drawn again where it
+    returned `New`, unless its act returns `Anew`, which draws it
     anew on a fresh clock.  A page whose rows are all gone closes, returning what was last said
     under them.
 
@@ -5989,6 +6026,7 @@ def config_page(name, page, move=True, ask=None):
     own asks it again; it closes on `answer` picked, returning True, once `card()` read again
     reads as the card answered, else asks it again as it reads now."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
+    flash = None                      # row identity (`who`) whose field just saved a new value
     rows, listed = [], []              # the page and open list's choices, as last asked
     sized = None                       # the key line the page's room is sized by (matrix_key)
     clock = motion.Clock(page=True)   # it comes up as `c` does, and its marks move as `c`'s
@@ -6088,8 +6126,11 @@ def config_page(name, page, move=True, ask=None):
         # its key line wrapping onto the frame's spare line, moves no row under the pointer
         sized = keys if terminal.pointer() is None and not terminal.away() else sized
         below = note_lines("\n".join(filter(None, (said, note))))
+        flashing, flash = (here if flash is not None and not opened and who(rows)[here[1]] == flash
+                           else None), None
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
-                                        clock=clock, moves=moves, under=below, room_keys=sized)
+                                        clock=clock, moves=moves, under=below, room_keys=sized,
+                                        flash=flashing)
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
@@ -6161,10 +6202,12 @@ def config_page(name, page, move=True, ask=None):
             said = (rows[at][2][0] if worded else rows[at][2])(draw)
             if isinstance(said, Anew):
                 clock = motion.Clock(page=True)
+            elif isinstance(said, New):
+                flash = field_row
             said = said or ""
             # an act of a word that said and drew nothing did it: every such act draws or
             # says what keeps it from its word
-            if worded and not said and terminal.on_screen() == up:
+            if worded and not said and not flash and terminal.on_screen() == up:
                 blink(held_cells(places, here))
 
 
@@ -6525,9 +6568,10 @@ def config_money(cfg):
             value = money.parse(typed, 100) if typed else None
             if typed and value is None:
                 return "a VAT is a percent like 19 or 8.1"
-            if value is None and money.vat(cfg) is None:
+            was = money.vat(cfg)
+            if value is None and was is None:
                 return ""       # nothing to take out: config.toml stays as written
-            return write("vat", value)
+            return write("vat", value) or ("" if _same_value(was, value) else New())
         return field
 
     def page():
@@ -6572,7 +6616,7 @@ def plan_rows(cfg, counts, write):
                     del updated[code][provider]
                 if not updated[code]:
                     del updated[code]
-                return write("paid", updated or None)
+                return write("paid", updated or None) or New()
             if held is not None and not isinstance(held, dict):
                 return "money: [money.paid] must be a table"
             updated = copy.deepcopy(held) if isinstance(held, dict) else {}
@@ -6584,8 +6628,8 @@ def plan_rows(cfg, counts, write):
                 table = table.setdefault(key, {})
             if isinstance(table.get(plan), dict):
                 return f"money: [money.paid.{code}.{provider}] {plan} is a table"
-            table[plan] = value
-            return write("paid", updated)
+            was, table[plan] = table.get(plan), value
+            return write("paid", updated) or ("" if _same_value(was, value) else New())
         return field
 
     for (provider, on), count in counts.items():
@@ -6786,7 +6830,7 @@ def config_machines(cfg):
         cfg.setdefault("machines", {}).update({name: {} for name in names})
         return _saved(cfg, cfg, before) or (Anew() if len(names) == 1 else "")
 
-    def runs_row(where, held, *said):
+    def runs_row(where, held, *said, on_save=None):
         """`runs at once` (the owner, 25 Nov 2026: "one number per machine"), `max_runs` in the
         table of cfg at the keys `where` names as the field saves, its top for none: `held`, the
         number in force, or `no limit`, then `said`, dim.  Enter opens a field: a whole number
@@ -6806,13 +6850,19 @@ def config_machines(cfg):
                     return (f"config: [{'.'.join(where[:depth + 1])}] must be a table"
                             if number else "")
                 table = table.setdefault(key, {}) if number else table.get(key, {})
+            was = table.get("max_runs")
             if number:
                 table["max_runs"] = number
             elif "max_runs" in table:
                 del table["max_runs"]
             else:
                 return ""
-            return _saved(cfg, cfg, before)
+            err = _saved(cfg, cfg, before)
+            if err or _same_value(was, number or None):
+                return err
+            if on_save is not None:
+                on_save(number)
+            return New()
         return ("runs at once", [(config.whole(held) if held else "no limit", None),
                                  *((words, "dim") for words in said)], field)
 
@@ -6875,15 +6925,21 @@ def config_machines(cfg):
                 ("mark", flip))
 
     def home_page(sessions, short_first, hours, week):
+        saved = []              # [number] just saved by Enter, drawn once for its blink
+
         def page():
-            where, held = config.max_runs_at()
-            here[:] = where
-            config.load()       # as on Machines' own page
+            if saved:
+                held, said = saved.pop(), ()
+            else:
+                where, held = config.max_runs_at()
+                here[:] = where
+                config.load()       # as on Machines' own page
+                said = ("set by AK_MAX_RUNS",) if "AK_MAX_RUNS" in os.environ else ()
             return [mark_row(machines.HERE, "turns", "builds and reviews",
                              "runs here only when no other machine takes it"),
                     mark_row(machines.HERE, "tests", "tests",
                              "run here only when no other machine takes them"),
-                    runs_row(here, held, *["set by AK_MAX_RUNS"] * ("AK_MAX_RUNS" in os.environ)),
+                    runs_row(here, held, *said, on_save=saved.append),
                     ("short of first", short_first, None),
                     ("sessions at once", sessions, None), ("last 24 hours", hours, None),
                     ("last 7 days", week, None)], ""
@@ -6891,17 +6947,21 @@ def config_machines(cfg):
 
     def work_page(name, short_first, hours, week):
         # the first draw uses the reading `opens` took under `waited`; later draws refresh it
-        first = [hours]
+        first, saved, last_home = [hours], [], [()]
 
         def page():
-            cap = machines.max_runs(name, cfg)
-            config.load()       # as on Machines' own page
+            if saved:
+                cap, extra = saved.pop(), last_home[0]
+            else:
+                cap = machines.max_runs(name, cfg)
+                config.load()       # as on Machines' own page
+                extra = last_home[0] = home_rows(name)
             return [*(mark_row(name, word, label)
                       for word, label in (("turns", "builds and reviews"), ("tests", "tests"))),
-                    runs_row(("machines", name), cap),
+                    runs_row(("machines", name), cap, on_save=saved.append),
                     ("short of first", short_first, None),
                     ("last 24 hours", first.pop() if first else machine_hours(name), None),
-                    ("last 7 days", week, None), *home_rows(name)], ""
+                    ("last 7 days", week, None), *extra], ""
         return page
 
     def stand_in_opens(host):

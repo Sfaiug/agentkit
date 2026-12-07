@@ -512,17 +512,29 @@ def _read_toml(path):
         data = tomllib.loads(raw)
     except (ValueError, RecursionError) as exc:   # bad TOML, or past Python's digit or depth limit
         raise Error(f"{path}: {exc}")
-    # Keep `[money] vat` and manifest plan list prices as ExactFloat so binary float conversion
-    # never rounds a written rate across 0, 100 or a half-cent boundary, or alters it on save.
+    # Keep `[money] vat`, `[money.paid.<currency>.<provider>]` prices and manifest plan list
+    # prices as ExactFloat so binary float conversion never rounds a written rate or price
+    # across 0, 100 or a half-cent boundary, or alters it on save.
     money = data.get("money")
     has_vat = isinstance(money, dict) and isinstance(money.get("vat"), float)
+    paid = money.get("paid") if isinstance(money, dict) and isinstance(money.get("paid"), dict) else None
+    paid_tables = [(code, provider, plans)
+                   for code, providers in (paid.items() if paid else ())
+                   if isinstance(providers, dict)
+                   for provider, plans in providers.items()
+                   if isinstance(plans, dict)
+                   and any(isinstance(value, float) for value in plans.values())]
     plan_tables = [name for name in ("plans", "plans_eur")
                    if isinstance(data.get(name), dict)
                    and any(isinstance(value, float) for value in data[name].values())]
-    if has_vat or plan_tables:
+    if has_vat or paid_tables or plan_tables:
         exact = tomllib.loads(raw, parse_float=ExactFloat)
         if has_vat:
             money["vat"] = exact["money"]["vat"]
+        for code, provider, plans in paid_tables:
+            for key, value in exact["money"]["paid"][code][provider].items():
+                if isinstance(value, ExactFloat):
+                    plans[key] = value
         for name in plan_tables:
             for key, value in exact[name].items():
                 if isinstance(value, ExactFloat):
