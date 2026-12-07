@@ -42,12 +42,31 @@ def _now():
     return float(Path(clock).read_text()) if clock else time.time()
 
 
+def _named(test):
+    """`test` with its file's path as `Path` reads it: a record's `./tests/a.py` is git's
+    `tests/a.py`, and a `..` stays, as a symlink may stand before it.  What follows a `::` is no
+    path, and stays as written."""
+    file, mark, part = test.partition("::")
+    return str(Path(file)) + mark + part
+
+
+def _file(wt, test):
+    """The file the red `test` is in: its name up to `::`, cut at its last `#`, a smoke block's
+    mark (`tests/smoke.sh#10`), until the checkout `wt` holds a file by it, as a file's own name
+    may hold a `#`: with no such file, the name up to its first `#`, as the line reads it
+    (`land._file`)."""
+    file = test.partition("::")[0]
+    while "#" in file and not os.path.isfile(os.path.join(wt, file)):
+        file = file.rpartition("#")[0]
+    return file
+
+
 def chosen(lp):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
     of a seat's own PR (`own_pr`) with a checkout of its own (`worktrees.checkout_removable`),
     never for scratch or another's PR, and for a `--no-worktree` task run, which leaves out nothing
-    on a target origin has none of.  A record's `./tests/a.py` is git's `tests/a.py`."""
+    on a target origin has none of."""
     from . import deliver, gate, land, worktrees    # here, not at the top: they reach roundloop
     own = worktrees.checkout_removable(lp.state)
     if lp.scratch or (lp.state.get("review_pr") and not (lp.state.get("own_pr") and own)):
@@ -65,14 +84,12 @@ def chosen(lp):
         lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
     tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
     red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
-    # A red holds its file however the record names it: by a test of it (`::`), by a smoke block
-    # (`#`), with `./` or without.
-    held = {os.path.normpath(name) for test in red for name in (test, land._file(test))}
+    held = {_named(name) for test in red for name in (test, _file(lp.wt, test))}
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
     # target is red on now: "Leave it out".  No round can fix what the target already fails; the
     # change's own edits to it are checked by the whole suite at landing.
     tests = sorted({file for file in (test.partition("::")[0] for test in times)
-                    if os.path.normpath(file) in changed and os.path.normpath(file) not in held})
+                    if _named(file) in changed and _named(file) not in held})
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
@@ -88,7 +105,7 @@ def chosen(lp):
     for name, _ in sorted(runs.items(), key=lambda item: (-item[1], times[item[0]], item[0])):
         file = name.partition("::")[0]
         cost = Decimal(str(times[name]))
-        if (spent + cost <= budget and os.path.normpath(name) not in held and file not in tests
+        if (spent + cost <= budget and _named(name) not in held and file not in tests
                 and os.path.isfile(os.path.join(lp.wt, file))):
             taken.append(name)
             spent += cost
