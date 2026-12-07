@@ -42,7 +42,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, motion, orch, terminal, themes
+from agentkit import config, motion, orch, terminal, themes, warm
 
 # the fake's home keeps no light answer, so the binding draws black
 DIM = f"fg=#{themes.ROLES['dim'][themes.BLACK]}"
@@ -390,10 +390,13 @@ class TheBinding(unittest.TestCase):
         self.assertEqual((phone["-w"], phone["-h"]), ("100%", "100%"))
         handed = [[popup[at + 1] for at, word in enumerate(popup[:-1]) if word == "-e"]
                   for popup in tmux.popups()]
+        swaps = [next(e.split("=", 1)[1] for e in env if e.startswith(f"{orch.POPUP_SWAP_ENV}=")) for env in handed]
+        self.assertEqual((len(set(swaps)), {Path(p).parent for p in swaps}, any(Path(p).exists() for p in swaps)),
+                         (2, {tmux.root / "tmp"}, False))
         names = (f"{terminal.TERM_ENV}={TERM}", f"{terminal.PID_ENV}={tmux.client}",
                  f"{orch.CLIENT_ENV}={CLIENT}", f"{terminal.BACKGROUND_ENV}=dark")
-        self.assertEqual(handed, [[*names],                   # a phone spares no cell
-                                  [*names, f"{terminal.PAD_ENV}=1"]])
+        self.assertEqual(handed, [[*names, f"{orch.POPUP_SWAP_ENV}={swaps[0]}"],
+                                  [*names, f"{orch.POPUP_SWAP_ENV}={swaps[1]}", f"{terminal.PAD_ENV}=1"]])
         self.assertNotIn("set-hook", "\n".join(tmux.lines))   # no other session is touched
 
     def test_its_colours_are_the_shades_kept_as_the_key_is_pressed(self):
@@ -415,7 +418,8 @@ class TheBinding(unittest.TestCase):
             tmux.term = term
             seen.append(tmux.press())
         wide, eight = tmux.popups()
-        self.assertEqual([pair for pair in zip(wide, eight) if pair[0] != pair[1]],
+        self.assertEqual([pair for pair in zip(wide, eight) if pair[0] != pair[1]
+                          and not pair[0].startswith(f"{orch.POPUP_SWAP_ENV}=")],
                          [(popup_flags(wide)["-S"], "fg=terminal,bg=terminal"),
                           (f"{terminal.TERM_ENV}={TERM}", f"{terminal.TERM_ENV}=xterm")])
         self.assertIn(f"{terminal.BACKGROUND_ENV}=203040", eight)     # what its menu is drawn on
@@ -423,7 +427,8 @@ class TheBinding(unittest.TestCase):
         self.assertEqual(seen[0]["styles"], seen[1]["styles"])     # the pane, every client's
 
     def test_its_client_s_name_terminal_and_colour_reach_no_server_a_tmux_command_starts(self):
-        handed = {orch.CLIENT_ENV: CLIENT, terminal.TERM_ENV: TERM, terminal.PID_ENV: "4321",
+        handed = {orch.CLIENT_ENV: CLIENT, orch.POPUP_SWAP_ENV: "/tmp/s", orch.POPUP_REATTACH_ENV: "/tmp/r",
+                  warm.RELEASE_ENV: "9", terminal.TERM_ENV: TERM, terminal.PID_ENV: "4321",
                   terminal.BACKGROUND_ENV: "203040"}
         with patch.dict(os.environ, {**handed, "TMUX": "/tmp/acme,1,0"}):
             for client in (False, True):

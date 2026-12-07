@@ -53,9 +53,11 @@ from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, 
 from datetime import datetime
 from pathlib import Path
 
-from . import aside_editor, command_help, config, gitcall, guard, host, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions
+from . import aside_editor, command_help, config, gitcall, guard, host, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
 from . import record as run_record
 from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, load as harness_plugin, unread
+from .popup_swap import tmux_literal, tmux_word
+from .warm import POPUP_REATTACH_ENV, POPUP_SWAP_ENV
 
 # tmux refuses a client message past 16 KiB, its header included ("command too long"): the most
 # one call's words may hold, with room left for that header
@@ -116,14 +118,15 @@ CLIENT_ENV = "AGENTKIT_CLIENT"
 FLOAT = ('tmux() { command %(tmux)s "$@"; }; '
          'o() { tmux show-options -pqv -t "$p" "$1"; }; '
          'h() { [ -n "$(tmux show-options -pq -t "$p" "$1")" ]; }; '
-         'l() { tmux wait-for "$1" "ak-float$p"; }; '
+         'l() { tmux wait-for "$1" "ak-float$p"; }; w=%(tmp)s/popup-swap-$$; '
          'set -- $(%(roles)s); m=$1 b=$2; '
          '{ l -L; n=$(o @ak_floats); '
          'for s in window-style window-active-style; do '
          'if [ -z "$n" ] && h $s; then tmux set-option -p -t "$p" @ak_was_$s "$(o $s)"; fi; '
          'tmux set-option -p -t "$p" $s "$m"; done; '
          'tmux set-option -p -t "$p" @ak_floats $((${n:-0} + 1)); l -U; } & d=$!; '
-         'tmux %(popup)s -c "$c" -t "$p" %(command)s; wait $d; l -L; n=$(o @ak_floats); '
+         'tmux display-popup %(flags)s -c "$c" -t "$p" %(command)s; '
+         '[ -f "$w" ] && %(swap)s %(tmux)s "$p" "$c" "$w" %(reattach)s -- %(flags)s; wait $d; l -L; n=$(o @ak_floats); '
          'if [ "${n:-1}" -gt 1 ]; then tmux set-option -p -t "$p" @ak_floats $((n - 1)); '
          'else for s in window-style window-active-style; do '
          'if h @ak_was_$s; then tmux set-option -p -t "$p" $s "$(o @ak_was_$s)" \\; '
@@ -1197,7 +1200,8 @@ def tmux_env(client=False):
     a pane takes the PATH of the client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
+            if k not in (CLIENT_ENV, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, warm.RELEASE_ENV,
+                         terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
             and (client or k != "TMUX")}
 
 
@@ -1242,12 +1246,6 @@ def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shi
                         rows=rows, utf8=utf8, input=input)
     out = proc.stdout + proc.stderr
     return proc.returncode, out.rstrip() if rows else out.strip()
-
-
-def tmux_literal(word):
-    """`word` as tmux takes it whole: it reads a ; ending any argument as the end of a command,
-    unless a backslash stands before it."""
-    return word[:-1] + "\\;" if word.endswith(";") else word
 
 
 def tmux_size(lists):
@@ -2102,20 +2100,6 @@ def seat_cwd():
     return config.CODE
 
 
-def tmux_word(text):
-    """One word of a tmux config line.
-
-    tmux quotes the way a shell does: inside single quotes everything is literal, and there is
-    no escape for a `'` in there, so a string carrying one is written double-quoted instead,
-    where the backslash, the quote, `$` and `#` are what tmux would otherwise read.
-    """
-    if "'" not in text:
-        return f"'{text}'"
-    for char in ("\\", '"', "$", "#"):
-        text = text.replace(char, "\\" + char)
-    return f'"{text}"'
-
-
 def tmux_text(text):
     """Literal text for a tmux option: `#` is what starts a format, so it is doubled."""
     return text.replace("#", "##")
@@ -2139,6 +2123,11 @@ def popup_command():
     imports only what the interpreter is built with."""
     return shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"),
                        "attach", "--overlay"])
+
+
+def reattach_command():
+    """What a swapped popup runs: `warm.py reattach`, bare, connecting to the live menu's socket."""
+    return shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"), "reattach"])
 
 
 def tmux_version():
@@ -2229,14 +2218,17 @@ def server_conf():
                   '-s fg=terminal,bg=terminal')
         roles = shlex.join([*themes, "frame"]) + ' "$t" "$i"'
         handed = (f'-e "{terminal.TERM_ENV}=$t" -e "{terminal.PID_ENV}=$i" -e "{CLIENT_ENV}=$c" '
-                  f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}}')
+                  f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}} -e "{POPUP_SWAP_ENV}=$w"')  # opts cold fallback into warm.cold's release fork
+        swap = shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "popup_swap.py")])
         small, large = (
             "run-shell -b " + tmux_word("p='#{pane_id}' c='#{client_name}' "
                                         "t=#{q:client_termname} i=#{client_pid}; " + tmux_text(
                 FLOAT % {"tmux": shlex.quote(guard.real("tmux")), "roles": roles,
-                         "popup": popup, "command": shlex.quote(popup_command())}))
-            for popup in (f"{small} {border} {handed}",
-                          f"{large} {border} {handed} -e {terminal.PAD_ENV}={POPUP_PADDING}"))
+                         "tmp": shlex.quote(str(config.TMP)), "flags": flags,
+                         "command": shlex.quote(popup_command()), "swap": swap,
+                         "reattach": shlex.quote(reattach_command())}))
+            for flags in (f"-E {POPUP_FULL} {border} {handed}",
+                          f"-E {POPUP_SIZE} {border} {handed} -e {terminal.PAD_ENV}={POPUP_PADDING}"))
     else:
         # Before FLOATS `display-popup` has no `-e` and expands no formats in its command;
         # `run-shell -C` expands the client's terminal and process inside tmux itself and hands
