@@ -1,8 +1,9 @@
 """The ak screen sits on its terminal's own background where the look reads there
 (tests/test_the_look_reads.py): no cell of it sets a background but its highlighted row's, on
-the rule's highlight from its first column to the layout's last.  Elsewhere -- where the look
-does not read, or over a seat -- it is painted in its theme, as before: every cell of it, text or
-blank, on the theme's background, or a row the highlight is on on its selection
+the rule's highlight from its first column to the layout's last.  Over a seat it is painted in
+the look, every cell of it, padding too, on that background or the highlight.  Where the look
+does not read it is painted in its theme, as before: every cell of it, text or blank, on the
+theme's background, or a row the highlight is on on its selection
 (tests/test_key_one_highlight.py), text of no colour in the theme's text; read a line at a time,
 in no colour (tests/test_key_a_menu_read_a_line_at_a_time_paints_nothing.py).  The terminal is
 its own again once ak leaves.
@@ -152,12 +153,12 @@ class AScreenIsPainted(unittest.TestCase):
             dots.add(dot)
         self.assertEqual(len(dots), 2, "the dot did not breathe")
 
-    def test_the_popup_over_a_seat_is_on_black_its_padding_too(self):
+    def test_the_popup_over_a_seat_is_painted_in_the_look_its_padding_too(self):
         popup = self.open("attach", "--overlay",
                           env={"AGENTKIT_SESSION": "acme", "AGENTKIT_PADDING": "1"})
         rows = self.rest(popup, "esc leave", OPENED + 10)
         self.assertEqual(plain(rows[0]).strip(), "")      # the padding, above the header
-        self.assert_painted(popup, BLACK)
+        self.assert_painted(popup, (DARK[1:], *ON_DARK[1:]))
 
     def test_on_a_light_terminal_it_is_on_the_terminal_s_own(self):
         menu = self.open(background=LIGHT)

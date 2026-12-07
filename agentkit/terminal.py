@@ -294,7 +294,7 @@ class _Screen:
 
 def _painted(text):
     """`text` on the background of the theme in force, none where the look reads (`LOOK`) but in
-    a popup, which paints the one it was handed, in its text where it sets no colour (`_Screen`).
+    a popup, which paints the look's, in its text where it sets no colour (`_Screen`).
     A terminal that never said its colour is painted, so the text reads whatever that colour is:
     the owner, 6 Dec 2026, "Keep painting" over sitting on it with a guessed theme."""
     back = "49" if LOOK and not _POPUP else ink(colour("background"), "48")
@@ -316,8 +316,8 @@ def _painted(text):
 def screens(popup=False):
     """Where stdout is a terminal, this process's screens leave for it through `_Screen`, painted;
     in a `popup`, inside the cells it asks for (PAD_ENV) to be left blank inside its border, and
-    painted whatever its terminal answers, in the look on the colour it was handed, else in its
-    theme (`sense`).
+    painted, in the look on the colour it was handed rather than the one its terminal answers
+    (`sense`).
 
     tmux 3.5a borders a popup but pads nothing inside the border, so the screens leave the
     padding themselves: they lay out to the room inside it (`width`, `height`), what they write
@@ -1167,7 +1167,7 @@ def _weigh(raw):
     red, green, blue = [int(part, 16) / (16 ** len(part) - 1) for part in colour.groups()]
     shade = theme_of(red, green, blue)
     rgb = bytes(round(c * 255) for c in (red, green, blue)).hex()
-    return shade, rgb, None if _POPUP else reads.look(rgb, shade)
+    return shade, rgb, reads.look(rgb, shade)
 
 
 def sense():
@@ -1185,11 +1185,10 @@ def sense():
     `read_key`, and one that comes later is `_sequence`'s.  Then the frame a restart left up goes
     back up where it was drawn for what it found (`_last_frame`), the hold it was given back under
     hiding the wait.  LOOK is the look on the background it answered, where it reads
-    (`reads.look`), but in a popup over a seat (`screens`), painted whatever it answers: in the
-    look on the colour `Ctrl-b m` read kept as it was pressed, where it handed one
-    (BACKGROUND_ENV), which a frame up is then drawn for; else in its theme.  It is handed the
-    colour, never reading it itself, so the popup's frame, which the key drew from that read, and
-    the menu are of one read, whatever is kept meanwhile, a start in place (`hand_on`) too.
+    (`reads.look`), but in a popup over a seat (`screens`) on the colour `Ctrl-b m` read kept as
+    it was pressed, where it handed one (BACKGROUND_ENV), which a frame up is then drawn for.
+    That colour wins over any answer, so the popup's frame, which the key drew from that read,
+    and the menu are of one read, whatever is kept meanwhile, a start in place (`hand_on`) too.
     """
     global _RGB, THEME, _BACKGROUND, LOOK, _KEYED, _ANSWERED, _ASKED_AT, _NOTED
     features = "" if client_term() else os.environ.get(FEATURES_ENV)
