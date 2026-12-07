@@ -30,7 +30,8 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
 MARK = "  ↑↓←→ move   ␣ mark   esc back"
-ASCII = {"LANG": "C", "LC_ALL": ""}
+PLAIN = {"NO_COLOR": "1"}
+ASCII = {**PLAIN, "LANG": "C", "LC_ALL": ""}
 
 
 def lines(screen):
@@ -61,10 +62,10 @@ class ConfigMoney(unittest.TestCase):
         fakeadapter.install(self.home, claude="pass", codex="pass")
         akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
 
-    def money(self, value, env=(), lit="›"):
+    def money(self, value, env=PLAIN, lit="›"):
         """`c` in a terminal of its own, `env` added, the pointer walked onto its last row once
         that is `Money` reading `value`; the screen."""
-        self.term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1", **dict(env)})
+        self.term = Terminal(self.home, size=(100, 40), env=env)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")

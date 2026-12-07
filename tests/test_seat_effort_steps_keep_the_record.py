@@ -10,7 +10,6 @@ config, its record changed behind an open screen's back.
 from pathlib import Path
 import sys
 import threading
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -99,8 +98,7 @@ class SeatEffortSteps(Sandbox):
                 patch.object(menu.terminal, "height", return_value=30), \
                 patch.object(menu.terminal, "drop_keys"), \
                 patch.object(menu.terminal, "show", side_effect=lambda lines, *a: frames.append(lines)):
-            note = menu.apply_held(self.cfg, ("fix-api", self.selected), held,
-                                   SimpleNamespace(title="config"))
+            note = menu.apply_held(self.cfg, ("fix-api", self.selected), held, None)
         self.assertEqual((note, held, frames), ("", {}, []))
         self.assertEqual(self.held()["opus"]["exec_effort"], "low")
 

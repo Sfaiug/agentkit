@@ -766,7 +766,9 @@ def frame(name, body=(), keyline="esc back", filled=0, places=None, drawn=None, 
     screen's spots (`under`), the key line's items among them, are what it returns.  `drawn` is
     a clock's on the screen read with the keys (`show`).  `first` leads the key line (`key_line`).
     """
+    global _NAME
     keys = key_line(keyline, first=first)
+    _NAME = name if keys else _NAME     # one reading no key is a wait over the screen (`named`)
     lines = [header_line(name, time.strftime("%H:%M")), rule_line(filled=filled), *body, "", *keys]
     spots = {3 + line: place for line, place in (places or {}).items()}
     spots.update(key_spots(keys, 4 + len(body)))
@@ -908,6 +910,7 @@ _POINTER = None    # where the pointer is, a `point` or a click; None until it m
 _AWAY = False      # ... on no row of a screen that has rows: the keys' highlight not drawn
 _CARD = False      # a card asks (`confirm`): the highlight is its answers', not its screen's
 _UNSEEN = False    # the key read last was pressed while it was (`unseen`)
+_NAME = ""         # the screen whose keys are read (`named`)
 _SPOTS = {}        # what the screen up has where (`lit`), the pointer read against it
 _SHOWN = []        # ... its lines as drawn, and with the pointer's light (`relight`)
 _PAINTED = []
@@ -926,6 +929,11 @@ _REPORT = re.compile(r"\x1b\[<\d+;\d+;\d+[Mm]")   # a mouse report, as mode 1006
 def taken():
     """Whether a `Keyboard` has the terminal, so keys are read one at a time and not in lines."""
     return _TAKEN is not None
+
+
+def named():
+    """The name of the screen whose keys are read: the last `frame` drawn with a key line."""
+    return _NAME
 
 
 def away():

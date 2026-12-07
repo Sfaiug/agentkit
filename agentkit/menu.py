@@ -716,7 +716,7 @@ def moving(clock, wake=None, timeout=TICK, going=None, rest=True):
         left = until - time.monotonic()
 
 
-def asking(clock, around, going=lambda: None, title=""):
+def asking(clock, around, going=lambda: None):
     """How a screen drawn on `clock` asks yes or no: `ask(question, meaning, answer)`, the answer
     on the card terminal.confirm draws by `around(card, keys)`, which comes up on that clock as
     a page's rows do, as touched news, `asked`, from the first frame that shows it (`framed`,
@@ -727,8 +727,7 @@ def asking(clock, around, going=lambda: None, title=""):
     (`motion.Clock.lift`).  With nothing to draw, a key, a resize or the fetch landing alone is
     waited for, as on a page that draws nothing more.  Its highlight comes up with it, and news
     that moves the card, a count landing, moves the highlight with it (`motion.Clock.hold`):
-    only a key or the pointer moves it on the card.
-    `ask.title` holds `title` for a screen's waits (`apply_held`, `switch_waited`)."""
+    only a key or the pointer moves it on the card."""
     def wait():
         fetching, moves = going(), clock.wait() is not None
         if fetching or moves:     # no TICK's redraw where nothing moves: it scrolls eight rows
@@ -748,7 +747,6 @@ def asking(clock, around, going=lambda: None, title=""):
         answered = terminal.confirm(question, meaning, answer, around, wait)
         clock.lift()        # the card is gone, and what it lit by its place alone with it
         return answered
-    ask.title = title
     return ask
 
 
@@ -3670,10 +3668,11 @@ def _stepped(cfg, record, steps):
 def roles_saved(cfg, name, selected, change, steps=()):
     """Seat `name`'s record as `change` makes it, (record, why not), of the record and the
     config as they stand, each (model, key, effort) of `steps` set on it (_stepped), saved at
-    once (config.change_session): nothing else the screen holds is written, so another
-    window's save since stays.  `selected` then holds the record as the screen reads it
-    (seat_read), its bar redrawn (handback.redress_seat); a refusal or a save that fails
-    leaves all alone.  What to say under the rows, "", or None where `change` refused unsaid."""
+    once (config.change_session), waited on as `saving <seat>'s roles` (_wait_job): nothing
+    else the screen holds is written, so another window's save since stays.  `selected` then
+    holds the record as the screen reads it (seat_read), its bar redrawn
+    (handback.redress_seat); a refusal or a save that fails leaves all alone.  What to say
+    under the rows, "", or None where `change` refused unsaid."""
     seat = config.resolve_session(name)     # a screen open across a rename has the old name
     note = ""
 
@@ -3684,7 +3683,8 @@ def roles_saved(cfg, name, selected, change, steps=()):
             raise config.Error(note)
         return {**changed, "efforts": _stepped(now, changed, steps)} if steps else changed
     try:
-        saved = config.change_session(seat, judged)
+        saved = _wait_job(lambda: config.change_session(seat, judged), "saving",
+                          f"saving {name}'s roles", after=motion.WAIT)
     except config.Error as exc:
         return None if note is None else str(exc)
     except OSError as exc:
@@ -3817,7 +3817,7 @@ def _your_runs(cfg, session, selected, held, providers):
     mine, rows = team()
     keys = terminal.keys("p models", "esc back", space="mark", enter="open",
                          move=("move", "effort"))
-    here, top, past, ask = rows[0], 0, 0, asking(clock, around, title=title)
+    here, top, past, ask = rows[0], 0, 0, asking(clock, around)
     while True:
         was = bool(past)
         lines, places = page(mine, None if terminal.away() or was else here)
@@ -4410,10 +4410,13 @@ def _saved(cfg, table, before, defaults=None):
     why.  The config `c` holds (_held) is written only over the file `c` last read or saved,
     under the config lock so no write lands between: over one another process changed since,
     whose change a whole write would take out, nothing is written, `table` goes back as it
-    does for a save that fails, and Changed is raised."""
-    global _held
+    does for a save that fails, and Changed is raised.  It is waited on as `saving config`
+    (_wait_job), but by a thread holding that lock already: the lock is each thread's
+    (config._locking), and a save off it would wait on its own process."""
     mine = _held[0] is cfg
-    try:
+
+    def save():
+        global _held
         with config._config_lock():
             if mine and config_mark() != _held[1]:
                 table.clear()
@@ -4422,6 +4425,11 @@ def _saved(cfg, table, before, defaults=None):
             config.save(cfg, defaults)
             if mine:
                 _held = cfg, config_mark()
+    try:
+        if getattr(config._locking, "held", False):
+            save()
+        else:
+            _wait_job(save, "saving", "saving config", after=motion.WAIT)
     except (config.Error, OSError) as exc:
         table.clear()
         table.update(before)
@@ -4493,10 +4501,10 @@ def _held_steps(cfg, held):
     return [(model, key, now) for (model, key), (_, now) in held.items() if model in cfg["models"]]
 
 
-def _wait_job(work, ask, job, doing, after=motion.FRAME):
-    """Run `work` under `waited` with no key leaving it, `ask`'s screen title and `job` in the
-    header and `doing` beside the spinner (`apply_held`, `switch_waited`)."""
-    return waited(work, " · ".join(filter(None, (getattr(ask, "title", ""), job))),
+def _wait_job(work, job, doing, after=motion.FRAME):
+    """Run `work` under `waited` with no key leaving it, the screen's name (terminal.named) and
+    `job` in the header and `doing` beside the spinner."""
+    return waited(work, " · ".join(filter(None, (terminal.named(), job))),
                   doing=doing, back=False, after=after)
 
 
@@ -4515,8 +4523,7 @@ def apply_held(cfg, seat, held, ask, providers=None):
     lead = [step for step in steps if step[:2] == (record["orchestrator"], "effort")]
     rest = [step for step in steps if step not in lead]
     said = [_wait_job(lambda: efforts_saved(cfg, name, record, rest),
-                      ask, "saving", f"saving {name}'s efforts",
-                      after=motion.WAIT)] if rest else []
+                      "saving", f"saving {name}'s efforts", after=motion.WAIT)] if rest else []
     for model, _, effort in lead:
         said.append(seat_effort(cfg, name, record, model, effort, ask, providers=providers))
     held.clear()
@@ -4559,7 +4566,7 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, refus
             ready.set()
 
     def wait(work, job, where):
-        return _wait_job(work, ask, job, f"{job} {name} {where}")
+        return _wait_job(work, job, f"{job} {name} {where}")
 
     shown = (config.model_said(cfg, model, effort) if effort is not None
              else config.model_at(cfg, selection_of(cfg, name), model, "orchestrator"))
@@ -4942,7 +4949,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
             shown = [*over, *body[first:first + room]]
             return framed(clock, title, [*shown, *card], len(shown), card, keys,
                           {**meters, **page_places(places, first, room, len(over))})
-        ask = asking(clock, around, title=title)
+        ask = asking(clock, around)
         if act == "back" or born and act == "enter" and here[0] == "model":   # a meter opens
             # closing applies what the page holds; what that could not do keeps it open, said
             if not (note := seat and apply_held(cfg, seat, held, ask, providers)):
