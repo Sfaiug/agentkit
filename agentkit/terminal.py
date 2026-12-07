@@ -67,6 +67,7 @@ FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... or, from a binding loaded before 
 BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour kept, where the look reads on it
 _PAD = 0           # ... and those this process leaves (`inset`)
 _POPUP = False     # ... and whether it is a popup over a seat: painted whatever it answers
+_LINES = False     # ... and whether its screens are read a line at a time: no colour (`screens`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _OSC11 = b"\033]11;?\033\\"   # ask the terminal's background colour (OSC 11)
 _ANSWER = re.compile(rb"\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)")   # its answer to OSC 11
@@ -156,10 +157,12 @@ def state_label(word):
 def colour_depth():
     """`themes.depth` of this terminal, or in a popup over a seat its client's: by the name the
     key handed it (`client_term`), and by NO_COLOR and COLORTERM as the process it handed
-    (PID_ENV) was started, else as this one was."""
-    return _depth(sys.stdout.isatty, client_term() or os.environ.get("TERM", ""),
-                  os.environ.get(PID_ENV) if _POPUP else None, os.environ.get("COLORTERM", ""),
-                  "NO_COLOR" in os.environ, _RGB)
+    (PID_ENV) was started, else as this one was; none where the screens are read a line at a
+    time (`screens`)."""
+    return 0 if _LINES else _depth(
+        sys.stdout.isatty, client_term() or os.environ.get("TERM", ""),
+        os.environ.get(PID_ENV) if _POPUP else None, os.environ.get("COLORTERM", ""),
+        "NO_COLOR" in os.environ, _RGB)
 
 
 def client_term():
@@ -321,15 +324,19 @@ def screens(popup=False):
     is moved in by it, and a click is read back to the cell it means.  Anywhere the variable is
     not set -- a phone's popup, which spares no cell, and every screen outside one -- nothing
     moves.
+
+    Read a line at a time, off a pipe or a file, they draw as under NO_COLOR: with no keyboard
+    they cannot ask the terminal its colour (`sense`), so no shade is sure to read there, and the
+    terminal's own colours are under every row.
     """
-    global _PAD, _POPUP
+    global _PAD, _POPUP, _LINES
     try:
         wanted = max(0, int(os.environ.get(PAD_ENV) or 0)) if popup else 0
     except ValueError:
         wanted = 0
     _POPUP = popup
     if sys.stdout.isatty():
-        _PAD, sys.stdout = wanted, _Screen(sys.stdout)
+        _PAD, sys.stdout, _LINES = wanted, _Screen(sys.stdout), not sys.stdin.isatty()
         if wanted:
             sys.stdout.write("\033[H")    # what is written before a screen places itself is in too
 
