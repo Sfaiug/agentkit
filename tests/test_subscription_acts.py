@@ -161,7 +161,8 @@ class SubscriptionActs(Sandbox):
 
         def meter_cell():
             body, _ = frames[-1]
-            row = next(i for i, line in enumerate(body) if "› Claude " in line and "% left" in line)
+            row = next(i for i, line in enumerate(body)
+                       if line[2:].startswith("Claude ") and "% left" in line)
             return row + 3, re.search("[━╸─=-]", body[row]).start() + 1
 
         def act_first_col():
