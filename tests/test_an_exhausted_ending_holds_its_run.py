@@ -1,6 +1,6 @@
 """An exhausted ending holds its run's lock, which every launch and resume takes, from its park to
 its last step: a tick may resume the run at once (`roundloop.rounds`).  Asked from a process of its
-own, as a tick asks; within the ending's own thread the lock is reentrant (`record.recovery_lock`)."""
+own, as a tick asks; in the ending's own thread the lock is reentrant (`record.recovery_lock`)."""
 
 from contextlib import nullcontext
 import subprocess
