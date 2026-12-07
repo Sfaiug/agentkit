@@ -84,13 +84,14 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
                  if all(word in CSI.sub("", update[1]) for word in need)]
         return found[-1] if found else None
 
-    def _first_update(self, since, *need):
-        """Bytes written up to the end of the first synchronized update after `since` carrying
-        every word in `need`, or None before then."""
+    def first_back(self, since):
+        """Bytes written up to the end of the first synchronized update after `since` that returns
+        to the Machines page (never requiring the add row to be highlighted, and skipping any wait
+        screen), or None before then."""
         text = self.raw.read_bytes().decode("utf-8", "surrogateescape")
         for update in UPDATE.finditer(text, since):
             shown = CSI.sub("", update[1])
-            if all(word in shown for word in need):
+            if added.ADD in shown or (SECOND_LABEL in shown and "asking " not in shown):
                 return text[:update.end()].encode("utf-8", "surrogateescape")
         return None
 
@@ -114,8 +115,8 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
         self.term.wait(lambda _: self._at_after(address) is not None)
         since = self._at_after(address)
         self.term.keys("Enter")
-        self.term.wait(lambda _: self._first_update(since, machines.LIT) is not None)
-        return self.replay(self._first_update(since, machines.LIT))
+        self.term.wait(lambda _: self.first_back(since) is not None)
+        return self.replay(self.first_back(since))
 
     def afresh(self):
         """Machines opened afresh on this home, highlight settled on `LIT` past the three rows."""
@@ -128,10 +129,10 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
         self.at(self.now + machines.PAST)
         return settled(self.term, machines.LIT)
 
-    def assert_comes_up_by_itself(self, *, min_lines=1):
+    def check_comes_up_by_itself(self, *, min_lines=1):
         first = self.add_first(SECOND)
         start = machines.row_of(first, SECOND_LABEL)
-        end = machines.row_of(first, machines.LIT)
+        end = machines.row_of(first, added.ADD)
         new_rows = range(start, end)
         self.assertGreaterEqual(len(new_rows), min_lines)
         self.assertIn(f"{SECOND_LABEL} {added.SIZE}",
@@ -168,15 +169,15 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
 
     def test_one_machine_added_comes_up_by_itself(self):
         self.open_with_one()
-        self.assert_comes_up_by_itself()
+        self.check_comes_up_by_itself()
         self.leave()
 
     def test_a_wrapped_machine_row_brings_all_its_lines_up_by_itself(self):
         self.open_with_one(size=(60, 40))
-        self.assert_comes_up_by_itself(min_lines=2)
+        self.check_comes_up_by_itself(min_lines=2)
         self.leave()
 
-    def test_at_eight_colours_nothing_moves(self):
+    def test_nothing_moves_at_eight_colours(self):
         self.open_with_one(env={"TERM": "xterm", "COLORTERM": ""})
         first = self.add_first(SECOND)
         self.assertEqual(timeless(self.afresh()), timeless(first))
@@ -204,8 +205,8 @@ class AMachineAddedComesUpByItself(unittest.TestCase):
                 self.term.wait(lambda _: self._at_after(address) is not None)
                 since = self._at_after(address)
                 self.term.keys("Escape" if action == "cancel" else "Enter")
-                self.term.wait(lambda _: self._first_update(since, machines.LIT) is not None)
-                first = self.replay(self._first_update(since, machines.LIT))
+                self.term.wait(lambda _: self.first_back(since) is not None)
+                first = self.replay(self.first_back(since))
                 self.assertEqual(invisible(first, check), expected)
                 if action == "save":
                     self.assertFalse(invisible(first, "acme-standby"))
