@@ -7706,7 +7706,7 @@ def show_features(checkout, dry_run=False):
     of landing: the first rows on a screen opened before them coming up where they land, as a
     page's rows do (`motion.fading`), under the header and rule as they stand; then one feature
     gone alone fading out where it stood (`fade_out`) before the list without it is drawn as it
-    is, one arriving alone bringing the screen up anew on a fresh clock (motion.Clock), and any
+    is, one arriving alone coming up where it lands by itself, the rule still meanwhile, and any
     other change drawn as it is at once (`alone`).
     ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a click flips a
     mark by calling the project's `set` at once, off the drawing thread, the rule gliding the
@@ -7762,11 +7762,11 @@ def show_features(checkout, dry_run=False):
                     fade_out(clock, sorted(at for at, (what, *_) in placed.items()
                                            if what == ("feature", gone[0])))
                     began = fetched()
-                if alone(drawn, states):
-                    seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
-                    clock.seen, clock.touched = seen, touched
-                else:   # drawn as it now is: what was still moving, page and highlight, at rest
-                    clock.forget()
+                # drawn as it now is: what was still moving, page and highlight, at rest, but for
+                # one feature arriving alone, which comes up where it lands
+                clock.forget()
+                if came := alone(drawn, states):
+                    clock.touch(("came", came[0]))
             drawn = states
         here = here if here in rows else rows[0] if rows else None
         moves = []
@@ -7774,6 +7774,21 @@ def show_features(checkout, dry_run=False):
                                       moves) if features else ([], {}))
         if drawn == first:
             moves += [(n, ("rows",), None, motion.fading(line)) for n, line in enumerate(body)]
+        # a feature arriving alone comes up by itself: a `set` still asked glides the rule
+        # (motion.fetching, WAIT after it is asked) only once that row is up, from the frame
+        # first showing it, which one off the page never has
+        up = max((since + motion.FADE for (what, *_), since in clock.touched.items()
+                  if what == "came" and since < math.inf), default=-math.inf)
+        glides = None if began is None else max(began, up - motion.WAIT)
+
+        def comes_up(line):
+            def start(clock, row, since, before):
+                motion.fading(line)(clock, row, since, before)
+                if glides is not None:
+                    motion.fetching(clock, max(glides, since + motion.FADE - motion.WAIT))
+            return start
+        moves += [(n, ("came", what[1]), None, comes_up(body[n]))
+                  for n, (what, _) in places.items()]
         # under the rows, not after them: scrolled to the last feature, a stale list still says
         # so; each one line whatever it says, so the rows stay where a click is read against them
         said = [terminal.cut(line, terminal.layout_width() - 2) for line in (
@@ -7788,7 +7803,7 @@ def show_features(checkout, dry_run=False):
         keys = (full if here and feature_switchable(features, here[1], column)
                 else terminal.keys("esc back", space=None, enter=None))
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
-                                             "\n".join(said), keys, STIR, began=began,
+                                             "\n".join(said), keys, STIR, began=glides,
                                              going=lambda: fetched() == began,
                                              clock=clock, moves=moves, placed=placed,
                                              room_keys=full)
