@@ -5949,10 +5949,6 @@ def page_body(rows, at=None, moves=None):
     return lines, places
 
 
-class Anew(str):
-    """A `config_page` act's return whose page comes up again as it opens (motion.Clock)."""
-
-
 class New(str):
     """A `config_page` field's return where its save changed the setting it edits."""
 
@@ -5997,9 +5993,9 @@ def config_page(name, page, move=True, ask=None):
     after the row a press flipped it on, or the arrow one stepped a value through, or the row
     whose act's word Enter did, saying and drawing nothing, blinks (blink); one gone back to
     from a list or a field is drawn as it is, blinking the field's row once drawn again where it
-    returned `New`, unless its act returns `Anew`, which draws it
-    anew on a fresh clock.  A page whose rows are all gone closes, returning what was last said
-    under them.
+    returned `New`; a row arriving alone comes up where it lands, by itself (`alone`,
+    `motion.fading`), any other row change landing at once.  A page whose rows are all gone closes,
+    returning what was last said under them.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
     flipping it; a step, ("step", near, take), ← and → calling `take(near(-1))` and
@@ -6080,13 +6076,19 @@ def config_page(name, page, move=True, ask=None):
     if ask and answered():
         return True
     while True:
-        was = who(rows)[here[1]] if rows else None
+        prev = who(rows)
+        was = prev[here[1]] if rows else None
         rows, note = page()
         if not rows:                  # every row gone, as a stand-in's page's may go
             return said
+        now = who(rows)
         if not opened:                # a pick removed the last row: the highlight on the new last
-            here = ("row", next((number for number, row in enumerate(who(rows)) if row == was),
+            here = ("row", next((number for number, row in enumerate(now) if row == was),
                                  min(here[1], len(rows) - 1)))
+        if prev and now != prev:      # a row arriving alone comes up by itself; any other change
+            clock.forget()            # lands at once, what was still moving at rest
+            if came := alone(prev, now):
+                clock.touch(("came", came))
         drawn = [(("row", number), shown(label),
                   stepping(value, act[1]) if kind(act) == "step" and here == ("row", number)
                   and not terminal.away() else value)
@@ -6120,17 +6122,23 @@ def config_page(name, page, move=True, ask=None):
         places.update((len(body) + number, (here[:2], [(1, terminal.layout_width(), None)]))
                       for number in range(len(under)))
         body, pointed = [*body, *under], here[1]
+        moves += [(line, ("came", now[row[1]]), None, motion.fading(body[line]))
+                  for line, (row, _) in places.items() if len(row) == 2]
         space, enter = does(here)
         keys = terminal.keys("esc back", space=space, enter=enter or asked, move=move)
         # the room the key line left as the keys last had the highlight: one the pointer moves,
         # its key line wrapping onto the frame's spare line, moves no row under the pointer
         sized = keys if terminal.pointer() is None and not terminal.away() else sized
         below = note_lines("\n".join(filter(None, (said, note))))
-        flashing, flash = (here if flash is not None and not opened and who(rows)[here[1]] == flash
+        flashing, flash = (here if flash is not None and not opened and now[here[1]] == flash
                            else None), None
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below, room_keys=sized,
                                         flash=flashing)
+        # a row arriving off the page is not kept to come up late on a later draw (a resize)
+        if clock.up is not None:
+            clock.touched = {key: since for key, since in clock.touched.items()
+                             if key[0] != "came" or since < math.inf}
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
@@ -6188,8 +6196,10 @@ def config_page(name, page, move=True, ask=None):
             keys = terminal.keys("esc back", enter="save", move=False)
 
             def draw(lines):          # the page of matrix_key's height that holds the lines
+                nonlocal rows, here   # rows drawn behind the field are already up at rest
                 rows, note = page()
                 at = who(rows).index(field_row)
+                here = ("row", at)
                 body, places = page_body([(("row", number), shown(label), value)
                                           for number, (label, value, *_) in enumerate(rows)])
                 # under the row's last line, a value that wrapped included
@@ -6200,9 +6210,7 @@ def config_page(name, page, move=True, ask=None):
                 return 3 + end - first
             worded, up = isinstance(rows[at][2], tuple), terminal.on_screen()
             said = (rows[at][2][0] if worded else rows[at][2])(draw)
-            if isinstance(said, Anew):
-                clock = motion.Clock(page=True)
-            elif isinstance(said, New):
+            if isinstance(said, New):
                 flash = field_row
             said = said or ""
             # an act of a word that said and drew nothing did it: every such act draws or
@@ -6798,9 +6806,7 @@ def config_machines(cfg):
     that row alone, else nothing.
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
     line making a new machine one it adds (machines.join_line, under its field; machines.found),
-    and writes each to config.toml once it answers (machines.add), else says why not; a save
-    that held brings the page up anew (Anew) over one machine, and draws it as it is over several,
-    as a list lands a batch (`alone`)."""
+    and writes each to config.toml once it answers (machines.add), else says why not."""
     on, off = ("●", "○") if terminal.utf8() else ("*", ".")
 
     def add_field(draw):
@@ -6831,7 +6837,7 @@ def config_machines(cfg):
             return why
         before = copy.deepcopy(cfg)
         cfg.setdefault("machines", {}).update({name: {} for name in names})
-        return _saved(cfg, cfg, before) or (Anew() if len(names) == 1 else "")
+        return _saved(cfg, cfg, before)
 
     def runs_row(where, held, *said, on_save=None):
         """`runs at once` (the owner, 25 Nov 2026: "one number per machine"), `max_runs` in the
