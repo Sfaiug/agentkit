@@ -96,7 +96,8 @@ its neighbour `muted`, what the eye skips `dim`, lines `border`, ak's own word `
 keep them. A fade nears the background; lit, the text; moving, the rainbow (`themes.RAINBOW`).
 
 The terminal's background picks the shades (`themes.ROLES`); where they read (`reads.py`), plain
-cells set no background. `NO_COLOR` colours nothing.
+cells set no background. `NO_COLOR` colours nothing, nor does a menu read from a pipe or file,
+which cannot ask.
 
 Colour says where a thing stands, never who.
 

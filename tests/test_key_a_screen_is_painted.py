@@ -1,10 +1,11 @@
 """The ak screen sits on its terminal's own background where the look reads there
 (tests/test_the_look_reads.py): no cell of it sets a background but its highlighted row's, on
 the rule's highlight from its first column to the layout's last.  Elsewhere -- where the look
-does not read, over a seat, or read a line at a time -- it is painted in its theme, as before:
-every cell of it, text or blank, on the theme's background, or a row the highlight is on on its
-selection (tests/test_key_one_highlight.py), text of no colour in the theme's text.  The
-terminal is its own again once ak leaves.
+does not read, or over a seat -- it is painted in its theme, as before: every cell of it, text or
+blank, on the theme's background, or a row the highlight is on on its selection
+(tests/test_key_one_highlight.py), text of no colour in the theme's text; read a line at a time,
+in no colour (tests/test_key_a_menu_read_a_line_at_a_time_paints_nothing.py).  The terminal is
+its own again once ak leaves.
 
 The owner (12 Nov 2026): two themes, white and black, seen through everywhere ak is visual.
 Black-box: the program AK_BIN names runs in a person's terminal of 24-bit colour
@@ -27,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import AK, REAL_TMUX, Home
 from fixtures.aklooks import ATTRIBUTES, look, looks, plain, settled
 from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal, forget
+from fixtures.akterm import SERVER, Terminal
 
 DARK, LIGHT, GREY = "#203040", "#e8e4d8", "#808080"     # terminals' own, neither theme's
 # a theme's background, text and selection
@@ -171,14 +172,6 @@ class AScreenIsPainted(unittest.TestCase):
         rows = looks(menu.screen(colours=True, blank=True))
         self.assert_painted(menu, WHITE, rows)
         self.assert_named(rows, WHITE)
-
-    def test_a_screen_read_a_line_at_a_time_is_on_black(self):
-        forget(self.home)       # it cannot ask: in the theme kept, black where none is
-        menu = self.open("-c", 'printf "\\033\\n" | "$0" --dry-run; exec sleep 86400', AK,
-                         program="sh")
-        menu.wait("esc leave", 60)
-        self.assert_painted(menu, BLACK)
-        self.assert_named(looks(menu.screen(colours=True, blank=True)), BLACK)
 
     def test_a_restart_on_a_light_terminal_puts_its_frame_back_on_the_terminal_s_own(self):
         menu = self.open(background=LIGHT)
