@@ -25,6 +25,8 @@ if pos[:2] == ["session", "export"] and len(pos) >= 3:
         if not row: sys.exit(1)
         msgs = [dict(r) for r in c.execute("SELECT * FROM session_message WHERE session_id = ? ORDER BY seq", (pos[2],))]
     print(json.dumps({{"info": {{"id": row["id"], "parentID": row["parent_id"], "directory": row["directory"], "time": {{"created": row["time_created"], "updated": row["time_updated"]}}}}, "messages": msgs}}))
+    if os.environ.get("FAKE_ON_EXPORT") == f"{{db_name}}:{{pos[2]}}":
+        with contextlib.closing(sqlite3.connect(db)) as c, c: c.executescript(os.environ["FAKE_ON_EXPORT_SQL"])
 elif pos[:2] == ["session", "import"] and len(pos) >= 3:
     folder = opt("--directory") or os.getcwd()
     if not os.path.isdir(folder): sys.exit(1)

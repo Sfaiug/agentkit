@@ -22,7 +22,7 @@ whatever mode agentkit's config was given, and anything short of a plain token-p
 A worker turn's tokens by type are its session's totals, which history counts the growth of.
 """
 
-import contextlib, json, math, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile, urllib.parse, uuid
+import collections, contextlib, json, math, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile, urllib.parse, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -506,6 +506,15 @@ def carry(session, binary, directory=None):
                     return fail(session, f"not deleting older copy; {tid} has no copy as new in {src.name}")
                 if tid not in exported and taken_parent[tid] in exported:
                     ordered.append(tid); parent_of[tid] = taken_parent[tid]; exported[tid] = exp
+            # Re-read right before deleting: review of #4630, 4 Dec 2026, found a turn another OpenCode
+            # process saved to the launch copy after the first read was deleted with it while `carry`
+            # returned 0 and both DBs kept the older turn.  Told on 7 Dec 2026 that this can only be
+            # narrowed from outside OpenCode, the owner: "Build all four".  What stays open: a turn
+            # saved after this second read while OpenCode's own `session delete` starts can still be
+            # lost, as OpenCode honours no external lock.
+            again, err = _read_subtree(launch, session)
+            if err is not None or collections.Counter(again) != collections.Counter(taken):
+                return fail(session, "not deleting older copy; it changed while it was carried")
             rc, out_err = run_oc(["session", "delete", "--standalone", session])
             if rc != 0: return fail(session, f"delete failed ({out_err or rc})")
         for sid in ordered:
