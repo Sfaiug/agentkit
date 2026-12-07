@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, orch, reads, terminal
+from agentkit import config, orch, reads, terminal, warm
 from agentkit.themes import BLACK, KEPT, ROLES, WHITE
 
 
@@ -112,6 +112,21 @@ class BordersFollowATintedTerminal(unittest.TestCase):
         # keeping the same tint restores the frame immediately with that tint's border
         nord = reads.look("2e3440", BLACK)["border"]
         self.assertIn(terminal.ink(nord), restart("2e3440", "2e3440"))
+
+    def test_restart_keeps_a_pre_update_frame_whose_osc11_answer_matches(self):
+        answer = b"rgb:2e2e/3434/4040"
+        with TemporaryDirectory() as tmp, patch.object(config, "STATE", Path(tmp)), \
+                patch.object(terminal, "_ask", return_value=answer), \
+                patch.object(terminal, "colour_depth", return_value=24), \
+                patch.dict(os.environ, {terminal.FEATURES_ENV: ""}):
+            terminal.sense()
+            row = terminal.rule_line(8)
+            header = f"{terminal.width()} {terminal.height()} {answer.decode()}"
+            frame = warm.cross(terminal.FRAME, f"{header}\n{row}".encode())
+            captured = io.StringIO()
+            with patch.dict(os.environ, frame), redirect_stdout(terminal._Screen(captured)):
+                terminal.sense()
+            self.assertIn(terminal.ink(terminal.colour("border")), captured.getvalue())
 
 
 if __name__ == "__main__":

@@ -1158,12 +1158,14 @@ def hand_on():
 
 
 def _drawn_for(shades=None):
-    """What a frame up is drawn for: the terminal's size, its answer (`sense`), and the theme and
-    background colour its rows were drawn in (`_UP_OF`), which pick every role's shade even when
-    the terminal gave no answer; so one drawn for another kept tint, or handed on by an older
-    release without them, never goes up."""
+    """What a frame up is drawn for: the terminal's size, and its answer (`sense`), or where it
+    gave none, the theme and background colour its rows were drawn in (`_UP_OF`), which pick
+    every role's shade; so a frame drawn for another kept tint, or one an older release handed
+    on with no answer, never goes up, while one handed on with a matching answer still does."""
+    if _BACKGROUND:
+        return f"{width()} {height()} {_BACKGROUND}"
     shade, back = (theme(), colour("background")) if shades is None else shades
-    return f"{width()} {height()} {_BACKGROUND} {shade} {back}"
+    return f"{width()} {height()} {shade} {back}"
 
 
 def _last_frame():
