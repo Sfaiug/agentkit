@@ -1651,11 +1651,14 @@ if [ -f "$REPO/tools/machine.sh" ] && { [ "${MACHINE:-0}" = 1 ] ||
       install_line=$(awk 'index($0, "git clone") && index($0, "install.sh") { n++; line = $0 }
         END { if (n == 1) print line }' "$REPO/README.md" 2>/dev/null || true)
       if [ -n "$install_line" ]; then
+        install_self="$REPO/${BASH_SOURCE[0]##*/}"
+        if [ -x "$install_self" ]; then install_cmd=$(shell_quote "$install_self")
+        else install_cmd=$(shell_quote bash "$install_self"); fi
         printf '%s\n' \
           "For a machine that stays on (a rented VM, a PC, a Mac mini), paste there:" \
           "  $install_line" \
           "then here, with what you type after ssh to reach that machine in place of NAME:" \
-          "  $(shell_quote "$REPO/${BASH_SOURCE[0]##*/}") --client NAME"
+          "  $install_cmd --client NAME"
       fi ;;
   esac
 fi

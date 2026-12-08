@@ -23,7 +23,7 @@ PROMPT = "then here, with what you type after ssh to reach that machine in place
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
 class LaptopClientCommand(unittest.TestCase):
-    def check_checkout(self, folder):
+    def check_checkout(self, folder, mode=0o755):
         with Home() as home:
             installer.prepare(home)
             installer.own_home(home)
@@ -31,6 +31,7 @@ class LaptopClientCommand(unittest.TestCase):
 
             checkout = home.root / folder
             script = installer.copy(checkout)
+            script.chmod(mode)
             (checkout / "README.md").write_text(README)
             (checkout / "tools" / "machine.sh").write_text(ANSWER.format(battery=1))
 
@@ -45,14 +46,14 @@ class LaptopClientCommand(unittest.TestCase):
             client_line = lines[-1]
             self.assertTrue(client_line.startswith("  "), client_line)
             self.assertTrue(client_line.endswith(" --client NAME"), client_line)
-            self.assertEqual(shlex.split(client_line), [str(script), "--client", "NAME"],
-                             client_line)
+            want = (["bash"] if mode == 0o644 else []) + [str(script), "--client", "NAME"]
+            self.assertEqual(shlex.split(client_line), want, client_line)
 
             script.write_text(LOG.format(
                 python=shlex.quote(sys.executable),
                 log=shlex.quote(str(home.log("install"))),
             ))
-            script.chmod(0o755)
+            script.chmod(mode)
 
             elsewhere = home.root / "elsewhere"
             elsewhere.mkdir()
@@ -62,9 +63,10 @@ class LaptopClientCommand(unittest.TestCase):
             self.assertEqual(home.calls("install"), [["--client", "acme-vm"]])
 
     def test_client_command_runs_from_another_folder_for_plain_and_spaced_checkout(self):
-        for folder in ("checkout", "acme checkout"):
-            with self.subTest(folder=folder):
-                self.check_checkout(folder)
+        for folder, mode in (("checkout", 0o755), ("acme checkout", 0o755),
+                             ("acme checkout", 0o644)):
+            with self.subTest(folder=folder, mode=oct(mode)):
+                self.check_checkout(folder, mode)
 
 
 if __name__ == "__main__":
