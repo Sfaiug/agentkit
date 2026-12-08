@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox
-from agentkit import config, hand_in, history, matrix, record, run, transitions, turns
+from agentkit import config, hand_in, history, ledger, matrix, record, run, transitions, turns
 import test_model_rows as rows_test
 
 
@@ -162,6 +162,52 @@ class LiveByEffort(Sandbox):
             self.assertEqual(matrix.main(["--json"]), 0)
         self.assertEqual(json.loads(out.getvalue())["live"]["opus @ high"]["execute"],
                          {"runs": 1, "round_1": 100})
+
+    def test_a_resume_handover_replaces_predecessor_metadata_before_any_turn(self):
+        directory = config.RUNS / "retry"
+        directory.mkdir()
+        work = self.root / "acme-work"
+        work.mkdir()
+        task = directory / "task.md"
+        task.write_text("---\nrepo: none\nrounds: 3\n---\n# Acme review\n\n"
+                        "## Done when\n```bash\ntrue\n```\n")
+        cfg = {"models": {
+            "builder": {"harness": "claude", "model": "acme-build-1", "effort": "high", "provider": "p"},
+            "replacement": {"harness": "muse", "model": "acme-build-2", "effort": "medium", "provider": "s"},
+            "old": {"harness": "codex", "model": "acme-review-1", "effort": "max", "provider": "q"},
+            "new": {"harness": "opencode", "model": "acme-review-2", "effort": "low", "provider": "r"},
+        }, "providers": {"p": {}, "q": {}, "r": {}, "s": {}}}
+        previous = {"run_id": directory.name, "task": str(task), "title": "Acme review",
+                    "state": "interrupted", "step": "executor", "started_at": 10,
+                    "refusal_retry": {"model": "builder", "at": 10**12},
+                    "executor": "builder", "reviewer": "old",
+                    "workers": ["replacement"], "reviewers": ["new"],
+                    "executor_effort": "high", "executor_harness": "claude",
+                    "executor_model": "acme-build-1",
+                    "reviewer_effort": "max", "reviewer_harness": "codex",
+                    "reviewer_model": "acme-review-1",
+                    "round_summaries": [], "rounds": 3, "no_merge": True, "scratch": True,
+                    "worktree": str(work), "repo": None, "base": None, "base_sha": None,
+                    "branch": None, "verdict": None, "findings": ""}
+        record.save_state(directory, previous)
+        transitions.history_start(previous)
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+        sibling = config.RUNS / "retry-sibling"
+        sibling.mkdir()
+        record.save_state(sibling, {"run_id": sibling.name, "state": "fail", "change": directory.name,
+                                    "round_summaries": [{}] * record.policy_of(previous)["review_rounds"]})
+        with patch.object(run, "collect_usage", return_value={}):
+            result = run.loop(cfg, directory, task, opts, lambda _: None, prior=previous)
+        transitions.history_finish(result)
+        row = history.get(directory.name)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual((row["executor"], row["executor_effort"], row["executor_harness"],
+                          row["executor_model"]), ("replacement", "medium", "muse", "acme-build-2"))
+        self.assertEqual((row["reviewer"], row["reviewer_effort"], row["reviewer_harness"],
+                          row["reviewer_model"]), ("new", "low", "opencode", "acme-review-2"))
+        team, = ledger.counted()["teams"]
+        self.assertEqual(team["reviewer"], {"name": "new", "effort": "low"})
 
 
 if __name__ == "__main__":

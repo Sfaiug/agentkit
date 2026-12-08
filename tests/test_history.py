@@ -108,7 +108,8 @@ class HistoryTests(unittest.TestCase):
             for n, (models, expected) in enumerate((
                     ({"fable": {"harness": "codex", "model": "default"}}, ("codex", None)),
                     ({"fable": {"harness": "codex", "model": ""}}, ("codex", None)),
-                    ({"fable": {"harness": "codex", "model": " "}}, ("codex", None)),
+                    ({"fable": {"harness": "codex", "model": " "}}, ("codex", " ")),
+                    ({"fable": {"harness": "codex", "model": "\t"}}, ("codex", "\t")),
                     ({"fable": {"harness": "codex", "model": "\ud800"}}, ("codex", None)),
                     ({"fable": {"harness": "\ud800", "model": "m1"}}, (None, "m1")),
                     ({}, (None, None)),
@@ -118,6 +119,16 @@ class HistoryTests(unittest.TestCase):
                 row = history.get(f"m{n}")
                 self.assertEqual((row["orchestrator_harness"], row["orchestrator_model"]),
                                  expected, models)
+        # invalid non-word efforts never drop or abort a history write
+        cfg = {"models": {
+            "builder": {"harness": "claude", "model": "acme-build-1", "effort": "high",
+                        "provider": "p"},
+            "judge": {"harness": "codex", "model": " ", "effort": "high", "provider": "q"}},
+            "providers": {"p": {}, "q": {}}}
+        for bad in (["low"], 2 ** 63, "\ud800", "", " "):
+            cfg["models"]["judge"]["review_effort"] = bad
+            self.assertIsNone(config.worker_effort(cfg, "judge", "reviewer"), repr(bad))
+        self.assertEqual(config.worker_model(cfg, "judge"), ("codex", " "))
         # a row from before these columns keeps them NULL even after a resume
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("INSERT INTO runs (run_id, orchestrator) VALUES ('old', 'fable')")

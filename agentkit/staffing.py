@@ -93,15 +93,21 @@ def handover_executor(state, cfg, reason, dry=(), log=None):
         {"at": time.time(), "from": current, "to": new, "reason": reason})
     state["executor"] = new
     state["exec_session"] = None
-    replace_reviewer(state, reviewer)
+    config.record_role(cfg, state, "executor", new)
+    replace_reviewer(state, reviewer, cfg=cfg)
     return new
 
 
-def replace_reviewer(state, reviewer):
+def replace_reviewer(state, reviewer, cfg=None):
     """`reviewer` reviews the run from here, fresh: the conversation of the one it replaces,
     and a review attempt that one left open, are not its own (`handed`, read by `review`)."""
     if reviewer != state.get("reviewer"):
         state["reviewer"], state["review_session"] = reviewer, None
+        if cfg is not None:
+            config.record_role(cfg, state, "reviewer", reviewer)
+        else:
+            for key in ("reviewer_effort", "reviewer_harness", "reviewer_model"):
+                state.pop(key, None)
         if state.get("review_pending"):
             state["review_pending"]["handed"] = True
 

@@ -1365,12 +1365,19 @@ def close_step(run_id, at=None, *, keep=False, log=None):
     return step
 
 
+ROLE_FIELDS = ("executor_effort", "executor_harness", "executor_model",
+               "reviewer_effort", "reviewer_harness", "reviewer_model")
+_UNSET = object()
+
+
 def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
                finished_at=None, started_at=None, peak_rss_mb=None,
                executor=None, reviewer=None, session=None, repo=None, task_files=None,
                changed_lines=None, rules_bytes=None, own_orchestrator=None,
                own_orchestrator_effort=None, review_pair=None, landing_breaks=None,
-               landing_flakes=None, saved=None, log=None):
+               landing_flakes=None, saved=None, log=None,
+               executor_effort=_UNSET, executor_harness=_UNSET, executor_model=_UNSET,
+               reviewer_effort=_UNSET, reviewer_harness=_UNSET, reviewer_model=_UNSET):
     """Record the row's final lifecycle fields and duration in one commit.
 
     No reader sees an ending without the run time it closes.  `own_orchestrator` names the
@@ -1391,6 +1398,14 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
               "own_orchestrator_effort": own_orchestrator_effort,
               "landing_breaks": landing_breaks, "landing_flakes": landing_flakes}
     values = {key: value for key, value in values.items() if value is not None}
+    for key, value in (("executor_effort", executor_effort),
+                       ("executor_harness", executor_harness),
+                       ("executor_model", executor_model),
+                       ("reviewer_effort", reviewer_effort),
+                       ("reviewer_harness", reviewer_harness),
+                       ("reviewer_model", reviewer_model)):
+        if value is not _UNSET:
+            values[key] = value
     peak = values.pop("peak_rss_mb", None)
 
     def publish(connection):

@@ -498,7 +498,8 @@ def history_ending(state, cfg=None):
               "finished_at": state.get("finished_at") or time.time(),
               "session": run_session(state), "peak_rss_mb": state.get("peak_rss_mb"),
               "own_orchestrator": state.get("own_orchestrator"),
-              "own_orchestrator_effort": state.get("own_orchestrator_effort")}
+              "own_orchestrator_effort": state.get("own_orchestrator_effort"),
+              **{key: state[key] for key in history.ROLE_FIELDS if key in state}}
     if state.get("merged") and (reds := state.get("landing_red_patches")):
         from . import roundloop
         wt = state.get("worktree")

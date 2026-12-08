@@ -8371,8 +8371,9 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
                     state.setdefault("executor_history", []).append(
                         {"at": now, "from": saved, "to": chosen, "reason": "dry"})
                     state["executor"], state["exec_session"] = chosen, None
+                    config.record_role(cfg, state, "executor", chosen)
                 if reviewer:
-                    staffing.replace_reviewer(state, reviewer)
+                    staffing.replace_reviewer(state, reviewer, cfg=cfg)
                 state["exhausted_resume_at"] = now
             decided = dict(state)
             try:

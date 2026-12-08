@@ -1529,9 +1529,9 @@ def role_effort(entry, role):
     return entry.get(ROLE_EFFORTS[role], entry["effort"])
 
 
-def _word(value):
-    """A non-blank UTF-8 string SQLite can keep, or None."""
-    if not isinstance(value, str) or not value.strip():
+def _text(value):
+    """`value` where SQLite can store it as UTF-8 text, else None."""
+    if not isinstance(value, str):
         return None
     try:
         value.encode()
@@ -1540,10 +1540,17 @@ def _word(value):
     return value
 
 
+def _word(value):
+    """A non-blank UTF-8 string SQLite can keep, or None."""
+    text = _text(value)
+    return text if text and text.strip() else None
+
+
 def worker_effort(cfg, name, role):
-    """The effort the model entry `name` runs `role` at, or None where `name` is no entry."""
+    """The effort the model entry `name` runs `role` at, or None where `name` is no entry or
+    holds no effort word SQLite can keep."""
     try:
-        return role_effort(model(cfg, name), role) if name else None
+        return _word(role_effort(model(cfg, name), role)) if name else None
     except (Error, KeyError):       # no such entry, or a config that configures no models
         return None
 
@@ -1555,7 +1562,18 @@ def worker_model(cfg, name):
         entry = model(cfg, name) if name else None
     except (Error, KeyError):       # no such entry, or a config that configures no models
         return None, None
-    return (_word(entry.get("harness")), _word(model_id(entry))) if entry else (None, None)
+    return (_word(entry.get("harness")), _text(model_id(entry))) if entry else (None, None)
+
+
+def record_role(cfg, state, role, name):
+    """Record `name`'s effort, harness and model id for `role` on `state` at the run's
+    launched config and efforts."""
+    at = at_efforts(as_launched(cfg, state) if isinstance(cfg, dict) and "providers" in cfg
+                    else cfg, state)
+    harness, model = worker_model(at, name)
+    state[f"{role}_effort"] = worker_effort(at, name, role)
+    state[f"{role}_harness"] = harness
+    state[f"{role}_model"] = model
 
 
 def efforts_of(entry):
@@ -1625,7 +1643,7 @@ def launched_model(record, name):
     entry = held.get(name)
     if not isinstance(entry, dict):
         return None, None
-    return _word(entry.get("harness")), _word(model_id(entry))
+    return _word(entry.get("harness")), _text(model_id(entry))
 
 
 def as_launched(cfg, record):

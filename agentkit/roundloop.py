@@ -29,14 +29,6 @@ BLOCKED_SAME = ("the same checks fail the same way after a fix round: "
                 "the task or its checks are wrong")
 
 
-def _record_role(lp, role, name):
-    """Record `name`'s effort, harness and model id for `role` on `lp.state` before saving."""
-    harness, model = config.worker_model(lp.cfg, name)
-    lp.state[f"{role}_effort"] = config.worker_effort(lp.cfg, name, role)
-    lp.state[f"{role}_harness"] = harness
-    lp.state[f"{role}_model"] = model
-
-
 class Loop:
     """One run's moving parts, shared by the round loop and the merge pipeline.
 
@@ -158,7 +150,7 @@ class Loop:
         # A handover moving a role before its turn begins updates its model and effort alongside it.
         for role, name in (("executor", self.executor), ("reviewer", self.reviewer)):
             if name != self.state.get(role):
-                _record_role(self, role, name)
+                config.record_role(self.cfg, self.state, role, name)
         self.state.update(executor=self.executor, reviewer=self.reviewer,
                           exec_session=self.exec_sid, review_session=self.review_sid)
         self.write()
@@ -1153,8 +1145,8 @@ def execute(lp, role, text, name):
         # or a resume's after the host cut the loop off once the turn had closed (`continuation`) --
         # records what the executor ran at, not the config since, and a task ended before any
         # review keeps its reviewer's too
-        _record_role(lp, "executor", model)
-        _record_role(lp, "reviewer", getattr(lp, "reviewer", None))
+        config.record_role(lp.cfg, lp.state, "executor", model)
+        config.record_role(lp.cfg, lp.state, "reviewer", getattr(lp, "reviewer", None))
         # Clear a resume handover's mark before the harness runs, so a replacement that may have
         # written is always a writer (`staffing.head_writers`), even if this turn is cut short.
         history = lp.state.get("executor_history")
@@ -1501,9 +1493,8 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         """Put `reviewer` in place of the current one, saved with the handover marked."""
         nonlocal replaced
         replaced = True
-        staffing.replace_reviewer(lp.state, reviewer)
+        staffing.replace_reviewer(lp.state, reviewer, cfg=lp.cfg)
         lp.reviewer, lp.review_sid = lp.state["reviewer"], lp.state["review_session"]
-        _record_role(lp, "reviewer", lp.reviewer)
         lp.save()
         return f"reviewer-{lp.reviewer}"
 
@@ -1601,7 +1592,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             note = {"at": time.time(), "role": "reviewer", "restarted": True}
             lp.state["resume_notice"] = note
         review_turns.append(str(out.relative_to(rd)))
-        _record_role(lp, "reviewer", lp.reviewer)
+        config.record_role(lp.cfg, lp.state, "reviewer", lp.reviewer)
         lp.save()
         turn_kind, turn_sid = None, None
         why, ending = "died on API/transport errors", turns.Exhausted
