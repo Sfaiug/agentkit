@@ -139,9 +139,9 @@ class SuiteOnAHelper(unittest.TestCase):
         history.start_run(run_dir.name, repo="acme")
         moved = [0]
 
-        def waited(*args, **kwargs):
-            moved[0] += 60
-            return self.turn(*args, **kwargs)
+        def waited(*args, wait=True, **kwargs):
+            moved[0] += 60 if wait else 0
+            return self.turn(*args, wait=wait, **kwargs)
 
         with patch.object(gate.time, "time", lambda: 1000 + moved[0]), \
                 patch.object(history, "time", gate.time), \
