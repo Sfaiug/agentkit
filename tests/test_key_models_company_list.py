@@ -205,9 +205,9 @@ class ASpaceOnAModelBlinksItsCell(Opened):
     page = None         # at rest the header names `c`'s page (settled)
 
     def terminal(self):
-        """The list in a terminal of its own on the held clock, on Acme Max 5's cell, each key
-        seen taken before the clock moves: a move read once it has would start there and never
-        end."""
+        """The list in a terminal of its own on the held clock, on Acme Max 5's cell, the clock
+        moved on at each look till the highlight's move there ends: one read once the clock stops
+        would start there and never end."""
         term = Terminal(self.home, size=(100, 30), env={
             **COLOURED, "AK_MOTION_CLOCK": str(self.clock)})
         term.wait("esc leave")
@@ -215,7 +215,9 @@ class ASpaceOnAModelBlinksItsCell(Opened):
             term.keys(key)
             term.wait(taken)
         term.keys("Right")
-        self.shows(lambda rows: any("Acme Max 5" in cell_text(row) for row in rows), term)
+        # the cell alone lit, on or off: before Right is taken the company's whole row is
+        self.shows(lambda rows: self.at(self.now + 1) or any(
+            cell_text(row).strip() in ("■ Acme Max 5", "□ Acme Max 5") for row in rows), term)
         return term
 
     def test_space_on_a_model_on_blinks_its_cell(self):
