@@ -82,8 +82,7 @@ class HandsOver(SeatMove):
         self.move("astra")
         rulebook = self.rulebook()
         self.assertTrue(rulebook.startswith(before.rstrip()))
-        grown = len(rulebook.encode()) - len(before.encode())
-        self.assertLess(grown - len(str(self.handed).encode()), 600)    # the path is the home's
+        self.assertLess(len(rulebook.encode()) - len(before.encode()), 600)
         self.assertIn("界界Ship it", self.handover())       # the end of what was said
 
     def test_a_seat_moved_before_its_first_word_hands_on_nothing(self):

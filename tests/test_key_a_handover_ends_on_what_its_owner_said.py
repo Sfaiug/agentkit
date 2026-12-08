@@ -28,8 +28,11 @@ OPTIONS = [{"label": "Upload", "description": "where the files go"},
            {"label": "Settings", "description": ""}]
 SECOND = "Also email me a receipt after every upload.\n\n\n"     # two blank lines, kept
 THIRD = "And keep the receipts a year."
-OWNER = "\n## What your owner said\n\n"
-WHEN = re.compile(r"^.*\d{4}-\d\d-\d\d \d\d:\d\d.*\n", re.M)
+# the card as the done check shows it: the seat's question and choices, then the owner's pick
+CARD = (f"The seat asked on its question card: {QUESTION}\n- Upload: where the files go\n"
+        "- Settings\n\nThe owner answered:\nUpload\n")
+OWNER = "## What your owner said\n\n"
+WHEN = re.compile(r"^### \d{4}-\d\d-\d\d \d\d:\d\d\n", re.M)
 
 
 def line(**entry):     # a conversation's line written now
@@ -89,16 +92,18 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
                 {"type": "tool_result", "tool_use_id": "toolu_card", "content": "answered"}]},
                 toolUseResult={**asked, "answers": {QUESTION: "Upload"}}))
 
+    def ends_on(self, *said):
+        """What the handover file holds before its last line `## What your owner said`, after
+        which it holds `said` alone, each after a line of when, as given."""
+        before, _, owner = self.handed.read_text().rpartition(OWNER)
+        self.assertEqual(WHEN.split(owner), ["", *(f"{text}\n\n" for text in said)])
+        return before
+
     def test_moved_it_ends_on_every_word_of_its_owner_whole(self):
         self.said_on_claude()
         self.moved("Down", "grok", "│ ❯")
-        said, _, owner = self.handed.read_text().rpartition(OWNER)
-        self.assertTrue(said.startswith(f"## Its conversation on opus\n\n**user:** {FIRST}\n\n"
-                                        f"**user:** {AK_LINE}\n\n"), said)
-        before, first, second, card = WHEN.split(owner)     # each after a line of when
-        self.assertEqual((before, first, second), ("", f"{FIRST}\n\n", f"{SECOND}\n\n"))
-        self.assertIn(f"{QUESTION}\n- Upload: where the files go\n- Settings\n", card)
-        self.assertTrue(card.rstrip().endswith("\nUpload"), card)
+        self.assertEqual(self.ends_on(FIRST, SECOND, CARD), "## Its conversation on opus\n\n"
+                         + "".join(f"**user:** {text}\n\n" for text in (FIRST, AK_LINE, SECOND)))
 
     def test_moved_back_it_ends_on_every_message_once_the_last_one_last(self):
         self.said_on_claude()
@@ -109,10 +114,7 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
                 "sessionUpdate": "user_message_chunk", "_meta": {"promptIndex": 0},
                 "content": {"type": "text", "text": THIRD}}}))
         self.moved("Up", "opus")
-        owner = self.handed.read_text().rpartition(OWNER)[2]
-        self.assertEqual([owner.count(said) for said in (FIRST, QUESTION, SECOND, THIRD)],
-                         [1] * 4, owner)
-        self.assertTrue(owner.endswith(f"\n{THIRD}\n\n"), owner)
+        self.ends_on(FIRST, SECOND, CARD, THIRD)
 
     def test_moved_before_anyone_wrote_to_it_hands_on_nothing(self):
         self.moved("Down", "grok", "│ ❯")
