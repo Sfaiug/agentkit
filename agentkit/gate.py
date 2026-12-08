@@ -2189,6 +2189,9 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
+        # Only a suite whose turn asked the machines (`gate_turn`) asks them for its waiting
+        # pieces: one with a turn free here at once runs here as on a home with no other machine.
+        asks = away or getattr(_GATE_HELD, "here", None)
         home_reason = getattr(_GATE_HELD, "here", None) or (
             "no place is left on the suite helper" if away else
             "command is not sent to the suite helper (suite already holds a local turn)")
@@ -2344,9 +2347,9 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
 
             def pull(here):
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
-                as they free; while one waits, the helper is asked again each GATE_POLL, also
-                while the suite runs VMs there, which its probe counts, and those it gives take
-                the waiting pieces.  With none here, while a piece has waited a poll for one, the
+                as they free; while one waits, the helper is asked again each GATE_POLL (`asks`),
+                also while the suite runs VMs there, which its probe counts, and those it gives
+                take the waiting pieces.  With none here, while a piece has waited a poll for one, the
                 suite waits for a turn here too, as any suite does, a place here for each piece."""
                 nonlocal hold, env
                 pieces_left.hold, futures = hold, []
@@ -2456,7 +2459,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     futures.extend(pool.submit(place) for _ in range(here))
                     if away:
                         run_there(away)
-                    futures.append(pool.submit(ask))
+                    if asks:
+                        futures.append(pool.submit(ask))
                     try:
                         while not (here or hold or pieces_left.defer) and waited():
                             # Pieces there write the gate log meanwhile: the wait leaves it be.
