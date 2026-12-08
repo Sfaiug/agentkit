@@ -71,17 +71,17 @@ carries the colour (`terminal.state_text`, `terminal.state_colour`).
 Every screen reads one key at a time, no Enter.
 
 - **Arrows, Space and Enter:** arrows move the highlight, on selection: a row whole, a cell
-  over its width, its row bold (`terminal.highlight`, `terminal.selected`). Space marks what it
-  is on; Enter goes forward (`terminal.keys`), opening `c`'s pages from its rows (`Your runs`
-  included, with no key of its own). A card asking has the highlight.
-- **Esc:** goes back; on the main screen it leaves.
+  over its width, its row bold (`terminal.highlight`, `terminal.selected`). Space marks; Enter
+  opens (`terminal.keys`), `c`'s pages (`Your runs` too) from its rows. A card asking has the
+  highlight.
+- **Esc:** goes back; on main, leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** a digit opens that seat.
 - **Pointer:** clicks do what keys do. The pointer lights what a click acts on, never a
   second highlight; a page whose body is the lit row's keeps one lit off its rows. A meter
   opens its subscription.
 
-A key that does nothing says nothing. Every key is answered within 100 ms.
+An ignored key says nothing. Keys answer within 100 ms.
 From a pipe or file the menu reads a key, then Enter. Helpers:
 `terminal.Keyboard`, `terminal.read_key`, `terminal.choose`, `terminal.field`,
 `terminal.under`.
