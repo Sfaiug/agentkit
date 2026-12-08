@@ -2,7 +2,7 @@
 
 Black-box: fake `opencode` keeps each database apart (`OPENCODE_DB`), lists `models --standalone`
 per database as 2.4.3 does, and logs any call without `--standalone`; fake `curl` answers MiMo's
-console only for `opencode-second.db`'s key; `lend` refuses a named account.
+console only for `opencode-second.db`'s key; `lend` without `own` refuses a named account.
 """
 import json, os, subprocess, tempfile, unittest
 from pathlib import Path
@@ -105,7 +105,7 @@ class NamedOpencodeReadings(unittest.TestCase):
         self.write_db("opencode.db", {"deepseek": "usual-db-ds"}); self.write_db("opencode-second.db", {"deepseek": "second-ds"})
         for home in (self.root / "lent-new", self.root / "lent-empty"):
             if home.name == "lent-empty": home.mkdir()
-            p = self.run_adapter("lend", str(home), "own", env={"AGENTKIT_PROVIDER": "deepseek"})
+            p = self.run_adapter("lend", str(home), env={"AGENTKIT_PROVIDER": "deepseek"})
             self.assertEqual((p.returncode, p.stdout, "account second refused" in p.stderr, list(home.rglob("*")) if home.exists() else []), (1, "", True, []))
         (self.data / "auth.json").write_text("{}", encoding="utf-8")
         for args in (("usage",), ("models",), ("lend", str(self.root / "blocked"), "own")):
