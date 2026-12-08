@@ -334,7 +334,8 @@ class FlakyRerun(unittest.TestCase):
                     f'cp "$AK_ONLY" "$AK_RAN"\nif test ! -f {q(str(seen))}; then touch '
                     f'{q(str(seen))}; ' + (f'echo {q(failed)} >"$AK_FAILED"; ' if failed else "")
                     + f'echo "FAIL: {label}"; exit 1; fi', chosen=chosen)
-                self.assertEqual(handed, [["a", "b"], second])
+                expected = [["a", "b"], second] + ([["a", "b"]] if second != ["a", "b"] else [])
+                self.assertEqual(handed, expected)
                 self.assertTrue(ok, text)
                 self.assertEqual(flaky, [failed] if failed else [])
                 self.assertIn(f"FAIL: {label}", self.evidence(text, "exec bash suite.sh")[1])
@@ -363,7 +364,9 @@ class FlakyRerun(unittest.TestCase):
                     f'{q(str(seen))}; echo a::gone >"$AK_NOT_THERE"; printf "%s\\n" '
                     f'{" ".join(map(q, names))} >"$AK_FAILED"; exit {code}; fi',
                     only=("a", "b", "c"))
-                self.assertEqual((ok, handed), (True, [["a", "b", "c"], second]), text)
+                expected = [["a", "b", "c"], second] + ([["a", "b", "c"]]
+                                                        if second != ["a", "b", "c"] else [])
+                self.assertEqual((ok, handed), (True, expected), text)
                 self.assertEqual(flaky, [name for name in names if name != "a::gone"], text)
 
     def test_a_red_chosen_go_that_stopped_early_runs_again_its_failed_and_unrun_tests(self):
@@ -387,10 +390,10 @@ class FlakyRerun(unittest.TestCase):
             return ok, text, flaky, [line.split() for line in goes.read_text().splitlines()]
 
         ok, text, flaky, handed = run("b")
-        self.assertEqual(handed, [["a", "b", "c"], ["b", "c"]])
+        self.assertEqual(handed, [["a", "b", "c"], ["b", "c"], ["a", "b", "c"]])
         self.assertTrue(ok, text)
         self.assertEqual(flaky, ["b"])
-        self.assertEqual(run("b::case")[3], [["a", "b", "c"], ["b::case", "c"]])
+        self.assertEqual(run("b::case")[3], [["a", "b", "c"], ["b::case", "c"], ["a", "b", "c"]])
 
 
 if __name__ == "__main__":

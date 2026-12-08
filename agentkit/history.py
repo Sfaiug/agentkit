@@ -122,7 +122,8 @@ PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 # NULL where it never returned.  Its wait and wall are differences of its moments, and `rerun` is
 # 1 where the command, or a list holding it, already ran on this tree in this run.  Since
 # `CHECK_MIGRATIONS`, a command reaped here keeps what it used (`box.reaped`): `cpu_seconds` and
-# `peak_mb`, NULL for one run elsewhere, run in ak's own process, or never reaped.
+# `peak_mb`, NULL for one run elsewhere, run in ak's own process, or never reaped, and `narrow`,
+# 1 for a narrowed re-run that hands back to the whole set if it passes.
 CHECKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (
     run_id TEXT,
@@ -138,7 +139,7 @@ CREATE TABLE IF NOT EXISTS checks (
     rerun INTEGER
 )
 """
-CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"))
+CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"))
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
 TEST_REDS_SCHEMA = """
@@ -670,18 +671,20 @@ def gate_holds():
 
 
 @contextlib.contextmanager
-def check(checked, command, requested_at, place=None):
+def check(checked, command, requested_at, place=None, narrow=False):
     """The row of one check (`CHECKS_SCHEMA`), written as it starts, so a check that never
     returns -- killed, interrupted, its process gone -- keeps one: the caller sets in the dict
     this yields the `exit` it returned and, for a command reaped here, what it used
     (`box.reaped`), and its end is written however the block ends.
     `checked` is its `(run directory, round, kind, tree)`, None for a check that leaves none,
-    and `place` this host unless named.  A run with no row keeps no checks."""
+    `place` this host unless named, and `narrow` true for a narrowed re-run that hands back to
+    the whole set if it passes (so `check_passed` never reads it as a pass of the whole check).
+    A run with no row keeps no checks."""
     ended, row = {}, None
     if checked is not None:
         run_dir, *rest = checked
         values = (Path(run_dir).name, *rest, command, place or socket.gethostname(),
-                  requested_at, time.time())
+                  requested_at, time.time(), int(bool(narrow)))
         row = _write(lambda connection: _started(connection, values))
     try:
         yield ended
@@ -696,7 +699,7 @@ def _started(connection, values):
     """The new row's id, or None for a run with no row."""
     cursor = connection.execute(
         "INSERT INTO checks (run_id, round, kind, tree, command, place, requested_at, started_at, "
-        "rerun) SELECT run_id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, EXISTS (SELECT 1 FROM checks "
+        "narrow, rerun) SELECT run_id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, EXISTS (SELECT 1 FROM checks "
         "WHERE run_id=?1 AND tree IS ?4 AND "
         "instr(char(10) || command || char(10), char(10) || ?5 || char(10))) "
         "FROM runs WHERE run_id=?1", values)
@@ -705,8 +708,9 @@ def _started(connection, values):
 
 
 def check_passed(run_id, kind, tree):
-    """Whether the last `checks` row for `(run_id, kind, tree)` ended green (`exit == 0` and
-    `finished_at` set): False on no row, a red or open one, None inputs, or any read error.
+    """Whether the last `checks` row for `(run_id, kind, tree)` ended green (`exit == 0`,
+    `finished_at` set, and not a narrowed re-run): False on no row, a red, narrow, or open one,
+    None inputs, or any read error.
 
     Each `chosen` go (`roundloop.chosen_tests`) runs one command as one piece (`shard="1/1"`),
     recording the gate's exit after `gate.unnamed` (`None` on a kill) per attempt in insertion
@@ -721,8 +725,10 @@ def check_passed(run_id, kind, tree):
         with _LOCK:
             connection = _connect(readonly=True)
             try:
+                have = {row[1] for row in connection.execute("PRAGMA table_info(checks)")}
+                cols = "exit, finished_at, narrow" if "narrow" in have else "exit, finished_at, 0"
                 row = connection.execute(
-                    "SELECT exit, finished_at FROM checks "
+                    f"SELECT {cols} FROM checks "
                     "WHERE run_id=? AND kind=? AND tree=? "
                     "ORDER BY rowid DESC LIMIT 1",
                     (run, kind, tree)).fetchone()
@@ -730,7 +736,7 @@ def check_passed(run_id, kind, tree):
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return False
-    return bool(row and row[0] == 0 and row[1] is not None)
+    return bool(row and row[0] == 0 and row[1] is not None and not row[2])
 
 
 def test_reds(checked, confirmed, flaky, known=()):

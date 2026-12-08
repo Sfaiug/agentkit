@@ -43,6 +43,7 @@ HEAVY_MEM_MB = 410
 SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide lock is another copy's
 ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which nothing joins
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
+NEEDS_BEFORE = "its failed tests passed run alone: the failure needs the tests that ran before them"
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
 QUIET_TIMES = 3       # three times that stops it, room for a slower host than those runs had,
 QUIET_FLOOR = 5 * 60  # and never under five minutes, however chatty the suite
@@ -2621,8 +2622,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         # that ran before it, and a runner that stops at its first failure names
                         # none of those it never reached.
                         alone = ("its failed tests failed again, run alone" if code else
-                                 "its failed tests passed run alone: the failure needs the "
-                                 "tests that ran before them")
+                                 NEEDS_BEFORE)
                         if code:
                             if confirmed is not None:
                                 confirmed[shard] = tests
@@ -2865,7 +2865,10 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     killed and named failed tests (`AK_FAILED`) among those left or a part of one (`<test>::...`
     or `<test>#...`) not named as not there and not as run (`AK_NOT_THERE`), the re-run is handed
     just those, as named, and those left it did not name as run (`AK_RAN`), as a runner stopping
-    at its first failure never reaches them.  Its `flaky:`
+    at its first failure never reaches them; where that re-run was handed less than those left
+    and passes, those failed tests are flaky on record and the command runs once more handed all
+    that were left, and that go decides the check (a failing one noting `NEEDS_BEFORE` above its
+    output), as a failure can need the tests that ran before them.  Its `flaky:`
     record names what the first go lacked, and nothing named as not there and not as run is a
     flaky test: a first go that named no other failure and passed all else its tree holds
     (`passes_what_it_holds`) leaves none, as a follow-up could fix nothing.  A lander's check
@@ -2912,9 +2915,27 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
             rest = silence - (window or 0)
             how = "failed"
             handed = only
+            whole = alone = flaked = None
+            recorded = set()    # flaky tests already written for this command, so a later write
+                                # never duplicates one reported again on the whole go
             lacked, seen, missing = ([], [], []) if chosen else (None, None, None)
             flake = True        # a red go then a green one
             raw = {} if exits is not None or timings is not None else None
+
+            def record_flake(rerun_span, tests):
+                # blank lines dropped: a record is what lies between two, and these are one
+                # both runs read whole from the gate log: the capped `out` starts mid-output
+                # on a chatty suite, which hides a failure above the cap and frames shared
+                # lines the re-run's own window dropped as lines it never printed
+                with log_path.open("rb") as progress:
+                    progress.seek(first_span[0])
+                    failed = progress.read(first_span[1] - first_span[0])
+                    progress.seek(rerun_span[0])
+                    rerun = progress.read(rerun_span[1] - rerun_span[0])
+                if flakes is not None:
+                    flakes.extend(tests)
+                return flaky_text(flaky_record(cmd, failed, rerun, log_path, run_dir, log, how))
+
             while True:
                 run_record.stop_check(run_dir)
                 left = deadline - time.monotonic()
@@ -2922,7 +2943,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
                 with log_path.open("ab") as progress, history.check(
-                        None if split(cmd) else checked, cmd, asked) as ended:
+                        None if split(cmd) else checked, cmd, asked,
+                        narrow=whole is not None) as ended:
                     progress.write(f"$ {cmd}\n".encode())
                     progress.flush()
                     offset = progress.tell()
@@ -2952,6 +2974,20 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     deadline += busy_turn(run_dir, log_path, log)
                     continue
                 asked = time.time()
+                if code == 0 and whole is not None:
+                    # passing alone, they failed, then passed, whatever the whole set does next;
+                    # write now so a stop or kill during the whole go still keeps the flaky row
+                    flaked = record_flake((offset, end), again)
+                    if flakes is not None:
+                        fresh = [test for test in dict.fromkeys(flakes) if test not in recorded]
+                        recorded.update(fresh)
+                        if flaky is not None:
+                            flaky.extend(fresh)
+                        if not split(cmd):
+                            history.test_reds(checked, {}, fresh, known)
+                        del flakes[:]
+                    handed, whole, alone = whole, None, NEEDS_BEFORE
+                    continue
                 if code == 0 or first_span is not None or split(cmd):
                     break
                 if killed:
@@ -2976,14 +3012,18 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     for item in handed)]
                 if again:
                     # a test it named as run and not as failed passed: not so one it never reached
-                    handed = again + [item for item in handed
+                    narrow = again + [item for item in handed
                                       if item not in seen and item not in again]
+                    if set(handed) - set(narrow):
+                        whole, handed = handed, narrow
             if exits is not None:
                 exits.extend(raw.values())
-            if left <= 0 and first_span is None:
-                # the list is out of time: starting this command would give it a limit of its own
+            if left <= 0 and (first_span is None or alone):
+                # the list is out of time: starting this go would give it a limit of its own
                 spent, killed, kept = cmd, False, ""
                 chunks.append(f"$ {cmd}\n[not run: the done-when limit was already spent]")
+                if flaked is not None:
+                    chunks.append(flaked)
                 if marks is not None:
                     marks.append(None)
                 break
@@ -3003,28 +3043,21 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 with log_path.open("rb") as progress:
                     out = turns.cut_file(progress, offset, run_dir or log_path.parent,
                                          log_path.stem)
+                if code and not killed and alone:
+                    out = f"{alone}\n{out}"
             chunks.append(f"$ {cmd}\n[{'killed at the limit' if killed else f'exit {code}'}]\n"
                           f"{out}".rstrip())
-            if first_span is not None and code == 0 and flake:
-                # blank lines dropped: a record is what lies between two, and these are one
-                # both runs read whole from the gate log: the capped `out` starts mid-output
-                # on a chatty suite, which hides a failure above the cap and frames shared
-                # lines the re-run's own window dropped as lines it never printed
-                with log_path.open("rb") as progress:
-                    progress.seek(first_span[0])
-                    failed = progress.read(first_span[1] - first_span[0])
-                    progress.seek(offset)
-                    rerun = progress.read(end - offset)
-                chunks.append(flaky_text(flaky_record(cmd, failed, rerun, log_path, run_dir, log,
-                                                      how)))
-                if flakes is not None:
-                    flakes.extend(first)
+            if flaked is None and first_span is not None and code == 0 and flake:
+                flaked = record_flake((offset, end), first)
+            if flaked is not None:
+                chunks.append(flaked)
+            fresh = [test for test in dict.fromkeys(flakes) if test not in recorded] if flakes is not None else ()
             if confirmed is not None:
                 confirmed.setdefault(cmd, {}).update(reds)
             if flaky is not None:
-                flaky.extend(flakes)
+                flaky.extend(fresh)
             if not split(cmd):
-                history.test_reds(checked, {} if blamed else reds, flakes, known)
+                history.test_reds(checked, {} if blamed else reds, fresh, known)
             if killed:
                 spent, kept = cmd, out
                 break
