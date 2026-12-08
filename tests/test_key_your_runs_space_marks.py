@@ -5,9 +5,10 @@ config.toml no longer holds too, and the page then counts for the team so marked
 saying `Marked together`, the highlight on the row it was on, though the rows above it go;
 config.toml stays byte for byte as it was.  A model config.toml holds at no effort opens
 counted but unmarked, as `ak models` draws it; Space marks it, and once the marks are not those
-the page opened with only those drawn count, the team now again once they are.  The key line reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a
-terminal in every colour over tests/test_key_models_own_tables.py's history, with a dead proxy,
-the highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
+the page opened with only those drawn count, the team now again once they are.  The key line
+reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a terminal in
+every colour over tests/test_key_models_own_tables.py's history, with a dead proxy, the
+highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
 from pathlib import Path
