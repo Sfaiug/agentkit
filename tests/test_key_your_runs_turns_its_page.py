@@ -5,7 +5,8 @@ on the last row turns on to the note's last line, the highlight out, and ↑ bac
 the highlighted row a key that changes the row does nothing while Enter still opens the row's own
 page, and on 40 by 11 cells, where the folded first row's first line stays on screen while turned
 up, moving the pointer onto that row still highlights it.  On a pane that holds the whole page ↑
-on the first row and ↓ on the last change nothing, the row staying lit.  Black-box: `AK_BIN` in a
+on the first row and ↓ on the last change nothing, the row staying lit, as the row a key after
+them moves to or marks says.  Black-box: `AK_BIN` in a
 terminal in every colour over a home with no run, with a dead proxy, the highlight read as
 tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -35,15 +36,11 @@ CRUX_PAGE = f"{HEAD} · Crux 2[ medium as reviewer"
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsTurnsItsPage(unittest.TestCase):
-    def open(self, size, off=()):
-        """`r your runs` on `c` over a home with no run (models `off` turned off in config.toml
-        where given), drawn in every colour on `size`."""
+    def open(self, size):
+        """`r your runs` on `c` over a home with no run, drawn in every colour on `size`."""
         self.home = home_of([])
         self.addCleanup(self.home.close)
         self.config = self.home.path / ".agentkit/config.toml"
-        if off:
-            listed = ", ".join(f'"{slug}"' for slug in off)
-            self.config.write_text(f"models_off = [{listed}]\n" + self.config.read_text())
         self.term = Terminal(self.home, size=size, env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
@@ -96,19 +93,17 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Up", head=HEAD)
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):
-        # models_off lets Space put a refusal note under the still-lit row so each outward arrow
-        # clears that note: its frame differs from the pre-key frame while the row stays lit
-        self.open((100, 30), off=("nova", "crux-2"))
+        # the frame after ↑ or ↓ there is the one before it: the key after it says where it
+        # left the highlight, ↓ on bolt where ↑ moved it nowhere, Space unmarking crux where ↓
+        # did not
+        self.open((100, 30))
         settled(self.term, WHOLE[3:4], WHOLE, KEYS, head=HEAD)
-        settled(self.term, WHOLE[3:4], [*WHOLE, "", f"  {NOVA} is off in the model list"],
-                KEYS, "Space", head=HEAD)
-        settled(self.term, WHOLE[3:4], WHOLE, KEYS, "Up", head=HEAD)
-        settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Down", head=HEAD)
+        settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up", "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE, KEYS, "Down", head=HEAD)
-        settled(self.term, WHOLE[9:10], [*WHOLE, "", "  Crux 2[ is off in the model list"],
-                KEYS, "Space", head=HEAD)
-        settled(self.term, WHOLE[9:10], WHOLE, KEYS, "Down", head=HEAD)
-        settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up", head=HEAD)
+        crux = "□" + WHOLE[9][1:]
+        unmarked = ["Marked together has no task yet", *WHOLE[1:9], crux, *WHOLE[10:]]
+        settled(self.term, [crux], unmarked, KEYS, "Down", "Space", head=HEAD)
+        settled(self.term, WHOLE[6:7], unmarked, KEYS, "Up", head=HEAD)
 
 
 if __name__ == "__main__":

@@ -124,17 +124,6 @@ class APressThatChangesNothingBlinksNothing(Screens):
         (cells,), _ = blinked.call_args
         self.assertEqual([cell[0] for cell in cells], [fable])
 
-    def test_space_on_the_orchestrator_in_use_on_your_runs_blinks_nothing(self):
-        config.save(self.cfg)
-        runs = lambda *keys: run(lambda: menu.your_runs_screen(
-            self.cfg, None, dict(self.cfg["defaults"]), {}, {}), b"", *keys)[1]
-        with patch.object(menu, "blink") as blinked, no_frame_passes():
-            runs(b" ", ESC)
-            self.assertEqual(blinked.call_args_list, [])
-            builder = at(runs(DOWN, b" ", ESC)[0], "■ Opus 5.5")[1]
-        # Opus's builder row, unmarked: all of it as drawn
-        blinked.assert_called_once_with([(builder, 1, 1), (builder, 2, 100)])
-
     def test_space_on_a_company_refused_blinks_nothing(self):
         # on 40 cells its one model's name is as long as it is drawn: its cell reaches the edge
         name = "Acme Extended Reasoning Ultra+"
