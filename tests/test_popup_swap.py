@@ -53,7 +53,8 @@ class Swapped(unittest.TestCase):
         tmux = lambda *a: subprocess.run([REAL_TMUX, "-S", sock, *a], env=env, capture_output=True, text=True).stdout.strip()
         tmux("-f", os.devnull, "new-session", "-d", "-s", "s1", "sleep 600"); self.addCleanup(tmux, "kill-server")
         tmux("set", "-g", "mouse", "on"); tmux("set", "-as", "terminal-features", ",*:hyperlinks")
-        bare = lambda *a: shlex.join([sys.executable, "-S", "-I", *a])
+        tmux("set", "-g", "default-shell", shutil.which("dash") or "/bin/sh")   # a shell that forks a lone command
+        bare = lambda *a: "exec " + shlex.join([sys.executable, "-S", "-I", *a])   # as orch's popup commands
         with patch.dict(os.environ, env), patch.object(guard, "real", return_value=REAL_TMUX), \
                 patch.multiple(config, HOME=home.root / ".agentkit", STATE=home.state, TMP=home.root / "tmp"), \
                 patch.object(orch, "popup_command", return_value=bare(str(unhurried), str(home.warm), "attach", "--overlay")), \

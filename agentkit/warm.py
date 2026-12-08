@@ -72,7 +72,7 @@ def _forward(pid):
 
 def _let_terminal_go():
     """The terminal on 0 no longer this process's controlling terminal, nor its session's where
-    it leads that session, as a popup's command tmux's shell runs by exec does: one a menu's own
+    it leads that session, as a popup's command does (`orch.popup_command`): one a menu's own
     session can take (`_take_terminal`).  A leader letting it go hangs up its foreground group,
     itself alone here, which ignores that."""
     import _signal
@@ -93,8 +93,8 @@ def _take_terminal():
         import fcntl, termios
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
     except (AttributeError, OSError):
-        pass                     # held still, by a shell between tmux and the client: the
-                                 # client forwards the terminal's signals (`_forward`)
+        pass                     # held still, by the session of a shell the client runs
+                                 # under: it forwards the terminal's signals (`_forward`)
 
 
 def client(repo, argv, sock=None):
