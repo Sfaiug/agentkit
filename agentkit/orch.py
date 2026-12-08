@@ -4836,11 +4836,18 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     `switch_lines` gives (`watch.owe_line`), a turn its usage cut off told to go on after them,
     typed in behind it (`watch.move_behind`): nothing restarts, so nothing is cut or asked.
     The record takes the move first, those fields and the effort, put back where it or the
-    lines cannot be written, so a refused move is left to make again; the harness's next answer
-    puts it back where it refused a line (`watch.follow_model`).  What to say under the rows, or ""; None
+    lines cannot be written, so a refused move is left to make again; where the harness refused
+    a line, `watch.follow_model` puts it back from what that harness last recorded of its model
+    (its plugin's `running`), counting only a record dated after the move's last line went in.
+    What to say under the rows, or ""; None
     where the seat, as it stands under its lock, must restart for the move, and what
     `refused` says as the record would take it (take_move) where it refuses it."""
     from . import notify, watch   # here, not at the top: both import this module
+    # Until `watch.follow_model` puts it back, the record names the model its harness refused
+    # (1 Dec 2026: "model not changed" on a spent login).  The owner, 8 Dec 2026, left it so
+    # ("Drop both"): six designs putting the record back at once failed review, each on timing
+    # ak does not hold -- matching a reply to its line, a wait's end, two moves at once, and a
+    # status render begun before the move landing after it.
     model = chosen["orchestrator"]
     try:    # in one hold, so no look follows the old model's last answer back meanwhile
         name = config.resolve_session(name)

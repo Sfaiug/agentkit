@@ -2023,6 +2023,10 @@ def written(lines, frame="", rising=False, screen=None):
     first as they are, on a cleared screen."""
     global _UP, _UP_OF, _WHOLE
     starts, screen = _starts(lines), (screen, theme(), colour("background"))
+    # A screen with more lines than the terminal has rows scrolls: its header leaves and a click
+    # lands a row off (new seats' `c` at 100 by 7).  The owner, 8 Dec 2026, left it so ("Drop
+    # both"): three designs cutting it failed review, since `lit`, `under`, `relight`, `doing`,
+    # the clock's frames and a resize between two of them each count a screen's rows themselves.
     if (rising or not _UP or screen != _UP_OF or len(lines) >= height()
             or time.monotonic() >= _WHOLE + TICK):
         _WHOLE, text = time.monotonic(), "\033[H" + "".join(
