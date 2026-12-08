@@ -118,26 +118,17 @@ class Relay:
         space = BUFFER_LIMIT - len(self.to_child) if self.drop_overflow else len(data)
         if data and self.writable and space > 0:
             self.to_child.extend(data[:space])
-            self._last_child_byte = self.to_child[-1]
             return True
         return False
 
-    def _flush_eof(self, master=True):
-        if not (self.writable and (master and self.master_open or not self.keep_input)):
-            return
+    def _flush_eof(self):
         space = BUFFER_LIMIT - len(self.to_child)
-        if self._eof_tail and space > 0:
+        if self._eof_tail and self.writable and space > 0:
             self.to_child.extend(self._eof_tail[:space])
             del self._eof_tail[:space]
-            self._last_child_byte = self.to_child[-1]
-        if self._eof_due and not self.to_child:
-            # Encoded once all before it reached the PTY, in its reader's mode then:
-            # a slave reopened since stdin ended may read in another.
-            self._eof_due = False
-            self._queue_child(self._eof_bytes())
 
     def _eof_bytes(self):
-        """What ends input after the bytes queued so far: canonical VEOF is EOF only at a line
+        """What ends input after the bytes written so far: canonical VEOF is EOF only at a line
         start, and after a partial line only hands that line over, so a second follows."""
         if self.esc is None and not self.keep_input:
             return b'\x04'
@@ -171,7 +162,7 @@ class Relay:
         cancelled). `master=False` leaves the PTY alone, as if its slave were closed.
         """
         moved = self._tick()
-        self._flush_eof(master)
+        self._flush_eof()
         reads, writes = [], []
         if master and self.master_open and len(self.to_owner) < BUFFER_LIMIT:
             reads.append(self.master)
@@ -182,7 +173,7 @@ class Relay:
             reads.append(self.wake_fd)
         if self.to_owner:
             writes.append(self.stdout)
-        if self.to_child and self.writable and master and self.master_open:
+        if (self.to_child or self._eof_due) and self.writable and master and self.master_open:
             writes.append(self.master)
         wait = 0 if self.cancelled else max(0, timeout)
         if self.esc and self.esc.deadline is not None:
@@ -235,16 +226,22 @@ class Relay:
                 else:
                     self._eof_tail.extend(flushed)
                     self._eof_due = True
-                    self._flush_eof(master)
+                    self._flush_eof()
             moved = True
         # Write new reads in this poll too: leaving a draft only in our queue
         # hides it from terminal unread-input checks until the next poll.
         for fd, pending in ((self.stdout, self.to_owner), (self.master, self.to_child)):
             if fd == self.master and not (self.writable and master and self.master_open):
                 continue
-            while pending:
+            while True:
+                # EOF is encoded at each try, in its reader's mode then: a slave reopened
+                # since stdin ended, or since the PTY refused it, may read in another.
+                eof = fd == self.master and not pending and self._eof_due
+                data = self._eof_bytes() if eof else pending
+                if not data:
+                    break
                 try:
-                    count = os.write(fd, pending)
+                    count = os.write(fd, data)
                 except BlockingIOError:
                     break
                 except InterruptedError:
@@ -259,8 +256,12 @@ class Relay:
                     raise
                 if not count:
                     raise OSError(errno.EIO, 'zero-byte terminal write')
+                last = data[count - 1]
                 del pending[:count]
+                if eof and count == len(data):
+                    self._eof_due = False    # after part of it, the rest is encoded anew
                 if fd == self.master:
+                    self._last_child_byte = last
                     self._flush_eof()
                 moved = True
         return moved

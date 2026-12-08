@@ -74,21 +74,26 @@ class RelayTransport(unittest.TestCase):
         self.assertEqual(self.deliver(relay, slave, BUFFER_LIMIT + 2), filler + b'\x1b[A')
 
     def test_a_closed_slave_keeps_input_and_ends_it_in_the_mode_it_reopens_in(self):
-        relay, fds = self.make(keep_input=True)
-        master, slave, _, owner, _, _ = fds; name = os.ttyname(slave)
-        os.close(slave); fds.remove(slave)
-        for _ in range(100):
-            if relay.master_open: relay.poll(0.05)
-        os.write(owner, b'queued'); os.close(owner); fds.remove(owner)
-        for _ in range(3): relay.poll(0)
-        self.assertEqual((relay.master_open, relay.writable, relay.input_open), (False, True, False))
-        self.assertEqual((bytes(relay.to_child), relay._eof_due), (b'queued', True))
-        slave = os.open(name, os.O_RDWR | os.O_NOCTTY); fds.append(slave)
-        attrs = termios.tcgetattr(slave)    # closed raw, reopened canonical with its own VEOF
-        attrs[3] |= termios.ICANON; attrs[6][termios.VEOF] = b'\x1a'
-        termios.tcsetattr(slave, termios.TCSANOW, attrs); relay.master_open = True
-        self.assertEqual(self.sent(relay, master), b'queued\x1a\x1a')
-        self.lines(slave, b'queued', b'')
+        # Input that came while the slave was gone, or an EOF the PTY refused before it went.
+        for sent, eof in ((b'queued', b'\x1a\x1a'), (b'', b'\x1a')):
+            with self.subTest(sent=sent):
+                relay, fds = self.make(keep_input=True)
+                master, slave, _, owner, _, _ = fds; name = os.ttyname(slave)
+                os.write(owner, sent); os.close(owner); fds.remove(owner)
+                if not sent:
+                    with patch('agentkit.pty_relay.os.write', side_effect=BlockingIOError): relay.poll(0)
+                os.close(slave); fds.remove(slave)
+                for _ in range(100):
+                    if relay.master_open: relay.poll(0.05)
+                for _ in range(3): relay.poll(0)
+                self.assertEqual((relay.master_open, relay.writable, relay.input_open), (False, True, False))
+                self.assertEqual((bytes(relay.to_child), relay._eof_due), (sent, True))
+                slave = os.open(name, os.O_RDWR | os.O_NOCTTY); fds.append(slave)
+                attrs = termios.tcgetattr(slave)    # closed raw, reopened canonical with its own VEOF
+                attrs[3] |= termios.ICANON; attrs[6][termios.VEOF] = b'\x1a'
+                termios.tcsetattr(slave, termios.TCSANOW, attrs); relay.master_open = True
+                self.assertEqual(self.sent(relay, master), sent + eof)
+                self.lines(slave, *([sent] if sent else []), b'')
 
     def test_eof_first_ends_a_canonical_readers_partial_line(self):
         cases = ((False, b'device-code', b'\x04\x04', [b'device-code', b'']),
