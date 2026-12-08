@@ -108,7 +108,7 @@ CATALOG_TTL = 60               # seconds a login's listing is reused before it i
 CATALOG_WAIT = 15              # seconds catalog() waits on a listing before the one it holds
 CATALOG_NOW = 0.05             # seconds catalog_now waits on one before the one it holds
 # What a change may spend, each a top-level key of config.toml (`policy`): ak's default, the
-# floor and what the number means.
+# floor, what the number means and what 0, off, does.
 # Owner, 21 Oct 2026: larger first reviews merged less often and broke landing more often,
 # with no saving in tokens per merged line (14-21 Oct); seats failed all rounds about twice
 # as often as workers from the handoff size up, with mostly unrelated context (14 days).
@@ -133,13 +133,18 @@ CATALOG_NOW = 0.05             # seconds catalog_now waits on one before the one
 # the count is known.
 POLICY = {
     "review_rounds": (3, 0, "the review rounds a change has before it goes back to its orchestrator "
-                     "to split or re-scope"),
-    "executor_lines": (300, 0, "the most added lines a first review reads"),
-    "orchestrator_lines": (50, 0, "the most added lines an orchestrator builds"),
+                      "to split or re-scope",
+                      "Off: no reviewer, so a change lands when its checks pass."),
+    "executor_lines": (300, 0, "the most added lines a first review reads",
+                       "Off: executors build nothing."),
+    "orchestrator_lines": (50, 0, "the most added lines an orchestrator builds",
+                           "Off: orchestrators build nothing themselves."),
     "extra_rounds": (2, 0, "the further review rounds a change has while its last review left "
-                    "one or two blocking findings"),
+                     "one or two blocking findings",
+                     "Off: a change has no further round, however few findings are left."),
     "rescope_findings": (6, 0, "the blocking findings a task's review leaves that end its run "
-                         "for rescoping, 0 never"),
+                         "for rescoping",
+                         "Off: findings never end a run."),
 }
 POLICY_RENAMES = {"rounds": "review_rounds", "review_lines": "executor_lines",
                   "seat_lines": "orchestrator_lines"}
@@ -655,7 +660,7 @@ def _policy_in(path, data):
         if old in data:
             raise Error(f"{path}: use {new} instead of {old}")
     numbers = {}
-    for key, (default, floor, meaning) in POLICY.items():
+    for key, (default, floor, meaning, _) in POLICY.items():
         value = numbers[key] = data.get(key, default)
         unlimited = ' or "no limit"' if key.endswith("_lines") and isinstance(value, str) else ""
         if unlimited and value == "no limit":

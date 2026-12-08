@@ -5,8 +5,9 @@ a row per number of rounds, fewest first, its cells written as the table under
 money beside its share of one login's week on its plan (the share alone where a plan has no
 price, `-` with no points) -- ending `over`
 above the rounds held, off marking none, following ← and →: its tasks went on through a
-relaunch or an extra round; fixed columns where the table fits, folded rows with named numbers
-where it does not.
+relaunch or an extra round, as a task a real run merged in its fourth round
+(tests/test_key_one_finding_left_gets_extra_rounds.py) does; fixed columns where the table fits,
+folded rows with named numbers where it does not.
 
 The owner's ask of 24 Nov 2026: "a real way to visualize this data, work with it and from it be
 abel to make the best decision".  Black-box: history.db rows in the Home, `AK_BIN` in a
@@ -19,10 +20,14 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import REAL_TMUX
+from fixtures import akconfig, fakeadapter, taskfile
+from fixtures.akbin import REAL_TMUX, Home
+from fixtures.fakegh import GitHub
+from fixtures.gitrig import Rig
 from test_key_limits_first_issues_table import paid_home
 from test_key_limits_size_table import drawn, opened, wider
 from test_key_models_json_counts_tasks_by_team import FAILED, run
+from test_key_one_finding_left_gets_extra_rounds import DISPUTE, FIX, ONE, WORK
 
 HEADING = ("What your tasks took, by the review rounds they went through · last 30 days",)
 # (rounds, tasks, tasks live): each task spends RUN's 1 h build, 0.5 h review, 0.25 h checks and
@@ -93,6 +98,29 @@ class RoundsTable(unittest.TestCase):
                                  "days"]))
         self.assertNotIn("rounds  tasks", shown)
         self.assertFalse(wider(term, 40))
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class ARunThatMergedInItsFourthRound(unittest.TestCase):
+    """Three reviews each left one finding, and the fourth passed: the change merged."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.home = Home()
+        cls.addClassCleanup(cls.home.close)
+        rig = Rig(cls.home, "widgets")
+        GitHub(cls.home).grant(rig.slug, "WRITE")       # a run that passed could push and merge
+        akconfig.write(cls.home, ["opus", "astra"], workers=["opus"], reviewers=["astra"])
+        fakeadapter.install(cls.home, claude=[WORK, DISPUTE, DISPUTE, FIX],
+                            codex=[ONE, ONE, ONE, "pass"])
+        task = taskfile.write(cls.home, rig.path, "Add retry file")
+        # the Home's notify sink marks every run a test suite's, which ak never records
+        cls.done = cls.home.ak("run", str(task), env={"AK_NOTIFY_SINK": None}, timeout=600)
+
+    def test_its_task_shows_over_the_rounds_held(self):
+        self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
+        opened(self, self.home, "Review rounds").wait(
+            lambda screen: "rounds tasks went live time usage 4 1 over" in " ".join(screen.split()))
 
 
 if __name__ == "__main__":

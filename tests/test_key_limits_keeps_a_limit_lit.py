@@ -21,13 +21,14 @@ from fixtures.aklooks import plain
 from fixtures.akterm import SERVER, Terminal
 import test_key_limits_page as limits_key
 import test_key_one_highlight as one_highlight
+from test_key_limits_evidence_is_its_table import LIMITS
 from test_key_one_highlight import click, lit_rows, point, starts
 
 COLOUR = {"COLORTERM": "truecolor"}
 MODELS = limits_key.MODELS
 NAMES = limits_key.NAMES
-REVIEW_MEANING = limits_key.SAYS["review_rounds"][0]
-EXECUTOR_MEANING = limits_key.SAYS["executor_lines"][0]
+REVIEW_MEANING = LIMITS["review_rounds"][2]
+EXECUTOR_MEANING = LIMITS["executor_lines"][2]
 
 
 def flat(shown):
