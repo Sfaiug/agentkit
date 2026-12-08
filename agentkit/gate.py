@@ -2349,8 +2349,9 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
                 as they free; while one waits, the helper is asked again each GATE_POLL (`asks`),
                 also while the suite runs VMs there, which its probe counts, and those it gives
-                take the waiting pieces.  With none here, while a piece has waited a poll for one, the
-                suite waits for a turn here too, as any suite does, a place here for each piece."""
+                take the waiting pieces.  With none here, while a piece has waited a poll for one,
+                the suite waits for a turn here too, as any suite does, a place here for each
+                piece."""
                 nonlocal hold, env
                 pieces_left.hold, futures = hold, []
 

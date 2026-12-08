@@ -4,9 +4,10 @@ helper's VM, each taking the next piece waiting as it ends one.
 Black-box: the program `AK_BIN` names checks a landing line from outside through
 tests/fixtures/akline.py.  This host fits two pieces (AK_HOST_READINGS) and the test holds both
 its turns, as other suites would, until the suite has asked the helper, then one, so the suite
-starts on one turn here and is cut in four, twice the places it starts with.  A piece here runs until the test releases it.  The helper is a fake
-ssh with room for one VM, on battery (exit 251) until a piece has run here and gone (exit 255)
-while `gone` exists; a piece it runs passes there, and with `drop` it loses its second.
+starts on one turn here and is cut in four, twice the places it starts with.  A piece here runs
+until the test releases it.  The helper is a fake ssh with room for one VM, on battery (exit 251)
+until a piece has run here and gone (exit 255) while `gone` exists; a piece it runs passes there,
+and with `drop` it loses its second.
 """
 
 import fcntl

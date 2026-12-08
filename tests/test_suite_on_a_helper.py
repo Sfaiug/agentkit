@@ -134,7 +134,8 @@ class SuiteOnAHelper(unittest.TestCase):
         with patch.dict(os.environ, {"AK_MAX_RUNS": ""}), \
                 patch.object(gate, "_acquire_gate_turn", ACQUIRE), patch.object(
                     gate, "_room_readings", return_value={"cpus": 4, "load": 0, "free_mb": 400}), \
-                patch.object(gate, "GATE_POLL", 0.01), patch.object(worker, "boxed", side_effect=run), \
+                patch.object(gate, "GATE_POLL", 0.01), \
+                patch.object(worker, "boxed", side_effect=run), \
                 patch.object(helper, "start", side_effect=lambda *_a, **_kw: asked.set() or (
                     None, "has no room")) as start, \
                 gate.gate_turn(None, log, None, fixture.SUITE, self.repo,

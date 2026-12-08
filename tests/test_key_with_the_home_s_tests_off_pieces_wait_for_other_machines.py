@@ -3,8 +3,9 @@ pieces while another machine has a place live on it; with none live, pieces stil
 
 Black-box (`AK_BIN`, tests/fixtures/akline.py): as test_key_pieces_go_to_whoever_is_free.py
 sets the suite up, this host fits two pieces and both turns are held until the suite has asked
-the fake ssh, then one, so the suite starts on one turn here in four pieces.  The fake ssh joins on one VM once a piece starts here and holds its
-first piece until `release-there` exists (or drops it), while the test releases the piece here.
+the fake ssh, then one, so the suite starts on one turn here in four pieces.  The fake ssh joins
+on one VM once a piece starts here and holds its first piece until `release-there` exists (or
+drops it), while the test releases the piece here.
 """
 
 import fcntl
