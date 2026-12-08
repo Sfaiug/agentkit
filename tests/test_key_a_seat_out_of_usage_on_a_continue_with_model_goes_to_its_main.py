@@ -7,8 +7,9 @@ go on, acme-two spent and acme-one with usage on its login, is moved in place by
 acme-one, though acme-three it continues with has usage too: its record runs acme-one and keeps
 acme-one to go back to, its wait is over, and its pane takes the move's lines, then the line
 telling its turn to go on, once.  One on a login acme-one is spent on moves to acme-three,
-keeping acme-one; one holding no main and one on acme-two that its record does not continue
-with move to acme-three as on main.
+keeping acme-one; one holding no main, one holding a list as its main, and one on acme-two that
+its record does not continue with, continuing with acme-one, move as on main: to the first it
+continues with that can run, as one it continues with.
 
 Black-box: AK_BIN as `ak watch` ticks (tests/fixtures/akbin.py), the readings and seats staged
 as tests/test_key_a_spent_seat_continues_on_its_continue_with_orchestrator.py stages them.
@@ -33,13 +34,14 @@ ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usag
 REFUSED = {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_limit_reached",
            "message": {"role": "assistant", "content": [
                {"type": "text", "text": "Back after a little rest"}]}}
-# its main, what it continues with, its login, and (the model it runs, its main) after a tick
-SEATS = {"goes-main": ("acme-one", ["acme-two", "acme-three"], "default",
-                       ("acme-one", "acme-one")),
-         "main-spent": ("acme-one", ["acme-two", "acme-three"], "second",
-                        ("acme-three", "acme-one")),
-         "no-main": (None, ["acme-two", "acme-three"], "default", ("acme-three", "acme-two")),
-         "not-continued": ("acme-one", ["acme-three"], "default", ("acme-three", "acme-one"))}
+MAIN, HELD = "its main, which has usage again", "which it continues with: anthropic out of usage"
+# its main, what it continues with, its login, and after a tick the model it runs, its main and
+# why it moved
+SEATS = {"goes-main": ("acme-one", ["acme-two", "acme-three"], "default", "acme-one", MAIN),
+         "main-spent": ("acme-one", ["acme-two", "acme-three"], "second", "acme-three", HELD),
+         "no-main": (None, ["acme-two", "acme-three"], "default", "acme-three", HELD),
+         "list-main": (["acme-one"], ["acme-two", "acme-three"], "default", "acme-three", HELD),
+         "not-continued": ("acme-one", ["acme-one"], "default", "acme-one", HELD)}
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
@@ -54,7 +56,7 @@ class ASeatOutOfUsageOnAContinueWithModelGoesToItsMain(unittest.TestCase):
         fakeadapter.install(home, claude="pass")
         now = time.time()
         cls.seats = {}
-        for name, (main, held, login, _) in SEATS.items():
+        for name, (main, held, login, *_) in SEATS.items():
             seat = cls.seats[name] = Seat(home, name, model="acme-two", record={
                 "conversation": str(uuid.uuid4()), "account": login, "home_account": login,
                 **({"back_to": main} if main else {}), "auto_moved_at": now - HOUR - 60,
@@ -96,20 +98,15 @@ class ASeatOutOfUsageOnAContinueWithModelGoesToItsMain(unittest.TestCase):
         live = json.loads((cls.home.path / f".agentkit/state/seat-{name}.json").read_text())
         return record["orchestrator"], record.get("back_to"), bool(live.get("usage_wait"))
 
-    def test_one_whose_main_has_usage_goes_to_it_first_ends_its_wait_and_goes_on_once(self):
-        self.assertEqual(self.first["goes-main"], ("acme-one", "acme-one", False))
-        self.assertEqual(self.seats["goes-main"].lines(),
-                         ["/model acme-one", "/effort high", ACCOUNT_LINE])
-        moved = [line for line in self.out.splitlines() if "moved goes-main from acme-two to "
-                 "acme-one, its main, which has usage again" in line]
-        self.assertEqual(len(moved), 1, self.out)
-
-    def test_one_whose_main_is_spent_none_or_not_continued_from_moves_as_on_main(self):
-        for name, (*_, (model, main)) in SEATS.items():
-            if name != "goes-main":
-                self.assertEqual(self.first[name], (model, main, False), name)
+    def test_each_moves_once_its_main_first_where_it_continues_with_the_one_it_is_on(self):
+        for name, (main, _, _, model, why) in SEATS.items():
+            with self.subTest(name):
+                self.assertEqual(self.first[name], (model, main or "acme-two", False))
                 self.assertEqual(self.seats[name].lines(),
-                                 [f"/model {model}", "/effort high", ACCOUNT_LINE], name)
+                                 [f"/model {model}", "/effort high", ACCOUNT_LINE])
+                moved = [line for line in self.out.splitlines()
+                         if f"moved {name} from acme-two to {model}, {why}" in line]
+                self.assertEqual(len(moved), 1, self.out)
 
 
 if __name__ == "__main__":
