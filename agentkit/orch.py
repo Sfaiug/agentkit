@@ -2120,14 +2120,17 @@ def tmux_folder(path):
 def popup_command():
     """What `Ctrl-b m` runs: the live checkout's `ak attach --overlay` (`versions.live`), on the
     interpreter it is installed against, from the warm server (`warm`), started bare: the client
-    imports only what the interpreter is built with."""
-    return shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"),
-                       "attach", "--overlay"])
+    imports only what the interpreter is built with.  By exec, as a shell like dash forks for a
+    lone command and keeps the popup's session: the client leads it, to hand the menu its
+    terminal (`warm._let_terminal_go`)."""
+    return "exec " + shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"),
+                                 "attach", "--overlay"])
 
 
 def reattach_command():
-    """What a swapped popup runs: `warm.py reattach`, bare, connecting to the live menu's socket."""
-    return shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"), "reattach"])
+    """What a swapped popup runs: `warm.py reattach`, bare and by exec as `popup_command`,
+    connecting to the live menu's socket."""
+    return "exec " + shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"), "reattach"])
 
 
 def tmux_version():
@@ -2238,7 +2241,7 @@ def server_conf():
         term = "#{s/'/'\"'\"'\\\\'\"''\"'/:client_termname}"
         frame = shlex.join([*themes, "frame"]) + f' "${terminal.TERM_ENV}" "${terminal.PID_ENV}"'
         body = (f'set -- $({frame}); unset {terminal.BACKGROUND_ENV}; '
-                f'[ -n "$3" ] && export {terminal.BACKGROUND_ENV}="$3"; exec {popup_command()}')
+                f'[ -n "$3" ] && export {terminal.BACKGROUND_ENV}="$3"; {popup_command()}')
         command = (f"'export {terminal.TERM_ENV}='\"'\"'{term}'\"'\"' "
                    f"{terminal.PID_ENV}=#{{client_pid}}; '"
                    + tmux_text(tmux_word(body)))

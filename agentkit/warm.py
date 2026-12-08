@@ -11,11 +11,11 @@ draws the last read at once and reads again behind it, as a menu back from a sea
 (`menu.Live.back`), where the popup's environment is the reader's in what a seat's is made of
 (`orch.seat_env`).  A menu started from a shell asks the server for that last read over the same
 socket (`latest`), under the same checkout and environment rule and only for its own code, drawing
-it at once and reading again behind it too.  The menu is in no session of the terminal's, so the
-client forwards the
-terminal's signals, a resize, a hang-up, a Ctrl-C, to the menu's process group: what the menu
-runs, a login, hears them as it would cold.  Beside the reader it forks a looker, which looks at
-a seat as the seat's hook hears an event (`looker`).
+it at once and reading again behind it too.  The menu leads a session of its own, which takes the
+terminal once the client lets it go (`_take_terminal`): what the menu runs, a login, opens
+/dev/tty and hears the terminal's signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its
+own; the client forwards to the menu's process group whatever signal still reaches it.  Beside
+the reader it forks a looker, which looks at a seat as the seat's hook hears an event (`looker`).
 
 Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak` as
 the popup always did, and starts a server where an install is stamped -- only there can one
@@ -70,6 +70,33 @@ def _forward(pid):
         _signal.signal(getattr(_signal, signame), forward)
 
 
+def _let_terminal_go():
+    """The terminal on 0 no longer this process's controlling terminal, nor its session's where
+    it leads that session, as a popup's command does (`orch.popup_command`): one a menu's own
+    session can take (`_take_terminal`).  A leader letting it go hangs up its foreground group,
+    itself alone here, which ignores that."""
+    import _signal
+    hup = _signal.signal(_signal.SIGHUP, _signal.SIG_IGN)
+    try:
+        import fcntl, termios
+        fcntl.ioctl(0, termios.TIOCNOTTY)
+    except (AttributeError, OSError):
+        pass                     # not its controlling terminal: none to let go
+    finally:
+        _signal.signal(_signal.SIGHUP, hup)
+
+
+def _take_terminal():
+    """The terminal on 0 the controlling terminal of the session this process leads, where no
+    other session holds it (`_let_terminal_go`)."""
+    try:
+        import fcntl, termios
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    except (AttributeError, OSError):
+        pass                     # held still, by the session of a shell the client runs
+                                 # under: it forwards the terminal's signals (`_forward`)
+
+
 def client(repo, argv, sock=None):
     """The popup's command: `ak <argv>` from the warm server, else from `bin/ak` (`cold`)."""
     import _socket
@@ -96,6 +123,7 @@ def client(repo, argv, sock=None):
         pid = int.from_bytes(ready[1:], "big")
         if pid <= 1 or pid >= 1 << 31 or pid == os.getpgrp():
             raise OSError("bad pid")
+        _let_terminal_go()
         _forward(pid)
         conn.sendall(b"G")       # the terminal is the menu's from here: nothing goes cold after
     except OSError:
@@ -143,7 +171,9 @@ def cold(repo, argv, state):
     os.environ[COLD] = "1"   # the popup already waited on the server: no second wait in `latest`
     cmd = [sys.executable, os.path.join(repo, "bin", "ak"), *argv]
     if POPUP_SWAP_ENV not in os.environ:
+        _take_terminal()         # back, where `client` let it go to a server that then failed
         os.execv(sys.executable, cmd)
+    _let_terminal_go()
     import _signal
     sigs = [getattr(_signal, name) for name in FORWARDED]
     swap_r, swap_w = os.pipe()
@@ -153,6 +183,7 @@ def cold(repo, argv, state):
     if pid == 0:
         os.close(swap_r)
         os.setsid()              # own session & pgrp so releasing this popup leaves the menu up
+        _take_terminal()
         os.write(swap_w, b"R")
         _signal.signal(_signal.SIGCHLD, old_chld)
         _signal.pthread_sigmask(_signal.SIG_SETMASK, old_mask)
@@ -506,7 +537,8 @@ def _menu(conn, latest, names, own):
         if menu:
             os.close(go)
             os.close(swap_w)
-            os.setpgid(menu, menu)   # a group of its own, before the client can signal it
+            if os.read(swap_r, 1) != b"R":   # its own session, before the client signals it
+                raise OSError("no menu")
             conn.sendall(b"R" + menu.to_bytes(4, "big"))
             if _exactly(conn, 1) != b"G":
                 raise OSError("not taken")
@@ -523,6 +555,8 @@ def _menu(conn, latest, names, own):
         if swap == b"S":
             os.waitpid(menu, 0)
         os._exit(0)
+    os.setsid()            # a session of its own, to take the terminal (`_take_terminal`)
+    os.write(swap_w, b"R")
     conn.close()
     os.close(went)
     os.close(swap_r)
@@ -532,6 +566,7 @@ def _menu(conn, latest, names, own):
     _RELEASE_FD = swap_w
     for number, fd in enumerate(fds[:3]):
         os.dup2(fd, number)
+    _take_terminal()
     try:
         os.fchdir(fds[3])
     except OSError:
