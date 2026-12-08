@@ -7,9 +7,9 @@ go on, acme-two spent and acme-one with usage on its login, is moved in place by
 acme-one, though acme-three it continues with has usage too: its record runs acme-one and keeps
 acme-one to go back to, its wait is over, and its pane takes the move's lines, then the line
 telling its turn to go on, once.  One on a login acme-one is spent on moves to acme-three,
-keeping acme-one; one holding no main, one holding a list as its main, and one on acme-two that
-its record does not continue with, continuing with acme-one, move as on main: to the first it
-continues with that can run, as one it continues with.
+keeping acme-one; one holding no main, one holding a list as its main, and two on acme-two that
+their records do not continue with, one continuing with acme-three and one with acme-one, move
+as on main: to the first they continue with that can run, as one they continue with.
 
 Black-box: AK_BIN as `ak watch` ticks (tests/fixtures/akbin.py), the readings and seats staged
 as tests/test_key_a_spent_seat_continues_on_its_continue_with_orchestrator.py stages them.
@@ -41,7 +41,8 @@ SEATS = {"goes-main": ("acme-one", ["acme-two", "acme-three"], "default", "acme-
          "main-spent": ("acme-one", ["acme-two", "acme-three"], "second", "acme-three", HELD),
          "no-main": (None, ["acme-two", "acme-three"], "default", "acme-three", HELD),
          "list-main": (["acme-one"], ["acme-two", "acme-three"], "default", "acme-three", HELD),
-         "not-continued": ("acme-one", ["acme-one"], "default", "acme-one", HELD)}
+         "not-continued": ("acme-one", ["acme-three"], "default", "acme-three", HELD),
+         "main-held": ("acme-one", ["acme-one"], "default", "acme-one", HELD)}
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
