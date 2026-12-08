@@ -2,7 +2,7 @@
 
 Real PTYs and pipes; no harness, model or seat.
 """
-import os, pty, select, sys, tty, unittest
+import os, pty, select, sys, termios, tty, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,17 +36,30 @@ class RelayTransport(unittest.TestCase):
             feed(); relay.poll(0); got += take(slave)
             if len(got) >= size: return bytes(got)
 
+    def sent(self, relay, master):
+        written, real = bytearray(), os.write
+        def spy(fd, chunk):
+            count = real(fd, chunk)
+            if fd == master: written.extend(chunk[:count])
+            return count
+        with patch('agentkit.pty_relay.os.write', side_effect=spy):
+            for _ in range(20): relay.poll(0)
+        return bytes(written)
+
+    def lines(self, slave, *expected):
+        for line in expected:
+            self.assertTrue(select.select([slave], [], [], 5)[0])
+            self.assertEqual(os.read(slave, 1024), line)
+
     def test_lossless_input_waits_for_room_and_keeps_escapes_whole(self):
         relay, (master, slave, _, owner, _, _) = self.make(esc_wait=0.05, drop_overflow=False)
         data, real, calls = os.urandom(512 * 1024).replace(b'\x1b', b'x'), os.write, [0]
         pending = [memoryview(data)]; os.set_blocking(owner, False)
-
         def slow(fd, chunk):    # the child takes 4 KiB per poll, so the queue backs up
             if fd != master: return real(fd, chunk)
             calls[0] += 1
             if calls[0] % 2: return real(fd, chunk[:4096])
             raise BlockingIOError
-
         def feed():
             self.assertLessEqual(len(relay.to_child), BUFFER_LIMIT)
             try: pending[0] = pending[0][real(owner, pending[0]):]
@@ -60,19 +73,22 @@ class RelayTransport(unittest.TestCase):
         self.assertEqual(bytes(relay.to_child), filler + b'\x1b[A')
         self.assertEqual(self.deliver(relay, slave, BUFFER_LIMIT + 2), filler + b'\x1b[A')
 
-    def test_a_closed_slave_keeps_input_and_eof_until_it_reopens(self):
+    def test_a_closed_slave_keeps_input_and_ends_it_in_the_mode_it_reopens_in(self):
         relay, fds = self.make(keep_input=True)
-        slave, owner, name = fds[1], fds[3], os.ttyname(fds[1])
+        master, slave, _, owner, _, _ = fds; name = os.ttyname(slave)
         os.close(slave); fds.remove(slave)
         for _ in range(100):
             if relay.master_open: relay.poll(0.05)
-        os.write(owner, b'queued\n'); os.close(owner); fds.remove(owner)
+        os.write(owner, b'queued'); os.close(owner); fds.remove(owner)
         for _ in range(3): relay.poll(0)
         self.assertEqual((relay.master_open, relay.writable, relay.input_open), (False, True, False))
-        self.assertEqual((bytes(relay.to_child), bytes(relay._eof_tail)), (b'queued\n', b'\x04'))
+        self.assertEqual((bytes(relay.to_child), relay._eof_due), (b'queued', True))
         slave = os.open(name, os.O_RDWR | os.O_NOCTTY); fds.append(slave)
-        tty.setraw(slave); os.set_blocking(slave, False); relay.master_open = True
-        self.assertEqual(self.deliver(relay, slave, 8), b'queued\n\x04')
+        attrs = termios.tcgetattr(slave)    # closed raw, reopened canonical with its own VEOF
+        attrs[3] |= termios.ICANON; attrs[6][termios.VEOF] = b'\x1a'
+        termios.tcsetattr(slave, termios.TCSANOW, attrs); relay.master_open = True
+        self.assertEqual(self.sent(relay, master), b'queued\x1a\x1a')
+        self.lines(slave, b'queued', b'')
 
     def test_eof_first_ends_a_canonical_readers_partial_line(self):
         cases = ((False, b'device-code', b'\x04\x04', [b'device-code', b'']),
@@ -83,25 +99,14 @@ class RelayTransport(unittest.TestCase):
                     relay, fds = self.make(raw=raw, **options)
                     master, slave, _, owner, _, _ = fds
                     os.write(owner, sent); os.close(owner); fds.remove(owner)
-                    written, real = bytearray(), os.write
-
-                    def spy(fd, chunk):
-                        count = real(fd, chunk)
-                        if fd == master: written.extend(chunk[:count])
-                        return count
-                    with patch('agentkit.pty_relay.os.write', side_effect=spy):
-                        for _ in range(20): relay.poll(0)
-                    self.assertEqual(bytes(written), sent + eof)
-                    for line in reads:
-                        self.assertTrue(select.select([slave], [], [], 5)[0])
-                        self.assertEqual(os.read(slave, 1024), line)
+                    self.assertEqual(self.sent(relay, master), sent + eof)
+                    self.lines(slave, *reads)
 
     def test_a_wake_byte_ends_a_wait_and_close_restores_what_it_can(self):
         wake, waker = os.pipe()
         relay, fds = self.make(wake_fd=wake)
         fds += [wake, waker]; master, _, source, _, _, sink = fds[:6]
         calls, real = [], select.select
-
         def spy(r, w, x, timeout):
             ready = real(r, w, x, timeout)
             calls.append((list(r), timeout, ready[0]))

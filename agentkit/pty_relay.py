@@ -70,8 +70,7 @@ class EscDetector:
 class Relay:
     """`drop_overflow=False` stops reading stdin at a full queue rather than drop what Esc
     detection reads past it. `keep_input=True` keeps queued input and its EOF while the slave
-    is closed, until the caller reopens it and sets `master_open`. A byte on `wake_fd` ends
-    a wait, for a caller woken by a signal."""
+    is closed, until the caller reopens it and sets `master_open`. `wake_fd` ends a wait."""
 
     def __init__(self, master, stdin, stdout, output, *, esc_wait=None, drop_overflow=True,
                  keep_input=False, wake_fd=None):
@@ -82,6 +81,7 @@ class Relay:
         self.input_open = self.master_open = self.writable = True
         self.to_child, self.to_owner = bytearray(), bytearray()
         self._eof_tail = bytearray()
+        self._eof_due = False
         self._last_child_byte = None
         # stdin and stdout may share an open file description. Save all of them
         # before changing any, and restore them before the caller closes them.
@@ -112,6 +112,7 @@ class Relay:
         self.writable = False
         self.to_child.clear()
         self._eof_tail.clear()
+        self._eof_due = False
 
     def _queue_child(self, data):
         space = BUFFER_LIMIT - len(self.to_child) if self.drop_overflow else len(data)
@@ -122,16 +123,22 @@ class Relay:
         return False
 
     def _flush_eof(self, master=True):
+        if not (self.writable and (master and self.master_open or not self.keep_input)):
+            return
         space = BUFFER_LIMIT - len(self.to_child)
-        delivers = master and self.master_open or not self.keep_input
-        if self._eof_tail and self.writable and space > 0 and delivers:
+        if self._eof_tail and space > 0:
             self.to_child.extend(self._eof_tail[:space])
             del self._eof_tail[:space]
             self._last_child_byte = self.to_child[-1]
+        if self._eof_due and not self.to_child:
+            # Encoded once all before it reached the PTY, in its reader's mode then:
+            # a slave reopened since stdin ended may read in another.
+            self._eof_due = False
+            self._queue_child(self._eof_bytes())
 
-    def _eof_bytes(self, flushed=b''):
-        """What ends input after `flushed`. A canonical reader takes VEOF as EOF only at a
-        line start; after a partial line it only hands that line over, so a second follows."""
+    def _eof_bytes(self):
+        """What ends input after the bytes queued so far: canonical VEOF is EOF only at a line
+        start, and after a partial line only hands that line over, so a second follows."""
         if self.esc is None and not self.keep_input:
             return b'\x04'
         try:
@@ -141,9 +148,8 @@ class Relay:
         veof, veol = cc[termios.VEOF], cc[termios.VEOL]
         if not lflag & termios.ICANON or veof == b'\0':
             return b'\x04'
-        last = flushed[-1] if flushed else self._last_child_byte
         ends = {None, 0x0a, veof[0], 0x0d if iflag & termios.ICRNL else None, veol[0] or None}
-        return veof if last in ends else veof * 2
+        return veof if self._last_child_byte in ends else veof * 2
 
     def _tick(self):
         if self.esc is None:
@@ -223,12 +229,12 @@ class Relay:
                 self._cancel() if self.cancelled else self._queue_child(data)
             else:
                 self.input_open = False
-                deadline = self.esc and self.esc.deadline
-                flushed = self.esc.tick(deadline) if deadline is not None else b''
+                flushed = self.esc.tick(self.esc.deadline) if self.esc and self.esc.deadline is not None else b''
                 if self.cancelled:
                     self._cancel()
                 else:
-                    self._eof_tail.extend(flushed + self._eof_bytes(flushed))
+                    self._eof_tail.extend(flushed)
+                    self._eof_due = True
                     self._flush_eof(master)
             moved = True
         # Write new reads in this poll too: leaving a draft only in our queue
