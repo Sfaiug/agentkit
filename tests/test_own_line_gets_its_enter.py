@@ -271,6 +271,12 @@ class OwnLineGetsItsEnter(Sandbox):
                                for at in range(0, len(watch.ACCOUNT_LINE), 10)), "opencode")
         self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg),
                          "line")
+        # Shown whole in the capture, exact reads it whole; cropped above its top, it does not.
+        self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg,
+                                             exact=True), "line")
+        self.pane = watch.pane_tail(self.pane)
+        self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg),
+                         "line")
         self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg,
                                              exact=True), "other")
 

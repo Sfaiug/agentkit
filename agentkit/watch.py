@@ -4794,7 +4794,17 @@ def _composer_rows(harness, pane, *, exact=False):
     """
     chrome = screen(harness)
     pane = _boxed(pane) if chrome["boxed"] else pane
-    raws, rows = _screen_rows(pane_tail(pane))
+    # Exact reads take every row of the capture: a refused prompt a `restores_prompt` harness
+    # puts back into its field can grow past `PANE_LINES`, and cropping there read it as `None`
+    # and held the seat on its spent login although the pane showed all of it.  Measured 8 Dec
+    # 2026 on installed ak 12f219020 with a real 2.4.6 harness in a sealed box, two logins, the
+    # first refusing for its free limit, 13 runs: prompts up to 8 rows moved the seat every time
+    # (login parked 3.0 to 6.6 s after refusal, relaunched at 6.6 to 13.2 s); a 13-row prompt
+    # shown whole in a 50-row pane never did (no relaunch, login unparked, later tick unchanged);
+    # the field grew to 16 text rows in 50 rows and 13 in 40.  The owner, 19 Nov 2026: "Obvisouly
+    # the account should switch if another has usage remaining. This should happen as fast as
+    # possible."; 7 Dec 2026: "Build the switch".
+    raws, rows = _screen_rows(pane if exact else pane_tail(pane))
     if chrome["draft"]:
         # A composer no prompt mark finds: its manifest finds the framed block it holds,
         # and finding none reads as empty -- where the composer itself is on the
@@ -4807,9 +4817,12 @@ def _composer_rows(harness, pane, *, exact=False):
         raw_all = pane.splitlines()
         drawn = [strip_sgr(row).rstrip() for row in raw_all]
         top = [at for at, row in enumerate(drawn) if row.strip()][-PANE_LINES:]
-        start = top[0] if top else len(drawn)
+        tail_start = top[0] if top else len(drawn)
+        start = 0 if exact else tail_start
         source = "\n".join(drawn[start:])
-        found = list(chrome["draft"].finditer(source))
+        tail_at = len("\n".join(drawn[:tail_start])) if exact and tail_start else 0
+        found = [match for match in chrome["draft"].finditer(source)
+                 if not exact or match.end() > tail_at]
         if exact and not found:
             return None
         if not found and not (chrome["composer"]
@@ -4863,7 +4876,7 @@ def _composer_rows(harness, pane, *, exact=False):
     # A box opened on its scrolled top rule shows only its last rows: never read whole, nor
     # read empty, however blank those rows.
     scrolled = at is not None and _scrolled_top(chrome, raws[at])
-    if at is None or exact and (stop is None or scrolled
+    if at is None or exact and (stop is None or stop < len(rows) - PANE_LINES or scrolled
                                or any(dim_rows(raws, chrome["faint"])[at:stop])
                                or chrome["composer"] and chrome["composer"].fullmatch(rows[at])):
         return None
