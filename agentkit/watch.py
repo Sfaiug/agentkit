@@ -6548,7 +6548,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                                                   asked=True):
                     return True
             except (config.Error, OSError) as exc:
-                if kept:
+                if kept and restored:
                     return True
                 reason = f"{provider} account reopen failed: {exc}"
                 if not waiting or waiting["reason"] != reason:
