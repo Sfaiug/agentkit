@@ -328,7 +328,7 @@ try: d = s.load_json(pathlib.Path(sys.argv[2]).read_bytes())
 except (OSError, UnicodeDecodeError, ValueError): sys.exit(1)
 rt = s.follow(d, "token.refresh_token")
 if not isinstance(rt, str) or not rt.strip(): sys.exit(1)
-print("json" if d.get("id_token_email") is not None else "jwt")' "$stage_py" "$1") || {
+print("json" if "id_token_email" in d else "jwt")' "$stage_py" "$1") || {
         echo "agy: cannot verify login email" >&2; return 1; }
       if [ "$mode" = json ]; then python3 -I "$stage_py" check-json agy "$1" id_token_email
       else python3 -I "$stage_py" check-jwt agy "$1" id_token email; fi
@@ -339,18 +339,26 @@ print("json" if d.get("id_token_email") is not None else "jwt")' "$stage_py" "$1
     fi
     [ -t 0 ] || { echo "agy: not logged in; run \`$SIGNIN\` in a terminal, open the URL it prints and paste the code back" >&2; exit 1; }
     mkdir -p -- "$HOME/.gemini" || exit 1
+    pid=""
+    cleanup() {
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null; local n=0
+        while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.05; n=$((n + 1)); done
+        kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+      fi
+      rm -rf -- "$stage"
+    }
     stage=$(mktemp -d "$HOME/.gemini/antigravity-cli-stage.XXXXXX") || exit 1
-    trap 'rm -rf -- "$stage"' EXIT
+    trap cleanup EXIT
     chmod 700 "$stage" || exit 1
     echo "agy: choose Google OAuth, open the URL and paste the code back"
     stage_token="$stage/antigravity-oauth-token"
     DBUS_SESSION_BUS_ADDRESS=disabled: agy --app_data_dir="$(basename -- "$stage")" <&0 & pid=$!
     while kill -0 "$pid" 2>/dev/null && ! logged_in "$stage_token"; do sleep 0.1; done
     stopped=0
-    if kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null && stopped=1
-    fi
-    wait "$pid"; rc=$?
+    if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null && stopped=1; fi
+    wait "$pid"; rc=$?; pid=""
     [ "$stopped" -eq 1 ] || [ "$rc" -eq 0 ] || exit "$rc"
     verify_login "$stage_token" || exit 1
     python3 -I "$stage_py" commit "$stage_token" "$TOKEN"
