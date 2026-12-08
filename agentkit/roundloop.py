@@ -735,9 +735,8 @@ def follow_target(lp):
 
 
 def rebase_for_review(lp):
-    """Meet target changes to this branch's files before the round checks and reviews it: a
-    round whose review parked (`review`) met them before, and one since would hand its builder a
-    conflict."""
+    """Meet target changes to this branch's files before the round checks and reviews it, but not
+    again once its review parked (`review`): a conflict would run the round's builder again."""
     if not lp.upstream or (lp.state.get("review_pending") or {}).get("parked"):
         return
     if gitcall.fetch(lp.wt, "origin", lp.upstream.removeprefix("origin/"))[0]:
@@ -1314,12 +1313,14 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # this round, and a new round starts with nobody failed or handed
     failed = pending.get("failed", []) if this_round else []
     handed = this_round and pending.get("handed", False)
+    parked = this_round and pending.get("parked", False)    # its park before it began (`review`)
     lp.state.update(verdict=None, review=None,
                     review_pending={"round": lp.rnd, "summary": summary, "since": since,
                                     "earlier": earlier, "failed": failed, "turns": review_turns,
                                     **({"prior": prior} if prior else {}),
                                     **({"reviewed_commit": saved_commit} if saved_commit else {}),
                                     **({"handed": True} if handed else {}),
+                                    **({"parked": True} if parked else {}),
                                     **({"passed_head_sha": passed_head} if passed_head else {})})
     if not record:
         lp.state["review_pending"]["record"] = False

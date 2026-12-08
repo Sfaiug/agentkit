@@ -1,5 +1,4 @@
-"""A run whose reviewers continue on continue-with marks parks before each review; a tick takes it
-back.
+"""A run whose reviewers continue on continue-with marks parks before a review; a tick resumes it.
 
 The owner, 3 Dec 2026: "when the main model comes back, then the system should switch
 automatically back from the fallback model".  Black-box, staged as

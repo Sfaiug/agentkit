@@ -1,9 +1,7 @@
-"""A run parked before a review for its reviewers (`roundloop.review`) leaves that review pending,
-so no stop there needs a builder again, and its resume checks the round again but meets no target
-moved since; one not parked leaves nothing pending, so a stop before its review resumes in its
-round, fixer and all.  A pending review no reviewer began parks as it resumes; a change its target
-marks checks-only, decided once, a round its fix park took and a review already open, checked
-again, never park."""
+"""A run parked before a review for its reviewers (`roundloop.review`) leaves it pending, so no
+stop there needs a builder again; its resume checks the round again, meeting no target moved since,
+nor once that review begins.  A pending review no reviewer began parks as it resumes; checks-only
+(decided once), a round its fix park took and an open review, checked again, never park."""
 
 import sys
 from pathlib import Path
@@ -18,7 +16,7 @@ from agentkit import roundloop, staffing, transitions, turns
 
 class ParkBeforeAReview(Sandbox):
     def rounds(self, scratch=True, **state):
-        """(review, park, records saved, rounds checked) of round one, built, reviewers continued."""
+        """(review, park, records saved, rounds checked) of round one built, reviewers continued."""
         review, saved, checked = Mock(return_value="PASS"), [], []
         (self.root / "round-1").mkdir(exist_ok=True)
         lp = SimpleNamespace(state={"rounds": 1, "round_summaries": [], "executor": "beta-one",
@@ -56,8 +54,12 @@ class ParkBeforeAReview(Sandbox):
         saved = self.rounds()[2]
         review, park, _, checked = self.rounds(**saved[-1], back_round=1)
         self.assertEqual((park, checked, review.call_count), (None, [1], 1))
+        # its review begun, a stop at its reviewer's step leaves the record that review rewrote
+        lp = SimpleNamespace(state=saved[-1], rnd=1, review_sid=None, upstream="origin/main",
+                             dir=lambda name: self.root / name, step=Mock(side_effect=OSError))
+        self.assertRaises(OSError, roundloop._review, lp, "", True, "", "", True, None)
         with patch.object(roundloop.gitcall, "fetch", side_effect=AssertionError("fetched")):
-            roundloop.rebase_for_review(SimpleNamespace(state=saved[-1], upstream="origin/main"))
+            roundloop.rebase_for_review(lp)
 
     def test_a_pending_review_no_reviewer_began_parks_as_it_resumes(self):
         review, park = self.rounds(review_pending={"round": 1, "summary": "", "reason": ""})[:2]

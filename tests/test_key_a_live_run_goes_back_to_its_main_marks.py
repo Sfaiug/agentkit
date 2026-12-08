@@ -44,7 +44,7 @@ def verdicts(state):
 class Round:
     """Seat fix-api's run on `held`, parked as beta-one refuses its first turn, `marks` continued,
     acme used `used`; read after `parks` ticks and one more, beta's turns after its refused one
-    `turns(back)`, `back` signing acme in, the harnesses' after its first review `claude`, `codex`."""
+    `turns(back)`, `back` signs acme in, the harnesses' after its first review `claude`, `codex`."""
     used, held, marks, claude, codex = 10, BETA, {"workers": ["acme-one"]}, "pass", (FIX, "pass")
     parks = 1
 
