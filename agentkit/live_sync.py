@@ -5,6 +5,7 @@ It hides which file names in STATE, and config.toml in HOME, dirty which part of
 `ChangeTracker` notices: four stats -- STATE, its runs' and seats' moved markers, config.toml --
 answer an idle poll, and only when one moved does it diff every classified file's stat."""
 
+import contextlib
 import os
 import time
 
@@ -12,7 +13,7 @@ from . import config, themes
 
 SEATS_MOVED = "seats-moved"    # in STATE, beside config.runs_moved_path()
 # A filesystem stamps a change at its clock's grain (a tick, or seconds on some), so one in the
-# grain a stamp was read in leaves it equal: a stamp that recent answers no poll until it settles.
+# grain a stamp was read in leaves it equal: a stamp read that soon is read again once this passed.
 SETTLE_NS = 2 * 10**9
 
 _NAMED = {SEATS_MOVED: ("tmux", "sessions"), config.runs_moved_path().name: ("runs",),
@@ -27,11 +28,9 @@ def seats_moved_path():
 
 def touch_seats_moved():
     """Mark that seats moved; never raises, as a mark missed only waits for a full poll."""
-    try:
+    with contextlib.suppress(OSError):
         seats_moved_path().parent.mkdir(parents=True, exist_ok=True)
         seats_moved_path().touch()
-    except OSError:
-        pass
 
 
 def empty_change():
@@ -68,8 +67,8 @@ def classify_name(name, home=False):
 def _stat(path):
     try:
         info = os.stat(path)
-    except OSError:
-        return None
+    except FileNotFoundError:
+        return None             # any other error ends the poll, for the next to read again
     return info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
 
 
@@ -83,23 +82,24 @@ class ChangeTracker:
         home = os.fspath(config.HOME if home_dir is None else home_dir)
         self.marks = [self.state, os.path.join(self.state, config.runs_moved_path().name),
                       os.path.join(self.state, SEATS_MOVED), os.path.join(home, config.CONFIG_NAME)]
-        self.stamp = self.files = None
+        self.stamp = self.files = self.due = None
 
     def poll(self, full=False):
         """The change since the last poll, merged, or None for none; the first poll's is `all`.
-        A settled stamp that has not moved answers alone, four stats, unless `full`."""
+        A stamp that has not moved answers alone, four stats, unless `full` or due (SETTLE_NS)."""
         began = time.time_ns()
-        stamp = [_stat(path) for path in self.marks]
-        if stamp == self.stamp and not full:
-            return None
-        self.stamp = None if any(s and s[2] > began - SETTLE_NS for s in stamp) else stamp
         try:
-            names = os.listdir(self.state)
+            stamp = [_stat(path) for path in self.marks]
+            if stamp == self.stamp and began < self.due and not full:
+                return None
+            files = {(False, name): _stat(os.path.join(self.state, name)) for name in
+                     (os.listdir(self.state) if stamp[0] else ()) if classify_name(name)}
         except OSError:
-            names = []          # no STATE yet
-        files = {(True, config.CONFIG_NAME): stamp[3]}
-        files.update(((False, name), _stat(os.path.join(self.state, name)))
-                     for name in names if classify_name(name))
+            self.stamp = None   # cut short: the next poll reads again
+            return None
+        due = max((s[2] for s in stamp if s), default=0) + SETTLE_NS
+        self.stamp, self.due = stamp, due if due > began else float("inf")
+        files[True, config.CONFIG_NAME] = stamp[3]
         change = empty_change()
         change["all"], old, self.files = self.files is None, self.files or {}, files
         for home, name in files.keys() | old.keys():

@@ -1,12 +1,11 @@
 """live_sync: which names in STATE and HOME dirty what, the seats' move marker, and a tracker
 answering an idle poll from four stats.  Offline: a temporary HOME whose files are stamped long
-ago, so a touch moves one; the tracker's clock is faked only where its stamp must have settled."""
+ago, so a touch moves one, and a fake clock for the tracker, long after them unless a test says."""
 
 import os
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -37,74 +36,74 @@ class ClassifyName(unittest.TestCase):
                 ])}.items():
             with self.subTest(name):
                 self.assertEqual(live_sync.classify_name(name), expected)
-        self.assertEqual(live_sync.classify_name("config.toml", home=True), change(config=True))
-        self.assertIsNone(live_sync.classify_name("usage.json", home=True))
-
-    def test_each_call_is_fresh_and_merges(self):
-        first = live_sync.classify_name("seat-acme.json")
-        self.assertIs(live_sync.merge_change(first, None), first)
+                self.assertEqual(live_sync.classify_name(name, home=True),
+                                 change(config=True) if name == "config.toml" else None)
+        first = live_sync.merge_change(live_sync.classify_name("seat-acme.json"), None)
         self.assertIs(live_sync.merge_change(first, change(seats={"fix-api"}, tmux=True)), first)
         self.assertEqual(first, change(seats={"acme", "fix-api"}, tmux=True))
-        self.assertEqual(live_sync.classify_name("seat-acme.json"), change(seats={"acme"}))
+        self.assertEqual(live_sync.classify_name("seat-acme.json"), seat)    # a fresh dict
 
 
 class Tracker(unittest.TestCase):
     def setUp(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="live-sync-")))
         self.enterContext(patch.object(config, "HOME", home))
-        self.state = config.STATE
+        self.enterContext(patch.object(live_sync, "time")).time_ns.side_effect = lambda: self.now
+        self.now, self.grain, self.state = OLD * 10, 0, config.STATE    # every stamp settled
+        self.state.mkdir()
         for name in ["seat-acme.json", "session-acme.json", "plan-acme.md", "notify-acme.json",
-                     "usage.json", "runs-moved", "seats-moved"]:
-            self.write(self.state / name)
-        self.write(home / "config.toml")
+                     "usage.json", "runs-moved", "seats-moved", "../config.toml"]:
+            (self.state / name).write_text("{}")
+            os.utime(self.state / name, ns=(OLD, OLD))
         self.tracker = live_sync.ChangeTracker()
         self.assertTrue(self.tracker.poll()["all"])
-        self.assertIsNone(self.tracker.poll())
 
-    def write(self, path, text="{}"):
-        path.parent.mkdir(exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(text)
-        os.utime(temporary, ns=(OLD, OLD))
-        os.replace(temporary, path)
+    def poll(self):
+        """A poll after STATE's stamp moved, as a change in a later grain of its clock moves it."""
+        self.grain += 1
+        os.utime(self.state, ns=(OLD + self.grain, OLD + self.grain))
+        return self.tracker.poll()
 
-    def test_each_replace_names_its_change(self):
-        state, seat = self.state, change(seats={"acme"})
-        for path, expected in [
-                (state / "seat-acme.json", seat), (state / "plan-acme.md", seat),
-                (state / "notify-acme.json", seat), (state / "usage.json", change(usage=True)),
-                (state / "session-acme.json", change(sessions=True, seats={"acme"})),
-                (config.HOME / "config.toml", change(config=True))]:
-            with self.subTest(path.name):
-                self.write(path, "[changed]")
-                self.assertEqual(self.tracker.poll(), expected)
-
-    def test_deletions_markers_and_files_ignored(self):
+    def test_each_replace_deletion_and_touch_names_its_change(self):
+        seat = change(seats={"acme"})
+        for name, expected in [
+                ("seat-acme.json", seat), ("plan-acme.md", seat), ("notify-acme.json", seat),
+                ("session-acme.json", change(sessions=True, seats={"acme"})),
+                ("usage.json", change(usage=True)), ("../config.toml", change(config=True))]:
+            with self.subTest(name):
+                (self.state / "new").write_text("[]")
+                (self.state / "new").replace(self.state / name)     # whole, as ak writes
+                self.assertEqual(self.poll(), expected)
         (self.state / "session-acme.json").unlink()
-        self.assertEqual(self.tracker.poll(), change(sessions=True, seats={"acme"}))
+        self.assertEqual(self.poll(), change(sessions=True, seats={"acme"}))
         config.runs_moved_path().touch()
-        self.assertEqual(self.tracker.poll(), change(runs=True))
-        moved = change(tmux=True, sessions=True)
-        live_sync.touch_seats_moved()                    # updates the marker
-        self.assertEqual(self.tracker.poll(), moved)
-        live_sync.seats_moved_path().unlink()
-        self.assertEqual(self.tracker.poll(), moved)
-        live_sync.touch_seats_moved()                    # makes it again
-        self.assertEqual(self.tracker.poll(), moved)
+        self.assertEqual(self.poll(), change(runs=True))
+        for act in [live_sync.touch_seats_moved, live_sync.seats_moved_path().unlink,
+                    live_sync.touch_seats_moved]:     # updates the marker, deletes it, makes it
+            act()
+            self.assertEqual(self.poll(), change(tmux=True, sessions=True))
+
+    def test_temporaries_locks_and_passing_errors_pass(self):
         for name in ["seat-acme.json.tmp", "session-acme.lock", "verify-acme.lock", "notes.txt"]:
             (self.state / name).write_text("")
-        self.assertIsNone(self.tracker.poll())
+        self.assertIsNone(self.poll())
         with patch.object(config, "HOME", Path(os.devnull)):    # no STATE can be made under it
             self.assertIsNone(live_sync.touch_seats_moved())
+        os.utime(self.state / "seat-acme.json", ns=(OLD + 1, OLD + 1))   # in place: only full
+        with patch.object(os, "listdir", side_effect=OSError("a passing error")):
+            self.assertIsNone(self.tracker.poll(full=True))
+        self.assertEqual(self.tracker.poll(), change(seats={"acme"}))    # read again
 
-    def test_full_poll_finds_a_file_changed_in_place(self):
-        # with the stamp settled, an idle poll reads only STATE and the three files beside it
-        with patch.object(live_sync, "time", SimpleNamespace(time_ns=lambda: OLD * 10)):
-            tracker = live_sync.ChangeTracker(self.state, config.HOME)
-            self.assertTrue(tracker.poll()["all"])
-            os.utime(self.state / "seat-acme.json", ns=(OLD + 1, OLD + 1))
-            self.assertIsNone(tracker.poll())
-            self.assertEqual(tracker.poll(full=True), change(seats={"acme"}))
+    def test_an_idle_poll_stats_four_and_a_change_its_stamp_misses_is_found_once_due(self):
+        self.now = OLD              # each stamp newer than the clock: unsettled
+        self.assertIsNone(self.poll())
+        os.utime(self.state / "seat-acme.json", ns=(OLD + 1, OLD + 1))   # in place: no stamp moves
+        self.assertIsNone(self.tracker.poll())      # not due: four stats alone, no read finds it
+        self.now = OLD * 10
+        self.assertEqual(self.tracker.poll(), change(seats={"acme"}))
+        os.utime(self.state / "seat-acme.json", ns=(OLD + 2, OLD + 2))   # settled now: only full
+        self.assertIsNone(self.tracker.poll())
+        self.assertEqual(self.tracker.poll(full=True), change(seats={"acme"}))
 
 
 if __name__ == "__main__":
