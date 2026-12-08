@@ -10,14 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit.pty_relay import BUFFER_LIMIT, Relay
 
 
-def read_nb(fd):
-    try: return os.read(fd, 65536)
-    except BlockingIOError: return b''
-
-
 def take(fd):
     # A PTY hands bytes to its slave on a kernel worker, after the master's write returns.
-    return read_nb(fd) if select.select([fd], [], [], 0.01)[0] else b''
+    try: return os.read(fd, 65536) if select.select([fd], [], [], 0.01)[0] else b''
+    except BlockingIOError: return b''
 
 
 class RelayTransport(unittest.TestCase):
@@ -74,13 +70,14 @@ class RelayTransport(unittest.TestCase):
         self.assertEqual(self.deliver(relay, slave, BUFFER_LIMIT + 2), filler + b'\x1b[A')
 
     def test_a_closed_slave_keeps_input_and_ends_it_in_the_mode_it_reopens_in(self):
-        # Input the PTY had no room for, or an EOF it took only part of, before the slave went.
-        for sent, took, queued, eof in ((b'queued', 0, b'queued', b'\x05\x05'),
-                                        (b'device-code', 12, b'', b'\x05')):
-            with self.subTest(sent=sent):
+        # stdin ends once the slave went, its input queued; or before, the PTY taking the
+        # input and one VEOF of two, and the old reader its line.
+        for ended, took, queued, eof in ((False, 0, b'device-code', b'\x05\x05'), (True, 12, b'', b'\x05')):
+            with self.subTest(ended=ended):
                 relay, fds = self.make(raw=False, keep_input=True)
                 master, slave, _, owner, _, _ = fds; name = os.ttyname(slave)
-                os.write(owner, sent); os.close(owner); fds.remove(owner)
+                os.write(owner, b'device-code')
+                if ended: os.close(owner); fds.remove(owner)
                 room, real = [took], os.write
                 def full(fd, chunk):
                     if fd != master: return real(fd, chunk)
@@ -89,9 +86,11 @@ class RelayTransport(unittest.TestCase):
                     return count
                 with patch('agentkit.pty_relay.os.write', side_effect=full):
                     for _ in range(3): relay.poll(0)
-                os.close(slave); fds.remove(slave)
-                for _ in range(100):
-                    if relay.master_open: relay.poll(0.05)
+                    if ended: self.lines(slave, b'device-code')
+                    os.close(slave); fds.remove(slave)
+                    for _ in range(100):    # the PTY takes nothing more until the relay sees it go
+                        if relay.master_open: relay.poll(0.05)
+                if not ended: os.close(owner); fds.remove(owner); relay.poll(0)
                 self.assertEqual((relay.master_open, relay.writable, relay.input_open), (False, True, False))
                 self.assertEqual((bytes(relay.to_child), relay._eof_due), (queued, True))
                 slave = os.open(name, os.O_RDWR | os.O_NOCTTY); fds.append(slave)
@@ -99,7 +98,7 @@ class RelayTransport(unittest.TestCase):
                 attrs[3] |= termios.ICANON; attrs[6][termios.VEOF] = b'\x05'
                 termios.tcsetattr(slave, termios.TCSANOW, attrs); relay.master_open = True
                 self.assertEqual(self.sent(relay, master), queued + eof)
-                self.lines(slave, sent, b'')    # unread input outlives a slave's close
+                self.lines(slave, *([queued] if queued else []), b'')
 
     def test_eof_first_ends_a_canonical_readers_partial_line(self):
         cases = ((False, b'device-code', b'\x04\x04', [b'device-code', b'']),
@@ -125,7 +124,8 @@ class RelayTransport(unittest.TestCase):
         with patch('agentkit.pty_relay.select.select', side_effect=spy):
             os.write(waker, b'!'); relay.poll(5.0, master=False)
             # One five-second wait, ended by the wake byte, with the PTY left alone.
-            self.assertEqual((calls, read_nb(wake)), ([([source, wake], 5.0, [wake])], b''))
+            self.assertEqual(calls, [([source, wake], 5.0, [wake])])
+            self.assertEqual(take(wake), b'')    # drained
             os.close(waker); fds.remove(waker)
             relay.poll(5.0, master=False); relay.poll(0, master=False)
         self.assertEqual((relay.wake_fd, calls[-1][0]), (None, [source]))

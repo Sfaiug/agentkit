@@ -128,9 +128,8 @@ class Relay:
             del self._eof_tail[:space]
 
     def _eof_bytes(self, before):
-        """What ends input after `before` and the bytes written so far: canonical VEOF is EOF
-        only at a line start, and after a partial line only hands that line over, so a second
-        follows."""
+        """What ends input after `before`: canonical VEOF is EOF only at a line start, and
+        after a partial line only hands that line over, so a second follows."""
         if self.esc is None and not self.keep_input:
             return b'\x04'
         try:
