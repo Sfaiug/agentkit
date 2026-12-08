@@ -111,6 +111,16 @@ class HandsOver(SeatMove):
         self.assertLess(moved.read_text().index(ANSWERED["text"]),
                         moved.read_text().index("And for a deleted one?"))
 
+    def test_renamed_while_it_asked_it_hands_over_under_its_new_name(self):
+        def asked(_kept):        # another screen renames the seat before the move takes its lock
+            config.rename_session(SEAT, "acme-api")
+            return True
+        self.assertEqual(orch.switch_orchestrator(self.cfg, SEAT, "astra", providers={},
+                                                  asked=asked), "")
+        moved = config.seat_file("handover", "acme-api")
+        self.assertIn(str(moved), config.rulebook_path("acme-api").read_text())
+        self.assertIn(ANSWERED["text"], moved.read_text())
+
     def test_a_harness_that_reads_nothing_back_hands_on_its_transcript(self):
         self.said.pop("claude")
         with patch.object(Harness, "transcript", return_value="/tmp/acme/transcript.jsonl"):
