@@ -1212,16 +1212,21 @@ def execute(lp, role, text, name):
         return worker_result(lp, summary, out)
 
 
-def review(lp, summary, ok, dw_log, preface="", record=True):
-    action = (lambda: fails_on_base(lp)) if ok and needs_base_proof(lp) else None
-    # settled each time a round would go to review, from every file the change touches then: a
-    # task's change touching only paths its target marks checks-only lands once its checks pass
+def reviewed(lp, ok):
+    """Whether the round goes to a reviewer.  Settled each time a round would go to review, from
+    every file the change touches then: a task's change touching only paths its target marks
+    checks-only lands once its checks pass."""
     if ok and not (lp.scratch or lp.state.get("review_pr")) and transitions.checks_only(
             lp.wt, lp.state.get("target_sha") or lp.upstream):
         lp.state["checks_only"] = True
     else:
         lp.state.pop("checks_only", None)
-    if run_record.no_review(lp.state):
+    return not run_record.no_review(lp.state)
+
+
+def review(lp, summary, ok, dw_log, preface="", record=True):
+    action = (lambda: fails_on_base(lp)) if ok and needs_base_proof(lp) else None
+    if not reviewed(lp, ok):
         if lp.state.get("review_pr"):
             restore_review_checkout(lp, "tests")
         if action:
@@ -1809,6 +1814,18 @@ def released_gate_turn():
     yield
 
 
+def await_reviewers(lp, ok, pending):
+    """Park a round's review before it begins, once a round (`back_round`, in the park's own
+    write), while its reviewers wait to go back to the marks they left (`continued`), as a run
+    parks whose reviewer ran dry: `pending` saved first, so no stop needs a builder again.  A
+    review not parked is left as it was, so a stop before it resumes in its round, fixer and all."""
+    back = (lp.state.get("continued") or {}).get("reviewers")
+    if back and lp.state.get("back_round") != lp.rnd and reviewed(lp, ok):
+        lp.state["review_pending"] = pending
+        lp.save()
+        raise turns.QuotaDry(f"reviewers wait to go back to {', '.join(back)}", back_round=lp.rnd)
+
+
 def resume_review(lp, verified=None):
     pending = lp.state["review_pending"]
     identity = {} if lp.scratch else gitcall.commit_identity(lp.wt)
@@ -1842,6 +1859,8 @@ def resume_review(lp, verified=None):
     # compare against it
     same_failure(lp, ok, dw_log, compare=False)
     first_review_ceiling(lp)
+    if "since" not in pending and pending.get("record") is not False:
+        await_reviewers(lp, ok, pending)    # a round's review no reviewer began, as a stop left it
     return review(lp, pending["summary"], ok, dw_log,
                   pending.get("reason", "Resume the unfinished review."),
                   **({"record": False} if pending.get("record") is False else {}))
@@ -1964,7 +1983,12 @@ def rounds(lp):
                 lp.log(f"done-when after fix: {'all passed' if ok else 'still FAILING'}")
         same_failure(lp, ok, dw_log)
         first_review_ceiling(lp)
-        if review(lp, summary, ok, dw_log, "Re-review after fixes." if lp.rnd > 1 else "") == "PASS":
+        preface = "Re-review after fixes." if lp.rnd > 1 else ""
+        if cut != "reviewer":
+            # The owner, 3 Dec 2026: "when the main model comes back, then the system should
+            # switch automatically back from the fallback model".
+            await_reviewers(lp, ok, {"round": lp.rnd, "summary": summary, "reason": preface})
+        if review(lp, summary, ok, dw_log, preface) == "PASS":
             return
 
 

@@ -1,0 +1,68 @@
+"""A run parked before a review for its reviewers (`roundloop.await_reviewers`) leaves that review
+pending, so no stop there needs a builder again; one not parked leaves nothing pending, so a stop
+before its review resumes in its round, fixer and all.  A pending review no reviewer began parks as
+it resumes; a change its target marks checks-only, which gets no review, a round its fix park took
+and a review already open never park."""
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.sandbox import Sandbox
+from agentkit import roundloop, staffing, transitions, turns
+
+
+class ParkBeforeAReview(Sandbox):
+    def rounds(self, scratch=True, **state):
+        """(review, park, records saved) of round one, built and checked, reviewers continued."""
+        review, saved = Mock(return_value="PASS"), []
+        lp = SimpleNamespace(state={"rounds": 1, "round_summaries": [], "executor": "beta-one",
+                                    "continued": {"reviewers": ["acme-two"]}, **state},
+                             cfg={}, rnd=0, scratch=scratch, wt=self.root, upstream="HEAD",
+                             round_dir=self.root / "round-1", context="", executor="beta-one",
+                             save=lambda: saved.append(dict(lp.state)), log=lambda line: None)
+        with patch.multiple(roundloop, execute=lambda *_: "built", review=review,
+                            verify_work=lambda lp: (True, ""), settled_gate=lambda lp: (True, ""),
+                            first_review_ceiling=lambda *_, **_kw: None), \
+                patch.multiple(transitions, round_allowed=lambda lp: lp.rnd < 1,
+                               allowed_rounds=lambda lp: 1):
+            try:
+                roundloop.rounds(lp)
+            except turns.QuotaDry as park:
+                return review, park, saved
+        return review, None, saved
+
+    def unparked(self, **state):
+        """Reviewed with no park, nothing pending, so a stop before it resumes its round as ever."""
+        review, park, saved = self.rounds(**state)
+        self.assertEqual((park, review.call_count), (None, 1))
+        self.assertFalse([each for each in saved if "review_pending" in each])
+
+    def test_it_parks_its_review_pending_so_a_stop_there_needs_no_builder(self):
+        review, park, saved = self.rounds()
+        self.assertEqual((park.back_round, review.called), (1, False))
+        self.assertEqual(saved[-1]["review_pending"]["round"], 1)
+        self.assertFalse(staffing.resume_needs_executor(saved[-1]))
+
+    def test_a_pending_review_no_reviewer_began_parks_as_it_resumes(self):
+        review, park, _ = self.rounds(review_pending={"round": 1, "summary": "", "reason": ""})
+        self.assertEqual((park.back_round, review.called), (1, False))
+
+    def test_a_change_its_target_marks_checks_only_is_landed_with_no_park(self):
+        with patch.object(transitions, "checks_only", lambda *_: True):
+            self.unparked(scratch=False)
+
+    def test_a_round_its_fix_park_took_is_reviewed_with_no_park(self):
+        self.unparked(back_round=1)
+
+    def test_a_review_already_open_is_continued_with_no_park(self):
+        (self.root / "round-1").mkdir()
+        review, park, _ = self.rounds(step="reviewer")
+        self.assertEqual((park, review.call_count), (None, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

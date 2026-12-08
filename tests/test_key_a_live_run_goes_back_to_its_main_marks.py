@@ -1,6 +1,7 @@
 """A run continuing on its continue-with marks parks before each fix round; a tick takes it back.
 
-Black-box: a run on beta-one continued off acme-one, or acme-two, parks as its first review fails;
+Black-box: a run on beta-one continued off acme-one, or acme-two, parks as its first review fails,
+off acme-two as round one is built too (test_key_a_run_parks_before_a_review_its_reviewers_left);
 a tick has acme-one build round two, or acme-two review it, else beta-one fixes it on its session,
 parking no second time.  A run with nothing continued never parks."""
 
@@ -42,8 +43,14 @@ def verdicts(state):
 
 class Round:
     """Seat fix-api's run on `held`, parked as beta-one refuses its first turn, `marks` continued,
-    acme used `used`; two ticks, the harnesses' turns after its first review `claude`, `codex`."""
+    acme used `used`; read after `parks` ticks and one more, beta's turns after its refused one
+    `turns(back)`, `back` signing acme in, the harnesses' after its first review `claude`, `codex`."""
     used, held, marks, claude, codex = 10, BETA, {"workers": ["acme-one"]}, "pass", (FIX, "pass")
+    parks = 1
+
+    @classmethod
+    def turns(cls, back):
+        return "work", {**PROVEN, "sh": back}, *cls.codex
 
     @classmethod
     def setUpClass(cls):
@@ -56,8 +63,9 @@ class Round:
         wait_for(lambda: time.time() > moment, "reached the moment named", bound=60)
         back = signed_out(cls.fakes["claude"])
         cls.fakes["claude"].behave(cls.claude)
-        cls.fakes["codex"].behave("work", {**PROVEN, "sh": back}, *cls.codex)
-        tick(cls.home)
+        cls.fakes["codex"].behave(*cls.turns(back))
+        for _ in range(cls.parks):
+            tick(cls.home)
         cls.waiting, cls.acme = record(cls.directory), roles(cls.fakes["claude"])
         cls.begun = (cls.directory / "round-2").exists()
         cls.out, cls.state = tick(cls.home), record(cls.directory)
@@ -109,6 +117,7 @@ class Spent(Round, unittest.TestCase):
 @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
 class Reviewers(Round, unittest.TestCase):
     held, marks = {**BETA, "reviewers": ["beta-two"]}, {"reviewers": ["acme-two"]}
+    parks = 2   # the first before round one's review, acme-two still signed out
 
     def test_acme_two_back_the_run_parks_before_round_two(self):
         self.parks_before_round_two("reviewers wait to go back to acme-two")
