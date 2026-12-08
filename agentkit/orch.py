@@ -4632,12 +4632,12 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
         peer for peer in group if peer != name]})
 
 
-def handover(record, old_model, old_harness, owned):
-    """What a seat moving to another harness adds to its handover file, the one its rulebook
+def handover(name, record, old_model, old_harness, owned):
+    """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
-    (`said`), or where that conversation's raw transcript is when its harness reads none back.
-    None where the seat said nothing since it last moved, as a new seat moved before its first
-    word.
+    (`said`), or where that conversation's raw transcript is when its harness reads none back,
+    then every word its owner said to it, whole, where those read.  None where the seat said
+    nothing since it last moved, as a new seat moved before its first word.
     """
     plugin = harness_plugin(old_harness) if old_harness else None
     said = plugin.said(record, record.get("cwd"), owned) if plugin and owned else None
@@ -4650,7 +4650,20 @@ def handover(record, old_model, old_harness, owned):
     else:
         told = "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
                        for turn in said)
-    return f"## Its conversation on {old_model}\n\n{told}"
+    given = f"## Its conversation on {old_model}\n\n{told}"
+    # The owner, 8 Dec 2026, of a seat moving to another provider: "Lets make sure how we do
+    # this works to the best of the intended ability. That switching cross orch as providers we
+    # are able to give the new all the relevant data required."  Their every word ends a file read
+    # in part, as the done check reads them (`strictly`): none where any one cannot be read.
+    from . import done_check, harness, notify
+    try:
+        with harness.strictly():
+            words = done_check.owner_words(name, notify.conversations_of(name))
+        owner = "".join(f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{shown}\n\n"
+                        for at, _, shown in words)
+    except Exception:       # whatever its readers raise, the move hands on what it did before
+        return given
+    return f"{given}## What your owner said\n\n{owner}" if owner else given
 
 
 def _switch_plan(cfg, name, model, providers, effort=None, in_place=None):
@@ -5011,7 +5024,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         except FileNotFoundError:
             before = None
         try:
-            given = None if kept else handover(record, old_model, old_harness, owned)
+            given = None if kept else handover(name, record, old_model, old_harness, owned)
             if given:
                 replace_file(handed, (before or b"") + given.encode())
             ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")
