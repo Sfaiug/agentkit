@@ -1529,12 +1529,33 @@ def role_effort(entry, role):
     return entry.get(ROLE_EFFORTS[role], entry["effort"])
 
 
+def _word(value):
+    """A non-blank UTF-8 string SQLite can keep, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
 def worker_effort(cfg, name, role):
     """The effort the model entry `name` runs `role` at, or None where `name` is no entry."""
     try:
         return role_effort(model(cfg, name), role) if name else None
     except (Error, KeyError):       # no such entry, or a config that configures no models
         return None
+
+
+def worker_model(cfg, name):
+    """The `(harness, model_id)` the model entry `name` runs: `model_id` None where the
+    harness picks, `(None, None)` where `name` is no entry."""
+    try:
+        entry = model(cfg, name) if name else None
+    except (Error, KeyError):       # no such entry, or a config that configures no models
+        return None, None
+    return (_word(entry.get("harness")), _word(model_id(entry))) if entry else (None, None)
 
 
 def efforts_of(entry):
@@ -1590,11 +1611,21 @@ def launched_effort(record, name, role):
     if not name or not isinstance(held, dict):      # no model, as worker_effort; no names held
         return None
     try:
-        effort = role_effort(held[name], role)
-        effort.encode()     # text, and none SQLite refuses, the row with it: a lone surrogate
-    except (KeyError, TypeError, AttributeError, UnicodeEncodeError):
+        return _word(role_effort(held[name], role))
+    except (KeyError, TypeError, AttributeError):
         return None
-    return effort if effort.strip() else None       # a blank names no effort
+
+
+def launched_model(record, name):
+    """The `(harness, model_id)` run `record`'s receipt (run_marks) holds for model `name`:
+    `model_id` None where the harness picks, `(None, None)` where the receipt holds no entry."""
+    held = record.get("models")
+    if not isinstance(name, str) or not name or not isinstance(held, dict):
+        return None, None
+    entry = held.get(name)
+    if not isinstance(entry, dict):
+        return None, None
+    return _word(entry.get("harness")), _word(model_id(entry))
 
 
 def as_launched(cfg, record):

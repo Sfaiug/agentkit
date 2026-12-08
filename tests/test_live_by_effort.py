@@ -64,7 +64,7 @@ class LiveByEffort(Sandbox):
         with patch.object(run.history, "update_run") as updated:
             lp.save()
         self.assertIsNone(updated.call_args.kwargs["executor_effort"])    # no executor ran yet
-        self.assertNotIn("reviewer_effort", updated.call_args.kwargs)   # a review's is its row's
+        self.assertIsNone(updated.call_args.kwargs["reviewer_effort"])    # nor recorded yet
         on_record = []      # the record's executor effort as each worker starts
 
         def turn(_cfg, _model, _body, cwd, out, role, *_args, **_kw):
@@ -79,12 +79,24 @@ class LiveByEffort(Sandbox):
                 patch.object(run.history, "update_run") as updated:
             run.execute(lp, "executor", "Build the API.", "executor")
         self.assertEqual(updated.call_args.kwargs["executor_effort"], "max")
+        self.assertEqual(updated.call_args.kwargs["executor_harness"],
+                         self.cfg["models"]["opus"]["harness"])
+        self.assertEqual(updated.call_args.kwargs["executor_model"],
+                         config.model_id(self.cfg["models"]["opus"]))
+        self.assertEqual(updated.call_args.kwargs["reviewer_effort"],
+                         self.cfg["models"]["astra"]["effort"])
+        self.assertEqual(updated.call_args.kwargs["reviewer_harness"],
+                         self.cfg["models"]["astra"]["harness"])
+        self.assertEqual(updated.call_args.kwargs["reviewer_model"],
+                         config.model_id(self.cfg["models"]["astra"]))
         self.assertEqual(on_record, ["max"])    # before the worker ran: a cut-off turn keeps it
         # a review-only resume saves under the config as it stands since: the executor ran at max
         self.cfg["models"]["opus"]["exec_effort"] = "low"
         with patch.object(run.history, "update_run") as updated:
             lp.save()
         self.assertEqual(updated.call_args.kwargs["executor_effort"], "max")
+        self.assertEqual(updated.call_args.kwargs["executor_model"],
+                         config.model_id(self.cfg["models"]["opus"]))
         # an entry that sets no effort of its own for the role runs at its effort
         lp.executor = "astra"
         with patch.object(turns, "call_retrying", side_effect=turn), \

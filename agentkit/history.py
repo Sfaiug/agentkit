@@ -86,7 +86,11 @@ MIGRATIONS = (("task_words", "INTEGER"), ("task_points", "INTEGER"),
               ("own_orchestrator_effort", "TEXT"), ("kind", "TEXT"), ("counted_turns", "TEXT"),
               ("review_pair", "TEXT"), ("landing_flakes", "INTEGER"), ("plan_line", "TEXT"),
               ("no_review", "INTEGER"), ("check_rewritten_at", "REAL"),
-              ("orchestrator_effort", "TEXT"), ("policy", "TEXT"))
+              ("orchestrator_effort", "TEXT"), ("policy", "TEXT"),
+              ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"),
+              ("executor_harness", "TEXT"), ("executor_model", "TEXT"),
+              ("reviewer_effort", "TEXT"), ("reviewer_harness", "TEXT"),
+              ("reviewer_model", "TEXT"))
 REWRITE_WINDOW = 14 * 86400     # how long after going live `ak plan check` counts as a rewrite
 # Columns of runs an older agentkit made for a suite's measures and nothing wrote, dropped where a
 # history still holds them: each check is a `checks` row now.  `suite_wait_seconds` stays, the
@@ -499,6 +503,7 @@ def suite_run(run_id, repo):
 def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
               started_at=None, session=None, task_words=None, task_points=None,
               task_checks=None, task_files=None, orchestrator=None, orchestrator_effort=None,
+              orchestrator_harness=None, orchestrator_model=None,
               change=None, kind=None, plan_line=None, no_review=None, policy=None, log=None):
     """Create or refresh the durable row written before a run does work.
 
@@ -506,7 +511,8 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
     goes, and every later write finds no row to change.  The orchestrator is the launching
     seat's at the first write, whatever that seat runs by a resume.  `change` names the
     change the run belongs to (its PR, or the run it continues), which the scoreboard groups
-    runs by.  `plan_line` and `orchestrator_effort` stay as they were at the first write, and
+    runs by.  `plan_line`, `orchestrator_effort`, `orchestrator_harness` and
+    `orchestrator_model` stay as they were at the first write, and
     `policy`, the limits the run's record holds (`run.prepare`), as the first write that has
     them: JSON, keys sorted, NULL until then.  A new row is followed for breaks and landing
     flakes, none yet 0 and '', where a row from before they were recorded keeps NULL: unknown,
@@ -524,6 +530,7 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
               None, 0.0, 0.0, 0.0, 0.0, None, None, None, None, session,
               task_words, task_points, task_checks, task_files, orchestrator, 0.0, 0.0, 0.0, 0.0,
               change, 0, "", kind, 0, plan_line, no_review, orchestrator_effort,
+              orchestrator_harness, orchestrator_model,
               None if policy is None else json.dumps(policy, sort_keys=True))
 
     def insert(connection):
@@ -534,8 +541,8 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
             "task_words, task_points, task_checks, task_files, orchestrator, "
             "slot_wait_seconds, suite_wait_seconds, merge_wait_seconds, lander_wait_seconds, change, "
             "landing_breaks, broke_after_merge, kind, landing_flakes, plan_line, no_review, "
-            "orchestrator_effort, policy) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "orchestrator_effort, orchestrator_harness, orchestrator_model, policy) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(run_id) DO UPDATE SET repo=COALESCE(excluded.repo,runs.repo), "
             "executor=COALESCE(excluded.executor,runs.executor), reviewer=COALESCE(excluded.reviewer,runs.reviewer), "
             "rounds_used=excluded.rounds_used, final_state='running', verdict=NULL, "
@@ -602,7 +609,9 @@ def _update(connection, run_id, fields):
                "reviewer_tokens", "peak_rss_mb", "session", "task_words", "task_points",
                "task_checks", "task_files", "orchestrator", "changed_lines", "live_at",
                "rules_bytes", "merge_sha", "parked_at", "broke_after_merge", "own_orchestrator",
-               "executor_effort", "own_orchestrator_effort", "kind", "landing_breaks", "landing_flakes", "no_review"}
+               "executor_effort", "executor_harness", "executor_model",
+               "reviewer_effort", "reviewer_harness", "reviewer_model",
+               "own_orchestrator_effort", "kind", "landing_breaks", "landing_flakes", "no_review"}
     fields = {key: value for key, value in fields.items() if key in allowed}
     if not fields:
         return

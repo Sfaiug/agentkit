@@ -167,7 +167,8 @@ def history_start(state, log=None):
 
     A test suite's run -- launched under the suites' notify sink, which run.json keeps -- is
     never recorded: every later write finds no row.  The row names the model the launching
-    seat's orchestrator runs, and the effort the receipt ran that model at orchestrating.
+    seat's orchestrator runs, its harness and model id, and the effort the receipt ran that
+    model at orchestrating.
     """
     if state.get("notify_sink"):
         return
@@ -186,6 +187,7 @@ def history_start(state, log=None):
     elif not (isinstance(orchestrator, int) and not isinstance(orchestrator, bool)
               and -(1 << 63) <= orchestrator < (1 << 63)):
         orchestrator = None
+    orchestrator_harness, orchestrator_model = config.launched_model(state, orchestrator)
     history.start_run(state.get("run_id"), repo=state.get("repo"),
                       executor=state.get("executor"), reviewer=state.get("reviewer"),
                       rounds_used=len(state.get("round_summaries") or []),
@@ -196,6 +198,8 @@ def history_start(state, log=None):
                       orchestrator=orchestrator,
                       orchestrator_effort=config.launched_effort(state, orchestrator,
                                                                  "orchestrator"),
+                      orchestrator_harness=orchestrator_harness,
+                      orchestrator_model=orchestrator_model,
                       change=change_name(state), kind=run_kind(state),
                       plan_line=state.get("plan_line"), no_review=int(run_record.no_review(state)),
                       policy=state.get("policy"), log=log)

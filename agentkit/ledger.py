@@ -169,7 +169,8 @@ def _seat(name, effort):
 def counted(usage=None, seats=None, *, until=None):
     """{"since", "until", "teams", "sizes", "own_sizes", "first_issues", "rounds", "usage",
     "seats"}: the window; per team, most tasks first, each role's {"name", "effort"} as its first
-    run's row names them (the reviewer's effort its first review's), its tasks, those whose first
+    run's row names them (the reviewer's effort its first review's, else the row's where the run
+    never reached a review), its tasks, those whose first
     run merged (`history.merged`), those any of whose runs merged (`live`), those whose first run's
     first review (first written of its lowest round) was round 1 with verdict `PASS`
     (`first_pass`), the `reviews` rows with a round above zero over every run of them
@@ -225,7 +226,8 @@ def counted(usage=None, seats=None, *, until=None):
         by_run = [[row for row in reviewed.get(run["run_id"], ()) if _whole(row.get("round"), 1)]
                   for run in task]
         first_review = min(by_run[0], key=lambda row: row["round"], default=None)
-        first = {**task[0], "reviewer_effort": first_efforts.get(task[0]["run_id"])}
+        first = {**task[0], "reviewer_effort": first_efforts.get(
+            task[0]["run_id"], task[0].get("reviewer_effort"))}
         roles = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort")}
                  for role in ROLES}
         key = repr(roles)

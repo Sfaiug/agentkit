@@ -87,6 +87,48 @@ class HistoryTests(unittest.TestCase):
                 self.assertEqual((row["orchestrator"], row["orchestrator_effort"]),
                                  (orchestrator, effort), held)
 
+    def test_the_orchestrator_model_is_the_receipt_s_as_the_row_started(self):
+        state = self.home / "state"
+        state.mkdir()
+        (state / "session-seat.json").write_text(json.dumps({"orchestrator": "fable"}))
+        receipt = {"run_id": "r1", "launched_session": "seat",
+                   "models": {"fable": {"harness": "claude", "model": "acme-fable-1",
+                                        "effort": "high", "provider": "anthropic"}}}
+        with patch.object(config, "STATE", state):
+            transitions.history_start(receipt)
+            row = history.get("r1")
+            self.assertEqual((row["orchestrator_harness"], row["orchestrator_model"]),
+                             ("claude", "acme-fable-1"))
+            transitions.history_start({**receipt, "models": {
+                "fable": {"harness": "codex", "model": "acme-fable-2"}}})
+            row = history.get("r1")
+            # a resume leaves them as at the first write
+            self.assertEqual((row["orchestrator_harness"], row["orchestrator_model"]),
+                             ("claude", "acme-fable-1"))
+            for n, (models, expected) in enumerate((
+                    ({"fable": {"harness": "codex", "model": "default"}}, ("codex", None)),
+                    ({"fable": {"harness": "codex", "model": ""}}, ("codex", None)),
+                    ({"fable": {"harness": "codex", "model": " "}}, ("codex", None)),
+                    ({"fable": {"harness": "codex", "model": "\ud800"}}, ("codex", None)),
+                    ({"fable": {"harness": "\ud800", "model": "m1"}}, (None, "m1")),
+                    ({}, (None, None)),
+                    (["fable"], (None, None)),
+                    (None, (None, None)))):
+                transitions.history_start({**receipt, "run_id": f"m{n}", "models": models})
+                row = history.get(f"m{n}")
+                self.assertEqual((row["orchestrator_harness"], row["orchestrator_model"]),
+                                 expected, models)
+        # a row from before these columns keeps them NULL even after a resume
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("INSERT INTO runs (run_id, orchestrator) VALUES ('old', 'fable')")
+        with patch.object(config, "STATE", state):
+            transitions.history_start({**receipt, "run_id": "old"})
+        row = history.get("old")
+        self.assertEqual((row["orchestrator_harness"], row["orchestrator_model"],
+                          row["executor_harness"], row["executor_model"],
+                          row["reviewer_effort"], row["reviewer_harness"], row["reviewer_model"]),
+                         (None,) * 7)
+
     def test_launch_kind_follows_the_origin_before_review_ownership(self):
         pr = {"review_pr": "https://github.com/acme/widgets/pull/1", "own_pr": True}
         followup = {"followup": {"run": "earlier"}}
