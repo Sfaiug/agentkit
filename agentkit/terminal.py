@@ -137,7 +137,13 @@ def kept():
 
 def kept_look():
     """Each role's colour as the kept answer draws it: the look on the colour kept where it reads
-    (`reads.look`), else the theme that answer fits (`kept`), read once per pass."""
+    (`reads.look`), else the theme that answer fits (`kept`), read once per pass.
+
+    One answer for the server, so two terminals of different backgrounds open at once share one
+    border grey in tmux's own marks and a seat's progress track: that of the terminal a menu last
+    kept.  The owner, 8 Dec 2026, asked whether ak should keep that grey per window too: "Leave
+    it".  Per seat it would be a colour remembered for every seat, and two terminals on one seat
+    still could not differ."""
     return look.once("kept theme", _kept)[1]
 
 
