@@ -102,7 +102,11 @@ def replace_reviewer(state, reviewer, cfg=None):
     """`reviewer` reviews the run from here, fresh: the conversation of the one it replaces,
     and a review attempt that one left open, are not its own (`handed`, read by `review`)."""
     if reviewer != state.get("reviewer"):
-        config.sync_role(cfg, state, "reviewer", reviewer)
+        if cfg is not None:
+            config.record_role(cfg, state, "reviewer", reviewer)
+        else:
+            for part in ("effort", "harness", "model"):
+                state.pop(f"reviewer_{part}", None)
         state["reviewer"], state["review_session"] = reviewer, None
         if state.get("review_pending"):
             state["review_pending"]["handed"] = True

@@ -505,7 +505,8 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
     log(f"executor={executor} no review" if run_record.review_off(state) else
         f"executor={executor} reviewer={reviewer} rounds={state['rounds']}")
     config.sync_role(cfg, state, "executor", executor)
-    config.sync_role(cfg, state, "reviewer", reviewer)
+    if reviewer != state.get("reviewer"):
+        config.record_role(cfg, state, "reviewer", reviewer)
     state["executor"], state["reviewer"] = executor, reviewer
     run_record.save_state(run_dir, state)
     if prior is None and session_at_launch and not preset_exec:
