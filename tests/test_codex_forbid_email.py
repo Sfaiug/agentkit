@@ -60,8 +60,10 @@ class CodexForbidEmail(unittest.TestCase):
         self.assertEqual((p.returncode, p.stderr.strip()), (1, "app: BOB@ACME.TEST is already added on another subscription"))
         self.assertEqual((self.stage("check", "app", "carol@acme.test", forbid=forbid).returncode,
                           self.stage("check", "app", " ", forbid="").returncode), (0, 1))
-        f = self.root / "doc.json"
-        for bad in ('{"a":1}{"a":2}', '{"x":NaN}', '{"x":1e500}', '{"tokens":{"id_token":"h.a+b/.s"}}'):
+        f, ok = self.root / "doc.json", auth_json("ok@acme.test")
+        h, b, s = json.loads(ok)["tokens"]["id_token"].split(".")
+        bad_b64 = json.dumps({"tokens": {"id_token": f"{h}.{b[:4]}!!!!{b[4:]}.{s}"}})
+        for bad in (ok + "{}", ok[:-1] + ',"x":NaN}', ok[:-1] + ',"x":1e500}', bad_b64):
             f.write_text(bad)
             self.assertEqual(self.stage("check-jwt", "app", str(f), "tokens.id_token", "email", forbid=forbid).returncode, 1)
         f.write_text('{"u":{"e":"Alice@Acme.Test"}}')
@@ -83,7 +85,8 @@ class CodexForbidEmail(unittest.TestCase):
         p, calls = self.login(forbid=forbid, payload=auth_json("OWNER@ACME.TEST"))
         self.assertEqual((p.returncode, target.exists(), auth.is_symlink(), calls[0]["mode"]), (1, False, True, 0o700))
         self.assertFalse(Path(calls[0]["home"]).exists())
-        self.assertEqual(self.login(forbid=forbid, payload='{"a":1}{}', umask=0o200)[0].returncode, 1)
+        self.assertEqual((self.login(forbid=forbid, payload=auth_json("new@acme.test") + "{}", umask=0o200)[0].returncode,
+                          target.exists()), (1, False))
         p, _ = self.login(forbid=forbid, payload=auth_json("new@acme.test"), umask=0o200)
         self.assertEqual((p.returncode, target.read_text(), stat.S_IMODE(target.stat().st_mode)),
                          (0, auth_json("new@acme.test"), 0o600))
