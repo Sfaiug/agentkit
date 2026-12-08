@@ -102,16 +102,17 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
                          stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as files:
     smoke = subprocess.call(part("bash", SMOKE), stderr=subprocess.STDOUT)
     # smoke.sh's exit alone says it is red, whatever made it so: it is named by each block a check
-    # failed in and the block it ended in, once; where neither is, by each listed block that
-    # started, or with none listed by each block of its share, so its run alone is that share
-    # again, not every share's; or else as itself.  Ended in a block, it ran none after that one,
-    # so it is not named as run itself.
+    # failed in and the block it ended in, once, each as the ID it runs for; where neither is, by
+    # each listed block that started, or with none listed by each block of its share, so its run
+    # alone is that share again, not every share's; or else as itself.  Ended in a block, it ran
+    # none after that one: listed whole, it is named failed itself.
     unnamed = None
     try:
+        asked = only or set()
         parts = Path(started.name).read_text().splitlines()
-        cut = [block for block in parts[-1:] if block and smoke]
-        begun = [block for block in parts if block and only is not None and block in only]
-        name_ran(begun + ([] if cut else [SMOKE]), () if not smoke else (
+        cut = [SMOKE if SMOKE in asked else block for block in parts[-1:] if block and smoke]
+        begun = list(dict.fromkeys(block for block in parts if block in asked))
+        name_ran(begun + [SMOKE], () if not smoke else (
             list(dict.fromkeys(Path(blocks.name).read_text().splitlines() + cut))
             or (begun if only is not None else smoke_share(Path(SMOKE))) or [SMOKE]))
     except Exception as error:

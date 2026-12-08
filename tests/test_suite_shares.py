@@ -84,8 +84,10 @@ class SuiteShares(unittest.TestCase):
         with patch.dict(os.environ, {"AK_ONLY": str(listing)}):
             for number in (1, 2, 3):
                 chosen = suite.smoke_source(SMOKE, REPO, (number, 3))
+                # 7 runs for 7b: what fails in it is 7b's.
                 self.assertEqual(re.findall(r"^SMOKE_BLOCK='(.+)'$", chosen, re.MULTILINE),
-                                 ["tests/smoke.sh#7", "tests/smoke.sh#7b"])
+                                 ["tests/smoke.sh#7b", "tests/smoke.sh#7b"])
+                self.assertIn(dict(BLOCKS)["7"], chosen)
 
     def test_tmux_guard_stops_every_piece_before_an_unsafe_check(self):
         guard = next(body for _, body in BLOCKS if body.startswith("# --- 0:"))
