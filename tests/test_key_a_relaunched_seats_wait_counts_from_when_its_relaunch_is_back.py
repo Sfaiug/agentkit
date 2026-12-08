@@ -25,36 +25,38 @@ class RelaunchedWaitFromBack(RelaunchedPromptReady):
             self.screens = [CODEX_PROMPT if self.clock.now >= self.ready_at else LOADING]
         return super().tmux(*args, timeout=timeout, **_kw)
 
-    def _marked(self, delay, drop_back=False):
+    def _marked(self, delay):
         at = self.clock.now
         self.clock.now += delay
         mark = self.mark_moved(at)
-        if drop_back:
-            mark.pop("back")
-            watch.seat_write(SEAT, midturn=mark)
         self.ready_at = self.clock.now + 3
         return at, mark
 
     def test_wait_counts_from_when_relaunch_is_back(self):
         at, mark = self._marked(9)
         watch.continue_turns(self.cfg, lambda _: None, accounts=True)
-        self.assertEqual((mark["at"], mark["back"], self.sent(), watch.seat_read(SEAT).get("midturn")),
-                         (at, at + 9, SENT, None))
+        self.assertEqual((mark["at"], mark["back"], self.sent(), watch.seat_read(SEAT).get("midturn")), (at, at + 9, SENT, None))
 
     def test_mark_without_back_counts_from_at(self):
-        _, mark = self._marked(9, drop_back=True)
+        _, mark = self._marked(9)
+        mark.pop("back")
+        watch.seat_write(SEAT, midturn=mark)
         watch.continue_turns(self.cfg, lambda _: None, accounts=True)
         self.assertEqual((self.sent(), watch.seat_read(SEAT).get("midturn")), ([], mark))
 
+    def test_wait_counts_from_later_of_at_and_back(self):
+        at, mark = self._marked(0)
+        watch.seat_write(SEAT, midturn={**mark, "back": at - 9})
+        watch.continue_turns(self.cfg, lambda _: None, accounts=True)
+        self.assertEqual((self.sent(), watch.seat_read(SEAT).get("midturn")), (SENT, None))
+
     def test_back_is_sampled_under_seat_lock(self):
         lock = watch.seat_lock
-
         @contextmanager
         def delayed(name):
             self.clock.now += 8
             with lock(name):
                 yield
-
         with patch.object(watch, "seat_lock", delayed):
             at, mark = self._marked(8)
         watch.continue_turns(self.cfg, lambda _: None, accounts=True)
