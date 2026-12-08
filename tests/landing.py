@@ -106,18 +106,19 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
     # block, listed whole, by itself, as it ran none after that one; where neither is, by each
     # listed block that started, or with none listed by each block of its share, so its run alone
     # is that share again, not every share's; or else as itself.  A listed block is named as run
-    # where it started itself, not where only a block run for it did.
+    # where it started itself or failed, not where only a block run for it started.
     unnamed = None
     try:
         asked = only or set()
         parts = Path(started.name).read_text().splitlines()
         cut = [block for block in parts[-1:] if block and smoke]
         begun = [block for block in parts if block in asked]
-        failed = [test for block in Path(blocks.name).read_text().splitlines() + cut
-                  for test in asked_for(block, asked)] + ([SMOKE] if cut and SMOKE in asked else [])
-        name_ran(begun + [SMOKE], () if not smoke else (
-            list(dict.fromkeys(failed))
-            or (begun if only is not None else smoke_share(Path(SMOKE))) or [SMOKE]))
+        named = [test for block in Path(blocks.name).read_text().splitlines() + cut
+                 for test in asked_for(block, asked)] + ([SMOKE] if cut and SMOKE in asked else [])
+        failed = () if not smoke else (
+            list(dict.fromkeys(named))
+            or (begun if only is not None else smoke_share(Path(SMOKE))) or [SMOKE])
+        name_ran(list(dict.fromkeys([*begun, *failed, SMOKE])), failed)
     except Exception as error:
         # An error here, as reading the share of a smoke.sh without its shared setup, ends this
         # script only once what the other two printed is shown; an interrupt waits for neither.

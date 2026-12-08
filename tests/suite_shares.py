@@ -133,11 +133,11 @@ def smoke_source(source, root, piece, live=False, offline=False, left=()):
 
 def asked_for(block, only):
     """The tests of `only`, AK_ONLY's, that smoke.sh's block `block` (its ID) runs for, by which
-    a failure in it is named: itself where listed, or else the listed blocks of its group, which
-    run it with them (smoke_source), or else itself, alone or as a part of smoke.sh."""
+    a failure in it is named: itself where it or smoke.sh whole is listed, or else the listed
+    blocks of its group, which alone run it then (smoke_source), or else itself."""
     name = block.removeprefix(f"{SMOKE}#")
     group = next((group for group in DEPENDENCIES if name in group), ())
-    return [block] if block in only else (
+    return [block] if block in only or SMOKE in only else (
         [f"{SMOKE}#{other}" for other in group if f"{SMOKE}#{other}" in only] or [block])
 
 

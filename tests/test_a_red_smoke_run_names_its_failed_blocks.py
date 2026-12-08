@@ -2,7 +2,7 @@
 `tests/smoke.sh#<block>`, or as the listed blocks of its group it ran for, and cut short in a block,
 listed whole, itself; where it ends red with no block named, each block AK_ONLY lists that started,
 with none listed each block of its share, or else itself whole.  A listed block is named as run
-where it started itself.
+where it started itself or failed.
 
 Offline: the real tests/landing.py, every_file.py, suite_shares.py and acceptance.sh run on a
 temporary checkout whose smoke.sh is a shared setup and three blocks that each note their start
@@ -111,21 +111,26 @@ class ARedSmokeRunNamesItsFailedBlocks(unittest.TestCase):
 
     def test_the_block_it_ended_in_is_named_as_what_it_runs_for(self):
         # beta's check fails and gamma ends the run, or as 7 and 7b, a group
-        # (suite_shares.DEPENDENCIES), 7b where only 7 is listed, 7 where only 7b is: a re-run of
-        # what failed and what never started takes the block that ended it, and listed whole,
-        # smoke.sh, which ran none after it.
+        # (suite_shares.DEPENDENCIES): 7b where only 7 is listed, or 7 where only 7b is, which
+        # 7b fails by, or which ends the run green before 7b starts.  A re-run of what failed and
+        # what never ran takes the block that ended it, and listed whole, smoke.sh, which ran none
+        # after it; a failure in a block of a smoke.sh listed whole is that block's.
         ended = SMOKE.replace("check gamma\n", "check gamma\nexit 7\n")
         grouped = ended.replace("# --- beta:", "# --- 7:").replace("# --- gamma:", "# --- 7b:")
         early = grouped.replace("check beta\ncheck beta\n", "check beta\nexit 7\n")
+        green = grouped.replace("check beta\ncheck beta\n", "exit 0\n")
         whole, beta, gamma, seven, later = ("tests/smoke.sh", *(
             f"tests/smoke.sh#{name}" for name in ("beta", "gamma", "7", "7b")))
-        for source, only, named in ((ended, [beta, gamma], ([beta, gamma], [beta, gamma])),
-                                    (ended, [whole, gamma], ([beta, gamma, whole], [gamma, whole])),
-                                    (grouped, [seven], ([seven], [seven])),
-                                    (early, [later], ([later], []))):
-            with self.subTest(only=only):
+        for source, only, code, named in (
+                (ended, [beta, gamma], 7, ([beta, gamma], [beta, gamma])),
+                (ended, [whole, gamma], 7, ([beta, gamma, whole], [gamma, whole])),
+                (grouped, [seven], 7, ([seven], [seven])),
+                (grouped, [whole, later], 7, ([seven, later, whole], [later, whole])),
+                (early, [later], 7, ([later], [later])),
+                (green, [later], 0, ([], []))):
+            with self.subTest(only=only, code=code):
                 proc, _, failed, ran = self.landing(fails="beta", only=only, smoke=source)
-                self.assertEqual(proc.returncode, 7, proc.stdout + proc.stderr)
+                self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
                 self.assertEqual((failed, ran), named)
 
     def test_a_red_in_no_block_names_smoke_sh_whole(self):
