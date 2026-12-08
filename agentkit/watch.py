@@ -53,7 +53,7 @@ from . import (aside_editor, box, browser, change_rules, command_help, config, f
                hand_back, handback, history, host, lease, login_refusals, logins, look,
                machine_turn, matrix, notify, orch, owner, parsed, pause, questions, seat_pass,
                seat_tokens, staffing,
-               standby, statusbar, step_down, transitions, turns, update, usage, versions, worker)
+               standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
 from . import terminal as terminal_mod
 from .harness import LIMITED, SPENT, entries, load as harness_load, says
@@ -267,7 +267,8 @@ def _tick_env():
     dropped = {"TMUX", "TMUX_PANE", worker.RUN_MARKER, "AK_PARENT_RUN", "AK_RUN_LOG",
                "AK_RUN_ROLE", config.JOB_DIR_ENV, config.UNATTENDED_ENV, config.RULEBOOK_ENV,
                config.FIRST_PROMPT_ENV, config.PROVIDER_ENV, config.REMOTE_CONTROL_ENV,
-               orch.CLIENT_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV, TICK_FOLLOW_ENV}
+               orch.CLIENT_ENV, orch.POPUP_SWAP_ENV, orch.POPUP_REATTACH_ENV, warm.RELEASE_ENV,
+               warm.CLIENT_FD_ENV, terminal_mod.PAD_ENV, terminal_mod.BACKGROUND_ENV, TICK_FOLLOW_ENV}
     # Escape HOME/STATE literally so brackets or wildcards in them never act as globs.
     def matches(value, base, pat):
         return bool(re.match("^" + re.escape(base) + ".*".join(re.escape(p) for p in pat.split("*")) + "$", value))

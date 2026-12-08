@@ -53,9 +53,11 @@ from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, 
 from datetime import datetime
 from pathlib import Path
 
-from . import aside_editor, command_help, config, gitcall, guard, host, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions
+from . import aside_editor, command_help, config, gitcall, guard, host, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
 from . import record as run_record
 from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, load as harness_plugin, unread
+from .popup_swap import tmux_literal, tmux_word
+from .warm import POPUP_REATTACH_ENV, POPUP_SWAP_ENV
 
 # tmux refuses a client message past 16 KiB, its header included ("command too long"): the most
 # one call's words may hold, with room left for that header
@@ -116,14 +118,15 @@ CLIENT_ENV = "AGENTKIT_CLIENT"
 FLOAT = ('tmux() { command %(tmux)s "$@"; }; '
          'o() { tmux show-options -pqv -t "$p" "$1"; }; '
          'h() { [ -n "$(tmux show-options -pq -t "$p" "$1")" ]; }; '
-         'l() { tmux wait-for "$1" "ak-float$p"; }; '
+         'l() { tmux wait-for "$1" "ak-float$p"; }; w=%(tmp)s/popup-swap-$$; '
          'set -- $(%(roles)s); m=$1 b=$2; '
          '{ l -L; n=$(o @ak_floats); '
          'for s in window-style window-active-style; do '
          'if [ -z "$n" ] && h $s; then tmux set-option -p -t "$p" @ak_was_$s "$(o $s)"; fi; '
          'tmux set-option -p -t "$p" $s "$m"; done; '
          'tmux set-option -p -t "$p" @ak_floats $((${n:-0} + 1)); l -U; } & d=$!; '
-         'tmux %(popup)s -c "$c" -t "$p" %(command)s; wait $d; l -L; n=$(o @ak_floats); '
+         'tmux display-popup %(flags)s -c "$c" -t "$p" %(command)s; '
+         '[ -f "$w" ] && %(swap)s %(tmux)s "$p" "$c" "$w" %(reattach)s -- %(flags)s; wait $d; l -L; n=$(o @ak_floats); '
          'if [ "${n:-1}" -gt 1 ]; then tmux set-option -p -t "$p" @ak_floats $((n - 1)); '
          'else for s in window-style window-active-style; do '
          'if h @ak_was_$s; then tmux set-option -p -t "$p" $s "$(o @ak_was_$s)" \\; '
@@ -999,7 +1002,7 @@ def stop_scope(scope, log=lambda _: None, wait=True):
     A placement records the bare unit name, and `start_in_slice` makes it a scope or, for a
     caller outside the user manager, a service: a bare name stops whichever of the two it is.
     Waited for, True only when the manager stopped one of them and refused neither, so a
-    caller falls back to ending the processes itself; unwaited, True once the stop is asked.
+    caller falls back to ending the processes itself; unwaited, True when systemctl exits 0.
     """
     if not isinstance(scope, str) or not scope or scope == "none" or scope.startswith("none ("):
         return False
@@ -1019,11 +1022,11 @@ def stop_scope(scope, log=lambda _: None, wait=True):
                 # Python clears callable handlers during shutdown; a delayed stop must
                 # still leave this process's exit status intact through that teardown.
                 atexit.register(signal.signal, signal.SIGTERM, signal.SIG_IGN)
-            # Do not wait on a stop that waits on this process to exit.
-            subprocess.Popen([*command, *units, "--no-block"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True, env=bus_env(owner.unmarked()))
-            return True
+            # Waited on until queued (`--no-block`), not until done: the stop waits on this process.
+            return subprocess.run([*command, *units, "--no-block"], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=SLICE_WAIT, start_new_session=True,
+                                  env=bus_env(owner.unmarked())).returncode == 0
         # one unit at a time: for several, systemctl answers with the first one's error, and
         # the scope's "not loaded" would hide the service's refusal to stop
         codes = [subprocess.run([*command, unit], stdin=subprocess.DEVNULL,
@@ -1197,7 +1200,8 @@ def tmux_env(client=False):
     a pane takes the PATH of the client that spawns it, and both outlive the caller.
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
-            if k not in (CLIENT_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
+            if k not in (CLIENT_ENV, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, warm.RELEASE_ENV,
+                         warm.CLIENT_FD_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
             and (client or k != "TMUX")}
 
 
@@ -1242,12 +1246,6 @@ def tmux_out(*args, socket=None, client=False, unit=None, timeout=None, path_shi
                         rows=rows, utf8=utf8, input=input)
     out = proc.stdout + proc.stderr
     return proc.returncode, out.rstrip() if rows else out.strip()
-
-
-def tmux_literal(word):
-    """`word` as tmux takes it whole: it reads a ; ending any argument as the end of a command,
-    unless a backslash stands before it."""
-    return word[:-1] + "\\;" if word.endswith(";") else word
 
 
 def tmux_size(lists):
@@ -2102,20 +2100,6 @@ def seat_cwd():
     return config.CODE
 
 
-def tmux_word(text):
-    """One word of a tmux config line.
-
-    tmux quotes the way a shell does: inside single quotes everything is literal, and there is
-    no escape for a `'` in there, so a string carrying one is written double-quoted instead,
-    where the backslash, the quote, `$` and `#` are what tmux would otherwise read.
-    """
-    if "'" not in text:
-        return f"'{text}'"
-    for char in ("\\", '"', "$", "#"):
-        text = text.replace(char, "\\" + char)
-    return f'"{text}"'
-
-
 def tmux_text(text):
     """Literal text for a tmux option: `#` is what starts a format, so it is doubled."""
     return text.replace("#", "##")
@@ -2136,9 +2120,17 @@ def tmux_folder(path):
 def popup_command():
     """What `Ctrl-b m` runs: the live checkout's `ak attach --overlay` (`versions.live`), on the
     interpreter it is installed against, from the warm server (`warm`), started bare: the client
-    imports only what the interpreter is built with."""
-    return shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"),
-                       "attach", "--overlay"])
+    imports only what the interpreter is built with.  By exec, as a shell like dash forks for a
+    lone command and keeps the popup's session: the client leads it, to hand the menu its
+    terminal (`warm._let_terminal_go`)."""
+    return "exec " + shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"),
+                                 "attach", "--overlay"])
+
+
+def reattach_command():
+    """What a swapped popup runs: `warm.py reattach`, bare and by exec as `popup_command`,
+    connecting to the live menu's socket."""
+    return "exec " + shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "warm.py"), "reattach"])
 
 
 def tmux_version():
@@ -2229,14 +2221,17 @@ def server_conf():
                   '-s fg=terminal,bg=terminal')
         roles = shlex.join([*themes, "frame"]) + ' "$t" "$i"'
         handed = (f'-e "{terminal.TERM_ENV}=$t" -e "{terminal.PID_ENV}=$i" -e "{CLIENT_ENV}=$c" '
-                  f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}}')
+                  f'${{3:+-e {terminal.BACKGROUND_ENV}=$3}} -e "{POPUP_SWAP_ENV}=$w"')  # opts cold fallback into warm.cold's release fork
+        swap = shlex.join([sys.executable, "-S", "-I", str(versions.live() / "agentkit" / "popup_swap.py")])
         small, large = (
             "run-shell -b " + tmux_word("p='#{pane_id}' c='#{client_name}' "
                                         "t=#{q:client_termname} i=#{client_pid}; " + tmux_text(
                 FLOAT % {"tmux": shlex.quote(guard.real("tmux")), "roles": roles,
-                         "popup": popup, "command": shlex.quote(popup_command())}))
-            for popup in (f"{small} {border} {handed}",
-                          f"{large} {border} {handed} -e {terminal.PAD_ENV}={POPUP_PADDING}"))
+                         "tmp": shlex.quote(str(config.TMP)), "flags": flags,
+                         "command": shlex.quote(popup_command()), "swap": swap,
+                         "reattach": shlex.quote(reattach_command())}))
+            for flags in (f"-E {POPUP_FULL} {border} {handed}",
+                          f"-E {POPUP_SIZE} {border} {handed} -e {terminal.PAD_ENV}={POPUP_PADDING}"))
     else:
         # Before FLOATS `display-popup` has no `-e` and expands no formats in its command;
         # `run-shell -C` expands the client's terminal and process inside tmux itself and hands
@@ -2246,7 +2241,7 @@ def server_conf():
         term = "#{s/'/'\"'\"'\\\\'\"''\"'/:client_termname}"
         frame = shlex.join([*themes, "frame"]) + f' "${terminal.TERM_ENV}" "${terminal.PID_ENV}"'
         body = (f'set -- $({frame}); unset {terminal.BACKGROUND_ENV}; '
-                f'[ -n "$3" ] && export {terminal.BACKGROUND_ENV}="$3"; exec {popup_command()}')
+                f'[ -n "$3" ] && export {terminal.BACKGROUND_ENV}="$3"; {popup_command()}')
         command = (f"'export {terminal.TERM_ENV}='\"'\"'{term}'\"'\"' "
                    f"{terminal.PID_ENV}=#{{client_pid}}; '"
                    + tmux_text(tmux_word(body)))
@@ -2339,13 +2334,13 @@ def hook_options():
 def look_options():
     """What tmux itself marks in a seat -- copy mode's selection, a search's matches and its mark,
     its menu's pick, the pane borders, the clock, the pane numbers -- in the look's colours, in
-    the theme kept as the lines are made (`terminal.colour`'s `tmux`).  The server's defaults, so
+    the look kept as the lines are made (`terminal.kept_look`).  The server's defaults, so
     every window of every seat takes them, one opened by hand or linked in among them, and none
-    is written over; a theme kept since reaches the server at its next load.  A tmux before 3.2
-    has no copy mode's and one before 3.4 no menu's: `-q` keeps that quiet."""
-    kept = terminal.kept()      # once: a theme a menu keeps meanwhile mixes no two in one load
+    is written over; a theme or colour kept since reaches the server at its next load.  A tmux
+    before 3.2 has no copy mode's and one before 3.4 no menu's: `-q` keeps that quiet."""
+    roles = terminal.kept_look()    # once: a menu keeping meanwhile mixes no two in one load
     text, selection, accent, ink, warning, border = (
-        "#" + terminal.ROLES[role][kept]
+        "#" + roles[role]
         for role in ("text", "selection", "accent", "on-accent", "warning", "border"))
     return {"mode-style": f"fg={text},bg={selection}",
             **dict.fromkeys(("copy-mode-match-style", "menu-selected-style"), f"bg={selection}"),

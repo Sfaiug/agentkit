@@ -11,11 +11,11 @@ draws the last read at once and reads again behind it, as a menu back from a sea
 (`menu.Live.back`), where the popup's environment is the reader's in what a seat's is made of
 (`orch.seat_env`).  A menu started from a shell asks the server for that last read over the same
 socket (`latest`), under the same checkout and environment rule and only for its own code, drawing
-it at once and reading again behind it too.  The menu is in no session of the terminal's, so the
-client forwards the
-terminal's signals, a resize, a hang-up, a Ctrl-C, to the menu's process group: what the menu
-runs, a login, hears them as it would cold.  Beside the reader it forks a looker, which looks at
-a seat as the seat's hook hears an event (`looker`).
+it at once and reading again behind it too.  The menu leads a session of its own, which takes the
+terminal once the client lets it go (`_take_terminal`): what the menu runs, a login, opens
+/dev/tty and hears the terminal's signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its
+own; the client forwards to the menu's process group whatever signal still reaches it.  Beside
+the reader it forks a looker, which looks at a seat as the seat's hook hears an event (`looker`).
 
 Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak` as
 the popup always did, and starts a server where an install is stamped -- only there can one
@@ -26,7 +26,8 @@ thread, so each fork is a whole copy of it: the reads, whose feature switches ru
 their own, are the reader's, a process apart.  And it stays in memory (`_resident`): a server idle
 for hours is what a busy host swaps out first, and a menu forked from it read it back page by
 page before its first frame, most of a second.  This file is the client too, run as a script, so
-nothing above `serve` imports agentkit.
+nothing above `serve` imports agentkit.  To swap popups without exiting, a menu uses
+`claim_release`, `can_release`, `release_client`, `reattach`, `set_client`, `hand_popup` and `finish`.
 """
 
 import os
@@ -40,10 +41,14 @@ NICE = 10       # ... and it gives way to the rest of the host meanwhile
 # What the terminal signals the process in its session, the client, and the menu has to hear.
 FORWARDED = ("SIGWINCH", "SIGHUP", "SIGTERM", "SIGINT", "SIGQUIT", "SIGTSTP", "SIGCONT")
 _PRIMED = None  # in a forked menu: the reader's last read, for its first frame
+_RELEASE_FD = _CLIENT_CONN = None  # popup release pipe / current reattached client socket
 MARK = "AK_OWNER"   # what an `ak` command marks all it starts with (`owner`): the client's too
 TMUX_OWNER = "AK_TMUX_OWNER"   # the seat that tagged a side session (`guard`), no start of ak's
 READ = "AK_MENU_READ"   # the descriptor a menu starting itself again leaves its last read on
 COLD = "AK_WARM_COLD"   # set by `cold` so a popup fallen back from the server never waits again
+POPUP_SWAP_ENV, POPUP_REATTACH_ENV, RELEASE_ENV, CLIENT_FD_ENV = (
+    "AGENTKIT_POPUP_SWAP", "AGENTKIT_POPUP_REATTACH", "AK_POPUP_RELEASE_FD", "AK_POPUP_CLIENT_FD")
+_STRIP = (MARK, TMUX_OWNER, COLD, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, RELEASE_ENV, CLIENT_FD_ENV)
 
 
 def place(repo):
@@ -54,18 +59,57 @@ def place(repo):
             "menu-%08x" % zlib.crc32(os.fsencode(repo)))
 
 
-def client(repo, argv):
-    """The popup's command: `ak <argv>` from the warm server, else from `bin/ak` (`cold`)."""
+def _forward(pid):
     import _signal
-    import _socket
-    state, name = place(repo)
-    here = None
+    def forward(number, _frame):
+        try:
+            os.kill(-pid, number)   # the menu's group: it and what it runs
+        except OSError:
+            pass                 # it has ended: its code is on the way
+    for signame in FORWARDED:
+        _signal.signal(getattr(_signal, signame), forward)
+
+
+def _let_terminal_go():
+    """The terminal on 0 no longer this process's controlling terminal, nor its session's where
+    it leads that session, as a popup's command does (`orch.popup_command`): one a menu's own
+    session can take (`_take_terminal`).  A leader letting it go hangs up its foreground group,
+    itself alone here, which ignores that."""
+    import _signal
+    hup = _signal.signal(_signal.SIGHUP, _signal.SIG_IGN)
     try:
-        here = os.open(".", os.O_RDONLY)   # the popup's directory, handed on whatever its path
-        os.chdir(state)            # the socket by its name: a sandbox's path is past 108 bytes
+        import fcntl, termios
+        fcntl.ioctl(0, termios.TIOCNOTTY)
+    except (AttributeError, OSError):
+        pass                     # not its controlling terminal: none to let go
+    finally:
+        _signal.signal(_signal.SIGHUP, hup)
+
+
+def _take_terminal():
+    """The terminal on 0 the controlling terminal of the session this process leads, where no
+    other session holds it (`_let_terminal_go`)."""
+    try:
+        import fcntl, termios
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    except (AttributeError, OSError):
+        pass                     # held still, by the session of a shell the client runs
+                                 # under: it forwards the terminal's signals (`_forward`)
+
+
+def client(repo, argv, sock=None):
+    """The popup's command: `ak <argv>` from the warm server, else from `bin/ak` (`cold`)."""
+    import _socket
+    folder, target = os.path.split(sock) if sock is not None else place(repo)
+    target = target if sock is not None else target + ".sock"
+    here = conn = None
+    try:
+        here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
+        if folder:
+            os.chdir(folder)         # the socket by its name: a sandbox's path is past 108 bytes
         conn = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
         conn.settimeout(WAIT)
-        conn.connect(name + ".sock")
+        conn.connect(target)
         # NUL is in no argument and no variable
         data = b"\0".join([os.fsencode(repo), b"%d" % len(argv), *map(os.fsencode, argv),
                            *(key + b"=" + value for key, value in os.environb.items())])
@@ -77,19 +121,20 @@ def client(repo, argv):
         if ready[:1] != b"R":
             raise OSError("refused")
         pid = int.from_bytes(ready[1:], "big")
-
-        def forward(number, _frame):
-            try:
-                os.kill(-pid, number)   # the menu's group: it and what it runs
-            except OSError:
-                pass             # it has ended: its code is on the way
-        for signame in FORWARDED:
-            _signal.signal(getattr(_signal, signame), forward)
+        if pid <= 1 or pid >= 1 << 31 or pid == os.getpgrp():
+            raise OSError("bad pid")
+        _let_terminal_go()
+        _forward(pid)
         conn.sendall(b"G")       # the terminal is the menu's from here: nothing goes cold after
     except OSError:
+        if sock is not None:
+            os._exit(1)
+        if hasattr(conn, "close"):
+            conn.close()
         if here is not None:
             os.fchdir(here)
-        cold(repo, argv, state)
+            os.close(here)
+        cold(repo, argv, folder)
     conn.settimeout(None)
     try:
         code = conn.recv(1)
@@ -113,13 +158,45 @@ def _exactly(conn, size, deadline=None):
     return data
 
 
+def _wait_code(pid):
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    return (code if code >= 0 else 128 - code) & 0xFF
+
+
 def cold(repo, argv, state):
     """`bin/ak <argv>` here, as the popup ran it before there was a server, and a server for the
     next popup where an install is stamped, in a session of its own.  Never returns."""
     if os.path.exists(os.path.join(state, "installed-at")):
         _start(repo)
     os.environ[COLD] = "1"   # the popup already waited on the server: no second wait in `latest`
-    os.execv(sys.executable, [sys.executable, os.path.join(repo, "bin", "ak"), *argv])
+    cmd = [sys.executable, os.path.join(repo, "bin", "ak"), *argv]
+    if POPUP_SWAP_ENV not in os.environ:
+        _take_terminal()         # back, where `client` let it go to a server that then failed
+        os.execv(sys.executable, cmd)
+    _let_terminal_go()
+    import _signal
+    sigs = [getattr(_signal, name) for name in FORWARDED]
+    swap_r, swap_w = os.pipe()
+    old_mask = _signal.pthread_sigmask(_signal.SIG_BLOCK, sigs)
+    old_chld = _signal.signal(_signal.SIGCHLD, _signal.SIG_DFL)
+    pid = os.fork()
+    if pid == 0:
+        os.close(swap_r)
+        os.setsid()              # own session & pgrp so releasing this popup leaves the menu up
+        _take_terminal()
+        os.write(swap_w, b"R")
+        _signal.signal(_signal.SIGCHLD, old_chld)
+        _signal.pthread_sigmask(_signal.SIG_SETMASK, old_mask)
+        os.set_inheritable(swap_w, True)
+        os.environ[RELEASE_ENV] = str(swap_w)
+        os.execv(sys.executable, cmd)
+    os.close(swap_w)
+    ready = os.read(swap_r, 1)   # wait for setsid() before forwarding signals to -pid
+    _forward(pid)
+    _signal.pthread_sigmask(_signal.SIG_SETMASK, old_mask)
+    swap = os.read(swap_r, 1) if ready == b"R" else b""
+    os.close(swap_r)
+    os._exit(0 if swap == b"S" else _wait_code(pid))
 
 
 def _start(repo):
@@ -127,13 +204,90 @@ def _start(repo):
     try:
         os.posix_spawn(sys.executable,
                        [sys.executable, os.path.join(repo, "agentkit", "warm.py"), "serve"],
-                       {key: value for key, value in os.environ.items()
-                        if key not in (MARK, TMUX_OWNER, COLD)},
+                       {key: value for key, value in os.environ.items() if key not in _STRIP},
                        setsid=True,
                        file_actions=[(os.POSIX_SPAWN_OPEN, fd, os.devnull, os.O_RDWR, 0)
                                      for fd in (0, 1, 2)])
     except (OSError, NotImplementedError):
         pass             # the menu opens all the same, and the next popup starts one
+
+
+def _send_code(conn, code):
+    try:
+        try:
+            conn.sendall(bytes([(code if code >= 0 else 128 - code) & 0xFF]))
+        finally:
+            conn.close()
+    except OSError:
+        pass
+
+
+def claim_release():
+    """Claim `RELEASE_ENV` / `CLIENT_FD_ENV` from a swap popup or exec with O_CLOEXEC."""
+    global _RELEASE_FD, _CLIENT_CONN
+    try:
+        fd = int(os.environ.pop(RELEASE_ENV))
+        if fd >= 0:
+            os.set_inheritable(fd, False)
+            _RELEASE_FD = fd
+    except (KeyError, ValueError, OSError):
+        pass
+    try:
+        fd = int(os.environ.pop(CLIENT_FD_ENV))
+        if fd >= 0:
+            import socket
+            os.set_inheritable(fd, False)
+            _CLIENT_CONN = socket.socket(fileno=fd)
+    except (KeyError, ValueError, OSError):
+        pass
+
+
+def hand_popup():
+    """Env additions marking `_RELEASE_FD` and `_CLIENT_CONN` inheritable across `os.execve`."""
+    out = {}
+    for key, fd in ((RELEASE_ENV, _RELEASE_FD),
+                    (CLIENT_FD_ENV, _CLIENT_CONN.fileno() if _CLIENT_CONN is not None else -1)):
+        if fd is not None and fd >= 0:
+            try:
+                os.set_inheritable(fd, True)
+                out[key] = str(fd)
+            except OSError:
+                pass
+    return out
+
+
+def can_release():
+    """Whether this menu has a popup client to let go (`claim_release`, `set_client`)."""
+    return _RELEASE_FD is not None or _CLIENT_CONN is not None
+
+
+def set_client(conn):
+    """Record the current reattached popup client socket to close on swap or exit."""
+    global _CLIENT_CONN
+    _CLIENT_CONN = conn
+
+
+def finish(code):
+    """Send exit `code` to the current reattached popup client, if any, and close it."""
+    global _CLIENT_CONN
+    conn, _CLIENT_CONN = _CLIENT_CONN, None
+    if conn is not None:
+        _send_code(conn, code)
+
+
+def release_client():
+    """Release the current popup client with exit 0 while keeping this menu process alive."""
+    global _RELEASE_FD
+    finish(0)
+    fd, _RELEASE_FD = _RELEASE_FD, None
+    if fd is not None:
+        try:
+            try:
+                os.write(fd, b"S")
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
 
 
 def primed():
@@ -199,7 +353,7 @@ def serve(lock):
     from . import config, macbridge, menu, notify, orch, terminal, update, watch  # noqa: F401
     import pickle, pkgutil, runpy  # noqa: E401, F401
     config.load()                      # what it parses with, imported once here
-    for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", terminal.PAD_ENV, orch.CLIENT_ENV):
+    for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", terminal.PAD_ENV, orch.CLIENT_ENV, *_STRIP):
         os.environ.pop(name, None)     # the popup's that started it: no seat is the reader's
     # each `ak` marks itself (`MARK`) and drops any seat's tag (`TMUX_OWNER`), so neither is the
     # reader's to match
@@ -360,7 +514,7 @@ def _menu(conn, latest, names, own):
     import signal
     import socket
     from . import config, menu as menu_mod
-    global _PRIMED
+    global _PRIMED, _RELEASE_FD
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # the menu waited on, and what it starts
     try:
         conn.settimeout(WAIT)
@@ -378,32 +532,41 @@ def _menu(conn, latest, names, own):
         if len(fds) != 4:
             raise OSError("not this checkout's")
         go, went = os.pipe()
+        swap_r, swap_w = os.pipe()
         menu = os.fork()
         if menu:
             os.close(go)
-            os.setpgid(menu, menu)   # a group of its own, before the client can signal it
+            os.close(swap_w)
+            if os.read(swap_r, 1) != b"R":   # its own session, before the client signals it
+                raise OSError("no menu")
             conn.sendall(b"R" + menu.to_bytes(4, "big"))
             if _exactly(conn, 1) != b"G":
                 raise OSError("not taken")
             os.write(went, b"G")
+            os.close(went)
     except (OSError, ValueError, IndexError):
         os._exit(1)        # the client goes cold, and a menu not told to go ends unseen
     if menu:
         for fd in fds:
             os.close(fd)   # the terminal is the menu's
-        code = os.waitstatus_to_exitcode(os.waitpid(menu, 0)[1])
-        try:
-            conn.sendall(bytes([(code if code >= 0 else 128 - code) & 0xFF]))  # as a shell's
-        except OSError:
-            pass           # the popup is gone
+        swap = os.read(swap_r, 1)
+        os.close(swap_r)
+        _send_code(conn, 0 if swap == b"S" else _wait_code(menu))
+        if swap == b"S":
+            os.waitpid(menu, 0)
         os._exit(0)
+    os.setsid()            # a session of its own, to take the terminal (`_take_terminal`)
+    os.write(swap_w, b"R")
     conn.close()
     os.close(went)
+    os.close(swap_r)
     if os.read(go, 1) != b"G":
         os._exit(1)
     os.close(go)
+    _RELEASE_FD = swap_w
     for number, fd in enumerate(fds[:3]):
         os.dup2(fd, number)
+    _take_terminal()
     try:
         os.fchdir(fds[3])
     except OSError:
@@ -411,6 +574,8 @@ def _menu(conn, latest, names, own):
     for fd in fds:
         os.close(fd)
     environ = _environ(fields[2 + count:])
+    environ.pop(os.fsencode(RELEASE_ENV), None)
+    environ.pop(os.fsencode(CLIENT_FD_ENV), None)
     os.environb.clear()
     os.environb.update(environ)
     sys.argv = [str(config.REPO / "bin" / "ak"), *map(os.fsdecode, fields[2:2 + count])]
@@ -429,28 +594,29 @@ def _menu(conn, latest, names, own):
         sys.stdout.flush()
     except (OSError, ValueError):
         pass               # the terminal went with the popup
+    finish(code)
     os._exit(code)         # Python's teardown would go over all the server holds, for nothing
 
 
-def _connect(conn, state, sock):
-    """Connect `conn` to `state`/`sock`, whatever `state`'s path length, without moving cwd or
-    requiring read permission on cwd."""
+def _at(act, state, sock):
+    """`act`, a socket's `connect` or `bind`, on `state`/`sock`, whatever `state`'s path length,
+    without moving cwd or requiring read permission on cwd."""
     target = os.path.join(state, sock)
     if len(os.fsencode(target)) < 100:
-        conn.connect(target)
+        act(target)
         return
     if os.path.isdir("/proc/self/fd"):
         # a descriptor's path under /proc stays short without touching the process's cwd
         dirfd = os.open(state, getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0))
         try:
-            conn.connect(f"/proc/self/fd/{dirfd}/{sock}")
+            act(f"/proc/self/fd/{dirfd}/{sock}")
         finally:
             os.close(dirfd)
         return
     here = os.open(".", getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)))
     try:
         os.chdir(state)
-        conn.connect(sock)
+        act(sock)
     finally:
         os.fchdir(here)
         os.close(here)
@@ -499,7 +665,7 @@ def latest(code):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             if deadline is not None:
                 conn.settimeout(WAIT)
-            _connect(conn, state, sock)
+            _at(conn.connect, state, sock)
             if not _same_uid(conn):
                 return None
             # NUL is in no variable, as in `client`
@@ -534,4 +700,6 @@ if __name__ == "__main__":
         sys.path[0] = REPO             # the package, not this directory's modules by bare names
         from agentkit import warm
         warm.serve(lock)
+    if sys.argv[1:] == ["reattach"]:
+        client(REPO, [], sock=os.environ.get(POPUP_REATTACH_ENV, ""))
     client(REPO, sys.argv[1:])

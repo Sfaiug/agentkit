@@ -68,6 +68,7 @@ FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... or, from a binding loaded before 
 BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour or theme (`light`/`dark`) kept
 _PAD = 0           # ... and those this process leaves (`inset`)
 _POPUP = False     # ... and whether it is a popup over a seat: painted whatever it answers
+_PLAIN = False     # ... and whether it is on the borderless mouse-off popup (`popup_swap.plain`)
 _LINES = False     # ... and whether its screens are read a line at a time: no colour (`screens`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _OSC11 = b"\033]11;?\033\\"   # ask the terminal's background colour (OSC 11)
@@ -104,7 +105,8 @@ def style_of(word):
     return STATE_STYLES.get(word) or STATE_STYLES.get(str(word).split(" ")[0])
 
 
-_KEPT = [None, BLACK]    # the kept answer's stat as `kept` last read it, and the theme it fits
+_THEMES = tuple({role: shades[shade] for role, shades in ROLES.items()} for shade in (WHITE, BLACK))
+_KEPT = [None, (BLACK, _THEMES[BLACK])]    # the kept answer's stat, its theme and its roles
 
 
 def _kept():
@@ -115,10 +117,14 @@ def _kept():
         # no menu has read a terminal's background yet: black's until one has.  A listing or a
         # bar never asks the terminal itself, whose answer could land at a shell prompt as stray
         # characters; the owner, 30 Nov 2026, asked whether they should: "Leave it"
-        return BLACK
+        return BLACK, _THEMES[BLACK]
     stamp = (path, seen.st_ino, seen.st_mtime_ns, seen.st_size)
     if _KEPT[0] != stamp:
-        _KEPT[:] = stamp, fits(said(path))
+        words = said(path)
+        shade = fits(words)
+        rgb = "".join(words[1:2])
+        found = reads.look(rgb, shade) if theme_of_rgb(rgb) == shade else None
+        _KEPT[:] = stamp, (shade, found or _THEMES[shade])
     return _KEPT[1]
 
 
@@ -126,7 +132,19 @@ def kept():
     """The theme a menu's kept answer fits (themes.fits) as the file is now: every draw asks, so
     nothing that draws for hours, a seat's bar or the warm popup server, keeps an old one.  Read
     again only once the file moved, and once per pass (`look.once`)."""
-    return look.once("kept theme", _kept)
+    return look.once("kept theme", _kept)[0]
+
+
+def kept_look():
+    """Each role's colour as the kept answer draws it: the look on the colour kept where it reads
+    (`reads.look`), else the theme that answer fits (`kept`), read once per pass.
+
+    One answer for the server, so two terminals of different backgrounds open at once share one
+    border grey in tmux's own marks and a seat's progress track: that of the terminal a menu last
+    kept.  The owner, 8 Dec 2026, asked whether ak should keep that grey per window too: "Leave
+    it".  Per seat it would be a colour remembered for every seat, and two terminals on one seat
+    still could not differ."""
+    return look.once("kept theme", _kept)[1]
 
 
 def theme():
@@ -136,14 +154,20 @@ def theme():
 
 def colour(word, tmux=False, shade=None):
     """`word`'s colour -- a role's, a state's, or a kind's as `styled` reads it -- in the theme in
-    force; with `tmux`, in a tmux format (a seat's bar, a popup's border), in the kept one
-    whichever process writes it: tmux shows it on a terminal ak never asks, and the
-    menu's writes and the tick's never disagree; without, LOOK's where the look reads.  In
-    `shade` where given: a theme its caller read once, for colours that must agree."""
+    force; with `tmux`, in a tmux format (a seat's bar, a popup's border), in the kept look
+    (`kept_look`) whichever process writes it: tmux shows it on a terminal ak never asks, and the
+    menu's writes and the tick's never disagree; without, LOOK's where the look reads, or the
+    kept look where `sense` settled no theme.  In `shade` where given: a theme its caller read
+    once, for colours that must agree."""
     role = word if word in ROLES else STATE_STYLES[KINDS.get(word, word)][2]
     if shade is not None:
         return ROLES[role][shade]
-    return LOOK[role] if LOOK and not tmux else ROLES[role][kept() if tmux else theme()]
+    if not tmux:
+        if LOOK:
+            return LOOK[role]
+        if THEME is not None:
+            return ROLES[role][THEME]
+    return kept_look()[role]
 
 
 def glyph(word):
@@ -897,7 +921,8 @@ class Spot(namedtuple("Spot", "what cell first last", defaults=(None, None, 0, 0
 
 # The alternate screen, the cursor hidden, and the pointer -- clicks, the wheel and every move,
 # any-event tracking (1003) -- reported in SGR form (1006); and all of it undone, in reverse.
-TAKE = "\033[?1049h\033[?25l\033[?1003h\033[?1006h"
+_MOUSE_ON = "\033[?1003h\033[?1006h"
+TAKE = "\033[?1049h\033[?25l" + _MOUSE_ON
 GIVE = "\033[?1006l\033[?1003l\033[?25h\033[?1049l"
 # A synchronized update: a terminal that has it goes on showing what it showed until RELEASE or
 # its own limit (Ghostty's is a second); any other ignores both, tmux 3.5a for a pane or popup too.
@@ -910,6 +935,7 @@ _PRESSED = False   # the left button went down and has not been read coming up
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
 _POINTER = None    # where the pointer is, a `point` or a click; None until it moves, after a key
 _AWAY = False      # ... on no row of a screen that has rows: the keys' highlight not drawn
+_KEEP = False      # the screen up keeps a row lit when the pointer leaves its rows (`keep_lit`)
 _CARD = False      # a card asks (`confirm`): the highlight is its answers', not its screen's
 _UNSEEN = False    # the key read last was pressed while it was (`unseen`)
 _NAME = ""         # the screen whose keys are read (`named`)
@@ -958,6 +984,17 @@ def unseen():
     brings it back -- Enter and space, typed or clicked on the key line, which `read_key` answers
     as a draw, and a screen's own, such as the menu's `x`."""
     return _UNSEEN
+
+
+def keep_lit(on=True):
+    """Whether the screen up keeps a row lit when the pointer moves off every row: a page whose
+    rows carry lines of their own under them (`menu.config_page`) has a body only while a row is
+    lit, so leaving its rows neither hides the highlight (`away`, `off_rows`) nor makes the next
+    key spend a press bringing it back (`unseen`)."""
+    global _KEEP, _AWAY
+    _KEEP = bool(on)
+    if _KEEP:
+        _AWAY = False
 
 
 def asked_again():
@@ -1049,7 +1086,7 @@ class Keyboard:
         attrs[3] &= ~(termios.ICANON | termios.ECHO)
         attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 1, 0
         termios.tcsetattr(self.fd, termios.TCSADRAIN, attrs)
-        self._send(self.sequences[0])
+        self._send(self.sequences[0].replace(_MOUSE_ON, "") if _PLAIN else self.sequences[0])
         return True
 
     def give(self, held=False):
@@ -1064,12 +1101,13 @@ class Keyboard:
         ends the hold (HOLD).  Without, any hold is ended, so a notice or a crash in a program
         started under one shows at once.
         """
-        global _TAKEN, _PRESSED, _POINTER, _AWAY, _HELD, _UP, _GIVEN
+        global _TAKEN, _PRESSED, _POINTER, _AWAY, _HELD, _UP, _GIVEN, _KEEP
         if _TAKEN is not self:
             return
         self._send(HOLD + self.sequences[1] if held else self.sequences[1] + RELEASE)
         termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
-        _TAKEN, _PRESSED, _POINTER, _AWAY, _HELD, _UP = None, False, None, False, None, None
+        _TAKEN, _PRESSED, _POINTER, _AWAY, _HELD, _UP, _KEEP = (
+            None, False, None, False, None, None, False)
         _GIVEN = True
         for number, handler in self.kept.items():
             signals.signal(number, handler)
@@ -1132,19 +1170,23 @@ def hand_on():
     not yet made, whether read (`read_key`) or not: what is up is not laid out for the size there
     is.  The size is read first, as a resize after the look is the new program's to find."""
     try:
-        drawn = _drawn_for()
-        if not _UP or select.select([_TAKEN.again[0]], [], [], 0)[0]:
+        drawn = _drawn_for(_UP_OF[1:]) if _UP_OF else ""
+        if not _UP or not drawn or select.select([_TAKEN.again[0]], [], [], 0)[0]:
             return {}
         return warm.cross(FRAME, "\n".join([drawn, *_PAINTED]).encode())
     except Exception:
         return {}
 
 
-def _drawn_for():
-    """What a frame up is drawn for: the terminal's size, and its answer (`sense`), which picked
-    the shades its rows are in; so one the release before this handed on, under its size alone,
-    never goes up."""
-    return f"{width()} {height()} {_BACKGROUND}"
+def _drawn_for(shades=None):
+    """What a frame up is drawn for: the terminal's size, and its answer (`sense`), or where it
+    gave none, the theme and background colour its rows were drawn in (`_UP_OF`), which pick
+    every role's shade; so a frame drawn for another kept tint, or one an older release handed
+    on with no answer, never goes up, while one handed on with a matching answer still does."""
+    if _BACKGROUND:
+        return f"{width()} {height()} {_BACKGROUND}"
+    shade, back = (theme(), colour("background")) if shades is None else shades
+    return f"{width()} {height()} {shade} {back}"
 
 
 def _last_frame():
@@ -1206,10 +1248,11 @@ def sense():
             pass
     _RGB = bool({"RGB", "Tc"} & set((features or "").strip().split(",")))
     heard = _ask()
-    _BACKGROUND = heard.decode(errors="replace")
+    _BACKGROUND = ""
     THEME = LOOK = None
     _ANSWERED, _NOTED, ANSWER = False, None, ""
     if weighed := _weigh(heard):
+        _BACKGROUND = heard.decode(errors="replace")
         THEME, rgb, LOOK = weighed
         _ANSWERED = True
         _keep(THEME, rgb)
@@ -1510,8 +1553,8 @@ def _point(key):
 
 def _off(spot):
     """Whether `spot` is on no row of a screen up that has rows, lines or cells that are rows of
-    their own (`under`)."""
-    return spot.what is None and any(
+    their own (`under`), unless the screen keeps a row lit (`keep_lit`)."""
+    return not _KEEP and spot.what is None and any(
         what is not None or any(own for _, _, _, *own in places)
         for what, places, *_ in _SPOTS.values())
 
@@ -1979,7 +2022,7 @@ def written(lines, frame="", rising=False, screen=None):
     prompt goes.  `frame` goes in the same update (`over`); lines `rising` are its to write, never
     first as they are, on a cleared screen."""
     global _UP, _UP_OF, _WHOLE
-    starts, screen = _starts(lines), (screen, theme())
+    starts, screen = _starts(lines), (screen, theme(), colour("background"))
     if (rising or not _UP or screen != _UP_OF or len(lines) >= height()
             or time.monotonic() >= _WHOLE + TICK):
         _WHOLE, text = time.monotonic(), "\033[H" + "".join(
@@ -2011,12 +2054,13 @@ def clicks_its_own(read):
     a cell it rests on is no row the keys' highlight is on."""
     @wraps(read)
     def reading(*args, **kwargs):
-        global _PRESSED, _POINTER, _AWAY, _HELD, _UP
-        _PRESSED, _POINTER, _AWAY, _HELD = False, None, False, None
+        global _PRESSED, _POINTER, _AWAY, _HELD, _UP, _KEEP
+        was = _KEEP
+        _PRESSED, _POINTER, _AWAY, _HELD, _KEEP = False, None, False, None, False
         try:
             return read(*args, **kwargs)
         finally:
-            _PRESSED, _POINTER, _AWAY, _HELD = False, None, False, None
+            _PRESSED, _POINTER, _AWAY, _HELD, _KEEP = False, None, False, None, was
             _UP = _UP and []     # what it wrote where the cursor was is no draw's
     return reading
 

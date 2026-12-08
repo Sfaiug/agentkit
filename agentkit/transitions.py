@@ -585,6 +585,10 @@ def park_exhausted(state, exc):
         state["error"] = str(exc)
     if isinstance(exc, turns.QuotaDry):
         state["quota_dry"] = True
+        if exc.back_round:
+            # in the park's own write (`roundloop.rounds`), for the tick's next pass to resume
+            state["back_round"] = exc.back_round
+            state.pop("exhausted_resume_at", None)
     else:
         state.pop("quota_dry", None)
         state.pop("refusal_retry", None)

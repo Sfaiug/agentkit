@@ -135,12 +135,13 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import carried, done_check, logins, look, machines, money, open_runs, parsed, record, releases
-from . import size_table, standby, takers, warm
+from . import popup_swap, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -4110,10 +4111,11 @@ def company_list(cfg, title):
     pressed blinking where that said nothing (`blink`).  `a`, or
     ⏎ or a click on `+ add a company`, adds one all on (company_add).  Esc drops each company
     left with none on from `companies`, and all its releases from `models_off`.  What to say,
-    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and comes
-    up anew once an add holds."""
+    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and the
+    company an add saved, arriving alone, comes up where it lands, by itself; the rest, and the
+    list back from the add page otherwise, drawn as it is."""
     title, here, column, top, note, acted = f"{title} · models", None, 0, 0, "", False
-    fetch, clock = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True)
+    fetch, clock, left = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True), None
     fetch.join(motion.FRAME)
     while True:
         if fetch is not None and not fetch.is_alive():
@@ -4123,6 +4125,12 @@ def company_list(cfg, title):
         (makers, yours), room = companies_listed(cfg), terminal.layout_width()
         off, now = set(cfg.get("models_off") or ()), matrix.compared(cfg)
         rows = [*(("company", maker) for maker in yours if maker in makers), ADD_COMPANY]
+        # back from an add that held, the company saved, which the add left the highlight on,
+        # comes up by itself where it arrives alone; with any other change since the list was
+        # left, a lineup landing meanwhile, the list lands at once (`alone`)
+        if left and alone(left, rows) == here:
+            clock.touch(("came", here))
+        left = None
         here = here if here in rows else rows[0]
         column = min(column, 0 if here == ADD_COMPANY else len(makers[here[1]]))
         giving = sum(bool(now & models.keys()) for models in makers.values())
@@ -4134,6 +4142,8 @@ def company_list(cfg, title):
         moves, adding = [], here == ADD_COMPANY     # it opens a page: Enter's, not Space's
         body, places = companies_body(makers, yours, off, None if terminal.away() else here,
                                       column, moves)
+        moves += [(line, ("came", row), None, motion.fading(body[line]))
+                  for line, (row, _) in places.items()]
         act, here, clicked, top = matrix_key(
             title, body, places, rows, here, top, note, terminal.keys(
                 "a add a company", "esc back", space=None if adding else "mark",
@@ -4170,9 +4180,7 @@ def company_list(cfg, title):
                 (added, seen), (makers, yours) = picked, companies_listed(cfg)
                 # all on: the models the add page drew, and those a lineup landing since lists
                 note = models_listed(cfg, [*yours, added], off - seen - set(makers.get(added, ())))
-                here, column = ("company", added), 0
-                if not note:
-                    clock = motion.Clock(page=True)
+                here, column, left = ("company", added), 0, None if note else rows
         elif act in ("left", "right"):
             column = max(0, min(column + (1 if act == "right" else -1), len(models)))
         elif act == "space" and models:
@@ -5273,7 +5281,8 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     """Each of `verbs` of `harness`'s adapter (one with its words, `login again`), run as
     install.sh runs them, for `account`'s
     login when one is named and of `provider` when one is (config.provider_env), with the
-    terminal given back for them, each said in one line as it starts, and taken again after: a
+    terminal given back for them, each said in one line as it starts (naming `account`'s
+    recorded email when logging in an existing subscription), and taken again after: a
     login, last of them, that exits 0 takes it at once to wait (_wait_job) on whether its
     harness has that login now (`seat_auth`), and one it says it has not did not finish.  The
     first that fails ends them, and waits until what it said has been read: what to say about
@@ -5287,58 +5296,77 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     # them: an installer that asks something (a password, a yes) is seen asking.  The owner,
     # 30 Nov 2026, asked whether an install should wait under that rule as ak's waits do: "Leave it"
     keyboard.give()
-    if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
-        # a screen of their own: the screen given back still shows the last sign-in's lines
-        print("\033[2J\033[H", end="", flush=True)
     failed = ""
-    for verb in verbs:
-        # a harness can take seconds to draw its own screen, and a blank one reads as hung
-        print(f"Installing {config.harness_name(harness)}…" if verb == "install"
-              else f"Opening {config.harness_name(harness)} to log in…", flush=True)
-        # ^C at a sign-in that waits on a code without taking the keys (codex's, grok's) reaches
-        # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
-        # SIG_IGN, is not inherited by the harness.
-        interrupt = signal.signal(signal.SIGINT, lambda *_: None)
-        try:
-            # an install is the menu's own and ends with it; a browser a sign-in opens is the
-            # owner's, and outlives it (`owner`)
-            env = config.child_env()
-            code = subprocess.run([str(config.adapter(harness)), *verb.split()],
-                                  env={**(owner.unmarked(env) if verb.startswith("login") else env),
-                                       **config.account_env(account),
-                                       **config.provider_env([provider] if provider else [])}
-                                  ).returncode
-            if not code and verb.startswith("login"):
-                # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless
-                # the harness says it has no login for it now -- no answer lets it stand.  Asking
-                # can take seconds, so ak's own screen waits on it: the login's lines standing
-                # still read as hung
-                keyboard.take()
-                code = 1
-                try:
-                    code = _wait_job(lambda: harness_plugin(harness).seat_auth(
-                        account, provider)[0], "signing in",
-                        f"checking the {config.harness_name(harness)} login") is False
-                finally:
-                    if code:          # it did not stand: its lines, and what ended it, to be read
-                        keyboard.give()
-        except (config.Error, OSError) as exc:
-            print(f"{harness}: {exc}")
-            code = 1
-        finally:
-            signal.signal(signal.SIGINT, interrupt)
-        if code:
-            failed = f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added"
-            if new:
-                try:
-                    subprocess.run([str(config.adapter(harness)), "forget"],
-                                   env={**config.child_env(), **config.account_env(account)},
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL)
-                except (config.Error, OSError):
-                    pass              # no adapter to run: nothing ran to make anything either
-            pause()
-            break
+    try:
+        with popup_swap.plain():
+            try:
+                if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+                    # a screen of their own: the screen given back still shows the last sign-in's lines
+                    print("\033[2J\033[H", end="", flush=True)
+                for verb in verbs:
+                    # a harness can take seconds to draw its own screen, and a blank one reads as hung
+                    if verb == "install":
+                        opening = f"Installing {config.harness_name(harness)}…"
+                    else:
+                        email = logins.whose(provider, account)[0] if provider and not new else None
+                        # strip space separators only, never edge controls like \n or \t
+                        email = (email.strip() if isinstance(email, str)
+                                 and all(ch.isprintable() or unicodedata.category(ch) == "Zs"
+                                         for ch in email) else "")
+                        who = f" as {email}" if email and email.isprintable() and _writes(email) else ""
+                        opening = f"Opening {config.harness_name(harness)} to log in{who}…"
+                    print(opening, flush=True)
+                    # ^C at a sign-in that waits on a code without taking the keys (codex's, grok's) reaches
+                    # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
+                    # SIG_IGN, is not inherited by the harness.
+                    interrupt = signal.signal(signal.SIGINT, lambda *_: None)
+                    try:
+                        # an install is the menu's own and ends with it; a browser a sign-in opens is the
+                        # owner's, and outlives it (`owner`)
+                        env = config.child_env()
+                        code = subprocess.run([str(config.adapter(harness)), *verb.split()],
+                                              env={**(owner.unmarked(env) if verb.startswith("login") else env),
+                                                   **config.account_env(account),
+                                                   **config.provider_env([provider] if provider else [])}
+                                              ).returncode
+                        if not code and verb.startswith("login"):
+                            # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless
+                            # the harness says it has no login for it now -- no answer lets it stand.  Asking
+                            # can take seconds, so ak's own screen waits on it: the login's lines standing
+                            # still read as hung
+                            keyboard.take()
+                            code = 1
+                            try:
+                                code = _wait_job(lambda: harness_plugin(harness).seat_auth(
+                                    account, provider)[0], "signing in",
+                                    f"checking the {config.harness_name(harness)} login") is False
+                            finally:
+                                if code:          # it did not stand: its lines, and what ended it, to be read
+                                    keyboard.give()
+                    except (config.Error, OSError) as exc:
+                        print(f"{harness}: {exc}")
+                        code = 1
+                    finally:
+                        signal.signal(signal.SIGINT, interrupt)
+                    if code:
+                        failed = f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added"
+                        if new:
+                            try:
+                                subprocess.run([str(config.adapter(harness)), "forget"],
+                                               env={**config.child_env(), **config.account_env(account)},
+                                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.DEVNULL)
+                            except (config.Error, OSError):
+                                pass              # no adapter to run: nothing ran to make anything either
+                        pause()
+                        break
+            finally:
+                if terminal._POPUP:
+                    keyboard.give()
+    except OSError:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise SystemExit(1)
+        raise
     keyboard.take()
     return failed
 
@@ -5949,10 +5977,6 @@ def page_body(rows, at=None, moves=None):
     return lines, places
 
 
-class Anew(str):
-    """A `config_page` act's return whose page comes up again as it opens (motion.Clock)."""
-
-
 class New(str):
     """A `config_page` field's return where its save changed the setting it edits."""
 
@@ -5990,6 +6014,7 @@ def config_page(name, page, move=True, ask=None):
     """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each,
     or with a note of the row's own after, said instead of the page's while the row is pointed,
     and lines of its own after that, drawn under the rows, ↓ and ↑ paging them as a tall row's
+    and keeping a row lit when the pointer leaves them (`terminal.keep_lit`)
     -- and the note under them, asked again for every draw, drawn as page_body draws them and
     read with `c`'s keys until Esc, the key line saying what the arrows `move` (terminal.keys).
     It comes up as `c` does as it opens, its name writing itself out in the header
@@ -5997,9 +6022,9 @@ def config_page(name, page, move=True, ask=None):
     after the row a press flipped it on, or the arrow one stepped a value through, or the row
     whose act's word Enter did, saying and drawing nothing, blinks (blink); one gone back to
     from a list or a field is drawn as it is, blinking the field's row once drawn again where it
-    returned `New`, unless its act returns `Anew`, which draws it
-    anew on a fresh clock.  A page whose rows are all gone closes, returning what was last said
-    under them.
+    returned `New`; a row arriving alone comes up where it lands, by itself (`alone`,
+    `motion.fading`), any other row change landing at once.  A page whose rows are all gone closes,
+    returning what was last said under them.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
     flipping it; a step, ("step", near, take), ← and → calling `take(near(-1))` and
@@ -6080,18 +6105,28 @@ def config_page(name, page, move=True, ask=None):
     if ask and answered():
         return True
     while True:
-        was = who(rows)[here[1]] if rows else None
+        prev = who(rows)
+        was = prev[here[1]] if rows else None
         rows, note = page()
         if not rows:                  # every row gone, as a stand-in's page's may go
             return said
+        # The owner, 1 Dec 2026: "right now the option exist ont he limits page to not have any of
+        # the limits selcted, thent he page is just empty. I want always one to be selected."
+        # The lines under the rows are the lit row's, so a page whose rows carry any keeps one lit.
+        terminal.keep_lit(any(len(row) > 4 and row[4] for row in rows))
+        now = who(rows)
         if not opened:                # a pick removed the last row: the highlight on the new last
-            here = ("row", next((number for number, row in enumerate(who(rows)) if row == was),
+            here = ("row", next((number for number, row in enumerate(now) if row == was),
                                  min(here[1], len(rows) - 1)))
+        if prev and now != prev:      # a row arriving alone comes up by itself; any other change
+            clock.forget()            # lands at once, what was still moving at rest
+            if came := alone(prev, now):
+                clock.touch(("came", came))
         drawn = [(("row", number), shown(label),
                   stepping(value, act[1]) if kind(act) == "step" and here == ("row", number)
                   and not terminal.away() else value)
                  for number, (label, value, act, *_) in enumerate(rows)]
-        # the pointed row's own note and lines, none while the pointer is off every row
+        # the pointed row's own note and lines, while a row is lit
         note, under = ((*rows[here[1]][3:], ())[:2] if len(rows[here[1]]) > 3
                        and not terminal.away() else (note, ()))
         if opened:
@@ -6120,17 +6155,23 @@ def config_page(name, page, move=True, ask=None):
         places.update((len(body) + number, (here[:2], [(1, terminal.layout_width(), None)]))
                       for number in range(len(under)))
         body, pointed = [*body, *under], here[1]
+        moves += [(line, ("came", now[row[1]]), None, motion.fading(body[line]))
+                  for line, (row, _) in places.items() if len(row) == 2]
         space, enter = does(here)
         keys = terminal.keys("esc back", space=space, enter=enter or asked, move=move)
         # the room the key line left as the keys last had the highlight: one the pointer moves,
         # its key line wrapping onto the frame's spare line, moves no row under the pointer
         sized = keys if terminal.pointer() is None and not terminal.away() else sized
         below = note_lines("\n".join(filter(None, (said, note))))
-        flashing, flash = (here if flash is not None and not opened and who(rows)[here[1]] == flash
+        flashing, flash = (here if flash is not None and not opened and now[here[1]] == flash
                            else None), None
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below, room_keys=sized,
                                         flash=flashing)
+        # a row arriving off the page is not kept to come up late on a later draw (a resize)
+        if clock.up is not None:
+            clock.touched = {key: since for key, since in clock.touched.items()
+                             if key[0] != "came" or since < math.inf}
         # the pointer on a row off-list, unless it clicked it, which closes an open list
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
@@ -6188,8 +6229,10 @@ def config_page(name, page, move=True, ask=None):
             keys = terminal.keys("esc back", enter="save", move=False)
 
             def draw(lines):          # the page of matrix_key's height that holds the lines
+                nonlocal rows, here   # rows drawn behind the field are already up at rest
                 rows, note = page()
                 at = who(rows).index(field_row)
+                here = ("row", at)
                 body, places = page_body([(("row", number), shown(label), value)
                                           for number, (label, value, *_) in enumerate(rows)])
                 # under the row's last line, a value that wrapped included
@@ -6200,9 +6243,7 @@ def config_page(name, page, move=True, ask=None):
                 return 3 + end - first
             worded, up = isinstance(rows[at][2], tuple), terminal.on_screen()
             said = (rows[at][2][0] if worded else rows[at][2])(draw)
-            if isinstance(said, Anew):
-                clock = motion.Clock(page=True)
-            elif isinstance(said, New):
+            if isinstance(said, New):
                 flash = field_row
             said = said or ""
             # an act of a word that said and drew nothing did it: every such act draws or
@@ -6798,9 +6839,7 @@ def config_machines(cfg):
     that row alone, else nothing.
     Last, `+ add a machine` takes an ssh address, or with none typed finds those that ran the
     line making a new machine one it adds (machines.join_line, under its field; machines.found),
-    and writes each to config.toml once it answers (machines.add), else says why not; a save
-    that held brings the page up anew (Anew) over one machine, and draws it as it is over several,
-    as a list lands a batch (`alone`)."""
+    and writes each to config.toml once it answers (machines.add), else says why not."""
     on, off = ("●", "○") if terminal.utf8() else ("*", ".")
 
     def add_field(draw):
@@ -6831,7 +6870,7 @@ def config_machines(cfg):
             return why
         before = copy.deepcopy(cfg)
         cfg.setdefault("machines", {}).update({name: {} for name in names})
-        return _saved(cfg, cfg, before) or (Anew() if len(names) == 1 else "")
+        return _saved(cfg, cfg, before)
 
     def runs_row(where, held, *said, on_save=None):
         """`runs at once` (the owner, 25 Nov 2026: "one number per machine"), `max_runs` in the
@@ -7706,7 +7745,7 @@ def show_features(checkout, dry_run=False):
     of landing: the first rows on a screen opened before them coming up where they land, as a
     page's rows do (`motion.fading`), under the header and rule as they stand; then one feature
     gone alone fading out where it stood (`fade_out`) before the list without it is drawn as it
-    is, one arriving alone bringing the screen up anew on a fresh clock (motion.Clock), and any
+    is, one arriving alone coming up where it lands by itself, the rule still meanwhile, and any
     other change drawn as it is at once (`alone`).
     ↑/↓ move between features and ←/→ between `you` and `everyone`; Space or a click flips a
     mark by calling the project's `set` at once, off the drawing thread, the rule gliding the
@@ -7762,11 +7801,11 @@ def show_features(checkout, dry_run=False):
                     fade_out(clock, sorted(at for at, (what, *_) in placed.items()
                                            if what == ("feature", gone[0])))
                     began = fetched()
-                if alone(drawn, states):
-                    seen, touched, clock = clock.seen, clock.touched, motion.Clock(page=True)
-                    clock.seen, clock.touched = seen, touched
-                else:   # drawn as it now is: what was still moving, page and highlight, at rest
-                    clock.forget()
+                # drawn as it now is: what was still moving, page and highlight, at rest, but for
+                # one feature arriving alone, which comes up where it lands
+                clock.forget()
+                if came := alone(drawn, states):
+                    clock.touch(("came", came[0]))
             drawn = states
         here = here if here in rows else rows[0] if rows else None
         moves = []
@@ -7774,6 +7813,21 @@ def show_features(checkout, dry_run=False):
                                       moves) if features else ([], {}))
         if drawn == first:
             moves += [(n, ("rows",), None, motion.fading(line)) for n, line in enumerate(body)]
+        # a feature arriving alone comes up by itself: a `set` still asked glides the rule
+        # (motion.fetching, WAIT after it is asked) only once that row is up, from the frame
+        # first showing it, which one off the page never has
+        up = max((since + motion.FADE for (what, *_), since in clock.touched.items()
+                  if what == "came" and since < math.inf), default=-math.inf)
+        glides = None if began is None else max(began, up - motion.WAIT)
+
+        def comes_up(line):
+            def start(clock, row, since, before):
+                motion.fading(line)(clock, row, since, before)
+                if glides is not None:
+                    motion.fetching(clock, max(glides, since + motion.FADE - motion.WAIT))
+            return start
+        moves += [(n, ("came", what[1]), None, comes_up(body[n]))
+                  for n, (what, _) in places.items()]
         # under the rows, not after them: scrolled to the last feature, a stale list still says
         # so; each one line whatever it says, so the rows stay where a click is read against them
         said = [terminal.cut(line, terminal.layout_width() - 2) for line in (
@@ -7788,7 +7842,7 @@ def show_features(checkout, dry_run=False):
         keys = (full if here and feature_switchable(features, here[1], column)
                 else terminal.keys("esc back", space=None, enter=None))
         act, here, clicked, top = matrix_key(checkout.name, body, places, rows, here, top,
-                                             "\n".join(said), keys, STIR, began=began,
+                                             "\n".join(said), keys, STIR, began=glides,
                                              going=lambda: fetched() == began,
                                              clock=clock, moves=moves, placed=placed,
                                              room_keys=full)
@@ -8158,8 +8212,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     and (stuck or updated or (updated is False and update.outdated()))):
                 if stuck:
                     tidy_log(live.say)(stuck)
-                handing = {**(warm.hand_on(last, CODE) if last[1] else {}), **terminal.hand_on(),
-                           **live.hand_on()}
+                handing = {**(warm.hand_on(last, CODE) if last[1] else {}), **warm.hand_popup(),
+                           **terminal.hand_on(), **live.hand_on()}
                 live.close()
                 keyboard.give(held=True)
                 sys.stdout.flush()
@@ -8516,6 +8570,7 @@ def main(argv):
     standby follows its home by its passes).  Twice, a client goes no further, so two records
     naming each other never chain ssh sessions.
     """
+    warm.claim_release()
     if command_help.show("attach", argv):
         return 0
     flags = dict.fromkeys(("--client", "--overlay", "--dry-run"), 0)
@@ -8569,5 +8624,6 @@ def main(argv):
         # whole, and the menu's threads are daemons, which no exit waits for.
         sys.stdout.flush()
         sys.stderr.flush()
+        warm.finish(code)
         os._exit(code)
     return code

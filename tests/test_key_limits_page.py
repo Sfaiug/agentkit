@@ -200,13 +200,6 @@ class LimitsPage(unittest.TestCase):
                           row(NAMES[2], "off default 50"), row(NAMES[3], "2")])
         self.assertEqual(akconfig.read(self.home)["orchestrator_lines"], 0)
 
-    def test_the_pointer_off_every_row_takes_its_lines_away(self):
-        term = self.c()
-        self.limits(term)
-        term.wait(lambda screen: SAYS["review_rounds"][0] in flat(screen))
-        term.type("\x1b[<35;8;1M")      # onto the header: the highlight goes out, and its lines
-        term.wait(lambda screen: SAYS["review_rounds"][0] not in flat(screen))
-
     def test_on_a_narrow_terminal_each_value_folds_under_its_name_never_cut(self):
         # a name too wide for the line wraps at its words, and even a value one cell wide
         # folds: the widest name leaves no room beside any

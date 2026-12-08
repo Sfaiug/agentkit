@@ -33,6 +33,10 @@ class Exhausted(Exception):
 class QuotaDry(Exhausted):
     """Out of budget on every eligible provider: wait for a window, then resume."""
 
+    def __init__(self, message, back_round=None):
+        super().__init__(message)
+        self.back_round = back_round
+
 
 class Dead(Exception):
     """The executor outlived its retries: not a FAIL, because nothing was ever judged.

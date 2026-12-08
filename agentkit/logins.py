@@ -133,7 +133,7 @@ def renewed(cfg, provider, account, now=None):
         answer = asker and _ask(asker, account)
         if answer:
             kept = read()
-            kept[provider] = {**(kept.get(provider) or {}), account: {
+            kept[provider] = {**_accounts(kept, provider), account: {
                 **_kept(kept, provider, account), **answer,
                 "checked_at": time.time() if now is None else now}}
             config._write_json(path(), kept)
@@ -147,9 +147,15 @@ def whose(provider, account=None):
     return login.get("email"), login.get("plan")
 
 
+def _accounts(logins, provider):
+    """What `logins`, one of `read`'s, keeps for `provider`: {} for none or nothing usable."""
+    accounts = logins.get(provider)
+    return accounts if isinstance(accounts, dict) else {}
+
+
 def _kept(logins, provider, account):
     """What `logins`, one of `read`'s, keeps for that account: {} for none or nothing usable."""
-    last = (logins.get(provider) or {}).get(account)
+    last = _accounts(logins, provider).get(account)
     return last if isinstance(last, dict) else {}
 
 
