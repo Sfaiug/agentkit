@@ -92,8 +92,9 @@ class RelaunchedPromptReady(Sandbox):
 
     def test_stalled_capture_is_bounded_by_remaining_warmup(self):
         self.stall, looks = True, []
-        at = self.clock.now - (watch.INBOX_WARMUP - 1)
+        at = self.clock.now
         self.mark_moved(at)
+        self.clock.now += watch.INBOX_WARMUP - 1
         with patch.object(watch, "look_at", side_effect=lambda *a, **k: (
                 looks.append(self.clock.now) or ("codex", {"state": "asking"}))):
             watch.continue_turns(self.cfg, lambda _line: None, accounts=True)

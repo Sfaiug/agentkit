@@ -814,11 +814,13 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
     Where its harness took the line as its first prompt (`orch.takes_line`, or `launched`
     when given) the mark only waits for that prompt; elsewhere the tick types it once the
     screen has read at its prompt with an empty composer for half a second (`INBOX_WARMUP`
-    at most).  With `tick`, ask for the seat and start a tick where the tick must type it.
+    at most from when this mark was written, `back`).  With `tick`, ask for the seat and start
+    a tick where the tick must type it.
     """
     took = orch.takes_line(harness) if launched is None else bool(launched)
     name = config.resolve_session(name)
-    seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "name": name, "line": line,
+    seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "back": time.time(),
+                              "name": name, "line": line,
                               **({"launched": True} if took else {}),
                               **({"account": True} if account else {})})
     if tick and not took:
@@ -936,7 +938,20 @@ def continue_turns(cfg, log, accounts=False, names=None):
                     _TICK_TRIED is not None and _TICK_TRIED.add(mark_key(updated))
                     continue
         elif session and not session.get("exited"):
-            wait = at + INBOX_WARMUP - time.time()
+            # Count the wait from `back`, when the relaunch was back and the mark written, not
+            # from `at` before it: where a relaunch takes most of INBOX_WARMUP, nothing of the
+            # wait is left for the prompt to draw.  Measured 8 Dec 2026 on installed ak 0040a9dfb
+            # with a real 2.4.6 harness in a sealed box, a seat on an added subscription
+            # restarted on another model with its turn cut off (4 runs): the adapter's login
+            # check ran 5.7 to 8.0 s before the relaunch, which came 6.5 to 9.5 s after the
+            # Restart; the tick began within 0.3 s of it and its wait ended at 10.0 to 10.2 s,
+            # before the prompt was first drawn at 10.9, 13.9 and 13.4 s in three runs, leaving
+            # the line to cron's next tick.  Counted from `back`, the tick typed the line in
+            # 4 of 4 runs, 0.3 to 0.6 s after the prompt was drawn, with 4.7 to 6.1 s left.
+            # The owner, 19 Nov 2026: "This should happen as fast as possible."; of every harness,
+            # 26 Nov 2026: "All should work the same way with ak."
+            back = _stamp(mark.get("back"))
+            wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
             if wait > 0:
                 _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
             harness, found = look_at(session, cfg=cfg)
