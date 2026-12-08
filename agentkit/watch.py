@@ -6770,11 +6770,11 @@ def usage_waits(cfg, state, log):
 
 def continue_with(cfg, name, waiting, log):
     """Move that seat in place (`orch.switch_in_place`), `waiting` out of usage, to the first
-    orchestrator its record continues with, off one of those its main first, and, `waiting`
-    None, from one of those back to the
-    model a move off left (`back_to`) where the reading of its login holds meters: one that is
-    not the one it runs, is offered and on, is of that one's provider and is not spent on the
-    login the seat is on (`spent_on`); one its harness takes only by a restart is passed over.
+    orchestrator its record continues with, off one of those to the model a move off left
+    (`back_to`) first, and, `waiting` None, from one of those back to that one where the reading
+    of its login holds meters: one that is not the one it runs, is offered and on, is of that
+    one's provider and is not spent on the login the seat is on (`spent_on`); one its harness
+    takes only by a restart is passed over.
     Its record keeps the model it left (`back_to`) where it holds none, through a move back, so
     one its harness refused, its record put back (`follow_model`), is made again; and when it
     moved (`auto_moved_at`): a seat moved less than DRY_FOR ago is not moved, so a refused move
