@@ -995,8 +995,6 @@ def keep_lit(on=True):
     _KEEP = bool(on)
     if _KEEP:
         _AWAY = False
-    elif _POINTER is not None:
-        _AWAY = _off(_POINTED)
 
 
 def asked_again():

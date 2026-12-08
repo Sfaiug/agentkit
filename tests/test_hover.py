@@ -599,6 +599,27 @@ class Screens(Sandbox):
         run(screen, f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode(), ESC)
         self.assertEqual([args for args, _ in opened.call_args_list], [({}, seats[0], False)])
 
+    def test_a_key_line_click_on_config_page_keeps_its_row_highlighted(self):
+        value = ["one"]
+
+        def flip():
+            value[0] = "two" if value[0] == "one" else "one"
+
+        def screen():
+            menu.config_page("money", lambda: (
+                [("Currency", value[0], ("mark", flip)),
+                 ("Model", "alpha", (lambda: [("alpha", lambda: "", True)], False))], ""))
+
+        with patch.object(menu, "blink"):
+            col, row = at(run(screen, ESC)[1][0], "␣ mark")
+            screens = run(screen, f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode(), ESC)[1]
+            self.assertEqual(value, ["two"])
+            self.assertEqual(highlighted(screens[-1]), ["› Currency  two"])
+            col, row = at(run(screen, b"j", ESC)[1][-1], "⏎ open")
+            screens = run(screen, b"j", f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode(),
+                          ESC, ESC)[1]
+            self.assertEqual(highlighted(screens[-2]), ["›   alpha"])
+
     def test_a_question_typed_on_a_screen_lights_its_key_line(self):
         def typed():
             terminal.frame("new session", [], "esc back")
