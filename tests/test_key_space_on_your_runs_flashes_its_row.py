@@ -26,7 +26,7 @@ from test_key_one_highlight import click
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_screen import AT_100
 
-RUNS = (("c", "r your runs"), ("r", "p models"))       # `r your runs` from the start screen
+RUNS = ((("c",), "Your runs"), ((*["Down"] * 20, "Enter"), "p models"))   # `Your runs` on `c`
 
 
 def banded(text):
@@ -81,7 +81,10 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
-        for key, taken in (*RUNS, *self.keys):
+        for keys, taken in RUNS:
+            term.keys(*keys)
+            term.wait(taken)
+        for key, taken in self.keys:
             term.keys(key)
             term.wait(taken) if isinstance(taken, str) else self.shows(taken, term)
         return term
