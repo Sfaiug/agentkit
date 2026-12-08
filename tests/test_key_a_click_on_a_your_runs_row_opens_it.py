@@ -69,6 +69,7 @@ class AClickOnAYourRunsRowOpensIt(unittest.TestCase):
         unmarked = "□" + bolt[1:]
         term.wait(lambda _: (got := read(term.screen(colours=True)))[1] == [unmarked]
                   and last_line(got[0]) == KEYS)
+        self.assertEqual((home.path / ".agentkit/config.toml").read_bytes(), written)
         # clicking the mark again marks Bolt as the page opened with it
         after, _ = read(term.screen(colours=True))
         term.type(click(1, after.index(unmarked) + 1))

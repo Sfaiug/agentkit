@@ -3785,8 +3785,7 @@ def _your_runs(cfg, session, selected, held):
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
-        together = any(set(marked[role]) != set(opened[role]) for role in own.ROLES)
-        return own.lines(mine, cfg, terminal.layout_width(), paid, at, together)
+        return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened)
 
     def team(kept=None):
         """The tables of the page's marks, row `kept` (by_role's) among them, and the rows the

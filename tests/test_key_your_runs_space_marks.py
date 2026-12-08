@@ -1,9 +1,11 @@
 """On `config · your runs · new seats` Space on a row flips the page's own mark of it, at the
-row's own effort: an orchestrator's row takes the one orchestrator mark, a builder's or
-reviewer's is marked or unmarked, any row, a model config.toml no longer holds too, and the page
-then counts for the team so marked, its first line saying `Marked together`, the highlight on
-the row it was on, though the rows above it go; config.toml stays byte for byte as it was.  The
-key line reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a
+row's own effort: an orchestrator's row takes the one orchestrator mark, Space on the one drawn
+in use changing nothing, a builder's or reviewer's is marked or unmarked, any row, a model
+config.toml no longer holds too, and the page then counts for the team so marked, its first line
+saying `Marked together`, the highlight on the row it was on, though the rows above it go;
+config.toml stays byte for byte as it was.  A model config.toml holds at no effort opens
+counted but unmarked, as `ak models` draws it, and Space marks it, the team counted as it was.
+The key line reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a
 terminal in every colour over tests/test_key_models_own_tables.py's history, with a dead proxy,
 the highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -12,20 +14,39 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, NOTE_100, NOVA, TEAMS, home_of
+from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, TEAMS, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, last_line
+
+# nova's rows: at high, then where no effort was recorded, each marked or not
+HIGH, UNRECORDED = AT_100[3][1:], AT_100[4][1:]
+
+
+def unrecorded(team, orchestrators):
+    """The page counting nova where no effort was recorded beside bolt and crux, those 20 tasks,
+    5 live, its first line starting `team`, the orchestrators' rows `orchestrators`."""
+    return [f"{team}: 5 of 20 tasks went live, 11.0 h per task live, 4.0 h of it waiting", "",
+            AT_100[2], *orchestrators, "",
+            f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews    time  usage",
+            f"■ Bolt 3 max{' ' * 16}20        25%                15%      2.6  11.0 h      -", "",
+            f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms    time  usage",
+            f"■ Crux 2[ medium{' ' * 12}20        25%     3.2            0%  11.0 h      -",
+            "", *NOTE_100]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsSpaceMarks(unittest.TestCase):
     def setUp(self):
-        """`r your runs` on `c` over TEAMS, on 100 by 30 cells, the highlight on its first row."""
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
         self.config = self.home.path / ".agentkit/config.toml"
+
+    def open(self, body=AT_100):
+        """`r your runs` on `c`, on 100 by 30 cells, showing `body`, the highlight on its first
+        row: the screen's lines `shown`, and config.toml's bytes `written`, as they then are."""
         self.written = self.config.read_bytes()
         self.term = Terminal(self.home, size=(100, 30), env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
@@ -34,12 +55,14 @@ class YourRunsSpaceMarks(unittest.TestCase):
         self.term.keys("c")
         self.term.wait("r your runs")
         self.term.keys("r")
-        self.assertEqual(last_line(rested(self.term, AT_100[3:4], AT_100)), KEYS)
+        self.shown = rested(self.term, body[3:4], body)
+        self.assertEqual(last_line(self.shown), KEYS)
 
     def tearDown(self):
         self.assertEqual(self.config.read_bytes(), self.written)
 
     def test_the_only_builder_unmarked_leaves_a_team_with_none(self):
+        self.open()
         rested(self.term, AT_100[7:8], AT_100, "Down", "Down")
         # no task had no builder; bolt's and gale's rows count the teams beside nova and crux
         bolt = "□" + AT_100[7][1:]
@@ -51,6 +74,7 @@ class YourRunsSpaceMarks(unittest.TestCase):
             "", *NOTE_100], "Space")
 
     def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
+        self.open()
         rested(self.term, AT_100[8:9], AT_100, *["Down"] * 3)
         # gale's 19 tasks at high, 10 live, join the team's beside bolt's
         gale = "■" + AT_100[8][1:]
@@ -63,17 +87,29 @@ class YourRunsSpaceMarks(unittest.TestCase):
             AT_100[12], "", *NOTE_100], "Space")
 
     def test_an_orchestrators_row_of_no_effort_recorded_takes_the_mark(self):
-        # nova where no effort was recorded: those 20 tasks alone, 5 live, beside bolt and crux
-        nova = f"● {NOVA}          20        25%           -           -         -  11.0 h      -"
+        self.open()
         rested(self.term, AT_100[4:5], AT_100, "Down")
-        rested(self.term, [nova], [
-            "Marked together: 5 of 20 tasks went live, 11.0 h per task live, 4.0 h of it waiting",
-            "", AT_100[2], nova, "○" + AT_100[3][1:], "",
-            f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews    time  usage",
-            f"■ Bolt 3 max{' ' * 16}20        25%                15%      2.6  11.0 h      -", "",
-            f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms    time  usage",
-            f"■ Crux 2[ medium{' ' * 12}20        25%     3.2            0%  11.0 h      -",
-            "", *NOTE_100], "Space")
+        rested(self.term, ["●" + UNRECORDED], unrecorded(
+            "Marked together", ["●" + UNRECORDED, "○" + HIGH]), "Space")
+
+    def test_space_on_the_orchestrator_in_use_changes_nothing(self):
+        self.open()
+        self.term.keys("Space")
+        # the pointer onto the row under it moves the highlight there: once it is there, Space
+        # was read
+        self.term.type(f"\x1b[<35;1;{self.shown.index(AT_100[4]) + 1}M")
+        rested(self.term, AT_100[4:5], AT_100)
+
+    def test_a_model_held_at_no_effort_opens_unmarked_and_space_marks_it(self):
+        # nova at a blank effort: a run launched now records none, so the team counts nova's
+        # tasks of none recorded, its row drawn as `ak models` draws it, unmarked
+        akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""}},
+                       orchestrator="nova", workers=["bolt"], reviewers=["crux"])
+        opened = unrecorded("Your team now", ["○" + HIGH, "○" + UNRECORDED])
+        self.open(opened)
+        rested(self.term, opened[4:5], opened, "Down")
+        rested(self.term, ["●" + UNRECORDED], unrecorded(
+            "Marked together", ["●" + UNRECORDED, "○" + HIGH]), "Space")
 
 
 if __name__ == "__main__":

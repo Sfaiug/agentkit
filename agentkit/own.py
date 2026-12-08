@@ -127,15 +127,16 @@ def summed(found):
 
 def by_role(teams, now, seats, kept=None):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's `teams`, the team now
-    `now`, {role: [(name, effort or None)]} in the order held, and `seats`, `ledger.counted`'s
-    per-seat counts.  `team` sums the teams all three of whose roles are the team now's; a role's
-    rows {"name", "effort", "in_use", "tasks", "live", "first_pass", "reviews", "issues",
-    "disputed", "taken_back", "hours", "usage"} sum the teams their model at their effort (None
-    where not recorded) did that role in, each orchestrator row also carrying its `turns`,
-    `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live` from `seats`, each held
-    model with its row at its effort now, in use, and a row at each model and effort of
-    `kept`'s, {role: [a former `by_role`'s rows]}, so a page's row stays while it is open: those
-    in use first, in the order held, then most tasks, name and effort, None last."""
+    `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
+    (matrix.team_now), and `seats`, `ledger.counted`'s per-seat counts.  `team` sums the teams
+    all three of whose roles are the team now's; a role's rows {"name", "effort", "in_use",
+    "tasks", "live", "first_pass", "reviews", "issues", "disputed", "taken_back", "hours",
+    "usage"} sum the teams their model at their effort (None where not recorded) did that role
+    in, each orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`,
+    `outcomes` and `outcomes_live` from `seats`, each held model with its row at its effort now,
+    in use where drawn so, and a row at each model and effort of `kept`'s, {role: [a former
+    `by_role`'s rows]}, so a page's row stays while it is open: those in use first, in the order
+    held, then most tasks, name and effort, None last."""
     def ours(team, role):
         did = team[role]
         return any(did["name"] == name and recorded(did["effort"]) in (None, effort)
@@ -152,22 +153,24 @@ def by_role(teams, now, seats, kept=None):
                                                       if other != role):
                 did.setdefault((team[role]["name"], recorded(team[role]["effort"])),
                                []).append(team)
-        rows = {one: {"name": one[0], "effort": one[1], "in_use": one in now[role],
+        in_use = [held for held, drawn in now[role].items() if drawn]
+        rows = {one: {"name": one[0], "effort": one[1], "in_use": one in in_use,
                       **summed(found),
                       **(by_seat.get(one, NO_WORK) if role == "orchestrator" else {})}
                 for one, found in did.items()}
-        own[role] = [*(rows.pop(one) for one in now[role]), *sorted(rows.values(), key=lambda row: (
+        own[role] = [*(rows.pop(one) for one in in_use), *sorted(rows.values(), key=lambda row: (
             -row["tasks"], row["name"], row["effort"] is None, row["effort"] or ""))]
     return own
 
 
 def flip(now, role, row):
-    """The team `now` (by_role's) with `role`'s `row` (by_role's) at its own effort taking the
-    one orchestrator's mark, or a builder's or reviewer's marked or unmarked: a mark on
-    `config · your runs`."""
-    held, marked = (row["name"], row["effort"]), now[role]
-    return {**now, role: [held] if role == "orchestrator" else
-            [one for one in marked if one != held] if held in marked else [*marked, held]}
+    """The team `now` (by_role's) as a mark on `config · your runs` leaves it: `role`'s `row`
+    (by_role's) held at its own effort and drawn in use, the one orchestrator, or a builder or
+    reviewer drawn so already held no more."""
+    held, marks = (row["name"], row["effort"]), now[role]
+    return {**now, role: {held: True} if role == "orchestrator" else
+            {one: drawn for one, drawn in marks.items() if one != held} if marks.get(held)
+            else {**marks, held: True}}
 
 
 def by_pair(teams, role, row):
