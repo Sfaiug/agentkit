@@ -4,11 +4,11 @@ in use changing nothing, a builder's or reviewer's is marked or unmarked, any ro
 config.toml no longer holds too, and the page then counts for the team so marked, its first line
 saying `Marked together`, the highlight on the row it was on, though the rows above it go;
 config.toml stays byte for byte as it was.  A model config.toml holds at no effort opens
-counted but unmarked, as `ak models` draws it; Space marks it, and once the marks are not those
-the page opened with only those drawn count, the team now again once they are.  The key line
-reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a terminal in
-every colour over tests/test_key_models_own_tables.py's history, with a dead proxy, the
-highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
+counted but unmarked, as `ak models` draws it; Space marks it, and once its role's marks are not
+those the page opened with only those drawn count, the team now's again once they are.  The key
+line reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a
+terminal in every colour over tests/test_key_models_own_tables.py's history, with a dead proxy,
+the highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
 from pathlib import Path
@@ -118,25 +118,29 @@ class YourRunsSpaceMarks(Opened):
             "Marked together", ["●" + UNRECORDED, "○" + HIGH]), "Space")
 
 
-class ABuilderHeldAtNoEffort(Opened):
-    # a task built by bolt at no effort recorded, and one by gale at high
-    teams = [("bolt", 1, 1, {"executor_effort": None}),
-             ("gale", 1, 1, {"executor": "gale", "executor_effort": "high"})]
+class ModelsHeldAtNoEffort(Opened):
+    # a task built by bolt and one by gale at high, each orchestrated by nova, no effort
+    # recorded but gale's
+    teams = [("bolt", 1, 1, {"orchestrator_effort": None, "executor_effort": None}),
+             ("gale", 1, 1, {"orchestrator_effort": None, "executor": "gale",
+                             "executor_effort": "high"})]
 
-    def test_counts_unmarked_till_the_marks_change_and_again_once_they_are_back(self):
-        # bolt at a blank effort: a run launched now records none, so the team counts bolt's
-        # task of none recorded, its row drawn as `ak models` draws it, unmarked
-        akconfig.write(self.home, {**MODELS, "bolt": {**MODELS["bolt"], "exec_effort": ""}},
+    def test_a_role_counts_unmarked_ones_till_its_marks_change_and_again_once_back(self):
+        # nova and bolt at a blank effort: a run launched now records none, so the team counts
+        # their tasks of none recorded, their rows drawn as `ak models` draws them, unmarked
+        akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""},
+                                   "bolt": {**MODELS["bolt"], "exec_effort": ""}},
                        orchestrator="nova", workers=["bolt"], reviewers=["crux"])
-        bolt, gale = f"Bolt 3{' ' * 21}1", f"gale high{' ' * 18}1"
+        bolt, gale = f"Bolt 3{' ' * 16}1", f"gale high{' ' * 13}1"
 
         def body(team, builders):
-            return [f"{team}: 1 task", "", f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
-                    f"● {NOVA} high      1", "", f"BUILDER{' ' * 18}{HEADS['BUILDER']}",
-                    *builders, "", f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}",
-                    f"■ Crux 2[ medium{' ' * 13}1", "", *NOTE_100]
+            return [f"{team}: 1 task", "", f"ORCHESTRATOR{' ' * 8}{HEADS['ORCHESTRATOR']}",
+                    f"○ {NOVA}      1", "", f"BUILDER{' ' * 13}{HEADS['BUILDER']}",
+                    *builders, "", f"REVIEWER{' ' * 12}{HEADS['REVIEWER']}",
+                    f"■ Crux 2[ medium{' ' * 8}1", "", *NOTE_100]
         opened = body("Your team now", ["□ " + bolt, "□ " + gale])
         self.open(opened)
+        # bolt's task, nova still counted as it opened, unmarked, though its builders' are not
         rested(self.term, opened[6:7], opened, "Down")
         rested(self.term, ["■ " + bolt], body("Marked together", ["■ " + bolt, "□ " + gale]),
                "Space")

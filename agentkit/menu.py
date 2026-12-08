@@ -3756,8 +3756,8 @@ def your_runs_screen(cfg, session, selected, held):
     mark, on a row whose first line the drawn body holds flips the page's own mark of it
     (own.flip), any row, a model config.toml no longer holds too; the page then counts for the
     team so marked, the history read once, its first line naming them `Marked together` while
-    they are not those it opened with (while they are, it counts the team now, as it opened),
-    and the highlight stays on its row, kept though no task or use holds it.  Nothing is written: Esc forgets the page's marks.  Enter, or a click on a
+    they are not those it opened with (a role whose marks are those it opened with counting as
+    it opened), and the highlight stays on its row, kept though no task or use holds it.  Nothing is written: Esc forgets the page's marks.  Enter, or a click on a
     row (anywhere but its mark) or on `⏎ open`, opens its model's own page (`model_page`); `p`
     opens the company list; Esc goes back.
     Its config is held as `c` holds its own (holding), and what was held before is held again
@@ -3783,7 +3783,8 @@ def _your_runs(cfg, session, selected, held):
     # should not be linked."
     now = matrix.team_now(cfg, held_over(cfg, selected, held))
     # the page's marks are the rows drawn in use: a model held at no effort is not among them,
-    # though the team now, counted while they are those the page opened with, holds it
+    # though the team now holds it, so a role counts the team now's while its marks are those
+    # the page opened with
     opened = marked = {role: {one: True for one, drawn in team.items() if drawn}
                        for role, team in now.items()}
 
@@ -3794,7 +3795,9 @@ def _your_runs(cfg, session, selected, held):
     def team(kept=None):
         """The tables of the page's marks, row `kept` (by_role's) among them, and the rows the
         highlight moves through."""
-        mine = own.by_role(runs["teams"], now if marked == opened else marked, runs["seats"], kept)
+        counted = {role: now[role] if marked[role] == opened[role] else marked[role]
+                   for role in now}
+        mine = own.by_role(runs["teams"], counted, runs["seats"], kept)
         return mine, list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
 
     mine, rows = team()
