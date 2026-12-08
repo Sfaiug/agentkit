@@ -885,6 +885,7 @@ lend)
   # one, one with a NUL) is never the config.  Keys never leave jq and these pipes.
   [ $# -ge 1 ] || { echo "opencode.sh lend needs <home>" >&2; exit 2; }
   command -v jq >/dev/null || { echo "opencode.sh lend: jq is required" >&2; exit 2; }
+  set +a; unset dst_data creds saved copy
   home=$1 cfg=$CFG; [ -r "$cfg" ] || cfg=/dev/null
   if [ -n "$ACCOUNT" ]; then
     # Named `lend <home> own` ("All should work the same way with ak.", owner, 26 Nov 2026;
@@ -901,7 +902,6 @@ lend)
     # argv or a file ak writes; between one export (checked before writing) and import they stay in
     # an unexported shell variable, as the usual login's `lend` holds them.
     case "$home" in /*) ;; *) home="$PWD/$home" ;; esac
-    set +a; unset dst_data creds copy
     dst_data="$home/.local/share"
     plain_path "$dst_data" || { echo "opencode: lend target $home refused; its data folder must be a plain absolute path (no . or .. components, printable ASCII only)" >&2; exit 2; }
     [ ! -e "$dst_data/opencode" ] && [ ! -L "$dst_data/opencode" ] || { echo "opencode: $dst_data/opencode already exists; lend into a HOME holding no login" >&2; exit 2; }

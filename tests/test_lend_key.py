@@ -12,8 +12,11 @@ import itertools
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -91,11 +94,11 @@ class LendKey(unittest.TestCase):
         path.write_text(json.dumps(login, indent=2))
         return path, login
 
-    def lend(self, harness, account="", home=None, provider=""):
+    def lend(self, harness, account="", home=None, provider="", extra=None):
         """Lend into `home`, by default a fresh one that does not exist yet."""
         home = home or self.root / f"lent-{next(self.homes)}"
         env = {"HOME": str(self.home), "PATH": self.path, "AGENTKIT_ACCOUNT": account,
-               "AGENTKIT_PROVIDER": provider}
+               "AGENTKIT_PROVIDER": provider, **(extra or {})}
         proc = subprocess.run(["bash", str(REPO / f"adapters/{harness}.sh"), "lend", str(home)],
                               capture_output=True, text=True, env=env, timeout=60)
         self.assertFalse(self.ran.exists(), f"{harness} ran a harness program to lend")
@@ -223,6 +226,27 @@ class LendKey(unittest.TestCase):
                 self.assert_none(*self.lend("opencode"))
         self.docs.unlink()
         self.assert_none(*self.lend("opencode"))
+
+    def test_opencode_usual_lend_never_exports_credential_variables(self):
+        # Inherited exported names or allexport must not leak raw auth export or merged config
+        # into child environments (`jq`, `python3`).
+        wrap, seen = self.root / "wrap", self.root / "leaked"
+        wrap.mkdir()
+        real_jq = shutil.which("jq")
+        self.assertIsNotNone(real_jq)
+        for name, target in (("jq", real_jq), ("python3", sys.executable)):
+            shim = wrap / name
+            shim.write_text(
+                f'#!/bin/sh\nfor v in saved copy; do\n'
+                f'  printenv "$v" >/dev/null 2>&1 && printf "%s:%s\\n" {shlex.quote(name)} "$v" >>{shlex.quote(str(seen))}\n'
+                f'done\nexec {shlex.quote(target)} "$@"\n')
+            shim.chmod(0o755)
+        self.saved.write_text(json.dumps([saved("acme", "fixture-acme")]))
+        proc, home = self.lend("opencode", provider="acme", extra={
+            "PATH": f"{wrap}{os.pathsep}{self.path}", "SHELLOPTS": "allexport",
+            "saved": "inherited", "copy": "inherited"})
+        self.assert_lent("opencode", proc, home, {"provider": {"acme": {"options": {"apiKey": "fixture-acme"}}}})
+        self.assertFalse(seen.exists(), seen.read_text() if seen.exists() else "")
 
 
 if __name__ == "__main__":
