@@ -114,7 +114,8 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
         cut = [block for block in parts[-1:] if block and smoke]
         begun = [block for block in parts if block in asked]
         named = [test for block in Path(blocks.name).read_text().splitlines() + cut
-                 for test in asked_for(block, asked)] + ([SMOKE] if cut and SMOKE in asked else [])
+                 for test in asked_for(block, asked, Path(SMOKE))]
+        named += [SMOKE] if cut and SMOKE in asked else []
         failed = () if not smoke else (
             list(dict.fromkeys(named))
             or (begun if only is not None else smoke_share(Path(SMOKE))) or [SMOKE])
