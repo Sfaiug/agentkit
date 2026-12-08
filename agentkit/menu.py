@@ -3672,15 +3672,17 @@ def roles_saved(cfg, name, selected, change):
     roles` (_saving): nothing else the screen holds is written, so another window's save since
     stays.  `selected` then holds the record as the screen reads it (seat_read), its bar
     redrawn (handback.redress_seat); a refusal or a save that fails leaves all alone.  What to
-    say under the rows, "", or None where `change` refused unsaid."""
+    say under the rows, "", Unchanged where the record stood so already, as another window may
+    have made it meanwhile, or None where `change` refused unsaid."""
     seat = config.resolve_session(name)     # a screen open across a rename has the old name
-    note = ""
+    note, same = "", False
 
     def judged(record, now):
-        nonlocal note
+        nonlocal note, same
         changed, note = change(record, now)
         if note != "":
             raise config.Error(note)
+        same = changed == record
         return changed
     try:
         saved = _saving(lambda: config.change_session(seat, judged), f"saving {name}'s roles")
@@ -3692,7 +3694,7 @@ def roles_saved(cfg, name, selected, change):
         return f"session: {name} has no saved models"
     handback.redress_seat(seat)
     seat_read(cfg, seat, selected)
-    return ""
+    return Unchanged() if same else ""
 
 
 def marks_read(cfg, session, selected):
@@ -4397,10 +4399,12 @@ def _saving(work, doing):
     """What `work`, a save made on a page that stays up, answers: waited on as `doing`
     (_wait_job), drawn the moment it is past motion.WAIT, and before that no wait at all,
     nothing drawn and no key typed meanwhile let go, so a key typed after a mark acts on the
-    page as it always has."""
-    fetch = Fetch(work)
-    fetch.join(motion.WAIT)
-    return _wait_job(fetch, "saving", doing, after=0) if fetch.is_alive() else fetch.answer()
+    page as it always has.  A wait drawn hands the page back as the press found it
+    (terminal.put_back): what the press changed flashes there as after a save had at once."""
+    with terminal.put_back():
+        fetch = Fetch(work)
+        fetch.join(motion.WAIT)
+        return _wait_job(fetch, "saving", doing, after=0) if fetch.is_alive() else fetch.answer()
 
 
 def apply_held(cfg, seat, held, ask, providers=None):
@@ -4906,14 +4910,13 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                 # continue with the following model/s".  Shown two designs, they picked their own
                 # key with no mode: Space marks main as today, `w` marks continue with.
                 screen, mark = terminal.on_screen(), column % 3     # `w` on an effort: its role's
-                same = act == "space" and same_orchestrator(as_drawn, selected, here[1], mark)
                 note = (continue_mark(cfg, session, selected, here[1], mark, providers)
                         if act == "w" else
                         flip_mark(cfg, session, selected, held, here[1], mark, providers, ask,
                                   born))
                 if note != "":      # refused, said or (None) not: the mark shakes
                     clock.touch(("mark", here[1], mark))
-                elif not same and terminal.on_screen() == screen:
+                elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
                     blink(held_cells(places, here, mark))
             elif act == "space" or isinstance(act, int):     # a role's effort
                 # a click on one of its cells takes that level, and one on its word, or the blank
@@ -7062,9 +7065,14 @@ def for_selected(cfg, scope):
             else (NEW_SEATS, copy.deepcopy(cfg["defaults"]), ""))
 
 
+class Unchanged(str):
+    """A press's return where it changed nothing, saying nothing as one that did: it blinks
+    nothing (the owner, 28 Nov 2026: "A press that changes nothing blinks nothing")."""
+
+
 def same_orchestrator(drawn, selected, model, column):
     """Whether `model`'s mark `column` is already the orchestrator as drawn or in use now, so a
-    press on it does nothing (flip_mark, config_matrix)."""
+    press on it does nothing (flip_mark)."""
     return not column and model in (drawn["orchestrator"], selected["orchestrator"])
 
 
@@ -7075,13 +7083,14 @@ def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=
     does, asking on `ask` (apply_held), what that could not do refusing it, and flips the marks
     as drawn (held_over): a model they use is taken out, one they do not put in, either left as
     it is if so already; on the orchestrator they draw, or the one in use now, it does nothing
-    and says nothing (same_orchestrator).  What to say under the rows, or ""."""
+    and says nothing (same_orchestrator).  What to say under the rows, "", or Unchanged where
+    it changed nothing."""
     # A mark is made at once and never held for the close: holding one failed review four times
     # over a config, login or record changing under the page, and the owner, 21 Nov 2026, asked
     # whether to drop it: "Keep marks instant".
     drawn = held_over(cfg, selected, held)
     if same_orchestrator(drawn, selected, model, column):
-        return ""
+        return Unchanged()
     if held and (note := apply_held(cfg, (session, selected), held, ask, providers)):
         return note
     if session:
