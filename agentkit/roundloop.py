@@ -735,8 +735,10 @@ def follow_target(lp):
 
 
 def rebase_for_review(lp):
-    """Meet target changes to this branch's files before the round checks and reviews it."""
-    if not lp.upstream:
+    """Meet target changes to this branch's files before the round checks and reviews it: a
+    round whose review parked (`review`) met them before, and one since would hand its builder a
+    conflict."""
+    if not lp.upstream or (lp.state.get("review_pending") or {}).get("parked"):
         return
     if gitcall.fetch(lp.wt, "origin", lp.upstream.removeprefix("origin/"))[0]:
         lp.log(f"WARN cannot fetch {lp.upstream}: the review meets it as last fetched")
@@ -1212,7 +1214,8 @@ def execute(lp, role, text, name):
         return worker_result(lp, summary, out)
 
 
-def review(lp, summary, ok, dw_log, preface="", record=True):
+def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
+    """`park`: no reviewer began this review, so it may wait for its reviewers' marks."""
     action = (lambda: fails_on_base(lp)) if ok and needs_base_proof(lp) else None
     # settled each time a round would go to review, from every file the change touches then: a
     # task's change touching only paths its target marks checks-only lands once its checks pass
@@ -1240,16 +1243,13 @@ def review(lp, summary, ok, dw_log, preface="", record=True):
         lp.save()
         return verdict
     back = (lp.state.get("continued") or {}).get("reviewers")
-    if (record and back and lp.state.get("back_round") != lp.rnd
-            and "since" not in (lp.state.get("review_pending") or {})
-            and continuation(lp) != "reviewer"):
+    if park and record and back and lp.state.get("back_round") != lp.rnd:
         # The owner, 3 Dec 2026: "when the main model comes back, then the system should switch
-        # automatically back from the fallback model".  A review no reviewer began parks as a run
-        # whose reviewer ran dry, for the tick's pass over parked runs to pick its reviewers, once
-        # a round (`back_round`, in the park's own write), pending with the round's checks.
-        pending = lp.state.setdefault("review_pending", {"round": lp.rnd, "summary": summary,
-                                                         "reason": preface})
-        pending["checked"] = [ok, getattr(lp, "validation", {})]
+        # automatically back from the fallback model".  Parked as a run whose reviewer ran dry,
+        # for the tick's pass over parked runs to pick its reviewers, once a round (`back_round`,
+        # in the park's own write), its review pending (`rebase_for_review` reads `parked`).
+        lp.state.setdefault("review_pending", {"round": lp.rnd, "summary": summary,
+                                               "reason": preface})["parked"] = True
         lp.save()
         raise turns.QuotaDry(f"reviewers wait to go back to {', '.join(back)}", back_round=lp.rnd)
     with beside_review.check("base-proof", action) as start_check:
@@ -1843,11 +1843,6 @@ def resume_review(lp, verified=None):
         raise turns.Exhausted(reason)
     lp.rnd = pending["round"]
     lp.round_dir.mkdir(parents=True, exist_ok=True)
-    if verified is None and "checked" in pending:
-        # parked before its review: judged on the round's checks, never rebased onto a target
-        # that moved since, whose conflict would run its builder again
-        ok, lp.validation = pending["checked"]
-        verified = ok, (lp.round_dir / "donewhen.log").read_text(errors="replace")
     if verified is None:
         ok, dw_log = verify_work(lp)
     else:
@@ -1862,6 +1857,7 @@ def resume_review(lp, verified=None):
     first_review_ceiling(lp)
     return review(lp, pending["summary"], ok, dw_log,
                   pending.get("reason", "Resume the unfinished review."),
+                  park="since" not in pending,
                   **({"record": False} if pending.get("record") is False else {}))
 
 
@@ -1982,7 +1978,8 @@ def rounds(lp):
                 lp.log(f"done-when after fix: {'all passed' if ok else 'still FAILING'}")
         same_failure(lp, ok, dw_log)
         first_review_ceiling(lp)
-        if review(lp, summary, ok, dw_log, "Re-review after fixes." if lp.rnd > 1 else "") == "PASS":
+        if review(lp, summary, ok, dw_log, "Re-review after fixes." if lp.rnd > 1 else "",
+                  park=cut != "reviewer") == "PASS":
             return
 
 

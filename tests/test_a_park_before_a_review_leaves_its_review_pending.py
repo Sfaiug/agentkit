@@ -1,9 +1,9 @@
-"""A run parked before a review for its reviewers (`roundloop.review`) leaves that review pending
-with the round's checks, so no stop there needs a builder again and its resume is reviewed on them,
-never checked or rebased again; one not parked leaves nothing pending, so a stop before its review
-resumes in its round, fixer and all.  A pending review no reviewer began parks as it resumes; a
-change its target marks checks-only, decided once, a round its fix park took and a review already
-open never park."""
+"""A run parked before a review for its reviewers (`roundloop.review`) leaves that review pending,
+so no stop there needs a builder again, and its resume checks the round again but meets no target
+moved since; one not parked leaves nothing pending, so a stop before its review resumes in its
+round, fixer and all.  A pending review no reviewer began parks as it resumes; a change its target
+marks checks-only, decided once, a round its fix park took and a review already open, checked
+again, never park."""
 
 import sys
 from pathlib import Path
@@ -27,8 +27,9 @@ class ParkBeforeAReview(Sandbox):
                              round_dir=self.root / "round-1", context="", executor="beta-one",
                              save=lambda: saved.append(dict(lp.state)), log=lambda line: None)
         with patch.multiple(roundloop, execute=lambda *_: "built", _review=review,
-                            verify_work=lambda lp: checked.append(lp.rnd) or (True, ""),
-                            settled_gate=lambda lp: (True, ""), needs_base_proof=lambda lp: False,
+                            verify_work=lambda lp: lp.state.update(step="done-when")
+                            or checked.append(lp.rnd) or (True, ""),
+                            settled_gate=lambda lp: None, needs_base_proof=lambda lp: False,
                             first_review_ceiling=lambda *_, **_kw: None), \
                 patch.multiple(transitions, round_allowed=lambda lp: lp.rnd < 1,
                                allowed_rounds=lambda lp: 1):
@@ -51,12 +52,12 @@ class ParkBeforeAReview(Sandbox):
         self.assertEqual(saved[-1]["review_pending"]["round"], 1)
         self.assertFalse(staffing.resume_needs_executor(saved[-1]))
 
-    def test_its_resume_is_reviewed_on_the_checks_it_parked_with(self):
+    def test_its_resume_checks_the_round_again_but_meets_no_target_moved_since(self):
         saved = self.rounds()[2]
-        (self.root / "round-1" / "donewhen.log").write_text("checked\n")
         review, park, _, checked = self.rounds(**saved[-1], back_round=1)
-        self.assertEqual((park, checked), (None, []))
-        self.assertEqual(review.call_args.args[2:4], (True, "checked\n"))
+        self.assertEqual((park, checked, review.call_count), (None, [1], 1))
+        with patch.object(roundloop.gitcall, "fetch", side_effect=AssertionError("fetched")):
+            roundloop.rebase_for_review(SimpleNamespace(state=saved[-1], upstream="origin/main"))
 
     def test_a_pending_review_no_reviewer_began_parks_as_it_resumes(self):
         review, park = self.rounds(review_pending={"round": 1, "summary": "", "reason": ""})[:2]
