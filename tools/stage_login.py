@@ -71,10 +71,18 @@ def entry_email(data, field):
             return val
     return None
 
-def read_reg(path, follow_links=True):
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if follow_links else os.O_NOFOLLOW))
-    with os.fdopen(fd, "rb") as fh:
+def read_reg(path, follow_links=True, missing_ok=False):
+    try: fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if follow_links else os.O_NOFOLLOW))
+    except FileNotFoundError:
+        if missing_ok: return None
+        raise
+    try:
         if not stat.S_ISREG(os.fstat(fd).st_mode): raise OSError(f"not a regular file: {path}")
+        fh = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with fh:
         return fh.read()
 
 def has_json(path, dotpath):
@@ -169,10 +177,6 @@ def plan_dst(dst):
     if not stat.S_ISREG(st.st_mode): raise OSError(f"not a regular file: {dst}")
     return os.path.realpath(dst, strict=True), True
 
-def read_live(path):
-    try: return read_reg(path, False)
-    except FileNotFoundError: return None
-
 def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key):
     try:
         raw_a = read_reg(src_a)
@@ -194,7 +198,7 @@ def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key):
             if not stat.S_ISREG(os.fstat(lock_fd).st_mode): raise OSError(f"not a regular file: {lock_path}")
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            old_a, raw_b = read_live(target_a), read_live(target_b)
+            old_a, raw_b = read_reg(target_a, False, True), read_reg(target_b, False, True)
             existing_b = {} if raw_b is None else load_json(raw_b)
             if not isinstance(existing_b, dict): raise ValueError(f"{dst_b} is not a JSON object")
             merged_b = json.dumps({**existing_b, merge_key: src_b_data[merge_key]},
