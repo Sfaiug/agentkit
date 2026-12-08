@@ -21,29 +21,28 @@ only = listed()
 if only is not None:
     # A listed smoke.sh runs whole: it would otherwise run only this share.
     os.environ["AK_SHARD"] = "1/1"
-# Who started this script may not ask what ran (gate.run_suite), yet a red smoke.sh is named by it.
-unasked = tempfile.NamedTemporaryFile(prefix="ak-ran-")
-ran = Path(os.environ.get("AK_RAN") or unasked.name)
-os.environ["AK_RAN"] = str(ran)
-# smoke.sh names in it the block of each check that fails (acceptance.sh's `no`).
+# smoke.sh names in these the block each of its parts starts (suite_shares.smoke_source) and the
+# block of each check that fails (acceptance.sh's `no`).
+started = tempfile.NamedTemporaryFile(prefix="ak-smoke-started-")
+os.environ["AK_SMOKE_STARTED"] = started.name
 blocks = tempfile.NamedTemporaryFile(prefix="ak-smoke-failed-")
 os.environ["AK_SMOKE_FAILED"] = blocks.name
 
 
 def part(*command):
     """`command`, whose last word is its test's ID, or one that runs nothing when AK_ONLY lists
-    tests and neither that one nor a block of it; smoke.sh names its own blocks as they start."""
+    tests and neither that one nor a block of it."""
     return (command if only is None or any(test.split("#")[0] == command[-1] for test in only)
             else (sys.executable, "-c", ""))
 
 
-def name_ran(test, failed=()):
-    """Name a handed `test` in AK_RAN once its process has ended, after naming in AK_FAILED what
-    `failed` of it: a second go leaves out a test named as run and not as failed
+def name_ran(tests, failed=()):
+    """Name the handed `tests` in AK_RAN once their process has ended, after naming in AK_FAILED
+    what `failed` of them: a second go leaves out a test named as run and not as failed
     (gate.run_done_when), so a script that ends between the two must not have named it as run."""
     name_failed(failed)
-    if only is not None and test in only:
-        name_failed([test], "AK_RAN")
+    if only is not None:
+        name_failed([test for test in tests if test in only], "AK_RAN")
 
 
 @contextlib.contextmanager
@@ -55,7 +54,7 @@ def waited(command, **kwargs):
             yield proc
     finally:
         if proc is not None and proc.returncode is not None:
-            name_ran(command[-1], [command[-1]] if proc.returncode else ())
+            name_ran([command[-1]], [command[-1]] if proc.returncode else ())
 
 
 def status(code):
@@ -70,7 +69,7 @@ def run_static(check):
     began = time.monotonic()
     code = subprocess.call(chosen, stderr=subprocess.STDOUT)
     took = time.monotonic() - began
-    name_ran(check, [check] if code else ())
+    name_ran([check], [check] if code else ())
     # Leading newline starts PASS on its own line (suite_times.PASSED) without piping the check.
     if code == 0 and chosen == command:
         data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
@@ -103,16 +102,18 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
                          stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as files:
     smoke = subprocess.call(part("bash", SMOKE), stderr=subprocess.STDOUT)
     # smoke.sh's exit alone says it is red, whatever made it so: it is named by each block a check
-    # failed in, once; where none did, by each listed block that started, or with none listed by
-    # each block of its share, so its run alone is that share again, not every share's; or else
-    # as itself.
+    # failed in and the block it ended in, once; where neither is, by each listed block that
+    # started, or with none listed by each block of its share, so its run alone is that share
+    # again, not every share's; or else as itself.  Ended in a block, it ran none after that one,
+    # so it is not named as run itself.
     unnamed = None
     try:
-        started = ran.read_text().splitlines() if smoke and ran.exists() else []
-        name_ran(SMOKE, () if not smoke else (
-            list(dict.fromkeys(Path(blocks.name).read_text().splitlines()))
-            or [test for test in started if test.startswith(f"{SMOKE}#")]
-            or (smoke_share(Path(SMOKE)) if only is None else []) or [SMOKE]))
+        parts = Path(started.name).read_text().splitlines()
+        cut = [block for block in parts[-1:] if block and smoke]
+        begun = [block for block in parts if block and only is not None and block in only]
+        name_ran(begun + ([] if cut else [SMOKE]), () if not smoke else (
+            list(dict.fromkeys(Path(blocks.name).read_text().splitlines() + cut))
+            or (begun if only is not None else smoke_share(Path(SMOKE))) or [SMOKE]))
     except Exception as error:
         # An error here, as reading the share of a smoke.sh without its shared setup, ends this
         # script only once what the other two printed is shown; an interrupt waits for neither.

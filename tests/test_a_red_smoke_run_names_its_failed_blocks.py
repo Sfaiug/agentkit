@@ -1,6 +1,7 @@
-"""A red smoke.sh run names each block a check failed in, once, as `tests/smoke.sh#<block>`;
-where it ends red with no block named, each block AK_ONLY lists that started, with none listed
-each block of its share, or else itself whole.
+"""A red smoke.sh run names each block a check failed in and the block it ended in, once, as
+`tests/smoke.sh#<block>`, and ended in a block, is not named as run itself; where it ends red with
+no block named, each block AK_ONLY lists that started, with none listed each block of its share,
+or else itself whole.
 
 Offline: the real tests/landing.py, every_file.py, suite_shares.py and acceptance.sh run on a
 temporary checkout whose smoke.sh is a shared setup and three blocks that each note their start
@@ -106,6 +107,16 @@ class ARedSmokeRunNamesItsFailedBlocks(unittest.TestCase):
         self.assertEqual(log, ["setup", "alpha", "beta", "beta"])
         self.assertEqual(ran, ["tests/smoke.sh#alpha", "tests/smoke.sh#beta"])
         self.assertEqual(failed, ["tests/smoke.sh#beta"])
+
+    def test_the_block_it_ended_in_is_named_beside_a_failed_one(self):
+        # A re-run of what failed and what did not run takes gamma, and listed whole, smoke.sh.
+        smoke = SMOKE.replace("check gamma\n", "check gamma\nexit 7\n")
+        listed = ["tests/smoke.sh#beta", "tests/smoke.sh#gamma"]
+        for only, named in ((listed, listed), (["tests/smoke.sh"], [])):
+            with self.subTest(only=only):
+                proc, _, failed, ran = self.landing(fails="beta", only=only, smoke=smoke)
+                self.assertEqual(proc.returncode, 7, proc.stdout + proc.stderr)
+                self.assertEqual((failed, ran), (listed, named))
 
     def test_a_red_in_no_block_names_smoke_sh_whole(self):
         # A fourth share of three blocks owns none; a listed block that never started is no name.
