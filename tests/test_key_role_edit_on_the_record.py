@@ -66,7 +66,7 @@ class RoleEditOnTheRecord(unittest.TestCase):
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        term.wait("r your runs")
+        term.wait("Your runs")
         return term
 
     def since(self, record):

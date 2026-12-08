@@ -328,6 +328,24 @@ class Screens(Sandbox):
         self.assertEqual(marked(screens[2], "lit"), {})
         self.assertEqual(details[3], details[1])
 
+    def test_clicking_your_runs_replays_no_role_change_on_return(self):
+        self.stack.enter_context(patch.object(terminal, "height", return_value=40))
+        config.save_session(self.cfg, "fix-api", "opus", ["opus"], {"reviewers": ["astra"]})
+        col, row = at(self.matrix()[0], "Your runs")
+        click = f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
+        animations, begin = [], motion.Clock.begin
+        def observed(clock, key, start, line, since, before):
+            if key == ("mark", "astra", 2):
+                animations.append(before)
+            return begin(clock, key, start, line, since, before)
+        with patch.object(menu, "your_runs_screen",
+                          side_effect=lambda cfg, session, *_: config.update_session(
+                              session, reviewers=["fable"])) as opened, \
+                patch.object(motion.Clock, "begin", observed):
+            self.matrix(click + ESC)
+        opened.assert_called_once()
+        self.assertEqual(animations, [])
+
     def test_moves_sent_while_the_rule_glides_are_one_draw(self):
         checkout = self.root / "code" / "ACME"
         entry = {"rows": FEATURES, "error": "", "asked": time.monotonic(), "going": True,

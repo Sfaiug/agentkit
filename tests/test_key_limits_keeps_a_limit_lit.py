@@ -60,7 +60,7 @@ class LimitsKeepsALimitLit(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait("r your runs")
+        self.term.wait("Your runs")
         self.term.keys(*["j"] * 7)     # Limits is the eighth row, the two models first.
         self.term.wait("› Limits")
         self.term.keys("Enter")
@@ -122,7 +122,7 @@ class LimitsKeepsALimitLit(unittest.TestCase):
         self.term.type(point(*back))
         self.calm(lambda s: list(lit_rows(s)) == [back[1]])
         self.term.type(click(*back))
-        self.calm(lambda s: any("r your runs" in plain(line) for line in s) and starts(s, "›"))
+        self.calm(lambda s: any("Your runs" in plain(line) for line in s) and starts(s, "›"))
         self.term.type(point(8, 1))
         self.calm(lambda s: not starts(s, "›") and not lit_rows(s))
 

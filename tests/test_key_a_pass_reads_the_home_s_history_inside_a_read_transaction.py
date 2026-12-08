@@ -1,4 +1,4 @@
-"""`ak standby ALIAS` sends the rest of ak's folder while a read transaction holds the home's
+"""`ak standby ALIAS` sends history.db and its WAL while a read transaction holds the home's
 history.db: a checkpoint asked meanwhile, which would begin its WAL anew, answers busy, one asked
 after the pass does not, and the copy opens holding every row the home committed before the pass,
 rows only in the home's WAL among them.  A pass from a home with no history.db, or one that is no
@@ -29,13 +29,14 @@ TO_WAL = "PRAGMA journal_mode=WAL"      # a first write's, on the empty file it 
 
 
 def asking(pragma):
-    """The home's rsync: each sender of ak's folder but a pass's first, the runs', which holds no
-    history.db, writes down what `pragma` answers on it, then sends."""
+    """The home's rsync: each sender of ak's folder after the runs' and the rest's (history.db and
+    its WAL) writes down what `pragma` answers on it, then sends."""
     return f"""#!/bin/sh
 for last; do :; done
 if [ "$last" = "$HOME/.agentkit/" ]; then
-    [ -e /tmp/sent ] && {PYTHON} -c "{ASK}" "$HOME/{DB}" "{pragma}" >>/tmp/answer
-    : >>/tmp/sent
+    [ -e /tmp/rest ] && {PYTHON} -c "{ASK}" "$HOME/{DB}" "{pragma}" >>/tmp/answer
+    [ -e /tmp/runs ] && : >>/tmp/rest
+    : >>/tmp/runs
 fi
 exec {REAL} "$@"
 """

@@ -75,15 +75,15 @@ def settled(term, rows, body, tail, *keys, head=""):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsAModelsPage(unittest.TestCase):
     def open(self, home, size=(120, 30)):
-        """`r your runs` on `c` over `home`, drawn in every colour on `size`."""
+        """`Your runs` on `c` over `home`, drawn in every colour on `size`."""
         self.addCleanup(home.close)
         term = Terminal(home, size=size, env=COLOURED)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        term.wait("r your runs")
-        term.keys("r")
+        term.wait("agentkit · config")
+        term.keys(*["Down"] * 20, "Enter")
         term.wait(lambda screen: "REVIEWER" in screen and "p models" in screen)
         return term
 

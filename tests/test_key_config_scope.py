@@ -26,8 +26,8 @@ NOW = int(time.time())
 SEATS = {"atoll-fix": NOW - 900, "atoll-ask": NOW - 600}     # made first, so it is 1
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 POPUP_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
-MARK_KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back"
-NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   a apply to all sessions"
+MARK_KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"
+NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to all sessions"
             "   esc back")   # new seats'
 
 

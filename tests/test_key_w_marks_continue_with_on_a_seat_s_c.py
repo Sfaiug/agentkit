@@ -20,7 +20,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
 SEAT = "acme-fix"
-KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back"     # on a mark
+KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"     # on a mark
 MODELS = {"fable": "claude", "opus": "claude", "astra": "codex"}
 
 

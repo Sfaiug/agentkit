@@ -23,7 +23,7 @@ class AddASubscriptionTheEffortStepAndANoteComeUp(Screens):
     def adding(self):
         """`+ add a subscription`, highlighted on `c`'s Subscriptions."""
         self.term.keys("c")
-        self.term.wait("r your runs")
+        self.term.wait("Your runs")
         self.term.keys(*["Down"] * 4, "Enter")       # past the three models and `Models`
         self.term.wait("+ add a subscription")
         self.term.keys("Down", "Down")          # past ChatGPT
@@ -45,7 +45,7 @@ class AddASubscriptionTheEffortStepAndANoteComeUp(Screens):
 
     def test_a_note_comes_up(self):
         self.term.keys("c")
-        self.term.wait("r your runs")
+        self.term.wait("Your runs")
         self.home.write(NOTICE + ".part", "update: install.sh passed\n").replace(
             self.home.path / NOTICE)            # whole, as orch.py leaves it
         self.comes_up(["Escape"], "install.sh passed")

@@ -87,9 +87,9 @@ mode = "subscription"
 SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())
 MATRIX, PAGE = "agentkit · config", "agentkit · config · subscriptions"
 ADD = "agentkit · config · add a subscription"
-# the key line on every page, on `+ add`'s list on a provider, and under a question; `r` and `a`
+# the key line on every page, on `+ add`'s list on a provider, and under a question; `a`
 # on new seats' matrix
-KEYS = {"row": "  ↑↓←→ move   ⏎ open   r your runs   a apply to all sessions   esc back",
+KEYS = {"row": "  ↑↓←→ move   ⏎ open   a apply to all sessions   esc back",
         "list": "  ↑↓←→ move   ⏎ add   esc back",
         "ask": "  ↑↓←→ move   ⏎ keep   esc back"}
 GIVE, TAKE = "\x1b[?1049l", "\x1b[?1049h"

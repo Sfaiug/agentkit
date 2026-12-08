@@ -51,7 +51,7 @@ class Opened(unittest.TestCase):
         self.config = self.home.path / ".agentkit/config.toml"
 
     def open(self, body=AT_100):
-        """`r your runs` on `c`, on 100 by 30 cells, showing `body`, the highlight on its first
+        """`Your runs` on `c`, on 100 by 30 cells, showing `body`, the highlight on its first
         row: the screen's lines `shown`, and config.toml's bytes `written`, as they then are."""
         self.written = self.config.read_bytes()
         self.term = Terminal(self.home, size=(100, 30), env=COLOURED)
@@ -59,8 +59,8 @@ class Opened(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait("r your runs")
-        self.term.keys("r")
+        self.term.wait("agentkit · config")
+        self.term.keys(*["Down"] * 20, "Enter")
         self.shown = rested(self.term, body[3:4], body)
         self.assertEqual(last_line(self.shown), KEYS)
 

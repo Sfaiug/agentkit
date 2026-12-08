@@ -33,7 +33,7 @@ def settled(term, rows, body, *keys, tail=KEYS):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsHiddenRow(unittest.TestCase):
     def setUp(self):
-        """`r your runs` on `c` over TEAMS, on 100 by 30 cells, the highlight on its first row."""
+        """`Your runs` on `c` over TEAMS, on 100 by 30 cells, the highlight on its first row."""
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
         self.config = self.home.path / ".agentkit/config.toml"
@@ -42,8 +42,8 @@ class YourRunsHiddenRow(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait("r your runs")
-        self.term.keys("r")
+        self.term.wait("agentkit · config")
+        self.term.keys(*["Down"] * 20, "Enter")
         self.assertEqual(last_line(rested(self.term, AT_100[3:4], AT_100)), KEYS)
 
     def space_ignored(self, shown, body):

@@ -116,9 +116,9 @@ provider = "anthropic"
 ESC, UP, DOWN, RIGHT, LEFT, ENTER, SPACE = (b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1b[C", b"\x1b[D",
                                             b"\r", b" ")
 TAB = b"\t"
-KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back"   # on a mark
-OPEN_KEYS = "  ↑↓←→ move   ⏎ open   r your runs   esc back"   # on a row
-NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   a apply to all sessions"
+KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # on a mark
+OPEN_KEYS = "  ↑↓←→ move   ⏎ open   esc back"   # on a row
+NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to all sessions"
             "   esc back")   # new seats'
 # What a worker's own run leaves in the environment; nothing here may act on that run.
 INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", "AK_RUN_ROLE",
@@ -339,7 +339,7 @@ class Matrix(unittest.TestCase):
                             for line in tail), tail)
         # the build under the last row, nothing said of the highlighted model
         version = tail.index("Version 2816 · 2026-09-29")
-        self.assertEqual(tail[version - 2].split()[0], "Money", tail)
+        self.assertEqual(tail[version - 2], "Your runs", tail)
         self.assertEqual(tail[version - 1:], ["", "Version 2816 · 2026-09-29", "",
                                               KEYS.strip()])
         self.assertEqual(lines[-1], KEYS)
@@ -551,7 +551,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.record()["efforts"]["opus"]["exec_effort"], "max")
 
     def test_a_models_name_at_a_pages_foot_its_marks_under_the_page_takes_no_click(self):
-        screen = Screen(self, rows=19, cols=20)
+        screen = Screen(self, rows=18, cols=20)
         before = screen.frame()
         number = before.index("  Opus 5.5") + 1
         self.assertEqual(before[number], "", "Opus 5.5's name is not the page's last line")
@@ -594,7 +594,7 @@ class Matrix(unittest.TestCase):
         lines = screen.press(DOWN, lambda lines: highlighted(lines).startswith("› Done check"))
         self.assertEqual(lines[-1], OPEN_KEYS)   # its step, like Discord's
         # the last stop: the build under the page is read, and never highlighted
-        lines = screen.press(DOWN * 3, lambda lines: highlighted(lines).startswith("› Money"))
+        lines = screen.press(DOWN * 4, lambda lines: highlighted(lines) == "› Your runs")
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])
         screen.leave()
         self.assertEqual(screen.text().count("<discord step>"), 1)
@@ -620,12 +620,12 @@ class Matrix(unittest.TestCase):
         self.assertLessEqual(len(lines), 23)
         self.assertTrue(highlighted(lines).startswith("› Opus"), lines)     # cut, on a phone
         lines = screen.press(DOWN * 15,
-                             lambda lines: highlighted(lines).startswith("› Money"))
+                             lambda lines: highlighted(lines) == "› Your runs")
         self.assertLessEqual(len(lines), 23)
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # and on the last
         self.assertNotIn("no allowed executor/reviewer pair", "\n".join(lines))  # till a key
         # Wait for selection: the row is already visible on the first Up redraw.
-        lines = screen.press(UP * 6, lambda lines: highlighted(lines) == "› Models")
+        lines = screen.press(UP * 7, lambda lines: highlighted(lines) == "› Models")
         self.assertEqual(highlighted(lines), "› Models")
         self.assertLessEqual(len(lines), 23)
         screen.leave()

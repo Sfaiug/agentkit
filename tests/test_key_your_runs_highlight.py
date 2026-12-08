@@ -62,7 +62,7 @@ def rested(term, rows, body, *keys):
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsHighlight(unittest.TestCase):
     def open(self, size):
-        """`r your runs` on `c`, drawn in every colour on a terminal of `size`."""
+        """`Your runs` on `c`, drawn in every colour on a terminal of `size`."""
         home = home_of(TEAMS)
         self.addCleanup(home.close)
         self.term = Terminal(home, size=size, env=COLOURED)
@@ -70,8 +70,8 @@ class YourRunsHighlight(unittest.TestCase):
                         server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait("r your runs")
-        self.term.keys("r")
+        self.term.wait("agentkit · config")
+        self.term.keys(*["Down"] * 20, "Enter")
 
     def page(self, rows, body, *keys):
         return rested(self.term, rows, body, *keys)

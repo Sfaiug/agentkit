@@ -165,8 +165,10 @@ class Screens(unittest.TestCase):
 class EveryScreenComesUp(Screens):
     def test_the_company_list_and_your_runs_come_up_and_the_lists_marks_move_as_cs(self):
         self.term.keys("c")
-        self.term.wait("r your runs")
-        runs = self.comes_up(["r"], "Your team now")
+        self.term.wait("Your runs")
+        self.term.keys(*["Down"] * 20)
+        self.term.wait("› Your runs")
+        runs = self.comes_up(["Enter"], "Your team now")
         listed = self.comes_up(["p"], "Crux 2")     # the accent its cells blink on
         since = self.blinked(listed, "Right", "Space")          # Acme Max 5 off
         self.at(self.now + 10)
@@ -183,7 +185,7 @@ class EveryScreenComesUp(Screens):
 
     def test_the_list_a_harness_adds_a_model_from_comes_up(self):
         self.term.keys("c")
-        self.term.wait("r your runs")
+        self.term.wait("Your runs")
         self.term.keys(*["Down"] * 4, "Enter")       # past the three models and `Models`
         self.term.wait("+ add a subscription")
         self.term.keys("Down", "Down")          # past ChatGPT
@@ -196,7 +198,7 @@ class EveryScreenComesUp(Screens):
 
     def test_a_card_asked_comes_up(self):
         self.term.keys("c")
-        self.term.wait("r your runs")
+        self.term.wait("Your runs")
         self.term.keys(*["Down"] * 4, "Enter")       # the page `+ add a subscription` is on
         self.term.wait("+ add a subscription")
         # `− remove` under the first

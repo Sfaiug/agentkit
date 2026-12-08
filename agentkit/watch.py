@@ -6770,10 +6770,11 @@ def usage_waits(cfg, state, log):
 
 def continue_with(cfg, name, waiting, log):
     """Move that seat in place (`orch.switch_in_place`), `waiting` out of usage, to the first
-    orchestrator its record continues with, and, `waiting` None, from one of those back to the
-    model a move off left (`back_to`) where the reading of its login holds meters: one that is
-    not the one it runs, is offered and on, is of that one's provider and is not spent on the
-    login the seat is on (`spent_on`); one its harness takes only by a restart is passed over.
+    orchestrator its record continues with, off one of those to the model a move off left
+    (`back_to`) first, and, `waiting` None, from one of those back to that one where the reading
+    of its login holds meters: one that is not the one it runs, is offered and on, is of that
+    one's provider and is not spent on the login the seat is on (`spent_on`); one its harness
+    takes only by a restart is passed over.
     Its record keeps the model it left (`back_to`) where it holds none, through a move back, so
     one its harness refused, its record put back (`follow_model`), is made again; and when it
     moved (`auto_moved_at`): a seat moved less than DRY_FOR ago is not moved, so a refused move
@@ -6782,16 +6783,17 @@ def continue_with(cfg, name, waiting, log):
 
     The owner, 1 Dec 2026, of the model marks of every role: "I want the following main models,
     but if out of usage, then continue with the following model/s"."""
-    def marks_of(data):     # where that record moves now: off its main, or back to it
+    def marks_of(data):     # (where that record moves now, whether to its main), each once
         held = (data.get("continue_with") or {}).get("orchestrator") or ()
-        if waiting:
-            return held
         # The owner, 3 Dec 2026: "when the main model comes back, then the system should switch
         # automatically back from the fallback model": only off a model a move off took it to,
-        # DRY_FOR after, which `refused` judges again (a compare, as a stamp may be any int)
+        # first where one of those is spent too, and DRY_FOR after, which `refused` judges again
+        # (a compare, as a stamp may be any int)
         main, moved = data.get("back_to"), _stamp(data.get("auto_moved_at"))
-        return [main] if (main and data.get("orchestrator") in held and moved is not None
-                          and moved <= time.time() - usage.DRY_FOR) else []
+        back = [(main, True)] if main and data.get("orchestrator") in held else []
+        if waiting:
+            return back + [(each, False) for each in held if (each, True) not in back]
+        return back if moved is not None and moved <= time.time() - usage.DRY_FOR else []
 
     try:
         record = config.load_session(cfg, name, required=False) or {}
@@ -6822,11 +6824,11 @@ def continue_with(cfg, name, waiting, log):
         except config.Error:
             return False    # an entry offered that names no model to run
 
-    for mark in (each for each in marks if runs(cfg, each)):
+    for mark, home in (each for each in marks if runs(cfg, each[0])):
         chosen = {"orchestrator": mark, "auto_moved_at": None,
                   **({"back_to": back_to or left} if waiting else {})}
 
-        def refused(saved, mark=mark, chosen=chosen):     # judged again as the record takes it
+        def refused(saved, mark=mark, home=home, chosen=chosen):     # judged again as taken
             held, seat = config.load_session(saved, name, required=False) or {}, orch.find(name)
             # the wait (none for a move back), the login read above, the mark as the record and
             # the config now judge it on that reading, and each model's harness (its pane), id
@@ -6837,7 +6839,7 @@ def continue_with(cfg, name, waiting, log):
                     or holding_own(seat, saved, live.get("midturn"))
                     or (held.get("orchestrator"), held.get("back_to"), held.get("account"))
                     != (left, back_to, record.get("account"))
-                    or mark not in marks_of(held)
+                    or (mark, home) not in marks_of(held)
                     or not runs(saved, mark)
                     or any(config.model(saved, each)[key] != config.model(cfg, each)[key]
                            for each in (left, mark) for key in ("harness", "model", "provider"))):
@@ -6850,8 +6852,8 @@ def continue_with(cfg, name, waiting, log):
             continue
         log(f"WARN {name} stays on {left}: {said}" if said else
             f"moved {name} from {left} to {mark}, " + (
-                f"which it continues with: {waiting['reason']}" if waiting
-                else "its main, which has usage again"))
+                "its main, which has usage again" if home
+                else f"which it continues with: {waiting['reason']}"))
         return not said
     return False
 

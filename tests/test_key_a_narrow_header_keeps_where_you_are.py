@@ -1,4 +1,4 @@
-"""On 40 cells `r your runs` on `c` reads `agentkit · your runs · new seats`, and `p` on it
+"""On 40 cells `Your runs` on `c` reads `agentkit · your runs · new seats`, and `p` on it
 `agentkit · new seats · models`: a name too wide sheds where you came from before it is cut.
 Black-box; fails against /bin/false.
 """
@@ -34,9 +34,10 @@ class NarrowHeaderKeepsWhereYouAre(unittest.TestCase):
                         server=SERVER)
         headed = lambda pat, shown: lambda screen: shown in screen and pat.match(lines(screen)[0])
         term.wait("esc leave")
-        for key, shown in [("c", "r your runs"), ("r", headed(RUNS_HEADER, "p models")),
-                           ("p", headed(MODELS_HEADER, "+ add a company"))]:
-            term.keys(key)
+        for keys, shown in [(("c",), "Your runs"),
+                            ((*["Down"] * 20, "Enter"), headed(RUNS_HEADER, "p models")),
+                            (("p",), headed(MODELS_HEADER, "+ add a company"))]:
+            term.keys(*keys)
             term.wait(shown)
 
 
