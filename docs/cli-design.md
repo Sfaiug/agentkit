@@ -78,7 +78,8 @@ Every screen reads one key at a time, no Enter.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** a digit opens that seat.
 - **Pointer:** a click does what the key does. The pointer lights what a click acts on,
-  never a second highlight. A meter opens its subscription.
+  never a second highlight. A page whose body is the lit row's keeps a row lit when the
+  pointer leaves its rows. A meter opens its subscription.
 
 A key that does nothing says nothing. Every key is answered within 100 ms.
 From a pipe or file the menu reads a key, then Enter. Helpers:

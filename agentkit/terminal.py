@@ -935,6 +935,7 @@ _PRESSED = False   # the left button went down and has not been read coming up
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
 _POINTER = None    # where the pointer is, a `point` or a click; None until it moves, after a key
 _AWAY = False      # ... on no row of a screen that has rows: the keys' highlight not drawn
+_KEEP = False      # the screen up keeps a row lit when the pointer leaves its rows (`keep_lit`)
 _CARD = False      # a card asks (`confirm`): the highlight is its answers', not its screen's
 _UNSEEN = False    # the key read last was pressed while it was (`unseen`)
 _NAME = ""         # the screen whose keys are read (`named`)
@@ -983,6 +984,19 @@ def unseen():
     brings it back -- Enter and space, typed or clicked on the key line, which `read_key` answers
     as a draw, and a screen's own, such as the menu's `x`."""
     return _UNSEEN
+
+
+def keep_lit(on=True):
+    """Whether the screen up keeps a row lit when the pointer moves off every row: a page whose
+    rows carry lines of their own under them (`menu.config_page`) has a body only while a row is
+    lit, so leaving its rows neither hides the highlight (`away`, `off_rows`) nor makes the next
+    key spend a press bringing it back (`unseen`)."""
+    global _KEEP, _AWAY
+    _KEEP = bool(on)
+    if _KEEP:
+        _AWAY = False
+    elif _POINTER is not None:
+        _AWAY = _off(_POINTED)
 
 
 def asked_again():
@@ -1089,12 +1103,13 @@ class Keyboard:
         ends the hold (HOLD).  Without, any hold is ended, so a notice or a crash in a program
         started under one shows at once.
         """
-        global _TAKEN, _PRESSED, _POINTER, _AWAY, _HELD, _UP, _GIVEN
+        global _TAKEN, _PRESSED, _POINTER, _AWAY, _HELD, _UP, _GIVEN, _KEEP
         if _TAKEN is not self:
             return
         self._send(HOLD + self.sequences[1] if held else self.sequences[1] + RELEASE)
         termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
-        _TAKEN, _PRESSED, _POINTER, _AWAY, _HELD, _UP = None, False, None, False, None, None
+        _TAKEN, _PRESSED, _POINTER, _AWAY, _HELD, _UP, _KEEP = (
+            None, False, None, False, None, None, False)
         _GIVEN = True
         for number, handler in self.kept.items():
             signals.signal(number, handler)
@@ -1540,8 +1555,8 @@ def _point(key):
 
 def _off(spot):
     """Whether `spot` is on no row of a screen up that has rows, lines or cells that are rows of
-    their own (`under`)."""
-    return spot.what is None and any(
+    their own (`under`), unless the screen keeps a row lit (`keep_lit`)."""
+    return not _KEEP and spot.what is None and any(
         what is not None or any(own for _, _, _, *own in places)
         for what, places, *_ in _SPOTS.values())
 
@@ -2041,12 +2056,13 @@ def clicks_its_own(read):
     a cell it rests on is no row the keys' highlight is on."""
     @wraps(read)
     def reading(*args, **kwargs):
-        global _PRESSED, _POINTER, _AWAY, _HELD, _UP
-        _PRESSED, _POINTER, _AWAY, _HELD = False, None, False, None
+        global _PRESSED, _POINTER, _AWAY, _HELD, _UP, _KEEP
+        was = _KEEP
+        _PRESSED, _POINTER, _AWAY, _HELD, _KEEP = False, None, False, None, False
         try:
             return read(*args, **kwargs)
         finally:
-            _PRESSED, _POINTER, _AWAY, _HELD = False, None, False, None
+            _PRESSED, _POINTER, _AWAY, _HELD, _KEEP = False, None, False, None, was
             _UP = _UP and []     # what it wrote where the cursor was is no draw's
     return reading
 

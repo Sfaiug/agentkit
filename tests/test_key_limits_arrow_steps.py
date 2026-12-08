@@ -5,8 +5,7 @@ then `no limit`, `Max lines per orchestrator task` 0 to 200 in 25s then `no limi
 Python writes in decimal too.  A value between steps, as written by hand, moves to the next step
 in the arrow's direction, and neither arrow moves past an end.  The pointed row shows its value
 as `◂ value ▸`, a side's arrow left out at that end, a click on one moving it as its key does,
-and the key line reads `↑↓ limit   ←→ value   esc back`.  With the pointer off every row, the
-first ← or → only brings the highlight back, as Enter and Space do.  A pointed value too wide
+and the key line reads `↑↓ limit   ←→ value   esc back`.  A pointed value too wide
 beside its label, as on 40 cells, folds under it whole, never an arrow parted from it, and a
 label too wide for its line wraps at its words.
 
@@ -185,18 +184,6 @@ class ArrowSteps(unittest.TestCase):
                 self.assertEqual(shown[at:at + len(label) + 1],
                                  [f"› {label[0]}", *(f"  {part}" for part in label[1:]),
                                   f"    {value}"])
-
-    def test_with_the_highlight_hidden_the_first_arrow_only_brings_it_back(self):
-        for arrow, value in (("Left", 2), ("Right", 4)):
-            with self.subTest(arrow=arrow):
-                term = self.limits()
-                self.pointed(term, NAMES[0], 3)
-                term.type("\x1b[<35;8;1M")      # the pointer onto the header: no row lit
-                term.wait(lambda screen: not any(line.startswith("›") for line in lines(screen)))
-                term.keys(arrow)
-                self.pointed(term, NAMES[0], 3)
-                term.keys(arrow)                # the keys go on from there
-                self.pointed(term, NAMES[0], value)
 
 
 if __name__ == "__main__":
