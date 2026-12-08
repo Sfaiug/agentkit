@@ -1,16 +1,17 @@
 """The tasks and seats' own changes of the last 30 days, counted in one pass over one reading of
 the history: tasks by the team that did them (the orchestrator that wrote a task, the executor
-that built it and the reviewer that reviewed it, each a model at an effort), by their size, by the
-issues their first review found and by the review rounds they went through; own changes by their
-size.  Each is counted in every view it has a value for.  It hides which runs are a task or an own
-change, and how one launched again counts once: a task is a run of kind `task` that ended with a
-verdict of the work (`record.JUDGED`), together with every later run of its change, however it
-ended or while it runs (a relaunch from its kept branch carries the change on, `runs.change`), one
-task of the team of its first run, counted where that run ended; an own change is the same of kind
-`seat PR`.  A run of another kind (a follow-up, a repair) is neither, an own change is no task,
-and a task written again under a new title is a new task: what links it to the one before it is
-their first run's plan line under the same session (`runs.plan_line`, `plan.link`, `runs.session`),
-which `seats` counts as one outcome.
+that built it and the reviewer that reviewed it, each a model at an effort on the harness and
+model id its run recorded), by their size, by the issues their first review found and by the
+review rounds they went through; own changes by their size.  Each is counted in every view it has
+a value for.  It hides which runs are a task or an own change, and how one launched again counts
+once: a task is a run of kind `task` that ended with a verdict of the work (`record.JUDGED`),
+together with every later run of its change, however it ended or while it runs (a relaunch from
+its kept branch carries the change on, `runs.change`), one task of the team of its first run,
+counted where that run ended; an own change is the same of kind `seat PR`.  A run of another kind
+(a follow-up, a repair) is neither, an own change is no task, and a task written again under a
+new title is a new task: what links it to the one before it is their first run's plan line under
+the same session (`runs.plan_line`, `plan.link`, `runs.session`), which `seats` counts as one
+outcome.
 """
 
 from fractions import Fraction
@@ -161,16 +162,16 @@ def recorded(effort):
 
 def _seat(name, effort):
     """The key of `week_meters.seat_usage` that the own turns of orchestrator `name` at `effort`
-    are kept under: neither its name nor its effort where it has none recorded
-    (`seat_tokens.orchestrating`)."""
+    are kept under, whatever harness and model it ran: neither its name nor its effort where it
+    has none recorded (`seat_tokens.orchestrating`)."""
     return (None, None) if recorded(effort) is None else (name, effort)
 
 
 def counted(usage=None, seats=None, *, until=None):
     """{"since", "until", "teams", "sizes", "own_sizes", "first_issues", "rounds", "usage",
-    "seats"}: the window; per team, most tasks first, each role's {"name", "effort"} as its first
-    run's row names them (the reviewer's effort its first review's, else the row's where the run
-    never reached a review), its tasks, those whose first
+    "seats"}: the window; per team, most tasks first, each role's {"name", "effort", "harness",
+    "model"} as its first run's row names them (the reviewer's effort its first review's, else the
+    row's where the run never reached a review), its tasks, those whose first
     run merged (`history.merged`), those any of whose runs merged (`live`), those whose first run's
     first review (first written of its lowest round) was round 1 with verdict `PASS`
     (`first_pass`), the `reviews` rows with a round above zero over every run of them
@@ -228,7 +229,9 @@ def counted(usage=None, seats=None, *, until=None):
         first_review = min(by_run[0], key=lambda row: row["round"], default=None)
         first = {**task[0], "reviewer_effort": first_efforts.get(
             task[0]["run_id"], task[0].get("reviewer_effort"))}
-        roles = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort")}
+        roles = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort"),
+                        "harness": first.get(f"{role}_harness"),
+                        "model": first.get(f"{role}_model")}
                  for role in ROLES}
         key = repr(roles)
         team = teams.setdefault(key, {
@@ -256,7 +259,7 @@ def counted(usage=None, seats=None, *, until=None):
             started = first.get("started_at")
             at = (started if isinstance(started, (int, float)) and not isinstance(started, bool)
                   else first["finished_at"], first["finished_at"], first["run_id"])
-            seat = _seat(**roles["orchestrator"])
+            seat = _seat(roles["orchestrator"]["name"], roles["orchestrator"]["effort"])
             if (outcome := by_line.get((session, line))) is None:
                 by_line[session, line] = [at, seat, live]
             else:
@@ -293,10 +296,10 @@ def counted(usage=None, seats=None, *, until=None):
     # wrote, and a team's over its sizes, first-review issue counts and rounds
     wrote = {}
     for team in teams.values():
-        seat = _seat(**team["orchestrator"])
+        seat = _seat(team["orchestrator"]["name"], team["orchestrator"]["effort"])
         wrote[seat] = wrote.get(seat, 0) + team["tasks"]
     for key, team in teams.items():
-        seat = _seat(**team["orchestrator"])
+        seat = _seat(team["orchestrator"]["name"], team["orchestrator"]["effort"])
         used = _share(by_seat.get(seat, ({}, 0)), Fraction(team["tasks"], wrote[seat]))
         _add_usage(team["usage"]["orchestrator"], used)
         _add_usage(team["usage_live"]["orchestrator"],

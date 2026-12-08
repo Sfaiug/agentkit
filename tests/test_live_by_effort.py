@@ -208,7 +208,8 @@ class LiveByEffort(Sandbox):
         self.assertEqual((row["reviewer"], row["reviewer_effort"], row["reviewer_harness"],
                           row["reviewer_model"]), ("new", "low", "opencode", "acme-review-2"))
         team, = ledger.counted()["teams"]
-        self.assertEqual(team["reviewer"], {"name": "new", "effort": "low"})
+        self.assertEqual(team["reviewer"], {"name": "new", "effort": "low",
+                                            "harness": "opencode", "model": "acme-review-2"})
 
     def test_a_task_blocked_before_its_first_turn_records_its_picked_reviewer(self):
         repo = config.CODE / "widgets"
@@ -253,7 +254,8 @@ class LiveByEffort(Sandbox):
                           row["reviewer"], row["reviewer_harness"], row["reviewer_model"]),
                          ("blocked", None, "judge", "codex", "acme-review-1"))
         team, = ledger.counted()["teams"]
-        self.assertEqual(team["reviewer"], {"name": "judge", "effort": "low"})
+        self.assertEqual(team["reviewer"], {"name": "judge", "effort": "low",
+                                            "harness": "codex", "model": "acme-review-1"})
 
 
 if __name__ == "__main__":
