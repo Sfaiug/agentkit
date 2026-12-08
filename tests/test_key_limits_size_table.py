@@ -178,7 +178,7 @@ class SizeTable(unittest.TestCase):
                  for n in range(20)]
         tasks.append(run("wide-range", 1, first_review_lines=2 * 10**18))
         term = open_at(self, 300, size=(40, 50), tasks=tasks)
-        shown = term.wait("1 of your 21 builds")
+        shown = term.wait("1 task  over")     # the wide size's row, the table's last
         self.assertIn(f"building{2**202}.0h", "".join(shown.split()))
         self.assertIn("\n  1–100  20 tasks\n", shown)   # whole, though the wide size is cut
         self.assertFalse(wider(term, 40))

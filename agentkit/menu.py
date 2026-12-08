@@ -6957,112 +6957,36 @@ def limit_step(key, held, step):
                  if (rank(held) < rank(value) if step > 0 else rank(value) < rank(held))), None)
 
 
-def rounds_said(runs, held):
-    """What `runs` (history.round_endings) would have done at `held` review rounds, said under
-    size_table.rounds, M the last round one merged in and F the number that failed.  Off, how
-    many went that way; under M, those merged after `held`, and F, back to their orchestrator
-    sooner; at M, F back; one past M, a guess that F merge at the share round M merged of its
-    merges and F; further, nothing they can say.  None with no run, unless off."""
-    merged = [ending for *_, ending in runs if ending is not None]
-    if held == 0:
-        bare = merged.count(0)
-        return "Off: no reviewer, so a change lands when its checks pass. " + (
-            f"{bare} of your runs went that way." if bare
-            else "None of your runs went that way, so they can't say how it would go.")
-    if not runs:
-        return None
-    failed, last = len(runs) - len(merged), max([*merged, 0])
-    nth = lambda n: f"{n}" + ("th" if n % 100 in (11, 12, 13)
-                              else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th"))
-    if held < last:
-        later = sum(ending > held for ending in merged)
-        return (f"The {later} change{'s' * (later != 1)} that merged after round {held} would have "
-                "gone back to their orchestrator instead" + (
-                    f", and the {failed} that failed would have gone back after round {held}"
-                    if failed else "") + ".")
-    if held == last:
-        return (f"{failed} change{'s' * (failed != 1)} ({round(100 * failed / len(runs))}%) went "
-                f"back to their orchestrator after {held} round{'s' * (held != 1)}.")
-    if held == last + 1 and last and failed:
-        kept = merged.count(last)
-        return (f"If a {nth(held)} round went like the {nth(last)}, where "
-                f"{round(100 * kept / (kept + failed))}% merged, about "
-                f"{round(failed * kept / (kept + failed))} of those {failed} would have merged. "
-                "No run has had one, so this is a guess.")
-    return f"No run has gone past {last} round{'s' * (last != 1)}, so your runs can't say."
-
-
-def lines_said(key, sizes, held, *, executors_off=False):
-    """What `key`'s changes would have done at `held` lines, `sizes` its kind's of
-    history.first_review_sizes: those of more than `held` lines, as the first review's gates
-    (transitions.first_review_refusal, seat_lines) refuse them, split, for builds under
-    `executor_lines` and for orchestrators' own pull requests when `executors_off`, or made
-    tasks, for orchestrators' own pull requests under `orchestrator_lines` -- the owner's design
-    of 5 Nov 2026 -- and how often their first review passed, or round 1 merged them, beside the
-    rest; off, or past the largest, what they can't say.  None with none, unless off."""
-    own = key == "orchestrator_lines"
-    if held == 0:
-        return ("Off: orchestrators build nothing themselves" + (
-                    f", so every one of their {len(sizes)} own pull request"
-                    f"{'s' * (len(sizes) != 1)} would have been a task." if sizes else ".")
-                if own else
-                "Off: executors build nothing, so your runs can't say how that would go.")
-    if not sizes:
-        return None
-    over = [passed for lines, passed in sizes if held != "no limit" and lines > held]
-    if not over:
-        return (f"Your largest {'own pull request' if own else 'build'} was "
-                f"{max(lines for lines, _ in sizes)} lines, so your runs can't say how bigger "
-                "ones would go.")
-    under = [passed for lines, passed in sizes if lines <= held]
-    rate = lambda each: f"{round(100 * sum(each) / len(each))}%"
-    were, rest = "was" if len(over) == 1 else "were", (
-        f", and {rate(under)} at {held} lines or fewer" if under else "")
-    if own:
-        fate = "split" if executors_off else ("a task" if len(over) == 1 else "tasks")
-        return (f"{len(over)} of your orchestrators' {len(sizes)} own pull requests {were} "
-                f"more than {held} lines and would have been {fate}. "
-                f"Round 1 merged {rate(over)} of them{rest}.")
-    return (f"{len(over)} of your {len(sizes)} builds ({round(100 * len(over) / len(sizes))}%) "
-            f"{were} more than {held} lines and would have been split. Their first review passed "
-            f"{rate(over)} of the time{rest}.")
-
-
 def config_limits(cfg):
     """`Limits`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
-    its value and `default N` where that is not ak's default, then under each
-    what it means and, where it has them, how its runs did (size_table)
-    and what they would have done at its value (rounds_said, lines_said), read as the page opens
-    and said again as the value moves: each explanation before its evidence.  ← and → move the
-    pointed one a step (limit_step), saved to config.toml at once where config.host_policy takes
-    it.  The owner's design of 5 Nov 2026."""
+    its value and `default N` where that is not ak's default, then under each what it means,
+    at 0 what off does (config.POLICY), and, where it has one, how its runs did (size_table),
+    read as the page opens and drawn again as the value moves: each explanation before its
+    evidence.  ← and → move the pointed one a step (limit_step), saved to config.toml at once
+    where config.host_policy takes it.  The owner's design of 5 Nov 2026."""
+    # That design also said, after each table, what your runs would have done at its value,
+    # counting finished runs where the tables count tasks (matrix.counted): one page showed two
+    # counts that did not agree, the table already holding the evidence at every value.  Asked
+    # on 1 Dec 2026 whether those sentences stay, the owner: "Remove them".
     # back=False: a read left running would go on reading cfg while c changes it
-    ended, (builds, own), (runs, _, paid) = waited(
-        lambda: (history.round_endings(), history.first_review_sizes(), matrix.counted(cfg)),
-        "config · limits", doing=RUNS_DID, back=False)
-    # each number's chart and what its runs would have done at `held`; one no run records how
-    # it did yet has neither
-    evidence = {"review_rounds": lambda held, numbers: (
-                    size_table.rounds(runs["rounds"], held, terminal.layout_width(), paid),
-                    rounds_said(ended, held)),
-                "executor_lines": lambda held, numbers: (
-                    size_table.lines(runs["sizes"], held, terminal.layout_width(), paid),
-                    lines_said("executor_lines", builds, held)),
-                "orchestrator_lines": lambda held, numbers: (
-                    size_table.own_lines(runs["own_sizes"], held, terminal.layout_width(), paid),
-                    lines_said("orchestrator_lines", own, held,
-                               executors_off=numbers["executor_lines"] == 0)),
-                "rescope_findings": lambda held, numbers: (
-                    size_table.issues(runs["first_issues"], held, terminal.layout_width(), paid),
-                    None)}
+    runs, _, paid = waited(lambda: matrix.counted(cfg), "config · limits", doing=RUNS_DID,
+                           back=False)
+    # each number's table at `held`; one no run records how it did has none
+    tables = {"review_rounds": lambda held: size_table.rounds(
+                  runs["rounds"], held, terminal.layout_width(), paid),
+              "executor_lines": lambda held: size_table.lines(
+                  runs["sizes"], held, terminal.layout_width(), paid),
+              "orchestrator_lines": lambda held: size_table.own_lines(
+                  runs["own_sizes"], held, terminal.layout_width(), paid),
+              "rescope_findings": lambda held: size_table.issues(
+                  runs["first_issues"], held, terminal.layout_width(), paid)}
 
-    def under(key, numbers):      # what the row means, its chart, what its runs would have done
-        meaning = config.POLICY[key][2]
-        chart, said = evidence.get(key, lambda *_: ([], None))(numbers[key], numbers)
-        room = terminal.layout_width() - 2
-        told = lambda text: (["", *("  " + part for part in terminal.wrap(text, room))]
-                             if text else [])
-        return [*told(f"{meaning[0].upper()}{meaning[1:]}."), *chart, *told(said)]
+    def under(key, held):      # what the row means, at 0 what off does, then its table
+        _, _, meaning, off = config.POLICY[key]
+        said = [f"{meaning[0].upper()}{meaning[1:]}.", *[off] * (held == 0)]
+        return ["", *("  " + part for text in said
+                      for part in terminal.wrap(text, terminal.layout_width() - 2)),
+                *tables.get(key, lambda _: [])(held)]
 
     def take(key, value):
         try:
@@ -7080,7 +7004,7 @@ def config_limits(cfg):
                   *([] if numbers[key] == default else [(f"default {default}", "dim")])],
                  ("step", lambda step, key=key: limit_step(key, numbers[key], step),
                   lambda value, key=key: take(key, value)),
-                 "", under(key, numbers))
+                 "", under(key, numbers[key]))
                 for key, (default, *_) in config.POLICY.items()], ""
     config_page("limits", page, move=("limit", "value"))
 
