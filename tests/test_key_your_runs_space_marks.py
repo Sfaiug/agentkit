@@ -92,7 +92,7 @@ class YourRunsSpaceMarks(unittest.TestCase):
         rested(self.term, ["●" + UNRECORDED], unrecorded(
             "Marked together", ["●" + UNRECORDED, "○" + HIGH]), "Space")
 
-    def test_space_on_the_orchestrator_in_use_changes_nothing(self):
+    def test_space_on_the_one_in_use_leaves_the_page_and_the_config(self):
         self.open()
         self.term.keys("Space")
         # the pointer onto the row under it moves the highlight there: once it is there, Space
