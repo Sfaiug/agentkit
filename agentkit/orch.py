@@ -4836,9 +4836,10 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     `switch_lines` gives (`watch.owe_line`), a turn its usage cut off told to go on after them,
     typed in behind it (`watch.move_behind`): nothing restarts, so nothing is cut or asked.
     The record takes the move first, those fields and the effort, put back where it or the
-    lines cannot be written, so a refused move is left to make again; what the harness records
-    next, an answer or a changed status render before one, puts it back where it refused a line
-    (`watch.follow_model`).  What to say under the rows, or ""; None
+    lines cannot be written, so a refused move is left to make again; where the harness refused
+    a line, `watch.follow_model` puts it back from what that harness last recorded of its model
+    (its plugin's `running`), counting only a record dated after the move's last line went in.
+    What to say under the rows, or ""; None
     where the seat, as it stands under its lock, must restart for the move, and what
     `refused` says as the record would take it (take_move) where it refuses it."""
     from . import notify, watch   # here, not at the top: both import this module
