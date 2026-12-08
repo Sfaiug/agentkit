@@ -46,7 +46,7 @@ BOLT_FOLDED = [
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsAModelsPageFolds(unittest.TestCase):
     def open_bolt(self, size=(40, 40)):
-        """`r your runs` on `c` over TEAMS at `size`, moved to Bolt 3 max and its page opened."""
+        """`Your runs` on `c` over TEAMS at `size`, moved to Bolt 3 max and its page opened."""
         home = home_of(TEAMS)
         self.addCleanup(home.close)
         term = Terminal(home, size=size, env=COLOURED)
@@ -54,8 +54,8 @@ class YourRunsAModelsPageFolds(unittest.TestCase):
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        term.wait("r your runs")
-        term.keys("r")
+        term.wait("agentkit · config")
+        term.keys(*["Down"] * 20, "Enter")
         term.wait(lambda screen: "REVIEWER" in screen and "p models" in screen)
         shown, _ = read(term.screen(colours=True))
         body = body_lines(shown)

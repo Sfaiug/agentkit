@@ -3511,12 +3511,14 @@ def show_notices(messages):
 # The rows under the models, each running its own step.  Owner, 10 Nov 2026: "Remove the weekly
 # audit feature for now. Dont delete it, but remove it."  `Weekly audit` (AUDIT), its value
 # audit_value's, stood between `Discord` and `Done check`.
-CONFIG_ROWS = ("Models", "Subscriptions", "Discord", "Done check", "Machines", "Limits", "Money")
+CONFIG_ROWS = ("Models", "Subscriptions", "Discord", "Done check", "Machines", "Limits", "Money",
+               "Your runs")
 AUDIT = ("row", "Weekly audit")  # on or off, and the models its seat takes (config.audit)
 DONE_CHECK = ("row", "Done check")   # on or off, and the model that makes it (done_check.setting)
 MACHINES = ("row", "Machines")
 LIMITS = ("row", "Limits")       # config.POLICY's numbers (config_limits)
 MONEY = ("row", "Money")         # the currency prices are in (config_money)
+YOUR_RUNS = ("row", "Your runs") # the tables of your own runs (your_runs_screen)
 # The config.POLICY numbers on `Limits`: each one's name there, how `Limits`' value on `c` says
 # it, before the number and its unit after, None where `c` leaves it out, and the steps ← and →
 # move it through (limit_step), None where they count by one from 0 with no top, as config.toml
@@ -3578,8 +3580,6 @@ REMOVE_SUBSCRIPTION_ASK = ("Remove {}?",
 # `c`'s cells along a model's row: each role's mark, 0 to 2, and beside it that role's effort, 3
 # to 5 (config.ROLE_EFFORTS's order), the owner's pick of 24 Oct 2026 (config_columns).
 CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
-# The key on the config screen that opens the tables of your own runs.
-ADVICE_KEY = "r your runs"
 APPLY_KEY = "a apply to all sessions"     # new seats' `c` alone: a seat's marks are its own
 CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
 ROLE_MARKS = ("●○■□▒", "*.x.%")     # `c`'s (orch.role_texts), then without UTF-8
@@ -3743,7 +3743,7 @@ def packed(parts, gap, room):
 
 @terminal.clicks_its_own
 def your_runs_screen(cfg, session, selected, held):
-    """`r your runs` on `c`, `config · your runs · <seat>` or `· new seats`: the lines
+    """`Your runs` on `c`, `config · your runs · <seat>` or `· new seats`: the lines
     `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
     `c` draws, `held` over `selected` (held_over), read as `config · limits` reads history
     (matrix.counted) and asking no board.
@@ -4126,8 +4126,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     glyph and how it moves once flipped or refused (motion.toggled), and each effort's line,
     key, word and how its cells move once a step changed it (_effort_moves), for the clock.
     A model `providers` read as spent is dim.  Then `Models`,
-    `Subscriptions`, `Discord`, `Done check`, `Machines`, `Limits` and `Money` with
-    their values, unless `rows` is empty (a new session's screen).  A row is `("model", name)`
+    `Subscriptions`, `Discord`, `Done check`, `Machines`, `Limits`, `Money` and
+    `Your runs`, with their values, unless `rows` is empty (a new session's screen).  A row is `("model", name)`
     or `("row", one of CONFIG_ROWS)`, so a model that
     happens to be called `Discord` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
@@ -4246,9 +4246,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         return lines, places
     lines.append("")
     values = ("", "", discord_value(), done_check_value(cfg), machines_value(), limits_value(cfg),
-              money_value(cfg))
+              money_value(cfg), "")
     # the values line up past the widest row that has one
-    wide = max(terminal.cells(row) for row in CONFIG_ROWS[2:])
+    wide = max(terminal.cells(row) for row, value in zip(CONFIG_ROWS, values) if value)
     for row, value in zip(CONFIG_ROWS, values):
         # the value wraps at a word under itself, never cut
         for number, part in enumerate(terminal.wrap(value, room - 2 - wide - 2) or [""]):
@@ -4657,7 +4657,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
     on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, None when the screen wants drawing again -- a
     resize, the pointer, a click with no act, or `timeout` seconds with no key -- a character key's character, its
-    key-line item's too (`r your runs`), and any other key's name, `enter` a click on `⏎`'s
+    key-line item's too (`a apply to all sessions`), and any other key's name, `enter` a click on `⏎`'s
     and `space` one on `␣`'s, `left` and `right` one on an arrow of `lead`, a page mark, or on
     a cell that is `left` or `right`.
     `began` says since when what `body` was read from was being fetched, or None, looked at
@@ -4747,7 +4747,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     """The `c` screen read with the keys until Esc; the config as it left it, each
     subscription's meter over its page (config_meters).  `born`, it is a new session's models
     screen instead (born_models): `selected` is the born row's own, each mark and effort changed
-    there alone, for a seat not made yet; no row under the models, no `r` and no `a`; Enter on a
+    there alone, for a seat not made yet; no row under the models and no `a`; Enter on a
     mark or an effort starts the session, true, and Esc goes back to the row, false.
 
     `cfg` follows config.toml, whoever saves it (configured), and `selected` `session`'s record
@@ -4777,11 +4777,10 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     once, each cell it fills lighting and each it empties dimming in turn, and a step onto
     the model's highest sends a light through its word (config_body, on the clock); nothing
     replays after another screen.
-    A model's label takes no click: only its marks and efforts do.  `r`, or a click
-    on `r your runs`, opens the tables of your own runs (your_runs_screen) for whom the
-    marks are.  Enter or a
-    click on `Models` opens its page (models_page), and on `Subscriptions` its page
-    (config_subscriptions), and on `Limits` its page (config_limits).
+    A model's label takes no click: only its marks and efforts do.  Enter or a
+    click on `Models` opens its page (models_page), on `Subscriptions` its page
+    (config_subscriptions), on `Limits` its page (config_limits), and on `Your runs` the
+    tables of your own runs (your_runs_screen) for whom the marks are.
     ↑ past the first model, and the pointer, reach
     the meters over the page: one is lit as the main screen lights it, and Enter or a click
     opens its row on `Subscriptions` (config_subscriptions); on `Discord` its two
@@ -4794,7 +4793,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     """
     from . import watch   # here, not at the top: the menu draws without the tick
     standing = watch.token_standing() or ""     # a file's date, read once a visit
-    title, scope, under, advice = ("new session", None, (), False) if born else (
+    title, scope, under, marks = ("new session", None, (), False) if born else (
         "config", session or NEW_SEATS, CONFIG_ROWS, bool(selected))
     seat = (session, selected) if session or born else None     # whose efforts a step changes
     held = {}         # what it holds of them till it closes (held_over)
@@ -4825,12 +4824,12 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
         columns = config_columns(selected, here[1]) if here[0] == "model" else ()
         if here[0] == "model" and column not in columns:      # no effort here: onto its mark
             column = column - 3 if column - 3 in columns else columns[0]
-        opens = here[0] in ("row", "usage")     # else changed in place
-        continues = advice and not opens    # Space marks a record's main, `w` its continue with
+        on_model = here[0] == "model"
+        opens = not on_model and (here != YOUR_RUNS or marks)     # else changed in place
+        continues = marks and on_model      # Space marks a record's main, `w` its continue with
         keys = terminal.keys(*[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * continues,
-                             *([ADVICE_KEY] if advice else []),
                              *([APPLY_KEY] if fresh else []), "esc back",
-                             space=None if opens else "step" if column >= 3 else
+                             space=None if not on_model else "step" if column >= 3 else
                              "main" if continues else "mark",
                              enter="open" if opens else "start" if born else None)
         as_drawn = held_over(cfg, selected, held)
@@ -4872,10 +4871,6 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                 # no key line: none is read while the count runs, as on a wait (waited)
                 refused = apply_defaults(cfg, lambda: around(note_lines(told), ""), clock)
                 continue
-            if act == "r" and advice:     # a record that will not read has nobody to take it
-                clock.forget()            # another screen: the matrix back from it replays nothing
-                your_runs_screen(cfg, session, selected, held)
-                continue
             if act == "enter" and opens:
                 clock.forget()            # another screen: the matrix back from it replays nothing
             if here == ("row", CONFIG_ROWS[0]):
@@ -4899,6 +4894,9 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                         config_limits(cfg)
                     elif here == MONEY:
                         config_money(cfg)
+                    elif here == YOUR_RUNS:
+                        if marks:     # a record that will not read has nobody to take it
+                            your_runs_screen(cfg, session, selected, held)
                     else:
                         config_discord()
             elif act in ("left", "right"):

@@ -69,8 +69,8 @@ class YourRunsWhereUsageWent(unittest.TestCase):
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        term.wait("r your runs")
-        term.keys("r")
+        term.wait("agentkit · config")
+        term.keys(*["Down"] * 20, "Enter")
         term.wait(lambda screen: "REVIEWER" in screen and "p models" in screen)
         body = body_lines(read(term.screen(colours=True))[0])
         heads = [at for at, line in enumerate(body) if line.startswith(("BUILDER", "REVIEWER"))]

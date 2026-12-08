@@ -24,7 +24,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
-KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   a apply to all sessions"
+KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to all sessions"
         "   esc back")
 NO_LOGIN = "token expired; run claude, type /login and sign in again to open a seat here"
 # named so long that their reason, every name before it, takes two lines

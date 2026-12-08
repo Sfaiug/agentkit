@@ -1,4 +1,4 @@
-"""`r your runs` and `Limits` on `c` wait on the home's run history off the drawing thread:
+"""`Your runs` and `Limits` on `c` wait on the home's run history off the drawing thread:
 each shows its own title in the header, `reading what your runs did` beside the spinner under
 it, no `esc back`, and the header rule's rainbow gliding past `motion.WAIT` with its characters
 unchanged; keys typed during the wait are let go, and once the read lands each page settles on
@@ -98,7 +98,7 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         term.keys("c")
         if clock is not None:
             self.at(clock, 1001.0)
-        term.wait(lambda s: "r your runs" in s and "Limits" in s)
+        term.wait(lambda s: "Your runs" in s and "Limits" in s)
         return term
 
     def wait_rule(self, term, different_from, why, bound=30):
@@ -152,7 +152,11 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         self.assertEqual(settled(got), expected)
 
     def test_your_runs_waits_with_gliding_rule_and_drops_keys(self):
-        self.verify_page(lambda t: t.keys("r"), YOUR_RUNS,
+        def open_your_runs(term):
+            term.keys(*["j"] * 20)
+            term.wait("› Your runs")
+            term.keys("Enter")
+        self.verify_page(open_your_runs, YOUR_RUNS,
                          lambda s: "p models" in s and "REVIEWER" in s, ("Escape", "p"))
 
     def test_limits_waits_with_gliding_rule_and_drops_keys(self):

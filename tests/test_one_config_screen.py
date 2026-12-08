@@ -338,7 +338,7 @@ class OneConfigScreen(unittest.TestCase):
         # the shipped [defaults]: opus orchestrates, and it and astra build and review
         self.assertEqual([marks(model(lines, name)) for name in ("fable", "opus", "astra")],
                          ["○□□", "●■■", "○■■"])
-        self.assertEqual(lines[-1], "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   "
+        self.assertEqual(lines[-1], "  ↑↓←→ move   ␣ main   w ▒ continue with   "
                          "a apply to all sessions   esc back")
         menu.press(ESC)
         menu.leave()

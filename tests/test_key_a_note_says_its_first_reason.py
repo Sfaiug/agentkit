@@ -21,7 +21,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
-KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   a apply to all sessions"
+KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to all sessions"
         "   esc back")
 NO_LOGIN = "token expired; run claude, type /login and sign in again to open a seat here"
 SIX = [f"acme-fix-{number}" for number in range(1, 7)]
@@ -67,7 +67,7 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
         for name in names:
             Seat(self.home, name, model="astra", alive=False,
                  record={"workers": ["astra"], "reviewers": ["astra"]})
-        term = Terminal(self.home, size=(100, 25), env={"NO_COLOR": "1", **OFFLINE})
+        term = Terminal(self.home, size=(100, 26), env={"NO_COLOR": "1", **OFFLINE})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("c config")
@@ -80,7 +80,7 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
                           and blocks(screen)[-2].startswith(f"  {names[0]}"))
         self.assertEqual(matrix(after), matrix(before))
         # every row stays on screen, down to the last
-        self.assertTrue(matrix(after)[-1].split("\n")[-1].startswith("  Money "), after)
+        self.assertEqual(matrix(after)[-1].split("\n")[-1], "  Your runs", after)
         note = blocks(after)[-2].split("\n")
         self.assertEqual(len(note), 1, after)
         return note[0]

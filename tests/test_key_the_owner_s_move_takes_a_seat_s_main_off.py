@@ -27,7 +27,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_a_job_keeps_a_run_changed_while_it_adopts_it import waited_on
 
 SEAT = "acme-fix"
-KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back"
+KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"
 OFFLINE = {name: "http://127.0.0.1:9"
            for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}
 

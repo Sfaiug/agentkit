@@ -37,7 +37,7 @@ CRUX_PAGE = f"{HEAD} · Crux 2[ medium as reviewer"
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsTurnsItsPage(unittest.TestCase):
     def open(self, size):
-        """`r your runs` on `c` over a home with no run, drawn in every colour on `size`."""
+        """`Your runs` on `c` over a home with no run, drawn in every colour on `size`."""
         self.home = home_of([])
         self.addCleanup(self.home.close)
         self.config = self.home.path / ".agentkit/config.toml"
@@ -46,8 +46,8 @@ class YourRunsTurnsItsPage(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait("r your runs")
-        self.term.keys("r")
+        self.term.wait("agentkit · config")
+        self.term.keys(*["Down"] * 20, "Enter")
 
     def point_esc(self, shown, body):
         """Move the pointer onto `esc back` on `shown` and wait for its light, so the next key's

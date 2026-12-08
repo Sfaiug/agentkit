@@ -38,8 +38,9 @@ ROWS = ["Claude Code",
         "  Machines    1 machine",
         "  Limits      review 3 rounds · executor 300 lines · orchestrator 50 lines · extra 2 rounds",
         "  Money       $ US dollars",
+        "  Your runs",
         ""]
-KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back"   # a seat's, on a mark
+KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
 
 

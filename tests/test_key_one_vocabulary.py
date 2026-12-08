@@ -32,25 +32,25 @@ class OneVocabulary(Opened):
         term = self.menu(env=COLOUR, **settings)
         term.wait("esc leave")
         term.keys("c")
-        shown = settled(term, "r your runs")
+        shown = settled(term, "Your runs")
         self.accent, self.dim = look(shown, "›") - {"1"}, look(shown, "orch", on="builds")
         self.plain = look(shown, "agentkit")
         self.assertTrue(self.accent and self.dim and self.accent != self.dim, shown)
-        for wait, key in steps:
+        for wait, *keys in steps:
             term.wait(wait)
-            term.keys(key)
+            term.keys(*keys)
         return term
 
     def test_c_draws_a_mark_that_is_on_in_the_accent_and_one_that_is_off_dim(self):
         # the highlight on Bolt 3, so no mark looked at is bold or the keys' lit one
-        shown = settled(self.walk(("r your runs", "Down")), "› Bolt 3")
+        shown = settled(self.walk(("Your runs", "Down")), "› Bolt 3")
         self.assertEqual(look(shown, "●", on="Acme Mid 5"), self.accent)       # it orchestrates
         self.assertEqual(look(shown, "■", on="Crux Flash 1"), self.accent)     # it builds
         self.assertEqual(look(shown, "○", on="Crux Flash 1"), self.dim)
 
     def test_c_draws_the_build_mark_of_an_orchestrator_building_everything_off_dim(self):
         # Space on Crux Flash 1's builds mark lets the last executor go
-        term = self.walk(("r your runs", "Down"), ("› Bolt 3", "Down"),
+        term = self.walk(("Your runs", "Down"), ("› Bolt 3", "Down"),
                          ("› Crux Flash 1", "Right"), ("› Crux Flash 1", "Space"))
         shown = settled(term, lambda text: any(
             "Crux Flash 1" in line and "□" in line for line in text.split("\n")))
@@ -59,7 +59,7 @@ class OneVocabulary(Opened):
         self.assertEqual(look(shown, "□", on="Acme Mid 5"), self.dim)      # its build mark
 
     def test_the_company_list_marks_a_model_on_as_any_may_be_and_reads_every_lists_keys(self):
-        term = self.walk(("r your runs", "r"), ("p models", "p"),
+        term = self.walk(("Your runs", *["Down"] * 20, "Enter"), ("p models", "p"),
                          ("› Acme", "Down"), ("› Crux", "Down"),
                          models_off=["acme-max-5"])
         # the highlight on `+ add a company`, so no company's row is bold

@@ -31,7 +31,7 @@ MARKED = ["Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h
 
 def marks(screen):
     """`c`'s rows of marks on `screen`: each model's, a mark of each role on it."""
-    return [line for line in lines(screen) if any(mark in line for mark in "●○■□")]
+    return [line.lstrip("› ") for line in lines(screen) if any(mark in line for mark in "●○■□")]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -46,15 +46,15 @@ class YourRunsMarksAreThePagesOwn(unittest.TestCase):
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        before = marks(term.wait("r your runs"))
-        term.keys("r")
+        before = marks(term.wait("Your runs"))
+        term.keys(*["Down"] * 20, "Enter")
         self.assertEqual(last_line(rested(term, AT_100[3:4], AT_100)), KEYS)
         rested(term, AT_100[12:13], AT_100, *["Down"] * 5)
         rested(term, [ECHO], MARKED, "Space")
         self.assertEqual(config.read_bytes(), written)
         term.keys("Escape")
-        term.wait(lambda screen: "r your runs" in screen and marks(screen) == before)
-        self.assertEqual(last_line(rested(term, AT_100[3:4], AT_100, "r")), KEYS)
+        term.wait(lambda screen: "Your runs" in screen and marks(screen) == before)
+        self.assertEqual(last_line(rested(term, AT_100[3:4], AT_100, "Enter")), KEYS)
         self.assertEqual(config.read_bytes(), written)
 
 
