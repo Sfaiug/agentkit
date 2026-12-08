@@ -2052,6 +2052,21 @@ def show(lines, spots, drawn=None, screen=None):
     written(lines, *(drawn() if drawn else ()), screen=screen)
 
 
+@contextmanager
+def put_back():
+    """The screen up as it was before what runs in this drew over it: its rows written again and
+    what is where on them read as before (`lit`), so what was asked against it still finds it
+    (`menu.blink`).  Not after a resize, whose next draw lays the screen out anew."""
+    global _SPOTS, _SHOWN, _PAINTED
+    was, size = (_SPOTS, _SHOWN, _PAINTED, _UP_OF), (width(), height())
+    try:
+        yield
+    finally:
+        if _PAINTED is not was[2] and taken() and (width(), height()) == size:
+            _SPOTS, _SHOWN, _PAINTED, up = was
+            written(_PAINTED, screen=up and up[0])
+
+
 def clicks_its_own(read):
     """A screen read with the keys over the menu's own: a click belongs to the screen it began
     on, so a button that went down before this one was drawn, or goes down on it and comes up

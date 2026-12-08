@@ -4397,10 +4397,12 @@ def _saving(work, doing):
     """What `work`, a save made on a page that stays up, answers: waited on as `doing`
     (_wait_job), drawn the moment it is past motion.WAIT, and before that no wait at all,
     nothing drawn and no key typed meanwhile let go, so a key typed after a mark acts on the
-    page as it always has."""
+    page as it always has.  A wait drawn hands the page back as it found it (terminal.put_back):
+    what the press changed flashes there as after a save had at once."""
     fetch = Fetch(work)
     fetch.join(motion.WAIT)
-    return _wait_job(fetch, "saving", doing, after=0) if fetch.is_alive() else fetch.answer()
+    with terminal.put_back():
+        return _wait_job(fetch, "saving", doing, after=0) if fetch.is_alive() else fetch.answer()
 
 
 def apply_held(cfg, seat, held, ask, providers=None):
