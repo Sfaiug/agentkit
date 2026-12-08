@@ -3784,26 +3784,17 @@ def _your_runs(cfg, session, selected, held):
     # then the models in the config page change as well [...] dont let this be the case. The two
     # should not be linked."
     now = matrix.team_now(cfg, held_over(cfg, selected, held))
-    # the page's marks are the rows drawn in use: a model held at no effort opens counted in
-    # `Your team now` though drawn unmarked, as `ak models` draws it; once a mark changes, only
-    # the marks drawn count, returning to `Your team now` only when they equal `now` with no
-    # hidden blank-effort or empty-role filter
-    opened = {role: {one: True for one, drawn in team.items() if drawn}
-              for role, team in now.items()}
-    marked = None
-
-    def at_now():
-        """Whether the page is showing `Your team now` rather than `Marked together`."""
-        return marked is None or (marked == now and all(now.values()))
+    # the page's marks are the rows drawn in use: a role with none marked constrains nothing from
+    # opening, so what is marked on screen always matches what the page counts
+    opened = marked = {role: {one: True for one, drawn in team.items() if drawn}
+                       for role, team in now.items()}
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
-        return own.lines(mine, cfg, terminal.layout_width(), paid, at, not at_now())
+        return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened)
 
     def team():
-        """The tables of the page's marks, the page's opening rows and order kept."""
-        if at_now():
-            return own.by_role(runs["crews"], now, runs["seats"])
+        """The tables of the page's visible marks, the page's opening rows and order kept."""
         return own.by_role(runs["crews"], marked, runs["seats"], now)
 
     mine = team()
@@ -3871,9 +3862,8 @@ def _your_runs(cfg, session, selected, held):
         note = ""
         if act == "space":
             role, row = here[0], mine[here[0]][here[1]]
-            before = opened if marked is None else marked
-            after = own.flip(before, role, row)
-            if after != before:
+            after = own.flip(marked, role, row)
+            if after != marked:
                 blink(held_cells(places, here))
                 marked = after
                 mine = team()

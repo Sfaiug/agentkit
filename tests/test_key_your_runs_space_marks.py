@@ -4,10 +4,9 @@ in use changing nothing, a builder's or reviewer's is marked or unmarked, any ro
 config.toml no longer holds too, and the page then counts for the team so marked, a role with no
 model marked constraining nothing, its first line saying `Marked together`, every row staying in
 its opening place under the highlight; config.toml stays byte for byte as it was.  A model
-config.toml holds at no effort opens counted but unmarked, as `ak models` draws it, its row
-staying for Space to mark it; once a mark changes, only those drawn count (a role with none
-marked constraining nothing), the team now again only when the marks equal it with no blank-effort
-model or empty role.  The key line reads
+config.toml holds at no effort opens unmarked, as `ak models` draws it, its row staying for Space
+to mark it, and an unmarked role constrains nothing from opening, returning to `Your team now`
+once the marks match those the page opened with.  The key line reads
 `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
 colour over tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read
 as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
@@ -118,11 +117,11 @@ class YourRunsSpaceMarks(Opened):
         rested(self.term, AT_100[4:5], AT_100)
 
     def test_a_model_held_at_no_effort_opens_unmarked_and_space_marks_it(self):
-        # nova at a blank effort: a run launched now records none, so the team counts nova's
-        # tasks of none recorded, its row drawn as `ak models` draws it, unmarked
+        # nova at a blank effort opens unmarked: with no orchestrator marked, both nova rows count
+        # until Space marks the unrecorded row
         akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""}},
                        orchestrator="nova", workers=["bolt"], reviewers=["crux"])
-        opened = unrecorded("Your team now", ["○" + HIGH, "○" + UNRECORDED])
+        opened = [*AT_100[:3], "○" + HIGH, *AT_100[4:]]
         self.open(opened)
         rested(self.term, opened[4:5], opened, "Down")
         rested(self.term, ["●" + UNRECORDED], unrecorded(
@@ -139,9 +138,8 @@ class ModelsHeldAtNoEffort(Opened):
                        lambda run_id, *_: [(run_id, 1, None)])
 
     def test_after_a_mark_only_the_marked_count_and_every_row_stays(self):
-        # nova, bolt and crux at a blank effort: a run launched now records none, so the team
-        # counts their tasks of none recorded, their rows drawn as `ak models` draws them,
-        # unmarked
+        # nova, bolt and crux at a blank effort open unmarked, so no role constrains another at
+        # opening either, and marking and clearing bolt returns to that opening page
         akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""},
                                    "bolt": {**MODELS["bolt"], "exec_effort": ""},
                                    "crux": {**MODELS["crux"], "review_effort": ""}},
@@ -155,17 +153,14 @@ class ModelsHeldAtNoEffort(Opened):
                 for line in [f"{heading:<20}{HEADS[heading]}",
                              *(f"{mark} {name:<22}{tasks}" for mark, name, tasks in rows), ""]],
                     *note]
-        opened = body("Your team now: 1 task", ("○", NOVA, 1),
-                      [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 1))
+        opened = body("Your team now: 2 tasks", ("○", NOVA, 2),
+                      [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 2))
         self.open(opened)
-        # bolt marked alone leaves orchestrator and reviewer unconstrained, and gale's row stays
+        # bolt marked alone narrows to bolt's 1 task, and clearing it restores the opening 2 tasks
         marked = body("Marked together: 1 task", ("○", NOVA, 1),
                       [("■", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 1))
         rested(self.term, marked[6:7], marked, "Down", "Space")
-        # clearing bolt leaves no role marked, so nothing constrains nova or crux (both count 2)
-        cleared = body("Marked together: 2 tasks", ("○", NOVA, 2),
-                       [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 2))
-        rested(self.term, cleared[6:7], cleared, "Space")
+        rested(self.term, opened[6:7], opened, "Space")
         # nova alone counts both builders' tasks; bolt then narrows it back to its one, then crux
         marked = body("Marked together: 2 tasks", ("●", NOVA, 2),
                       [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 2))
