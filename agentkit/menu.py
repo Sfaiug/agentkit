@@ -5823,8 +5823,8 @@ def page_body(rows, at=None, moves=None):
         if mark and mark[0] in motion.HALF and moves is not None:
             moves.append((len(lines), ("mark", row), mark[0], motion.toggled(
                 mark[0], 3, mark[1], row == at, terminal.cells(lead))))
-        if mark:                      # the lead's: its words hang beside it
-            lead += (terminal.styled(*mark) if mark[1] else mark[0]) + " "
+        if mark:                      # the lead's, as its frames write it: its words hang beside it
+            lead = lead[:-1] + terminal.toggle(mark[0], 3, mark[1])
             left, parts = left - hang, parts[1:]
         indent, gap = terminal.cells(lead), 0
         for part in parts:
