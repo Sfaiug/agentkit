@@ -1,0 +1,85 @@
+"""On `config · your runs · new seats` every model at an effort that did a role in the history
+stays in that role's table in its opening order, whatever is marked, and a role with no model
+marked constrains nothing: unmarking the only builder and the only reviewer leaves every row the
+page opened with still on it, the orchestrator's row counting all its tasks, and Space on the
+builder's and reviewer's rows marks them again and brings back the page as it opened; a row with
+no task under the marks as they stand says `0` tasks and nothing else and can be marked like any
+other.  Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_models_own_tables.py's
+history, with a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it;
+fails against /bin/false."""
+
+import sys
+from pathlib import Path
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_key_models_own_tables import HEADS, NOTE_100, NOVA
+from test_key_your_runs_highlight import rested
+from test_key_your_runs_screen import AT_100
+from test_key_your_runs_space_marks import HIGH, UNRECORDED, Opened, unrecorded
+
+
+class YourRunsRowsStayToBeMarkedAgain(Opened):
+    def test_with_builder_and_reviewer_unmarked_every_row_stays_and_can_be_marked_again(self):
+        self.open()
+        # unmark the only builder: builder constrains nothing, all six rows stay in opening order
+        rested(self.term, AT_100[7:8], AT_100, "Down", "Down")
+        bolt_open = "□" + AT_100[7][1:]
+        no_builder = [
+            "Marked together: 33 of 63 tasks went live, 5.2 h per task live, 1.9 h of it waiting",
+            "", AT_100[2],
+            f"● {NOVA} high     43        65%           -           -         -   4.2 h      -",
+            *AT_100[4:7], bolt_open, *AT_100[8:11],
+            f"■ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
+            AT_100[12], "", *NOTE_100]
+        rested(self.term, [bolt_open], no_builder, "Space")
+        # unmark the only reviewer too: every opening row stays and nova high counts all 73 tasks
+        rested(self.term, no_builder[11:12], no_builder, "Down", "Down")
+        bolt_all = f"□ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -"
+        crux_all = f"□ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -"
+        neither = [
+            "Marked together: 33 of 93 tasks went live, 7.8 h per task live, 2.8 h of it waiting",
+            "", AT_100[2],
+            f"● {NOVA} high     73        38%           -           -         -   7.2 h      -",
+            *AT_100[4:7], bolt_all, *AT_100[8:11], crux_all, AT_100[12], "", *NOTE_100]
+        rested(self.term, [crux_all], neither, "Space")
+        # Space on the builder marks it again, and Space on the reviewer restores the opening page
+        rested(self.term, [bolt_all], neither, "Up", "Up")
+        bolt_marked = "■" + bolt_all[1:]
+        crux_open = "□" + AT_100[11][1:]
+        builder_back = [
+            "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
+            *AT_100[1:3],
+            f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
+            *AT_100[4:7], bolt_marked, *AT_100[8:11], crux_open, *AT_100[12:]]
+        rested(self.term, [bolt_marked], builder_back, "Space")
+        rested(self.term, [crux_open], builder_back, "Down", "Down")
+        rested(self.term, AT_100[11:12], AT_100, "Space")
+
+    def test_a_zero_task_row_stays_in_place_and_can_be_marked(self):
+        self.open()
+        # switch orchestrator to nova unrecorded: gale and echo stay with 0 tasks alone
+        rested(self.term, AT_100[4:5], AT_100, "Down")
+        switched = unrecorded("Marked together", ["○" + HIGH, "●" + UNRECORDED])
+        rested(self.term, ["●" + UNRECORDED], switched, "Space")
+        # mark gale's 0-task row in place, then unmark bolt so only the 0-task builder is marked
+        rested(self.term, switched[8:9], switched, "Down", "Down")
+        gale_marked = f"■ gale high{' ' * 18}0"
+        both = [*switched[:3],
+                f"○ {NOVA} high     43        65%           -           -         -   4.2 h      -",
+                *switched[4:8], gale_marked, *switched[9:]]
+        rested(self.term, [gale_marked], both, "Space")
+        rested(self.term, both[7:8], both, "Up")
+        bolt_unmarked = "□" + both[7][1:]
+        rested(self.term, [bolt_unmarked], [
+            "Marked together has no task yet", "",
+            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
+            f"○ {NOVA} high     19", f"● {NOVA}           0", "",
+            both[6], bolt_unmarked, gale_marked, "",
+            f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}",
+            f"■ Crux 2[ medium{' ' * 13}0", f"□ echo medium{' ' * 16}0", "",
+            *NOTE_100], "Space")
+
+
+if __name__ == "__main__":
+    unittest.main()

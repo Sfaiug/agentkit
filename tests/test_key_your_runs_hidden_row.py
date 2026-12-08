@@ -63,10 +63,12 @@ class YourRunsHiddenRow(unittest.TestCase):
         settled(self.term, AT_100[11:12], AT_100)
         crux = "□" + AT_100[11][1:]
         rested(self.term, [crux], [
-            "Marked together has no task yet", "",
-            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
-            f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
-            *AT_100[10:11], crux, *AT_100[12:]], "Space")
+            "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
+            *AT_100[1:3],
+            f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
+            *AT_100[4:7],
+            f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
+            *AT_100[8:11], crux, *AT_100[12:]], "Space")
 
     def test_on_40_by_8_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)

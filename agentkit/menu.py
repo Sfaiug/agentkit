@@ -3794,14 +3794,12 @@ def _your_runs(cfg, session, selected, held):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
         return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened)
 
-    def team(kept=None):
-        """The tables of the page's marks, the team now's rows and `kept`'s, {role: [(name,
-        effort)]}, among them, and the rows the highlight moves through."""
-        mine = own.by_role(runs["crews"], now if marked == opened else marked, runs["seats"],
-                           {role: [*now[role], *(kept or {}).get(role, ())] for role in now})
-        return mine, list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
+    def team():
+        """The tables of the page's marks, the page's opening rows and order kept."""
+        return own.by_role(runs["crews"], now if marked == opened else marked, runs["seats"], now)
 
-    mine, rows = team()
+    mine = team()
+    rows = list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
     keys = terminal.keys("p models", "esc back", space="mark", enter="open", move=("move",))
     here, top, past = rows[0], 0, 0
     while True:
@@ -3865,14 +3863,11 @@ def _your_runs(cfg, session, selected, held):
         note = ""
         if act == "space":
             role, row = here[0], mine[here[0]][here[1]]
-            one = (row["name"], row["effort"])
             after = own.flip(marked, role, row)
             if after != marked:
                 blink(held_cells(places, here))
                 marked = after
-                mine, rows = team({role: [one]})
-                here = (role, next(number for number, other in enumerate(mine[role])
-                                   if (other["name"], other["effort"]) == one))
+                mine = team()
 
 
 @terminal.clicks_its_own
