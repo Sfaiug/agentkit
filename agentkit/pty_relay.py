@@ -157,9 +157,9 @@ class Relay:
 
         No write, including one following writable readiness, may block: a PTY
         can accept only part of it. Full queues stop reads in that direction,
-        except stdin stays readable with `esc_wait` and `drop_overflow` so Esc
-        still cancels (and `timeout` clamps to the Esc deadline, or 0 once
-        cancelled). `master=False` leaves the PTY alone, as if its slave were closed.
+        except stdin stays readable with `esc_wait` so Esc still cancels (and
+        `timeout` clamps to the Esc deadline, or 0 once cancelled).
+        `master=False` leaves the PTY alone, as if its slave were closed.
         """
         moved = self._tick()
         self._flush_eof()
@@ -256,7 +256,7 @@ class Relay:
                     raise
                 if not count:
                     raise OSError(errno.EIO, 'zero-byte terminal write')
-                last = data[count - 1]
+                last = None if eof else data[count - 1]    # any VEOF taken ended a partial line
                 del pending[:count]
                 if eof and count == len(data):
                     self._eof_due = False    # after part of it, the rest is encoded anew
