@@ -11,6 +11,7 @@ import contextlib, os, secrets, stat, subprocess, sys
 SWAP_ENV, REATTACH_ENV, RETRY_LIMIT = "AGENTKIT_POPUP_SWAP", "AGENTKIT_POPUP_REATTACH", 5
 HANDOFF_WAIT = 10.0  # how long a menu waits for the popup it asked for to reattach
 _PLAIN = False       # a `plain` is open: one inside it is already plain
+_CODE = sys._getframe().f_code
 
 
 def tmux_word(text):
@@ -25,12 +26,13 @@ def tmux_literal(word):
     return word[:-1] + "\\;" if word.endswith(";") else word
 
 
-def _run(tmux, *args):
-    return subprocess.run([tmux, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+def _run(tmux, *args, env=None):
+    return subprocess.run([tmux, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env)
 
 
-def _client_session(tmux, client, key="client_name"):
-    p = _run(tmux, "list-clients", "-F", f"#{{session_id}}\t#{{{key}}}")
+def _client_session(tmux, client, key="client_name", env=None):
+    if not client: return None
+    p = _run(tmux, "list-clients", "-F", f"#{{session_id}}\t#{{{key}}}", env=env)
     return next((s for l in (p.stdout.splitlines() if p.returncode == 0 else ())
                  for s, sep, n in (l.partition("\t"),) if sep and s and n == client), None)
 
@@ -112,6 +114,16 @@ def main(argv=None):
     return 0
 
 
+def hold(tmux, session):
+    """Hold session `mouse off` until stdin EOF, signalling readiness with one byte on stdout."""
+    if not _mouse(tmux, session): return 1
+    try:
+        sys.stdout.buffer.write(b"1"); sys.stdout.buffer.flush()
+        sys.stdin.buffer.read()
+    finally: _mouse(tmux, session, off=False)
+    return 0
+
+
 def _handoff(mode, srv, sock, warm):
     """Ask the controller for the `mode` popup, let this one go, and take the terminal of the
     popup that reattaches on `srv`; OSError where none does within HANDOFF_WAIT."""
@@ -167,12 +179,12 @@ def plain():
                     warm._at(srv.bind, folder, "menu.sock")
                     srv.listen(1)
                     _handoff("plain", srv, sock, warm)
-                    pad, terminal._PAD, done = terminal._PAD, 0, False
+                    pad, terminal._PAD, terminal._PLAIN, done = terminal._PAD, 0, True, False
                     try:
                         yield
                         done = True
                     finally:
-                        terminal._PAD = pad
+                        terminal._PAD, terminal._PLAIN = pad, False
                         try: _handoff("menu", srv, sock, warm)
                         except OSError:
                             if done: raise
@@ -181,12 +193,26 @@ def plain():
         elif (idx := os.environ.get("TMUX", "").rpartition(",")[2]).isdigit():
             # the session the popup's client (handed in by ak's key) is on now, as a seat picked
             # in the popup may move it; else the popup's own, whose id ends $TMUX: no other's
+            import marshal, zlib
             tmux = guard.real("tmux")
-            session = _client_session(tmux, os.environ.get(terminal.PID_ENV), "client_pid") or f"${idx}"
-            held = _mouse(tmux, session)
-            try: yield
+            env = {k: v for k in ("TMUX", "TMUX_TMPDIR", "PATH", "HOME", "LD_LIBRARY_PATH") if (v := os.environ.get(k)) is not None}
+            session = _client_session(tmux, os.environ.get(terminal.PID_ENV), "client_pid", env=env) or f"${idx}"
+            raw = zlib.compress(marshal.dumps(_CODE))
+            run = f"import marshal,sys,zlib;ns={{'__name__':''}};exec(marshal.loads(zlib.decompress(sys.stdin.buffer.read({len(raw)}))),ns);raise SystemExit(ns['hold'](sys.argv[1],sys.argv[2]))"
+            proc = subprocess.Popen([sys.executable, "-S", "-I", "-c", run, tmux, session],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+            try:
+                try: proc.stdin.write(raw); proc.stdin.flush()
+                except OSError: pass
+                proc.stdout.read(1); proc.stdout.close()
+                terminal._PLAIN = True
+                yield
             finally:
-                if held: _mouse(tmux, session, off=False)
+                terminal._PLAIN = False
+                for s in (proc.stdin, proc.stdout):
+                    try: s.close()
+                    except OSError: pass
+                proc.wait()
         else: yield
     finally: _PLAIN = False
 

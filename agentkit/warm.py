@@ -27,7 +27,7 @@ their own, are the reader's, a process apart.  And it stays in memory (`_residen
 for hours is what a busy host swaps out first, and a menu forked from it read it back page by
 page before its first frame, most of a second.  This file is the client too, run as a script, so
 nothing above `serve` imports agentkit.  To swap popups without exiting, a menu uses
-`claim_release`, `can_release`, `release_client`, `reattach`, `set_client` and `finish`.
+`claim_release`, `can_release`, `release_client`, `reattach`, `set_client`, `hand_popup` and `finish`.
 """
 
 import os
@@ -46,9 +46,9 @@ MARK = "AK_OWNER"   # what an `ak` command marks all it starts with (`owner`): t
 TMUX_OWNER = "AK_TMUX_OWNER"   # the seat that tagged a side session (`guard`), no start of ak's
 READ = "AK_MENU_READ"   # the descriptor a menu starting itself again leaves its last read on
 COLD = "AK_WARM_COLD"   # set by `cold` so a popup fallen back from the server never waits again
-POPUP_SWAP_ENV, POPUP_REATTACH_ENV, RELEASE_ENV = (
-    "AGENTKIT_POPUP_SWAP", "AGENTKIT_POPUP_REATTACH", "AK_POPUP_RELEASE_FD")
-_STRIP = (MARK, TMUX_OWNER, COLD, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, RELEASE_ENV)
+POPUP_SWAP_ENV, POPUP_REATTACH_ENV, RELEASE_ENV, CLIENT_FD_ENV = (
+    "AGENTKIT_POPUP_SWAP", "AGENTKIT_POPUP_REATTACH", "AK_POPUP_RELEASE_FD", "AK_POPUP_CLIENT_FD")
+_STRIP = (MARK, TMUX_OWNER, COLD, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, RELEASE_ENV, CLIENT_FD_ENV)
 
 
 def place(repo):
@@ -192,8 +192,8 @@ def _send_code(conn, code):
 
 
 def claim_release():
-    """Claim `RELEASE_ENV` from a cold swap popup into `_RELEASE_FD` with O_CLOEXEC."""
-    global _RELEASE_FD
+    """Claim `RELEASE_ENV` / `CLIENT_FD_ENV` from a swap popup or exec with O_CLOEXEC."""
+    global _RELEASE_FD, _CLIENT_CONN
     try:
         fd = int(os.environ.pop(RELEASE_ENV))
         if fd >= 0:
@@ -201,6 +201,28 @@ def claim_release():
             _RELEASE_FD = fd
     except (KeyError, ValueError, OSError):
         pass
+    try:
+        fd = int(os.environ.pop(CLIENT_FD_ENV))
+        if fd >= 0:
+            import socket
+            os.set_inheritable(fd, False)
+            _CLIENT_CONN = socket.socket(fileno=fd)
+    except (KeyError, ValueError, OSError):
+        pass
+
+
+def hand_popup():
+    """Env additions marking `_RELEASE_FD` and `_CLIENT_CONN` inheritable across `os.execve`."""
+    out = {}
+    for key, fd in ((RELEASE_ENV, _RELEASE_FD),
+                    (CLIENT_FD_ENV, _CLIENT_CONN.fileno() if _CLIENT_CONN is not None else -1)):
+        if fd is not None and fd >= 0:
+            try:
+                os.set_inheritable(fd, True)
+                out[key] = str(fd)
+            except OSError:
+                pass
+    return out
 
 
 def can_release():
@@ -518,6 +540,7 @@ def _menu(conn, latest, names, own):
         os.close(fd)
     environ = _environ(fields[2 + count:])
     environ.pop(os.fsencode(RELEASE_ENV), None)
+    environ.pop(os.fsencode(CLIENT_FD_ENV), None)
     os.environb.clear()
     os.environb.update(environ)
     sys.argv = [str(config.REPO / "bin" / "ak"), *map(os.fsdecode, fields[2:2 + count])]

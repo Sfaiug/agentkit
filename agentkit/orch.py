@@ -1201,7 +1201,7 @@ def tmux_env(client=False):
     """
     return {k: v for k, v in versions.unpinned(owner.unmarked()).items()
             if k not in (CLIENT_ENV, POPUP_SWAP_ENV, POPUP_REATTACH_ENV, warm.RELEASE_ENV,
-                         terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
+                         warm.CLIENT_FD_ENV, terminal.TERM_ENV, terminal.PID_ENV, terminal.BACKGROUND_ENV)
             and (client or k != "TMUX")}
 
 

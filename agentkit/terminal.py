@@ -68,6 +68,7 @@ FEATURES_ENV = "AGENTKIT_TERMFEATURES"   # ... or, from a binding loaded before 
 BACKGROUND_ENV = "AGENTKIT_BACKGROUND"   # ... and the colour or theme (`light`/`dark`) kept
 _PAD = 0           # ... and those this process leaves (`inset`)
 _POPUP = False     # ... and whether it is a popup over a seat: painted whatever it answers
+_PLAIN = False     # ... and whether it is on the borderless mouse-off popup (`popup_swap.plain`)
 _LINES = False     # ... and whether its screens are read a line at a time: no colour (`screens`)
 _SGR = re.compile(r"\x1b\[([0-9;]*)m")
 _OSC11 = b"\033]11;?\033\\"   # ask the terminal's background colour (OSC 11)
@@ -914,7 +915,8 @@ class Spot(namedtuple("Spot", "what cell first last", defaults=(None, None, 0, 0
 
 # The alternate screen, the cursor hidden, and the pointer -- clicks, the wheel and every move,
 # any-event tracking (1003) -- reported in SGR form (1006); and all of it undone, in reverse.
-TAKE = "\033[?1049h\033[?25l\033[?1003h\033[?1006h"
+_MOUSE_ON = "\033[?1003h\033[?1006h"
+TAKE = "\033[?1049h\033[?25l" + _MOUSE_ON
 GIVE = "\033[?1006l\033[?1003l\033[?25h\033[?1049l"
 # A synchronized update: a terminal that has it goes on showing what it showed until RELEASE or
 # its own limit (Ghostty's is a second); any other ignores both, tmux 3.5a for a pane or popup too.
@@ -1066,7 +1068,7 @@ class Keyboard:
         attrs[3] &= ~(termios.ICANON | termios.ECHO)
         attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 1, 0
         termios.tcsetattr(self.fd, termios.TCSADRAIN, attrs)
-        self._send(self.sequences[0])
+        self._send(self.sequences[0].replace(_MOUSE_ON, "") if _PLAIN else self.sequences[0])
         return True
 
     def give(self, held=False):
