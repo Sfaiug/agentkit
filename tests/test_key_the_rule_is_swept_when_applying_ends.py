@@ -106,7 +106,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
 
     def apply_on(self, term):
         """Open `a` on `c`, pick `Apply`, and wait for `c` to draw back."""
-        term.keys("a")
+        term.keys("a", "Enter")
         term.wait(lambda screen: {"  No session restarts.", "  × Apply"} <= set(lines(screen)))
         term.keys("Down")
         term.wait(lambda screen: "› × Apply" in lines(screen))
@@ -194,7 +194,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
                     term,
                     lambda r: (c := lit_cells(r, border)) and 0 not in c and len(c) < 100,
                     "no light passed before opening second card")
-                term.keys("a")
+                term.keys("a", "Enter")
                 self.wait_coloured(
                     term,
                     lambda s: "› ✓ Keep" in SGR.sub("", s) and not lit_cells(s.splitlines()[1], border),
@@ -215,7 +215,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         border = rule_colours(self.rule(term))[0]
         self.assertTrue(border)
         began = self.now
-        term.keys("a")
+        term.keys("a", "Enter")
         term.wait(lambda screen: "› ✓ Keep" in lines(screen))
         term.keys("Enter")
         term.wait(lambda screen: "⏎ apply to 1" in key_line(screen))       # its page's Esc

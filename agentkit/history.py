@@ -86,7 +86,7 @@ MIGRATIONS = (("task_words", "INTEGER"), ("task_points", "INTEGER"),
               ("own_orchestrator_effort", "TEXT"), ("kind", "TEXT"), ("counted_turns", "TEXT"),
               ("review_pair", "TEXT"), ("landing_flakes", "INTEGER"), ("plan_line", "TEXT"),
               ("no_review", "INTEGER"), ("check_rewritten_at", "REAL"),
-              ("orchestrator_effort", "TEXT"), ("extra_rounds_used", "INTEGER"), ("policy", "TEXT"))
+              ("orchestrator_effort", "TEXT"), ("policy", "TEXT"))
 REWRITE_WINDOW = 14 * 86400     # how long after going live `ak plan check` counts as a rewrite
 # Columns of runs an older agentkit made for a suite's measures and nothing wrote, dropped where a
 # history still holds them: each check is a `checks` row now.  `suite_wait_seconds` stays, the
@@ -1361,7 +1361,7 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
                executor=None, reviewer=None, session=None, repo=None, task_files=None,
                changed_lines=None, rules_bytes=None, own_orchestrator=None,
                own_orchestrator_effort=None, review_pair=None, landing_breaks=None,
-               landing_flakes=None, extra_rounds_used=None, saved=None, log=None):
+               landing_flakes=None, saved=None, log=None):
     """Record the row's final lifecycle fields and duration in one commit.
 
     No reader sees an ending without the run time it closes.  `own_orchestrator` names the
@@ -1391,12 +1391,11 @@ def finish_run(run_id, *, final_state=None, verdict=None, rounds_used=None,
                     "SELECT 1 FROM runs WHERE run_id=? AND final_state='running'",
                     (run_id,)).fetchone():
                 return
-        # A maintainer merge republishes the same ending: its pair and its rounds past its
-        # review_rounds, even NULL, belong to the config and the agentkit at that ending. A
-        # resume clears finished_at so its next ending records anew.
+        # A maintainer merge republishes the same ending: its pair, even NULL, belongs to
+        # the config at that ending. A resume clears finished_at so its next ending records anew.
         connection.execute(
-            "UPDATE runs SET review_pair=?, extra_rounds_used=? WHERE run_id=? "
-            "AND finished_at IS NOT ?", (review_pair, extra_rounds_used, run_id, finished_at))
+            "UPDATE runs SET review_pair=? WHERE run_id=? AND finished_at IS NOT ?",
+            (review_pair, run_id, finished_at))
         _update(connection, run_id, values)
         if peak is not None:
             connection.execute(
@@ -1567,36 +1566,6 @@ def rules_size(repo):
     return row[0] if row else None
 
 
-def round_endings():
-    """How runs ended, for `Limits` (menu.rounds_said): of those REAL_WORK counts that finished,
-    from the first carrying changed_lines on -- before it no row tells a merge -- each that used
-    no round past its review_rounds (`extra_rounds_used`) merged in a round or failed, as it
-    started: (started_at, finished_at, round), `round` the one its rounds_used names for a merge,
-    0 with review off, None for a fail.  None where none carries changed_lines or the database
-    cannot answer."""
-    # REAL_WORK last: it reads a run's record, which the columns spare most rows
-    counted = f"finished_at IS NOT NULL AND {REAL_WORK}"
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            try:
-                # a read connection adds no column: a history no write has met since
-                # extra_rounds_used came holds no run that used one
-                regular = ("extra_rounds_used IS NULL" if "extra_rounds_used" in {
-                    row[1] for row in connection.execute("PRAGMA table_info(runs)")} else "1")
-                return connection.execute(
-                    "SELECT started_at, finished_at, "
-                    "CASE WHEN changed_lines IS NOT NULL THEN rounds_used END FROM runs "
-                    "WHERE (changed_lines IS NOT NULL AND rounds_used IS NOT NULL "
-                    "OR changed_lines IS NULL AND final_state = 'fail') AND started_at >= "
-                    "(SELECT MIN(started_at) FROM runs WHERE changed_lines IS NOT NULL "
-                    f"AND {counted}) AND {regular} AND {counted} ORDER BY started_at").fetchall()
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return []
-
-
 def slot_waits(since, until):
     """For the home's `sessions at once` (carried.value): of the runs REAL_WORK counts that
     finished from `since` to `until` with a session, a start before their finish and a wait that
@@ -1699,40 +1668,6 @@ def machine_work(since, until):
         for who in turns.keys() | pieces.keys()
         for t, p in ((turns.get(who, (0, ())), pieces.get(who, (0, ()))),)
     }
-
-
-def first_review_sizes():
-    """For `Limits`' line limits, the words under each (menu.lines_said): of the runs REAL_WORK
-    counts that ended with a verdict on the work (`record.JUDGED`), (builds, own pull requests),
-    each (first_review_lines, passed): a build is no own pull request and reviews none, passed in
-    round 1; an own pull request (kind `seat PR` or own_orchestrator set) is a change's runs, its
-    biggest first review, one merged in round 1 -- a pass need not merge, as with --no-merge."""
-    _ensure_migrated()        # a history from before runs had a kind holds sized runs too
-    own = "(kind IS 'seat PR' OR COALESCE(own_orchestrator, '') <> '')"
-    # REAL_WORK last: it reads a run's record, which the columns spare most rows
-    counted = f"final_state IN ({', '.join('?' * len(record.JUDGED))}) AND {REAL_WORK}"
-    try:
-        with _LOCK:
-            connection = _connect(readonly=True)
-            try:
-                return (connection.execute(
-                            "SELECT first_review_lines, rounds_used IS 1 AND "
-                            "final_state IS 'pass' FROM runs WHERE first_review_lines IS NOT NULL "
-                            # a change that landed on its checks had no first review to weigh
-                            "AND NOT COALESCE(no_review, 0) "
-                            f"AND NOT {own} AND COALESCE(\"change\", '') NOT LIKE '%#%' AND run_id "
-                            f"NOT LIKE '%-review-pr-%' AND {counted}",
-                            record.JUDGED).fetchall(),
-                        connection.execute(
-                            "SELECT MAX(first_review_lines), "
-                            "MAX(changed_lines IS NOT NULL AND rounds_used IS 1) FROM runs "
-                            f"WHERE {own} AND {counted} GROUP BY COALESCE(\"change\", run_id) "
-                            "HAVING MAX(first_review_lines) IS NOT NULL",
-                            record.JUDGED).fetchall())
-            finally:
-                connection.close()
-    except (OSError, sqlite3.Error, TypeError, ValueError):
-        return [], []
 
 
 def ended_runs(since, until):

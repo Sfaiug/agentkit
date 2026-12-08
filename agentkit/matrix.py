@@ -642,11 +642,13 @@ def refresh(cfg, *, refresh=False, now=None):
 
 
 def team_now(cfg, record):
-    """{role (ledger.ROLES): [(name, effort)]}: the models seat `record`, or [defaults], holds
-    for each role in the order held, each at the effort a run launched now records
-    (`config.run_marks`), None for none (`config.launched_effort`); off no board."""
+    """{role (ledger.ROLES): {(name, effort): whether drawn in use}}: the models seat `record`,
+    or [defaults], holds for each role in the order held, each at the effort a run launched now
+    records (`config.run_marks`), None for none (`config.launched_effort`), drawn in use
+    (own.by_role) where it records one; off no board."""
     marks = config.run_marks(cfg, record)
-    return {role: [(name, config.launched_effort(marks, name, role)) for name in names]
+    return {role: {(name, effort): effort is not None for name in names
+                   for effort in [config.launched_effort(marks, name, role)]}
             for role, names in (("orchestrator", [record["orchestrator"]]),
                                 ("executor", record["workers"]),
                                 ("reviewer", record.get("reviewers", record["workers"])))}

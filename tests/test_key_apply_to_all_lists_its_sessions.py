@@ -1,14 +1,16 @@
-"""`a apply to all sessions` on new seats' `c` asks its card over a page of the sessions it changes,
-under the model each runs now.
+"""`a apply to all sessions` on new seats' `c` opens on a page of the sessions it changes, under
+the model each runs now, where Enter asks its card over them.
 
 The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions except
 certain ones"; of two designs they picked every session listed, grouped by the model it runs now,
 each ticked (tests/test_key_apply_to_all_keeps_the_unticked_sessions.py unticks them).  `a`
-opens `config · apply to all sessions`: the card's question, its restart sentence, `✓ Keep` lit
-and `× Apply`, over a line per model with its count of sessions and a row per seat under it.
+opens `config · apply to all sessions` on a line per model with its count of sessions and a row
+per seat under it (tests/test_key_apply_to_all_opens_on_its_sessions.py); Enter there asks the
+card's question, its restart sentence, `✓ Keep` lit and `× Apply`, over them.
 `× Apply` gives every seat new seats' models and efforts and `c` is back; Esc and `✓ Keep` leave
-the page, whose Esc goes back to `c`, every seat as it was.  A seat's name too wide for its line
-wraps within it beside its mark, and a screen too short shows the rows that fit whole.
+the card for the page, whose Esc goes back to `c`, every seat as it was.  A seat's name too wide
+for its line wraps within it beside its mark, and a screen too short shows the rows that fit
+whole.
 Two entries reading alike are two models, and `-` stands only for a record naming none.
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
 seats as ak leaves them (tests/fixtures/akseat.py), their harnesses the fakes of
@@ -48,6 +50,7 @@ PAGE = ["",
         "  6 Astra    ■ 1 session",
         "    ■ acme-docs"]
 PAGE_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ apply to 3   esc back"
+TICKED = PAGE[-5:]      # Fable 5.1 over acme-api and acme-web, then 6 Astra over acme-docs
 WIDE = "acme-checkout-flow-for-the-mobile-app-v2"     # 40 characters
 
 
@@ -71,9 +74,45 @@ class Sessions(unittest.TestCase):
         self.term.wait("a apply to all sessions")
 
     def asked(self):
-        """`a`: the page as its card asks."""
-        self.term.keys("a")
+        """`a`, then Enter on its page: the page as its card asks."""
+        self.term.keys("a", "Enter")
         return lines(self.term.wait("› ✓ Keep"))
+
+    def page(self, *keys):
+        """`a` over SEATS, then `keys` on the page: its rows as it opens, every one ticked, the
+        first lit, no card over them."""
+        self.up()
+        self.before = self.records()
+        self.term.keys("a")
+        shown = lines(self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS))
+        self.assertEqual(shown[2:7], ["› " + TICKED[0][2:], *TICKED[1:]])
+        self.assertNotIn("› ✓ Keep", shown)
+        self.term.keys(*keys)
+
+    def applied(self, ticked, question, means, keys=("Enter",)):
+        """`keys` (Enter on the page) up, the card asks `question` and says `means`; `× Apply`,
+        once `c` is back, gave the `ticked` seats new seats' models and efforts, the others as
+        they were."""
+        self.term.keys(*keys)
+        card = lines(self.term.wait("› ✓ Keep"))
+        self.assertEqual(card[3:5], [f"  {question}", f"  {means}"])
+        self.term.keys("Down", "Enter")
+        deadline = time.monotonic() + 30
+        while any((self.records()[name]["orchestrator"],
+                   self.records()[name]["efforts"].get("fable", {}).get("effort"))
+                  != ("fable", "xhigh") for name in ticked):
+            self.assertLess(time.monotonic(), deadline, "a ticked seat never moved to fable")
+            time.sleep(0.2)
+        self.term.wait(lambda screen: key_line(screen) == KEYS)
+        for name, record in self.records().items():
+            with self.subTest(seat=name):
+                if name in ticked:
+                    self.assertEqual((record["workers"], record["reviewers"],
+                                      record["efforts"]["astra"]["review_effort"]),
+                                     (["fable"], ["astra"], "medium"))
+                else:
+                    self.assertEqual(record, self.before[name])
+        self.assertEqual(self.config.read_text(), self.given)
 
     def records(self):
         return {name: {key: record.get(key) for key in ROLES} for name, record in (

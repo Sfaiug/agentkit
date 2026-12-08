@@ -41,7 +41,7 @@ class ApplyGoesPastASeatNamingNoModel(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == KEYS)
-        term.keys("a")
+        term.keys("a", "Enter")
         term.wait("› ✓ Keep")
         term.keys("Down", "Enter")
         screen = term.wait(lambda screen: key_line(screen) == KEYS and "  acme-a: " in screen)

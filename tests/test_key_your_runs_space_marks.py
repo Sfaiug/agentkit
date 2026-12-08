@@ -1,11 +1,15 @@
-"""On `config · your runs · new seats` Space on a builder's or a reviewer's row does what Space does
-on that model's mark for that role on `c`: a model not in use is used and one in use no longer,
-saved to config.toml's [defaults] at once, and the page then counts for the team as it now is,
-the highlight on the model it was on, though the rows above it go; a row whose model the config
-no longer holds is refused in one line naming it, the page and config.toml as they were.  The key
-line reads `↑↓ move   ←→ effort   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
-colour over tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read
-as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
+"""On `config · your runs · new seats` Space on a row flips the page's own mark of it, at the
+row's own effort: an orchestrator's row takes the one orchestrator mark, Space on the one drawn
+in use changing nothing, a builder's or reviewer's is marked or unmarked, any row, a model
+config.toml no longer holds too, and the page then counts for the team so marked, its first line
+saying `Marked together`, the highlight on the row it was on, though the rows above it go;
+config.toml stays byte for byte as it was.  A model config.toml holds at no effort opens
+counted but unmarked, as `ak models` draws it, its row staying for Space to mark it; once the
+marks are not those the page opened with only those drawn count, the team now again once they
+are.  The key line reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box:
+`AK_BIN` in a terminal in every colour over tests/test_key_models_own_tables.py's history, with
+a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it; fails against
+/bin/false."""
 
 import sys
 from pathlib import Path
@@ -19,57 +23,144 @@ from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, TEAMS, hom
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, last_line
 
+# nova's rows: at high, then where no effort was recorded, each marked or not
+HIGH, UNRECORDED = AT_100[3][1:], AT_100[4][1:]
+
+
+def unrecorded(team, orchestrators):
+    """The page counting nova where no effort was recorded beside bolt and crux, those 20 tasks,
+    5 live, its first line starting `team`, the orchestrators' rows `orchestrators`."""
+    return [f"{team}: 5 of 20 tasks went live, 11.0 h per task live, 4.0 h of it waiting", "",
+            AT_100[2], *orchestrators, "",
+            f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews    time  usage",
+            f"■ Bolt 3 max{' ' * 16}20        25%                15%      2.6  11.0 h      -", "",
+            f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms    time  usage",
+            f"■ Crux 2[ medium{' ' * 12}20        25%     3.2            0%  11.0 h      -",
+            "", *NOTE_100]
+
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class YourRunsSpaceMarks(unittest.TestCase):
-    def open(self, home):
-        """`r your runs` on `c` over `home`, on 100 by 30 cells, the highlight on its first row."""
-        self.addCleanup(home.close)
-        self.home, self.term = home, Terminal(home, size=(100, 30), env=COLOURED)
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", self.term.pane, "sleep 86400",
-                        server=SERVER)
+class Opened(unittest.TestCase):
+    def history(self):
+        """The home whose history the page reads."""
+        return home_of(TEAMS)
+
+    def setUp(self):
+        self.home = self.history()
+        self.addCleanup(self.home.close)
+        self.config = self.home.path / ".agentkit/config.toml"
+
+    def open(self, body=AT_100):
+        """`r your runs` on `c`, on 100 by 30 cells, showing `body`, the highlight on its first
+        row: the screen's lines `shown`, and config.toml's bytes `written`, as they then are."""
+        self.written = self.config.read_bytes()
+        self.term = Terminal(self.home, size=(100, 30), env=COLOURED)
+        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
+                        "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait("r your runs")
         self.term.keys("r")
-        self.assertEqual(last_line(rested(self.term, AT_100[3:4], AT_100)), KEYS)
+        self.shown = rested(self.term, body[3:4], body)
+        self.assertEqual(last_line(self.shown), KEYS)
 
-    def test_a_reviewer_marked_counts_the_tasks_it_reviewed_in_every_table(self):
-        home = home_of(TEAMS)       # echo at the effort it reviewed at, which its tasks recorded
-        akconfig.write(home, {**MODELS, "echo": {**MODELS["echo"], "effort": "medium"}},
-                       orchestrator="nova", workers=["bolt"], reviewers=["crux"])
-        self.open(home)
-        rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
-        # echo's 30 tasks, none live, join the team's and nova's and bolt's: 74 of them, 23 live
-        echo = "■" + AT_100[12][1:]
-        rested(self.term, [echo], [
-            "Your team now: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
-            *AT_100[1:3],
-            f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
-            *AT_100[4:7], f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h"
-                          "      -", *AT_100[8:12], echo, *AT_100[13:]], "Space")
-        self.assertEqual(akconfig.read(home)["defaults"]["reviewers"], ["crux", "echo"])
+    def tearDown(self):
+        self.assertEqual(self.config.read_bytes(), self.written)
 
+
+class YourRunsSpaceMarks(Opened):
     def test_the_only_builder_unmarked_leaves_a_team_with_none(self):
-        self.open(home_of(TEAMS))
+        self.open()
         rested(self.term, AT_100[7:8], AT_100, "Down", "Down")
         # no task had no builder; bolt's and gale's rows count the teams beside nova and crux
         bolt = "□" + AT_100[7][1:]
         rested(self.term, [bolt], [
-            "Your team now has no task yet", "",
+            "Marked together has no task yet", "",
             f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
             *AT_100[6:7], bolt, *AT_100[8:10],
             f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0",
             "", *NOTE_100], "Space")
-        self.assertEqual(akconfig.read(self.home)["defaults"]["workers"], [])
 
-    def test_a_model_no_longer_configured_is_refused_naming_it(self):
-        self.open(home_of(TEAMS))
-        written = (self.home.path / ".agentkit/config.toml").read_bytes()
+    def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
+        self.open()
         rested(self.term, AT_100[8:9], AT_100, *["Down"] * 3)
-        rested(self.term, AT_100[8:9], [*AT_100, "", "  gale is no longer in the config"],
-               "Space")
-        self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), written)
+        # gale's 19 tasks at high, 10 live, join the team's beside bolt's
+        gale = "■" + AT_100[8][1:]
+        rested(self.term, [gale], [
+            "Marked together: 33 of 63 tasks went live, 5.2 h per task live, 1.9 h of it waiting",
+            "", AT_100[2],
+            f"● {NOVA} high     43        65%           -           -         -   4.2 h      -",
+            *AT_100[4:8], gale, "", AT_100[10],
+            f"■ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
+            AT_100[12], "", *NOTE_100], "Space")
+
+    def test_an_orchestrators_row_of_no_effort_recorded_takes_the_mark(self):
+        self.open()
+        rested(self.term, AT_100[4:5], AT_100, "Down")
+        rested(self.term, ["●" + UNRECORDED], unrecorded(
+            "Marked together", ["●" + UNRECORDED, "○" + HIGH]), "Space")
+
+    def test_space_on_the_one_in_use_leaves_the_page_and_the_config(self):
+        self.open()
+        self.term.keys("Space")
+        # the pointer onto the row under it moves the highlight there: once it is there, Space
+        # was read
+        self.term.type(f"\x1b[<35;1;{self.shown.index(AT_100[4]) + 1}M")
+        rested(self.term, AT_100[4:5], AT_100)
+
+    def test_a_model_held_at_no_effort_opens_unmarked_and_space_marks_it(self):
+        # nova at a blank effort: a run launched now records none, so the team counts nova's
+        # tasks of none recorded, its row drawn as `ak models` draws it, unmarked
+        akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""}},
+                       orchestrator="nova", workers=["bolt"], reviewers=["crux"])
+        opened = unrecorded("Your team now", ["○" + HIGH, "○" + UNRECORDED])
+        self.open(opened)
+        rested(self.term, opened[4:5], opened, "Down")
+        rested(self.term, ["●" + UNRECORDED], unrecorded(
+            "Marked together", ["●" + UNRECORDED, "○" + HIGH]), "Space")
+
+
+class ModelsHeldAtNoEffort(Opened):
+    def history(self):
+        # a task built by bolt and one by gale at high, each orchestrated by nova, no effort
+        # recorded but gale's, each passing crux's one review at none
+        return home_of([("bolt", 1, 1, {"orchestrator_effort": None, "executor_effort": None}),
+                        ("gale", 1, 1, {"orchestrator_effort": None, "executor": "gale",
+                                        "executor_effort": "high"})],
+                       lambda run_id, *_: [(run_id, 1, None)])
+
+    def test_after_a_mark_only_the_marked_count_and_the_team_now_s_rows_stay(self):
+        # nova, bolt and crux at a blank effort: a run launched now records none, so the team
+        # counts their tasks of none recorded, their rows drawn as `ak models` draws them,
+        # unmarked
+        akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""},
+                                   "bolt": {**MODELS["bolt"], "exec_effort": ""},
+                                   "crux": {**MODELS["crux"], "review_effort": ""}},
+                       orchestrator="nova", workers=["bolt"], reviewers=["crux"])
+
+        def body(team, nova, builders, crux):
+            """The page, its first line `team`, its rows (mark, name, tasks)."""
+            return [team, "", *[line for heading, rows in (
+                ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
+                for line in [f"{heading:<20}{HEADS[heading]}",
+                             *(f"{mark} {name:<22}{tasks}" for mark, name, tasks in rows), ""]],
+                    *NOTE_100]
+        none = "Marked together has no task yet"
+        opened = body("Your team now: 1 task", ("○", NOVA, 1),
+                      [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 1))
+        self.open(opened)
+        # bolt alone counts no task; nova's and crux's rows stay, gale's, of none, goes
+        marked = body(none, ("○", NOVA, 0), [("■", "Bolt 3", 0)], ("□", "Crux 2[", 0))
+        rested(self.term, marked[6:7], marked, "Down", "Space")
+        rested(self.term, opened[6:7], opened, "Space")
+        # nova, then bolt beside it, then crux: the team the task had, counted once all marked
+        marked = body(none, ("●", NOVA, 0), [("□", "Bolt 3", 0)], ("□", "Crux 2[", 0))
+        rested(self.term, marked[3:4], marked, "Up", "Space")
+        marked = body(none, ("●", NOVA, 0), [("■", "Bolt 3", 0)], ("□", "Crux 2[", 1))
+        rested(self.term, marked[6:7], marked, "Down", "Space")
+        marked = body("Marked together: 1 task", ("●", NOVA, 1),
+                      [("■", "Bolt 3", 1), ("□", "gale high", 1)], ("■", "Crux 2[", 1))
+        rested(self.term, marked[10:11], marked, "Down", "Space")
 
 
 if __name__ == "__main__":

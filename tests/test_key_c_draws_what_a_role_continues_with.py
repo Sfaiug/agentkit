@@ -20,7 +20,6 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
-from test_key_models_own_tables import MODELS as OWN, home_of
 
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
           "astra": {"harness": "codex", "effort": "high"}}
@@ -101,29 +100,6 @@ class SeatsOwn(unittest.TestCase):
         term.keys("c")
         term.wait("For  acme-fix")
         term.wait(lambda screen: marks(screen, "6 Astra") == "▒□□")
-
-
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class YourRuns(unittest.TestCase):
-    def test_a_step_there_leaves_what_a_role_continues_with_unmarked_its_effort_following(self):
-        """← on nova's row in use, or Space on its row at medium: nova's builds and reviews,
-        which it continues with, follow its effort as an unmarked role's do."""
-        for keys in (("Left",), ("Down", "Space")):
-            with self.subTest(keys=keys), home_of([("now", 2, 1, {}), ("other", 2, 1, {
-                    "orchestrator_effort": "medium"})]) as home:
-                akconfig.write(home, OWN, orchestrator="nova", workers=["bolt"], reviewers=[
-                    "crux"], extra='[defaults.continue_with]\nworkers = ["nova"]\n'
-                                   'reviewers = ["nova"]\n')
-                term = Terminal(home, size=(100, 30), env={"NO_COLOR": "1"})
-                term.wait("esc leave")
-                term.keys("c")
-                term.wait("r your runs")
-                term.keys("r")
-                term.wait("○ Acme Nova 7 Plus medium")
-                term.keys(*keys)
-                term.wait("● Acme Nova 7 Plus medium")      # drawn once saved
-                self.assertEqual({key: value for key, value in akconfig.read(home)["models"][
-                    "nova"].items() if key.endswith("effort")}, {"effort": "medium"})
 
 
 if __name__ == "__main__":

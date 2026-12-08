@@ -1,21 +1,18 @@
 """`c` shows `review_rounds`, `executor_lines`, `orchestrator_lines` and `extra_rounds` on one
 `Limits` row, at a glance, and Enter there opens `config · limits`: a row each under a plain
 name, its value and `default N` where that is not ak's default, and under the rows the pointed
-one's meaning, its chart and what its runs would have done at its value, in that order,
-`extra_rounds` its meaning alone; off says what it does with no run too.  ← and → move the
-pointed one a step (tests/test_key_limits_arrow_steps.py), saved to config.toml at once, every
-other key kept; both line limits end with `no limit`, and a save that
-fails changes nothing and says why.
+one's meaning, at 0 what off does, then its table and nothing more
+(tests/test_key_limits_evidence_is_its_table.py), `extra_rounds` its meaning alone.  ← and →
+move the pointed one a step (tests/test_key_limits_arrow_steps.py), saved to config.toml at
+once, every other key kept; both line limits end with `no limit`, and a save that fails changes
+nothing and says why.
 
-The owner's ask of 3 Nov 2026: the keys' names were unclear to users.  Black-box: history.db's
-`runs` rows written into the Home, then the program `AK_BIN` names, in a person's terminal
-(tests/fixtures/akterm.py), its harnesses the fakes of tests/fixtures/fakeadapter.py, judged by
-the screen and config.toml.  The terminal has no colour (NO_COLOR).  This test fails against
-`/bin/false`.
+The owner's ask of 3 Nov 2026: the keys' names were unclear to users.  Black-box: the program
+`AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py), its harnesses the fakes of
+tests/fixtures/fakeadapter.py, judged by the screen and config.toml.  The terminal has no colour
+(NO_COLOR).  This test fails against `/bin/false`.
 """
 
-import calendar
-import sqlite3
 import sys
 from pathlib import Path
 import unittest
@@ -24,54 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
+from test_key_limits_evidence_is_its_table import MODELS, stands
 
-MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
-          "astra": {"harness": "codex", "effort": "high"}}
 NAMES = ("Review rounds", "Max lines per executor task", "Max lines per orchestrator task",
          "Extra rounds with one or two findings left")
 EXTRA = ("The further review rounds a change has while its last review left one or two blocking "
          "findings.")
 WIDE = max(map(len, NAMES))
-FIRST, DAY = calendar.timegm((2026, 10, 1, 12, 0, 0)), 86400
-COLUMNS = ("run_id", "repo", "change", "kind", "own_orchestrator", "final_state", "rounds_used",
-           "changed_lines", "first_review_lines", "started_at", "finished_at")
-# (run_id, change, kind, own_orchestrator, final_state, rounds_used, changed_lines,
-# first_review_lines, started): three builds and an orchestrator's own pull request
-RUNS = [("20261001-1200-fix-api-1", None, "task", None, "pass", 1, 40, 40, FIRST),
-        ("20261002-1200-fix-api-2", None, "task", None, "pass", 3, 350, 350, FIRST + DAY),
-        ("20261003-1200-fix-api-3", None, "task", None, "fail", 3, None, 120, FIRST + 2 * DAY),
-        ("20261004-1200-review-pr-api-1", "acme/api#1", "seat PR", "fable", "pass", 1, 60, 60,
-         FIRST + 3 * DAY)]
-# What each limit's lines under the rows say over RUNS, in order: what it means, its chart's
-# heading, and what the runs would have done at ak's default and at 0.  The tables hold the last
-# 30 days, which RUNS are older than.
-SAYS = {"review_rounds": (
-            "The review rounds a change has before it goes back to its orchestrator to split or "
-            "re-scope.", "What your tasks took, by the review rounds they went through · none yet",
-            {3: "1 change (25%) went back to their orchestrator after 3 rounds.",
-             0: "Off: no reviewer, so a change lands when its checks pass. None of your runs went "
-                "that way, so they can't say how it would go."}),
-        "executor_lines": (
-            "The most added lines a first review reads.",
-            "What your tasks of each size took, for every 100 lines that went live · none yet",
-            {300: "1 of your 3 builds (33%) was more than 300 lines and would have been split. "
-                  "Their first review passed 0% of the time, and 50% at 300 lines or fewer.",
-             0: "Off: executors build nothing, so your runs can't say how that would go."}),
-        "orchestrator_lines": (
-            "The most added lines an orchestrator builds.",
-            "What your own changes of each size took, for every 100 lines that went live · "
-            "none yet",
-            {50: "1 of your orchestrators' 1 own pull requests was more than 50 lines and would "
-                 "have been a task. Round 1 merged 100% of them.",
-             0: "Off: orchestrators build nothing themselves, so every one of their 1 own pull "
-                "request would have been a task."})}
-# The same with no run in the history, each limit at 0: its chart says it has none, and what
-# off does is still said.
-UNRUN = {key: (SAYS[key][0], heading, {0: off}) for key, heading, off in (
-    ("review_rounds", SAYS["review_rounds"][1], SAYS["review_rounds"][2][0]),
-    ("executor_lines", SAYS["executor_lines"][1], SAYS["executor_lines"][2][0]),
-    ("orchestrator_lines", SAYS["orchestrator_lines"][1],
-     "Off: orchestrators build nothing themselves."))}
 
 
 def lines(screen):
@@ -81,18 +37,6 @@ def lines(screen):
 def flat(screen):
     """The screen's words, each run of spaces and line ends one space: wrapped words read on."""
     return " ".join(screen.split())
-
-
-def write_runs(home):
-    connection = sqlite3.connect(home.path / ".agentkit/history.db")
-    try:
-        connection.execute(f"CREATE TABLE runs ({', '.join(map(repr, COLUMNS))})")
-        connection.executemany(f"INSERT INTO runs VALUES ({', '.join('?' * len(COLUMNS))})",
-                               [(run_id, "acme", *rest, start, start + 3600)
-                                for run_id, *rest, start in RUNS])
-        connection.commit()
-    finally:
-        connection.close()
 
 
 def row(name, value, on=False):
@@ -109,7 +53,6 @@ class LimitsPage(unittest.TestCase):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         fakeadapter.install(cls.home, claude="pass", codex="pass")
-        write_runs(cls.home)
 
     def c(self, settings=None, size=(100, 40)):
         """`c` in a window of its own, over a config.toml setting `settings`."""
@@ -142,39 +85,6 @@ class LimitsPage(unittest.TestCase):
         return lines(term.wait(lambda screen: any(
             line.startswith(f"› {name:<{WIDE}}  ") and f" {value} " in f"{line} "
             for line in lines(screen))))
-
-    def pointed(self, key, held):
-        """`config · limits` over a config.toml setting `key` to `held`, the pointer on its row."""
-        name = NAMES[list(SAYS).index(key)]
-        term = self.c({key: held})
-        self.limits(term)
-        term.keys(*["j"] * NAMES.index(name))
-        term.wait(f"› {name}")
-        return term
-
-    def reads(self, term, key, held, says=SAYS):
-        """`key`'s row pointed at `held`: what it means, its chart's heading and what its runs
-        would have done there, as `says` has them, show in that order, and no clause naming the
-        board rows it moves."""
-        meaning, heading, said = says[key]
-        parts = (meaning, heading, said[held])
-        shown = flat(term.wait(lambda screen: all(part in flat(screen) for part in parts)))
-        self.assertEqual(sorted(parts, key=shown.index), list(parts), shown)
-        self.assertNotIn("it moves", shown)
-
-    def test_each_limit_says_what_it_means_then_shows_how_your_runs_did(self):
-        for key in SAYS:
-            for held in SAYS[key][2]:
-                with self.subTest(key=key, held=held):
-                    self.reads(self.pointed(key, held), key, held)
-
-    def test_with_no_runs_each_limit_off_still_says_what_off_does(self):
-        self.home = Home()            # its own, holding no history
-        self.addCleanup(self.home.close)
-        fakeadapter.install(self.home, claude="pass", codex="pass")
-        for key in UNRUN:
-            with self.subTest(key=key):
-                self.reads(self.pointed(key, 0), key, 0, UNRUN)
 
     def test_extra_rounds_says_what_it_means_and_shows_no_chart(self):
         term = self.c({"extra_rounds": 1})
@@ -231,7 +141,7 @@ class LimitsPage(unittest.TestCase):
         shown = self.moved(term, NAMES[2], ("Left",) * 2, "off")
         self.assertIn(row(NAMES[2], "off ▸ default 50", on=True), shown)
         self.assertEqual(akconfig.read(self.home)["orchestrator_lines"], 0)
-        self.reads(term, "orchestrator_lines", 0)
+        term.wait(stands("orchestrator_lines", 0, runs=False))
 
     def test_moving_executors_off_saves_zero_and_explains_who_builds(self):
         term = self.c()
@@ -239,7 +149,7 @@ class LimitsPage(unittest.TestCase):
         shown = self.moved(term, NAMES[1], ("Left",) * 3, "off")
         self.assertIn(row(NAMES[1], "off ▸ default 300", on=True), shown)
         self.assertEqual(akconfig.read(self.home)["executor_lines"], 0)
-        self.reads(term, "executor_lines", 0)
+        term.wait(stands("executor_lines", 0, runs=False))
         term.keys("Escape")
         term.wait("executor off")
 
@@ -261,7 +171,7 @@ class LimitsPage(unittest.TestCase):
         shown = self.moved(term, NAMES[0], ("Left",) * 3, "off")
         self.assertIn(row(NAMES[0], "off ▸ default 3", on=True), shown)
         self.assertEqual(akconfig.read(self.home)["review_rounds"], 0)
-        self.reads(term, "review_rounds", 0)
+        term.wait(stands("review_rounds", 0, runs=False))
         term.keys("Escape")
         term.wait("review off")
 

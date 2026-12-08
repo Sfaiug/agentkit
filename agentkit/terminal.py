@@ -140,9 +140,11 @@ def kept_look():
     (`reads.look`), else the theme that answer fits (`kept`), read once per pass.
 
     One answer for the server, so two terminals of different backgrounds open at once share one
-    border grey in tmux's own marks and a seat's progress track: that of the terminal a menu last
-    kept.  The owner, 8 Dec 2026, asked whether ak should keep that grey per window too: "Leave
-    it".  Per seat it would be a colour remembered for every seat, and two terminals on one seat
+    look in what tmux draws there, its own marks (`orch.look_options`) and a seat's progress
+    track: that of the terminal a menu last kept.  The owner, 8 Dec 2026, asked whether ak should
+    keep the border grey per window too: "Leave it"; and of the rest of tmux's marks (copy mode's
+    selection, a search's matches, the clock, the pane numbers, its menu's pick): "Leave them
+    too".  Per seat it would be a look remembered for every seat, and two terminals on one seat
     still could not differ."""
     return look.once("kept theme", _kept)[1]
 
@@ -2023,6 +2025,10 @@ def written(lines, frame="", rising=False, screen=None):
     first as they are, on a cleared screen."""
     global _UP, _UP_OF, _WHOLE
     starts, screen = _starts(lines), (screen, theme(), colour("background"))
+    # A screen with more lines than the terminal has rows scrolls: its header leaves and a click
+    # lands a row off (new seats' `c` at 100 by 7).  The owner, 8 Dec 2026, left it so ("Drop
+    # both"): three designs cutting it failed review, since `lit`, `under`, `relight`, `doing`,
+    # the clock's frames and a resize between two of them each count a screen's rows themselves.
     if (rising or not _UP or screen != _UP_OF or len(lines) >= height()
             or time.monotonic() >= _WHOLE + TICK):
         _WHOLE, text = time.monotonic(), "\033[H" + "".join(
