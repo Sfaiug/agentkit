@@ -149,7 +149,8 @@ def whose(provider, account=None):
 
 def _kept(logins, provider, account):
     """What `logins`, one of `read`'s, keeps for that account: {} for none or nothing usable."""
-    last = (logins.get(provider) or {}).get(account)
+    accounts = logins.get(provider)
+    last = accounts.get(account) if isinstance(accounts, dict) else None
     return last if isinstance(last, dict) else {}
 
 

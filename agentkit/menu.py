@@ -5308,8 +5308,8 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                         opening = f"Installing {config.harness_name(harness)}…"
                     else:
                         email = logins.whose(provider, account)[0] if provider and not new else None
-                        email = email.strip() if isinstance(email, str) and email.isprintable() else ""
-                        who = f" as {email}" if email and _writes(email) else ""
+                        email = email.strip() if isinstance(email, str) else ""
+                        who = f" as {email}" if email and email.isprintable() and _writes(email) else ""
                         opening = f"Opening {config.harness_name(harness)} to log in{who}…"
                     print(opening, flush=True)
                     # ^C at a sign-in that waits on a code without taking the keys (codex's, grok's) reaches

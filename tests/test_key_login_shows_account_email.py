@@ -54,11 +54,12 @@ class LoginShowsAccountEmail(unittest.TestCase):
         return lines[lines.index("<refused>") - 1]
 
     def test_main_ak_shows_account_email_for_single_account(self):
-        with Home() as home:
-            now = time.time()
-            term = self._open_subscriptions(home, {
-                "default": {"email": "owner@acme.test", "ends": now + 86400, "checked_at": now}})
-            self.assertEqual(self._opening_line(term), "Opening Claude Code to log in as owner@acme.test…")
+        now = time.time()
+        for label, email in (("plain", "owner@acme.test"), ("nbsp-padded", "\u00a0owner@acme.test\u00a0")):
+            with self.subTest(label), Home() as home:
+                term = self._open_subscriptions(home, {
+                    "default": {"email": email, "ends": now + 86400, "checked_at": now}})
+                self.assertEqual(self._opening_line(term), "Opening Claude Code to log in as owner@acme.test…")
 
     def test_main_ak_picks_each_subscriptions_own_email(self):
         with Home() as home:
@@ -140,12 +141,23 @@ class LoginShowsAccountEmail(unittest.TestCase):
             ("missing", {"ends": now + 86400, "checked_at": now}),
             ("escape", {"email": "\x1b[31mowner@acme.test", "ends": now + 86400, "checked_at": now}),
             ("newline", {"email": "owner@acme.test\ninjected", "ends": now + 86400, "checked_at": now}),
-            ("trailing-newline", {"email": "owner@acme.test\n", "ends": now + 86400, "checked_at": now}),
+            ("tab", {"email": "owner\t@acme.test", "ends": now + 86400, "checked_at": now}),
         ]
         for label, entry in cases:
             with self.subTest(label), Home() as home:
                 term = self._open_subscriptions(home, {"default": entry})
                 self.assertEqual(self._opening_line(term), "Opening Claude Code to log in…")
+        with self.subTest("malformed-provider"), Home() as home:
+            claude = fakeadapter.install(home, claude="pass")["claude"]
+            claude.answer("auth", "signed out", code=1, given=("seat",))
+            claude.answer("login", "<refused>", 1)
+            akconfig.write(home, ["opus"])
+            home.write(".agentkit/state/logins.json", {"anthropic": ["no account record"]})
+            term = Terminal(home, size=(100, 40), env={"NO_COLOR": "1"})
+            term.wait("esc leave")
+            term.keys("n")
+            term.wait("⏎ start")
+            self.assertEqual(self._opening_line(term), "Opening Claude Code to log in…")
 
 
 if __name__ == "__main__":
