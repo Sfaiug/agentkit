@@ -117,10 +117,10 @@ if [ -n "$ACCOUNT" ]; then
   # uses plainly, never re-creating another system's semantics (each resolution tried differed
   # from OpenCode's on some input); where plain, use the folder as written without resolving it.
   # A build of OpenCode on a channel other than `latest`, `dev`, `beta`, `next` and `prod`
-  # names its usual database `opencode-<channel>.db` unless `OPENCODE_DISABLE_CHANNEL_DB` is
-  # `1` or `true` (read from 2.4.5's own code, 8 Dec 2026), so an account named like that
-  # channel shares that build's usual database.  The owner, 7 Dec 2026: "Drop the
-  # channel-name clash case".
+  # makes its usual database's file name from that channel unless `OPENCODE_DISABLE_CHANNEL_DB`
+  # is `1` or `true` (read from 2.4.5's own code, 8 Dec 2026), so an account whose database has
+  # that file name in the same data folder shares that build's usual database.  The owner,
+  # 7 Dec 2026: "Drop the channel-name clash case".
   plain_path "$DATA_BASE" || refuse "${1:-}" "opencode: account $ACCOUNT refused; OpenCode's data folder must be a plain absolute path (no . or .. components, printable ASCII only)"
   no_legacy_auth() { [ ! -e "$DATADIR/auth.json" ] || refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"; }
   case "${1:-}" in
