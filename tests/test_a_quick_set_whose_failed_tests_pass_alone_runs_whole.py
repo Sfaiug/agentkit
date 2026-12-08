@@ -83,7 +83,7 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertEqual(text.count("\nflaky: "), 1, text)
         self.assertEqual(self.check_rows(), [(1, 0), (0, 1), (1, 0)])
         self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
-        self.assertEqual(self.red_rows(), [("b", 0), ("b", 1)])
+        self.assertEqual(self.red_rows(), [("b", 1), ("b", 0)])
         state = {}
         prompts.record_flakes(state, text)
         self.assertEqual(len(state.get("followups", [])), 1, text)
@@ -220,6 +220,27 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertEqual(self.red_rows(), [("b", 1)])
         audit, _, _ = history.test_audit("acme")
         self.assertEqual(audit["b"]["flakes"], 1)
+
+    def test_flaky_row_is_committed_before_whole_go_starts(self):
+        # Even if the process is killed (SIGKILL) mid-go-3, go 2's flaky row is already on disk.
+        body = (
+            'cp "$AK_ONLY" "$AK_RAN"\n'
+            'if grep -qx a "$AK_ONLY" && grep -qx b "$AK_ONLY"; then\n'
+            '  echo b >"$AK_FAILED"; echo "FAIL: b"; exit 1\n'
+            'fi\n')
+        seen_on_go3, calls, real_run_suite = [], [0], gate.run_suite
+
+        def spy(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] == 3:
+                seen_on_go3.extend(self.red_rows())
+            return real_run_suite(*args, **kwargs)
+
+        with patch.object(gate, "run_suite", side_effect=spy):
+            ok, text, flaky, handed = self.run_quick(body)
+        self.assertFalse(ok, text)
+        self.assertEqual(handed, [["a", "b"], ["b"], ["a", "b"]])
+        self.assertEqual(seen_on_go3, [("b", 1)])
 
 
 if __name__ == "__main__":
