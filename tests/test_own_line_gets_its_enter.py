@@ -274,6 +274,9 @@ class OwnLineGetsItsEnter(Sandbox):
         # Shown whole in the capture, exact reads it whole; cropped above its top, it does not.
         self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg,
                                              exact=True), "line")
+        beside = self.pane.replace("ctrl+p commands", "ctrl+p commands  /…/code/acme-api", 1)
+        self.assertEqual(watch.composer_holds(
+            SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg, exact=True, pane=beside), "line")
         self.pane = watch.pane_tail(self.pane)
         self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg),
                          "line")

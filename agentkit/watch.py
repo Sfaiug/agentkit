@@ -4832,10 +4832,9 @@ def _read_composer_rows(chrome, pane, *, exact=False, full=False):
         if full:
             tail_at = len("\n".join(drawn[:tail_start])) if tail_start else 0
             found = [match for match in found if match.end() > tail_at
-                     and all(chrome_line(chrome, row)
-                             and not (chrome["composer"]
-                                      and chrome["composer"].fullmatch(row.strip()))
-                             for row in source[match.end():].split("\n")[1:] if row.strip())][-1:]
+                     and not (chrome["composer"] and any(
+                         chrome["composer"].fullmatch(row.strip())
+                         for row in source[match.end():].split("\n")[1:] if row.strip()))][-1:]
         if exact and not found:
             return None, True
         if not found and not (chrome["composer"]
