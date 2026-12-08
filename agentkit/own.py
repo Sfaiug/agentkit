@@ -133,10 +133,9 @@ def by_role(teams, now, seats, kept=None):
     "disputed", "taken_back", "hours", "usage"} sum the teams their model at their effort (None
     where not recorded) did that role in, each orchestrator row also carrying its `turns`,
     `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live` from `seats`, each held
-    model with its row at its effort now, in use where that effort is recorded, and a row at each
-    model and effort of `kept`'s, {role: [a former `by_role`'s rows]}, so a page's row stays
-    while it is open: those in use first, in the order held, then most tasks, name and effort,
-    None last."""
+    model with its row at its effort now, in use, and a row at each model and effort of
+    `kept`'s, {role: [a former `by_role`'s rows]}, so a page's row stays while it is open: those
+    in use first, in the order held, then most tasks, name and effort, None last."""
     def ours(team, role):
         did = team[role]
         return any(did["name"] == name and recorded(did["effort"]) in (None, effort)
@@ -153,14 +152,22 @@ def by_role(teams, now, seats, kept=None):
                                                       if other != role):
                 did.setdefault((team[role]["name"], recorded(team[role]["effort"])),
                                []).append(team)
-        in_use = [held for held in now[role] if held[1] is not None]
-        rows = {one: {"name": one[0], "effort": one[1], "in_use": one in in_use,
+        rows = {one: {"name": one[0], "effort": one[1], "in_use": one in now[role],
                       **summed(found),
                       **(by_seat.get(one, NO_WORK) if role == "orchestrator" else {})}
                 for one, found in did.items()}
-        own[role] = [*(rows.pop(one) for one in in_use), *sorted(rows.values(), key=lambda row: (
+        own[role] = [*(rows.pop(one) for one in now[role]), *sorted(rows.values(), key=lambda row: (
             -row["tasks"], row["name"], row["effort"] is None, row["effort"] or ""))]
     return own
+
+
+def flip(now, role, row):
+    """The team `now` (by_role's) with `role`'s `row` (by_role's) at its own effort taking the
+    one orchestrator's mark, or a builder's or reviewer's marked or unmarked: a mark on
+    `config · your runs`."""
+    held, marked = (row["name"], row["effort"]), now[role]
+    return {**now, role: [held] if role == "orchestrator" else
+            [one for one in marked if one != held] if held in marked else [*marked, held]}
 
 
 def by_pair(teams, role, row):
@@ -270,10 +277,11 @@ def table(heading, heads, rows, room, widths=None, folded=None):
               for label, texts in rows)]
 
 
-def lines(own, cfg, room, paid, at=None):
+def lines(own, cfg, room, paid, at=None, together=False):
     """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `paid`
-    (`money.month`'s) says: a line on the team now (`spent` among its clauses), then a table a
-    role of its rows in `own`'s order under its role's COLUMNS, each in use marked as
+    (`money.month`'s) says: a line on the team now, or with `together` on the models marked
+    together in its stead (`spent` among its clauses), then a table a role of its rows in
+    `own`'s order under its role's COLUMNS, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
     several), named as every screen names it (`named`), and under the last table a muted note
     saying what the short headings count and any drawn plan without a price (`note`).  The name
@@ -283,16 +291,16 @@ def lines(own, cfg, room, paid, at=None):
     after its column's name, wrapped between two of them.  The lines, and each row's as
     menu.matrix_page reads them, {line: ((role, its number in `own[role]`), cells)}, its first
     line's cells its mark (MARK) and the row after it, every other line's the row around it (as
-    menu.page_body's), so the row's cells are all of it where a press blinks them
-    (menu.held_cells); row `at` is highlighted, every line of it (`highlighted`)."""
+    menu.page_body's); row `at` is highlighted, every line of it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
+    lead = "Marked together" if together else "Your team now"
     said = [f"{team['live']} of {tasks} tasks went live", *(
         [f"{per_live(team)} per task live", f"{per_live(team, ['waiting'])} of it waiting",
          *spent(team, paid)] if team["live"] else [])] if tasks >= FEW else [
         f"{tasks} task{'s' * (tasks > 1)}"]
     # a line too wide breaks between its clauses, each ending in `,` or `:`
-    shown = menu.packed(re.split(r"(?<=[,:]) ", f"Your team now: {', '.join(said)}")
-                        if tasks else ["Your team now has no task yet"], " ", room)
+    shown = menu.packed(re.split(r"(?<=[,:]) ", f"{lead}: {', '.join(said)}")
+                        if tasks else [f"{lead} has no task yet"], " ", room)
     marks = ("●○", "■□") if terminal.utf8() else ("*.", "#-")
     places = {}
     # each row its mark, one character, filled where in use, then its model's name

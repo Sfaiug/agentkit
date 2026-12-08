@@ -6,12 +6,16 @@ from `models_off`, and the answer compares only what is on.  `a`,
 or ⏎ on `+ add a company`, where Space does nothing, lists the other companies with scores,
 strongest first, and ⏎ adds one all on.  On 40 cells a
 company's models go on under the column where they began, or under its name where they would not
-fit whole beside the names, and a count too long for its line goes on at its words.
+fit whole beside the names, and a count too long for its line goes on at its words.  Space on a
+model that is on blinks its cell while the clock stands, its characters and all else as before,
+and past motion.FADE and what moves after the list opened afresh shows it off (the owner, 28 Nov
+2026).
 
 Black-box: the program `AK_BIN` names in a terminal (tests/fixtures/akterm.py), over the
 invented boards and harnesses of tests/test_key_models_on.py, Dyne's two releases, the stronger
 above Bolt 3, and Fenix's one, without a score; judged by the screen, config.toml and `ak models
---json`.  Fails against /bin/false.
+--json`, a blink as tests/test_key_a_press_that_changes_a_value_flashes.py judges one, the clock
+in AK_MOTION_CLOCK.  Fails against /bin/false.
 """
 
 import json
@@ -24,7 +28,11 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 from fixtures.akboards import ENV, aa, lines
+from fixtures.aklooks import plain
+from test_key_a_press_on_the_model_grid_blinks_its_cell import cell_text, lit
+import test_key_a_press_that_changes_a_value_flashes as value_flashes
 from test_key_models_on import MODELS, boards as listed
+from test_key_your_runs_highlight import COLOURED
 
 SAID = ("ak uses only the models that are on. Space marks one on or off, or, on a company's "
         "name, all of them. A company with none on leaves the list.")
@@ -185,6 +193,46 @@ class CompanyList(Opened):
         _, shown = self.open(width=34, companies=["Acme"])
         at = shown.index("  2 models on, from 1 company")
         self.assertEqual(shown[at + 1:at + 3], ["  3 more companies have benchmark", "  scores"])
+
+
+
+class ASpaceOnAModelBlinksItsCell(Opened):
+    at = value_flashes.APressThatChangesAValueFlashes.at
+    shows = value_flashes.APressThatChangesAValueFlashes.shows
+    settled = value_flashes.APressThatChangesAValueFlashes.settled
+    blinks = value_flashes.APressThatChangesAValueFlashes.blinks
+    past = value_flashes.APressThatChangesAValueFlashes.past
+    page = None         # at rest the header names `c`'s page (settled)
+
+    def terminal(self):
+        """The list in a terminal of its own on the held clock, on Acme Max 5's cell, each key
+        seen taken before the clock moves: a move read once it has would start there and never
+        end."""
+        term = Terminal(self.home, size=(100, 30), env={
+            **COLOURED, "AK_MOTION_CLOCK": str(self.clock)})
+        term.wait("esc leave")
+        for key, taken in (("c", "r your runs"), ("r", "p models"), ("p", "Acme Max 5")):
+            term.keys(key)
+            term.wait(taken)
+        term.keys("Right")
+        self.shows(lambda rows: any("Acme Max 5" in cell_text(row) for row in rows), term)
+        return term
+
+    def test_space_on_a_model_on_blinks_its_cell(self):
+        akconfig.write(self.home, {name: MODELS[name] for name in ("mid", "bolt", "flash")},
+                       orchestrator="mid", workers=["flash"])
+        self.clock = self.home.root / "clock"
+        self.at(1000)
+        self.term = self.terminal()
+        before = self.settled()
+        on = next(look for row in before for char, look in row if char == "■")
+        self.accent = next("48" + part[2:] for part in on if part.startswith("38;"))
+        acme = next(n for n, row in enumerate(before) if "Acme Max 5" in plain(row))
+        model = lit(before[acme])
+        self.assertEqual(cell_text(before[acme]).strip(), "■ Acme Max 5")
+        self.term.keys("Space")
+        self.blinks(before, acme, model)
+        self.assertEqual(cell_text(self.past(acme)[acme]).strip(), "□ Acme Max 5")
 
 
 if __name__ == "__main__":
