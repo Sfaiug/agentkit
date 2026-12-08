@@ -6014,6 +6014,7 @@ def config_page(name, page, move=True, ask=None):
     """`config · <name>`, a page `c` opens: `page()` gives its rows -- (label, value, act) each,
     or with a note of the row's own after, said instead of the page's while the row is pointed,
     and lines of its own after that, drawn under the rows, ↓ and ↑ paging them as a tall row's
+    and keeping a row lit when the pointer leaves them (`terminal.keep_lit`)
     -- and the note under them, asked again for every draw, drawn as page_body draws them and
     read with `c`'s keys until Esc, the key line saying what the arrows `move` (terminal.keys).
     It comes up as `c` does as it opens, its name writing itself out in the header
@@ -6109,6 +6110,10 @@ def config_page(name, page, move=True, ask=None):
         rows, note = page()
         if not rows:                  # every row gone, as a stand-in's page's may go
             return said
+        # The owner, 1 Dec 2026: "right now the option exist ont he limits page to not have any of
+        # the limits selcted, thent he page is just empty. I want always one to be selected."
+        # The lines under the rows are the lit row's, so a page whose rows carry any keeps one lit.
+        terminal.keep_lit(any(len(row) > 4 and row[4] for row in rows))
         now = who(rows)
         if not opened:                # a pick removed the last row: the highlight on the new last
             here = ("row", next((number for number, row in enumerate(now) if row == was),
@@ -6121,7 +6126,7 @@ def config_page(name, page, move=True, ask=None):
                   stepping(value, act[1]) if kind(act) == "step" and here == ("row", number)
                   and not terminal.away() else value)
                  for number, (label, value, act, *_) in enumerate(rows)]
-        # the pointed row's own note and lines, none while the pointer is off every row
+        # the pointed row's own note and lines, while a row is lit
         note, under = ((*rows[here[1]][3:], ())[:2] if len(rows[here[1]]) > 3
                        and not terminal.away() else (note, ()))
         if opened:
