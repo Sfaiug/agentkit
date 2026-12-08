@@ -140,7 +140,7 @@ from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import carried, done_check, logins, look, machines, money, open_runs, parsed, record, releases
-from . import size_table, standby, takers, warm
+from . import popup_swap, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -5294,58 +5294,68 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     # them: an installer that asks something (a password, a yes) is seen asking.  The owner,
     # 30 Nov 2026, asked whether an install should wait under that rule as ak's waits do: "Leave it"
     keyboard.give()
-    if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
-        # a screen of their own: the screen given back still shows the last sign-in's lines
-        print("\033[2J\033[H", end="", flush=True)
     failed = ""
-    for verb in verbs:
-        # a harness can take seconds to draw its own screen, and a blank one reads as hung
-        print(f"Installing {config.harness_name(harness)}…" if verb == "install"
-              else f"Opening {config.harness_name(harness)} to log in…", flush=True)
-        # ^C at a sign-in that waits on a code without taking the keys (codex's, grok's) reaches
-        # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
-        # SIG_IGN, is not inherited by the harness.
-        interrupt = signal.signal(signal.SIGINT, lambda *_: None)
-        try:
-            # an install is the menu's own and ends with it; a browser a sign-in opens is the
-            # owner's, and outlives it (`owner`)
-            env = config.child_env()
-            code = subprocess.run([str(config.adapter(harness)), *verb.split()],
-                                  env={**(owner.unmarked(env) if verb.startswith("login") else env),
-                                       **config.account_env(account),
-                                       **config.provider_env([provider] if provider else [])}
-                                  ).returncode
-            if not code and verb.startswith("login"):
-                # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless
-                # the harness says it has no login for it now -- no answer lets it stand.  Asking
-                # can take seconds, so ak's own screen waits on it: the login's lines standing
-                # still read as hung
-                keyboard.take()
-                code = 1
-                try:
-                    code = _wait_job(lambda: harness_plugin(harness).seat_auth(
-                        account, provider)[0], "signing in",
-                        f"checking the {config.harness_name(harness)} login") is False
-                finally:
-                    if code:          # it did not stand: its lines, and what ended it, to be read
-                        keyboard.give()
-        except (config.Error, OSError) as exc:
-            print(f"{harness}: {exc}")
-            code = 1
-        finally:
-            signal.signal(signal.SIGINT, interrupt)
-        if code:
-            failed = f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added"
-            if new:
-                try:
-                    subprocess.run([str(config.adapter(harness)), "forget"],
-                                   env={**config.child_env(), **config.account_env(account)},
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL)
-                except (config.Error, OSError):
-                    pass              # no adapter to run: nothing ran to make anything either
-            pause()
-            break
+    try:
+        with popup_swap.plain():
+            try:
+                if sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+                    # a screen of their own: the screen given back still shows the last sign-in's lines
+                    print("\033[2J\033[H", end="", flush=True)
+                for verb in verbs:
+                    # a harness can take seconds to draw its own screen, and a blank one reads as hung
+                    print(f"Installing {config.harness_name(harness)}…" if verb == "install"
+                          else f"Opening {config.harness_name(harness)} to log in…", flush=True)
+                    # ^C at a sign-in that waits on a code without taking the keys (codex's, grok's) reaches
+                    # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
+                    # SIG_IGN, is not inherited by the harness.
+                    interrupt = signal.signal(signal.SIGINT, lambda *_: None)
+                    try:
+                        # an install is the menu's own and ends with it; a browser a sign-in opens is the
+                        # owner's, and outlives it (`owner`)
+                        env = config.child_env()
+                        code = subprocess.run([str(config.adapter(harness)), *verb.split()],
+                                              env={**(owner.unmarked(env) if verb.startswith("login") else env),
+                                                   **config.account_env(account),
+                                                   **config.provider_env([provider] if provider else [])}
+                                              ).returncode
+                        if not code and verb.startswith("login"):
+                            # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless
+                            # the harness says it has no login for it now -- no answer lets it stand.  Asking
+                            # can take seconds, so ak's own screen waits on it: the login's lines standing
+                            # still read as hung
+                            keyboard.take()
+                            code = 1
+                            try:
+                                code = _wait_job(lambda: harness_plugin(harness).seat_auth(
+                                    account, provider)[0], "signing in",
+                                    f"checking the {config.harness_name(harness)} login") is False
+                            finally:
+                                if code:          # it did not stand: its lines, and what ended it, to be read
+                                    keyboard.give()
+                    except (config.Error, OSError) as exc:
+                        print(f"{harness}: {exc}")
+                        code = 1
+                    finally:
+                        signal.signal(signal.SIGINT, interrupt)
+                    if code:
+                        failed = f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added"
+                        if new:
+                            try:
+                                subprocess.run([str(config.adapter(harness)), "forget"],
+                                               env={**config.child_env(), **config.account_env(account)},
+                                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.DEVNULL)
+                            except (config.Error, OSError):
+                                pass              # no adapter to run: nothing ran to make anything either
+                        pause()
+                        break
+            finally:
+                if terminal._POPUP:
+                    keyboard.give()
+    except OSError:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise SystemExit(1)
+        raise
     keyboard.take()
     return failed
 
@@ -8186,8 +8196,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     and (stuck or updated or (updated is False and update.outdated()))):
                 if stuck:
                     tidy_log(live.say)(stuck)
-                handing = {**(warm.hand_on(last, CODE) if last[1] else {}), **terminal.hand_on(),
-                           **live.hand_on()}
+                handing = {**(warm.hand_on(last, CODE) if last[1] else {}), **warm.hand_popup(),
+                           **terminal.hand_on(), **live.hand_on()}
                 live.close()
                 keyboard.give(held=True)
                 sys.stdout.flush()
@@ -8544,6 +8554,7 @@ def main(argv):
     standby follows its home by its passes).  Twice, a client goes no further, so two records
     naming each other never chain ssh sessions.
     """
+    warm.claim_release()
     if command_help.show("attach", argv):
         return 0
     flags = dict.fromkeys(("--client", "--overlay", "--dry-run"), 0)
@@ -8597,5 +8608,6 @@ def main(argv):
         # whole, and the menu's threads are daemons, which no exit waits for.
         sys.stdout.flush()
         sys.stderr.flush()
+        warm.finish(code)
         os._exit(code)
     return code
