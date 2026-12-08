@@ -2938,8 +2938,6 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 run_record.stop_check(run_dir)
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    if alone:
-                        code, killed = worker.TIMEOUT, True
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
                 with log_path.open("ab") as progress, history.check(
@@ -2975,8 +2973,15 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     continue
                 asked = time.time()
                 if code == 0 and whole is not None:
-                    # passing alone, they failed, then passed, whatever the whole set does next
+                    # passing alone, they failed, then passed, whatever the whole set does next;
+                    # record them now so a stop before the whole go does not drop the flaky row
                     flaked = record_flake((offset, end), again)
+                    if flaky is not None:
+                        flaky.extend(flakes)
+                    if not split(cmd):
+                        history.test_reds(checked, {}, flakes or (), known)
+                    if flakes is not None:
+                        del flakes[:]
                     handed, whole, alone = whole, None, NEEDS_BEFORE
                     continue
                 if code == 0 or first_span is not None or split(cmd):
@@ -3009,10 +3014,12 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         whole, handed = handed, narrow
             if exits is not None:
                 exits.extend(raw.values())
-            if left <= 0 and first_span is None:
-                # the list is out of time: starting this command would give it a limit of its own
+            if left <= 0 and (first_span is None or alone):
+                # the list is out of time: starting this go would give it a limit of its own
                 spent, killed, kept = cmd, False, ""
                 chunks.append(f"$ {cmd}\n[not run: the done-when limit was already spent]")
+                if flaked is not None:
+                    chunks.append(flaked)
                 if marks is not None:
                     marks.append(None)
                 break

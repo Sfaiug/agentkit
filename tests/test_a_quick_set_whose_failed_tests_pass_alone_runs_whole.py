@@ -83,7 +83,7 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertEqual(text.count("\nflaky: "), 1, text)
         self.assertEqual(self.check_rows(), [(1, 0), (0, 1), (1, 0)])
         self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
-        self.assertEqual(self.red_rows(), [("b", 0), ("b", 1)])
+        self.assertEqual(self.red_rows(), [("b", 1), ("b", 0)])
         state = {}
         prompts.record_flakes(state, text)
         self.assertEqual(len(state.get("followups", [])), 1, text)
@@ -170,7 +170,9 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertFalse(ok, text)
         self.assertEqual(handed, [["a", "b"], ["b"]])
         self.assertEqual(flaky, ["b"])
-        self.assertIn("[killed at the limit]", text)
+        self.assertIn("[not run: the done-when limit was already spent]", text)
+        self.assertIn("before it could start", text)
+        self.assertNotIn("[killed at the limit]", text)
         self.assertNotIn(gate.NEEDS_BEFORE, text)
         self.assertIn("\nflaky: ", text)
         self.assertEqual(self.check_rows(), [(1, 0), (0, 1)])
@@ -178,7 +180,8 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertEqual(self.red_rows(), [("b", 1)])
 
     def test_stop_before_last_go_does_not_mark_check_passed(self):
-        # A stop landing during go 2 prevents go 3; check_passed must stay False on resume.
+        # A stop landing during go 2 prevents go 3; check_passed stays False on resume and `b`
+        # still keeps its flaky history row.
         q = shlex.quote
         stopped = self.root / "stopped.json"
         stopped.write_text(json.dumps({**self.state, "state": "stopped"}))
@@ -195,6 +198,7 @@ class QuickSetRunsWholeOnceMore(Sandbox):
                          [["a", "b"], ["b"]])
         self.assertEqual(self.check_rows(), [(1, 0), (0, 1)])
         self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
+        self.assertEqual(self.red_rows(), [("b", 1)])
 
 
 if __name__ == "__main__":
