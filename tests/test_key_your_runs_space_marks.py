@@ -121,7 +121,7 @@ class YourRunsSpaceMarks(Opened):
         # until Space marks the unrecorded row
         akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""}},
                        orchestrator="nova", workers=["bolt"], reviewers=["crux"])
-        opened = [*AT_100[:3], "○" + HIGH, *AT_100[4:]]
+        opened = [*AT_100[:3], "○" + HIGH, *AT_100[4:-len(NOTE_100)], *MARKED_NOTE_100]
         self.open(opened)
         rested(self.term, opened[4:5], opened, "Down")
         rested(self.term, ["●" + UNRECORDED], unrecorded(
@@ -147,12 +147,11 @@ class ModelsHeldAtNoEffort(Opened):
 
         def body(team, nova, builders, crux):
             """The page, its first line `team`, its rows (mark, name, tasks)."""
-            note = MARKED_NOTE_100 if team.startswith("Marked together") else NOTE_100
             return [team, "", *[line for heading, rows in (
                 ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
                 for line in [f"{heading:<20}{HEADS[heading]}",
                              *(f"{mark} {name:<22}{tasks}" for mark, name, tasks in rows), ""]],
-                    *note]
+                    *MARKED_NOTE_100]
         opened = body("Your team now: 2 tasks", ("○", NOVA, 2),
                       [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 2))
         self.open(opened)

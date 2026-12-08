@@ -306,14 +306,15 @@ def table(heading, heads, rows, room, widths=None, folded=None):
               for label, texts in rows)]
 
 
-def lines(own, cfg, room, paid, at=None, together=False):
+def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `paid`
     (`money.month`'s) says: a line on the team now, or with `together` on the models marked
     together in its stead (`spent` among its clauses), then a table a role of its rows in
     `own`'s order under its role's COLUMNS, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
     several), named as every screen names it (`named`), and under the last table a muted note
-    saying what the short headings count and any drawn plan without a price (`note`).  The name
+    saying what the short headings count (for the visible marks where `together` or `marked`) and
+    any drawn plan without a price (`note`).  The name
     and LEAD's columns are sized once for the
     three tables, to stand under each other, each other column for its own; where a table passes
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
@@ -351,7 +352,7 @@ def lines(own, cfg, room, paid, at=None, together=False):
                 for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
     shown += ["", *(terminal.styled(line, "muted")
-                    for line in menu.packed(note(own, cfg, paid, together),
+                    for line in menu.packed(note(own, cfg, paid, together or marked),
                                             terminal.separator(), room))]
     return shown, places
 

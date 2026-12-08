@@ -3791,7 +3791,8 @@ def _your_runs(cfg, session, selected, held):
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
-        return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened)
+        return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened,
+                         marked=not all(marked.values()))
 
     def team():
         """The tables of the page's visible marks, the page's opening rows and order kept."""
