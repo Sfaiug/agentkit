@@ -75,8 +75,10 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import selectors
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -332,7 +334,8 @@ def _rsync(cmd, given):
 
 def _copy(alias, home, copied):
     """One pass from `alias`: `copied` under `home`, then each run of the home's or this
-    machine's, then the rest of ak's folder.  Why it failed, or None."""
+    machine's, then the rest of ak's folder, then history.db and its WAL.  Why it failed, or
+    None."""
     # The home's runs and what it cannot read first, so one whose runs' folder or ~/code is a link
     # fails the pass before it copies anything.
     try:
@@ -374,10 +377,14 @@ def _copy(alias, home, copied):
     # rsync keeps a hard link within one transfer alone: a file with names in a run and outside
     # the runs, as a package cache links one into each checkout, crosses as two of the same bytes.
     at, kept = config.PLACES["RUNS"], _kept()
+    db = history.path()
+    pair = (db.name, f"{db.name}-wal")
     rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in kept),
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
              *_left_out(unread, config.HOME, config.HOME)]
     names = b"".join(os.fsencode(f"/{at}/{_literal(run)}") + b"\0" for run in runs)
+    base = ["rsync", "-aHz", "--no-D", "--delete", "--modify-window=-1", f"--timeout={TIMEOUT}",
+            *(["--info=progress2"] if sys.stdout.isatty() else [])]
     for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args",
                           *_left_out(unread, config.CODE, home),
                           *(f"--exclude=/{path.relative_to(home)}" for path in kept),
@@ -386,14 +393,23 @@ def _copy(alias, home, copied):
                           "--from0", "--include-from=-",
                           f"--filter=- /{at}/*", f"--filter=+ /{at}/", "--filter=- /*",
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], names),
-                        ([f"--exclude=/{at}", *rules, "--rsync-path=" + shlex.join(
-                            ["python3", "-I", "-c", READ, str(history.path())]),
+                        ([f"--exclude=/{at}", *(f"--exclude=/{name}" for name in pair), *rules,
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)):
-        if why := _rsync([
-            "rsync", "-aHz", "--no-D", "--delete", "--modify-window=-1", f"--timeout={TIMEOUT}",
-            *(["--info=progress2"] if sys.stdout.isatty() else []), *args], given):
+        if why := _rsync([*base, *args], given):
             return why
-    return None
+    # history.db and its WAL cross last, held until the transfer's end and deleted only after: a
+    # pass cut between the two landing leaves the new database beside the old WAL, which SQLite
+    # replays over it when `_page` or a takeover opens it, corrupting the database.
+    # The holding folder's bare name is drawn for this transfer so it collides with no folder, file
+    # or link already here, and rsync makes it beside each file with the rights it already takes.
+    held = f".standby-{secrets.token_hex(16)}"
+    try:
+        return _rsync([*base, "--delay-updates", "--delete-after", f"--partial-dir={held}",
+                       *rules, *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
+                       "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
+                       f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)
+    finally:
+        shutil.rmtree(config.HOME / held, ignore_errors=True)
 
 
 def _fits(words, grammar):
