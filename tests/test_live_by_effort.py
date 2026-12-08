@@ -18,6 +18,7 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -26,7 +27,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox
-from agentkit import config, hand_in, history, matrix, record, run, transitions, turns
+from agentkit import config, hand_in, history, ledger, matrix, record, run, transitions, turns
 import test_model_rows as rows_test
 
 
@@ -64,7 +65,7 @@ class LiveByEffort(Sandbox):
         with patch.object(run.history, "update_run") as updated:
             lp.save()
         self.assertIsNone(updated.call_args.kwargs["executor_effort"])    # no executor ran yet
-        self.assertNotIn("reviewer_effort", updated.call_args.kwargs)   # a review's is its row's
+        self.assertIsNone(updated.call_args.kwargs["reviewer_effort"])    # nor recorded yet
         on_record = []      # the record's executor effort as each worker starts
 
         def turn(_cfg, _model, _body, cwd, out, role, *_args, **_kw):
@@ -79,12 +80,24 @@ class LiveByEffort(Sandbox):
                 patch.object(run.history, "update_run") as updated:
             run.execute(lp, "executor", "Build the API.", "executor")
         self.assertEqual(updated.call_args.kwargs["executor_effort"], "max")
+        self.assertEqual(updated.call_args.kwargs["executor_harness"],
+                         self.cfg["models"]["opus"]["harness"])
+        self.assertEqual(updated.call_args.kwargs["executor_model"],
+                         config.model_id(self.cfg["models"]["opus"]))
+        self.assertEqual(updated.call_args.kwargs["reviewer_effort"],
+                         self.cfg["models"]["astra"]["effort"])
+        self.assertEqual(updated.call_args.kwargs["reviewer_harness"],
+                         self.cfg["models"]["astra"]["harness"])
+        self.assertEqual(updated.call_args.kwargs["reviewer_model"],
+                         config.model_id(self.cfg["models"]["astra"]))
         self.assertEqual(on_record, ["max"])    # before the worker ran: a cut-off turn keeps it
         # a review-only resume saves under the config as it stands since: the executor ran at max
         self.cfg["models"]["opus"]["exec_effort"] = "low"
         with patch.object(run.history, "update_run") as updated:
             lp.save()
         self.assertEqual(updated.call_args.kwargs["executor_effort"], "max")
+        self.assertEqual(updated.call_args.kwargs["executor_model"],
+                         config.model_id(self.cfg["models"]["opus"]))
         # an entry that sets no effort of its own for the role runs at its effort
         lp.executor = "astra"
         with patch.object(turns, "call_retrying", side_effect=turn), \
@@ -150,6 +163,97 @@ class LiveByEffort(Sandbox):
             self.assertEqual(matrix.main(["--json"]), 0)
         self.assertEqual(json.loads(out.getvalue())["live"]["opus @ high"]["execute"],
                          {"runs": 1, "round_1": 100})
+
+    def test_a_resume_handover_replaces_predecessor_metadata_before_any_turn(self):
+        directory = config.RUNS / "retry"
+        directory.mkdir()
+        work = self.root / "acme-work"
+        work.mkdir()
+        task = directory / "task.md"
+        task.write_text("---\nrepo: none\nrounds: 3\n---\n# Acme review\n\n"
+                        "## Done when\n```bash\ntrue\n```\n")
+        cfg = {"models": {
+            "builder": {"harness": "claude", "model": "acme-build-1", "effort": "high", "provider": "p"},
+            "replacement": {"harness": "muse", "model": "acme-build-2", "effort": "medium", "provider": "s"},
+            "old": {"harness": "codex", "model": "acme-review-1", "effort": "max", "provider": "q"},
+            "new": {"harness": "opencode", "model": "acme-review-2", "effort": "low", "provider": "r"},
+        }, "providers": {"p": {}, "q": {}, "r": {}, "s": {}}}
+        previous = {"run_id": directory.name, "task": str(task), "title": "Acme review",
+                    "state": "interrupted", "step": "executor", "started_at": 10,
+                    "refusal_retry": {"model": "builder", "at": 10**12},
+                    "executor": "builder", "reviewer": "old",
+                    "workers": ["replacement"], "reviewers": ["new"],
+                    "executor_effort": "high", "executor_harness": "claude",
+                    "executor_model": "acme-build-1",
+                    "reviewer_effort": "max", "reviewer_harness": "codex",
+                    "reviewer_model": "acme-review-1",
+                    "round_summaries": [], "rounds": 3, "no_merge": True, "scratch": True,
+                    "worktree": str(work), "repo": None, "base": None, "base_sha": None,
+                    "branch": None, "verdict": None, "findings": ""}
+        record.save_state(directory, previous)
+        transitions.history_start(previous)
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+        sibling = config.RUNS / "retry-sibling"
+        sibling.mkdir()
+        record.save_state(sibling, {"run_id": sibling.name, "state": "fail", "change": directory.name,
+                                    "round_summaries": [{}] * record.policy_of(previous)["review_rounds"]})
+        with patch.object(run, "collect_usage", return_value={}):
+            result = run.loop(cfg, directory, task, opts, lambda _: None, prior=previous)
+        transitions.history_finish(result)
+        row = history.get(directory.name)
+        self.assertEqual(result["state"], "blocked")
+        self.assertEqual((row["executor"], row["executor_effort"], row["executor_harness"],
+                          row["executor_model"]), ("replacement", "medium", "muse", "acme-build-2"))
+        self.assertEqual((row["reviewer"], row["reviewer_effort"], row["reviewer_harness"],
+                          row["reviewer_model"]), ("new", "low", "opencode", "acme-review-2"))
+        team, = ledger.counted()["teams"]
+        self.assertEqual(team["reviewer"], {"name": "new", "effort": "low"})
+
+    def test_a_task_blocked_before_its_first_turn_records_its_picked_reviewer(self):
+        repo = config.CODE / "widgets"
+        repo.mkdir(parents=True)
+        for args in (("init", "-qb", "main"), ("config", "user.name", "Fixture"),
+                     ("config", "user.email", "fixture@example.invalid")):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
+        (repo / "AGENTS.md").write_text("---\nusers: none\ntests: none\nhealth: none\n---\n")
+        subprocess.run(["git", "-C", str(repo), "add", "AGENTS.md"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "Base"], check=True)
+        subprocess.run(["git", "-C", str(repo), "branch", "ak/original"], check=True)
+        original = config.RUNS / "original"
+        original.mkdir()
+        record.save_state(original, {
+            "run_id": original.name, "state": "interrupted", "branch": "ak/original",
+            "repo": str(repo), "worktree": str(self.root / "original-worktree"),
+            "round_summaries": [{}] * 2})
+        directory = config.RUNS / "retry-picked"
+        directory.mkdir()
+        task = directory / "task.md"
+        task.write_text(f"---\nrepo: {repo}\nfrom: ak/original\n---\n# Retry the parser\n\n"
+                        "## Done when\n```bash\ntest -f retry.txt\n```\n")
+        cfg = {"models": {
+            "builder": {"harness": "claude", "model": "acme-build-1", "effort": "high", "provider": "p"},
+            "judge": {"harness": "codex", "model": "acme-review-1", "effort": "low", "provider": "q"},
+        }, "providers": {"p": {}, "q": {}},
+            "defaults": {"orchestrator": "builder", "workers": ["builder"], "reviewers": ["judge"]}}
+        opts = {"--rounds": None, "--exec": "builder", "--review": "judge", "--review-pr": None,
+                "--no-merge": True, "--no-worktree": False, "--bg": False}
+
+        def spend_last_round(_cfg):
+            sibling = config.RUNS / "sibling"
+            sibling.mkdir()
+            record.save_state(sibling, {"run_id": sibling.name, "state": "stopped",
+                                        "change": original.name, "round_summaries": [{}]})
+            return {}
+        with patch.object(run, "collect_usage", side_effect=spend_last_round):
+            result = run.loop(cfg, directory, task, opts, lambda _: None)
+        transitions.history_finish(result)
+        row = history.get(directory.name)
+        self.assertEqual((row["final_state"], row["executor_effort"],
+                          row["reviewer"], row["reviewer_harness"], row["reviewer_model"]),
+                         ("blocked", None, "judge", "codex", "acme-review-1"))
+        team, = ledger.counted()["teams"]
+        self.assertEqual(team["reviewer"], {"name": "judge", "effort": "low"})
 
 
 if __name__ == "__main__":

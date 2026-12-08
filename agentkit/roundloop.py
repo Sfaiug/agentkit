@@ -147,12 +147,21 @@ class Loop:
 
     def save(self):
         """`write`, with this loop's seats and sessions on the record and in the history."""
+        # A handover moving a role before its turn begins updates its model and effort alongside it.
+        config.sync_role(self.cfg, self.state, "executor", self.executor)
+        if self.reviewer != self.state.get("reviewer"):
+            config.record_role(self.cfg, self.state, "reviewer", self.reviewer)
         self.state.update(executor=self.executor, reviewer=self.reviewer,
                           exec_session=self.exec_sid, review_session=self.review_sid)
         self.write()
         history.update_run(self.state.get("run_id"), repo=self.state.get("repo"),
                            executor=self.executor, reviewer=self.reviewer,
                            executor_effort=self.state.get("executor_effort"),
+                           executor_harness=self.state.get("executor_harness"),
+                           executor_model=self.state.get("executor_model"),
+                           reviewer_effort=self.state.get("reviewer_effort"),
+                           reviewer_harness=self.state.get("reviewer_harness"),
+                           reviewer_model=self.state.get("reviewer_model"),
                            no_review=int(run_record.no_review(self.state)),
                            rounds_used=len(self.state.get("round_summaries") or []),
                            session=transitions.run_session(self.state), log=self.log)
@@ -1131,11 +1140,13 @@ def execute(lp, role, text, name):
         # read once the attempt ends, however it ends -- a refused, parked or killed turn spent
         # tokens too -- off its own model and directory, which a handover below moves on from
         model, attempt = lp.executor, out
-        # the effort this turn runs at (worker.py reads the same), on the record before the
-        # worker runs: a later save -- a review's, a landing's, or a resume's after the host cut
-        # the loop off once the turn had closed (`continuation`) -- records what the executor
-        # ran at, not the config since
-        lp.state["executor_effort"] = config.worker_effort(lp.cfg, model, "executor")
+        # the effort, harness and model this turn and its picked reviewer run at (worker.py reads
+        # the same), on the record before the worker runs: a later save -- a review's, a landing's,
+        # or a resume's after the host cut the loop off once the turn had closed (`continuation`) --
+        # records what the executor ran at, not the config since, and a task ended before any
+        # review keeps its reviewer's too
+        config.record_role(lp.cfg, lp.state, "executor", model)
+        config.record_role(lp.cfg, lp.state, "reviewer", getattr(lp, "reviewer", None))
         # Clear a resume handover's mark before the harness runs, so a replacement that may have
         # written is always a writer (`staffing.head_writers`), even if this turn is cut short.
         history = lp.state.get("executor_history")
@@ -1482,7 +1493,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         """Put `reviewer` in place of the current one, saved with the handover marked."""
         nonlocal replaced
         replaced = True
-        staffing.replace_reviewer(lp.state, reviewer)
+        staffing.replace_reviewer(lp.state, reviewer, cfg=lp.cfg)
         lp.reviewer, lp.review_sid = lp.state["reviewer"], lp.state["review_session"]
         lp.save()
         return f"reviewer-{lp.reviewer}"
@@ -1581,6 +1592,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             note = {"at": time.time(), "role": "reviewer", "restarted": True}
             lp.state["resume_notice"] = note
         review_turns.append(str(out.relative_to(rd)))
+        config.record_role(lp.cfg, lp.state, "reviewer", lp.reviewer)
         lp.save()
         turn_kind, turn_sid = None, None
         why, ending = "died on API/transport errors", turns.Exhausted

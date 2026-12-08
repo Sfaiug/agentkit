@@ -1529,12 +1529,63 @@ def role_effort(entry, role):
     return entry.get(ROLE_EFFORTS[role], entry["effort"])
 
 
-def worker_effort(cfg, name, role):
-    """The effort the model entry `name` runs `role` at, or None where `name` is no entry."""
+def _text(value):
+    """`value` where SQLite can store it as UTF-8 text, else None."""
+    if not isinstance(value, str):
+        return None
     try:
-        return role_effort(model(cfg, name), role) if name else None
+        value.encode()
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
+def _word(value):
+    """A non-blank UTF-8 string SQLite can keep, or None."""
+    text = _text(value)
+    return text if text and text.strip() else None
+
+
+def worker_effort(cfg, name, role):
+    """The effort the model entry `name` runs `role` at, or None where `name` is no entry or
+    holds no effort word SQLite can keep."""
+    try:
+        return _word(role_effort(model(cfg, name), role)) if name else None
     except (Error, KeyError):       # no such entry, or a config that configures no models
         return None
+
+
+def worker_model(cfg, name):
+    """The `(harness, model_id)` the model entry `name` runs: `model_id` None where the
+    harness picks, `(None, None)` where `name` is no entry."""
+    try:
+        entry = model(cfg, name) if name else None
+    except (Error, KeyError):       # no such entry, or a config that configures no models
+        return None, None
+    return (_word(entry.get("harness")), _text(model_id(entry))) if entry else (None, None)
+
+
+def record_role(cfg, state, role, name):
+    """Record `name`'s effort, harness and model id for `role` on `state` at the run's
+    launched config and efforts."""
+    at = at_efforts(as_launched(cfg, state) if isinstance(cfg, dict) and "providers" in cfg
+                    else cfg, state)
+    harness, model = worker_model(at, name)
+    state[f"{role}_effort"] = worker_effort(at, name, role)
+    state[f"{role}_harness"] = harness
+    state[f"{role}_model"] = model
+
+
+def sync_role(cfg, state, role, name):
+    """Update `role`'s metadata when `name` replaces a model already recorded on `state`,
+    leaving an unstarted initial pick untouched until its turn begins."""
+    if name != state.get(role) and any(f"{role}_{part}" in state
+                                       for part in ("effort", "harness", "model")):
+        if cfg is not None:
+            record_role(cfg, state, role, name)
+        else:
+            for part in ("effort", "harness", "model"):
+                state.pop(f"{role}_{part}", None)
 
 
 def efforts_of(entry):
@@ -1590,11 +1641,21 @@ def launched_effort(record, name, role):
     if not name or not isinstance(held, dict):      # no model, as worker_effort; no names held
         return None
     try:
-        effort = role_effort(held[name], role)
-        effort.encode()     # text, and none SQLite refuses, the row with it: a lone surrogate
-    except (KeyError, TypeError, AttributeError, UnicodeEncodeError):
+        return _word(role_effort(held[name], role))
+    except (KeyError, TypeError, AttributeError):
         return None
-    return effort if effort.strip() else None       # a blank names no effort
+
+
+def launched_model(record, name):
+    """The `(harness, model_id)` run `record`'s receipt (run_marks) holds for model `name`:
+    `model_id` None where the harness picks, `(None, None)` where the receipt holds no entry."""
+    held = record.get("models")
+    if not isinstance(name, str) or not name or not isinstance(held, dict):
+        return None, None
+    entry = held.get(name)
+    if not isinstance(entry, dict):
+        return None, None
+    return _word(entry.get("harness")), _text(model_id(entry))
 
 
 def as_launched(cfg, record):
