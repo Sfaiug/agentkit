@@ -1,5 +1,6 @@
-"""Each role's models by the tasks they did with the team now, off the ledger's teams
-(`ledger.counted`): `ak models --json`'s `own`, and the lines `ak models` draws of it (`lines`).
+"""Each role's models by the tasks they did with the team now, off the ledger's teams by name and
+effort (`ledger.counted`'s crews): `ak models --json`'s `own`, and the lines `ak models` draws of
+it (`lines`).
 It hides which teams a row sums, and when a row says nothing yet.  A ledger team
 has a role of the team now's where its model there is one the team now holds for that role, at
 the effort held or at none recorded: an effort ak did not record (none, or a blank, as
@@ -126,8 +127,8 @@ def summed(found):
 
 
 def by_role(teams, now, seats, kept=None):
-    """{"team", "orchestrator", "executor", "reviewer"} off the ledger's `teams`, the team now
-    `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
+    """{"team", "orchestrator", "executor", "reviewer"} off the ledger's crews `teams`, the team
+    now `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
     (matrix.team_now), and `seats`, `ledger.counted`'s per-seat counts.  `team` sums the teams
     all three of whose roles are the team now's; a role's rows {"name", "effort", "in_use",
     "tasks", "live", "first_pass", "reviews", "issues", "disputed", "taken_back", "hours",
@@ -176,8 +177,8 @@ def by_pair(teams, role, row):
     """The rows of `role`'s `row` (`by_role`'s) on its own page, one per pair of models at their
     efforts in the two other roles it worked with: {"roles": {other role: {"name", "effort"}, a
     name of None where no model did it}, **what a row sums (`summed`), "usage_live": what its
-    tasks that went live took (`usage_of`)} over every team of `teams` (`ledger.counted`'s) in
-    which its model did `role` at its effort (None where not recorded)."""
+    tasks that went live took (`usage_of`)} over every team of `teams` (`ledger.counted`'s crews)
+    in which its model did `role` at its effort (None where not recorded)."""
     found = {}
     for team in teams:
         if (team[role]["name"], recorded(team[role]["effort"])) == (row["name"], row["effort"]):
