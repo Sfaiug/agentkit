@@ -4841,8 +4841,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     where the seat, as it stands under its lock, must restart for the move, and what
     `refused` says as the record would take it (take_move) where it refuses it."""
     from . import notify, watch   # here, not at the top: both import this module
-    # Until that answer the record names the model its harness refused (1 Dec 2026: Claude's
-    # "model not changed" on a spent login).  The owner, 8 Dec 2026, left it so ("Drop both"):
+    # Until that answer the record names the model its harness refused (1 Dec 2026: "model
+    # not changed" on a spent login).  The owner, 8 Dec 2026, left it so ("Drop both"):
     # six designs putting the record back at once failed review, each on timing ak does not
     # hold -- matching a reply to its line, a wait's end, two moves at once, and a status
     # render begun before the move landing after it.
