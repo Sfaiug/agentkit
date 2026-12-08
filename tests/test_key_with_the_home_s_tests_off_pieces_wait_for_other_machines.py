@@ -2,9 +2,10 @@
 pieces while another machine has a place live on it; with none live, pieces still run here.
 
 Black-box (`AK_BIN`, tests/fixtures/akline.py): as test_key_pieces_go_to_whoever_is_free.py
-sets the suite up, this host fits two pieces and one turn is held, so the suite starts on one
-turn here in four pieces.  The fake ssh joins on one VM once a piece starts here and holds its
-first piece until `release-there` exists (or drops it), while the test releases the piece here.
+sets the suite up, this host fits two pieces and both turns are held until the suite has asked
+the fake ssh, then one, so the suite starts on one turn here in four pieces.  The fake ssh joins
+on one VM once a piece starts here and holds its first piece until `release-there` exists (or
+drops it), while the test releases the piece here.
 """
 
 import fcntl
@@ -27,6 +28,8 @@ SSH = f"""#!{sys.executable}
 import os, shlex, sys, time
 words = shlex.split(sys.argv[-1])
 verb, *args = words[words.index("mac.sh") + 1:]
+if verb == "probe":
+    open({{probed!r}}, "a").close()
 if os.path.exists({{gone!r}}):
     sys.exit(255)
 if verb == "probe" and not os.path.exists({{here!r}}):
@@ -58,8 +61,10 @@ class HomeTestsOffPiecesWaitForOtherMachines(unittest.TestCase):
         akconfig.write(home, ["opus", "astra"], settings=settings, extra=extra)
         home.env.pop("AK_MAX_RUNS")     # heavy suite turns, which it turns off
         sent, release_there = home.root / "sent", home.root / "release-there"
+        probed, runs = home.root / "probed", home.path / ".agentkit" / "runs"
         home.fake("ssh", SSH.format(gone=str(home.root / "gone"), here=str(storage / "suite.log"),
-                                    sent=str(sent), drop=drop, release=str(release_there)))
+                                    sent=str(sent), drop=drop, release=str(release_there),
+                                    probed=str(probed)))
         line.member({"api.txt": "x\n"})
 
         def until(done, what, lander):
@@ -69,9 +74,13 @@ class HomeTestsOffPiecesWaitForOtherMachines(unittest.TestCase):
                 self.assertLess(time.monotonic(), deadline, what)
                 time.sleep(0.1)
 
-        with (home.path / ".agentkit" / "runs" / ".heavy-0.lock").open("a") as turn:
-            fcntl.flock(turn, fcntl.LOCK_EX)
+        with (runs / ".heavy-0.lock").open("a") as turn, (runs / ".heavy-1.lock").open("a") as more:
+            for held in (turn, more):
+                fcntl.flock(held, fcntl.LOCK_EX)
             lander = home.spawn("run", "--lander", line.line, env={"AK_HOST_READINGS": READINGS})
+            if helper_work != ("turns",):    # with no machine taking tests none is asked
+                until(probed.exists, "the fake ssh was never asked", lander)
+            more.close()
             if helper_work == ("turns",):
                 (storage / "release-here").touch()
             else:

@@ -24,8 +24,7 @@ MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
           "astra": {"harness": "codex", "effort": "high"}}
 EXTRA, NAME = "Extra rounds with one or two findings left", "Findings that end a run for rescoping"
 WIDE = len(EXTRA)          # the widest name on the page
-MEANING = ("The blocking findings a task's review leaves that end its run for rescoping, 0 "
-           "never.")
+MEANING = "The blocking findings a task's review leaves that end its run for rescoping."
 
 
 def lines(screen):

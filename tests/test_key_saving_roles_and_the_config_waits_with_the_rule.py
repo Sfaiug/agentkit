@@ -2,7 +2,8 @@
 writer holds the lock the save takes, `saving <seat>'s roles` or `saving config` stands beside
 the spinner, the header is the screen's own title followed by `saving`, no `esc back` is
 offered, and the rule's rainbow glides past `motion.WAIT` with its characters unchanged; once
-the lock is let go, the save lands as it always has.
+the lock is let go, the save lands as it always has, what the press changed flashing first
+(tests/test_key_a_press_whose_save_waited_flashes_what_it_changed.py).
 
 The owner (24 Nov 2026): every wait shows the header rule's light.  Black-box: Space on a
 reviewer mark on the seat's page of
@@ -12,6 +13,7 @@ and Space on `Currency` on `config · money` (tests/test_key_config_money.py), t
 judged as that test judges the efforts' wait.  Fails against `/bin/false`.
 """
 
+from itertools import count
 import json
 from pathlib import Path
 import re
@@ -67,7 +69,10 @@ class SavingTheConfigWaitsWithTheRule(unittest.TestCase):
         with self.held(self.home.path / ".agentkit", "Space"):
             self.judged("saving config", "config · money · saving")
 
-        self.term.wait(config_money.shows(r"› Currency +€ euros"))
+        # its flash stands on the held clock: moved on at each look till it has passed
+        moments = count(1003)
+        self.term.wait(lambda screen: self.at(float(next(moments)))
+                       or config_money.shows(r"› Currency +€ euros")(screen))
         self.assertEqual(self.currency(), {"currency": "EUR"})
 
 

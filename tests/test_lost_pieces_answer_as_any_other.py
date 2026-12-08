@@ -21,9 +21,9 @@ class LostPiecesAnswerAsAnyOther(unittest.TestCase):
     def setUp(self):
         fixture.SuiteHelper.setUp(self)
 
-    def turn(self, *_args, elsewhere=None, **_kw):
-        # waiting, the next machine answers first
-        if not elsewhere or not elsewhere() or self.with_turn:
+    def turn(self, *_args, elsewhere=None, wait=True, **_kw):
+        # none is free at once; waiting, the next machine answers first
+        if wait and (not elsewhere or not elsewhere() or self.with_turn):
             return Turn(1)
 
     def suite(self, code, with_turn):

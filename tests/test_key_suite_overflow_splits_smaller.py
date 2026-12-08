@@ -182,7 +182,9 @@ def passes(case, cap=UNCAPPED, swap_cap=0, helper=False):
                          f"{SSH.format(battery=str(battery), address=kernel.address)}")
         # the suite starts here on heavy suite turns, which `AK_MAX_RUNS=0` turns off
         home.env.pop("AK_MAX_RUNS")
-    akconfig.write(home, ["opus", "astra"], settings={"suite_helper": "acme-mac"} if helper else None)
+    # A home whose own work lacks `tests` asks the Mac first, though it has turns free (`gate_turn`).
+    akconfig.write(home, ["opus", "astra"],
+                   settings={"suite_helper": "acme-mac", "work": ["turns"]} if helper else None)
     claude = fakeadapter.install(home, claude="work", codex="pass")["claude"]
     home.write(".local/bin/ak", LANDER.format(python=sys.executable, procs=str(unit / "cgroup.procs"),
                                               ak=AK)).chmod(0o755)

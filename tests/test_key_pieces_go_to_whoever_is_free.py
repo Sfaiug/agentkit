@@ -2,11 +2,12 @@
 helper's VM, each taking the next piece waiting as it ends one.
 
 Black-box: the program `AK_BIN` names checks a landing line from outside through
-tests/fixtures/akline.py.  This host fits two pieces (AK_HOST_READINGS) and the test holds one of
-its turns, as another suite would, so the suite starts on one turn here and is cut in four, twice
-the places it starts with.  A piece here runs until the test releases it.  The helper is a fake
-ssh with room for one VM, on battery (exit 251) until a piece has run here and gone (exit 255)
-while `gone` exists; a piece it runs passes there, and with `drop` it loses its second.
+tests/fixtures/akline.py.  This host fits two pieces (AK_HOST_READINGS) and the test holds both
+its turns, as other suites would, until the suite has asked the helper, then one, so the suite
+starts on one turn here and is cut in four, twice the places it starts with.  A piece here runs
+until the test releases it.  The helper is a fake ssh with room for one VM, on battery (exit 251)
+until a piece has run here and gone (exit 255) while `gone` exists; a piece it runs passes there,
+and with `drop` it loses its second.
 """
 
 import fcntl
@@ -27,6 +28,8 @@ SSH = f"""#!{sys.executable}
 import os, shlex, sys
 words = shlex.split(sys.argv[-1])
 verb, *args = words[words.index("mac.sh") + 1:]
+if verb == "probe":
+    open({{probed!r}}, "a").close()
 if os.path.exists({{gone!r}}):
     sys.exit(255)
 if verb == "probe" and not os.path.exists({{here!r}}):
@@ -54,21 +57,28 @@ class PiecesGoToWhoeverIsFree(unittest.TestCase):
         home, storage = line.home, line.rig.path / ".git"
         akconfig.write(home, ["opus", "astra"], settings={"suite_helper": "acme-mac"})
         home.env.pop("AK_MAX_RUNS")     # heavy suite turns, which it turns off
-        sent = home.root / "sent"
+        sent, probed, runs = home.root / "sent", home.root / "probed", home.path / ".agentkit/runs"
         home.fake("ssh", SSH.format(gone=str(home.root / "gone"), here=str(storage / "suite.log"),
-                                    sent=str(sent), drop=drop))
+                                    sent=str(sent), drop=drop, probed=str(probed)))
         if gone:
             (home.root / "gone").touch()
         line.member({"api.txt": "x\n"})
-        with (home.path / ".agentkit" / "runs" / ".heavy-0.lock").open("a") as turn:
-            fcntl.flock(turn, fcntl.LOCK_EX)
+        with (runs / ".heavy-0.lock").open("a") as turn, (runs / ".heavy-1.lock").open("a") as more:
+            for held in (turn, more):
+                fcntl.flock(held, fcntl.LOCK_EX)
             lander = home.spawn("run", "--lander", line.line, env={"AK_HOST_READINGS": READINGS})
             deadline = time.monotonic() + 300
-            while len(sent.read_text().split() if sent.exists() else []) < cue:
-                self.assertIsNone(lander.poll(), home.log("spawn-1.err").read_text())
-                self.assertLess(time.monotonic(), deadline,
-                                f"the helper was never sent {cue} pieces")
-                time.sleep(0.2)
+
+            def until(done, what):
+                while not done():
+                    self.assertIsNone(lander.poll(), home.log("spawn-1.err").read_text())
+                    self.assertLess(time.monotonic(), deadline, what)
+                    time.sleep(0.2)
+
+            until(probed.exists, "the helper was never asked")
+            more.close()
+            until(lambda: len(sent.read_text().split() if sent.exists() else []) >= cue,
+                  f"the helper was never sent {cue} pieces")
             (storage / "release").touch()
             self.assertEqual(lander.wait(timeout=300), 0, home.log("spawn-1.err").read_text())
         self.assertIn("land", line.verdict(1))
