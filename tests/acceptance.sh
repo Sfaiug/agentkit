@@ -11,7 +11,7 @@
 AK_NOTIFY_SINK_LOG=${WORK:-${TMPDIR:-/tmp}}/notify-diversions.log
 export AK_NOTIFY_SINK AK_NOTIFY_SINK_LOG
 NPASS=0 NFAIL=0 NSKIP=0 NMETER=0 NHOST=0 NSPENT=0 NCALL=0 NKILLED=0
-# The smoke.sh block a check runs for, `tests/smoke.sh#<block>` (suite_shares.smoke_source sets it
+# The smoke.sh block a check runs in, `tests/smoke.sh#<block>` (suite_shares.smoke_source sets it
 # as each starts), which `no` names in the file AK_SMOKE_FAILED names, for tests/landing.py.  A
 # suite sourced inside a block is one of its own: what fails there is not the block's.
 SMOKE_BLOCK=

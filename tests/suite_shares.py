@@ -116,25 +116,29 @@ def smoke_source(source, root, piece, live=False, offline=False, left=()):
     number, total = piece
     owners = smoke_owners(blocks, root, total, live, offline, left)
     only = listed()
-    runs_for = {}
     if only is not None and SMOKE not in only:
-        # AK_ONLY's blocks run whatever the share, each with its group (DEPENDENCIES), whose other
-        # blocks run for its first listed one: what fails in them is that one's, as a run of it
-        # runs them again.
+        # AK_ONLY's blocks run whatever the share, each with its group (DEPENDENCIES).
         chosen = {test.removeprefix(f"{SMOKE}#") for test in only}
-        for group in DEPENDENCIES:
-            mine = [name for name in group if name in chosen]
-            runs_for.update((name, mine[0]) for name in group if mine and name not in chosen)
-        owners = {name: number for name in owners if name in chosen or name in runs_for}
-    # Each block starts by setting the ID it runs for, a shared one none, and naming it in the
-    # file AK_SMOKE_STARTED names, a shared one as an empty line: acceptance.sh's `no` names the
-    # block a check fails in, and the last line the block smoke.sh ended in, if any
-    # (tests/landing.py).  A colon leaves an enclosing offline guard valid when this piece owns
-    # none of it.
+        chosen.update(*(group for group in DEPENDENCIES if chosen & set(group)))
+        owners = {name: number for name in owners if name in chosen}
+    # Each block starts by setting its ID, a shared one none, and naming it in the file
+    # AK_SMOKE_STARTED names, a shared one as an empty line: acceptance.sh's `no` names the block
+    # a check fails in, and the last line the block smoke.sh ended in, if any (tests/landing.py).
+    # A colon leaves an enclosing offline guard valid when this piece owns none of it.
     started = 'echo "$SMOKE_BLOCK" >>"${AK_SMOKE_STARTED:-/dev/null}"\n'
     return "".join(f"SMOKE_BLOCK=\n{started}{body}" if name is None
-                   else f"SMOKE_BLOCK='{SMOKE}#{runs_for.get(name, name)}'\n{started}{body}"
+                   else f"SMOKE_BLOCK='{SMOKE}#{name}'\n{started}{body}"
                    if owners.get(name) == number else ":\n" for name, body in blocks)
+
+
+def asked_for(block, only):
+    """The tests of `only`, AK_ONLY's, that smoke.sh's block `block` (its ID) runs for, by which
+    a failure in it is named: itself where listed, or else the listed blocks of its group, which
+    run it with them (smoke_source), or else itself, alone or as a part of smoke.sh."""
+    name = block.removeprefix(f"{SMOKE}#")
+    group = next((group for group in DEPENDENCIES if name in group), ())
+    return [block] if block in only else (
+        [f"{SMOKE}#{other}" for other in group if f"{SMOKE}#{other}" in only] or [block])
 
 
 def smoke_mode():

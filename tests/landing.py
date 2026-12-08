@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from suite_shares import SMOKE, STATIC_CHECKS, listed, name_failed, shard, smoke_share
+from suite_shares import SMOKE, STATIC_CHECKS, asked_for, listed, name_failed, shard, smoke_share
 
 # A landing runs no live check (tests/live.sh does), whatever mode it was started in.
 os.environ.pop("AGENTKIT_SMOKE_LIVE", None)
@@ -102,18 +102,21 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
                          stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as files:
     smoke = subprocess.call(part("bash", SMOKE), stderr=subprocess.STDOUT)
     # smoke.sh's exit alone says it is red, whatever made it so: it is named by each block a check
-    # failed in and the block it ended in, once, each as the ID it runs for; where neither is, by
-    # each listed block that started, or with none listed by each block of its share, so its run
-    # alone is that share again, not every share's; or else as itself.  Ended in a block, it ran
-    # none after that one: listed whole, it is named failed itself.
+    # failed in and the block it ended in, once, each by the tests it runs for, and ended in a
+    # block, listed whole, by itself, as it ran none after that one; where neither is, by each
+    # listed block that started, or with none listed by each block of its share, so its run alone
+    # is that share again, not every share's; or else as itself.  A listed block is named as run
+    # where it started itself, not where only a block run for it did.
     unnamed = None
     try:
         asked = only or set()
         parts = Path(started.name).read_text().splitlines()
-        cut = [SMOKE if SMOKE in asked else block for block in parts[-1:] if block and smoke]
-        begun = list(dict.fromkeys(block for block in parts if block in asked))
+        cut = [block for block in parts[-1:] if block and smoke]
+        begun = [block for block in parts if block in asked]
+        failed = [test for block in Path(blocks.name).read_text().splitlines() + cut
+                  for test in asked_for(block, asked)] + ([SMOKE] if cut and SMOKE in asked else [])
         name_ran(begun + [SMOKE], () if not smoke else (
-            list(dict.fromkeys(Path(blocks.name).read_text().splitlines() + cut))
+            list(dict.fromkeys(failed))
             or (begun if only is not None else smoke_share(Path(SMOKE))) or [SMOKE]))
     except Exception as error:
         # An error here, as reading the share of a smoke.sh without its shared setup, ends this

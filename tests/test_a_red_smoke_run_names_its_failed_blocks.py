@@ -1,7 +1,8 @@
 """A red smoke.sh run names each block a check failed in and the block it ended in, once, as
-`tests/smoke.sh#<block>`, a block run for a listed one of its group as that one, and cut short in a
-block, listed whole, itself; where it ends red with no block named, each block AK_ONLY lists that
-started, with none listed each block of its share, or else itself whole.
+`tests/smoke.sh#<block>`, or as the listed blocks of its group it ran for, and cut short in a block,
+listed whole, itself; where it ends red with no block named, each block AK_ONLY lists that started,
+with none listed each block of its share, or else itself whole.  A listed block is named as run
+where it started itself.
 
 Offline: the real tests/landing.py, every_file.py, suite_shares.py and acceptance.sh run on a
 temporary checkout whose smoke.sh is a shared setup and three blocks that each note their start
@@ -109,16 +110,19 @@ class ARedSmokeRunNamesItsFailedBlocks(unittest.TestCase):
         self.assertEqual(failed, ["tests/smoke.sh#beta"])
 
     def test_the_block_it_ended_in_is_named_as_what_it_runs_for(self):
-        # beta's check fails and gamma ends the run, as block 7b does where only 7 of its group
-        # (suite_shares.DEPENDENCIES) is listed: a re-run of what failed takes the block that
-        # ended it, and listed whole, smoke.sh, which ran none after it.
-        smoke = SMOKE.replace("check gamma\n", "check gamma\nexit 7\n")
-        grouped = smoke.replace("# --- beta:", "# --- 7:").replace("# --- gamma:", "# --- 7b:")
-        whole, beta, gamma, seven = ("tests/smoke.sh", *(f"tests/smoke.sh#{name}"
-                                                         for name in ("beta", "gamma", "7")))
-        for source, only, named in ((smoke, [beta, gamma], ([beta, gamma], [beta, gamma])),
-                                    (smoke, [whole], ([beta, whole], [whole])),
-                                    (grouped, [seven], ([seven], [seven]))):
+        # beta's check fails and gamma ends the run, or as 7 and 7b, a group
+        # (suite_shares.DEPENDENCIES), 7b where only 7 is listed, 7 where only 7b is: a re-run of
+        # what failed and what never started takes the block that ended it, and listed whole,
+        # smoke.sh, which ran none after it.
+        ended = SMOKE.replace("check gamma\n", "check gamma\nexit 7\n")
+        grouped = ended.replace("# --- beta:", "# --- 7:").replace("# --- gamma:", "# --- 7b:")
+        early = grouped.replace("check beta\ncheck beta\n", "check beta\nexit 7\n")
+        whole, beta, gamma, seven, later = ("tests/smoke.sh", *(
+            f"tests/smoke.sh#{name}" for name in ("beta", "gamma", "7", "7b")))
+        for source, only, named in ((ended, [beta, gamma], ([beta, gamma], [beta, gamma])),
+                                    (ended, [whole, gamma], ([beta, gamma, whole], [gamma, whole])),
+                                    (grouped, [seven], ([seven], [seven])),
+                                    (early, [later], ([later], []))):
             with self.subTest(only=only):
                 proc, _, failed, ran = self.landing(fails="beta", only=only, smoke=source)
                 self.assertEqual(proc.returncode, 7, proc.stdout + proc.stderr)
