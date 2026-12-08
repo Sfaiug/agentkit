@@ -127,7 +127,7 @@ def hold(tmux, session):
 def _handoff(mode, srv, sock, warm):
     """Ask the controller for the `mode` popup, let this one go, and take the terminal of the
     popup that reattaches on `srv`; OSError where none does within HANDOFF_WAIT."""
-    import socket, tempfile
+    import signal, socket, tempfile
     sys.stdout.flush(); sys.stderr.flush()   # all the popup is owed, before it is asked down
     swap = os.environ[SWAP_ENV]
     with open(os.devnull, "r+b", buffering=0) as null:
@@ -137,10 +137,13 @@ def _handoff(mode, srv, sock, warm):
             os.replace(part, swap)
             for fd in (0, 1, 2): os.dup2(null.fileno(), fd)   # nothing more for the popup going down
         except BaseException: _unlink(part); _unlink(swap); raise   # no request for a popup kept
-    warm.release_client()   # its popup ends, and the controller reads the request
-    srv.settimeout(HANDOFF_WAIT)
-    conn, fds = srv.accept()[0], []
+    # the popup going down hangs up its terminal, this menu's session's, which ends no menu here:
+    # the controller opens the next popup only once that one is closed, so hung up
+    hup, conn, fds = signal.signal(signal.SIGHUP, signal.SIG_IGN), None, []
     try:
+        warm.release_client()   # its popup ends, and the controller reads the request
+        srv.settimeout(HANDOFF_WAIT)
+        conn = srv.accept()[0]
         conn.settimeout(HANDOFF_WAIT)
         head, fds, _, _ = socket.recv_fds(conn, 4, 4)
         warm._exactly(conn, int.from_bytes(head + warm._exactly(conn, 4 - len(head)), "big"))
@@ -148,8 +151,12 @@ def _handoff(mode, srv, sock, warm):
         conn.sendall(b"R" + os.getpgrp().to_bytes(4, "big"))
         if warm._exactly(conn, 1) != b"G": raise OSError("not taken")
         for number, fd in enumerate(fds[:3]): os.dup2(fd, number)
-    except BaseException: conn.close(); raise
+        warm._take_terminal()
+    except BaseException:
+        if conn is not None: conn.close()
+        raise
     finally:
+        signal.signal(signal.SIGHUP, hup)
         for fd in fds: os.close(fd)
     warm.set_client(conn)
 

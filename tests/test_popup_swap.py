@@ -10,18 +10,21 @@ from test_warm_menu import Home, UNHURRIED
 
 REAL_TMUX = shutil.which("tmux")
 URL = "https://example.com/acme/" + "x" * 175
-# the menu: its padding and whether it is the warm server's fork, a press, then `plain` twice, a link drawn
-# and a press in each
-MENU = f"URL = {URL!r}\n" + r"""import os, sys
+# the menu: its padding, whether it is the warm server's fork and whether what it runs, a login, opens the
+# popup's terminal as /dev/tty, a press, then `plain` twice, a link drawn, the terminal opened and a press in each
+MENU = f"URL = {URL!r}\n" + r"""import os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 from agentkit import popup_swap, terminal, warm
 assert warm.CLIENT_FD_ENV not in os.environ or os.environ.get("AK_WARM_COLD")
+# its terminal the controlling one, its group in front: tcgetpgrp asks the caller's own alone
+tty = lambda: subprocess.run([sys.executable, "-c", "import os, sys; os.close(os.open('/dev/tty', os.O_RDWR)); "
+    "sys.exit(os.tcgetpgrp(0) != os.getpgrp())"], stderr=subprocess.DEVNULL).returncode
 terminal.screens(popup=True)
 for n in (1, 2, 3):
-    print(f"menu{n}-pad{terminal._PAD}-{'cold' if os.environ.get('AK_WARM_COLD') else 'warm'}", flush=True); os.read(0, 64)
+    print(f"menu{n}-pad{terminal._PAD}-{'cold' if os.environ.get('AK_WARM_COLD') else 'warm'}-tty{tty()}", flush=True); os.read(0, 64)
     if n < 3:
         with popup_swap.plain():
-            print(URL, f"\033]8;;{URL}\033\\link\033]8;;\033\\", f"plain{n}-pad{terminal._PAD}", sep="\n", flush=True); os.read(0, 64)
+            print(URL, f"\033]8;;{URL}\033\\link\033]8;;\033\\", f"plain{n}-pad{terminal._PAD}-tty{tty()}", sep="\n", flush=True); os.read(0, 64)
 """
 OFF, ON = b"\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l", b"\x1b[?1006h\x1b[?1000h\x1b[?1002h"
 
@@ -72,12 +75,12 @@ class Swapped(unittest.TestCase):
         mouse = lambda: (tmux("show-options", "-qv", "-t", "s1", "mouse"), tmux("show-options", "-qv", "-t", "s1", "@ak_mouse_off"))
         at = 0
         for n in (1, 2, 3):
-            until(lambda: f"menu{n}-pad1-{'warm' if served else 'cold'}".encode() in out[at:], f"menu {n} with its padding")
+            until(lambda: f"menu{n}-pad1-{'warm' if served else 'cold'}-tty0".encode() in out[at:], f"menu {n} with its padding")
             self.assertEqual(mouse(), ("", ""))
             if n > 1: self.assertIn(ON, out[at:])   # back from plain, the client reports the mouse again
             at = len(out); os.write(master, b"\r")
             if n == 3: break
-            until(lambda: f"plain{n}-pad0".encode() in out[at:], f"plain {n} without padding")
+            until(lambda: f"plain{n}-pad0-tty0".encode() in out[at:], f"plain {n} without padding")
             seen = bytes(out[at:]); self.assertEqual(mouse(), ("off", "1"))
             self.assertIn(OFF, seen); self.assertNotIn(b"\x1b[?1006h", seen)
             # the link in one run from the top-left cell: no border, no cursor moved within it
