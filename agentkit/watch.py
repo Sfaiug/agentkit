@@ -819,10 +819,16 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
     """
     took = orch.takes_line(harness) if launched is None else bool(launched)
     name = config.resolve_session(name)
-    seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "back": time.time(),
-                              "name": name, "line": line,
-                              **({"launched": True} if took else {}),
-                              **({"account": True} if account else {})})
+    # Sample `back` under `seat_lock` so time spent waiting on the lock does not eat the wait.
+    try:
+        with seat_lock(name):
+            _seat_put(name, seat_read(name), {"midturn": {
+                "boot": boot or boot_id(), "at": at, "back": time.time(), "name": name,
+                "line": line, **({"launched": True} if took else {}),
+                **({"account": True} if account else {})}})
+    except (OSError, config.Error) as exc:
+        if not terminal_mod.taken():
+            print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
     if tick and not took:
         # Without starting a tick, a seat reopened or restarted on a harness that takes no
         # first prompt waits up to three minutes for cron's tick.  Measured 7 Dec 2026 on
@@ -938,18 +944,16 @@ def continue_turns(cfg, log, accounts=False, names=None):
                     _TICK_TRIED is not None and _TICK_TRIED.add(mark_key(updated))
                     continue
         elif session and not session.get("exited"):
-            # Count the wait from `back`, when the relaunch was back and the mark written, not
-            # from `at` before it: where a relaunch takes most of INBOX_WARMUP, nothing of the
-            # wait is left for the prompt to draw.  Measured 8 Dec 2026 on installed ak 0040a9dfb
-            # with a real 2.4.6 harness in a sealed box, a seat on an added subscription
-            # restarted on another model with its turn cut off (4 runs): the adapter's login
-            # check ran 5.7 to 8.0 s before the relaunch, which came 6.5 to 9.5 s after the
-            # Restart; the tick began within 0.3 s of it and its wait ended at 10.0 to 10.2 s,
-            # before the prompt was first drawn at 10.9, 13.9 and 13.4 s in three runs, leaving
-            # the line to cron's next tick.  Counted from `back`, the tick typed the line in
-            # 4 of 4 runs, 0.3 to 0.6 s after the prompt was drawn, with 4.7 to 6.1 s left.
-            # The owner, 19 Nov 2026: "This should happen as fast as possible."; of every harness,
-            # 26 Nov 2026: "All should work the same way with ak."
+            # Count the wait from `back` (when the relaunch was back and marked), not `at` before
+            # it: a slow relaunch otherwise leaves nothing of INBOX_WARMUP for the prompt to draw.
+            # Measured 8 Dec 2026 on installed ak 0040a9dfb with a real 2.4.6 harness in a sealed
+            # box, a seat on an added subscription restarted on another model mid-turn (4 runs):
+            # the login check ran 5.7 to 8.0 s before the relaunch (6.5 to 9.5 s after Restart),
+            # the tick began within 0.3 s and its wait ended at 10.0 to 10.2 s before the prompt
+            # drew at 10.9, 13.9 and 13.4 s in three runs; counted from `back`, the tick typed in
+            # 4 of 4 runs, 0.3 to 0.6 s after the prompt drew, with 4.7 to 6.1 s left.  The owner,
+            # 19 Nov 2026: "This should happen as fast as possible."; 26 Nov 2026: "All should work
+            # the same way with ak."
             back = _stamp(mark.get("back"))
             wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
             if wait > 0:
@@ -963,7 +967,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
                 quiet = []     # the re-ask's screen, read before its text goes in
 
                 def taken(held):
-                    return held != mark.get("name") or prompted_since(held, at)
+                    return (held != mark.get("name") or prompted_since(held, at)
+                            or seat_read(held).get("midturn") != mark)
 
                 def stale(held):
                     if line.startswith(ASKED_LINE) and not quiet:
