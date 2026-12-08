@@ -1,0 +1,78 @@
+"""README.md's install line gets git with apt-get when missing, and skips both otherwise.
+
+Black-box: reads the one line of README.md holding `git clone` and `install.sh` (as install.sh
+does) from the checkout `AK_BIN` names and runs it with bash in a temporary HOME on a PATH holding
+only recording fakes of `sudo`, `apt-get` and (when present or installed) `git`.
+"""
+
+import json, shlex, shutil, subprocess, sys, tempfile, unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import installer
+
+BASH, PY = shutil.which("bash") or "/bin/bash", shlex.quote(sys.executable)
+LOG = ("import json, os, pathlib, shutil, sys; "
+       "pathlib.Path({log!r}).open('a').write(json.dumps([{name!r}, *sys.argv[1:]]) + '\\n')")
+
+
+def fake(path, name, log, body=""):
+    code = LOG.format(log=str(log), name=name) + (f"\n{body}\n" if body else "\n")
+    path.write_text(f"#!/bin/sh\nexec {PY} -c {shlex.quote(code)} " + '"$@"\n')
+    path.chmod(0o755)
+
+
+class InstallLineGetsGit(unittest.TestCase):
+    def run_line(self, *, has_git=False, apt_fail=None):
+        lines = [line for line in (installer.CHECKOUT / "README.md").read_text().splitlines()
+                 if "git clone" in line and "install.sh" in line]
+        self.assertEqual(len(lines), 1, lines)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        home, fake_bin, log, staged_git, staged_sh = (
+            root / "home", root / "bin", root / "events.log", root / "git", root / "install.sh")
+        home.mkdir(); fake_bin.mkdir()
+        fake(staged_sh, "install.sh", log)
+        fake(staged_git, "git", log, (
+            "if sys.argv[1:2] == ['clone']:\n"
+            "  d = pathlib.Path(sys.argv[-1]); d.mkdir(parents=True, exist_ok=True)\n"
+            f"  shutil.copy2({str(staged_sh)!r}, d / 'install.sh')"))
+        fake(fake_bin / "sudo", "sudo", log, "os.execvp(sys.argv[1], sys.argv[1:])")
+        fake(fake_bin / "apt-get", "apt-get", log, (
+            f"if sys.argv[1:2] == [{apt_fail!r}]: sys.exit(1)\n"
+            f"if sys.argv[1:] == ['install', '-y', 'git']: shutil.copy2({str(staged_git)!r}, {str(fake_bin / 'git')!r})\n"
+            "elif sys.argv[1:] != ['update']: sys.exit(2)"))
+        if has_git:
+            shutil.copy2(staged_git, fake_bin / "git")
+        done = subprocess.run([BASH, "-c", lines[0]], cwd=home, timeout=30,
+                              env={"HOME": str(home), "PATH": str(fake_bin)}, capture_output=True, text=True)
+        return done, home, ([json.loads(r) for r in log.read_text().splitlines()] if log.exists() else [])
+
+    def test_missing_git_runs_apt_get_then_clones_and_installs(self):
+        done, home, calls = self.run_line()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(calls[:4], [["sudo", "apt-get", "update"], ["apt-get", "update"],
+                                     ["sudo", "apt-get", "install", "-y", "git"], ["apt-get", "install", "-y", "git"]])
+        self.assertEqual((calls[4][:2], calls[4][-1], calls[-1]),
+                         (["git", "clone"], str(home / "agentkit"), ["install.sh"]))
+
+    def test_failed_apt_get_does_not_clone_and_exits_nonzero(self):
+        for fail in ("update", "install"):
+            with self.subTest(fail):
+                done, home, calls = self.run_line(apt_fail=fail)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertFalse((home / "agentkit").exists())
+                self.assertIn(["sudo", "apt-get", "update"], calls)
+                self.assertEqual(["sudo", "apt-get", "install", "-y", "git"] in calls, fail == "install")
+                self.assertFalse(any(c[0] in ("git", "install.sh") for c in calls), calls)
+
+    def test_present_git_skips_sudo_and_apt_get_and_installs(self):
+        done, _, calls = self.run_line(has_git=True)
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        self.assertFalse(any(c[0] in ("sudo", "apt-get") for c in calls), calls)
+        self.assertEqual((calls[0][:2], calls[-1]), (["git", "clone"], ["install.sh"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
