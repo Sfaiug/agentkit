@@ -2,6 +2,7 @@
 import errno
 import os
 import select
+import termios
 import time
 
 # A ceiling on queued bytes per direction, not a throughput limit. A slow reader
@@ -36,6 +37,8 @@ class EscDetector:
         out = bytearray(self.tick(now))
         if self.cancelled:
             return bytes(out)
+        if not self._paste and not self._buf and 0x1b not in data:
+            return bytes(out) + data
         for byte in data:
             ch = bytes((byte,))
             if self._paste:
@@ -65,16 +68,24 @@ class EscDetector:
 
 
 class Relay:
-    def __init__(self, master, stdin, stdout, output, *, esc_wait=None):
+    """`drop_overflow=False` stops reading stdin at a full queue rather than drop what Esc
+    detection reads past it. `keep_input=True` keeps queued input and its EOF while the slave
+    is closed, until the caller reopens it and sets `master_open`. A byte on `wake_fd` ends
+    a wait, for a caller woken by a signal."""
+
+    def __init__(self, master, stdin, stdout, output, *, esc_wait=None, drop_overflow=True,
+                 keep_input=False, wake_fd=None):
         self.master, self.stdin, self.stdout = master, stdin, stdout
         self.output = output
         self.esc = None if esc_wait is None else EscDetector(esc_wait)
+        self.drop_overflow, self.keep_input, self.wake_fd = drop_overflow, keep_input, wake_fd
         self.input_open = self.master_open = self.writable = True
         self.to_child, self.to_owner = bytearray(), bytearray()
         self._eof_tail = bytearray()
-        # stdin and stdout may share an open file description. Save all three
+        self._last_child_byte = None
+        # stdin and stdout may share an open file description. Save all of them
         # before changing any, and restore them before the caller closes them.
-        self.blocking = {fd: os.get_blocking(fd) for fd in (master, stdin, stdout)}
+        self.blocking = {fd: os.get_blocking(fd) for fd in (master, stdin, stdout, wake_fd) if fd is not None}
         try:
             for fd in self.blocking:
                 os.set_blocking(fd, False)
@@ -84,7 +95,10 @@ class Relay:
 
     def close(self):
         for fd, blocking in self.blocking.items():
-            os.set_blocking(fd, blocking)
+            try:
+                os.set_blocking(fd, blocking)
+            except OSError:
+                pass    # the caller closed this one already; restore the rest
 
     @property
     def active(self):
@@ -100,17 +114,36 @@ class Relay:
         self._eof_tail.clear()
 
     def _queue_child(self, data):
-        space = BUFFER_LIMIT - len(self.to_child)
+        space = BUFFER_LIMIT - len(self.to_child) if self.drop_overflow else len(data)
         if data and self.writable and space > 0:
             self.to_child.extend(data[:space])
+            self._last_child_byte = self.to_child[-1]
             return True
         return False
 
-    def _flush_eof(self):
+    def _flush_eof(self, master=True):
         space = BUFFER_LIMIT - len(self.to_child)
-        if self._eof_tail and self.writable and space > 0:
+        delivers = master and self.master_open or not self.keep_input
+        if self._eof_tail and self.writable and space > 0 and delivers:
             self.to_child.extend(self._eof_tail[:space])
             del self._eof_tail[:space]
+            self._last_child_byte = self.to_child[-1]
+
+    def _eof_bytes(self, flushed=b''):
+        """What ends input after `flushed`. A canonical reader takes VEOF as EOF only at a
+        line start; after a partial line it only hands that line over, so a second follows."""
+        if self.esc is None and not self.keep_input:
+            return b'\x04'
+        try:
+            iflag, _, _, lflag, _, _, cc = termios.tcgetattr(self.master)
+        except (OSError, termios.error):
+            return b'\x04'
+        veof, veol = cc[termios.VEOF], cc[termios.VEOL]
+        if not lflag & termios.ICANON or veof == b'\0':
+            return b'\x04'
+        last = flushed[-1] if flushed else self._last_child_byte
+        ends = {None, 0x0a, veof[0], 0x0d if iflag & termios.ICRNL else None, veol[0] or None}
+        return veof if last in ends else veof * 2
 
     def _tick(self):
         if self.esc is None:
@@ -122,24 +155,28 @@ class Relay:
             return not was_cancelled
         return self._queue_child(flushed)
 
-    def poll(self, timeout, *, input=True):
+    def poll(self, timeout, *, input=True, master=True):
         """Move ready bytes in both directions; return whether anything moved.
 
         No write, including one following writable readiness, may block: a PTY
         can accept only part of it. Full queues stop reads in that direction,
-        except stdin stays readable with `esc_wait` so Esc still cancels (and
-        `timeout` clamps to the Esc deadline, or 0 once cancelled).
+        except stdin stays readable with `esc_wait` and `drop_overflow` so Esc
+        still cancels (and `timeout` clamps to the Esc deadline, or 0 once
+        cancelled). `master=False` leaves the PTY alone, as if its slave were closed.
         """
         moved = self._tick()
-        self._flush_eof()
+        self._flush_eof(master)
         reads, writes = [], []
-        if self.master_open and len(self.to_owner) < BUFFER_LIMIT:
+        if master and self.master_open and len(self.to_owner) < BUFFER_LIMIT:
             reads.append(self.master)
-        if input and self.input_open and self.writable and (self.esc or len(self.to_child) < BUFFER_LIMIT):
+        if input and self.input_open and self.writable and (
+                self.esc and self.drop_overflow or len(self.to_child) < BUFFER_LIMIT):
             reads.append(self.stdin)
+        if self.wake_fd is not None:
+            reads.append(self.wake_fd)
         if self.to_owner:
             writes.append(self.stdout)
-        if self.to_child and self.writable:
+        if self.to_child and self.writable and master and self.master_open:
             writes.append(self.master)
         wait = 0 if self.cancelled else max(0, timeout)
         if self.esc and self.esc.deadline is not None:
@@ -148,6 +185,12 @@ class Relay:
             ready, _, _ = select.select(reads, writes, [], wait)
         except InterruptedError:
             return self._tick() or moved
+        if self.wake_fd in ready:
+            try:
+                if not os.read(self.wake_fd, 64):
+                    self.wake_fd = None    # its writer closed: waiting on it would spin
+            except OSError:
+                pass
         for fd, pending in ((self.master, self.to_owner), (self.stdin, self.to_child)):
             if fd == self.stdin:
                 moved |= self._tick()
@@ -155,7 +198,9 @@ class Relay:
                     continue
             if fd not in ready:
                 continue
-            size = BUFFER_LIMIT if fd == self.stdin and self.esc else BUFFER_LIMIT - len(pending)
+            size = BUFFER_LIMIT if fd == self.stdin and self.esc and self.drop_overflow else BUFFER_LIMIT - len(pending)
+            if size <= 0:
+                continue    # an Esc prefix the tick above let go filled the queue
             try:
                 data = os.read(fd, size)
             except (BlockingIOError, InterruptedError):
@@ -164,33 +209,32 @@ class Relay:
                 if exc.errno != errno.EIO:
                     raise
                 data = b''
-            if fd == self.master or self.esc is None:
+            if fd == self.master:
                 if data:
                     pending.extend(data)
-                    if fd == self.master:
-                        self.output(data)
-                elif fd == self.master:
-                    self.master_open = False
-                    self._cancel()
+                    self.output(data)
                 else:
-                    self.input_open = False
-                    pending.extend(b'\x04')
+                    self.master_open = False
+                    if not self.keep_input:
+                        self._cancel()
             elif data:
-                out = self.esc.feed(data, time.monotonic())
-                self._cancel() if self.esc.cancelled else self._queue_child(out)
+                if self.esc:
+                    data = self.esc.feed(data, time.monotonic())
+                self._cancel() if self.cancelled else self._queue_child(data)
             else:
                 self.input_open = False
-                flushed = self.esc.tick(self.esc.deadline) if self.esc.deadline is not None else b''
-                if self.esc.cancelled:
+                deadline = self.esc and self.esc.deadline
+                flushed = self.esc.tick(deadline) if deadline is not None else b''
+                if self.cancelled:
                     self._cancel()
                 else:
-                    self._eof_tail.extend(flushed + b'\x04')
-                    self._flush_eof()
+                    self._eof_tail.extend(flushed + self._eof_bytes(flushed))
+                    self._flush_eof(master)
             moved = True
         # Write new reads in this poll too: leaving a draft only in our queue
         # hides it from terminal unread-input checks until the next poll.
         for fd, pending in ((self.stdout, self.to_owner), (self.master, self.to_child)):
-            if fd == self.master and not self.writable:
+            if fd == self.master and not (self.writable and master and self.master_open):
                 continue
             while pending:
                 try:
@@ -201,7 +245,10 @@ class Relay:
                     continue
                 except OSError as exc:
                     if fd == self.master and exc.errno == errno.EIO:
-                        self._cancel()
+                        if self.keep_input:
+                            self.master_open = False
+                        else:
+                            self._cancel()
                         break
                     raise
                 if not count:
