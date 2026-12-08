@@ -935,6 +935,7 @@ _GIVEN = False     # one gave it back, and no screen is ak's: what is written ke
 _KEYED = b""       # what a keyboard sent past the key it was read for, or while `sense` asked
 _PRESSED = False   # the left button went down and has not been read coming up
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
+_RESIZES = 0       # ... how many were read so far: one between two draws is told (`put_back`)
 _POINTER = None    # where the pointer is, a `point` or a click; None until it moves, after a key
 _AWAY = False      # ... on no row of a screen that has rows: the keys' highlight not drawn
 _KEEP = False      # the screen up keeps a row lit when the pointer leaves its rows (`keep_lit`)
@@ -1013,7 +1014,7 @@ def asked_again():
 def resized(timeout=0):
     """Wait up to `timeout` seconds for a resize or a return from ^Z, reading no key; True once
     one has arrived, clearing `_UP` so the next draw writes whole."""
-    global _UP
+    global _UP, _RESIZES
     if asked_again():
         _UP = _UP and []
         return True
@@ -1023,7 +1024,7 @@ def resized(timeout=0):
             motion.time.sleep(timeout)
         return asked_again()
     if select.select([again], [], [], max(0, timeout))[0]:
-        _UP = _UP and []
+        _UP, _RESIZES = _UP and [], _RESIZES + 1
         try:
             os.read(again, 4096)
         except OSError:
@@ -1414,6 +1415,7 @@ def read_key(timeout=None, wake=None):
     answered as a draw.
     """
     global _PRESSED, _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
+    global _RESIZES
     key, _NEXT = _NEXT, None
     fd = sys.stdin.fileno()
     until = None if timeout is None else time.monotonic() + timeout
@@ -1430,7 +1432,7 @@ def read_key(timeout=None, wake=None):
                 if _HELD is not None and time.monotonic() >= _MOVED + motion.FRAME:
                     break
                 if again is not None and again in ready:
-                    _ASKED, _UP, _UNSEEN = True, _UP and [], False
+                    _ASKED, _UP, _UNSEEN, _RESIZES = True, _UP and [], False, _RESIZES + 1
                     try:
                         os.read(again, 4096)
                     except OSError:
@@ -2054,17 +2056,19 @@ def show(lines, spots, drawn=None, screen=None):
 
 @contextmanager
 def put_back():
-    """The screen up as it was before what runs in this drew over it: its rows written again and
-    what is where on them read as before (`lit`), so what was asked against it still finds it
-    (`menu.blink`).  Not after a resize, whose next draw lays the screen out anew."""
+    """The screen up as it was before what runs in this drew over it: its rows and each frame's
+    write on them since (`over`) written again, what is where on them read as before (`lit`),
+    so what was asked against it still finds it (`menu.blink`).  Not after a resize or a return
+    from ^Z, even one back to the same size, whose next draw lays the screen out anew."""
     global _SPOTS, _SHOWN, _PAINTED
-    was, size = (_SPOTS, _SHOWN, _PAINTED, _UP_OF), (width(), height())
+    was, laid = (_SPOTS, _SHOWN, _PAINTED, _UP_OF, list(_OVER)), (width(), height(), _RESIZES)
     try:
         yield
     finally:
-        if _PAINTED is not was[2] and taken() and (width(), height()) == size:
-            _SPOTS, _SHOWN, _PAINTED, up = was
-            written(_PAINTED, screen=up and up[0])
+        if _PAINTED is not was[2] and taken() and (width(), height(), _RESIZES) == laid:
+            _SPOTS, _SHOWN, _PAINTED, up, frames = was
+            written(_PAINTED, "".join(f"\033[{row};{column}H{text}"
+                                      for row, column, _, text in frames), screen=up and up[0])
 
 
 def clicks_its_own(read):
