@@ -22,9 +22,10 @@
 #                                  provider named, and of no other provider
 #                     forget       -> remove a named account's opencode-<account>.db (-wal, -shm);
 #                                  refuses the usual login
-#                     lend <home>  -> a copy of the config, with the keys OpenCode saved in it,
-#                                  where a turn with HOME=<home> reads it; prints nothing, as
-#                                  no renewal retires a key
+#                     lend <home> [own] -> a copy of the config, with the keys OpenCode saved in
+#                                  it (or, with `own` and an account, its own database of keys and
+#                                  the config without `apiKey`), where a turn with HOME=<home>
+#                                  reads it; prints nothing, as no renewal retires a key
 #                     auth [seat]  -> 0 when a turn on each named provider can authenticate, 1
 #                                  and one line why; `seat` is the same login here, and is
 #                                  accepted and ignored
@@ -39,8 +40,9 @@
 #                     $AGENTKIT_PROVIDER names the providers a call is about, by OpenCode's own
 #                     ids (config.provider_env); none named is any provider with a login
 #                     $AGENTKIT_ACCOUNT names one of the provider's `accounts`: `login`, `logout`,
-#                     `auth`, `forget`, `usage`, `models`, `run` and `interactive` act in its own
-#                     `opencode-<account>.db` (`--standalone`), and every other verb refuses it
+#                     `auth`, `forget`, `usage`, `models`, `run`, `interactive` and `lend <home> own`
+#                     act in its own `opencode-<account>.db` (`--standalone`), and every other verb
+#                     refuses it
 set -uo pipefail
 PROVIDERS=${AGENTKIT_PROVIDER:-}
 # A second login on OpenCode ("Build it", owner, 30 Nov 2026; "Obvisouly the account should switch
@@ -126,7 +128,10 @@ if [ -n "$ACCOUNT" ]; then
   case "${1:-}" in
     run) export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
     login|logout|auth|forget|usage|models|interactive) no_legacy_auth "${1:-}"; export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
-    *) no_legacy_auth "${1:-}"; refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage, models, run and interactive take an account" ;;
+    lend) no_legacy_auth "${1:-}"
+      [ $# -eq 3 ] && [ "$3" = own ] || refuse "${1:-}" "opencode: account $ACCOUNT refused; lend takes an account only with own"
+      export OPENCODE_DB="opencode-$ACCOUNT.db" ;;
+    *) no_legacy_auth "${1:-}"; refuse "${1:-}" "opencode: account $ACCOUNT refused; only login, logout, auth, forget, usage, models, run, interactive and lend <home> own take an account" ;;
   esac
 else
   # A seat on a named account runs with OPENCODE_DB in its environment, and every command it
@@ -881,6 +886,26 @@ lend)
   [ $# -ge 1 ] || { echo "opencode.sh lend needs <home>" >&2; exit 2; }
   command -v jq >/dev/null || { echo "opencode.sh lend: jq is required" >&2; exit 2; }
   home=$1 cfg=$CFG; [ -r "$cfg" ] || cfg=/dev/null
+  if [ -n "$ACCOUNT" ]; then
+    # Named `lend <home> own` ("All should work the same way with ak.", owner, 26 Nov 2026;
+    # "Build all four", 7 Dec 2026): a named account's turns read `opencode-<account>.db`, never
+    # a config key, so OpenCode itself writes the lent database (measured on OpenCode 2.4.5,
+    # 7 Dec 2026, sealed box, no network/tty: `OPENCODE_DB=opencode-ab12cd.db opencode auth
+    # import --standalone`, given one exported credential on stdin, exited 0, left
+    # `<data folder>/opencode-ab12cd.db` mode 0600, round-tripped via `auth export` while the
+    # usual DB stayed `[]`, and refused a row without `id`).  A first attempt failed five reviews
+    # on 7 and 8 Dec 2026 resolving `<home>` and staging, publishing and rolling back itself;
+    # `ak lend` already lends into a folder of its own and removes it on failure, so this
+    # resolves nothing, stages nothing and rolls nothing back.  Config goes through `tools/lend.py`
+    # first so it refuses the caller's own HOME before `auth import` runs.  Keys are never in an
+    # argv or a file ak writes; between one export (checked before writing) and import they stay in
+    # an unexported shell variable, as the usual login's `lend` holds them.
+    case "$home" in /*) ;; *) home="$PWD/$home" ;; esac
+    set +a; unset dst_data creds copy
+    dst_data="$home/.local/share"
+    plain_path "$dst_data" || { echo "opencode: lend target $home refused; its data folder must be a plain absolute path (no . or .. components, printable ASCII only)" >&2; exit 2; }
+    [ ! -e "$dst_data/opencode" ] && [ ! -L "$dst_data/opencode" ] || { echo "opencode: $dst_data/opencode already exists; lend into a HOME holding no login" >&2; exit 2; }
+  fi
   named=$(opencode api --standalone config.get 2>/dev/null | jq -rs 'if map(type) == ["array"]
       then .[0] else error end | map(select(.type == "document"
         and ((.info.providers // {}) + (.info.provider // {}) | length > 0))
@@ -892,6 +917,27 @@ lend)
     [ -n "$doc" ] && printf -v doc %q "$doc" || doc="a document with no path"
     echo "opencode: $doc names a provider OpenCode merges over $CFG; no login lent" >&2; exit 1
   done
+  if [ -n "$ACCOUNT" ]; then
+    set -f; set -- $PROVIDERS; set +f
+    creds=$(program opencode && opencode auth export --standalone 2>/dev/null | jq -ces --args '
+        if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
+        | [.[] | select(.active == true and (.integrationID | type == "string" and length > 0)
+            and (.value | type == "object") and .value.type == "key"
+            and (.value.key | type == "string") and (.value.key | test("[^[:space:]\ufeff]"))
+            and ($ARGS.positional == [] or (.integrationID | IN($ARGS.positional[]))))]
+        | ([.[].integrationID] as $have | select(
+            if $ARGS.positional == [] then length > 0 else all($ARGS.positional[]; IN($have[])) end))' -- "$@" 2>/dev/null) || {
+      echo "opencode: no active key${PROVIDERS:+ for $PROVIDERS} in $OPENCODE_DB to lend" >&2; exit 1; }
+    copy=$(jq -sc 'if length == 0 then {} elif length == 1 and (.[0] | type == "object") then .[0] else error end
+        | del((.provider, .providers) | objects | .[] | objects | (.options, .settings) | objects | .apiKey)' 2>/dev/null <"$cfg") || {
+      echo "opencode: $CFG cannot be read as JSON" >&2; exit 1; }
+    printf '{"ends": null, "login": %s}' "$copy" | python3 \
+      "$(dirname -- "${BASH_SOURCE[0]}")/../tools/lend.py" "$home" .config/opencode/opencode.json || exit $?
+    printf '%s\n' "$creds" | XDG_DATA_HOME="$dst_data" opencode auth import --standalone >/dev/null 2>&1 &&
+      [ -f "$dst_data/opencode/$OPENCODE_DB" ] && [ ! -L "$dst_data/opencode/$OPENCODE_DB" ] || {
+      echo "opencode: could not import credentials into $dst_data/opencode/$OPENCODE_DB" >&2; exit 2; }
+    exit 0
+  fi
   saved=$(program opencode && opencode auth export --standalone 2>/dev/null)
   copy=$(printf '%s' "$saved" | jq -Rsc --slurpfile cfg "$cfg" 'reduce (fromjson? | .[]?
       | select(.active and .value.type == "key" and (.value.key | strings | test("[^[:space:]]"))))
@@ -981,6 +1027,6 @@ providers)
     echo "opencode: OpenCode did not list its providers" >&2; exit 1
   fi ;;
 *)
-  echo "usage: opencode.sh run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id] | opencode.sh usage | opencode.sh interactive <model> <effort> [session-id [new]] | opencode.sh variants <model> | opencode.sh install | opencode.sh login [again] | opencode.sh logout | opencode.sh forget | opencode.sh lend <home> | opencode.sh auth [seat] | opencode.sh hooks | opencode.sh models | opencode.sh providers" >&2
+  echo "usage: opencode.sh run <model> <effort> <workspace> <prompt-file> <out-dir> [session-id] | opencode.sh usage | opencode.sh interactive <model> <effort> [session-id [new]] | opencode.sh variants <model> | opencode.sh install | opencode.sh login [again] | opencode.sh logout | opencode.sh forget | opencode.sh lend <home> [own] | opencode.sh auth [seat] | opencode.sh hooks | opencode.sh models | opencode.sh providers" >&2
   exit 2 ;;
 esac
