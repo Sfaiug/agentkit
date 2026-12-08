@@ -1,14 +1,11 @@
 """Staged login email guard and commit-pair helper for adapters/claude.sh and tools/stage_login.py."""
 
-import json, os, pty, shutil, signal, stat, subprocess, sys, tempfile, unittest
+import json, os, pty, runpy, shutil, signal, stat, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
-from tools import stage_login
-
-ADAPTER = REPO / "adapters/claude.sh"
+ADAPTER, STAGE = REPO / "adapters/claude.sh", REPO / "tools/stage_login.py"
 FORBID = "Owner@Acme.Test\tmain"
 FAKE_CLAUDE = f'''#!{sys.executable}
 import json, os, stat, sys
@@ -39,7 +36,9 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         self.bin, self.sec_bin = self.root / "bin", self.root / "sec-bin"
         for d in (self.home, self.bin, self.sec_bin): d.mkdir()
         for tool in ("bash", "env", "mktemp", "chmod", "rm", "grep"):
-            (self.bin / tool).symlink_to(shutil.which(tool))
+            src = shutil.which(tool)
+            self.assertIsNotNone(src, tool)
+            (self.bin / tool).symlink_to(src)
         (self.bin / "python3").symlink_to(sys.executable)
         for path, body in ((self.bin / "claude", FAKE_CLAUDE), (self.sec_bin / "security", FAKE_SECURITY)):
             path.write_text(body)
@@ -47,8 +46,7 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         self.env = {"HOME": str(self.home), "PATH": str(self.bin), "TMPDIR": str(self.root),
                     "FAKE_LOG": str(self.log), "SEC_LOG": str(self.sec_log)}
 
-    def tok(self):
-        return json.loads(self.creds.read_text())["claudeAiOauth"]["accessToken"]
+    def tok(self): return json.loads(self.creds.read_text())["claudeAiOauth"]["accessToken"]
 
     def login(self, *args, forbid=FORBID, tok=None, email=None, cfg_extra=None, account=None,
               extra_env=None, with_security=False, umask=None, tty=True):
@@ -61,13 +59,10 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         cmd = [str(self.bin / "bash"), str(ADAPTER), "login", *args]
         kw = dict(env=env, capture_output=True, text=True, timeout=30,
                   preexec_fn=(lambda: os.umask(umask)) if umask is not None else None)
-        if tty:
-            p, s = pty.openpty()
-            try: proc = subprocess.run(cmd, stdin=s, **kw)
-            finally:
-                for fd in (p, s): os.close(fd)
-        else:
-            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, **kw)
+        fds = pty.openpty() if tty else ()
+        try: proc = subprocess.run(cmd, stdin=fds[1] if tty else subprocess.DEVNULL, **kw)
+        finally:
+            for fd in fds: os.close(fd)
         calls = [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
         return proc, calls
 
@@ -82,8 +77,8 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         p, _ = self.login(tok="tok-u1", email="fresh@acme.test", umask=0o200)
         self.assertEqual((p.returncode, mode(self.creds.parent), mode(self.creds), mode(self.cfg),
                           mode(self.creds.parent / ".stage-pair.lock")), (0, 0o700, 0o600, 0o600, 0o600))
-        p, _ = self.login("again", tok="tok-u2", email="fresh@acme.test", umask=0o200)
-        self.assertEqual((p.returncode, self.tok()), (0, "tok-u2"))
+        self.assertEqual((self.login("again", tok="tok-u2", email="fresh@acme.test", umask=0o200)[0].returncode,
+                          self.tok()), (0, "tok-u2"))
 
     def test_0100_fast_path_and_invalid_inputs_refused(self):
         cdir = self.creds.parent
@@ -124,18 +119,19 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         self.assertEqual((p.returncode, calls[0]["dir"], self.tok()), (0, None, "plain"))
 
     def test_commit_pair_rollback_and_target_checks(self):
+        stage_login = runpy.run_path(str(STAGE))
         sa, sb = self.root / "sa.json", self.root / "sb.json"
         da, db = self.root / "live/a.json", self.root / "live/b.json"
         da.parent.mkdir()
         for path, text in ((sa, creds_json("tok-new")), (sb, cfg_json("ok@acme.test")),
                            (da, creds_json("tok-old")), (db, '{"keep":1}'), (da.parent / ".stage-other", "keep")):
             path.write_text(text)
-        pair = lambda a, b: stage_login.commit_pair(str(sa), str(a), "claudeAiOauth.accessToken", str(sb), str(b), "oauthAccount")
+        pair = lambda a, b: stage_login["commit_pair"](str(sa), str(a), "claudeAiOauth.accessToken", str(sb), str(b), "oauthAccount")
         leftovers = lambda: sorted(p.name for p in da.parent.glob(".stage-*"))
-        seen, real_replace = [], os.replace
+        seen, fail_rb, real_replace = [], False, os.replace
         def fail_second(src, dst):
             seen.append(signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, set()))
-            if len(seen) == 2: raise OSError("injected second replace failure")
+            if len(seen) == 2 or (fail_rb and len(seen) == 3): raise OSError("injected replace failure")
             return real_replace(src, dst)
         with mock.patch("os.replace", side_effect=fail_second):
             self.assertEqual((pair(da, db), seen, da.read_text(), db.read_text(), leftovers()),
@@ -145,10 +141,21 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
             seen.clear()
             self.assertEqual((pair(da, db), da.exists(), db.read_text(), leftovers()),
                              (1, False, '{"keep":1}', [".stage-other", ".stage-pair.lock"]))
-        alias, sub = self.root / "live/alias.json", self.root / "live/sub"
+            da.write_text(creds_json("tok-old"))
+            fail_rb = True
+            seen.clear()
+            self.assertEqual((pair(da, db), [p.read_text() for p in da.parent.glob(".stage-*")
+                                             if p.name not in (".stage-other", ".stage-pair.lock")]),
+                             (1, [creds_json("tok-old")]))
+        alias, sub, lock = self.root / "live/alias.json", self.root / "live/sub", da.parent / ".stage-pair.lock"
         alias.symlink_to(db)
         sub.mkdir()
-        self.assertEqual((pair(alias, db), pair(da, sub)), (1, 1))
+        fifo = self.root / "fifo-dir/.stage-pair.lock"
+        fifo.parent.mkdir()
+        os.mkfifo(fifo)
+        self.assertEqual((pair(alias, db), pair(da, sub), pair(lock, db), pair(da, lock),
+                          stage_login["has_json"](str(fifo), "a"), pair(fifo.parent / "a", fifo.parent / "b")),
+                         (1, 1, 1, 1, 1, 1))
 
 if __name__ == "__main__":
     unittest.main()

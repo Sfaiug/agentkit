@@ -50,7 +50,7 @@ def check(prefix, email):
 
 def check_file(prefix, path, extract):
     try:
-        email = extract(load_json(Path(path).read_bytes()))
+        email = extract(load_json(read_reg(path)))
         return check(prefix, email) if isinstance(email, str) else fail(prefix)
     except (OSError, UnicodeDecodeError, ValueError):
         return fail(prefix)
@@ -71,9 +71,15 @@ def entry_email(data, field):
             return val
     return None
 
+def read_reg(path, follow_links=True):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (0 if follow_links else os.O_NOFOLLOW))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode): raise OSError(f"not a regular file: {path}")
+        return fh.read()
+
 def has_json(path, dotpath):
     try:
-        val = follow(load_json(Path(path).read_bytes()), dotpath)
+        val = follow(load_json(read_reg(path)), dotpath)
         return 0 if isinstance(val, str) and val.strip() else 1
     except (OSError, UnicodeDecodeError, ValueError):
         return 1
@@ -164,28 +170,28 @@ def plan_dst(dst):
     return os.path.realpath(dst, strict=True), True
 
 def read_live(path):
-    try: st = os.lstat(path)
+    try: return read_reg(path, False)
     except FileNotFoundError: return None
-    if not stat.S_ISREG(st.st_mode): raise OSError(f"not a regular file: {path}")
-    return Path(path).read_bytes()
 
 def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key):
     try:
-        raw_a = Path(src_a).read_bytes()
+        raw_a = read_reg(src_a)
         val_a = follow(load_json(raw_a), req_dotpath)
-        if not isinstance(val_a, str) or not val_a.strip():
-            raise ValueError(f"missing {req_dotpath}")
-        src_b_data = load_json(Path(src_b).read_bytes())
+        if not isinstance(val_a, str) or not val_a.strip(): raise ValueError(f"missing {req_dotpath}")
+        src_b_data = load_json(read_reg(src_b))
         if not isinstance(src_b_data, dict) or not merge_key or merge_key not in src_b_data:
             raise ValueError(f"missing {merge_key}")
         (target_a, ex_a), (target_b, ex_b) = plan_dst(dst_a), plan_dst(dst_b)
-        if target_a == target_b: raise ValueError("destinations resolve to the same file")
+        if target_a == target_b or os.path.join(os.path.dirname(target_a), ".stage-pair.lock") in (target_a, target_b):
+            raise ValueError("invalid destination pair")
         if not ex_a: target_a = os.path.join(ensure_parent(os.path.dirname(dst_a)), os.path.basename(dst_a))
         if not ex_b: target_b = os.path.join(ensure_parent(os.path.dirname(dst_b)), os.path.basename(dst_b))
-        if target_a == target_b: raise ValueError("destinations resolve to the same file")
         dir_a, dir_b = os.path.dirname(target_a), os.path.dirname(target_b)
-        lock_fd = os.open(os.path.join(dir_a, ".stage-pair.lock"), os.O_CREAT | os.O_WRONLY, 0o600)
+        lock_path = os.path.join(dir_a, ".stage-pair.lock")
+        if target_a == target_b or lock_path in (target_a, target_b): raise ValueError("invalid destination pair")
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode): raise OSError(f"not a regular file: {lock_path}")
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             old_a, raw_b = read_live(target_a), read_live(target_b)
@@ -206,16 +212,15 @@ def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key):
                     temps.remove(tmp_b)
                 except BaseException:
                     if bak_a is not None:
-                        os.replace(bak_a, target_a)
                         temps.remove(bak_a)
+                        os.replace(bak_a, target_a)
                     else:
                         Path(target_a).unlink(missing_ok=True)
                     raise
             finally:
                 try: unlink_quiet(*temps)
                 finally:
-                    if old_mask is not None:
-                        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+                    if old_mask is not None: signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         finally:
             os.close(lock_fd)
         return 0
