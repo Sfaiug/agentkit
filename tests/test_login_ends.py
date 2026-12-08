@@ -239,6 +239,16 @@ class Refresh(unittest.TestCase):
         logins.renewed(self.cfg, "anthropic", "default", now=1001)
         self.assertEqual(logins.read(), before)
 
+    def test_k_a_renewed_login_replaces_a_malformed_provider_record_and_keeps_others(self):
+        other = {"default": {"email": "other@acme.test", "ends": FAR, "plan": None, "checked_at": 500}}
+        expected = {"email": "owner@acme.test", "ends": FAR, "plan": None, "checked_at": 1001}
+        for bad in (["no account record"], "bad", 42, True):
+            with self.subTest(bad=bad):
+                config._write_json(logins.path(), {"anthropic": bad, "openai": other})
+                logins.renewed(self.cfg, "anthropic", "default", now=1001)
+                self.assertEqual(logins.read(), {"anthropic": {"default": expected}, "openai": other})
+                self.assertEqual(logins.whose("anthropic", "default"), ("owner@acme.test", None))
+
     def test_e_the_tick_keeps_them(self):
         from agentkit import watch
         passes = {what: run for what, run, _ in watch.local_passes({}, False, print)}
