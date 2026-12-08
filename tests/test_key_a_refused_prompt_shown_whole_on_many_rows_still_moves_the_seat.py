@@ -39,52 +39,45 @@ class RefusedPromptOnManyRowsMovesToLoginWithRoom(unittest.TestCase):
                     screen=opencode_draft_screen(shown_rows),
                     record={"conversation": SESSION, "account": "default"}, composer="┃")
         opencode_session(self.home, self.now + 590, refused_prompt)
-        working = (FIXTURES / "opencode-working-pane.txt").read_text(encoding="utf-8")
-        screens = self.home.write("acme-opencode-screens.json", {ACCOUNT_LINE: working})
+        screens = self.home.write("acme-opencode-screens.json", {
+            ACCOUNT_LINE: (FIXTURES / "opencode-working-pane.txt").read_text(encoding="utf-8")})
         self.opencode.answer("interactive", shlex.join([
             sys.executable, str(PANE), str(FIXTURES / "opencode-prompt-pane.txt"),
             str(seat.typed_file), "┃  Ask anything…", str(screens)]))
         return seat
 
-    def parked(self, account):
+    def state(self, seat):
         done = self.home.ak("usage", "--json")
         self.assertEqual(done.code, 0, done.out + done.err)
-        return bool(json.loads(done.out)["providers"]["mimo"]["accounts"][account].get("exhausted"))
-
-    def account(self, seat):
-        return json.loads((self.home.path / f".agentkit/state/session-{seat.name}.json")
+        accts = json.loads(done.out)["providers"]["mimo"]["accounts"]
+        pid = self.home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_pid}")
+        self.assertEqual(pid.code, 0, pid.err)
+        acct = json.loads((self.home.path / f".agentkit/state/session-{seat.name}.json")
                           .read_text()).get("account")
-
-    def pane_pid(self, seat):
-        done = self.home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_pid}")
-        self.assertEqual(done.code, 0, done.err)
-        return done.out.strip()
+        return (bool(accts["default"].get("exhausted")), bool(accts["second"].get("exhausted")),
+                acct, pid.out.strip())
 
     def test_refused_prompt_shown_whole_on_thirteen_rows_moves_to_second_login(self):
         self.assertEqual(len(ROWS), 13)
         seat = self.opencode_seat(ROWS, " ".join(ROWS))
-        before_pid = self.pane_pid(seat)
+        before_pid = self.state(seat)[3]
         tick = self.home.tick()
         self.assertEqual(tick.code, 0, tick.out + tick.err)
-        self.assertEqual((self.parked("default"), self.parked("second")), (True, False))
+        parked_first, parked_second, acct, after_pid = self.state(seat)
+        self.assertEqual((parked_first, parked_second, acct), (True, False, "second"))
+        self.assertNotEqual(after_pid, before_pid)
         [opened] = self.opencode.calls("interactive")
         self.assertEqual(opened["env"].get("AGENTKIT_ACCOUNT"), "second")
         self.assertIn(SESSION, opened["argv"])
-        self.assertEqual(self.account(seat), "second")
-        self.assertNotEqual(self.pane_pid(seat), before_pid)
 
     def test_one_word_changed_on_first_row_moves_nothing_and_types_nothing(self):
-        edited = (ROWS[0].replace("ledger", "totals"), *ROWS[1:])
-        seat = self.opencode_seat(edited, " ".join(ROWS))
-        before, before_pid = seat.capture(), self.pane_pid(seat)
+        seat = self.opencode_seat((ROWS[0].replace("ledger", "totals"), *ROWS[1:]), " ".join(ROWS))
+        before, before_pid = seat.capture(), self.state(seat)[3]
         tick = self.home.tick()
         self.assertEqual(tick.code, 0, tick.out + tick.err)
         self.assertEqual(self.opencode.calls("interactive"), [])
-        self.assertEqual((self.parked("default"), self.parked("second")), (False, False))
-        self.assertEqual(self.account(seat), "default")
-        self.assertEqual(self.pane_pid(seat), before_pid)
-        self.assertEqual(seat.capture(), before)
-        self.assertEqual(seat.typed(), "")
+        self.assertEqual(self.state(seat), (False, False, "default", before_pid))
+        self.assertEqual((seat.capture(), seat.typed()), (before, ""))
 
 
 if __name__ == "__main__":

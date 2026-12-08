@@ -280,6 +280,22 @@ class OwnLineGetsItsEnter(Sandbox):
         self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg,
                                              exact=True), "other")
 
+    def test_scrolled_claude_and_earlier_rows_above_tail_fields_stay_unchanged(self):
+        claude = (REPO / "tests/fixtures/claude-scrolled-draft-pane.txt").read_text()
+        self.assertIsNone(watch._composer_rows("claude", claude, exact=True))
+        grok = ("  ❯ Earlier transcript\n" + "  Earlier output\n" * 16
+                + (REPO / "tests/fixtures/grok-draft-pane.txt").read_text())
+        self.assertEqual(watch._composer_rows("grokbuild", grok, exact=True), ["hello draft text"])
+        self.compose("Current draft", "opencode")
+        cur = self.pane[self.pane.index("             ┃\n             ┃  Current draft"):]
+        old = "\n".join(cur.replace("Current draft", "Earlier draft").splitlines()[:5])
+        pane = "New session\n" + old + "\n" + "  Earlier output\n" * 8 + cur
+        self.assertEqual(watch._composer_rows("opencode", pane, exact=True), ["Current draft"])
+        tall = (REPO / "tests/fixtures/muse-tall-line-pane.txt").read_text()
+        with patch.object(watch, "_joined", return_value=["first", "second"]):
+            self.assertEqual(watch.composer_holds(
+                SEAT, self.seat, "first", self.cfg, harness="muse", pane=tall), "other")
+
     def test_an_old_opencode_prompt_above_its_empty_composer_is_not_a_draft(self):
         captured = (REPO / "tests/fixtures/opencode-working-pane.txt").read_text()
         for line in (watch.ACCOUNT_LINE, watch.MIDTURN_LINE, watch.CONTINUE_LINE):

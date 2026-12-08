@@ -177,7 +177,6 @@ class LinePastOwnersText(EditorSeat):
     def test_text_too_tall_to_read_or_typed_mid_turn_stays(self):
         tall = "\n".join(f"pasted row {n} of a long paste" for n in range(1, 61))
         self.show(tall)
-        self.pane = "\n".join(self.pane.splitlines()[-30:])     # top above the capture itself
         self.assertIsNone(watch.composer_draft("claude", self.pane))
         self.assertFalse(self.typed_line())
         # a composer scrolled past its rows shows only the end of what it holds
