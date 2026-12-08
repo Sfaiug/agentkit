@@ -2843,12 +2843,15 @@ def name_receipts(name):
                                    for sent in named).encode())
 
 
-def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=None):
+def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=None,
+           started=lambda: None):
     """Put the harness in the seat, and write down the conversation it was launched with.
 
-    `session` is an exited pane to respawn.  What a launch owns is the harness's to write
-    down -- a launcher-issued id by default -- and whatever else its plugin needs for that,
-    Codex's per-invocation receipt among them, is carried into the command as environment.
+    `session` is an exited pane to respawn.  `started` is called once the new harness runs:
+    what fails after is raised once the launch has written that harness down.  What a launch
+    owns is the harness's to write down -- a launcher-issued id by default -- and whatever else
+    its plugin needs for that, Codex's per-invocation receipt among them, is carried into the
+    command as environment.
     `line`, the one `cmd` opens on, gets the seat's typing receipt before the harness is up,
     where its harness takes it as its first prompt (`takes_line`), as a line ak types does
     (`watch._send_line`): the owner's messages leave it out.  A launch that then fails leaves
@@ -2879,7 +2882,7 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
             cmd = ["env", *(f"{key}={value}" for key, value in env.items()), *cmd]
         facts = config.hook_facts_path(current)
         last = facts.with_name(f"{facts.name}.last")
-        up = []     # holds True once the new harness runs: what fails after leaves it be
+        up, failed = [], None   # `up` holds True once the new harness runs
         try:
             if line and takes_line(plugin.name):
                 sent = plugin.receipt(config.session_records().get(current) or {}, conversation,
@@ -2908,11 +2911,12 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
             if not (still and session):
                 aside()
             # a live harness replaced unasked is last looked at with its own facts in place
-            _start_harness(name, model, cwd, cmd, session, lambda: up.append(True),
+            _start_harness(name, model, cwd, cmd, session,
+                           lambda: up.append(True) or started(),
                            still and session and (lambda pane: still(pane) and aside()))
-        except BaseException:
-            if up:
-                plugin.retire(before)   # only the setup after the new harness's start failed
+        except BaseException as exc:
+            if up:      # only its setup failed: raised once the harness running is written down
+                failed = exc
             else:
                 # the harness that read the old one stays, and goes on writing to its own receipt
                 plugin.retire(config.session_records().get(current) or {})
@@ -2925,7 +2929,7 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                     os.link(last, facts)        # refused where that harness wrote one since
                 except OSError:
                     pass
-            raise
+                raise
         finally:
             last.unlink(missing_ok=True)
         # The moment from which an answer is this harness's (watch.follow_model): the one it
@@ -2954,6 +2958,8 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     # and sent back by nothing yet: whatever refused the last one's `continue` says nothing of it
     watch.seat_write(name, stopped_at=None, closed_by_owner=None,
                      usage_wait=None, usage_refusal=None, holds=None, stop_nudged=None)
+    if failed:
+        raise failed
 
 
 # Seconds a restart keeps a pane's keys off at most: tmux gives them back itself, should ak die
@@ -4909,8 +4915,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     one after it. Nothing on its screen refuses the move: the owner moving it knows what is
     there, and their unsent text goes on into the new composer (`watch.carry_draft`), or the
     move is refused where it cannot be kept.
-    A refusal, and a restart that fails, leave the seat as they found it and say so in
-    one line. What to say under the rows, or ""; None where `asked(kept)`, the owner's say on
+    A refusal, and a restart whose harness never runs, leave the seat as they found it and
+    say so in one line; a restart whose setup fails once its harness runs keeps the move and
+    says so. What to say under the rows, or ""; None where `asked(kept)`, the owner's say on
     a move that passed every refusal -- `kept` whether its conversation goes on -- answered
     False, the seat left as it was.  Given `effort`, `model` runs its orchestrator at it, and the
     seat moves as a move does even on its own model; the record takes it as the launch does
@@ -5037,17 +5044,20 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 given_back()
                 unhanded(handed, before)
                 return f"session: {_one_line(exc)}"
+            note, up = "", []   # `up` holds True once the new harness runs, on the move
             try:
-                launch(name, model, cwd, cmd, conversation, session, line=opens_on)
-                failed = None
+                launch(name, model, cwd, cmd, conversation, session, line=opens_on,
+                       started=lambda: up.append(True))
+                failed = False
             except (config.Error, OSError) as exc:
-                failed = exc
-                given_back()
-                unhanded(handed, before)
-                try:    # in the hold that read `found`, so a move made after it is not undone
-                    config.update_session(name, **{key: found.get(key) for key in chosen})
-                except (config.Error, OSError, ValueError):
-                    pass    # the note below already says the restart failed
+                note, failed = _one_line(exc), not up
+                if failed:
+                    given_back()
+                    unhanded(handed, before)
+                    try:    # in the hold that read `found`, so a move made after it is not undone
+                        config.update_session(name, **{key: found.get(key) for key in chosen})
+                    except (config.Error, OSError, ValueError):
+                        pass    # the note below already says the restart failed
         if line and not failed:
             watch.relaunched(name, new_harness, line, at, tick=True)
         if not (kept or failed):    # the old conversation's notice, while the lock is the
@@ -5058,12 +5068,12 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 watch.announce_state(session, cfg=cfg)   # a redress meanwhile drew the new model
         except (config.Error, OSError, ValueError):
             pass    # the note below already says the restart failed
-        return _one_line(failed)
+        return note
     if not kept:
         if old_harness:
             harness_plugin(old_harness).forget(record)
         watch.forget(name, acknowledge=False)    # no latch of the old conversation survives it
-    return ""
+    return note
 
 
 def unhanded(path, before):
