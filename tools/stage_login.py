@@ -3,8 +3,7 @@
 import base64, fcntl, json, math, os, signal, stat, sys, tempfile
 from pathlib import Path
 
-if hasattr(sys, "set_int_max_str_digits"):
-    sys.set_int_max_str_digits(0)
+if hasattr(sys, "set_int_max_str_digits"): sys.set_int_max_str_digits(0)
 
 def load_json(raw):
     def strict_float(s):
@@ -79,34 +78,38 @@ def has_json(path, dotpath):
     except (OSError, UnicodeDecodeError, ValueError):
         return 1
 
-def write_temp(directory, data):
+def unlink_quiet(*paths):
+    for p in paths:
+        try: os.unlink(p)
+        except OSError: pass
+
+def write_temp(directory, data, track=None):
     fd, tmp = tempfile.mkstemp(prefix=".stage-", dir=directory)
     try:
         with os.fdopen(fd, "wb") as fh:
             os.fchmod(fd, 0o600)
             fh.write(data)
+        if track is not None: track.append(tmp)
         return tmp
     except BaseException:
-        try: os.unlink(tmp)
-        except OSError: pass
+        unlink_quiet(tmp)
         raise
 
 def atomic_write(directory, name, data):
     tmp = write_temp(directory, data)
-    try:
-        os.replace(tmp, os.path.join(directory, name))
+    try: os.replace(tmp, os.path.join(directory, name))
     except BaseException:
-        try: os.unlink(tmp)
-        except OSError: pass
+        unlink_quiet(tmp)
         raise
 
-def ensure_parent(parent):
+def ensure_parent(parent, create=True):
     cur, missing = parent or ".", []
     while True:
         try:
             st = os.stat(cur)
             break
         except FileNotFoundError:
+            if os.path.islink(cur): raise OSError(f"dangling symlink: {cur}")
             head, tail = os.path.split(cur)
             if tail == "..": raise ValueError("'..' in missing parent")
             if not tail or head == cur: raise
@@ -114,6 +117,8 @@ def ensure_parent(parent):
             cur = head or "."
     if not stat.S_ISDIR(st.st_mode):
         raise NotADirectoryError(cur)
+    if not create:
+        return os.path.join(os.path.realpath(cur, strict=True), *(t for _, t in reversed(missing) if t != "."))
     # Create one directory at a time and chmod 0700 immediately so restrictive umasks work.
     for path, tail in reversed(missing):
         if tail != ".":
@@ -151,38 +156,17 @@ def commit(src, dst):
 def plan_dst(dst):
     if not dst or dst.endswith("/") or os.path.basename(dst) in ("", ".", ".."):
         raise ValueError(f"invalid destination: {dst!r}")
-    try:
-        st = os.stat(dst)
+    try: st = os.stat(dst)
     except FileNotFoundError:
-        if os.path.islink(dst):
-            raise OSError(f"dangling symlink: {dst}")
-        cur, missing = os.path.dirname(dst) or ".", []
-        while True:
-            try:
-                pst = os.stat(cur)
-                break
-            except FileNotFoundError:
-                if os.path.islink(cur):
-                    raise OSError(f"dangling symlink: {cur}")
-                head, tail = os.path.split(cur)
-                if tail == "..": raise ValueError("'..' in missing parent")
-                if not tail or head == cur: raise
-                if tail != ".": missing.append(tail)
-                cur = head or "."
-        if not stat.S_ISDIR(pst.st_mode):
-            raise NotADirectoryError(cur)
-        return os.path.join(os.path.realpath(cur, strict=True), *reversed(missing), os.path.basename(dst)), False
-    if not stat.S_ISREG(st.st_mode):
-        raise OSError(f"not a regular file: {dst}")
+        if os.path.islink(dst): raise OSError(f"dangling symlink: {dst}")
+        return os.path.join(ensure_parent(os.path.dirname(dst), create=False), os.path.basename(dst)), False
+    if not stat.S_ISREG(st.st_mode): raise OSError(f"not a regular file: {dst}")
     return os.path.realpath(dst, strict=True), True
 
 def read_live(path):
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(st.st_mode):
-        raise OSError(f"not a regular file: {path}")
+    try: st = os.lstat(path)
+    except FileNotFoundError: return None
+    if not stat.S_ISREG(st.st_mode): raise OSError(f"not a regular file: {path}")
     return Path(path).read_bytes()
 
 def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key):
@@ -194,60 +178,44 @@ def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key):
         src_b_data = load_json(Path(src_b).read_bytes())
         if not isinstance(src_b_data, dict) or not merge_key or merge_key not in src_b_data:
             raise ValueError(f"missing {merge_key}")
-        target_a, existed_a = plan_dst(dst_a)
-        target_b, existed_b = plan_dst(dst_b)
-        if target_a == target_b:
-            raise ValueError("destinations resolve to the same file")
-        dir_a = os.path.dirname(target_a) if existed_a else ensure_parent(os.path.dirname(dst_a))
-        dir_b = os.path.dirname(target_b) if existed_b else ensure_parent(os.path.dirname(dst_b))
-        if not existed_a: target_a = os.path.join(dir_a, os.path.basename(dst_a))
-        if not existed_b: target_b = os.path.join(dir_b, os.path.basename(dst_b))
-        if target_a == target_b:
-            raise ValueError("destinations resolve to the same file")
+        (target_a, ex_a), (target_b, ex_b) = plan_dst(dst_a), plan_dst(dst_b)
+        if target_a == target_b: raise ValueError("destinations resolve to the same file")
+        if not ex_a: target_a = os.path.join(ensure_parent(os.path.dirname(dst_a)), os.path.basename(dst_a))
+        if not ex_b: target_b = os.path.join(ensure_parent(os.path.dirname(dst_b)), os.path.basename(dst_b))
+        if target_a == target_b: raise ValueError("destinations resolve to the same file")
+        dir_a, dir_b = os.path.dirname(target_a), os.path.dirname(target_b)
         lock_fd = os.open(os.path.join(dir_a, ".stage-pair.lock"), os.O_CREAT | os.O_WRONLY, 0o600)
         try:
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            old_a = read_live(target_a)
-            raw_b = read_live(target_b)
+            old_a, raw_b = read_live(target_a), read_live(target_b)
             existing_b = {} if raw_b is None else load_json(raw_b)
-            if not isinstance(existing_b, dict):
-                raise ValueError(f"{dst_b} is not a JSON object")
+            if not isinstance(existing_b, dict): raise ValueError(f"{dst_b} is not a JSON object")
             merged_b = json.dumps({**existing_b, merge_key: src_b_data[merge_key]},
                                   indent=2, allow_nan=False).encode("utf-8") + b"\n"
-            temps = []
+            temps, old_mask = [], None
             try:
-                tmp_a = write_temp(dir_a, raw_a); temps.append(tmp_a)
-                tmp_b = write_temp(dir_b, merged_b); temps.append(tmp_b)
-                bak_a = write_temp(dir_a, old_a) if old_a is not None else None
-                if bak_a is not None: temps.append(bak_a)
+                tmp_a = write_temp(dir_a, raw_a, temps)
+                tmp_b = write_temp(dir_b, merged_b, temps)
+                bak_a = write_temp(dir_a, old_a, temps) if old_a is not None else None
                 old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+                os.replace(tmp_a, target_a)
+                temps.remove(tmp_a)
                 try:
-                    os.replace(tmp_a, target_a)
-                    temps.remove(tmp_a)
-                    try:
-                        os.replace(tmp_b, target_b)
-                        temps.remove(tmp_b)
-                    except BaseException:
-                        if bak_a is not None:
-                            os.replace(bak_a, target_a)
-                            temps.remove(bak_a)
-                        else:
-                            try: os.unlink(target_a)
-                            except FileNotFoundError: pass
-                        raise
-                finally:
-                    try:
-                        for p in list(temps):
-                            try: os.unlink(p)
-                            except OSError: pass
-                            temps.remove(p)
-                    finally:
-                        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+                    os.replace(tmp_b, target_b)
+                    temps.remove(tmp_b)
+                except BaseException:
+                    if bak_a is not None:
+                        os.replace(bak_a, target_a)
+                        temps.remove(bak_a)
+                    else:
+                        Path(target_a).unlink(missing_ok=True)
+                    raise
             finally:
-                for p in list(temps):
-                    try: os.unlink(p)
-                    except OSError: pass
+                try: unlink_quiet(*temps)
+                finally:
+                    if old_mask is not None:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         finally:
             os.close(lock_fd)
         return 0
