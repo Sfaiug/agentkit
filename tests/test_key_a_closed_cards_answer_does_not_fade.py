@@ -1,5 +1,5 @@
-"""A card's answer fades where the highlight left it only while the card is up: `a apply to all
-sessions` on `c` asks on a card over a page of the sessions it changes, and `✓ Keep` answered,
+"""A card's answer fades where the highlight left it only while the card is up: Enter on `a apply
+to all sessions`' page asks a card over the sessions it changes, and `✓ Keep` answered,
 the page's Esc brings `c` back with nothing fading over that answer's row -- part way through
 `motion.LEAVES` every row stands as it does at rest -- while on the card, the highlight moved
 from `✓ Keep` to `× Apply`, `✓ Keep` still fades.  The owner, 10 Nov 2026:
@@ -48,7 +48,7 @@ class AClosedCardsAnswerDoesNotFade(unittest.TestCase):
         self.term.keys("c")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         self.at(OPENED)
-        self.term.keys("a")
+        self.term.keys("a", "Enter")
         self.term.wait("› ✓ Keep")
         self.at(ASKED)
         self.card = settled(self.term, "› ✓ Keep")

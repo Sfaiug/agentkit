@@ -5921,10 +5921,10 @@ def config_page(name, page, move=True, ask=None):
     drawn indented under the one above (page_body).
     With `ask`, (word, card) -- `word()` Enter's word, None where Enter asks nothing, and
     `card()` the (question, meaning, answer) of the one card (terminal.confirm, `asking`), read
-    each time it asks -- the page comes up with the card, its lines above the rows that fit
-    whole under them, which nothing pages while it asks, and Enter on a row of no Enter of its
-    own asks it again; it closes on `answer` picked, returning True, once `card()` read again
-    reads as the card answered, else asks it again as it reads now."""
+    each time it asks -- the page comes up on its rows, the highlight on the first, and Enter on
+    a row of no Enter of its own asks the card, its lines above the rows that fit whole under
+    them, which nothing pages while it asks; it closes on `answer` picked, returning True, once
+    `card()` read again reads as the card answered, else asks it again as it reads now."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
     flash = None                      # row identity (`who`) whose field just saved a new value
     rows, listed = [], []              # the page and open list's choices, as last asked
@@ -5970,15 +5970,6 @@ def config_page(name, page, move=True, ask=None):
         if (fit := max(0, page_room(under, keys, card))) < room:    # a row not whole: none of it
             room = min(line for line, (row, _) in places.items() if row == places[fit][0])
         return framed(clock, title, [*card, *body[:room], *under], 0, card, keys)
-    def answered():                   # what changed while it was up is never answered unread
-        card = ask[1]()
-        while asking(clock, around)(*card):
-            card, was = ask[1](), card
-            if card == was:
-                return True
-        return False
-    if ask and answered():
-        return True
     while True:
         prev = who(rows)
         was = prev[here[1]] if rows else None
@@ -6058,8 +6049,11 @@ def config_page(name, page, move=True, ask=None):
                 return
             here, opened = ("row", opened[0]), None
         elif act == "enter" and not enter and ask and ask[0]():     # the page's own question
-            if answered():
-                return True
+            card = ask[1]()           # what changed while it was up is never answered unread
+            while asking(clock, around)(*card):
+                card, was = ask[1](), card
+                if card == was:
+                    return True
         elif (act in ("left", "right") and len(here) == 2 and kind(rows[here[1]][2]) == "step"
               and not terminal.unseen()):      # unseen, it only brings the highlight back
             _, near, take = rows[here[1]][2]
@@ -7227,8 +7221,8 @@ def apply_defaults(cfg, back, clock=None):
     """`a` on a fresh window's `c`: every listed seat with a record but the weekly audit's takes
     [defaults]'s executors and reviewers, what new seats continue with in place of its own
     (config.new_session), and the entries' efforts for the models it then runs,
-    each ticked on a page of them (config_page) once `Apply` is picked on the card asked over
-    it, which names each ticked seat that restarts; one not running [defaults]'s orchestrator
+    each ticked on a page of them (config_page) once `Apply` is picked on the card Enter asks
+    over it, which names each ticked seat that restarts; one not running [defaults]'s orchestrator
     at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
     way a seat's orchestrator effort changes, so a move refused or failed leaves its record on
     the one its harness runs, its other changes kept.  Listed: it has a row on the main
