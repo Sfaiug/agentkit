@@ -17,6 +17,7 @@ mode = stat.S_IMODE(base.stat().st_mode) if base.exists() else None
 with open(os.environ["FAKE_LOG"], "a") as fh:
     fh.write(json.dumps({"argv": sys.argv[1:], "base": str(base), "mode": mode, "dbus": os.environ.get("DBUS_SESSION_BUS_ADDRESS")}) + "\n")
 if os.environ.get("FAKE_WAIT") == "1":
+    signal.signal(signal.SIGTERM, lambda *_: (Path.home() / "term").touch())
     (Path.home() / "ready").touch(); end = time.monotonic() + 8
     while not (Path.home() / "finish").exists() and time.monotonic() < end: time.sleep(0.01)
 payload = os.environ.get("FAKE_PAYLOAD")
@@ -80,7 +81,8 @@ class AdapterForbidDuplicateEmail(unittest.TestCase):
                 self.assertEqual((p.returncode, calls, p.stdout), (1, [], ""))
                 self.assertIn(f"{prefix}: owner@acme.test is already added as main", p.stderr)
                 auth.write_text(mk("ok@acme.test"))
-                self.assertEqual(self.login(adapter, forbid=forbid, tty=False)[0].stdout, f"{prefix}: already logged in\n")
+                p, calls = self.login(adapter, forbid=forbid, tty=False)
+                self.assertEqual((p.returncode, calls, p.stdout), (0, [], f"{prefix}: already logged in\n"))
                 auth.unlink()
                 p, calls = self.login(adapter, forbid=forbid, payload=mk("OWNER@ACME.TEST"))
                 self.assertEqual((p.returncode, auth.exists(), calls[0]["mode"], Path(calls[0]["base"]).exists()), (1, False, 0o700, False))
@@ -100,14 +102,15 @@ class AdapterForbidDuplicateEmail(unittest.TestCase):
         self.assertEqual((p.returncode, calls, p.stdout), (1, [], ""))
         tok.parent.mkdir(parents=True, exist_ok=True)
         null_tok = agy_json(email=None, id_token=jwt("ok@acme.test"))
-        for saved, needle in ((agy_json(email="owner@acme.test"), "already added as main"), (null_tok, "cannot verify")):
+        for saved, needle in ((agy_json(email="owner@acme.test"), "agy: owner@acme.test is already added as main"), (null_tok, "agy: cannot verify")):
             tok.write_text(saved)
             for args in ((), ("again",)):
                 p, calls = self.login("antigravity.sh", *args, forbid=forbid, tty=False)
                 self.assertEqual((p.returncode, calls, p.stdout), (1, [], "")); self.assertIn(needle, p.stderr)
         tok.write_text(agy_json(email="ok@acme.test"))
         for args in ((), ("again",)):
-            self.assertEqual(self.login("antigravity.sh", *args, forbid=forbid, tty=False)[0].stdout, "agy: already logged in\n")
+            p, calls = self.login("antigravity.sh", *args, forbid=forbid, tty=False)
+            self.assertEqual((p.returncode, calls, p.stdout), (0, [], "agy: already logged in\n"))
         tok.unlink()
         for payload, extra in (
             (agy_json(email="OWNER@ACME.TEST", id_token=jwt("ok@acme.test")), {"FAKE_HOLD": "1"}),
@@ -138,6 +141,8 @@ class AdapterForbidDuplicateEmail(unittest.TestCase):
             end = time.monotonic() + 5
             while not (self.home / "ready").exists() and proc.poll() is None and time.monotonic() < end: time.sleep(0.01)
             self.assertTrue((self.home / "ready").exists()); os.killpg(proc.pid, signal.SIGINT)
+            while not (self.home / "term").exists() and proc.poll() is None and time.monotonic() < end: time.sleep(0.01)
+            if proc.poll() is None: os.killpg(proc.pid, signal.SIGINT)
             self.assertNotEqual(proc.wait(timeout=5), 0); (self.home / "finish").touch(); proc.communicate(timeout=5)
             self.assertEqual(list((self.home / ".gemini").glob("antigravity-cli-stage.*")), [])
         finally:

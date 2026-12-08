@@ -341,6 +341,7 @@ print("json" if "id_token_email" in d else "jwt")' "$stage_py" "$1") || {
     mkdir -p -- "$HOME/.gemini" || exit 1
     pid=""
     cleanup() {
+      trap '' INT TERM HUP
       if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
         kill "$pid" 2>/dev/null; local n=0
         while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.05; n=$((n + 1)); done
