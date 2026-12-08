@@ -1284,6 +1284,14 @@ def record_auth(state, harness, *, fresh=False, now=None, answers=None):
     A verb that did not answer writes nothing at all: the last real answer stands, so an
     adapter that is briefly unrunnable neither raises a login nor lifts one.
     """
+    # One answer a harness, whatever provider a seat of it runs on: where a harness runs the
+    # models of two providers and one's login is out, the other's seats are held and read an
+    # expired login too (review of #4579, 2 Dec 2026).  Holding only the seats of the provider
+    # that is out failed eight reviews in two designs on 7 Dec 2026: an answer kept for each
+    # provider left a stall, a page or a parked run's hold with the wrong provider after a
+    # model change, and an exemption kept beside the harness's answer gave the tick, `ak orch
+    # why` and the pages different answers.  The owner, 8 Dec 2026, asked whether to drop the
+    # case or keep trying: "Drop it".
     now = time.time() if now is None else now
     if answers is None or harness not in answers or fresh:
         ok, why = worker.auth_ok(harness, seat=True)

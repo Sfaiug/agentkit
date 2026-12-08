@@ -91,7 +91,8 @@ def marks(line):
 
 
 def highlighted(lines):
-    return next(line for line in lines if line.startswith("›"))
+    # Wait screens draw no highlight; returning "" lets `screen` keep waiting for the screen back.
+    return next((line for line in lines if line.startswith("›")), "")
 
 
 SHIPPED = tomllib.loads((REPO / "config.default.toml").read_text())
@@ -104,7 +105,7 @@ def full(name):
 
 def model(lines, name):
     """The `c` or `n` row of the model configured as `name`, found by its full name."""
-    return next(line for line in lines if line[2:].startswith(full(name) + " "))
+    return next((line for line in lines if line[2:].startswith(full(name) + " ")), "")
 
 
 def roles(lines):
@@ -220,7 +221,7 @@ class Menu:
         return self.screen(where, after=mark)
 
     def picker(self, where=None, after=0):
-        return self.screen(lambda lines: title("new session")(lines)
+        return self.screen(lambda lines: title("new session")(lines) and any(map(marks, lines))
                            and (where is None or where(lines)), after)
 
     def models(self):
@@ -236,6 +237,12 @@ class Menu:
     def defaults(self):
         return tomllib.loads(self.config.read_text())["defaults"]
 
+    def write_config(self, text):
+        # Atomic replace so the child's polling reload never reads a truncated file or same inode/mtime.
+        part = self.config.with_name(f".{self.config.name}.tmp")
+        part.write_text(text)
+        os.replace(part, self.config)
+
     def leave(self):
         os.write(self.master, ESC)
         self.case.assertEqual(self.proc.wait(15), 0, self.text()[-3000:])
@@ -246,7 +253,7 @@ class Menu:
 
 def born(lines):
     """A main screen with the row `n` makes on it, whose keys are its own."""
-    return "tab models" in lines[-1]
+    return bool(lines) and "tab models" in lines[-1]
 
 
 class OneConfigScreen(unittest.TestCase):
@@ -263,8 +270,9 @@ class OneConfigScreen(unittest.TestCase):
         # fable executes, then opus and astra stop: fable alone executes, astra alone reviews
         lines = menu.press(RIGHT + SPACE, lambda lines: marks(model(lines, "fable")) == "○■□")
         self.assertEqual(menu.record()["workers"], ["opus", "astra", "fable"])
-        menu.press(DOWN + SPACE + DOWN + SPACE,
-                   lambda lines: marks(model(lines, "astra")) == "○□■")
+        # Each Space may enter a non-leavable saving wait that drops queued keys (`waited`).
+        menu.press(DOWN + SPACE, lambda lines: marks(model(lines, "opus")) == "●□□")
+        menu.press(DOWN + SPACE, lambda lines: marks(model(lines, "astra")) == "○□■")
         self.assertEqual(menu.record()["workers"], ["fable"])
         # and fable takes the seat at once, asking nothing
         lines = menu.press(UP * 2 + LEFT + SPACE,
@@ -308,7 +316,7 @@ class OneConfigScreen(unittest.TestCase):
         shipped = menu.config.read_text()
         cfg = tomllib.loads(shipped)
         del cfg["models"]["opus"]                         # removed while fix-api orchestrates on it
-        menu.config.write_text(config.dump(cfg))
+        menu.write_config(config.dump(cfg))
         lines = menu.press(b"c", title("config"))
         self.assertEqual(lines[3].split(), ["orch", "builds", "reviews"])
         self.assertEqual(marks(model(lines, "astra")), "○■■")   # its roles, off what is left
@@ -319,7 +327,7 @@ class OneConfigScreen(unittest.TestCase):
         self.assertNotIn("roles are not shown", said)
         self.assertTrue(any("Models" in line for line in lines), lines)
         menu.press(ESC)
-        menu.config.write_text(shipped)                   # for the pick the child ends on
+        menu.write_config(shipped)                        # for the pick the child ends on
         menu.leave()
 
     def test_in_a_window_of_its_own_the_marks_are_new_seats(self):
@@ -360,7 +368,7 @@ class OneConfigScreen(unittest.TestCase):
         # another process creates a seat while `c` is open, and writes what it was given: `c`
         # draws it, Opus reviewing alone
         mark = len(menu.text())
-        menu.config.write_text(menu.config.read_text().replace(
+        menu.write_config(menu.config.read_text().replace(
             'orchestrator = "opus"\nworkers = ["opus", "astra"]',
             'orchestrator = "astra"\nworkers = ["fable"]\nreviewers = ["opus"]'))
         elsewhere = {"orchestrator": "astra", "workers": ["fable"], "reviewers": ["opus"]}

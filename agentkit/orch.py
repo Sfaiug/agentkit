@@ -4836,11 +4836,18 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     `switch_lines` gives (`watch.owe_line`), a turn its usage cut off told to go on after them,
     typed in behind it (`watch.move_behind`): nothing restarts, so nothing is cut or asked.
     The record takes the move first, those fields and the effort, put back where it or the
-    lines cannot be written, so a refused move is left to make again; the harness's next answer
-    puts it back where it refused a line (`watch.follow_model`).  What to say under the rows, or ""; None
+    lines cannot be written, so a refused move is left to make again; where the harness refused
+    a line, `watch.follow_model` puts it back from what that harness last recorded of its model
+    (its plugin's `running`), counting only a record dated after the move's last line went in.
+    What to say under the rows, or ""; None
     where the seat, as it stands under its lock, must restart for the move, and what
     `refused` says as the record would take it (take_move) where it refuses it."""
     from . import notify, watch   # here, not at the top: both import this module
+    # Until `watch.follow_model` puts it back, the record names the model its harness refused
+    # (1 Dec 2026: "model not changed" on a spent login).  The owner, 8 Dec 2026, left it so
+    # ("Drop both"): six designs putting the record back at once failed review, each on timing
+    # ak does not hold -- matching a reply to its line, a wait's end, two moves at once, and a
+    # status render begun before the move landing after it.
     model = chosen["orchestrator"]
     try:    # in one hold, so no look follows the old model's last answer back meanwhile
         name = config.resolve_session(name)
@@ -4880,8 +4887,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     return ""
 
 
-def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None,
-                        refused=None):
+def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None):
     """Move the open seat to another orchestrator at once, under the same name: inside its
     running harness where that takes lines for it (`switch_lines`), asking nothing; else by a
     restart.
@@ -4909,8 +4915,6 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     False, the seat left as it was.  Given `effort`, `model` runs its orchestrator at it, and the
     seat moves as a move does even on its own model; the record takes it as the launch does
     and gives it back where that launch fails, so it holds the effort the last launch ran at.
-    What `refused` says of config.toml read again (withdrawn) refuses the move once `asked`
-    answers, before anything else can fail, and as the record would take it (take_move).
     The record drops the main a tick's move would take it back to (`back_to`,
     `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
     """
@@ -4930,7 +4934,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     tried = []
 
     def within_provider():
-        tried.append(switch_in_place(cfg, name, picked, effort, refused))
+        tried.append(switch_in_place(cfg, name, picked, effort))
         return tried[0]
 
     note, account = _switch_plan(cfg, name, model, providers, effort, in_place=within_provider)
@@ -4953,7 +4957,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         moved = True          # its model is gone: no provider to stay home on
     homed = {"account": account, "home_account": account} if moved else {}
     if not tried or moved:
-        note = switch_in_place(cfg, name, {**picked, **homed}, effort, refused)
+        note = switch_in_place(cfg, name, {**picked, **homed}, effort)
         if note is not None:
             return note
     new_harness = config.model(cfg, model)["harness"]
@@ -4965,8 +4969,6 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     kept = owned if old_harness == new_harness and resumable(record, cfg=cfg) else None
     if asked and not asked(bool(kept)):
         return None
-    if note := withdrawn(refused):    # the question may have been up a while
-        return note
     # Its screen and hooks as they are now: a recorded reading can be a prompt or a draft behind.
     # Read, kept and respawned at one pane, its harness's, whichever window the owner selects.
     session = find(name)
@@ -5026,11 +5028,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         with watch.announcing(name):
             found = config.session_records().get(name) or {}
             try:
-                taken[:] = take_move(cfg, name, model, effort, chosen, refused)
-            except (Withdrawn, OSError) as exc:
+                taken[:] = take_move(cfg, name, model, effort, chosen)
+            except OSError as exc:
                 given_back()
                 unhanded(handed, before)
-                return str(exc) if isinstance(exc, Withdrawn) else f"session: {_one_line(exc)}"
+                return f"session: {_one_line(exc)}"
             try:
                 launch(name, model, cwd, cmd, conversation, session, line=opens_on)
                 failed = None

@@ -8,12 +8,12 @@ HANDED = (STATIC, CONTRACT, "tests/smoke.sh")
 COPY = 'import os, pathlib, sys; p = pathlib.Path(os.environ["AK_RAN"]); pathlib.Path(f"seen-{pathlib.Path(sys.argv[0]).name}").write_text(p.read_text() if p.exists() else "")\n'
 
 class LandingNamesAHandedCheckOnceItEnded(unittest.TestCase):
-    def landing(self, bodies=None, only=HANDED, stdout=subprocess.PIPE):
+    def landing(self, bodies=None, only=HANDED, stdout=subprocess.PIPE, smoke=""):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=".ak-test-ran-", dir=REPO)))
         (root / "tests").mkdir()
         for name in (*STATIC_CHECKS, "every_file", "gate_contract"):
             (root / "tests" / f"{name}.py").write_text(({STATIC_CHECKS[0]: COPY, "gate_contract": COPY} | (bodies or {})).get(name, ""))
-        (root / "tests/smoke.sh").write_text('[ -f "$AK_RAN" ] && cp "$AK_RAN" seen-smoke.sh || : >seen-smoke.sh\n')
+        (root / "tests/smoke.sh").write_text('[ -f "$AK_RAN" ] && cp "$AK_RAN" seen-smoke.sh || : >seen-smoke.sh\n' + smoke)
         (root / "only").write_text("\n".join(only) + "\n")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENTKIT_", "AK_"))} | dict(AK_ONLY="only", AK_RAN="ran", AK_FAILED="failed")
         proc = subprocess.run([sys.executable, str(REPO / "tests/landing.py")], cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=60)
@@ -29,6 +29,9 @@ class LandingNamesAHandedCheckOnceItEnded(unittest.TestCase):
         r, w = os.pipe(); os.close(r)
         with os.fdopen(w, "wb") as closed:
             proc, seen, ran, failed = self.landing({"every_file": 'print("p")\n', "gate_contract": COPY + "raise SystemExit(7)\n"}, [CONTRACT], closed)
-        self.assertEqual((bool(proc.returncode), ran, failed, CONTRACT in seen[CONTRACT]), (True, [CONTRACT], [], False), proc.stderr)
+            # 8 Dec 2026: landing.py died on the closed output with the red contract named as run and not as failed.
+            self.assertEqual((bool(proc.returncode), ran, failed, CONTRACT in seen[CONTRACT]), (True, [CONTRACT], [CONTRACT], False), proc.stderr)
+            proc, _, ran, failed = self.landing({"every_file": 'print("p")\n'}, [HANDED[2]], closed, "exit 3\n")
+        self.assertEqual((bool(proc.returncode), ran, failed), (True, [HANDED[2]], [HANDED[2]]), proc.stderr)
 
 if __name__ == "__main__": unittest.main()

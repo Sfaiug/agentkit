@@ -1,17 +1,16 @@
 """On `config · your runs · new seats` Space acts only where the drawn page holds the highlighted
 row's first line, the one with its mark and name: on 40 by 6 cells, where the page holds no table
 line, and on 40 by 8, where a folded row's last line alone shows, Space on a marked reviewer's row
-changes neither the page nor config.toml's bytes; back on 100 by 30 the same Space takes its mark
-off.  Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_models_own_tables.py's
-history, with a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it;
-fails against /bin/false."""
+changes neither the page nor config.toml's bytes; back on 100 by 30 the same Space takes the
+page's mark off it.  Black-box: `AK_BIN` in a terminal in every colour over
+tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read as
+tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import FOLDED, HEADS, NOVA, TEAMS, home_of
@@ -64,11 +63,10 @@ class YourRunsHiddenRow(unittest.TestCase):
         settled(self.term, AT_100[11:12], AT_100)
         crux = "□" + AT_100[11][1:]
         rested(self.term, [crux], [
-            "Your team now has no task yet", "",
+            "Marked together has no task yet", "",
             f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
             f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
             *AT_100[10:11], crux, *AT_100[12:]], "Space")
-        self.assertEqual(akconfig.read(self.home)["defaults"]["reviewers"], [])
 
     def test_on_40_by_8_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)

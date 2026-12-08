@@ -6,6 +6,7 @@ Offline: stand-in parts, injected host readings and a temporary HOME.
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,36 @@ sys.exit(int(os.environ["ACME_FILES"]))
                 self.assertEqual(self.after_static(proc.stdout), expected)
                 self.assertEqual(proc.stderr, "")
                 self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [], "suite output buffers leaked")
+
+    def test_a_red_smoke_sh_that_cannot_be_named_keeps_the_other_parts_whole_outputs(self):
+        # 8 Dec 2026: named before the others were shown, a red smoke.sh without the shared setup
+        # its share is read from raised, and what the files and the contract had printed was lost.
+        (self.root / "tests/smoke.sh").write_text("exit 3\n")
+        (self.root / "tests/every_file.py").write_text('print("files done")\n')
+        (self.root / "tests/gate_contract.py").write_text('print("contract done")\n')
+        proc = subprocess.run([sys.executable, "tests/landing.py"], cwd=self.root,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("ValueError", proc.stderr)
+        self.assertEqual(self.after_static(proc.stdout), "files done\ncontract done\n")
+
+    def test_an_interrupt_while_smoke_sh_is_named_waits_for_no_part(self):
+        # 8 Dec 2026: shown in a `finally` of the naming, what the other parts printed kept an
+        # interrupt there waiting for them to end.
+        (self.root / "tests/smoke.sh").write_text("exit 3\n")
+        # The interrupt comes where landing.py reads a red smoke.sh's share to name it.
+        with (self.root / "tests/suite_shares.py").open("a") as shares:
+            shares.write("def smoke_share(path):\n    raise KeyboardInterrupt\n")
+        # Each part runs until its input ends, and the contract's is this test's: open until
+        # landing.py has ended.
+        for name in ("every_file", "gate_contract"):
+            (self.root / "tests" / f"{name}.py").write_text("import sys\nsys.stdin.read()\n")
+        held = os.pipe()
+        for end in held:
+            self.addCleanup(os.close, end)
+        proc = subprocess.run([sys.executable, "tests/landing.py"], cwd=self.root, stdin=held[0],
+                              capture_output=True, text=True, timeout=30)
+        self.assertIn(proc.returncode, (130, -signal.SIGINT), proc.stdout + proc.stderr)
 
     def flaky_piece(self):
         # The real runner with what landing.py passes it, always on this checkout: left to
