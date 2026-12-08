@@ -4,8 +4,8 @@ in use changing nothing, a builder's or reviewer's is marked or unmarked, any ro
 config.toml no longer holds too, and the page then counts for the team so marked, its first line
 saying `Marked together`, the highlight on the row it was on, though the rows above it go;
 config.toml stays byte for byte as it was.  A model config.toml holds at no effort opens
-counted but unmarked, as `ak models` draws it, and Space marks it, the team counted as it was.
-The key line reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a
+counted but unmarked, as `ak models` draws it; Space marks it, and once the marks are not those
+the page opened with only those drawn count, the team now again once they are.  The key line reads `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a
 terminal in every colour over tests/test_key_models_own_tables.py's history, with a dead proxy,
 the highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -38,9 +38,12 @@ def unrecorded(team, orchestrators):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class YourRunsSpaceMarks(unittest.TestCase):
+class Opened(unittest.TestCase):
+    """The page over the history of `teams` (home_of's)."""
+    teams = TEAMS
+
     def setUp(self):
-        self.home = home_of(TEAMS)
+        self.home = home_of(self.teams)
         self.addCleanup(self.home.close)
         self.config = self.home.path / ".agentkit/config.toml"
 
@@ -61,6 +64,8 @@ class YourRunsSpaceMarks(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.config.read_bytes(), self.written)
 
+
+class YourRunsSpaceMarks(Opened):
     def test_the_only_builder_unmarked_leaves_a_team_with_none(self):
         self.open()
         rested(self.term, AT_100[7:8], AT_100, "Down", "Down")
@@ -110,6 +115,34 @@ class YourRunsSpaceMarks(unittest.TestCase):
         rested(self.term, opened[4:5], opened, "Down")
         rested(self.term, ["●" + UNRECORDED], unrecorded(
             "Marked together", ["●" + UNRECORDED, "○" + HIGH]), "Space")
+
+
+class ABuilderHeldAtNoEffort(Opened):
+    # a task built by bolt at no effort recorded, and one by gale at high
+    teams = [("bolt", 1, 1, {"executor_effort": None}),
+             ("gale", 1, 1, {"executor": "gale", "executor_effort": "high"})]
+
+    def test_counts_unmarked_till_the_marks_change_and_again_once_they_are_back(self):
+        # bolt at a blank effort: a run launched now records none, so the team counts bolt's
+        # task of none recorded, its row drawn as `ak models` draws it, unmarked
+        akconfig.write(self.home, {**MODELS, "bolt": {**MODELS["bolt"], "exec_effort": ""}},
+                       orchestrator="nova", workers=["bolt"], reviewers=["crux"])
+        bolt, gale = f"Bolt 3{' ' * 21}1", f"gale high{' ' * 18}1"
+
+        def body(team, builders):
+            return [f"{team}: 1 task", "", f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
+                    f"● {NOVA} high      1", "", f"BUILDER{' ' * 18}{HEADS['BUILDER']}",
+                    *builders, "", f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}",
+                    f"■ Crux 2[ medium{' ' * 13}1", "", *NOTE_100]
+        opened = body("Your team now", ["□ " + bolt, "□ " + gale])
+        self.open(opened)
+        rested(self.term, opened[6:7], opened, "Down")
+        rested(self.term, ["■ " + bolt], body("Marked together", ["■ " + bolt, "□ " + gale]),
+               "Space")
+        rested(self.term, opened[6:7], opened, "Space")
+        # gale's task alone: bolt's, drawn unmarked, is no longer the team's
+        rested(self.term, ["■ " + gale], body("Marked together", ["■ " + gale, "□ " + bolt]),
+               "Down", "Space")
 
 
 if __name__ == "__main__":

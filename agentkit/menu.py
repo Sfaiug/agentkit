@@ -3756,8 +3756,8 @@ def your_runs_screen(cfg, session, selected, held):
     mark, on a row whose first line the drawn body holds flips the page's own mark of it
     (own.flip), any row, a model config.toml no longer holds too; the page then counts for the
     team so marked, the history read once, its first line naming them `Marked together` while
-    they are not those it opened with, and the highlight stays on its row, kept though no task
-    or use holds it.  Nothing is written: Esc forgets the page's marks.  Enter, or a click on a
+    they are not those it opened with (while they are, it counts the team now, as it opened),
+    and the highlight stays on its row, kept though no task or use holds it.  Nothing is written: Esc forgets the page's marks.  Enter, or a click on a
     row (anywhere but its mark) or on `⏎ open`, opens its model's own page (`model_page`); `p`
     opens the company list; Esc goes back.
     Its config is held as `c` holds its own (holding), and what was held before is held again
@@ -3781,7 +3781,11 @@ def _your_runs(cfg, session, selected, held):
     # The owner, 8 Dec 2026: "I notice right now when I select models in the "your runs" page
     # then the models in the config page change as well [...] dont let this be the case. The two
     # should not be linked."
-    opened = marked = matrix.team_now(cfg, held_over(cfg, selected, held))
+    now = matrix.team_now(cfg, held_over(cfg, selected, held))
+    # the page's marks are the rows drawn in use: a model held at no effort is not among them,
+    # though the team now, counted while they are those the page opened with, holds it
+    opened = marked = {role: {one: True for one, drawn in team.items() if drawn}
+                       for role, team in now.items()}
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
@@ -3790,7 +3794,7 @@ def _your_runs(cfg, session, selected, held):
     def team(kept=None):
         """The tables of the page's marks, row `kept` (by_role's) among them, and the rows the
         highlight moves through."""
-        mine = own.by_role(runs["teams"], marked, runs["seats"], kept)
+        mine = own.by_role(runs["teams"], now if marked == opened else marked, runs["seats"], kept)
         return mine, list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
 
     mine, rows = team()
