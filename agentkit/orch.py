@@ -4983,31 +4983,6 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     going = (watch._turn_in_flight(old_harness or new_harness, live)[0]
              or (waited or {}).get("continue"))
     line = (watch.MIDTURN_LINE if kept else watch.MOVED_LINE) if going else None
-    handed = config.seat_file("handover", name)
-    try:
-        before = handed.read_bytes()
-    except FileNotFoundError:
-        before = None
-    try:
-        given = None if kept else handover(record, old_model, old_harness, owned)
-        if given:
-            replace_file(handed, (before or b"") + given.encode())
-        ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")
-        cwd = ran_in if ran_in.is_dir() else seat_cwd()
-        at = time.time()
-        held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
-                                 else {"efforts": config.orchestrating_at(cfg["models"], record,
-                                                                          model, effort)})
-        if kept:
-            (cmd, opens_on), conversation = resume_command(held, model, kept, ran_in, seat=name,
-                                                           account=account, line=line), kept
-        else:
-            cmd, conversation = fresh_command(held, model, seat=name, account=account, line=line,
-                                              cwd=cwd)
-            opens_on = line
-    except (config.Error, OSError) as exc:
-        unhanded(handed, before)
-        return _one_line(exc)
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
         homed = {"home_account": account}
     from . import notify
@@ -5016,9 +4991,36 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     # move found them: a tick's move made while the owner was asked keeps its main (`back_to`)
     chosen = {**picked, "account": account, **homed,
               **({"left": notify.left(record, old_harness, owned)} if owned and not kept else {})}
-    # the owner's text lifted, the harness respawned and any line it is owed marked in one hold
-    # of the seat's lock, so nothing hands the text back to the harness going or before that line
+    # The handover written, the owner's text lifted, the harness respawned and any line it is
+    # owed marked in one hold of the seat's lock: nothing hands the text back to the harness going
+    # or before that line, and the handover a failed move puts back is one no other move of the
+    # seat wrote to since it was read.
     with notify.session_lock(name):
+        handed = config.seat_file("handover", name)
+        try:
+            before = handed.read_bytes()
+        except FileNotFoundError:
+            before = None
+        try:
+            given = None if kept else handover(record, old_model, old_harness, owned)
+            if given:
+                replace_file(handed, (before or b"") + given.encode())
+            ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")
+            cwd = ran_in if ran_in.is_dir() else seat_cwd()
+            at = time.time()
+            held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
+                                     else {"efforts": config.orchestrating_at(
+                                         cfg["models"], record, model, effort)})
+            if kept:
+                (cmd, opens_on), conversation = resume_command(
+                    held, model, kept, ran_in, seat=name, account=account, line=line), kept
+            else:
+                cmd, conversation = fresh_command(held, model, seat=name, account=account,
+                                                  line=line, cwd=cwd)
+                opens_on = line
+        except (config.Error, OSError) as exc:
+            unhanded(handed, before)
+            return _one_line(exc)
         # a seat showing nothing holds no text to keep; one tmux gave no capture of may
         if pane != "" and not watch.carry_draft(session, old_harness, pane, new_harness, cfg):
             unhanded(handed, before)
@@ -5039,6 +5041,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             except (config.Error, OSError) as exc:
                 failed = exc
                 given_back()
+                unhanded(handed, before)
                 try:    # in the hold that read `found`, so a move made after it is not undone
                     config.update_session(name, **{key: found.get(key) for key in chosen})
                 except (config.Error, OSError, ValueError):
@@ -5053,7 +5056,6 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 watch.announce_state(session, cfg=cfg)   # a redress meanwhile drew the new model
         except (config.Error, OSError, ValueError):
             pass    # the note below already says the restart failed
-        unhanded(handed, before)
         return _one_line(failed)
     if not kept:
         if old_harness:

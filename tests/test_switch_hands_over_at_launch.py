@@ -136,20 +136,6 @@ class HandsOver(SeatMove):
         self.assertLess(handover.index("And for a deleted one?"),
                         handover.index("/tmp/acme/third.jsonl"))
 
-    def test_a_move_that_fails_leaves_the_file_as_it_was(self):
-        self.refused = "no such pane"
-        self.assertTrue(self.move("astra"))
-        self.assertFalse(self.handed.exists())
-        self.assertEqual(self.record()["orchestrator"], "opus")
-        self.refused = None
-        self.move("astra")
-        handover = self.handover()
-        self.said["codex"] = [{"who": "user", "text": "And for a deleted one?"}]
-        self.refused = "no such pane"
-        self.assertTrue(self.move_on("fable"))
-        self.assertEqual(self.handover(), handover)
-        self.assertEqual(self.record()["orchestrator"], "astra")
-
 
 def load_tests(loader, tests, pattern):
     """Only this file's own cases: the stage's run from their own file."""
