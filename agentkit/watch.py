@@ -958,30 +958,31 @@ def continue_turns(cfg, log, accounts=False, names=None):
             wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
             if wait > 0:
                 _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
-                if seat_read(config.resolve_session(name)).get("midturn") != mark:
-                    continue
             harness, found = look_at(session, cfg=cfg)
             if accounts and found.get("state") in ("draft", "asking"):
                 continue
             flight, began = _turn_in_flight(harness, found) if harness else (False, None)
             if not (flight and isinstance(began, (int, float)) and began > at):
                 tries = (mark.get("tries") or 0) + 1
-                quiet = []     # the re-ask's screen, read before its text goes in
+                quiet, replaced = [], []     # screen and superseded mark, read once before typing
 
                 def taken(held):
                     return held != mark.get("name") or prompted_since(held, at)
 
                 def stale(held):
-                    if line.startswith(ASKED_LINE) and not quiet:
+                    if not replaced:
+                        replaced.append(back is not None and time.time() > at + INBOX_WARMUP
+                                        and seat_read(held).get("midturn") != mark)
+                    if not replaced[0] and line.startswith(ASKED_LINE) and not quiet:
                         quiet.append(quiet_prompt(session, held, cfg))
-                    return quiet == [False] or taken(held)
+                    return replaced[0] or quiet == [False] or taken(held)
                 sent = type_into(session, line, log, stale, asked=True)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")
                 elif taken(config.resolve_session(name)):
                     log(f"{name} was prompted or renamed since it came back: no line")
-                elif sent is None or quiet == [False]:
+                elif sent is None or quiet == [False] or replaced == [True]:
                     continue
                 elif tries < MIDTURN_TRIES:
                     replace_midturn(name, mark, updated := {**mark, "tries": tries})

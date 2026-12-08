@@ -21,7 +21,7 @@ class RelaunchedWaitFromBack(RelaunchedPromptReady):
 
     def tmux(self, *args, timeout=None, **_kw):
         if args[0] == "capture-pane":
-            self.on_capture and self.on_capture()
+            self.on_capture and self.on_capture(timeout)
             self.screens = [CODEX_PROMPT if self.clock.now >= self.ready_at else LOADING]
         return super().tmux(*args, timeout=timeout, **_kw)
 
@@ -55,29 +55,28 @@ class RelaunchedWaitFromBack(RelaunchedPromptReady):
         @contextmanager
         def delayed(name):
             self.clock.now += 8
-            with lock(name):
-                yield
-        with patch.object(watch, "seat_lock", delayed):
-            at, mark = self._marked(8)
+            with lock(name): yield
+        with patch.object(watch, "seat_lock", delayed): at, mark = self._marked(8)
         watch.continue_turns(self.cfg, lambda _: None, accounts=True)
         self.assertEqual((mark["back"], self.sent()), (at + 16, SENT))
 
     def test_superseded_mark_during_wait_types_only_the_latest_line(self):
-        at = self.clock.now
-        self.clock.now += 9
-        watch.relaunched(SEAT, "codex", watch.MOVED_LINE, at, launched=False)
-        self.on_capture = lambda: (self.clock.now >= at + 11 and (
-            setattr(self, "on_capture", None)
-            or watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, at + 10, launched=False)))
-        self.ready_at = at + 12
-        for _ in range(2):
-            watch.continue_turns(self.cfg, lambda _: None)
-        self.assertEqual([a[-1] for a in self.sent() if "-l" in a], [watch.MIDTURN_LINE])
+        for post_wait in (False, True):
+            self.calls.clear()
+            at = self.clock.now
+            self.clock.now += 9
+            watch.relaunched(SEAT, "codex", watch.MOVED_LINE, at, launched=False)
+            self.on_capture = lambda to, at=at, pw=post_wait: (
+                self.clock.now >= at + 11 and (not pw or to is None) and (
+                    setattr(self, "on_capture", None)
+                    or watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, at + 10, launched=False)))
+            self.ready_at = at + 12
+            for _ in range(2): watch.continue_turns(self.cfg, lambda _: None)
+            self.assertEqual([a[-1] for a in self.sent() if "-l" in a], [watch.MIDTURN_LINE])
 
 
 def load_tests(loader, tests, pattern):
-    return unittest.TestSuite(RelaunchedWaitFromBack(n) for n in loader.getTestCaseNames(RelaunchedWaitFromBack)
-                              if n in vars(RelaunchedWaitFromBack))
+    return unittest.TestSuite(RelaunchedWaitFromBack(n) for n in loader.getTestCaseNames(RelaunchedWaitFromBack) if n in vars(RelaunchedWaitFromBack))
 
 
 if __name__ == "__main__":
