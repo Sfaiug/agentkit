@@ -327,10 +327,11 @@ class SeatMove(Sandbox):
     def test_a_seat_restarted_mid_turn_is_told_to_go_on(self):
         self.mid_turn()
         self.ended = True
-        self.assertEqual(self.move("fable"), "")
+        with patch.object(watch, "time", Stopped(time.sleep)):
+            self.assertEqual(self.move("fable"), "")
         self.assertEqual(self.respawned, [["acme-tui", "fable", OWN]])
         self.assertEqual(watch.seat_read(SEAT)["midturn"],
-                         {"boot": watch.boot_id(), "at": NOW, "name": SEAT,
+                         {"boot": watch.boot_id(), "at": NOW, "back": NOW, "name": SEAT,
                           "line": watch.MIDTURN_LINE, "launched": True})
 
     def test_a_seat_its_usage_cut_off_mid_turn_is_told_to_go_on(self):
