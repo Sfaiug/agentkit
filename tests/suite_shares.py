@@ -116,20 +116,33 @@ def smoke_source(source, root, piece, live=False, offline=False, left=()):
     number, total = piece
     owners = smoke_owners(blocks, root, total, live, offline, left)
     only = listed()
-    ran = ""
     if only is not None and SMOKE not in only:
         # AK_ONLY's blocks run whatever the share, each with its group (DEPENDENCIES).
         chosen = {test.removeprefix(f"{SMOKE}#") for test in only}
         chosen.update(*(group for group in DEPENDENCIES if chosen & set(group)))
         owners = {name: number for name in owners if name in chosen}
-        # Each is named as run as it starts.
-        ran = 'echo "$SMOKE_BLOCK" >>"${AK_RAN:-/dev/null}"\n'
-    # Each block starts by setting its ID, a shared one none: acceptance.sh's `no` names the block
-    # a check fails in.  A colon leaves an enclosing offline guard valid when this piece owns none
-    # of it.
-    return "".join(f"SMOKE_BLOCK=\n{body}" if name is None
-                   else f"SMOKE_BLOCK='{SMOKE}#{name}'\n{ran}{body}" if owners.get(name) == number
-                   else ":\n" for name, body in blocks)
+    # Each block starts by setting its ID, a shared one none, and naming it in the file
+    # AK_SMOKE_STARTED names, a shared one as an empty line: acceptance.sh's `no` names the block
+    # a check fails in, and the last line the block smoke.sh ended in, if any (tests/landing.py).
+    # A colon leaves an enclosing offline guard valid when this piece owns none of it.
+    started = 'echo "$SMOKE_BLOCK" >>"${AK_SMOKE_STARTED:-/dev/null}"\n'
+    return "".join(f"SMOKE_BLOCK=\n{started}{body}" if name is None
+                   else f"SMOKE_BLOCK='{SMOKE}#{name}'\n{started}{body}"
+                   if owners.get(name) == number else ":\n" for name, body in blocks)
+
+
+def asked_for(block, only, path):
+    """The tests of `only`, AK_ONLY's, that smoke.sh's block `block` (its ID) runs for, by which
+    a failure in it is named: itself where it or smoke.sh whole is listed, or else the listed
+    blocks of its group, which alone run it then (smoke_source), that the smoke.sh at `path` has,
+    as one it lacks never ran, or else itself."""
+    if block in only or SMOKE in only:
+        return [block]
+    name = block.removeprefix(f"{SMOKE}#")
+    group = next((group for group in DEPENDENCIES if name in group), ())
+    has = {other for other, _ in smoke_blocks(path.read_text())}
+    return [f"{SMOKE}#{other}" for other in group
+            if other in has and f"{SMOKE}#{other}" in only] or [block]
 
 
 def smoke_mode():
