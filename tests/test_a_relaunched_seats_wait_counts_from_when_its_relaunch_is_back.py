@@ -17,10 +17,11 @@ SENT = [("-t", f"={SEAT}:", "-l", watch.ACCOUNT_LINE), ("-t", f"={SEAT}:", "Ente
 class RelaunchedWaitFromBack(RelaunchedPromptReady):
     def setUp(self):
         super().setUp()
-        self.ready_at = self.clock.now
+        self.ready_at, self.on_capture = self.clock.now, None
 
     def tmux(self, *args, timeout=None, **_kw):
         if args[0] == "capture-pane":
+            self.on_capture and self.on_capture()
             self.screens = [CODEX_PROMPT if self.clock.now >= self.ready_at else LOADING]
         return super().tmux(*args, timeout=timeout, **_kw)
 
@@ -60,6 +61,18 @@ class RelaunchedWaitFromBack(RelaunchedPromptReady):
             at, mark = self._marked(8)
         watch.continue_turns(self.cfg, lambda _: None, accounts=True)
         self.assertEqual((mark["back"], self.sent()), (at + 16, SENT))
+
+    def test_superseded_mark_during_wait_types_only_the_latest_line(self):
+        at = self.clock.now
+        self.clock.now += 9
+        watch.relaunched(SEAT, "codex", watch.MOVED_LINE, at, launched=False)
+        self.on_capture = lambda: (self.clock.now >= at + 11 and (
+            setattr(self, "on_capture", None)
+            or watch.relaunched(SEAT, "codex", watch.MIDTURN_LINE, at + 10, launched=False)))
+        self.ready_at = at + 12
+        for _ in range(2):
+            watch.continue_turns(self.cfg, lambda _: None)
+        self.assertEqual([a[-1] for a in self.sent() if "-l" in a], [watch.MIDTURN_LINE])
 
 
 def load_tests(loader, tests, pattern):

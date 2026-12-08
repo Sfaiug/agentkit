@@ -958,6 +958,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
             wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
             if wait > 0:
                 _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
+                if seat_read(config.resolve_session(name)).get("midturn") != mark:
+                    continue
             harness, found = look_at(session, cfg=cfg)
             if accounts and found.get("state") in ("draft", "asking"):
                 continue
