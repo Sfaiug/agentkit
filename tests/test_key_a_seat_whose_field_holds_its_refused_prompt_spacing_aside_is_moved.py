@@ -127,6 +127,8 @@ class RefusedPromptInFieldMovesToLoginWithRoom(unittest.TestCase):
         self.assertEqual(self.account(seat), "default")
         self.assertIn("please", seat.capture())
         self.assertEqual(seat.typed(), "")
+        state = json.loads((self.home.path / f".agentkit/state/seat-{seat.name}.json").read_text())
+        self.assertIsNone(state.get("usage_wait"))
 
 
 if __name__ == "__main__":

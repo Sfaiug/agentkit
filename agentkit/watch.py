@@ -6490,6 +6490,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if (target is not None and (owned or continuing)
                 and (draft := composer_draft(harness, pane)) != ""
                 and not (restores_prompt(harness) and target != current and owned and refusal
+                         and (until is None or until > now)
                          and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
                                                                 pane=pane)))):
             if (waiting and target == current and continuing and draft
@@ -6528,23 +6529,27 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             seat_write(name, usage_refusal=observed)
         wait = {"since": waiting["since"] if waiting else now, "continue": continuing}
         if target is not None:
+            kept = False
             try:
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too
                     def still(at):
+                        nonlocal kept
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
-                        if bound and at != bound:
-                            return False
                         target_seat = dict(current_seat, pane=at)
-                        if restored:
-                            return bool(_holds_refused_prompt(target_seat, name, harness, cfg,
+                        ok = ((not bound or at == bound)
+                              and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
                                                               prompt=restored[1]))
-                        return field_empty(harness, pane_text(target_seat))
+                                   if restored else field_empty(harness, pane_text(target_seat))))
+                        kept = not ok
+                        return ok
                     _resume_on(cfg, name, log, target, continuing, still)
                 elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
             except (config.Error, OSError) as exc:
+                if kept:
+                    return True
                 reason = f"{provider} account reopen failed: {exc}"
                 if not waiting or waiting["reason"] != reason:
                     log(f"WARN {name}: {reason}")
