@@ -149,8 +149,7 @@ class Loop:
         """`write`, with this loop's seats and sessions on the record and in the history."""
         # A handover moving a role before its turn begins updates its model and effort alongside it.
         for role, name in (("executor", self.executor), ("reviewer", self.reviewer)):
-            if name != self.state.get(role):
-                config.record_role(self.cfg, self.state, role, name)
+            config.sync_role(self.cfg, self.state, role, name)
         self.state.update(executor=self.executor, reviewer=self.reviewer,
                           exec_session=self.exec_sid, review_session=self.review_sid)
         self.write()

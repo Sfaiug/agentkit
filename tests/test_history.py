@@ -129,6 +129,26 @@ class HistoryTests(unittest.TestCase):
             cfg["models"]["judge"]["review_effort"] = bad
             self.assertIsNone(config.worker_effort(cfg, "judge", "reviewer"), repr(bad))
         self.assertEqual(config.worker_model(cfg, "judge"), ("codex", " "))
+        # an older run holding an unbindable effort still records its ending on finish and agree
+        runs = self.home / "runs"
+        for how in ("finish", "reconcile"):
+            for n, bad in enumerate((["high"], {"effort": "high"}, 2 ** 63, "\ud800")):
+                run_id = f"{how}-{n}"
+                directory = runs / run_id
+                directory.mkdir(parents=True)
+                with patch.object(config, "RUNS", runs):
+                    history.start_run(run_id, started_at=10)
+                    saved = {"run_id": run_id, "executor": "builder", "state": "error",
+                             "verdict": "ERROR", "started_at": 10, "finished_at": 20,
+                             "round_summaries": [], "executor_effort": bad}
+                    record.save_state(directory, saved)
+                    if how == "finish":
+                        transitions.history_finish(saved)
+                    else:
+                        transitions.history_agree()
+                    row = history.get(run_id)
+                self.assertEqual((row["final_state"], row["verdict"], row["finished_at"],
+                                  row["executor_effort"]), ("error", "ERROR", 20.0, None))
         # a row from before these columns keeps them NULL even after a resume
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("INSERT INTO runs (run_id, orchestrator) VALUES ('old', 'fable')")

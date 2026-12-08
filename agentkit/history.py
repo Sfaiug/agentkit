@@ -615,6 +615,10 @@ def _update(connection, run_id, fields):
     fields = {key: value for key, value in fields.items() if key in allowed}
     if not fields:
         return
+    for key in fields:
+        if key in ROLE_FIELDS:
+            fields[key] = (config._text(fields[key]) if key.endswith("_model")
+                           else config._word(fields[key]))
     if "repo" in fields and fields["repo"]:
         fields["repo"] = Path(fields["repo"]).name
     columns = ", ".join(f"{key}=?" for key in fields)

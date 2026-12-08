@@ -1576,6 +1576,18 @@ def record_role(cfg, state, role, name):
     state[f"{role}_model"] = model
 
 
+def sync_role(cfg, state, role, name):
+    """Update `role`'s metadata when `name` replaces a model already recorded on `state`,
+    leaving an unstarted initial pick untouched until its turn begins."""
+    if name != state.get(role) and any(f"{role}_{part}" in state
+                                       for part in ("effort", "harness", "model")):
+        if cfg is not None:
+            record_role(cfg, state, role, name)
+        else:
+            for part in ("effort", "harness", "model"):
+                state.pop(f"{role}_{part}", None)
+
+
 def efforts_of(entry):
     """The effort keys (ROLE_EFFORTS) an entry sets, as a record's `efforts` holds a model's."""
     return {key: entry[key] for key in ROLE_EFFORTS.values() if key in entry}
