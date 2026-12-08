@@ -116,6 +116,12 @@ if [ -n "$ACCOUNT" ]; then
   # older copy, or `forget` deleting another account's DB).  ak's lesson: refuse an input nobody
   # uses plainly, never re-creating another system's semantics (each resolution tried differed
   # from OpenCode's on some input); where plain, use the folder as written without resolving it.
+  # A build of OpenCode on another channel names its usual database `opencode-<channel>.db`,
+  # so an account named like a channel shares that build's usual login.  The setting that
+  # turns channel databases off (`OPENCODE_DISABLE_CHANNEL_DB`) does not reach OpenCode's
+  # background service, which is registered by channel (read on 2.4.5, 7 Dec 2026): only
+  # another name for every account's database would part them.  The owner, 7 Dec 2026:
+  # "Drop the channel-name clash case".
   plain_path "$DATA_BASE" || refuse "${1:-}" "opencode: account $ACCOUNT refused; OpenCode's data folder must be a plain absolute path (no . or .. components, printable ASCII only)"
   no_legacy_auth() { [ ! -e "$DATADIR/auth.json" ] || refuse "${1:-}" "opencode: account $ACCOUNT refused while auth.json is in OpenCode's data folder; OpenCode would copy its login into the account's database; move auth.json out of the data folder"; }
   case "${1:-}" in
