@@ -10,8 +10,7 @@ BUFFER_LIMIT = 64 * 1024
 ESC_WAIT = 0.05
 
 _CANCEL_SEQS = (b'\x1b\x1b', b'\x1b[27u', b'\x1b[27;1u', b'\x1b[27;1;27~')
-_PASTE_START = b'\x1b[200~'
-_PASTE_END = b'\x1b[201~'
+_PASTE_START, _PASTE_END = b'\x1b[200~', b'\x1b[201~'
 _WATCHED = _CANCEL_SEQS + (_PASTE_START,)
 
 
@@ -72,7 +71,7 @@ class Relay:
         self.esc = None if esc_wait is None else EscDetector(esc_wait)
         self.input_open = self.master_open = self.writable = True
         self.to_child, self.to_owner = bytearray(), bytearray()
-        self._eof_pending = False
+        self._eof_tail, self._draining = bytearray(), False
         # stdin and stdout may share an open file description. Save all three
         # before changing any, and restore them before the caller closes them.
         self.blocking = {fd: os.get_blocking(fd) for fd in (master, stdin, stdout)}
@@ -96,8 +95,9 @@ class Relay:
         return bool(self.esc and self.esc.cancelled)
 
     def _cancel(self):
-        self.writable = self._eof_pending = False
+        self.writable = False
         self.to_child.clear()
+        self._eof_tail.clear()
 
     def _queue_child(self, data):
         space = BUFFER_LIMIT - len(self.to_child)
@@ -107,15 +107,16 @@ class Relay:
         return False
 
     def _flush_eof(self):
-        if self._eof_pending and self.writable and len(self.to_child) < BUFFER_LIMIT:
-            self.to_child.append(4)
-            self._eof_pending = False
+        space = BUFFER_LIMIT - len(self.to_child)
+        if self._eof_tail and self.writable and space > 0:
+            self.to_child.extend(self._eof_tail[:space])
+            del self._eof_tail[:space]
 
-    def _tick(self, now=None):
+    def _tick(self):
         if self.esc is None:
             return False
         was_cancelled = self.esc.cancelled
-        flushed = self.esc.tick(time.monotonic() if now is None else now)
+        flushed = self.esc.tick(time.monotonic())
         if self.esc.cancelled:
             self._cancel()
             return not was_cancelled
@@ -134,16 +135,14 @@ class Relay:
         reads, writes = [], []
         if self.master_open and len(self.to_owner) < BUFFER_LIMIT:
             reads.append(self.master)
-        if input and self.input_open and self.writable and (
-            self.esc is not None or len(self.to_child) < BUFFER_LIMIT
-        ):
+        if input and self.input_open and self.writable and (self.esc or len(self.to_child) < BUFFER_LIMIT):
             reads.append(self.stdin)
         if self.to_owner:
             writes.append(self.stdout)
         if self.to_child and self.writable:
             writes.append(self.master)
-        wait = 0 if self.cancelled else max(0, timeout)
-        if not self.cancelled and self.esc is not None and self.esc.deadline is not None:
+        wait = 0 if self.cancelled and not self._draining else max(0, timeout)
+        if not self._draining and self.esc and self.esc.deadline is not None:
             wait = min(wait, max(0.0, self.esc.deadline - time.monotonic()))
         try:
             ready, _, _ = select.select(reads, writes, [], wait)
@@ -152,12 +151,11 @@ class Relay:
         for fd, pending in ((self.master, self.to_owner), (self.stdin, self.to_child)):
             if fd == self.stdin:
                 moved |= self._tick()
-                if self.esc is not None and not self.writable:
+                if self.esc and not self.writable:
                     continue
             if fd not in ready:
                 continue
-            size = (BUFFER_LIMIT if fd == self.stdin and self.esc is not None
-                    else BUFFER_LIMIT - len(pending))
+            size = BUFFER_LIMIT if fd == self.stdin and self.esc else BUFFER_LIMIT - len(pending)
             try:
                 data = os.read(fd, size)
             except (BlockingIOError, InterruptedError):
@@ -182,10 +180,11 @@ class Relay:
                 self._cancel() if self.esc.cancelled else self._queue_child(out)
             else:
                 self.input_open = False
-                if self.esc.deadline is not None:
-                    self._tick(self.esc.deadline)
-                if not self.cancelled:
-                    self._eof_pending = True
+                flushed = self.esc.tick(self.esc.deadline) if self.esc.deadline is not None else b''
+                if self.esc.cancelled:
+                    self._cancel()
+                else:
+                    self._eof_tail.extend(flushed + b'\x04')
                     self._flush_eof()
             moved = True
         # Write new reads in this poll too: leaving a draft only in our queue
@@ -220,6 +219,10 @@ class Relay:
         our own child exits. Only data already available belongs to this drain.
         """
         self._cancel()
-        while self.to_owner or self.poll(0, input=False):
-            if self.to_owner:
-                self.poll(0.1, input=False)
+        self._draining = True
+        try:
+            while self.to_owner or self.poll(0, input=False):
+                if self.to_owner:
+                    self.poll(0.1, input=False)
+        finally:
+            self._draining = False
