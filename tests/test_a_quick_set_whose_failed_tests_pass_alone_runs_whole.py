@@ -83,7 +83,7 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertEqual(text.count("\nflaky: "), 1, text)
         self.assertEqual(self.check_rows(), [(1, 0), (0, 1), (1, 0)])
         self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
-        self.assertEqual(self.red_rows(), [("b", 1), ("b", 0)])
+        self.assertEqual(self.red_rows(), [("b", 0), ("b", 1)])
         state = {}
         prompts.record_flakes(state, text)
         self.assertEqual(len(state.get("followups", [])), 1, text)
@@ -199,6 +199,27 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertEqual(self.check_rows(), [(1, 0), (0, 1)])
         self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
         self.assertEqual(self.red_rows(), [("b", 1)])
+
+    def test_flaky_test_reported_again_on_whole_go_is_counted_once(self):
+        # Go 1 fails naming `b`, go 2 passes `b` alone, go 3 passes whole and also names `b` in
+        # AK_FLAKY: `b` is recorded flaky once in both `flaky` and history.
+        q = shlex.quote
+        seen = self.root / "seen"
+        body = (
+            'cp "$AK_ONLY" "$AK_RAN"\n'
+            f'if test ! -f {q(str(seen))}; then\n'
+            f'  touch {q(str(seen))}; echo b >"$AK_FAILED"; echo "FAIL: b"; exit 1\n'
+            'fi\n'
+            'if grep -qx a "$AK_ONLY" && grep -qx b "$AK_ONLY"; then\n'
+            '  echo b >"$AK_FLAKY"\n'
+            'fi\n')
+        ok, text, flaky, handed = self.run_quick(body)
+        self.assertTrue(ok, text)
+        self.assertEqual(handed, [["a", "b"], ["b"], ["a", "b"]])
+        self.assertEqual(flaky, ["b"])
+        self.assertEqual(self.red_rows(), [("b", 1)])
+        audit, _, _ = history.test_audit("acme")
+        self.assertEqual(audit["b"]["flakes"], 1)
 
 
 if __name__ == "__main__":
