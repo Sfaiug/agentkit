@@ -1,7 +1,10 @@
 """Stage-login verification and atomic commit helper."""
 
-import base64, json, math, os, stat, sys, tempfile
+import base64, fcntl, json, math, os, signal, stat, sys, tempfile
 from pathlib import Path
+
+if hasattr(sys, "set_int_max_str_digits"):
+    sys.set_int_max_str_digits(0)
 
 def load_json(raw):
     def strict_float(s):
@@ -69,12 +72,28 @@ def entry_email(data, field):
             return val
     return None
 
-def atomic_write(directory, name, data):
+def has_json(path, dotpath):
+    try:
+        val = follow(load_json(Path(path).read_bytes()), dotpath)
+        return 0 if isinstance(val, str) and val.strip() else 1
+    except (OSError, UnicodeDecodeError, ValueError):
+        return 1
+
+def write_temp(directory, data):
     fd, tmp = tempfile.mkstemp(prefix=".stage-", dir=directory)
     try:
         with os.fdopen(fd, "wb") as fh:
             os.fchmod(fd, 0o600)
             fh.write(data)
+        return tmp
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+
+def atomic_write(directory, name, data):
+    tmp = write_temp(directory, data)
+    try:
         os.replace(tmp, os.path.join(directory, name))
     except BaseException:
         try: os.unlink(tmp)
@@ -129,14 +148,122 @@ def commit(src, dst):
     except (OSError, ValueError) as exc:
         return fail("stage_login", f"cannot commit {dst}: {exc}")
 
+def plan_dst(dst):
+    if not dst or dst.endswith("/") or os.path.basename(dst) in ("", ".", ".."):
+        raise ValueError(f"invalid destination: {dst!r}")
+    try:
+        st = os.stat(dst)
+    except FileNotFoundError:
+        if os.path.islink(dst):
+            raise OSError(f"dangling symlink: {dst}")
+        cur, missing = os.path.dirname(dst) or ".", []
+        while True:
+            try:
+                pst = os.stat(cur)
+                break
+            except FileNotFoundError:
+                if os.path.islink(cur):
+                    raise OSError(f"dangling symlink: {cur}")
+                head, tail = os.path.split(cur)
+                if tail == "..": raise ValueError("'..' in missing parent")
+                if not tail or head == cur: raise
+                if tail != ".": missing.append(tail)
+                cur = head or "."
+        if not stat.S_ISDIR(pst.st_mode):
+            raise NotADirectoryError(cur)
+        return os.path.join(os.path.realpath(cur, strict=True), *reversed(missing), os.path.basename(dst)), False
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"not a regular file: {dst}")
+    return os.path.realpath(dst, strict=True), True
+
+def read_live(path):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"not a regular file: {path}")
+    return Path(path).read_bytes()
+
+def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key):
+    try:
+        raw_a = Path(src_a).read_bytes()
+        val_a = follow(load_json(raw_a), req_dotpath)
+        if not isinstance(val_a, str) or not val_a.strip():
+            raise ValueError(f"missing {req_dotpath}")
+        src_b_data = load_json(Path(src_b).read_bytes())
+        if not isinstance(src_b_data, dict) or not merge_key or merge_key not in src_b_data:
+            raise ValueError(f"missing {merge_key}")
+        target_a, existed_a = plan_dst(dst_a)
+        target_b, existed_b = plan_dst(dst_b)
+        if target_a == target_b:
+            raise ValueError("destinations resolve to the same file")
+        dir_a = os.path.dirname(target_a) if existed_a else ensure_parent(os.path.dirname(dst_a))
+        dir_b = os.path.dirname(target_b) if existed_b else ensure_parent(os.path.dirname(dst_b))
+        if not existed_a: target_a = os.path.join(dir_a, os.path.basename(dst_a))
+        if not existed_b: target_b = os.path.join(dir_b, os.path.basename(dst_b))
+        if target_a == target_b:
+            raise ValueError("destinations resolve to the same file")
+        lock_fd = os.open(os.path.join(dir_a, ".stage-pair.lock"), os.O_CREAT | os.O_WRONLY, 0o600)
+        try:
+            os.fchmod(lock_fd, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            old_a = read_live(target_a)
+            raw_b = read_live(target_b)
+            existing_b = {} if raw_b is None else load_json(raw_b)
+            if not isinstance(existing_b, dict):
+                raise ValueError(f"{dst_b} is not a JSON object")
+            merged_b = json.dumps({**existing_b, merge_key: src_b_data[merge_key]},
+                                  indent=2, allow_nan=False).encode("utf-8") + b"\n"
+            temps = []
+            try:
+                tmp_a = write_temp(dir_a, raw_a); temps.append(tmp_a)
+                tmp_b = write_temp(dir_b, merged_b); temps.append(tmp_b)
+                bak_a = write_temp(dir_a, old_a) if old_a is not None else None
+                if bak_a is not None: temps.append(bak_a)
+                old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+                try:
+                    os.replace(tmp_a, target_a)
+                    temps.remove(tmp_a)
+                    try:
+                        os.replace(tmp_b, target_b)
+                        temps.remove(tmp_b)
+                    except BaseException:
+                        if bak_a is not None:
+                            os.replace(bak_a, target_a)
+                            temps.remove(bak_a)
+                        else:
+                            try: os.unlink(target_a)
+                            except FileNotFoundError: pass
+                        raise
+                finally:
+                    try:
+                        for p in list(temps):
+                            try: os.unlink(p)
+                            except OSError: pass
+                            temps.remove(p)
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+            finally:
+                for p in list(temps):
+                    try: os.unlink(p)
+                    except OSError: pass
+        finally:
+            os.close(lock_fd)
+        return 0
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return fail("stage_login", f"cannot commit pair: {exc}")
+
 def main(argv):
     cmd, a = (argv[1], argv[2:]) if len(argv) > 1 else ("", [])
     if cmd == "check" and len(a) == 2: return check(*a)
     if cmd == "check-jwt" and len(a) == 4: return check_file(a[0], a[1], lambda d: jwt_claim(d, a[2], a[3]))
     if cmd == "check-json" and len(a) == 3: return check_file(a[0], a[1], lambda d: follow(d, a[2]))
     if cmd == "check-entry" and len(a) == 3: return check_file(a[0], a[1], lambda d: entry_email(d, a[2]))
+    if cmd == "has-json" and len(a) == 2: return has_json(*a)
     if cmd == "commit" and len(a) == 2: return commit(*a)
-    return fail("stage_login", "usage: check|check-jwt|check-json|check-entry|commit ...") + 1
+    if cmd == "commit-pair" and len(a) == 6: return commit_pair(*a)
+    return fail("stage_login", "usage: check|check-jwt|check-json|check-entry|has-json|commit|commit-pair ...") + 1
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

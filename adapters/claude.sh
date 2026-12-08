@@ -404,6 +404,27 @@ install)
   curl -fsSL https://claude.ai/install.sh | bash ;;
 login)
   program claude || { echo "claude.sh login: claude is not installed" >&2; exit 2; }
+  if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
+    if type -P security >/dev/null 2>&1; then
+      echo "claude: guarded login cannot isolate macOS Keychain" >&2; exit 1
+    fi
+    stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
+    cfg_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+    if [ "${1:-}" != again ] && python3 -I "$stage_py" has-json "$CREDS" claudeAiOauth.accessToken; then
+      python3 -I "$stage_py" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
+      echo "claude: already logged in"; exit 0
+    fi
+    [ -t 0 ] || { echo "claude: not logged in; run \`claude auth login\` in a terminal" >&2; exit 1; }
+    td=${TMPDIR:-/tmp}
+    stage=$(mktemp -d "${td%/}/claude-login.XXXXXX") || exit 1
+    trap 'rm -rf -- "$stage"' EXIT
+    chmod 700 "$stage" || exit 1
+    env -u CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CONFIG_DIR="$stage" claude auth login || exit $?
+    python3 -I "$stage_py" check-json claude "$stage/.claude.json" oauthAccount.emailAddress || exit 1
+    python3 -I "$stage_py" commit-pair "$stage/.credentials.json" "$CREDS" claudeAiOauth.accessToken \
+      "$stage/.claude.json" "$cfg_json" oauthAccount
+    exit $?
+  fi
   # the token lives in the macOS Keychain or in ~/.claude/.credentials.json; either means logged in
   if [ "${1:-}" != again ] && { security find-generic-password -s "Claude Code-credentials" -w >/dev/null 2>&1 ||
      { [ -r "$CREDS" ] && grep -q '"accessToken"' "$CREDS" 2>/dev/null; }; }; then
