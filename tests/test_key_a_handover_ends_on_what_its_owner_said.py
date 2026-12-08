@@ -31,7 +31,7 @@ THIRD = "And keep the receipts a year."
 # the card as the done check shows it: the seat's question and choices, then the owner's pick
 CARD = (f"The seat asked on its question card: {QUESTION}\n- Upload: where the files go\n"
         "- Settings\n\nThe owner answered:\nUpload\n")
-OWNER = "## What your owner said\n\n"
+OWNER = "\n## What your owner said\n\n"     # a line of its own
 WHEN = re.compile(r"^### \d{4}-\d\d-\d\d \d\d:\d\d\n", re.M)
 
 
@@ -97,7 +97,7 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
         which it holds `said` alone, each after a line of when, as given."""
         before, _, owner = self.handed.read_text().rpartition(OWNER)
         self.assertEqual(WHEN.split(owner), ["", *(f"{text}\n\n" for text in said)])
-        return before
+        return before + "\n"       # the end of the line before it, which OWNER holds
 
     def test_moved_it_ends_on_every_word_of_its_owner_whole(self):
         self.said_on_claude()
