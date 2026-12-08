@@ -73,7 +73,7 @@ class LendNamedOpencodeAccount(unittest.TestCase):
         for name, cwd in ((self.home.root / "lent-abs", None), ("lent-rel", self.home.root)):
             lent = self.home.root / name
             with self.subTest(dest=name):
-                done = self.lend(name, "own", cwd=cwd, extra={"creds": "caller", "copy": "caller", "dst_data": "caller"})
+                done = self.lend(name, "own", cwd=cwd, extra={"SHELLOPTS": "allexport", "creds": "caller", "copy": "caller", "dst_data": "caller"})
                 self.assertEqual((done.code, done.out, done.err), (0, "", ""))
                 lent_db = lent / ".local/share/opencode/opencode-second.db"
                 self.assertEqual(json.loads(lent_db.read_text(encoding="utf-8")), [acme_row])

@@ -901,7 +901,8 @@ lend)
     # argv or a file ak writes; between one export (checked before writing) and import they stay in
     # an unexported shell variable, as the usual login's `lend` holds them.
     case "$home" in /*) ;; *) home="$PWD/$home" ;; esac
-    unset dst_data; dst_data="$home/.local/share"
+    set +a; unset dst_data creds copy
+    dst_data="$home/.local/share"
     plain_path "$dst_data" || { echo "opencode: lend target $home refused; its data folder must be a plain absolute path (no . or .. components, printable ASCII only)" >&2; exit 2; }
     [ ! -e "$dst_data/opencode" ] && [ ! -L "$dst_data/opencode" ] || { echo "opencode: $dst_data/opencode already exists; lend into a HOME holding no login" >&2; exit 2; }
   fi
@@ -917,7 +918,6 @@ lend)
     echo "opencode: $doc names a provider OpenCode merges over $CFG; no login lent" >&2; exit 1
   done
   if [ -n "$ACCOUNT" ]; then
-    unset creds copy
     set -f; set -- $PROVIDERS; set +f
     creds=$(program opencode && opencode auth export --standalone 2>/dev/null | jq -ces --args '
         if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
