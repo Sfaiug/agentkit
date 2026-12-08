@@ -127,9 +127,10 @@ class Relay:
             self.to_child.extend(self._eof_tail[:space])
             del self._eof_tail[:space]
 
-    def _eof_bytes(self):
-        """What ends input after the bytes written so far: canonical VEOF is EOF only at a line
-        start, and after a partial line only hands that line over, so a second follows."""
+    def _eof_bytes(self, before):
+        """What ends input after `before` and the bytes written so far: canonical VEOF is EOF
+        only at a line start, and after a partial line only hands that line over, so a second
+        follows."""
         if self.esc is None and not self.keep_input:
             return b'\x04'
         try:
@@ -140,7 +141,7 @@ class Relay:
         if not lflag & termios.ICANON or veof == b'\0':
             return b'\x04'
         ends = {None, 0x0a, veof[0], 0x0d if iflag & termios.ICRNL else None, veol[0] or None}
-        return veof if self._last_child_byte in ends else veof * 2
+        return veof if (before[-1] if before else self._last_child_byte) in ends else veof * 2
 
     def _tick(self):
         if self.esc is None:
@@ -235,9 +236,10 @@ class Relay:
                 continue
             while True:
                 # EOF is encoded at each try, in its reader's mode then: a slave reopened
-                # since stdin ended, or since the PTY refused it, may read in another.
-                eof = fd == self.master and not pending and self._eof_due
-                data = self._eof_bytes() if eof else pending
+                # since stdin ended, or since the PTY refused it, may read in another. It
+                # goes in one write with the input before it, so a reader sees both at once.
+                eof = fd == self.master and self._eof_due and not self._eof_tail
+                data = pending + self._eof_bytes(pending) if eof else pending
                 if not data:
                     break
                 try:
@@ -256,7 +258,8 @@ class Relay:
                     raise
                 if not count:
                     raise OSError(errno.EIO, 'zero-byte terminal write')
-                last = None if eof else data[count - 1]    # any VEOF taken ended a partial line
+                # Any VEOF taken ended a partial line, whatever VEOF the reader has next.
+                last = None if eof and count > len(pending) else data[count - 1]
                 del pending[:count]
                 if eof and count == len(data):
                     self._eof_due = False    # after part of it, the rest is encoded anew
