@@ -1654,7 +1654,8 @@ if [ -f "$REPO/tools/machine.sh" ] && { [ "${MACHINE:-0}" = 1 ] ||
         printf '%s\n' \
           "For a machine that stays on (a rented VM, a PC, a Mac mini), paste there:" \
           "  $install_line" \
-          "then here: ./install.sh --client <its ssh name>"
+          "then here, with what you type after ssh to reach that machine in place of NAME:" \
+          "  $(shell_quote "$REPO/${BASH_SOURCE[0]##*/}") --client NAME"
       fi ;;
   esac
 fi

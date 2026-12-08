@@ -17,6 +17,7 @@ tests/test_key_install_mac_linux_machine.py.
 """
 
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -52,14 +53,21 @@ LAPTOP_HEAD = (
 FIRST_LINES = (HOME_LINES.splitlines()[0], LAPTOP_HEAD.splitlines()[0])
 
 
-def laptop_lines(install_line):
+def shell_quote(word):
+    if word and re.fullmatch(r"[A-Za-z0-9_@:,./-]+", word):
+        return word
+    return "'" + word.replace("'", "'\\''") + "'"
+
+
+def laptop_lines(install_line, script):
     if install_line is None:
         return LAPTOP_HEAD
     return (
         LAPTOP_HEAD
         + "For a machine that stays on (a rented VM, a PC, a Mac mini), paste there:\n"
         + f"  {install_line}\n"
-        + "then here: ./install.sh --client <its ssh name>\n"
+        + "then here, with what you type after ssh to reach that machine in place of NAME:\n"
+        + f"  {shell_quote(str(script))} --client NAME\n"
     )
 
 
@@ -134,7 +142,7 @@ class SaysWhetherThisMachineStaysOn(unittest.TestCase):
         self.said_last(self.plugged, HOME_LINES)
 
     def test_battery_says_this_machine_is_a_laptop_with_the_readme_line(self):
-        self.said_last(self.laptop, laptop_lines(INSTALL_LINE))
+        self.said_last(self.laptop, laptop_lines(INSTALL_LINE, self.script))
 
     def test_with_no_or_several_readme_lines_the_pasting_lines_are_left_out(self):
         cases = {
@@ -150,7 +158,8 @@ class SaysWhetherThisMachineStaysOn(unittest.TestCase):
                 done = self.install(self.home, "--server")
                 self.said_last(done, LAPTOP_HEAD)
                 self.assertNotIn("paste there:", done.out)
-                self.assertNotIn("./install.sh --client", done.out)
+                self.assertNotIn("then here", done.out)
+                self.assertNotIn("--client NAME", done.out)
 
     def test_a_lima_guest_prints_neither_first_line(self):
         self.said_neither(self.lima_plugged, "server")
@@ -172,7 +181,7 @@ class AMac(unittest.TestCase):
     def test_a_mac_prints_from_its_own_machine_probe_with_nothing_passed_to_its_guest(self):
         line = readme_install_line(installer.CHECKOUT / "README.md")
         for kind, power, expected in (("mini", MINI, HOME_LINES),
-                                      ("laptop", LAPTOP_POWER, laptop_lines(line))):
+                                      ("laptop", LAPTOP_POWER, laptop_lines(line, installer.INSTALL))):
             with self.subTest(kind):
                 mac = Mac(power=power)
                 self.addCleanup(mac.close)
