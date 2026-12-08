@@ -6770,7 +6770,8 @@ def usage_waits(cfg, state, log):
 
 def continue_with(cfg, name, waiting, log):
     """Move that seat in place (`orch.switch_in_place`), `waiting` out of usage, to the first
-    orchestrator its record continues with, and, `waiting` None, from one of those back to the
+    orchestrator its record continues with, off one of those its main first, and, `waiting`
+    None, from one of those back to the
     model a move off left (`back_to`) where the reading of its login holds meters: one that is
     not the one it runs, is offered and on, is of that one's provider and is not spent on the
     login the seat is on (`spent_on`); one its harness takes only by a restart is passed over.
@@ -6784,14 +6785,15 @@ def continue_with(cfg, name, waiting, log):
     but if out of usage, then continue with the following model/s"."""
     def marks_of(data):     # where that record moves now: off its main, or back to it
         held = (data.get("continue_with") or {}).get("orchestrator") or ()
-        if waiting:
-            return held
         # The owner, 3 Dec 2026: "when the main model comes back, then the system should switch
         # automatically back from the fallback model": only off a model a move off took it to,
-        # DRY_FOR after, which `refused` judges again (a compare, as a stamp may be any int)
+        # first where one of those is spent too, and DRY_FOR after, which `refused` judges again
+        # (a compare, as a stamp may be any int)
         main, moved = data.get("back_to"), _stamp(data.get("auto_moved_at"))
-        return [main] if (main and data.get("orchestrator") in held and moved is not None
-                          and moved <= time.time() - usage.DRY_FOR) else []
+        back = [main] if main and data.get("orchestrator") in held else []
+        if waiting:
+            return list(dict.fromkeys([*back, *held]))
+        return back if moved is not None and moved <= time.time() - usage.DRY_FOR else []
 
     try:
         record = config.load_session(cfg, name, required=False) or {}
@@ -6850,8 +6852,8 @@ def continue_with(cfg, name, waiting, log):
             continue
         log(f"WARN {name} stays on {left}: {said}" if said else
             f"moved {name} from {left} to {mark}, " + (
-                f"which it continues with: {waiting['reason']}" if waiting
-                else "its main, which has usage again"))
+                "its main, which has usage again" if mark == back_to
+                else f"which it continues with: {waiting['reason']}"))
         return not said
     return False
 
