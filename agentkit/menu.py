@@ -3756,10 +3756,10 @@ def your_runs_screen(cfg, session, selected, held):
     mark, on a row whose first line the drawn body holds flips the page's own mark of it
     (own.flip), any row, a model config.toml no longer holds too; the page then counts for the
     team so marked, the history read once, its first line naming them `Marked together` while
-    they are not those it opened with (a role whose marks are those it opened with counting as
-    it opened), and the highlight stays on its row, kept though no task or use holds it.  Nothing is written: Esc forgets the page's marks.  Enter, or a click on a
-    row (anywhere but its mark) or on `⏎ open`, opens its model's own page (`model_page`); `p`
-    opens the company list; Esc goes back.
+    they are not those it opened with, and the highlight stays on its row, kept though no task
+    or use holds it, as the team now's rows are.  Nothing is written: Esc forgets the page's
+    marks.  Enter, or a click on a row (anywhere but its mark) or on `⏎ open`, opens its model's
+    own page (`model_page`); `p` opens the company list; Esc goes back.
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
     global _held
@@ -3783,8 +3783,8 @@ def _your_runs(cfg, session, selected, held):
     # should not be linked."
     now = matrix.team_now(cfg, held_over(cfg, selected, held))
     # the page's marks are the rows drawn in use: a model held at no effort is not among them,
-    # though the team now holds it, so a role counts the team now's while its marks are those
-    # the page opened with
+    # though the team now, counted while they are those the page opened with, holds it, and its
+    # row stays for a mark
     opened = marked = {role: {one: True for one, drawn in team.items() if drawn}
                        for role, team in now.items()}
 
@@ -3793,11 +3793,10 @@ def _your_runs(cfg, session, selected, held):
         return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened)
 
     def team(kept=None):
-        """The tables of the page's marks, row `kept` (by_role's) among them, and the rows the
-        highlight moves through."""
-        counted = {role: now[role] if marked[role] == opened[role] else marked[role]
-                   for role in now}
-        mine = own.by_role(runs["teams"], counted, runs["seats"], kept)
+        """The tables of the page's marks, the team now's rows and `kept`'s, {role: [(name,
+        effort)]}, among them, and the rows the highlight moves through."""
+        mine = own.by_role(runs["teams"], now if marked == opened else marked, runs["seats"],
+                           {role: [*now[role], *(kept or {}).get(role, ())] for role in now})
         return mine, list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
 
     mine, rows = team()
@@ -3864,10 +3863,11 @@ def _your_runs(cfg, session, selected, held):
         note = ""
         if act == "space":
             role, row = here[0], mine[here[0]][here[1]]
+            one = (row["name"], row["effort"])
             marked = own.flip(marked, role, row)
-            mine, rows = team({role: [row]})
+            mine, rows = team({role: [one]})
             here = (role, next(number for number, other in enumerate(mine[role])
-                               if (other["name"], other["effort"]) == (row["name"], row["effort"])))
+                               if (other["name"], other["effort"]) == one))
 
 
 @terminal.clicks_its_own

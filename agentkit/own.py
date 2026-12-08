@@ -134,9 +134,9 @@ def by_role(teams, now, seats, kept=None):
     "usage"} sum the teams their model at their effort (None where not recorded) did that role
     in, each orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`,
     `outcomes` and `outcomes_live` from `seats`, each held model with its row at its effort now,
-    in use where drawn so, and a row at each model and effort of `kept`'s, {role: [a former
-    `by_role`'s rows]}, so a page's row stays while it is open: those in use first, in the order
-    held, then most tasks, name and effort, None last."""
+    in use where drawn so, and a row at each model and effort `kept`, {role: [(name, effort)]},
+    holds, so a page's row stays while it is open: those in use first, in the order held, then
+    most tasks, name and effort, None last."""
     def ours(team, role):
         did = team[role]
         return any(did["name"] == name and recorded(did["effort"]) in (None, effort)
@@ -146,8 +146,7 @@ def by_role(teams, now, seats, kept=None):
     own = {"team": summed([team for team in teams if all(ours(team, role) for role in ROLES)])}
     for role in ROLES:
         # {(name, effort): the teams it did role in}
-        did = {held: [] for held in [*now[role], *((row["name"], row["effort"])
-                                                   for row in (kept or {}).get(role, ()))]}
+        did = {held: [] for held in [*now[role], *(kept or {}).get(role, ())]}
         for team in teams:     # a role no model did, as a run launched from no seat, no row
             if team[role]["name"] is not None and all(ours(team, other) for other in ROLES
                                                       if other != role):
