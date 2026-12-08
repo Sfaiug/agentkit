@@ -481,15 +481,14 @@ def _read(out, server=None):
     tracker, kept = live_sync.ChangeTracker(), {}   # `kept`: each seat's row a read reuses
     dirty, due, last_read, last_full, seen = True, 0.0, 0.0, 0.0, None
     while os.getppid() == server:
-        now = time.monotonic()
-        full = now - last_full >= FULL_EVERY
-        if full:
-            last_full = now
+        if full := time.monotonic() - last_full >= FULL_EVERY:
+            last_full = time.monotonic()
         moved = tracker.poll(full=full) is not None   # each time, so a read starts after its poll
         with menu._SWITCHES_LOCK:       # a project's feature switches landing, as `Live.recorded`
             switches = [(key, entry["rows"], entry["error"],
                          entry["asked"] if menu.switches_due(entry) else None)
                         for key, entry in menu._SWITCHES.items()]
+        now = time.monotonic()          # after the poll: a slow one's time counts toward both waits
         dirty = dirty or moved or switches != seen or now - last_read >= LIST_EVERY
         if dirty and now >= due:
             began = sum(os.times()[:4])    # its CPU, its ended children's with it

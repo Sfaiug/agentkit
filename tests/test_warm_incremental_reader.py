@@ -39,14 +39,16 @@ class Clock:
 
 class Reader(unittest.TestCase):
     def reader(self, news=lambda now, full: False, cost=0.0, fails=(), end=12.0, server=None,
-               broken=False):
+               broken=False, slow={}):
         """`_read` until its server goes at `end`, each read costing `cost` of CPU and those at
-        `fails` raising, the tracker's polls answering `news`: when it read, with what `kept`,
-        when it polled every file, the frames it wrote and when it left."""
+        `fails` raising, the tracker's polls answering `news`, those begun at a time `slow` holds
+        ending at its value: when it read, with what `kept`, when it polled every file, the
+        frames it wrote and when it left."""
         clock, got = Clock(), SimpleNamespace(reads=[], kept=[], full=[], frames=[])
 
         def poll(full=False):
             got.full += [clock.now] if full else []
+            clock.now = slow.get(clock.now, clock.now)
             return {"all": True} if news(clock.now, full) else None
 
         def rows(_cfg, kept):
@@ -106,10 +108,17 @@ class Reader(unittest.TestCase):
         got = self.reader(news=lambda now, _full: now == 0.5, cost=2 * warm.DUTY, end=4.0)
         self.assertEqual(got.reads, [0.0, 2.0])    # two seconds of its share, the news kept
 
-    def test_a_read_that_fails_is_tried_again_once_its_share_allows(self):
-        got = self.reader(cost=2 * warm.DUTY, fails={0.0}, end=4.0)
-        self.assertEqual(got.reads, [0.0, 2.0])
-        self.assertEqual(got.frames, [READ])
+    def test_a_read_of_news_that_fails_is_tried_again_once_its_share_allows(self):
+        got = self.reader(news=lambda now, _full: now == 2.0, cost=2 * warm.DUTY, fails={2.0},
+                          end=6.0)
+        self.assertEqual(got.reads, [0.0, 2.0, 4.0])    # not left to the refresh at 5
+        self.assertEqual(got.frames, [READ] * 2)
+
+    def test_what_a_slow_poll_took_counts_toward_its_share_and_the_refresh(self):
+        self.assertEqual(self.reader(slow={0.0: 5.2}, end=8.0).reads, [5.2])
+        self.assertEqual(self.reader(news=lambda now, _full: now == 1.03, slow={1.0: 1.03},
+                                     cost=1.02 * warm.DUTY, end=3.0).reads, [0.0, 1.03])
+        self.assertEqual(self.reader(slow={4.95: 5.02}, end=6.0).reads, [0.0, 5.02])
 
     def test_a_reader_whose_server_went_before_it_looked_reads_nothing(self):
         got = self.reader(end=0.0, server=4242)    # its parent already init, as an orphan's is
