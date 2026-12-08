@@ -4994,9 +4994,10 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     # The handover written, the owner's text lifted, the harness respawned and any line it is
     # owed marked in one hold of the seat's lock: nothing hands the text back to the harness going
     # or before that line, and the handover a failed move puts back is one no other move of the
-    # seat wrote to since it was read.  Under the name the lock is taken by: a rename made while
-    # the owner was asked or the move waited for it copied the handover there.
-    with notify.session_lock(name) as name:
+    # seat wrote to since it was read.
+    with notify.session_lock(name) as current:
+        if current != name:     # its record, panes and files were read under the name it had
+            return f"{name} stays on {old_model}: it was renamed {current} meanwhile"
         handed = config.seat_file("handover", name)
         try:
             before = handed.read_bytes()
