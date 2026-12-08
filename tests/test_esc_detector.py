@@ -102,39 +102,41 @@ class RelayEscTests(unittest.TestCase):
             r1, fds1, _, _, own1, _, _ = self.make_relay(esc_wait=0.05)
             os.write(own1, b'\x1b'); r1.poll(0); os.close(own1); fds1.remove(own1); r1.poll(0)
             self.assertEqual((r1.cancelled, bytes(r1.to_child)), (True, b''))
+            r2, fds2, sl2, _, own2, _, _ = self.make_relay(esc_wait=0.05)
+            os.write(own2, b'\x1b['); r2.poll(0); os.close(own2); fds2.remove(own2); r2.poll(0)
+            self.assertEqual((r2.cancelled, read_nb(sl2)), (False, b'\x1b[\x04'))
             for spare, pre in ((0, b''), (0, b'\x1b['), (1, b'\x1b[')):
                 r, fds, sl, _, own, _, _ = self.make_relay(esc_wait=0.05)
                 filler = b'x' * (BUFFER_LIMIT - spare); r.to_child[:] = filler
                 if pre: os.write(own, pre)
                 os.close(own); fds.remove(own)
-                with patch('agentkit.pty_relay.os.write', side_effect=BlockingIOError):
-                    r.poll(0); r.poll(0)
+                with patch('agentkit.pty_relay.os.write', side_effect=BlockingIOError): r.poll(0); r.poll(0)
                 self.assertEqual((r.cancelled, r.input_open, len(r.to_child)), (False, False, BUFFER_LIMIT))
                 got, want = bytearray(), filler + pre + b'\x04'
                 for _ in range(100):
                     r.poll(0); got.extend(read_nb(sl))
                     if len(got) >= len(want): break
                 self.assertEqual(got, want)
-        r4, _, _, _, own4, screen, sink = self.make_relay(esc_wait=0.05)
+        seen, waits, in_cb, real_select = [], [], [False], select.select
+        def on_out(_b):
+            in_cb[0] = True
+            try: r4.poll(5.0, input=False)
+            finally: in_cb[0] = False
+        r4, _, sl4, _, own4, screen, sink = self.make_relay(esc_wait=0.05, output=on_out)
         os.write(own4, b'\x1b[27u'); r4.poll(0)
-        seen, waits, real_select = [], [], select.select
-        with patch('agentkit.pty_relay.select.select',
-                   side_effect=lambda r, w, x, t: (seen.append(t), real_select(r, w, x, t))[1]):
-            r4.poll(5.0, input=False)
-        self.assertEqual((r4.cancelled, seen), (True, [0]))
         for chunk in (b'x' * 4096, b'x'):
             while True:
                 try: os.write(sink, chunk)
                 except BlockingIOError: break
-        r4.to_owner.extend(b'final')
+        os.write(sl4, b'final')
         def obs(r, w, x, t):
-            if sink in w:
+            if in_cb[0]: seen.append(t)
+            elif sink in w:
                 waits.append(t)
                 if t > 0 or len(waits) == 4: os.read(screen, 4096)
             return real_select(r, w, x, t)
-        with patch('agentkit.pty_relay.select.select', side_effect=obs):
-            r4.finish()
-        self.assertEqual((bytes(r4.to_owner), any(w > 0 for w in waits)), (b'', True))
+        with patch('agentkit.pty_relay.select.select', side_effect=obs): r4.finish()
+        self.assertEqual((r4.cancelled, bytes(r4.to_owner), seen, any(w > 0 for w in waits)), (True, b'', [0], True))
 
 
 if __name__ == '__main__':

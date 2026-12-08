@@ -71,7 +71,7 @@ class Relay:
         self.esc = None if esc_wait is None else EscDetector(esc_wait)
         self.input_open = self.master_open = self.writable = True
         self.to_child, self.to_owner = bytearray(), bytearray()
-        self._eof_tail, self._draining = bytearray(), False
+        self._eof_tail = bytearray()
         # stdin and stdout may share an open file description. Save all three
         # before changing any, and restore them before the caller closes them.
         self.blocking = {fd: os.get_blocking(fd) for fd in (master, stdin, stdout)}
@@ -141,8 +141,8 @@ class Relay:
             writes.append(self.stdout)
         if self.to_child and self.writable:
             writes.append(self.master)
-        wait = 0 if self.cancelled and not self._draining else max(0, timeout)
-        if not self._draining and self.esc and self.esc.deadline is not None:
+        wait = 0 if self.cancelled else max(0, timeout)
+        if self.esc and self.esc.deadline is not None:
             wait = min(wait, max(0.0, self.esc.deadline - time.monotonic()))
         try:
             ready, _, _ = select.select(reads, writes, [], wait)
@@ -219,10 +219,12 @@ class Relay:
         our own child exits. Only data already available belongs to this drain.
         """
         self._cancel()
-        self._draining = True
-        try:
-            while self.to_owner or self.poll(0, input=False):
-                if self.to_owner:
-                    self.poll(0.1, input=False)
-        finally:
-            self._draining = False
+        while self.to_owner or self.poll(0, input=False):
+            if self.to_owner:
+                if self.cancelled:
+                    reads = [self.master] if self.master_open and len(self.to_owner) < BUFFER_LIMIT else []
+                    try:
+                        select.select(reads, [self.stdout], [], 0.1)
+                    except InterruptedError:
+                        pass
+                self.poll(0.1, input=False)
