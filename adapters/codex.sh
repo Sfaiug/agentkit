@@ -288,6 +288,24 @@ install)
   npm i -g @openai/codex ;;
 login)
   program codex || { echo "codex.sh login: codex is not installed" >&2; exit 2; }
+  if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
+    stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
+    if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then
+      python3 -I "$stage_py" check-jwt codex "$AUTH" tokens.id_token email || exit 1
+      echo "codex: already logged in"; exit 0
+    fi
+    [ -t 0 ] || { echo "codex: not logged in; run \`codex login --device-auth\` in a terminal" >&2; exit 1; }
+    td=${TMPDIR:-/tmp}
+    stage=$(mktemp -d "${td%/}/codex-login.XXXXXX") || exit 1
+    trap 'rm -rf -- "$stage"' EXIT
+    chmod 700 "$stage" || exit 1
+    CODEX_HOME="$stage" codex -c "$STORE" login --device-auth || exit $?
+    [ -s "$stage/auth.json" ] || exit 1
+    python3 -I "$stage_py" check-jwt codex "$stage/auth.json" tokens.id_token email || exit 1
+    if [ -n "$ACCOUNT" ]; then home || exit 2; fi
+    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH"
+    exit $?
+  fi
   if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then echo "codex: already logged in"; exit 0; fi
   [ -t 0 ] || { echo "codex: not logged in; run \`codex login --device-auth\` in a terminal" >&2; exit 1; }
   # codex 0.163 deletes the login it signs in over as its sign-in starts, and exits 0 when that
