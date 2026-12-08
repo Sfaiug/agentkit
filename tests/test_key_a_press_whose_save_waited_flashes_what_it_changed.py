@@ -80,7 +80,7 @@ class APressWhoseSaveWaitedFlashesWhatItChanged(unittest.TestCase):
     def on_currency(self):
         """Money opened from `c` at rest, coming up on the held clock: the screen as it stands
         part way, and Currency's row."""
-        self.move, self.reached = ("j",) * 30, lambda rows: any(
+        self.move, self.reached = ("j",) * 30 + ("k",), lambda rows: any(
             plain(row).startswith("› Money") for row in rows)
         self.opened()
         self.page, self.move, self.reached = "config_money", (*self.move, "Enter"), lambda rows: any(

@@ -18,7 +18,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
-TAIL = "w ▒ continue with   r your runs   a apply to all sessions   esc back"
+TAIL = "w ▒ continue with   a apply to all sessions   esc back"
 KEYS = f"  ↑↓←→ move   ␣ main   {TAIL}"         # on a mark
 STEP_KEYS = f"  ↑↓←→ move   ␣ step   {TAIL}"    # on an effort
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude", "astra": "codex"}

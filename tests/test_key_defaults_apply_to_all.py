@@ -30,7 +30,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_orch_list_rows import bar
 
-KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   a apply to all sessions"
+KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to all sessions"
         "   esc back")
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude",
           "astra": {"harness": "codex", "effort": "high", "review_effort": "medium"}}
@@ -156,7 +156,7 @@ class DefaultsApplyToAll(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.wait(lambda screen: "  For  new seats" in lines(screen) and key_line(screen)
-                  == "  ↑↓←→ move   ␣ main   w ▒ continue with   r your runs   esc back")
+                  == "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back")
 
 if __name__ == "__main__":
     unittest.main()

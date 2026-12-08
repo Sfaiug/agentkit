@@ -36,7 +36,7 @@ class AFieldSavedBlinksItsRow(unittest.TestCase):
         term.keys("c")
         term.wait("› Fable 5.1")
         if self.page == "config_money":
-            term.keys(*["Down"] * 10)
+            term.keys(*["Down"] * 10, "Up")
             term.wait("› Money")
             term.keys("Enter")
             term.wait("Currency")

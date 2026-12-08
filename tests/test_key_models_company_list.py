@@ -81,9 +81,10 @@ class Opened(unittest.TestCase):
     def open(self, width=100, last=KEYS, **settings):
         """`p` on the models screen (`menu`); the terminal and its screen, its key line `last`."""
         term = self.menu(width, **settings)
-        for wait, key in (("esc leave", "c"), ("r your runs", "r"), ("p models", "p")):
+        for wait, keys in (("esc leave", ("c",)), ("Your runs", (*["Down"] * 20, "Enter")),
+                           ("p models", ("p",))):
             term.wait(wait)
-            term.keys(key)
+            term.keys(*keys)
         return term, self.whole(term, last=last)
 
     @staticmethod
@@ -211,8 +212,9 @@ class ASpaceOnAModelBlinksItsCell(Opened):
         term = Terminal(self.home, size=(100, 30), env={
             **COLOURED, "AK_MOTION_CLOCK": str(self.clock)})
         term.wait("esc leave")
-        for key, taken in (("c", "r your runs"), ("r", "p models"), ("p", "Acme Max 5")):
-            term.keys(key)
+        for keys, taken in ((("c",), "Your runs"), ((*["Down"] * 20, "Enter"), "p models"),
+                            (("p",), "Acme Max 5")):
+            term.keys(*keys)
             term.wait(taken)
         term.keys("Right")
         # the cell alone lit, on or off: before Right is taken the company's whole row is

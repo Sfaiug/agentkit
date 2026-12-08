@@ -61,7 +61,7 @@ class MoneyListsAPastPlan(unittest.TestCase):
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait("› 6 Astra")
-        self.term.keys(*["j"] * 30)
+        self.term.keys(*["j"] * 30, "k")
         self.term.wait(shows(r"› Money +€ euros"))
         self.term.keys("Enter")
 

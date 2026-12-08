@@ -1,4 +1,4 @@
-"""`r your runs` on `c` opens `config · your runs · <seat>` (or `· new seats`): `ak models`'s
+"""`Your runs` on `c` opens `config · your runs · <seat>` (or `· new seats`): `ak models`'s
 lines for that seat's team now, folded to the screen's width, asking no board, the highlighted
 first row kept on a page too short for them; `p` opens the company list and Esc goes back.
 Black-box: `AK_BIN` in a terminal over tests/test_key_models_own_tables.py's history, with a dead
@@ -43,11 +43,11 @@ class YourRunsScreen(unittest.TestCase):
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        return term, lines(term.wait("r your runs"))
+        return term, lines(term.wait("Your runs"))
 
-    def test_r_shows_the_team_line_and_the_three_tables_headings(self):
+    def test_your_runs_shows_the_team_line_and_the_three_tables_headings(self):
         term, _ = self.open_c()
-        term.keys("r")
+        term.keys(*["Down"] * 20, "Enter")
         shown = lines(term.wait(lambda s: "p models" in s and "REVIEWER" in s))
         self.assertTrue(shown[0].startswith(HEAD), shown[0])
         self.assertEqual((body_lines(shown), last_line(shown)), (AT_100, KEYS))
@@ -60,11 +60,11 @@ class YourRunsScreen(unittest.TestCase):
             part = lines(term.wait(want))
             self.assertTrue(part[0].startswith(HEAD), part[0])
             self.assertEqual((body_lines(part), last_line(part)), (AT_100[at:at + len(body_lines(part))], KEYS))
-        # Over a seat, a click on `r your runs` opens that seat's page and folds at 40 cells
+        # Over a seat, a click on `Your runs` opens that seat's page and folds at 40 cells
         Seat(self.home, "acme-fix", model="nova",
              record={"orchestrator": "nova", "workers": ["bolt"], "reviewers": ["crux"]})
         seat_term, c_shown = self.open_c(size=(40, 50), seat="acme-fix")
-        row, col = next((i + 1, l.index("r your runs") + 1) for i, l in enumerate(c_shown) if "r your runs" in l)
+        row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         seat_term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
         folded = lines(seat_term.wait(lambda s: "p models" in s and "week on its plan" in s))
         self.assertTrue(folded[0].startswith("agentkit · your runs · acme-fix"), folded[0])
@@ -79,10 +79,10 @@ class YourRunsScreen(unittest.TestCase):
                                    "bolt": {"harness": "codex", "model": "bolt-3"}},
                        orchestrator="mid", workers=["bolt"], reviewers=["bolt"])
         term, _ = self.open_c()
-        for key, want, head in (("r", "p models", HEAD),
-                                ("p", lambda s: "a add a company" in s and "Acme Mid 5" in s, f"{HEAD} · models"),
-                                ("Escape", "p models", HEAD), ("Escape", "r your runs", "agentkit · config")):
-            term.keys(key)
+        for keys, want, head in (((*["Down"] * 20, "Enter"), "p models", HEAD),
+                                 (("p",), lambda s: "a add a company" in s and "Acme Mid 5" in s, f"{HEAD} · models"),
+                                 (("Escape",), "p models", HEAD), (("Escape",), "Your runs", "agentkit · config")):
+            term.keys(*keys)
             self.assertTrue(lines(term.wait(want))[0].startswith(head))
 
 

@@ -125,7 +125,7 @@ class Screens(unittest.TestCase):
         ready = cls.rest(lambda text: "config · models" in text
                          and all(name in text for name in HARNESSES))
         screens["models away"] = cls.away("esc back", ready)
-        for back in ("r your runs", "esc leave"):        # onto `c`, then the ak screen
+        for back in ("Your runs", "esc leave"):        # onto `c`, then the ak screen
             term.keys("Escape")
             cls.rest(lambda text: back in text)
         term.keys("c", *["Down"] * (len(MODELS) + 1))       # past the models and `Models`
@@ -149,7 +149,7 @@ class Screens(unittest.TestCase):
             term.type(CLICK.format(*meter(shown, label)))
             screens[f"page clicked {label}"] = cls.rest(lambda text: f"› {label} " in text)
             cls.saved[label] = cls.config.read_bytes()
-        for back in ("r your runs", "esc leave"):        # onto `c`, then the ak screen
+        for back in ("Your runs", "esc leave"):        # onto `c`, then the ak screen
             term.keys("Escape")
             cls.rest(lambda text: back in text)
 
@@ -260,7 +260,7 @@ class NoNameHasAColour(Screens):
         self.assert_lit_alone(before, self.point(before, "Gemini"))
         # its usage pages with the rest: gone once the highlight is on the last row
         term.keys(*["Down"] * 30)
-        end = self.rest(lambda text: "› Money" in text)
+        end = self.rest(lambda text: "› Your runs" in text)
         self.assertFalse(any("% left" in plain(line) for line in end))
 
 

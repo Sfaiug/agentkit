@@ -1,4 +1,4 @@
-"""`c` shows `Money` last, the currency prices are in after its sign, `$ US dollars` with no
+"""`c` shows `Money` after `Limits`, the currency prices are in after its sign, `$ US dollars` with no
 `[money]` in config.toml, and Enter there opens `config · money`: `Currency`, Space on it switching
 to `€ euros` and back, each written to `[money] currency` at once.  Without UTF-8 the currency
 reads its ISO code for its sign: `USD US dollars`, `EUR euros`.  Under it `VAT`, `none` or
@@ -63,15 +63,15 @@ class ConfigMoney(unittest.TestCase):
         akconfig.write(self.home, {"fable": "claude", "astra": "codex"})
 
     def money(self, value, env=PLAIN, lit="›"):
-        """`c` in a terminal of its own, `env` added, the pointer walked onto its last row once
-        that is `Money` reading `value`; the screen."""
+        """`c` in a terminal of its own, `env` added, the pointer walked onto `Money` once
+        that reads `value`; the screen."""
         self.term = Terminal(self.home, size=(100, 40), env=env)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
         self.term.wait(f"{lit} Fable 5.1")
-        self.term.keys(*["j"] * 30)
+        self.term.keys(*["j"] * 30, "k")
         return self.term.wait(shows(rf"{lit} Money +{re.escape(value)}"))
 
     def currency(self):
@@ -91,12 +91,13 @@ class ConfigMoney(unittest.TestCase):
         self.money("$ US dollars")
         self.term.keys("Enter")
 
-    def test_c_shows_money_last_in_dollars_with_no_money_table(self):
+    def test_c_shows_money_after_limits_in_dollars_with_no_money_table(self):
         shown = lines(self.money("$ US dollars"))
         at = next(number for number, line in enumerate(shown) if line.startswith("› Money"))
         self.assertTrue(shown[at - 1].startswith("  Limits "), shown)
-        self.assertEqual(shown[at + 1], "", shown)          # the build under it: no row after
-        self.assertTrue(shown[at + 2].startswith("  Version "), shown)
+        self.assertEqual(shown[at + 1], "  Your runs", shown)
+        self.assertEqual(shown[at + 2], "", shown)          # the build under the last row
+        self.assertTrue(shown[at + 3].startswith("  Version "), shown)
         self.assertIsNone(self.currency())
 
     def test_space_on_currency_writes_euros_and_again_dollars(self):
