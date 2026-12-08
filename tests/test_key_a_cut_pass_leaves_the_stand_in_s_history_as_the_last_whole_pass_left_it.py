@@ -1,7 +1,7 @@
 """A pass cut once `history.db` waits in its transfer's folder and before `history.db-wal` has
-arrived leaves `history.db` on the stand-in intact with the last whole pass's rows and removes the
-transfer's folder once the pass ends; the next whole pass brings the home's rows, and a pass from a
-home that has left WAL mode removes `history.db-wal` here.  Black-box, through
+arrived leaves `history.db` on the stand-in intact (bytes and mode) with the last whole pass's rows
+and removes the transfer's folder once the pass ends; the next whole pass brings the home's rows,
+and a pass from a home that has left WAL mode removes `history.db-wal` here.  Black-box, through
 tests/fixtures/twohomes.py with the real rsync.
 """
 
@@ -62,16 +62,13 @@ class ACutPassLeavesTheStandInsHistory(unittest.TestCase):
             self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
             self.assertEqual(copy.execute("SELECT name FROM said").fetchall(), expected)
 
-    def test_a_cut_pass_keeps_the_last_whole_pass_and_the_next_brings_the_homes_rows(self):
+    def cut_pass(self):
         home, here = self.home, self.here
-        self.pass_ok()
-        self.db.executescript(
-            "INSERT INTO said VALUES ('fix-cli'); PRAGMA wal_checkpoint(TRUNCATE);"
-            "INSERT INTO said VALUES ('add-tests');")
         self.db.executemany("INSERT INTO pad VALUES (randomblob(8192))", [()] * 256)
         pid_file, ak = home.root / "sender.pid", here.path / ".agentkit"
         home.fake("rsync", HOLD % str(home.at / pid_file.name))
-        before_db = (here.path / DB).read_bytes()
+        db_file = here.path / DB
+        before_db, before_mode = db_file.read_bytes(), db_file.stat().st_mode
         before_dirs = {p.name for p in ak.iterdir() if p.is_dir()}
         proc, staged = here.spawn("standby", home.name), None
         while proc.poll() is None:
@@ -79,9 +76,8 @@ class ACutPassLeavesTheStandInsHistory(unittest.TestCase):
                 found = [p / "history.db" for p in ak.iterdir() if p.is_dir()
                          and p.name not in before_dirs and (p / "history.db").is_file()]
                 if found:
-                    staged = found[0]
-                    break
-                if (here.path / DB).read_bytes() != before_db:
+                    staged = found[0]; break
+                if db_file.read_bytes() != before_db or db_file.stat().st_mode != before_mode:
                     break
             time.sleep(0.01)
         if staged is not None:
@@ -92,18 +88,29 @@ class ACutPassLeavesTheStandInsHistory(unittest.TestCase):
         self.assertNotEqual(proc.wait(), 0)
         self.assertIsNotNone(staged, "history.db did not wait in a transfer folder")
         self.assertEqual({p.name for p in ak.iterdir() if p.is_dir()}, before_dirs)
-        self.check_db(BEFORE)
-        (home.bin / "rsync").unlink()
+        self.assertEqual(db_file.stat().st_mode, before_mode)
+
+    def test_a_cut_pass_keeps_the_last_whole_pass_and_the_next_brings_the_homes_rows(self):
         self.pass_ok()
-        self.check_db(AFTER)
+        self.db.executescript("INSERT INTO said VALUES ('fix-cli'); PRAGMA wal_checkpoint(TRUNCATE);"
+                              "INSERT INTO said VALUES ('add-tests');")
+        self.cut_pass(); self.check_db(BEFORE)
+        (self.home.bin / "rsync").unlink(); self.pass_ok(); self.check_db(AFTER)
+
+    def test_a_cut_pass_keeps_an_unchanged_databases_mode_writable(self):
+        self.pass_ok()
+        (self.home.path / DB).chmod(0o444)
+        self.db.execute("INSERT INTO said VALUES ('fix-cli')")
+        self.cut_pass(); self.check_db(BEFORE)
+        with contextlib.closing(sqlite3.connect(self.here.path / DB)) as copy:
+            copy.execute("INSERT INTO said VALUES ('page')")
 
     def test_a_pass_from_a_home_that_left_wal_mode_removes_the_wal(self):
         self.pass_ok()
         self.assertTrue((self.here.path / WAL).exists())
         self.assertEqual(self.db.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
         self.pass_ok()
-        self.assertFalse((self.here.path / WAL).exists())
-        self.check_db(BEFORE)
+        self.assertFalse((self.here.path / WAL).exists()); self.check_db(BEFORE)
 
 
 if __name__ == "__main__":

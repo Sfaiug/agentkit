@@ -399,13 +399,14 @@ def _copy(alias, home, copied):
             return why
     # history.db and its WAL cross last, held until the transfer's end and deleted only after: a
     # pass cut between the two landing leaves the new database beside the old WAL, which SQLite
-    # replays over it when `_page` or a takeover opens it, corrupting the database.
-    # The holding folder's bare name is drawn for this transfer so it collides with no folder, file
-    # or link already here, and rsync makes it beside each file with the rights it already takes.
+    # replays over it when `_page` or a takeover opens it, corrupting the database.  `--ignore-times`
+    # holds metadata-only changes (such as mode) there too rather than applying them in place; the
+    # drawn bare name avoids colliding with anything here, and rsync makes it beside each file.
     held = f".standby-{secrets.token_hex(16)}"
     try:
-        return _rsync([*base, "--delay-updates", "--delete-after", f"--partial-dir={held}",
-                       *rules, *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
+        return _rsync([*base, "--delay-updates", "--delete-after", "--ignore-times",
+                       f"--partial-dir={held}", *rules, *(f"--filter=+ /{name}" for name in pair),
+                       "--filter=- /*",
                        "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
                        f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)
     finally:
