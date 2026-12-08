@@ -3866,10 +3866,13 @@ def _your_runs(cfg, session, selected, held):
         if act == "space":
             role, row = here[0], mine[here[0]][here[1]]
             one = (row["name"], row["effort"])
-            marked = own.flip(marked, role, row)
-            mine, rows = team({role: [one]})
-            here = (role, next(number for number, other in enumerate(mine[role])
-                               if (other["name"], other["effort"]) == one))
+            after = own.flip(marked, role, row)
+            if after != marked:
+                blink(held_cells(places, here))
+                marked = after
+                mine, rows = team({role: [one]})
+                here = (role, next(number for number, other in enumerate(mine[role])
+                                   if (other["name"], other["effort"]) == one))
 
 
 @terminal.clicks_its_own
