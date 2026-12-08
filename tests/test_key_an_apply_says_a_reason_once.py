@@ -92,7 +92,7 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
         self.term.wait("c config")
         self.term.keys("c")
         before = self.term.wait(lambda screen: key_line(screen) == KEYS)
-        self.term.keys("a")
+        self.term.keys("a", "Enter")
         self.term.wait(lambda screen: "  × Apply" in lines(screen))
         self.term.keys("Down", "Enter")
         return self.term.wait(lambda screen: key_line(screen) == KEYS

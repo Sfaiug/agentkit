@@ -6,7 +6,7 @@ before the one at rest; a key that changes nothing read half way is answered at 
 read at rest, a resize or a way back from the screen it opened draws it only at rest: the
 resize whichever of the program's threads the system hands its SIGWINCH to.  A mark
 turned on or off on the company list, once its cell's blink is past
-(tests/test_key_a_press_on_your_runs_blinks_what_it_changed.py), is written half way before it
+(tests/test_key_models_company_list.py), is written half way before it
 is on or off: a dim `■` in the open one's ink, the owner's font rule's for the task's `▣`
 (tests/test_key_motion_every_font_carries.py).  The owner (10 Nov 2026): "make it animation
 consistent. [...] We want ak to feel like one app."

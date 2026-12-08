@@ -814,13 +814,21 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
     Where its harness took the line as its first prompt (`orch.takes_line`, or `launched`
     when given) the mark only waits for that prompt; elsewhere the tick types it once the
     screen has read at its prompt with an empty composer for half a second (`INBOX_WARMUP`
-    at most).  With `tick`, ask for the seat and start a tick where the tick must type it.
+    at most from when this mark was written, `back`).  With `tick`, ask for the seat and start
+    a tick where the tick must type it.
     """
     took = orch.takes_line(harness) if launched is None else bool(launched)
     name = config.resolve_session(name)
-    seat_write(name, midturn={"boot": boot or boot_id(), "at": at, "name": name, "line": line,
-                              **({"launched": True} if took else {}),
-                              **({"account": True} if account else {})})
+    # Sample `back` under `seat_lock` so time spent waiting on the lock does not eat the wait.
+    try:
+        with seat_lock(name):
+            _seat_put(name, seat_read(name), {"midturn": {
+                "boot": boot or boot_id(), "at": at, "back": time.time(), "name": name,
+                "line": line, **({"launched": True} if took else {}),
+                **({"account": True} if account else {})}})
+    except (OSError, config.Error) as exc:
+        if not terminal_mod.taken():
+            print(f"WARN could not record what {name} is doing: {exc}", file=sys.stderr)
     if tick and not took:
         # Without starting a tick, a seat reopened or restarted on a harness that takes no
         # first prompt waits up to three minutes for cron's tick.  Measured 7 Dec 2026 on
@@ -936,7 +944,18 @@ def continue_turns(cfg, log, accounts=False, names=None):
                     _TICK_TRIED is not None and _TICK_TRIED.add(mark_key(updated))
                     continue
         elif session and not session.get("exited"):
-            wait = at + INBOX_WARMUP - time.time()
+            # Count the wait from `back` (when the relaunch was back and marked), not `at` before
+            # it: a slow relaunch otherwise leaves nothing of INBOX_WARMUP for the prompt to draw.
+            # Measured 8 Dec 2026 on installed ak 0040a9dfb with a real 2.4.6 harness in a sealed
+            # box, a seat on an added subscription restarted on another model mid-turn (4 runs):
+            # the login check ran 5.7 to 8.0 s before the relaunch (6.5 to 9.5 s after Restart),
+            # the tick began within 0.3 s and its wait ended at 10.0 to 10.2 s before the prompt
+            # drew at 10.9, 13.9 and 13.4 s in three runs; counted from `back`, the tick typed in
+            # 4 of 4 runs, 0.3 to 0.6 s after the prompt drew, with 4.7 to 6.1 s left.  The owner,
+            # 19 Nov 2026: "This should happen as fast as possible."; 26 Nov 2026: "All should work
+            # the same way with ak."
+            back = _stamp(mark.get("back"))
+            wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
             if wait > 0:
                 _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
             harness, found = look_at(session, cfg=cfg)
@@ -945,22 +964,25 @@ def continue_turns(cfg, log, accounts=False, names=None):
             flight, began = _turn_in_flight(harness, found) if harness else (False, None)
             if not (flight and isinstance(began, (int, float)) and began > at):
                 tries = (mark.get("tries") or 0) + 1
-                quiet = []     # the re-ask's screen, read before its text goes in
+                quiet, replaced = [], []     # screen and superseded mark, read once before typing
 
                 def taken(held):
                     return held != mark.get("name") or prompted_since(held, at)
 
                 def stale(held):
-                    if line.startswith(ASKED_LINE) and not quiet:
+                    if not replaced:
+                        replaced.append(back is not None and time.time() > at + INBOX_WARMUP
+                                        and seat_read(held).get("midturn") != mark)
+                    if not replaced[0] and line.startswith(ASKED_LINE) and not quiet:
                         quiet.append(quiet_prompt(session, held, cfg))
-                    return quiet == [False] or taken(held)
+                    return replaced[0] or quiet == [False] or taken(held)
                 sent = type_into(session, line, log, stale, asked=True)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")
                 elif taken(config.resolve_session(name)):
                     log(f"{name} was prompted or renamed since it came back: no line")
-                elif sent is None or quiet == [False]:
+                elif sent is None or quiet == [False] or replaced == [True]:
                     continue
                 elif tries < MIDTURN_TRIES:
                     replace_midturn(name, mark, updated := {**mark, "tries": tries})
@@ -6124,15 +6146,27 @@ def _last_user_prompt(name):
     return last if isinstance(last, str) and last.strip() else None
 
 
-def _resend_refused_prompt(session, name, harness, cfg, log):
-    """Give a refused prompt its locked Enter when it stands alone in the seat's composer."""
+def _holds_refused_prompt(session, name, harness, cfg, *, pane=None, prompt=None):
+    """The `(pinned session, prompt)` when `session`'s pinned pane holds nothing unread and
+    `composer_holds(..., exact=True)` reads its composer as `_last_user_prompt(name)` (and
+    `prompt`, when given), else None."""
     session = pinned(session)
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
+        return None
+    current = _last_user_prompt(name)
+    if (not current or prompt is not None and current != prompt or pane_unread(session)
+            or composer_holds(name, session, current, cfg, exact=True, harness=harness,
+                              pane=pane) != "line"):
+        return None
+    return session, current
+
+
+def _resend_refused_prompt(session, name, harness, cfg, log):
+    """Give a refused prompt its locked Enter when it stands alone in the seat's composer."""
+    held = _holds_refused_prompt(session, name, harness, cfg)
+    if not held:
         return False
-    prompt = _last_user_prompt(name)
-    if (not prompt or pane_unread(session)
-            or composer_holds(name, session, prompt, cfg, exact=True, harness=harness) != "line"):
-        return False
+    session, prompt = held
     return bool(type_checked(session, prompt, log, harness, pending=True,
                              guard=lambda: notify.session_lock(name),
                              veto=lambda held: _last_user_prompt(held) != prompt
@@ -6472,8 +6506,23 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         continuing = bool((waiting or {}).get("continue") or refusal
                           or flight and not own_turn and (not waiting or began is not None)
                           or limit_ended(harness, name))
+        # A `restores_prompt` harness puts a refused prompt back into its field.  Measured
+        # 3 Dec 2026 (real 2.4.3 harness in a sealed box, two logins, the first refusing
+        # for its free limit): the prompt was back 0.2 s after the refusal, and the seat
+        # stood on the spent login for the 90 s watched.  Two attempts on 7 Dec 2026 failed
+        # three reviews each after adding field readings of their own, so this asks the
+        # same `_holds_refused_prompt` question `_resend_refused_prompt` asks, and checks
+        # it again at the move's last look.  The owner, 19 Nov 2026: "Obvisouly the account
+        # should switch if another has usage remaining. This should happen as fast as
+        # possible."; 5 Nov 2026: "the text in the input field should never be deleted";
+        # 7 Dec 2026: "Build the switch" and "Build: spacing-only edits may be lost".
+        restored = None
         if (target is not None and (owned or continuing)
-                and (draft := composer_draft(harness, pane)) != ""):
+                and (draft := composer_draft(harness, pane)) != ""
+                and not (restores_prompt(harness) and target != current and owned and refusal
+                         and (until is None or until > now)
+                         and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
+                                                                pane=pane)))):
             if (waiting and target == current and continuing and draft
                     and restores_prompt(harness)
                     and _resend_refused_prompt(current_seat, name, harness, cfg, log)):
@@ -6510,16 +6559,27 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             seat_write(name, usage_refusal=observed)
         wait = {"since": waiting["since"] if waiting else now, "continue": continuing}
         if target is not None:
+            kept = False
             try:
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too
-                    _resume_on(cfg, name, log, target, continuing, lambda at: (
-                        not current_seat.get("pane") or at == current_seat["pane"]
-                    ) and field_empty(harness, pane_text(dict(current_seat, pane=at))))
+                    def still(at):
+                        nonlocal kept
+                        bound = restored[0]["pane"] if restored else current_seat.get("pane")
+                        target_seat = dict(current_seat, pane=at)
+                        ok = ((not bound or at == bound)
+                              and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
+                                                              prompt=restored[1]))
+                                   if restored else field_empty(harness, pane_text(target_seat))))
+                        kept = not ok
+                        return ok
+                    _resume_on(cfg, name, log, target, continuing, still)
                 elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
             except (config.Error, OSError) as exc:
+                if kept and restored:
+                    return True
                 reason = f"{provider} account reopen failed: {exc}"
                 if not waiting or waiting["reason"] != reason:
                     log(f"WARN {name}: {reason}")

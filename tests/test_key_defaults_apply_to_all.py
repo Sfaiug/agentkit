@@ -2,13 +2,13 @@
 
 The owner (24 Oct 2026) wants the defaults `c` sets for new seats applied to every live session
 on request, and (20 Oct 2026) "when the user updates the effort or the model in an active
-session, the session should update with that from now on".  `a` asks on a card how many open
-seats it changes and which restart, each one not running [defaults]'s orchestrator at its
-entry's effort that its running harness cannot move to in place: Esc, and its page's, leaves
-every record as it was; `Apply` gives each seat [defaults]'s executors and reviewers and the
-entries' efforts for those models in its record, restarts each one the card named on
-[defaults]'s orchestrator at that effort and types that move into each other one it moves,
-config.toml as it was.
+session, the session should update with that from now on".  Enter on `a`'s page asks on a card
+how many open seats it changes and which restart, each one not running [defaults]'s
+orchestrator at its entry's effort that its running harness cannot move to in place: Esc, and
+its page's, leaves every record as it was; `Apply` gives each seat [defaults]'s executors and
+reviewers and the entries' efforts for those models in its record, restarts each one the card
+named on [defaults]'s orchestrator at that effort and types that move into each other one it
+moves, config.toml as it was.
 A seat gone from tmux takes them too, and each seat's bar names them at once (the owner, 29 Oct 2026:
 "it should reflect what runs from now on, and not what is still running").
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
@@ -82,7 +82,7 @@ class DefaultsApplyToAll(unittest.TestCase):
                               .read_text())) for name in SEATS)}
 
     def asked(self):
-        self.term.keys("a")
+        self.term.keys("a", "Enter")
         return self.term.wait(lambda screen: {
             "  Give new seats' models and efforts to 4 sessions?",
             "  acme-other restarts on Fable 5.1 at xhigh.", "› ✓ Keep", "  × Apply"}

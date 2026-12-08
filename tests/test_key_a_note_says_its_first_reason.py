@@ -73,7 +73,7 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         before = term.wait(lambda screen: key_line(screen) == KEYS)
-        term.keys("a")
+        term.keys("a", "Enter")
         term.wait(lambda screen: "  × Apply" in lines(screen))
         term.keys("Down", "Enter")
         after = term.wait(lambda screen: key_line(screen) == KEYS
