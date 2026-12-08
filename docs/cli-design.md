@@ -6,9 +6,8 @@ code and tests.
 
 ## Frame
 
-Every screen shares one frame, a notice's (`note`) too. The header is one line: `agentkit`,
-the screen's name and the job it waits on left, the clock right. Under it: one `border` rule,
-the rows, one blank line, the key line last. On main and `c`, usage sits
+Every screen shares one frame, `note` too. Header: `agentkit`, screen name and job left,
+clock right. Under it: `border` rule, rows, blank line, key line. On main and `c`, usage sits
 under the header. The rule is ak's one progress indicator: a counted job fills it; the rainbow
 glides along it while a screen waits. Ctrl-b m's popup's border
 is rounded. Helpers:
@@ -77,9 +76,9 @@ Every screen reads one key at a time, no Enter.
 - **Esc:** goes back; on the main screen it leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** a digit opens that seat.
-- **Pointer:** a click does what the key does. The pointer lights what a click acts on,
-  never a second highlight. A page whose body is the lit row's keeps a row lit when the
-  pointer leaves its rows. A meter opens its subscription.
+- **Pointer:** clicks do what keys do. The pointer lights what a click acts on, never a
+  second highlight; a page whose body is the lit row's keeps one lit off its rows. A meter
+  opens its subscription.
 
 A key that does nothing says nothing. Every key is answered within 100 ms.
 From a pipe or file the menu reads a key, then Enter. Helpers:

@@ -135,12 +135,11 @@ class ArrowSteps(unittest.TestCase):
                 self.pointed(term, name, steps[1])
                 if steps[-1] is ...:
                     continue                    # no top: the walk up passes its last number
-                # → past the top moves nothing: ← takes the one under it.  The top is waited for
-                # before ←, as the climb shows that one too: a wait met there would leave keys
-                # unread, saving config.toml over the next subtest's.
-                term.keys(*["Right"] * len(steps))
-                self.pointed(term, name, steps[-1], up=False)
-                term.keys("Left")
+                # One step at a time: a save past motion.WAIT draws a wait and drops queued keys.
+                for step in steps[2:]:
+                    term.keys("Right")
+                    self.pointed(term, name, step, up=step != steps[-1])
+                term.keys("Right", "Left")      # → at the top moves nothing: ← takes the one under
                 self.pointed(term, name, steps[-2])
 
     def test_past_the_most_digits_written_in_decimal_the_count_goes_on(self):
