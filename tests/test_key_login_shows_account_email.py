@@ -141,6 +141,7 @@ class LoginShowsAccountEmail(unittest.TestCase):
             ("missing", {"ends": now + 86400, "checked_at": now}),
             ("escape", {"email": "\x1b[31mowner@acme.test", "ends": now + 86400, "checked_at": now}),
             ("newline", {"email": "owner@acme.test\ninjected", "ends": now + 86400, "checked_at": now}),
+            ("trailing-newline", {"email": "owner@acme.test\n", "ends": now + 86400, "checked_at": now}),
             ("tab", {"email": "owner\t@acme.test", "ends": now + 86400, "checked_at": now}),
         ]
         for label, entry in cases:
