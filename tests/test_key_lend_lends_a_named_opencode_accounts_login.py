@@ -24,7 +24,9 @@ if pos[:2] == ["api", "config.get"]: print(os.environ.get("FAKE_CONFIG_DOCS", "[
 elif pos[:2] == ["auth", "export"]:
     try: print(json.dumps(json.loads(db.read_text(encoding="utf-8"))))
     except (FileNotFoundError, ValueError): print("[]")
+    if os.environ.get("FAKE_EXPORT_RC"): sys.exit(int(os.environ["FAKE_EXPORT_RC"]))
 elif pos[:2] == ["auth", "import"]:
+    if any(k in os.environ for k in ("creds", "copy", "dst_data")): sys.stderr.write("leaked env\\n"); sys.exit(4)
     if os.environ.get("FAKE_IMPORT_LOG"): Path(os.environ["FAKE_IMPORT_LOG"]).write_text(str(db), encoding="utf-8")
     if os.environ.get("FAKE_IMPORT_RC"): sys.exit(int(os.environ["FAKE_IMPORT_RC"]))
     rows = json.loads(sys.stdin.read())
@@ -71,7 +73,7 @@ class LendNamedOpencodeAccount(unittest.TestCase):
         for name, cwd in ((self.home.root / "lent-abs", None), ("lent-rel", self.home.root)):
             lent = self.home.root / name
             with self.subTest(dest=name):
-                done = self.lend(name, "own", cwd=cwd)
+                done = self.lend(name, "own", cwd=cwd, extra={"creds": "caller", "copy": "caller", "dst_data": "caller"})
                 self.assertEqual((done.code, done.out, done.err), (0, "", ""))
                 lent_db = lent / ".local/share/opencode/opencode-second.db"
                 self.assertEqual(json.loads(lent_db.read_text(encoding="utf-8")), [acme_row])
@@ -81,6 +83,14 @@ class LendNamedOpencodeAccount(unittest.TestCase):
                 self.assertNotIn("apiKey", json.dumps(cfg))
                 self.assertEqual(cfg["provider"]["acme"]["options"], {"baseURL": "https://acme.test"})
                 self.assertEqual(cfg["providers"]["beta"]["settings"], {"baseURL": "https://beta.test"})
+        dash_cfg = self.home.root / "-cfg"; dash_cfg.mkdir()
+        (dash_cfg / "opencode.json").write_text(json.dumps({"provider": {"acme": {"options": {"apiKey": "dash-key", "baseURL": "https://dash.test"}}}}), encoding="utf-8")
+        self_doc = json.dumps([{"type": "document", "path": "-cfg/opencode.json", "info": {"provider": {"acme": {"options": {"apiKey": "dash-key"}}}}}])
+        dash_lent = self.home.root / "lent-dash"
+        done = self.lend(dash_lent, "own", cwd=self.home.root, extra={"OPENCODE_CONFIG_DIR": "-cfg", "FAKE_CONFIG_DOCS": self_doc})
+        self.assertEqual((done.code, done.out, done.err), (0, "", ""))
+        self.assertEqual(json.loads((dash_lent / ".config/opencode/opencode.json").read_text(encoding="utf-8")), {"provider": {"acme": {"options": {"baseURL": "https://dash.test"}}}})
+        self.assertEqual(json.loads((dash_lent / ".local/share/opencode/opencode-second.db").read_text(encoding="utf-8")), [acme_row])
 
     def test_missing_provider_key_and_other_config_doc_exit_1_writing_nothing(self):
         self.write_db("opencode-second.db", [
@@ -88,7 +98,8 @@ class LendNamedOpencodeAccount(unittest.TestCase):
         other_doc = json.dumps([{"type": "document", "path": "/etc/other.json",
                                  "info": {"provider": {"acme": {"options": {"apiKey": "x"}}}}}])
         for idx, (provider, extra) in enumerate((("gamma", None), ("acme gamma", None),
-                                                 ("oauthco", None), ("acme", {"FAKE_CONFIG_DOCS": other_doc}))):
+                                                 ("oauthco", None), ("acme", {"FAKE_CONFIG_DOCS": other_doc}),
+                                                 ("acme", {"FAKE_EXPORT_RC": "1"}))):
             lent = self.home.root / f"miss-{idx}"
             done = self.lend(lent, "own", provider=provider, extra=extra)
             self.assertEqual((done.code, done.out, lent.exists()), (1, "", False), (provider, done.err))
@@ -116,6 +127,10 @@ class LendNamedOpencodeAccount(unittest.TestCase):
         for idx, extra in enumerate(({"FAKE_IMPORT_RC": "1"}, {"FAKE_IMPORT_SKIP_WRITE": "1"})):
             done = self.lend(self.home.root / f"fail-{idx}", "own", extra=extra)
             self.assertEqual((done.code, done.out), (2, ""), done.err)
+        usual_cwd = self.home.root / "usual-empty"; usual_cwd.mkdir()
+        self.write_db("opencode.db", [cred("acme", "usual-acme")])
+        done = self.home.run("/bin/bash", ADAPTER, "lend", "", env={"AGENTKIT_PROVIDER": "acme"}, cwd=usual_cwd)
+        self.assertEqual((done.code, done.out, (usual_cwd / ".config/opencode/opencode.json").is_file()), (0, "", True), done.err)
 
     def test_ak_lend_subscriptions_names_the_lent_opencode_account(self):
         acme_row = cred("acme", "second-acme")

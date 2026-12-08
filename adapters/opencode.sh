@@ -883,7 +883,7 @@ lend)
   # a provider, the copy could log in as another login than OpenCode does, so none is lent, nor
   # where OpenCode answers no one list of them.  A document with no path bash can hold (a remote
   # one, one with a NUL) is never the config.  Keys never leave jq and these pipes.
-  [ $# -ge 1 ] && [ -n "$1" ] || { echo "opencode.sh lend needs <home>" >&2; exit 2; }
+  [ $# -ge 1 ] || { echo "opencode.sh lend needs <home>" >&2; exit 2; }
   command -v jq >/dev/null || { echo "opencode.sh lend: jq is required" >&2; exit 2; }
   home=$1 cfg=$CFG; [ -r "$cfg" ] || cfg=/dev/null
   if [ -n "$ACCOUNT" ]; then
@@ -897,9 +897,11 @@ lend)
     # on 7 and 8 Dec 2026 resolving `<home>` and staging, publishing and rolling back itself;
     # `ak lend` already lends into a folder of its own and removes it on failure, so this
     # resolves nothing, stages nothing and rolls nothing back.  Config goes through `tools/lend.py`
-    # first so it refuses the caller's own HOME before `auth import` runs.
+    # first so it refuses the caller's own HOME before `auth import` runs.  Keys are never in an
+    # argv or a file ak writes; between one export (checked before writing) and import they stay in
+    # an unexported shell variable, as the usual login's `lend` holds them.
     case "$home" in /*) ;; *) home="$PWD/$home" ;; esac
-    dst_data="$home/.local/share"
+    unset dst_data; dst_data="$home/.local/share"
     plain_path "$dst_data" || { echo "opencode: lend target $home refused; its data folder must be a plain absolute path (no . or .. components, printable ASCII only)" >&2; exit 2; }
     [ ! -e "$dst_data/opencode" ] && [ ! -L "$dst_data/opencode" ] || { echo "opencode: $dst_data/opencode already exists; lend into a HOME holding no login" >&2; exit 2; }
   fi
@@ -915,6 +917,7 @@ lend)
     echo "opencode: $doc names a provider OpenCode merges over $CFG; no login lent" >&2; exit 1
   done
   if [ -n "$ACCOUNT" ]; then
+    unset creds copy
     set -f; set -- $PROVIDERS; set +f
     creds=$(program opencode && opencode auth export --standalone 2>/dev/null | jq -ces --args '
         if length == 1 and (.[0] | type == "array") and all(.[0][]; type == "object") then .[0] else error end
@@ -926,7 +929,7 @@ lend)
             if $ARGS.positional == [] then length > 0 else all($ARGS.positional[]; IN($have[])) end))' -- "$@" 2>/dev/null) || {
       echo "opencode: no active key${PROVIDERS:+ for $PROVIDERS} in $OPENCODE_DB to lend" >&2; exit 1; }
     copy=$(jq -sc 'if length == 0 then {} elif length == 1 and (.[0] | type == "object") then .[0] else error end
-        | del((.provider, .providers) | objects | .[] | objects | (.options, .settings) | objects | .apiKey)' "$cfg" 2>/dev/null) || {
+        | del((.provider, .providers) | objects | .[] | objects | (.options, .settings) | objects | .apiKey)' 2>/dev/null <"$cfg") || {
       echo "opencode: $CFG cannot be read as JSON" >&2; exit 1; }
     printf '{"ends": null, "login": %s}' "$copy" | python3 \
       "$(dirname -- "${BASH_SOURCE[0]}")/../tools/lend.py" "$home" .config/opencode/opencode.json || exit $?
