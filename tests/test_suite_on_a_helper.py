@@ -1,4 +1,5 @@
-"""A suite the helper has room for runs there and takes no turn here, until something comes back.
+"""A suite the helper has room for, while this host has no turn free, runs there and takes no turn
+here, until something comes back.
 Offline: fake ssh, gate turns and piece exits, with a barrier proving each place's first piece
 starts together.
 """
@@ -50,7 +51,9 @@ class SuiteOnAHelper(unittest.TestCase):
         fixture.SuiteHelper.setUp(self)
         self.pace = 0
 
-    def turn(self, *_args, **_kw):
+    def turn(self, *_args, wait=True, **_kw):
+        if not wait:    # none is free at once
+            return None
         self.turns.append(True)
         hold = Turn(2)
         self.holds.append(hold)

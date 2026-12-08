@@ -131,10 +131,12 @@ class SuiteHelper(unittest.TestCase):
         self.addCleanup(lambda: [thread.join() for thread in threading.enumerate()
                                  if thread.name == gate.ASKING])
 
-    def turn(self, *args, **_kw):
-        # A turn here comes after longer than the suite's ceiling, which no wait is charged to.
-        self.turns.append(args)
-        self.waited += 60
+    def turn(self, *args, wait=True, **_kw):
+        # None is free at once, and one waited for comes after longer than the suite's ceiling,
+        # which no wait is charged to.
+        if wait:
+            self.turns.append(args)
+            self.waited += 60
 
     def check(self, codes, suite=SUITE, **kwargs):
         for path in [*self.fake.glob("code-*"), self.fake / "calls"]:
