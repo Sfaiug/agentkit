@@ -89,10 +89,11 @@ email() {
 # 0 when a turn can authenticate, 1 when it cannot, 2 when the question cannot be answered for
 # want of jq.  GEMINI_API_KEY is agy's other sign-in; otherwise a refresh token is the login.
 logged_in() {
-  [ -n "${GEMINI_API_KEY:-}" ] && return 0
-  [ -r "$TOKEN" ] || return 1
+  local f=${1:-$TOKEN}
+  [ $# -eq 0 ] && [ -n "${GEMINI_API_KEY:-}" ] && return 0
+  [ -r "$f" ] || return 1
   command -v jq >/dev/null || return 2
-  jq -e '.token.refresh_token | strings | test("[^[:space:]]")' "$TOKEN" >/dev/null 2>&1
+  jq -e '.token.refresh_token | strings | test("[^[:space:]]")' "$f" >/dev/null 2>&1
 }
 
 # 0 when agy may keep the usual login in a desktop keyring too: a Mac's always; elsewhere a
@@ -317,6 +318,53 @@ install)
   curl -fsSL https://antigravity.google/cli/install.sh | bash ;;
 login)
   program agy || { echo "antigravity.sh login: agy is not installed" >&2; exit 2; }
+  if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
+    stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
+    verify_login() {
+      local mode
+      mode=$(python3 -IB -c 'import os, pathlib, sys
+sys.path.insert(0, os.path.dirname(sys.argv[1])); import stage_login as s
+try: d = s.load_json(pathlib.Path(sys.argv[2]).read_bytes())
+except (OSError, UnicodeDecodeError, ValueError): sys.exit(1)
+rt = s.follow(d, "token.refresh_token")
+if not isinstance(rt, str) or not rt.strip(): sys.exit(1)
+print("json" if "id_token_email" in d else "jwt")' "$stage_py" "$1") || {
+        echo "agy: cannot verify login email" >&2; return 1; }
+      if [ "$mode" = json ]; then python3 -I "$stage_py" check-json agy "$1" id_token_email
+      else python3 -I "$stage_py" check-jwt agy "$1" id_token email; fi
+    }
+    if ! { [ "${1:-}" = again ] && [ -n "$ACCOUNT" ]; } && logged_in; then
+      verify_login "$TOKEN" || exit 1
+      echo "agy: already logged in"; exit 0
+    fi
+    [ -t 0 ] || { echo "agy: not logged in; run \`$SIGNIN\` in a terminal, open the URL it prints and paste the code back" >&2; exit 1; }
+    mkdir -p -- "$HOME/.gemini" || exit 1
+    pid=""
+    cleanup() {
+      trap '' INT TERM HUP
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null; local n=0
+        while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.05; n=$((n + 1)); done
+        kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+      fi
+      rm -rf -- "$stage"
+    }
+    stage=$(mktemp -d "$HOME/.gemini/antigravity-cli-stage.XXXXXX") || exit 1
+    trap cleanup EXIT
+    chmod 700 "$stage" || exit 1
+    echo "agy: choose Google OAuth, open the URL and paste the code back"
+    stage_token="$stage/antigravity-oauth-token"
+    DBUS_SESSION_BUS_ADDRESS=disabled: agy --app_data_dir="$(basename -- "$stage")" <&0 & pid=$!
+    while kill -0 "$pid" 2>/dev/null && ! logged_in "$stage_token"; do sleep 0.1; done
+    stopped=0
+    if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null && stopped=1; fi
+    wait "$pid"; rc=$?; pid=""
+    [ "$stopped" -eq 1 ] || [ "$rc" -eq 0 ] || exit "$rc"
+    verify_login "$stage_token" || exit 1
+    python3 -I "$stage_py" commit "$stage_token" "$TOKEN"
+    exit $?
+  fi
   # `again` sets a named account's token aside, so agy opens on its sign-in, and puts it back
   # however this ends without a new one.  The usual login has no `again`: agy would restore it
   # from the desktop keyring, which only its own /logout clears.

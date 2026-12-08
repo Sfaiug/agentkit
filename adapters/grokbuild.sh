@@ -355,6 +355,24 @@ install)
   curl -fsSL https://x.ai/cli/install.sh | bash ;;
 login)
   program grok || { echo "grokbuild.sh login: grok is not installed" >&2; exit 2; }
+  if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
+    stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
+    if [ "${1:-}" != again ] && grep -q '[^[:space:]]' "$AUTH" 2>/dev/null; then
+      python3 -I "$stage_py" check-entry grok "$AUTH" email || exit 1
+      echo "grok: already logged in"; exit 0
+    fi
+    [ -t 0 ] || { echo "grok: not logged in; run \`grok login\` in a terminal" >&2; exit 1; }
+    td=${TMPDIR:-/tmp}
+    stage=$(mktemp -d "${td%/}/grok-login.XXXXXX") || exit 1
+    trap 'rm -rf -- "$stage"' EXIT
+    chmod 700 "$stage" || exit 1
+    GROK_HOME="$stage" grok login || exit $?
+    [ -s "$stage/auth.json" ] || exit 1
+    python3 -I "$stage_py" check-entry grok "$stage/auth.json" email || exit 1
+    share || exit 2
+    python3 -I "$stage_py" commit "$stage/auth.json" "$AUTH"
+    exit $?
+  fi
   if [ "${1:-}" != again ] && grep -q '[^[:space:]]' "$AUTH" 2>/dev/null; then echo "grok: already logged in"; exit 0; fi
   [ -t 0 ] || { echo "grok: not logged in; run \`grok login\` in a terminal" >&2; exit 1; }
   share || exit 2

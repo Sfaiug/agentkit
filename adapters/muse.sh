@@ -390,6 +390,24 @@ install)
   curl -fsSL https://dev.meta.ai/install.sh | bash ;;
 login)
   program muse || { echo "muse.sh login: muse is not installed" >&2; exit 2; }
+  if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
+    stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
+    if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then
+      python3 -I "$stage_py" check-json muse "$AUTH" providers.meta.user_email || exit 1
+      echo "muse: already logged in"; exit 0
+    fi
+    [ -t 0 ] || { echo "muse: not logged in; run \`$LOGIN\` in a terminal" >&2; exit 1; }
+    td=${TMPDIR:-/tmp}
+    stage=$(mktemp -d "${td%/}/muse-login.XXXXXX") || exit 1
+    trap 'rm -rf -- "$stage"' EXIT
+    chmod 700 "$stage" || exit 1
+    XDG_CONFIG_HOME="$stage" MUSE_NO_AUTO_UPDATE=1 muse login || exit $?
+    [ -s "$stage/muse/auth.json" ] || exit 1
+    python3 -I "$stage_py" check-json muse "$stage/muse/auth.json" providers.meta.user_email || exit 1
+    home || exit 2
+    python3 -I "$stage_py" commit "$stage/muse/auth.json" "$AUTH"
+    exit $?
+  fi
   if [ "${1:-}" != again ] && [ -s "$AUTH" ]; then echo "muse: already logged in"; exit 0; fi
   [ -t 0 ] || { echo "muse: not logged in; run \`$LOGIN\` in a terminal" >&2; exit 1; }
   home || exit 2
