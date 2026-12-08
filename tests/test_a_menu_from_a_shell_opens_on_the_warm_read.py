@@ -95,7 +95,7 @@ class ShellWarmRead(Sandbox):
                 # as `warm._start` starts it: unmarked
                 os.environ.pop(warm.MARK, None)
                 os.environ.pop(warm.TMUX_OWNER, None)
-                with patch.object(menu, "rows", lambda _cfg: (READ[0], [], READ[1])), \
+                with patch.object(menu, "rows", lambda _cfg, **_kw: (READ[0], [], READ[1])), \
                         patch.object(menu, "STIR", 0.01), \
                         patch.object(menu, "CODE", made), \
                         patch.object(warm, "WAIT", None), \

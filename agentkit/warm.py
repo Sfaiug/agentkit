@@ -3,7 +3,7 @@
 A cold `ak attach --overlay` starts Python, imports the menu and reads every seat, run and plan
 before it draws: a second or more on a busy host.  `serve` is up with the imports done, one per
 HOME and checkout, and beside it a reader keeps the last read of the seats (`menu.rows`), read
-again when what a read reads changes (`menu.Live.recorded`), its reads spending at most DUTY of
+again within POLL of what a read reads changing (`live_sync.ChangeTracker`), at most DUTY of
 one core.  The popup's `client`, Python without its site or agentkit, hands the server the
 popup's terminal, directory, environment and words over a socket in STATE; the server forks a
 menu onto that terminal under a fork that waits for it and hands the client its code.  The menu
@@ -36,7 +36,10 @@ import time
 
 WAIT = 1.0      # how long a client waits on the server before it goes cold
 CHUNK = 1 << 20  # how much of its memory the server reads back at a time (`_resident`)
-DUTY = 0.05     # the reader's share of one core at most: a read's CPU / DUTY before the next
+POLL = 0.05     # how often the reader looks for news: four stats (`live_sync.ChangeTracker`)
+FULL_EVERY = 1.0   # ... and how often every file's: a change within a stamp's grain moves none
+LIST_EVERY = 5.0   # ... and the longest between reads: tmux's sessions move no file of ak's
+DUTY = 0.25     # the reader's share of one core at most: a read's CPU / DUTY before the next
 NICE = 10       # ... and it gives way to the rest of the host meanwhile
 # What the terminal signals the process in its session, the client, and the menu has to hear.
 FORWARDED = ("SIGWINCH", "SIGHUP", "SIGTERM", "SIGINT", "SIGQUIT", "SIGTSTP", "SIGCONT")
@@ -377,12 +380,13 @@ def serve(lock):
     listener.listen(16)
     ino = os.stat(sock).st_ino
     reads, written = os.pipe()
+    server = os.getpid()               # before the fork: a reader orphaned at once would take 1
     reader = os.fork()
     if reader == 0:
         listener.close()
         os.close(lock)
         os.close(reads)
-        _read(written)
+        _read(written, server)
     os.close(written)
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each menu's fork reaped as it ends
     latest, heard, moved = None, b"", False
@@ -466,31 +470,43 @@ def _resident():
         os.close(mem)
 
 
-def _read(out):
-    """The reader, forked from the server: each read framed onto `out` as it lands, under a
-    mark of its own, as the server is unmarked."""
+def _read(out, server=None):
+    """The reader, forked from `server`: each read framed onto `out` as it lands, under a mark of
+    its own, as the server is unmarked, until the server or its pipe is gone."""
     import pickle
-    from . import config, menu, owner
+    from . import config, live_sync, menu, owner
     owner.mark("menu reader")
     os.nice(NICE)
-    server = os.getppid()
-    live = menu.Live(config.load())    # for `recorded`: what a read is news to
-    seen, due = None, 0.0
+    server = os.getppid() if server is None else server
+    tracker, kept = live_sync.ChangeTracker(), {}   # `kept`: each seat's row a read reuses
+    dirty, due, last_read, last_full, seen = True, 0.0, 0.0, 0.0, None
     while os.getppid() == server:
-        noted = live.recorded() if time.monotonic() >= due else seen
-        if noted != seen:
+        if full := time.monotonic() - last_full >= FULL_EVERY:
+            last_full = time.monotonic()
+        moved = tracker.poll(full=full) is not None   # each time, so a read starts after its poll
+        with menu._SWITCHES_LOCK:       # a project's feature switches landing, as `Live.recorded`
+            switches = [(key, entry["rows"], entry["error"],
+                         entry["asked"] if menu.switches_due(entry) else None)
+                        for key, entry in menu._SWITCHES.items()]
+        now = time.monotonic()          # after the poll: a slow one's time counts toward both waits
+        dirty = dirty or moved or switches != seen or now - last_read >= LIST_EVERY
+        if dirty and now >= due:
             began = sum(os.times()[:4])    # its CPU, its ended children's with it
             try:
-                found, _, groups = menu.rows(config.load())
+                found, _, groups = menu.rows(config.load(), kept=kept)
                 frame = pickle.dumps([found, groups])
-                frame = len(frame).to_bytes(4, "big") + frame
-                while frame:
-                    frame = frame[os.write(out, frame):]
-                seen = noted
             except (config.Error, OSError, ValueError, TypeError, KeyError):
-                pass    # as a menu's read: what cannot be read now stays as last read
+                pass    # as a menu's read: what cannot be read now stays dirty, for later
+            else:
+                frame = len(frame).to_bytes(4, "big") + frame
+                try:
+                    while frame:
+                        frame = frame[os.write(out, frame):]
+                except OSError:
+                    os._exit(0)             # the server's end is gone: nobody to read for
+                dirty, last_read, seen = False, now, switches
             due = time.monotonic() + (sum(os.times()[:4]) - began) / DUTY
-        time.sleep(menu.STIR)
+        time.sleep(POLL)
     os._exit(0)
 
 
