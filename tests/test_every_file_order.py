@@ -101,6 +101,18 @@ sys.exit(int(os.environ["ACME_FILES"]))
                 self.assertEqual(proc.stderr, "")
                 self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [], "suite output buffers leaked")
 
+    def test_a_red_smoke_sh_that_cannot_be_named_keeps_the_other_parts_whole_outputs(self):
+        # 8 Dec 2026: named before the others were shown, a red smoke.sh without the shared setup
+        # its share is read from raised, and what the files and the contract had printed was lost.
+        (self.root / "tests/smoke.sh").write_text("exit 3\n")
+        (self.root / "tests/every_file.py").write_text('print("files done")\n')
+        (self.root / "tests/gate_contract.py").write_text('print("contract done")\n')
+        proc = subprocess.run([sys.executable, "tests/landing.py"], cwd=self.root,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("ValueError", proc.stderr)
+        self.assertEqual(self.after_static(proc.stdout), "files done\ncontract done\n")
+
     def flaky_piece(self):
         # The real runner with what landing.py passes it, always on this checkout: left to
         # its default it would sweep the repository's own tests.

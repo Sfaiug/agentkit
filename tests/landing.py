@@ -106,27 +106,31 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
     # failed in, once; where none did, by each listed block that started, or with none listed by
     # each block of its share, so its run alone is that share again, not every share's; or else
     # as itself.
-    started = ran.read_text().splitlines() if smoke and ran.exists() else []
-    name_ran(SMOKE, () if not smoke else (
-        list(dict.fromkeys(Path(blocks.name).read_text().splitlines()))
-        or [test for test in started if test.startswith(f"{SMOKE}#")]
-        or (smoke_share(Path(SMOKE)) if only is None else []) or [SMOKE]))
-    # Separate handles keep the reader's position from moving the writer's.
-    with open(output.name, "rb") as buffered:
-        while True:
-            code = files.poll()
-            # The contract may outlast smoke.sh: the files' progress streams meanwhile.
-            if contract.poll() is not None:
-                files.stdin.close()
-            shutil.copyfileobj(buffered, sys.stdout.buffer)
+    try:
+        started = ran.read_text().splitlines() if smoke and ran.exists() else []
+        name_ran(SMOKE, () if not smoke else (
+            list(dict.fromkeys(Path(blocks.name).read_text().splitlines()))
+            or [test for test in started if test.startswith(f"{SMOKE}#")]
+            or (smoke_share(Path(SMOKE)) if only is None else []) or [SMOKE]))
+    finally:
+        # Even where that raised, as reading the share of a smoke.sh without its shared setup
+        # does: the error ends this script only once what the other two printed is shown.
+        # Separate handles keep the reader's position from moving the writer's.
+        with open(output.name, "rb") as buffered:
+            while True:
+                code = files.poll()
+                # The contract may outlast smoke.sh: the files' progress streams meanwhile.
+                if contract.poll() is not None:
+                    files.stdin.close()
+                shutil.copyfileobj(buffered, sys.stdout.buffer)
+                sys.stdout.buffer.flush()
+                # Read after observing exit so the final bytes cannot race the last drain.
+                if code is not None:
+                    break
+                time.sleep(0.1)
+        with open(checked.name, "rb") as contract_output:
+            contract.wait()
+            shutil.copyfileobj(contract_output, sys.stdout.buffer)
             sys.stdout.buffer.flush()
-            # Read after observing exit so the final bytes cannot race the last drain.
-            if code is not None:
-                break
-            time.sleep(0.1)
-    with open(checked.name, "rb") as contract_output:
-        contract.wait()
-        shutil.copyfileobj(contract_output, sys.stdout.buffer)
-        sys.stdout.buffer.flush()
 # every_file.py named its own failed files before it ended.
 sys.exit(status(code or smoke or contract.returncode))
