@@ -5,8 +5,9 @@ config.toml no longer holds too, and the page then counts for the team so marked
 model marked constraining nothing, its first line saying `Marked together`, every row staying in
 its opening place under the highlight; config.toml stays byte for byte as it was.  A model
 config.toml holds at no effort opens counted but unmarked, as `ak models` draws it, its row
-staying for Space to mark it; once the marks are not those the page opened with only those drawn
-count, the team now again once they are.  The key line reads
+staying for Space to mark it; once a mark changes, only those drawn count (a role with none
+marked constraining nothing), the team now again only when the marks equal it with no blank-effort
+model or empty role.  The key line reads
 `↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
 colour over tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read
 as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
@@ -25,12 +26,17 @@ from test_key_your_runs_screen import AT_100, KEYS, last_line
 
 # nova's rows: at high, then where no effort was recorded, each marked or not
 HIGH, UNRECORDED = AT_100[3][1:], AT_100[4][1:]
+MARKED_NOTE_100 = [
+    "tasks: those begun with the models marked in the other two roles "
+    "(any if none), at no other effort",
+    *NOTE_100[1:]]
 
 
 def unrecorded(team, orchestrators):
     """The page counting nova where no effort was recorded beside bolt and crux, those 20 tasks,
     5 live, its first line starting `team`, the orchestrators' rows `orchestrators`; gale and
     echo stay with 0 tasks."""
+    note = MARKED_NOTE_100 if team == "Marked together" else NOTE_100
     return [f"{team}: 5 of 20 tasks went live, 11.0 h per task live, 4.0 h of it waiting", "",
             AT_100[2], *orchestrators, "",
             f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews    time  usage",
@@ -38,7 +44,7 @@ def unrecorded(team, orchestrators):
             f"□ gale high{' ' * 18}0", "",
             f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms    time  usage",
             f"■ Crux 2[ medium{' ' * 12}20        25%     3.2            0%  11.0 h      -",
-            f"□ echo medium{' ' * 16}0", "", *NOTE_100]
+            f"□ echo medium{' ' * 16}0", "", *note]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -82,7 +88,7 @@ class YourRunsSpaceMarks(Opened):
             f"● {NOVA} high     43        65%           -           -         -   4.2 h      -",
             *AT_100[4:7], bolt, *AT_100[8:11],
             f"■ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
-            AT_100[12], "", *NOTE_100], "Space")
+            AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
         self.open()
@@ -95,7 +101,7 @@ class YourRunsSpaceMarks(Opened):
             f"● {NOVA} high     43        65%           -           -         -   4.2 h      -",
             *AT_100[4:8], gale, "", AT_100[10],
             f"■ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
-            AT_100[12], "", *NOTE_100], "Space")
+            AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_an_orchestrators_row_of_no_effort_recorded_takes_the_mark(self):
         self.open()
@@ -143,11 +149,12 @@ class ModelsHeldAtNoEffort(Opened):
 
         def body(team, nova, builders, crux):
             """The page, its first line `team`, its rows (mark, name, tasks)."""
+            note = MARKED_NOTE_100 if team.startswith("Marked together") else NOTE_100
             return [team, "", *[line for heading, rows in (
                 ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
                 for line in [f"{heading:<20}{HEADS[heading]}",
                              *(f"{mark} {name:<22}{tasks}" for mark, name, tasks in rows), ""]],
-                    *NOTE_100]
+                    *note]
         opened = body("Your team now: 1 task", ("○", NOVA, 1),
                       [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 1))
         self.open(opened)
@@ -155,7 +162,10 @@ class ModelsHeldAtNoEffort(Opened):
         marked = body("Marked together: 1 task", ("○", NOVA, 1),
                       [("■", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 1))
         rested(self.term, marked[6:7], marked, "Down", "Space")
-        rested(self.term, opened[6:7], opened, "Space")
+        # clearing bolt leaves no role marked, so nothing constrains nova or crux (both count 2)
+        cleared = body("Marked together: 2 tasks", ("○", NOVA, 2),
+                       [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 2))
+        rested(self.term, cleared[6:7], cleared, "Space")
         # nova alone counts both builders' tasks; bolt then narrows it back to its one, then crux
         marked = body("Marked together: 2 tasks", ("●", NOVA, 2),
                       [("□", "Bolt 3", 1), ("□", "gale high", 1)], ("□", "Crux 2[", 2))

@@ -13,9 +13,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import FOLDED, HEADS, NOVA, TEAMS, home_of
+from test_key_models_own_tables import FOLDED, NOVA, TEAMS, home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
 from test_key_your_runs_screen import AT_100, KEYS, KEYS_40, body_lines, last_line
+from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 
 def settled(term, rows, body, *keys, tail=KEYS):
@@ -68,7 +69,7 @@ class YourRunsHiddenRow(unittest.TestCase):
             f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
             *AT_100[4:7],
             f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
-            *AT_100[8:11], crux, *AT_100[12:]], "Space")
+            *AT_100[8:11], crux, AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_on_40_by_8_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)

@@ -13,10 +13,10 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_key_models_own_tables import HEADS, NOTE_100, NOVA
+from test_key_models_own_tables import HEADS, NOVA
 from test_key_your_runs_highlight import rested
 from test_key_your_runs_screen import AT_100
-from test_key_your_runs_space_marks import HIGH, UNRECORDED, Opened, unrecorded
+from test_key_your_runs_space_marks import HIGH, MARKED_NOTE_100, UNRECORDED, Opened, unrecorded
 
 
 class YourRunsRowsStayToBeMarkedAgain(Opened):
@@ -31,7 +31,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             f"● {NOVA} high     43        65%           -           -         -   4.2 h      -",
             *AT_100[4:7], bolt_open, *AT_100[8:11],
             f"■ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
-            AT_100[12], "", *NOTE_100]
+            AT_100[12], "", *MARKED_NOTE_100]
         rested(self.term, [bolt_open], no_builder, "Space")
         # unmark the only reviewer too: every opening row stays and nova high counts all 73 tasks
         rested(self.term, no_builder[11:12], no_builder, "Down", "Down")
@@ -41,7 +41,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             "Marked together: 33 of 93 tasks went live, 7.8 h per task live, 2.8 h of it waiting",
             "", AT_100[2],
             f"● {NOVA} high     73        38%           -           -         -   7.2 h      -",
-            *AT_100[4:7], bolt_all, *AT_100[8:11], crux_all, AT_100[12], "", *NOTE_100]
+            *AT_100[4:7], bolt_all, *AT_100[8:11], crux_all, AT_100[12], "", *MARKED_NOTE_100]
         rested(self.term, [crux_all], neither, "Space")
         # Space on the builder marks it again, and Space on the reviewer restores the opening page
         rested(self.term, [bolt_all], neither, "Up", "Up")
@@ -51,7 +51,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
             *AT_100[1:3],
             f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
-            *AT_100[4:7], bolt_marked, *AT_100[8:11], crux_open, *AT_100[12:]]
+            *AT_100[4:7], bolt_marked, *AT_100[8:11], crux_open, AT_100[12], "", *MARKED_NOTE_100]
         rested(self.term, [bolt_marked], builder_back, "Space")
         rested(self.term, [crux_open], builder_back, "Down", "Down")
         rested(self.term, AT_100[11:12], AT_100, "Space")
@@ -78,7 +78,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             both[6], bolt_unmarked, gale_marked, "",
             f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}",
             f"■ Crux 2[ medium{' ' * 13}0", f"□ echo medium{' ' * 16}0", "",
-            *NOTE_100], "Space")
+            *MARKED_NOTE_100], "Space")
 
 
 if __name__ == "__main__":

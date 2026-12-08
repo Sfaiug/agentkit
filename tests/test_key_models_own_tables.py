@@ -280,8 +280,11 @@ class ModelsOwnTables(unittest.TestCase):
                 "", *NOTE])
 
     def test_a_team_reviewed_by_none_counts_its_tasks_that_ran_without_review(self):
-        with home_of([("alone", 1, 1, {"reviewer": None, "rounds_used": 0,
-                                       "reviewer_seconds": 0})], lambda *_: []) as home:
+        # a reviewed task beside an unreviewed one: reviewers = [] counts only the one without
+        with home_of([("alone", 1, 1, {"reviewer": None, "rounds_used": 0, "reviewer_seconds": 0}),
+                      ("reviewed", 1, 1, {})],
+                     lambda run_id, *_: [] if run_id.startswith("fix-alone-") else
+                     [(run_id, 1, "medium")]) as home:
             path = akconfig.write(home, MODELS, orchestrator="nova", workers=["bolt"])
             # the fixture leaves an empty list out, which reads as reviewers = workers
             path.write_text(path.read_text().replace("[defaults]\n",
