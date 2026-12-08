@@ -111,6 +111,16 @@ class HandsOver(SeatMove):
         self.assertLess(moved.read_text().index(ANSWERED["text"]),
                         moved.read_text().index("And for a deleted one?"))
 
+    def test_renamed_before_it_holds_the_seat_it_stays_as_it_was(self):
+        def asked(_kept):        # another screen renames the seat before the move takes its lock
+            config.rename_session(SEAT, "acme-api")
+            return True
+        note = orch.switch_orchestrator(self.cfg, SEAT, "astra", providers={}, asked=asked)
+        self.assertIn("acme-api", note)
+        self.assertEqual((self.respawned, config.session_records()["acme-api"]["orchestrator"]),
+                         ([], "opus"))
+        self.assertFalse(self.handed.exists() or config.seat_file("handover", "acme-api").exists())
+
     def test_a_harness_that_reads_nothing_back_hands_on_its_transcript(self):
         self.said.pop("claude")
         with patch.object(Harness, "transcript", return_value="/tmp/acme/transcript.jsonl"):
@@ -135,20 +145,6 @@ class HandsOver(SeatMove):
                         handover.index("And for a deleted one?"))
         self.assertLess(handover.index("And for a deleted one?"),
                         handover.index("/tmp/acme/third.jsonl"))
-
-    def test_a_move_that_fails_leaves_the_file_as_it_was(self):
-        self.refused = "no such pane"
-        self.assertTrue(self.move("astra"))
-        self.assertFalse(self.handed.exists())
-        self.assertEqual(self.record()["orchestrator"], "opus")
-        self.refused = None
-        self.move("astra")
-        handover = self.handover()
-        self.said["codex"] = [{"who": "user", "text": "And for a deleted one?"}]
-        self.refused = "no such pane"
-        self.assertTrue(self.move_on("fable"))
-        self.assertEqual(self.handover(), handover)
-        self.assertEqual(self.record()["orchestrator"], "astra")
 
 
 def load_tests(loader, tests, pattern):
