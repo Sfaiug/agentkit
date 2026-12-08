@@ -4831,10 +4831,11 @@ def _read_composer_rows(chrome, pane, *, exact=False, full=False):
         found = list(chrome["draft"].finditer(source))
         if full:
             tail_at = len("\n".join(drawn[:tail_start])) if tail_start else 0
-            found = [match for match in found if match.end() > tail_at
-                     and not (chrome["composer"] and any(
-                         chrome["composer"].fullmatch(row.strip())
-                         for row in source[match.end():].split("\n")[1:] if row.strip()))][-1:]
+            below = (re.compile(chrome["footer"].pattern.removesuffix("$"), re.I)
+                     if chrome["footer"] else None)
+            found = [match for match in found if match.start() < tail_at < match.end()
+                     and all(FOOTER.fullmatch(row.strip()) or below and below.search(row.strip())
+                             for row in source[match.end():].split("\n")[1:] if row.strip())][-1:]
         if exact and not found:
             return None, True
         if not found and not (chrome["composer"]
