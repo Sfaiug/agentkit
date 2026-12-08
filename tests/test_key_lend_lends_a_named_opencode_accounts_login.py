@@ -25,6 +25,7 @@ elif pos[:2] == ["auth", "export"]:
     try: print(json.dumps(json.loads(db.read_text(encoding="utf-8"))))
     except (FileNotFoundError, ValueError): print("[]")
 elif pos[:2] == ["auth", "import"]:
+    if os.environ.get("FAKE_IMPORT_LOG"): Path(os.environ["FAKE_IMPORT_LOG"]).write_text(str(db), encoding="utf-8")
     if os.environ.get("FAKE_IMPORT_RC"): sys.exit(int(os.environ["FAKE_IMPORT_RC"]))
     rows = json.loads(sys.stdin.read())
     if not isinstance(rows, list) or any(not isinstance(r, dict) or "id" not in r for r in rows):
@@ -91,6 +92,10 @@ class LendNamedOpencodeAccount(unittest.TestCase):
             lent = self.home.root / f"miss-{idx}"
             done = self.lend(lent, "own", provider=provider, extra=extra)
             self.assertEqual((done.code, done.out, lent.exists()), (1, "", False), (provider, done.err))
+        self.home.write(".config/opencode/opencode.json", '// comment\n{"$schema": "https://opencode.ai/config.json"}\n')
+        jsonc_lent = self.home.root / "miss-jsonc"
+        done = self.lend(jsonc_lent, "own")
+        self.assertEqual((done.code, done.out, "cannot be read as JSON" in done.err, jsonc_lent.exists()), (1, "", True, False), done.err)
 
     def test_refusals_and_import_failures_exit_2(self):
         self.write_db("opencode-second.db", [cred("acme", "second-acme")])
@@ -98,6 +103,13 @@ class LendNamedOpencodeAccount(unittest.TestCase):
         for bad in (self.home.root / "a/../b", self.home.root / "café", existing):
             done = self.lend(bad, "own")
             self.assertEqual((done.code, done.out), (2, ""), (bad, done.err))
+        xdg, import_log = self.home.root / "xdg", self.home.root / "import.log"
+        (xdg / "opencode").mkdir(parents=True)
+        (xdg / "opencode/opencode-second.db").write_text(json.dumps([cred("acme", "second-acme")]), encoding="utf-8")
+        (self.data / "opencode-second.db").unlink(); self.data.rmdir()
+        done = self.lend(self.home.path, "own", extra={"XDG_DATA_HOME": str(xdg), "FAKE_IMPORT_LOG": str(import_log)})
+        self.assertEqual((done.code, done.out, import_log.exists(), self.data.exists()), (2, "", False, False), done.err)
+        self.data.mkdir(parents=True); self.write_db("opencode-second.db", [cred("acme", "second-acme")])
         no_own = self.home.root / "no-own"
         done = self.lend(no_own)
         self.assertEqual((done.code, done.out, no_own.exists()), (1, "", False), done.err)

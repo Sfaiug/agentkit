@@ -896,7 +896,8 @@ lend)
     # usual DB stayed `[]`, and refused a row without `id`).  A first attempt failed five reviews
     # on 7 and 8 Dec 2026 resolving `<home>` and staging, publishing and rolling back itself;
     # `ak lend` already lends into a folder of its own and removes it on failure, so this
-    # resolves nothing, stages nothing and rolls nothing back.
+    # resolves nothing, stages nothing and rolls nothing back.  Config goes through `tools/lend.py`
+    # first so it refuses the caller's own HOME before `auth import` runs.
     case "$home" in /*) ;; *) home="$PWD/$home" ;; esac
     dst_data="$home/.local/share"
     plain_path "$dst_data" || { echo "opencode: lend target $home refused; its data folder must be a plain absolute path (no . or .. components, printable ASCII only)" >&2; exit 2; }
@@ -927,12 +928,12 @@ lend)
     copy=$(jq -sc 'if length == 0 then {} elif length == 1 and (.[0] | type == "object") then .[0] else error end
         | del((.provider, .providers) | objects | .[] | objects | (.options, .settings) | objects | .apiKey)' "$cfg" 2>/dev/null) || {
       echo "opencode: $CFG cannot be read as JSON" >&2; exit 1; }
+    printf '{"ends": null, "login": %s}' "$copy" | python3 \
+      "$(dirname -- "${BASH_SOURCE[0]}")/../tools/lend.py" "$home" .config/opencode/opencode.json || exit $?
     printf '%s\n' "$creds" | XDG_DATA_HOME="$dst_data" opencode auth import --standalone >/dev/null 2>&1 &&
       [ -f "$dst_data/opencode/$OPENCODE_DB" ] && [ ! -L "$dst_data/opencode/$OPENCODE_DB" ] || {
       echo "opencode: could not import credentials into $dst_data/opencode/$OPENCODE_DB" >&2; exit 2; }
-    printf '{"ends": null, "login": %s}' "$copy" | python3 \
-      "$(dirname -- "${BASH_SOURCE[0]}")/../tools/lend.py" "$home" .config/opencode/opencode.json
-    exit $?
+    exit 0
   fi
   saved=$(program opencode && opencode auth export --standalone 2>/dev/null)
   copy=$(printf '%s' "$saved" | jq -Rsc --slurpfile cfg "$cfg" 'reduce (fromjson? | .[]?
