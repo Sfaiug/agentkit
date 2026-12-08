@@ -4825,13 +4825,13 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
         if here[0] == "model" and column not in columns:      # no effort here: onto its mark
             column = column - 3 if column - 3 in columns else columns[0]
         on_model = here[0] == "model"
-        opens = not on_model and (here != YOUR_RUNS or marks)     # else changed in place
+        opens = lambda row: row[0] != "model" and (row != YOUR_RUNS or marks)   # else changed in place
         continues = marks and on_model      # Space marks a record's main, `w` its continue with
         keys = terminal.keys(*[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * continues,
                              *([APPLY_KEY] if fresh else []), "esc back",
                              space=None if not on_model else "step" if column >= 3 else
                              "main" if continues else "mark",
-                             enter="open" if opens else "start" if born else None)
+                             enter="open" if opens(here) else "start" if born else None)
         as_drawn = held_over(cfg, selected, held)
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, scope, under)
@@ -4871,7 +4871,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                 # no key line: none is read while the count runs, as on a wait (waited)
                 refused = apply_defaults(cfg, lambda: around(note_lines(told), ""), clock)
                 continue
-            if act == "enter" and opens:
+            if act == "enter" and opens(here):
                 clock.forget()            # another screen: the matrix back from it replays nothing
             if here == ("row", CONFIG_ROWS[0]):
                 if act == "enter":

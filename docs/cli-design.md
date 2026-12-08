@@ -72,7 +72,8 @@ Every screen reads one key at a time, no Enter.
 
 - **Arrows, Space and Enter:** arrows move the highlight, on selection: a row whole, a cell
   over its width, its row bold (`terminal.highlight`, `terminal.selected`). Space marks what it
-  is on; Enter goes forward (`terminal.keys`). A card asking has the highlight.
+  is on; Enter goes forward (`terminal.keys`), opening `c`'s pages from its rows (`Your runs`
+  included, with no key of its own). A card asking has the highlight.
 - **Esc:** goes back; on the main screen it leaves.
 - **A screen's own keys:** its key line names them after the shared ones.
 - **Digits:** a digit opens that seat.
