@@ -25,7 +25,9 @@ class WaitingPiecesRunHereToo(unittest.TestCase):
         self.stack.enter_context(patch.object(gate, "GATE_POLL", 0.01))
         self.holds = []
 
-    def turn(self, *_args, **_kw):
+    def turn(self, *_args, wait=True, **_kw):
+        if not wait:    # none is free at once
+            return None
         self.holds.append(Turn(2))
         return self.holds[-1]
 

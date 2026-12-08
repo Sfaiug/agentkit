@@ -1,4 +1,5 @@
-"""A suite the helper has room for runs there and takes no turn here, until something comes back.
+"""A suite the helper has room for, while this host has no turn free, runs there and takes no turn
+here, until something comes back; one this host has a turn free for at once asks it nothing.
 Offline: fake ssh, gate turns and piece exits, with a barrier proving each place's first piece
 starts together.
 """
@@ -6,6 +7,7 @@ starts together.
 from collections import Counter
 import contextlib
 import io
+import os
 from pathlib import Path
 import socket
 import sqlite3
@@ -18,6 +20,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_suite_helper as fixture
 from agentkit import config, gate, helper, history, worker
+
+ACQUIRE = gate._acquire_gate_turn    # the gate itself, which the fixture fakes
 
 
 class Turn:
@@ -50,7 +54,9 @@ class SuiteOnAHelper(unittest.TestCase):
         fixture.SuiteHelper.setUp(self)
         self.pace = 0
 
-    def turn(self, *_args, **_kw):
+    def turn(self, *_args, wait=True, **_kw):
+        if not wait:    # none is free at once
+            return None
         self.turns.append(True)
         hold = Turn(2)
         self.holds.append(hold)
@@ -115,6 +121,30 @@ class SuiteOnAHelper(unittest.TestCase):
             self.assertIn(f"AK_SHARD={shard} on acme-mac", self.logs)
         self.assertIn("every piece passed on the suite helper acme-mac", self.logs)
 
+    def test_a_turn_free_here_at_once_runs_every_piece_here_and_asks_no_machine(self):
+        # This host fits one piece: the second waits a hundred polls for its turn.
+        asked, here = threading.Event(), []
+
+        def run(*_args, env, **_kw):
+            here.append(env["AK_SHARD"])
+            asked.wait(1)
+            return 0, "", False
+
+        log = self.root / "live.log"
+        with patch.dict(os.environ, {"AK_MAX_RUNS": ""}), \
+                patch.object(gate, "_acquire_gate_turn", ACQUIRE), patch.object(
+                    gate, "_room_readings", return_value={"cpus": 4, "load": 0, "free_mb": 400}), \
+                patch.object(gate, "GATE_POLL", 0.01), \
+                patch.object(worker, "boxed", side_effect=run), \
+                patch.object(helper, "start", side_effect=lambda *_a, **_kw: asked.set() or (
+                    None, "has no room")) as start, \
+                gate.gate_turn(None, log, None, fixture.SUITE, self.repo,
+                               context={"repo": str(self.repo)}):
+            code, text, killed = gate.run_suite(fixture.SUITE, 30, cwd=self.repo, activity=log,
+                                                output=io.BytesIO())
+        self.assertEqual((code, killed), (0, False), text)
+        self.assertEqual((sorted(here), start.called), (["1/2", "2/2"], False))
+
     def test_helper_failures_and_losses_rerun_here_on_a_turn_taken_then(self):
         for failed in (1, helper.LOST):
             with self.subTest(failed=failed):
@@ -136,9 +166,9 @@ class SuiteOnAHelper(unittest.TestCase):
         history.start_run(run_dir.name, repo="acme")
         moved = [0]
 
-        def waited(*args, **kwargs):
-            moved[0] += 60
-            return self.turn(*args, **kwargs)
+        def waited(*args, wait=True, **kwargs):
+            moved[0] += 60 if wait else 0
+            return self.turn(*args, wait=wait, **kwargs)
 
         with patch.object(gate.time, "time", lambda: 1000 + moved[0]), \
                 patch.object(history, "time", gate.time), \

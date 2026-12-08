@@ -1,5 +1,5 @@
-"""A suite the helper has room for runs there alone, though this host has turns free; and while
-one it has no room for waits for a turn here, a new run starts all the same.
+"""A suite on the helper names one copy there, a run's checks and its line's alike; and while one
+it has no room for waits for a turn here, a new run starts all the same.
 
 Black-box: the program `AK_BIN` names checks a landing line from outside through
 tests/fixtures/akline.py; the helper is a fake ssh with room for two VMs, whose pieces pass there.
@@ -33,19 +33,6 @@ elif verb == "prepare":
 
 
 class SuiteOnAHelper(unittest.TestCase):
-    def test_no_piece_of_it_runs_here(self):
-        line = Line({"t/a.sh": "true\n", "t/b.sh": "true\n",
-                     "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})
-        self.addCleanup(line.close)
-        akconfig.write(line.home, ["opus", "astra"], settings={"suite_helper": "acme-mac"})
-        line.home.env["AK_MAX_RUNS"] = ""    # this host has turns to give
-        line.home.fake("ssh", SSH)
-        line.member({"api.txt": "x\n"})
-        done = line.land()
-        self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertIn("land", line.verdict(1))
-        self.assertEqual(line.runs(), [])
-
     def test_a_run_s_checks_and_its_line_s_name_one_copy_there(self):
         line = Line({"t/a.sh": "true\n",
                      "tools/helper/Containerfile": "FROM docker.io/library/alpine:3.20\n"})

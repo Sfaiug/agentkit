@@ -1316,12 +1316,13 @@ def whole_checks_that_fit(command=None):
 
 
 def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None,
-                       elsewhere=None, until=None):
+                       elsewhere=None, until=None, wait=True):
     """Hold host-wide heavy-suite turns.
 
     While it waits it asks `elsewhere()` each poll, before it looks for a turn here; once that
     answers, it stops waiting and holds none, as it does once `until(seconds)` answers: that
     waits out each poll in place of a sleep, and is asked again once this ranks first for a turn.
+    Without `wait` it holds only a turn free at its first look, and none where it would wait.
     """
     record = context if context is not None else (run_record.read_state(run_dir) or {}
                                                 if run_dir else {})
@@ -1401,6 +1402,9 @@ def _acquire_gate_turn(run_dir, log_path, log, command=None, cwd=None, *, contex
             files.close()
             return None
         if not slot or _gate_waiter_before(repo, self_id, me_since, is_landing, line, False):
+            if not wait:
+                files.close()
+                return None
             for fh in slot:
                 fcntl.flock(fh, fcntl.LOCK_UN)
             slot = []
@@ -1535,8 +1539,11 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
     now and those freed later while it ranks first, one for each piece waiting for one, each
     running one piece at a time, and once its last piece has started gives back each one a piece
     ends on, but one (`_GateHold`, `_Pieces.spare`, `run_suite`).
-    A suite the helper has room for (`helper.start`) takes no turn here; one that waits asks it
-    again each poll, and goes there once it has room.
+    Such a suite runs here on a turn free now where this host's work marks hold `tests`, and
+    asks no helper: the home first, another machine only when it has no room (the owner, 24 Nov
+    2026), as a laptop's suites took 44 minutes to the home's 25 (4 Dec 2026).  Otherwise one
+    the helper has room for (`helper.start`) takes no turn here; one that waits asks it again
+    each poll, and goes there once it has room.
     """
     if (getattr(_GATE_HELD, "hold", None) is not None or getattr(_GATE_HELD, "away", None)
             or getattr(_GATE_HELD, "here", None)):
@@ -1545,7 +1552,11 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
     _GATE_HELD.away, _GATE_HELD.here, elsewhere = None, None, None
     record = ExitStack()
     try:
-        if command and cwd and names_shard(command):
+        _GATE_HELD.home = lambda elsewhere=None, path=log_path, **kw: _acquire_gate_turn(
+            run_dir, path, log, command, cwd, context=context, elsewhere=elsewhere, **kw)
+        sharded = command and cwd and names_shard(command)
+        _GATE_HELD.hold = _GATE_HELD.home(wait=False) if sharded and _home_tests() else None
+        if sharded and not _GATE_HELD.hold:
             cost = suite_cost(command, cwd, run_dir)[1:]
             line, files = pinned(command, record.enter_context(_record(cwd)))
             def ask(say):
@@ -1563,11 +1574,9 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
                     return _GATE_HELD.away
             if _GATE_HELD.here and log is not None:
                 log(f"suite runs here: {_GATE_HELD.here}")
-        _GATE_HELD.home = lambda elsewhere=None, path=log_path, **kw: _acquire_gate_turn(
-            run_dir, path, log, command, cwd, context=context, elsewhere=elsewhere, **kw)
         # A suite gone to a helper takes no turn here: those are for what cannot leave this host.
-        _GATE_HELD.hold = None if _GATE_HELD.away else _acquire_gate_turn(
-            run_dir, log_path, log, command, cwd, context=context, elsewhere=elsewhere)
+        if not (_GATE_HELD.hold or _GATE_HELD.away):
+            _GATE_HELD.hold = _GATE_HELD.home(elsewhere)
         yield
     finally:
         record.close()
@@ -2180,6 +2189,9 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
         silenced = set()    # the pieces whose first go silence stopped, each to go again
         starved = set()     # those whose last go here the kernel killed for memory
         asked_at = {}       # by piece, when its last go ended: its next one is owed from then
+        # Only a suite whose turn asked the machines (`gate_turn`) asks them for its waiting
+        # pieces: one with a turn free here at once runs here as on a home with no other machine.
+        asks = away or getattr(_GATE_HELD, "here", None)
         home_reason = getattr(_GATE_HELD, "here", None) or (
             "no place is left on the suite helper" if away else
             "command is not sent to the suite helper (suite already holds a local turn)")
@@ -2335,10 +2347,11 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
 
             def pull(here):
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
-                as they free; while one waits, the helper is asked again each GATE_POLL, also
-                while the suite runs VMs there, which its probe counts, and those it gives take
-                the waiting pieces.  With none here, while a piece has waited a poll for one, the
-                suite waits for a turn here too, as any suite does, a place here for each piece."""
+                as they free; while one waits, the helper is asked again each GATE_POLL (`asks`),
+                also while the suite runs VMs there, which its probe counts, and those it gives
+                take the waiting pieces.  With none here, while a piece has waited a poll for one,
+                the suite waits for a turn here too, as any suite does, a place here for each
+                piece."""
                 nonlocal hold, env
                 pieces_left.hold, futures = hold, []
 
@@ -2447,7 +2460,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     futures.extend(pool.submit(place) for _ in range(here))
                     if away:
                         run_there(away)
-                    futures.append(pool.submit(ask))
+                    if asks:
+                        futures.append(pool.submit(ask))
                     try:
                         while not (here or hold or pieces_left.defer) and waited():
                             # Pieces there write the gate log meanwhile: the wait leaves it be.
