@@ -135,6 +135,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
@@ -5280,7 +5281,8 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     """Each of `verbs` of `harness`'s adapter (one with its words, `login again`), run as
     install.sh runs them, for `account`'s
     login when one is named and of `provider` when one is (config.provider_env), with the
-    terminal given back for them, each said in one line as it starts, and taken again after: a
+    terminal given back for them, each said in one line as it starts (naming `account`'s
+    recorded email when logging in an existing subscription), and taken again after: a
     login, last of them, that exits 0 takes it at once to wait (_wait_job) on whether its
     harness has that login now (`seat_auth`), and one it says it has not did not finish.  The
     first that fails ends them, and waits until what it said has been read: what to say about
@@ -5303,8 +5305,17 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                     print("\033[2J\033[H", end="", flush=True)
                 for verb in verbs:
                     # a harness can take seconds to draw its own screen, and a blank one reads as hung
-                    print(f"Installing {config.harness_name(harness)}…" if verb == "install"
-                          else f"Opening {config.harness_name(harness)} to log in…", flush=True)
+                    if verb == "install":
+                        opening = f"Installing {config.harness_name(harness)}…"
+                    else:
+                        email = logins.whose(provider, account)[0] if provider and not new else None
+                        # strip space separators only, never edge controls like \n or \t
+                        email = (email.strip() if isinstance(email, str)
+                                 and all(ch.isprintable() or unicodedata.category(ch) == "Zs"
+                                         for ch in email) else "")
+                        who = f" as {email}" if email and email.isprintable() and _writes(email) else ""
+                        opening = f"Opening {config.harness_name(harness)} to log in{who}…"
+                    print(opening, flush=True)
                     # ^C at a sign-in that waits on a code without taking the keys (codex's, grok's) reaches
                     # the whole foreground group: it ends that sign-in, not the menu.  A handler, unlike
                     # SIG_IGN, is not inherited by the harness.
