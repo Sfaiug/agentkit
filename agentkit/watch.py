@@ -967,8 +967,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
                 quiet = []     # the re-ask's screen, read before its text goes in
 
                 def taken(held):
-                    return (held != mark.get("name") or prompted_since(held, at)
-                            or seat_read(held).get("midturn") != mark)
+                    return held != mark.get("name") or prompted_since(held, at)
 
                 def stale(held):
                     if line.startswith(ASKED_LINE) and not quiet:
