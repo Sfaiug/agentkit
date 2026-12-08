@@ -140,6 +140,8 @@ class Fallback(unittest.TestCase):
             until(lambda: (buf.extend(os.read(m2, 64)) or True) and b"IN" in buf, "child in plain")
             self.assertEqual(mouse(), ("off", "1")); os.kill(kid.pid, signal.SIGKILL); kid.wait()
             until(lambda: mouse() == ("on", ""), "mouse restored after SIGKILL")
+            with patch.object(guard, "real", return_value=str(root / "no-tmux")), self.assertRaises(OSError):
+                with popup_swap.plain(): self.fail("entered body after helper failure")
 
     def test_hand_popup_execve_strip_and_closed_terminal(self):
         r, w = os.pipe(); a, b = socket.socketpair()

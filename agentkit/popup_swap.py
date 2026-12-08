@@ -204,7 +204,8 @@ def plain():
             try:
                 try: proc.stdin.write(raw); proc.stdin.flush()
                 except OSError: pass
-                proc.stdout.read(1); proc.stdout.close()
+                ready = proc.stdout.read(1); proc.stdout.close()
+                if ready != b"1": raise OSError("popup mouse-off helper failed")
                 terminal._PLAIN = True
                 yield
             finally:
