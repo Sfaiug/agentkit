@@ -53,7 +53,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, 
 from datetime import datetime
 from pathlib import Path
 
-from . import aside_editor, command_help, config, gitcall, guard, host, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
+from . import aside_editor, command_help, config, gitcall, guard, host, live_sync, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
 from . import record as run_record
 from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, load as harness_plugin, unread
 from .popup_swap import tmux_literal, tmux_word
@@ -2483,15 +2483,18 @@ def start(name, cwd, cmd, orchestrator, started=lambda: None):
     if rc != 0:
         launch.unlink(missing_ok=True)
         raise config.Error(f"tmux could not start the session {name} in {cwd}: {out}")
-    started()
-    # A server started as a systemd service writes its stdout to the journal, so tmux
-    # itself expands the launched pane rather than handing its id back to this caller.
-    seat_environment(name, server, values, then=[
-        ["set-option", "-t", f"={name}:", MARK, "1"],
-        ["set-option", "-F", "-t", f"={name}:", PANE_OPTION, "#{pane_id}"],
-        ["set-option", "-t", f"={name}:", "remain-on-exit", "on"]])
-    from . import statusbar   # here, not at the top: the bar's module imports this one
-    statusbar.dress(name, orchestrator)
+    try:
+        started()
+        # A server started as a systemd service writes its stdout to the journal, so tmux
+        # itself expands the launched pane rather than handing its id back to this caller.
+        seat_environment(name, server, values, then=[
+            ["set-option", "-t", f"={name}:", MARK, "1"],
+            ["set-option", "-F", "-t", f"={name}:", PANE_OPTION, "#{pane_id}"],
+            ["set-option", "-t", f"={name}:", "remain-on-exit", "on"]])
+        from . import statusbar   # here, not at the top: the bar's module imports this one
+        statusbar.dress(name, orchestrator)
+    finally:
+        live_sync.touch_seats_moved()   # once dressed, or its dressing failed: the session is there
 
 
 def unknown_term():
@@ -3036,6 +3039,7 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
                 tmux_out(*thaw, socket=server)
             launch.unlink(missing_ok=True)
             raise config.Error(f"cannot resume the session {name}: {out}")
+        live_sync.touch_seats_moved()   # its pane runs again, held up by no setup after
         started()
         # A refused respawn leaves the old harness up: its menu keeps that same home too.
         seat_environment(name, server, values, then=[
@@ -3638,6 +3642,7 @@ def forget_seat(name, record, log=lambda _: None):
             path.unlink(missing_ok=True)
         except OSError as exc:
             log(f"WARN could not remove {path.name}: {exc}")
+    live_sync.touch_seats_moved()   # its record gone: its row leaves every screen
     if closed.get("closed_by_owner"):
         watch.seat_write(name, stopped_at=closed.get("stopped_at"), closed_by_owner=True)
     notify.forget_card(name, log)     # its questions on Discord closed, not left standing
@@ -3768,6 +3773,9 @@ def rename(old, new, log=print, *, auto=False):
         rc, out = tmux_out("rename-session", "-t", f"={old}", new, socket=server)
         if rc != 0:
             raise config.Error(f"tmux could not rename {old} to {new}: {out}")
+        # marked once its records moved too, before any bar is told, or as a failure unwinds
+        moved = locks.enter_context(ExitStack())
+        moved.callback(live_sync.touch_seats_moved)
         # New windows get the new name; the running orchestrator follows the alias.
         tmux_out("set-environment", "-t", new, config.SESSION_ENV, new, socket=server)
         config.rename_session(old, new)
@@ -3803,6 +3811,7 @@ def rename(old, new, log=print, *, auto=False):
                             record[key] = new
             except (config.Error, OSError, ValueError):
                 pass
+        moved.close()
         moved_seat = find(new)
         if moved_seat is not None and on_own_server(moved_seat):
             try:
@@ -4203,6 +4212,8 @@ def cmd_stop(argv):
                                            socket=seat_socket(session))
                         if rc != 0:
                             raise config.Error(f"could not stop the session {name}: {out}")
+                        # after the kill: a reader the mark above woke may have seen it alive
+                        live_sync.touch_seats_moved()
                         gone_with = config.current_session() == name
                         from . import statusbar   # here, not at the top: its module imports this one
                         statusbar.retell(session)   # no other bar names or counts it any more
@@ -5390,6 +5401,7 @@ def cmd_ended(argv):
     with watch.state_lock():
         if name not in config.session_records():
             return 0        # no seat of ak's: nothing of it to lock
+        live_sync.touch_seats_moved()   # its pane died: exited on every screen, until a reopen
         with notify.session_lock(name) as name:
             record = config.session_records().get(name)
         session = find(name)
