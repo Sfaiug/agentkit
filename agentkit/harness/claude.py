@@ -264,13 +264,19 @@ def prompt(entry):
 
 def answer(entry):
     """The model's visible words one transcript line holds, or None for its thinking, its tool
-    calls, a subagent's, and an API error Claude Code wrote in its place."""
+    calls, and what `_parts` reads none of."""
+    return _text(_parts(entry) or []) or None
+
+
+def _parts(entry):
+    """The content parts of a line of the model's, or None for anything else: a subagent's, and
+    an API error Claude Code wrote in its place."""
     message = entry.get("message")
     if (entry.get("type") != "assistant" or entry.get("isApiErrorMessage")
             or any(entry.get(key) for key in UNSAID) or not isinstance(message, dict)
             or not isinstance(message.get("content"), list)):
         return None
-    return _text(message["content"]) or None
+    return message["content"]
 
 
 def _text(parts):
@@ -299,6 +305,18 @@ def compacted(record, cwd, conversation):
     text = _text(content) if isinstance(content, list) else content
     at = moment(last.get("timestamp"))
     return (text, at) if isinstance(text, str) and text.strip() and at is not None else None
+
+
+def calls(record, cwd, conversation):
+    """Each tool_use part of the model's lines since the last prompt, as (name, input)."""
+    from . import entries
+    made = []
+    for entry in entries(read_by(record, cwd, conversation)):
+        if prompt(entry) is not None:
+            made = []
+        made += [(part.get("name"), part.get("input")) for part in _parts(entry) or ()
+                 if isinstance(part, dict) and part.get("type") == "tool_use"]
+    return made
 
 
 def user_messages(record, cwd, conversation):
