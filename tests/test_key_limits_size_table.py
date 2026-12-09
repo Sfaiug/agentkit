@@ -183,6 +183,10 @@ class SizeTable(unittest.TestCase):
         self.assertIn("\n  1–100  20 tasks\n", shown)   # whole, though the wide size is cut
         self.assertFalse(wider(term, 40))
 
+    def test_a_size_holding_a_build_a_sum_overflowed_shows_its_tasks_alone(self):
+        tasks = [{**TASKS[0], "executor_seconds": float("inf")}, *TASKS[1:]]
+        open_at(self, 300, tasks=tasks).wait(drawn(over([TABLE[0], "1–100       20", *TABLE[2:]])))
+
     def test_usage_of_two_roles_on_priced_plans_reads_money_and_share_for_every_100_lines_live(self):
         open_used(self, 300).wait(drawn(over(with_usage(TABLE, "$3.69 · 8.0%", last=""))))
 

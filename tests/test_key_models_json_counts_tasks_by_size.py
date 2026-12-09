@@ -4,9 +4,7 @@ is the most lines a first review of one of its runs read, its row the least whol
 than that, 100 for 0; one no run of which kept a size is in no row.  Per row, smallest first, and
 none for a hundred with no task: its tasks, those any of whose runs merged, the sizes of those
 summed, the hours every run of them spent, and their usage as a team's, `orchestrator` taking of
-each team's share its tasks there over the team's, in whole unrated tokens: each its exact share
-rounded down, then one more to each losing most by that, the smaller size of those losing as
-much, and those of no size after every size, until the team's sum to its share.  A follow-up
+each team's share its tasks there over the team's, unrated tokens exact as points.  A follow-up
 counts in no row.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, the
@@ -117,10 +115,10 @@ class ModelsJsonSizeUsage(WeekMeters):
                             run("fix-cache", 3, first_review_lines=30),
                             run("fix-login", 2, first_review_lines=200)], [])
         found = self.answer(TABLES)["runs"]
-        # 3/4 and 1/4: 1,501.5 and 500.5 tokens, each rounded half to even
+        # 3/4 and 1/4: 1,501.5 and 500.5 tokens
         self.assertEqual(found["sizes"], [
-            size(100, 3, 3, 60, 3.0, took({"acme": {"Max": 7.5}}, 1_502)),
-            size(200, 1, 1, 200, 1.0, took({"acme": {"Max": 2.5}}, 500))])
+            size(100, 3, 3, 60, 3.0, took({"acme": {"Max": 7.5}}, 1_501.5)),
+            size(200, 1, 1, 200, 1.0, took({"acme": {"Max": 2.5}}, 500.5))])
         self.assertEqual([team["usage"] for team in found["teams"]],
                          [took({"acme": {"Max": 10}}, 2_002)])
 
@@ -129,10 +127,9 @@ class ModelsJsonSizeUsage(WeekMeters):
         history(self.home, [run(f"fix-{lines}", 2, first_review_lines=lines)
                             for lines in (50, 150, 160, 250, 260, 270)], [])
         found = self.answer(TABLES)["runs"]
-        # 166.5, 333 and 499.5: the token over to the smaller size, 333 kept whole
-        self.assertEqual(found["sizes"], [size(100, 1, 1, 50, 1.0, took(unrated=167)),
+        self.assertEqual(found["sizes"], [size(100, 1, 1, 50, 1.0, took(unrated=166.5)),
                                           size(200, 2, 2, 310, 2.0, took(unrated=333)),
-                                          size(300, 3, 3, 780, 3.0, took(unrated=499))])
+                                          size(300, 3, 3, 780, 3.0, took(unrated=499.5))])
         self.assertEqual([team["usage"] for team in found["teams"]], [took(unrated=999)])
 
 

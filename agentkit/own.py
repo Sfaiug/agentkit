@@ -33,7 +33,7 @@ from statistics import NormalDist
 import sys
 
 from . import config, menu, terminal, usage
-from .ledger import HOURS, ROLES, _seat, recorded
+from .ledger import HOURS, ROLES, recorded, total
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
 # a row's mark's cell (`lines`), which a click on `config · your runs` flips: a tuple, so the
@@ -133,46 +133,29 @@ MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the m
                 "orchestrators with both (any if none), at no other effort")
 
 
-def usage_of(found, seat_usage, wrote):
-    """What each role of the ledger's teams `found` took of each plan, together (`summed`):
-    builder and reviewer summed from `found`, orchestrator shared once per seat from `seat_usage`
-    over `wrote` so unrated tokens never round twice across split crews."""
+def usage_of(found):
+    """What each role of the ledger's teams `found` took of each plan, together (`summed`)."""
     out = {role: {"points": {}, "unrated": 0} for role in ROLES}
-    by_seat = {}
     for team in found:
-        seat = _seat(team["orchestrator"]["name"], team["orchestrator"]["effort"])
-        by_seat[seat] = by_seat.get(seat, 0) + team["tasks"]
-        for role in PAIR:
+        for role, to in out.items():
             used = team["usage"][role]
-            to = out[role]
             to["unrated"] += used["unrated"]
             for provider, plans in used["points"].items():
                 for plan, value in plans.items():
                     if value:
                         kept = to["points"].setdefault(provider, {})
                         kept[plan] = kept.get(plan, Fraction(0)) + value
-    for seat, tasks in by_seat.items():
-        if not (used := seat_usage.get(seat)):
-            continue
-        share = Fraction(tasks, wrote[seat])
-        to = out["orchestrator"]
-        to["unrated"] += round(used["unrated"] * share)
-        for provider, plans in used["points"].items():
-            for plan, value in plans.items():
-                if value:
-                    kept = to["points"].setdefault(provider, {})
-                    kept[plan] = kept.get(plan, Fraction(0)) + value * share
     return out
 
 
-def summed(found, seat_usage, wrote):
-    """The counts, hours and usage of the ledger's teams `found` together: what a row sums."""
+def summed(found):
+    """The counts, hours and usage of the ledger's teams `found` together, exact: what a row
+    sums."""
     return {**{key: sum(team[key] for team in found)
                for key in ("tasks", "live", "first_pass", "reviews", "issues",
                            "disputed", "taken_back")},
-            "hours": {part: math.fsum(team["hours"][part] for team in found)
-                      for part in HOURS},
-            "usage": usage_of(found, seat_usage, wrote)}
+            "hours": {part: total(team["hours"][part] for team in found) for part in HOURS},
+            "usage": usage_of(found)}
 
 
 def by_role(teams, now, seats, opened=None):
@@ -206,16 +189,11 @@ def by_role(teams, now, seats, opened=None):
 
     by_seat = {(seat["name"], seat["effort"]): {key: seat[key] for key in NO_WORK}
                for seat in seats}
-    seat_usage = {(seat["name"], seat["effort"]): seat for seat in seats}
-    wrote = {}
-    for team in teams:
-        seat = _seat(team["orchestrator"]["name"], team["orchestrator"]["effort"])
-        wrote[seat] = wrote.get(seat, 0) + team["tasks"]
     # `team` is the tasks the orchestrators' rows share out, so a run launched from no seat
     # (orchestrator None, which gets no orchestrator row) is excluded from `team` too
     own = {"team": summed([team for team in teams
                            if team["orchestrator"]["name"] is not None
-                           and all(ours(team, role) for role in PAIR)], seat_usage, wrote)}
+                           and all(ours(team, role) for role in PAIR)])}
     for role in ROLES:
         # {(name, effort): the teams it did role in under the other marked roles of PAIR}, and its
         # total tasks across `teams` so marking and unmarking never move a row
@@ -237,7 +215,7 @@ def by_role(teams, now, seats, opened=None):
         # we did not collect needed data which we collect now, such as effort."; "If numbers are
         # not suffiecint I dont want the model and data to be shown."
         rows = {one: {"name": one[0], "effort": one[1], "in_use": one in in_use,
-                      **summed(found, seat_usage, wrote),
+                      **summed(found),
                       **(by_seat.get(one, NO_WORK) if role == "orchestrator" else {})}
                 for one, found in did.items() if opened is None or one in lead
                 or one[1] is not None and total.get(one, 0) >= FEW}
@@ -400,8 +378,10 @@ def highlighted(line):
 
 
 def per_live(counts, parts):
-    """`2.7 h`: the hours a row's or the team's tasks spent on `parts` per task that went live."""
-    return f"{math.fsum(counts['hours'][part] for part in parts) / counts['live']:.1f} h"
+    """`2.7 h`: the hours a row's or the team's tasks spent on `parts` per task that went live,
+    exact to a tenth (`fixed`); `-` where one is unknown (`ledger.total`)."""
+    hours = total(counts["hours"][part] for part in parts)
+    return "-" if hours is None else f"{fixed(hours / counts['live'], 1)} h"
 
 
 def spent(team, paid):
@@ -459,11 +439,12 @@ def money(value, paid):
 
 
 def fixed(value, places):
-    """Exact `value`, never below zero, rounded once to `places` decimals as its digits: no float
-    between, as a float's binary value can lie across a decimal boundary (0.35 below it), or a
-    large one's neighbours farther apart than a cent."""
-    whole, part = divmod(round(value * 10 ** places), 10 ** places)
-    return f"{whole}.{part:0{places}d}"
+    """Exact `value` rounded once to `places` decimals as its digits, `-` before one below zero
+    so rounded: no float between, as a float's binary value can lie across a decimal boundary
+    (0.35 below it), or a large one's neighbours farther apart than a cent."""
+    units = round(value * 10 ** places)
+    whole, part = divmod(abs(units), 10 ** places)
+    return f"{'-' * (units < 0)}{whole}.{part:0{places}d}"
 
 
 def numbers(row, columns, paid):

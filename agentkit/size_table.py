@@ -11,7 +11,6 @@ width loses or rewrites a number another width shows.
 """
 
 from fractions import Fraction
-import math
 
 from . import ledger, own, terminal
 
@@ -104,19 +103,18 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
 
 def _shown(row, count, per, hours, paid):
     """The numbers `row` of `count` tasks or changes shows, by column, each written once: none
-    for a few or an hour no finite number of zero or more; else the share that went live, a
-    whole percent, with `per` above zero each of `hours`' columns its parts' hours for every
+    for a few or an hour unknown or below zero (`ledger.total`); else the share that went live,
+    a whole percent, with `per` above zero each of `hours`' columns its parts' hours for every
     `per`, the exact quotient rounded half to even to a tenth and in plain digits whatever its
     size, and what they took in all three roles together for every `per` as money and its share
     of one login's week on its plan (`own.took`), the share alone where a plan has no price, `-`
     with no points."""
-    if count < FEW or not all(math.isfinite(hour) and hour >= 0
-                              for hour in row["hours"].values()):
+    if count < FEW or any(hour is None or hour < 0 for hour in row["hours"].values()):
         return {}
     shown = {"went live": f"{round(100 * row['live'] / count)}%"}
     if per > 0:
         for col, parts in hours.items():
-            tenths = round(sum(Fraction(row["hours"][part]) for part in parts) * 10 / per)
+            tenths = round(sum(row["hours"][part] for part in parts) * 10 / per)
             shown[col] = f"{tenths // 10}.{tenths % 10} h"
     if cell := own.took(row, ledger.ROLES, paid, per=per):
         shown["usage"] = cell
