@@ -850,6 +850,13 @@ class Harness:
         hook = self._hook("said")
         return hook(record, cwd, conversation) if hook else None
 
+    def compacted(self, record, cwd, conversation):
+        """The summary of that conversation's last compaction, read where `said` reads it, as
+        (text, when its line was written in seconds since the epoch), or None: none there, or
+        the last holding no text, for which an older one never stands."""
+        hook = self._hook("compacted")
+        return hook(record, cwd, conversation) if hook else None
+
     def read_by(self, record, cwd, conversation):
         """The names of the one file that conversation's messages and answers are read from, in
         the order its readers try them (`entries`), none where it has no file yet.  None where
