@@ -232,8 +232,8 @@ class InterruptedTurn(Sandbox):
                 self.publish(fact)
                 reads = []
 
-                def racing(harness, name):
-                    reads.append(read(harness, name))
+                def racing(harness, name, record=None):
+                    reads.append(read(harness, name, record))
                     if len(reads) == look:
                         self.publish(dict(fact, at=fact["at"] + 10))
                     return reads[-1]

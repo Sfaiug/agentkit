@@ -4961,7 +4961,8 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     return ""
 
 
-def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None, main=None):
+def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None, main=None,
+                        still=None):
     """Move the open seat to another orchestrator at once, under the same name: inside its
     running harness where that takes lines for it (`switch_lines`), asking nothing; else by a
     restart.
@@ -4993,7 +4994,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     The record drops the main a tick's move would take it back to (`back_to`,
     `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
-    (`auto_moved_at`) instead.
+    (`auto_moved_at`) instead.  Given `still`, a restart's last look at the harness it replaces
+    (`launch`'s), the move is made between turns or not at all: it opens on no line, and a
+    refusal ends it as a launch that failed.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5080,8 +5083,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
         waited = watch.seat_read(name).get("usage_wait")   # a turn its usage cut off goes on
-        going = (watch._turn_in_flight(old_harness or new_harness, live)[0]
-                 or (waited or {}).get("continue"))
+        going = not still and (watch._turn_in_flight(old_harness or new_harness, live)[0]
+                               or (waited or {}).get("continue"))
         line = (watch.MIDTURN_LINE if kept else watch.MOVED_LINE) if going else None
         handed = config.seat_file("handover", name)
         try:
@@ -5126,7 +5129,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             note, up = "", []   # `up` holds True once the new harness runs, on the move
             try:
                 launch(name, model, cwd, cmd, conversation, session, line=opens_on,
-                       started=lambda: up.append(True))
+                       started=lambda: up.append(True), still=still)
                 failed = False
             except (config.Error, OSError) as exc:
                 note, failed = _one_line(exc), not up

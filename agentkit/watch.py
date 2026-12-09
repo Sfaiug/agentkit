@@ -2010,10 +2010,11 @@ def limit_ended(harness, name):
     return at if at is not None and not plan_mod.finished(name) else None
 
 
-def interrupted_at(harness, name):
+def interrupted_at(harness, name, record=None):
     """When the owner interrupted that seat's turn, as its harness recorded it -- a turn's end it
-    reports by no hook -- or None where it recorded none or keeps no record to read."""
-    record = config.session_record(name) if name else None
+    reports by no hook -- or None where it recorded none or keeps no record to read.  Read on
+    `record` where given (`between_turns`'s), else on the seat's own."""
+    record = record or (config.session_record(name) if name else None)
     if not record:
         return None
     plugin = orch.harness_plugin(harness)
@@ -2024,12 +2025,13 @@ def interrupted_at(harness, name):
         return None
 
 
-def seat_fact(name, harness):
+def seat_fact(name, harness, record=None):
     """That seat's hook fact, or the question card its harness recorded since, as the fact that
     card's going up or settling writes: a card no hook of the seat's launch hears, in a
-    conversation the harness opened after it, still blocks it, and its settling still ends that."""
+    conversation the harness opened after it, still blocks it, and its settling still ends that.
+    Read on `record` as `interrupted_at` reads it."""
     fact = hook_facts(name)
-    record = config.session_record(name) if harness else None
+    record = (record or config.session_record(name)) if harness else None
     if not record:
         return fact
     try:
@@ -2161,11 +2163,12 @@ def _asked(asked, key, ask):
     return asked[key]
 
 
-def cancelled(harness, name, pane):
+def cancelled(harness, name, pane, record=None):
     """Did the owner cancel that seat's turn before any answer?  Its harness records nothing
     then and sends no hook, so its record is that of a turn not yet answered; but it puts the
-    prompt back in the composer, word for word, where a turn that runs leaves none."""
-    record = config.session_record(name) if name else None
+    prompt back in the composer, word for word, where a turn that runs leaves none.  Read on
+    `record` as `interrupted_at` reads it."""
+    record = record or (config.session_record(name) if name else None)
     if not record or not pane:
         return False
     plugin = orch.harness_plugin(harness)
@@ -2750,20 +2753,21 @@ def live_state(session, harness=None, pane=None, cfg=None, now=None, *, saw=None
     return found
 
 
-def observed(name, harness, pane, previous, at, *, saw=None):
+def observed(name, harness, pane, previous, at, *, saw=None, record=None):
     """`classify` of that pane with the seat's hook facts and an interruption its harness
-    recorded, and the stall the tick would type it back past (`stall`), writing nothing."""
-    fact = seat_fact(name, harness)
+    recorded, on `record` where given (`interrupted_at`), and the stall the tick would type it
+    back past (`stall`), writing nothing."""
+    fact = seat_fact(name, harness, record)
     # only a turn its hooks say runs, or asked in, can have ended unreported; and a prompt
     # whose hook lands while the record is read is a newer turn, which the record may not
     # show yet
     ended = None
     if hook_state(harness, fact)[0] in ("working", "asking"):
-        ended = interrupted_at(harness, name)
-        if ended is None and cancelled(harness, name, pane):
+        ended = interrupted_at(harness, name, record)
+        if ended is None and cancelled(harness, name, pane, record):
             # seen now, and never before the turn it ends
             ended = max(at, _stamp(fact.get("at")) or at)
-    if ended is not None and seat_fact(name, harness) != fact:
+    if ended is not None and seat_fact(name, harness, record) != fact:
         ended = None
     found = classify(harness, pane, fact, previous.get("opened_at"), previous, at,
                      interrupted=ended)
@@ -2799,13 +2803,15 @@ def screen_holds(harness, tail):
             for _ in rows.splitlines()]
 
 
-def holding(cfg, name, fact):
+def holding(cfg, name, fact, harness=None, record=None):
     """The background work that seat holds: what its harness's last Stop listed (`fact`, its
     hook record), or, for a harness that runs no hooks, what its screen last showed running
     (`screen_holds`) -- unless its harness, asked now, says what still runs: work whose end
-    starts no turn outlives the Stop that listed it.  A seat that held nothing is not asked."""
+    starts no turn outlives the Stop that listed it.  A seat that held nothing is not asked.
+    `harness` and `record`, where given, are the ones it runs on, else its record's now."""
     work = held_work(fact) or held_work(seat_read(name))
-    harness, record = seat_model(cfg, name)[0], config.session_records().get(name)
+    harness = harness or seat_model(cfg, name)[0]
+    record = record or config.session_records().get(name)
     if not (work and harness and record):
         return work
     now = orch.harness_plugin(harness).holds(record)
@@ -6138,14 +6144,16 @@ def field_empty(harness, pane):
     return composer_draft(harness, pane) == ""
 
 
-def between_turns(name, harness, record, opened_at, pane=None):
+def between_turns(name, harness, record, opened_at, pane=None, moving=False):
     """Is that seat, looked at afresh, the one `record` and `opened_at` were read for -- not
     closed, renamed, reopened or moved since -- with its harness's pane (`pane`, or the one a
     respawn would take) at its prompt with nothing in its composer, in no turn, asking nothing,
     showing no background work running, and its terminal given no keys for DRAFT_STILL, none
     unread?  A capture that failed shows none of that, nor does a terminal that cannot be
-    asked."""
-    seat, now = orch.find(name), config.session_records().get(name) or {}
+    asked.  Its harness is read on `record`: `moving`, a move's last look (`orch.launch`'s
+    `still`), its record names the move already, so `record` is the one the harness it
+    replaces runs on."""
+    seat, now = orch.find(name), record if moving else config.session_records().get(name) or {}
     if (not seat or any(seat.get(key) for key in orch.CLOSED) or seat_closed_by_owner(name)
             or any(now.get(key) != record.get(key)
                    for key in ("orchestrator", "conversation", "account"))
@@ -6160,7 +6168,7 @@ def between_turns(name, harness, record, opened_at, pane=None):
     except (OSError, ValueError):
         return False
     pane = pane_text(seat)
-    fresh = observed(name, harness, pane, seat_read(name), time.time())
+    fresh = observed(name, harness, pane, seat_read(name), time.time(), record=record)
     return (quiet and fresh["state"] == "at_prompt" and field_empty(harness, pane)
             and not fresh.get("holds")
             and not _turn_in_flight(harness, fresh)[0] and not pane_unread(seat))
@@ -6825,7 +6833,8 @@ def continue_with(cfg, name, waiting, log):
     (`back_to`) first, and, `waiting` None, from one of those back to that one where the reading
     of its login holds meters: one that is not the one it runs, is offered and on, is of that
     one's provider and is not spent on the login the seat is on (`spent_on`); one its harness
-    takes only by a restart is passed over.
+    takes only by a restart is passed over, but a main on another harness, which it is
+    restarted on between turns (`restart_elsewhere`).
     Its record keeps the model it left (`back_to`) where it holds none, through a move back, so
     one its harness refused, its record put back (`follow_model`), is made again; and when it
     moved (`auto_moved_at`): a seat moved less than DRY_FOR ago is not moved, so a refused move
@@ -6843,6 +6852,8 @@ def continue_with(cfg, name, waiting, log):
                 or (_stamp(record.get("auto_moved_at")) or 0) > time.time() - usage.DRY_FOR):
             return False
         provider, harness = config.model(cfg, left)["provider"], config.model(cfg, left)["harness"]
+        if not waiting and config.model(cfg, back_to)["harness"] != harness:
+            return restart_elsewhere(cfg, name, log, waiting)
         def holding_own(seat, conf, mark):
             pane = seat and orch.launch_pane(name, orch.seat_socket(seat))
             return bool(waiting and pane and _held_own_line(name, harness, dict(seat, pane=pane), conf, mark=mark, owner=False))
@@ -6914,29 +6925,41 @@ def continue_marks(data, waiting):
     return back if moved is not None and moved <= time.time() - usage.DRY_FOR else []
 
 
-def restart_elsewhere(cfg, name, log):
+def restart_elsewhere(cfg, name, log, waiting=True):
     """Restart that seat, waiting where no login of its provider takes it (`seat_account`'s
     "spent", the one judgement of whether it may), on the first model it moves to now
     (`continue_marks`) of another provider whose login the move picks has usage, by the owner's
     move (`orch.switch_orchestrator`): outside the lock, as it ends in `forget`, which takes it.
     A move that failed is made again by the next tick finding the seat spent, as a failed reopen
-    of another login is (`seat_account`).  Whether it moved."""
+    of another login is (`seat_account`).  `waiting` None, one waiting for nothing back to its
+    main (`continue_with`): only where that login's reading holds meters, and only paused, as
+    the tick looks and again on its pane frozen for the respawn (`still`); else the next tick
+    looks again.  Whether it moved."""
     try:
         record = config.load_session(cfg, name, required=False) or {}
         left, providers = record.get("orchestrator"), usage.collect(cfg)
-        provider = config.model(cfg, left)["provider"]
+        provider, harness = config.model(cfg, left)["provider"], config.model(cfg, left)["harness"]
     except (config.Error, OSError):
         return False    # a record, model or reading that cannot be read moves nowhere
-    for mark, home in continue_marks(record, waiting=True):
+    opened = seat_read(name).get("opened_at")
+
+    # on the record and harness the tick read: by the last look (`pane`) the seat's names its main
+    def paused(pane=None):
+        return (between_turns(name, harness, record, opened, pane, moving=bool(pane))
+                and not holding(cfg, name, hook_facts(name), harness, record)
+                and not owner_question(notify.last(name)))
+    for mark, home in continue_marks(record, waiting):
         try:
             other = config.model(cfg, mark)["provider"]
-            if other == provider:
-                continue    # its own provider's is moved to in place (`continue_with`)
+            if waiting and other == provider:
+                # its own provider's is moved to in place (`continue_with`), but the main a
+                # return comes for, on another harness, which `continue_with` sends here
+                continue
             # a note: off, not installed, or no login of its provider signed in
             note, account = orch._switch_plan(cfg, name, mark, providers)
             theirs = providers.get(other) or {}
-            if note or spent_on(cfg, mark, other, theirs if account is None
-                                else (theirs.get("accounts") or {}).get(account, {})):
+            read = theirs if account is None else (theirs.get("accounts") or {}).get(account, {})
+            if note or spent_on(cfg, mark, other, read) or not (waiting or read.get("meters")):
                 continue
         except (config.Error, OSError):
             continue    # a model that cannot be read
@@ -6945,9 +6968,14 @@ def restart_elsewhere(cfg, name, log):
         # no same-provider ▒ model has usage, a waiting session restarts on the other
         # provider's ▒ model from a handover file, and restarts back onto its main once the
         # main has usage."  The owner's move, asking nothing; one onto its main keeps none.
+        # And approved, 8 Dec 2026, that one waiting for nothing "moves back only between turns,
+        # so nothing is cut": a waiting one's turn is cut already.
+        if not (waiting or paused()):
+            return False
         try:
-            said = orch.switch_orchestrator(cfg, name, mark, providers,
-                                            main=None if home else record.get("back_to") or left)
+            said = orch.switch_orchestrator(
+                cfg, name, mark, providers, main=None if home else record.get("back_to") or left,
+                still=None if waiting else paused)
         except (config.Error, OSError) as exc:
             said = orch._one_line(exc)
         log(f"WARN {name} moving from {left} to {mark}: {said}" if said else
