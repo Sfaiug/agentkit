@@ -795,10 +795,12 @@ def opened(cwd, conversation, account=None):
     dash, and each transcript is named for the session it holds.  Claude Code writes the
     transcript at the first message and not at the prompt, so a seat nobody typed into has
     nothing to resume, and `--resume` on it is an error rather than a conversation.  A login
-    reads only its own directory, which the usual login's is through a link where the adapter
-    made it (adapters/claude.sh's `share`), so the login asked is the one launched on.
+    reads only its own projects/, so the login asked is the one launched on.
     """
-    return transcript_path({"cwd": cwd, "account": account}, conversation).exists()
+    path = transcript_path({"cwd": cwd, "account": account}, conversation)
+    if not path.parents[1].exists():    # the launch links it to the usual login's (`share`)
+        path = transcript_path({"cwd": cwd}, conversation)
+    return path.exists()
 
 
 def _write(path, data):
