@@ -153,7 +153,7 @@ def commit(src, dst):
     if not dst or dst.endswith("/") or os.path.basename(dst) in ("", ".", ".."):
         return fail("stage_login", f"invalid destination: {dst!r}")
     try:
-        data = Path(src).read_bytes()
+        data = read_reg_mode(src)[0]
         try:
             st = os.stat(dst)
         except FileNotFoundError:
