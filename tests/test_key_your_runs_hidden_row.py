@@ -66,9 +66,9 @@ class YourRunsHiddenRow(unittest.TestCase):
         rested(self.term, [crux], [
             "Marked together: 23 of 74 tasks went live, 4.8 h of work and 4.0 h of wait per task live",
             *AT_100[1:3],
-            f"● {NOVA} high     54        33%           -           -         -  4.5 h  3.8 h      -",
+            f"● {NOVA} high     54  33% 22–47           -           -         -  4.5 h  3.8 h      -",
             *AT_100[4:7],
-            f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  4.8 h  4.0 h      -",
+            f"■ Bolt 3 max{' ' * 16}74  31% 22–42                22%      2.5  4.8 h  4.0 h      -",
             *AT_100[8:11], crux, AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):

@@ -25,12 +25,12 @@ from test_key_your_runs_space_marks import MARKED_NOTE_100
 # (name, tasks, of them live, the team), each orchestrated by nova at high and reviewed by crux
 TEAMS = [("max", 30, 20, {}), ("none", 30, 10, {"executor_effort": None}),
          ("gale", 5, 5, {"executor": "gale", "executor_effort": "high"})]
-BOLT = f"Bolt 3 max{' ' * 16}30        67%                50%      1.8  2.2 h  1.9 h      -"
+BOLT = f"Bolt 3 max{' ' * 16}30  67% 49–81                50%      1.8  2.2 h  1.9 h      -"
 # bolt's 60 tasks, 30 live, and with gale's 65, 35 live
 BOLTS = {60: ("30 of 60 tasks went live, 3.0 h of work and 2.5 h of wait per task live",
-              "60        50%", "3.0 h  2.5 h", "60        50%     2.3            0%  3.0 h  2.5 h"),
+              "60  50% 38–62", "3.0 h  2.5 h", "60  50% 38–62     2.3            0%  3.0 h  2.5 h"),
          65: ("35 of 65 tasks went live, 2.8 h of work and 2.3 h of wait per task live",
-              "65        54%", "2.8 h  2.3 h", "65        54%     2.2            0%  2.8 h  2.3 h")}
+              "65  54% 42–65", "2.8 h  2.3 h", "65  54% 42–65     2.2            0%  2.8 h  2.3 h")}
 
 
 def page(team, tasks, builders, note=NOTE_100):

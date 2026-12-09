@@ -100,7 +100,7 @@ class YourRunsHighlight(unittest.TestCase):
             self.page(rows[:1], body)
 
     def test_on_40_cells_every_line_of_the_highlighted_row_is_lit(self):
-        self.open((40, 56))
+        self.open((40, 57))
         self.page(AT_40[5:9], AT_40)
         self.page(AT_40[15:19], AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
 
