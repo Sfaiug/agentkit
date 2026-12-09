@@ -67,9 +67,27 @@ if [ -n "$ACCOUNT" ]; then
   unset CLAUDE_CODE_OAUTH_TOKEN
 fi
 # The login every verb reads is the one a turn reads: its config directory's, one the user set
-# included.  The Keychain's `Claude Code-credentials` is the usual directory's alone.
+# included.  On macOS Claude Code keys each custom directory's Keychain entry by the first 8
+# hex chars of sha256(abspath(dir)); the usual login uses `Claude Code-credentials` alone.
+keychain_service() {
+  local dir=${1:-} hash
+  if [ -z "$dir" ]; then
+    printf '%s' "Claude Code-credentials"
+    return 0
+  fi
+  hash=$(python3 -I -c 'import hashlib,os,sys; print(hashlib.sha256(os.path.abspath(sys.argv[1]).encode()).hexdigest()[:8])' "$dir" 2>/dev/null) || return 1
+  [ -n "$hash" ] || return 1
+  printf 'Claude Code-credentials-%s' "$hash"
+}
 CREDS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
-[ -z "${CLAUDE_CONFIG_DIR:-}" ] || security() { return 1; }
+KEYCHAIN_SVC="Claude Code-credentials"
+if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+  if program security && KEYCHAIN_SVC=$(keychain_service "$CLAUDE_CONFIG_DIR"); then
+    :
+  else
+    security() { return 1; }
+  fi
+fi
 cmd=${1:-}; shift 2>/dev/null || true
 
 # Who this login is, as Claude Code keeps it beside the login: what `auth` ends with.  Silent
@@ -98,7 +116,7 @@ err() { local m=${1//\\/}; m=${m//\"/\'}
 # replaced (`machine_turn._following`) rather than refused.
 lapsed() {
   local blob exp
-  blob=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
+  blob=$(security find-generic-password -s "$KEYCHAIN_SVC" -w 2>/dev/null) \
     || blob=$(cat "$CREDS" 2>/dev/null) || return 1
   exp=$(printf '%s' "$blob" | jq -r '.claudeAiOauth | select((.refreshToken // "") != "")
       | .expiresAt // empty' 2>/dev/null)
@@ -150,7 +168,7 @@ share() {
 login() {
   local tok seat_at seat_exp at= ver
   renew
-  tok=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
+  tok=$(security find-generic-password -s "$KEYCHAIN_SVC" -w 2>/dev/null) \
     || tok=$(cat "$CREDS" 2>/dev/null) || tok=
   # pipe, not a here-string: a here-string would put the credentials in a temp file
   seat_at=$(printf '%s' "${tok:-{\}}" | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
@@ -166,7 +184,7 @@ login() {
     at=${CLAUDE_CODE_OAUTH_TOKEN:-}
     [ -n "$at" ] || at=$(cat "$TOKEN" 2>/dev/null) || at=
   fi
-  [ -n "$at" ] || err "no Claude Code OAuth token ($TOKEN / macOS Keychain 'Claude Code-credentials' / $CREDS); run 'claude' once to log in"
+  [ -n "$at" ] || err "no Claude Code OAuth token ($TOKEN / macOS Keychain '$KEYCHAIN_SVC' / $CREDS); run 'claude' once to log in"
   mkdir -p -- "$TMPD" && chmod 700 "$TMPD" 2>/dev/null   # BSD chmod has no -- option
   hf=$(mktemp "$TMPD/.hdr.XXXXXX") || err "cannot create header file in $TMPD"
   df=$(mktemp "$TMPD/.resp.XXXXXX") || err "cannot create header file in $TMPD"
@@ -407,35 +425,48 @@ login)
   if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
     stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
     cfg_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-    if program security; then
-      # macOS Keychain cannot be staged in a temp dir: run Claude's login and verify the email.
-      if [ "${1:-}" != again ] && { security find-generic-password -s "Claude Code-credentials" -w >/dev/null 2>&1 ||
-         python3 -I "$stage_py" has-json "$CREDS" claudeAiOauth.accessToken; }; then
+    if [ "${1:-}" != again ]; then
+      logged_in=0
+      if program security && kc=$(security find-generic-password -s "$KEYCHAIN_SVC" -w 2>/dev/null); then
+        printf '%s' "$kc" | python3 -I "$stage_py" has-json-stdin claudeAiOauth.accessToken && logged_in=1
+      elif python3 -I "$stage_py" has-json "$CREDS" claudeAiOauth.accessToken; then
+        logged_in=1
+      fi
+      if [ "$logged_in" -eq 1 ]; then
         python3 -I "$stage_py" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
         echo "claude: already logged in"; exit 0
       fi
-      [ -t 0 ] || { echo "claude: not logged in; run \`claude auth login\` in a terminal" >&2; exit 1; }
-      claude auth login || exit $?
-      python3 -I "$stage_py" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
-      exit 0
-    fi
-    if [ "${1:-}" != again ] && python3 -I "$stage_py" has-json "$CREDS" claudeAiOauth.accessToken; then
-      python3 -I "$stage_py" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
-      echo "claude: already logged in"; exit 0
     fi
     [ -t 0 ] || { echo "claude: not logged in; run \`claude auth login\` in a terminal" >&2; exit 1; }
     td=${TMPDIR:-/tmp}
     stage=$(mktemp -d "${td%/}/claude-login.XXXXXX") || exit 1
-    trap 'rm -rf -- "$stage"' EXIT
+    stage=$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$stage") || { rm -rf -- "$stage"; exit 1; }
+    stage_svc=
+    if program security; then
+      stage_svc=$(keychain_service "$stage") || { rm -rf -- "$stage"; exit 1; }
+    fi
+    cleanup_stage() {
+      [ -z "$stage_svc" ] || command security delete-generic-password -s "$stage_svc" >/dev/null 2>&1 || true
+      rm -rf -- "$stage"
+    }
+    trap cleanup_stage EXIT
     chmod 700 "$stage" || exit 1
     env -u CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CONFIG_DIR="$stage" claude auth login || exit $?
     python3 -I "$stage_py" check-json claude "$stage/.claude.json" oauthAccount.emailAddress || exit 1
+    if [ -n "$stage_svc" ] && command security find-generic-password -s "$stage_svc" -w >/dev/null 2>&1; then
+      python3 -I "$stage_py" commit-keychain "$stage_svc" "$KEYCHAIN_SVC" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" \
+        claudeAiOauth.accessToken "$stage/.claude.json" "$cfg_json" oauthAccount
+      exit $?
+    fi
     python3 -I "$stage_py" commit-pair "$stage/.credentials.json" "$CREDS" claudeAiOauth.accessToken \
-      "$stage/.claude.json" "$cfg_json" oauthAccount
-    exit $?
+      "$stage/.claude.json" "$cfg_json" oauthAccount || exit $?
+    if [ -n "$stage_svc" ] && security find-generic-password -s "$KEYCHAIN_SVC" >/dev/null 2>&1; then
+      security delete-generic-password -s "$KEYCHAIN_SVC" >/dev/null 2>&1 || true
+    fi
+    exit 0
   fi
   # the token lives in the macOS Keychain or in ~/.claude/.credentials.json; either means logged in
-  if [ "${1:-}" != again ] && { security find-generic-password -s "Claude Code-credentials" -w >/dev/null 2>&1 ||
+  if [ "${1:-}" != again ] && { security find-generic-password -s "$KEYCHAIN_SVC" -w >/dev/null 2>&1 ||
      { [ -r "$CREDS" ] && grep -q '"accessToken"' "$CREDS" 2>/dev/null; }; }; then
     echo "claude: already logged in"; exit 0
   fi
@@ -443,7 +474,7 @@ login)
   claude auth login ;;
 logout)
   rm -f -- "$TOKEN" || exit 1
-  [ -e "$CREDS" ] || security find-generic-password -s "Claude Code-credentials" >/dev/null 2>&1 || exit 0
+  [ -e "$CREDS" ] || security find-generic-password -s "$KEYCHAIN_SVC" >/dev/null 2>&1 || exit 0
   unset CLAUDE_CODE_OAUTH_TOKEN   # the sign-out is the login's own, never a token's
   claude auth logout ;;
 forget)
@@ -456,7 +487,7 @@ login-end)
   # Read, never renewed: the answer is the login as it stands.  The plan is the login's own
   # word for it, with the multiple its rate-limit tier ends in: `max 20x`, `pro`.
   command -v jq >/dev/null || { echo "claude.sh login-end: jq is required" >&2; exit 2; }
-  blob=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
+  blob=$(security find-generic-password -s "$KEYCHAIN_SVC" -w 2>/dev/null) \
     || blob=$(cat "$CREDS" 2>/dev/null) || blob=
   [ -n "$blob" ] || blob='{}'
   email=$(who); email=${email#; logged in as }
@@ -479,7 +510,7 @@ lend)
   [ $# -ge 1 ] || { echo "claude.sh lend needs <home>" >&2; exit 2; }
   command -v jq >/dev/null || { echo "claude.sh lend: jq is required" >&2; exit 2; }
   ahead=0
-  blob=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) && ahead=${AK_UNFOLLOWED_LASTS:-0} \
+  blob=$(security find-generic-password -s "$KEYCHAIN_SVC" -w 2>/dev/null) && ahead=${AK_UNFOLLOWED_LASTS:-0} \
     || blob=$(cat "$CREDS" 2>/dev/null) || blob=
   lent=$(printf '%s' "$blob" | jq -c --argjson now "$(( $(date +%s) + ahead ))" '.claudeAiOauth
       | (.expiresAt | numbers | if . > 99999999999 then . / 1000 | floor else . end) as $ends
@@ -525,9 +556,9 @@ auth)
   # where neither the Keychain nor the file holds anything: one whose password macOS will not
   # hand over, or that names no access token, is saved and reported as carrying no access token.
   saved=1
-  tok=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
+  tok=$(security find-generic-password -s "$KEYCHAIN_SVC" -w 2>/dev/null) \
     || tok=$(cat "$CREDS" 2>/dev/null) \
-    || { tok=; security find-generic-password -s "Claude Code-credentials" >/dev/null 2>&1 || saved=0; }
+    || { tok=; security find-generic-password -s "$KEYCHAIN_SVC" >/dev/null 2>&1 || saved=0; }
   case "$tok" in *accessToken*) ;; *)
     if [ "$saved" -eq 1 ]; then
       echo "claude: the credentials in $CREDS carry no access token; run /login" >&2
@@ -689,7 +720,7 @@ models)
   table=$(python3 "$REPO/tools/catalog.py" claude)
   at=${CLAUDE_CODE_OAUTH_TOKEN:-}
   [ -n "$at" ] || at=$(cat "$TOKEN" 2>/dev/null) || at=
-  [ -n "$at" ] || at=$( { security find-generic-password -s "Claude Code-credentials" -w ||
+  [ -n "$at" ] || at=$( { security find-generic-password -s "$KEYCHAIN_SVC" -w ||
       cat "$CREDS"; } 2>/dev/null | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
   pages= after=
   while [ -n "$at" ]; do

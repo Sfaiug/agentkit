@@ -1,6 +1,6 @@
 """Staged login email guard and commit-pair helper for adapters/claude.sh and tools/stage_login.py."""
 
-import json, os, pty, runpy, shutil, signal, stat, subprocess, sys, tempfile, unittest
+import hashlib, json, os, pty, runpy, shlex, shutil, signal, stat, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +21,57 @@ if sys.argv[1:3] == ["auth", "login"]:
     if "FAKE_CFG" in env: ((Path(cdir) if cdir else Path.home()) / ".claude.json").write_text(env["FAKE_CFG"])
 '''
 FAKE_SECURITY = '#!/bin/sh\necho "$*" >>"$SEC_LOG"\nexit 1\n'
+KEYCHAIN_SECURITY = f'''#!{sys.executable}
+import os, shlex, sys
+from pathlib import Path
+home = Path(os.environ["HOME"])
+def run_cmd(argv):
+    if argv[0] == "find-generic-password":
+        entry = home / argv[argv.index("-s") + 1]
+        if entry.is_file():
+            if "-w" in argv: print(entry.read_text())
+            return 0
+        return 44
+    if argv[0] == "delete-generic-password":
+        entry = home / argv[argv.index("-s") + 1]
+        if entry.is_file():
+            entry.unlink()
+            return 0
+        return 44
+    if argv[0] == "add-generic-password":
+        if os.environ.get("SEC_RO"): return 1
+        svc = argv[argv.index("-s") + 1]
+        (home / svc).write_bytes(bytes.fromhex(argv[argv.index("-X") + 1]))
+        return 0
+    return 1
+if sys.argv[1] == "-i":
+    rc = 0
+    for line in sys.stdin:
+        parts = shlex.split(line)
+        if parts: rc = run_cmd(parts) or rc
+    sys.exit(rc)
+sys.exit(run_cmd(sys.argv[1:]))
+'''
+KEYCHAIN_CLAUDE = f'''#!{sys.executable}
+import hashlib, json, os, sys
+from pathlib import Path
+assert sys.argv[1:3] == ["auth", "login"], sys.argv
+home, directory = Path.home(), os.environ.get("CLAUDE_CONFIG_DIR")
+storage = os.environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR", directory)
+svc = "Claude Code-credentials" + ("-" + hashlib.sha256(storage.encode()).hexdigest()[:8] if storage else "")
+if "NEW_TOKEN" in os.environ:
+    (home / svc).write_text(json.dumps({{"claudeAiOauth": {{"accessToken": os.environ["NEW_TOKEN"],
+                                                          "expiresAt": 4102444800000}}}}))
+if "NEW_EMAIL" in os.environ:
+    cfg = (Path(directory) if directory else home) / ".claude.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps({{"oauthAccount": {{"emailAddress": os.environ["NEW_EMAIL"]}}}}))
+'''
+
+def kc_service(directory=None):
+    return "Claude Code-credentials" + (
+        "-" + hashlib.sha256(os.path.abspath(str(directory)).encode()).hexdigest()[:8] if directory else ""
+    )
 
 def creds_json(tok="tok-1"): return json.dumps({"claudeAiOauth": {"accessToken": tok}})
 def cfg_json(email, **extra): return json.dumps({**extra, "oauthAccount": {"emailAddress": email}})
@@ -73,12 +124,24 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         self.assertIn("claude: OWNER@ACME.TEST is already added as main", p.stderr)
         self.assertEqual((calls[0]["secure"], calls[0]["mode"], Path(calls[0]["dir"]).exists()), (None, 0o700, False))
         p, calls = self.login(with_security=True, account="mac", tok="tok-1", email="ok@acme.test")
-        self.assertEqual((p.returncode, calls[0]["dir"], self.sec_log.exists()), (0, str(self.home / ".claude-mac"), False))
+        mac_creds, mac_cfg = self.home / ".claude-mac/.credentials.json", self.home / ".claude-mac/.claude.json"
+        self.assertEqual((p.returncode, calls[0]["secure"], calls[0]["mode"], Path(calls[0]["dir"]).exists(),
+                          json.loads(mac_creds.read_text())["claudeAiOauth"]["accessToken"]),
+                         (0, None, 0o700, False, "tok-1"))
+        before_mac = (mac_creds.read_bytes(), mac_cfg.read_bytes())
         p, calls = self.login("again", with_security=True, account="mac", tok="tok-2", email="OWNER@ACME.TEST")
-        self.assertEqual((p.returncode, len(calls)), (1, 1))
+        self.assertEqual((p.returncode, len(calls), mac_creds.read_bytes(), mac_cfg.read_bytes()),
+                         (1, 1, *before_mac))
         self.assertIn("claude: OWNER@ACME.TEST is already added as main", p.stderr)
-        p, calls = self.login(with_security=True, account="mac")
-        self.assertEqual((p.returncode, calls), (1, []))
+        p, calls = self.login(with_security=True, account="mac", tty=False)
+        self.assertEqual((p.returncode, p.stdout, calls), (0, "claude: already logged in\n", []))
+        # Refused email-only, stale-email-with-new-token, and missing-email attempts leave live state untouched.
+        self.assertEqual((self.login(with_security=True, email="fresh@acme.test")[0].returncode,
+                          self.creds.exists(), self.cfg.exists()), (1, False, False))
+        self.assertEqual((self.login("again", with_security=True, account="mac", tok="tok-3")[0].returncode,
+                          mac_creds.read_bytes(), mac_cfg.read_bytes()), (1, *before_mac))
+        self.assertEqual((self.login(with_security=True, account="noemail", tok="unverified")[0].returncode,
+                          (self.home / ".claude-noemail/.credentials.json").exists()), (1, False))
         p, _ = self.login(tok="tok-u1", email="fresh@acme.test", umask=0o200)
         self.assertEqual((p.returncode, mode(self.creds.parent), mode(self.creds), mode(self.cfg),
                           mode(self.creds.parent / ".stage-pair.lock")), (0, 0o700, 0o600, 0o600, 0o600))
@@ -161,6 +224,81 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         self.assertEqual((pair(alias, db), pair(da, sub), pair(lock, db), pair(da, lock),
                           stage_login["has_json"](str(fifo), "a"), pair(fifo.parent / "a", fifo.parent / "b")),
                          (1, 1, 1, 1, 1, 1))
+
+    def test_macos_keychain_staging_profiles_override_and_rollback(self):
+        for tool in ("jq", "cat", "date", "mkdir"):
+            if not (self.bin / tool).exists():
+                (self.bin / tool).symlink_to(shutil.which(tool))
+        (self.sec_bin / "security").write_text(KEYCHAIN_SECURITY)
+        (self.bin / "claude").write_text(KEYCHAIN_CLAUDE)
+        # Existing Keychain entry without an access token is not treated as logged in.
+        (self.home / kc_service()).write_text('{"claudeAiOauth":{}}')
+        self.cfg.write_text(cfg_json("old@acme.test"))
+        self.assertEqual(self.login(with_security=True, tty=False)[0].returncode, 1)
+        (self.home / kc_service()).unlink()
+        self.cfg.unlink()
+        # Default, named account, and explicit CLAUDE_CONFIG_DIR profiles commit, pass auth seat & repeat login,
+        # reject duplicate/read-only logins without mutating live state, and clear CLAUDE_SECURESTORAGE_CONFIG_DIR.
+        other = self.home / ".claude-other"
+        other_entry = self.home / kc_service(other)
+        other_entry.write_text(creds_json("other-account"))
+        other_before = other_entry.read_bytes()
+        for label, account, cdir in (("default", None, None),
+                                     ("team", "team", self.home / ".claude-team"),
+                                     ("custom", None, self.home / "custom-claude")):
+            entry = self.home / kc_service(cdir)
+            cfg = (cdir / ".claude.json") if cdir else self.cfg
+            base_env = {"CLAUDE_CONFIG_DIR": str(cdir)} if (cdir and not account) else {}
+            # First-time duplicate refused with no Keychain or config mutation and no leftover stage entries.
+            p, _ = self.login(with_security=True, account=account, extra_env={
+                **base_env, "NEW_TOKEN": "dup", "NEW_EMAIL": "OWNER@ACME.TEST"})
+            self.assertEqual((p.returncode, entry.exists(), cfg.exists()), (1, False, False), label)
+            self.assertEqual([f.name for f in self.home.glob("Claude Code-credentials*")], [other_entry.name], label)
+            # Read-only Keychain write is refused without writing config.
+            p, _ = self.login(with_security=True, account=account, extra_env={
+                **base_env, "SEC_RO": "1", "NEW_TOKEN": "ro", "NEW_EMAIL": "fresh@acme.test"})
+            self.assertEqual((p.returncode, entry.exists(), cfg.exists()), (1, False, False), label)
+            # Allowed login succeeds, ignores inherited CLAUDE_SECURESTORAGE_CONFIG_DIR, preserves existing config keys.
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text('{"keep": 7}\n')
+            p, _ = self.login(with_security=True, account=account, extra_env={
+                **base_env, "CLAUDE_SECURESTORAGE_CONFIG_DIR": str(other),
+                "NEW_TOKEN": f"tok-{label}", "NEW_EMAIL": f"{label}@acme.test"})
+            self.assertEqual((p.returncode, entry.exists(), other_entry.read_bytes()), (0, True, other_before), p.stderr)
+            self.assertEqual(json.loads(cfg.read_text()), {"keep": 7, "oauthAccount": {"emailAddress": f"{label}@acme.test"}})
+            auth = subprocess.run([str(self.bin / "bash"), str(ADAPTER), "auth", "seat"],
+                                  env={**self.env, "PATH": f"{self.sec_bin}:{self.bin}",
+                                       **base_env, "AGENTKIT_ACCOUNT": account or ""},
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            self.assertEqual(auth.returncode, 0, auth.stdout + auth.stderr)
+            repeat, _ = self.login(with_security=True, account=account, extra_env=base_env, tty=False)
+            self.assertEqual((repeat.returncode, repeat.stdout), (0, "claude: already logged in\n"), repeat.stderr)
+            # Duplicate re-login leaves live Keychain and config untouched.
+            before_live = (entry.read_bytes(), cfg.read_bytes())
+            p, _ = self.login("again", with_security=True, account=account, extra_env={
+                **base_env, "NEW_TOKEN": "dup-2", "NEW_EMAIL": "OWNER@ACME.TEST"})
+            self.assertEqual((p.returncode, entry.read_bytes(), cfg.read_bytes()), (1, *before_live), label)
+            entry.unlink()
+            cfg.unlink()
+        # commit_keychain rolls back Keychain if replacing the config file fails.
+        stage_login = runpy.run_path(str(STAGE))
+        stage_svc, target_svc = "Claude Code-credentials-stage001", "Claude Code-credentials-target01"
+        (self.home / stage_svc).write_text(creds_json("tok-new"))
+        (self.home / target_svc).write_text(creds_json("tok-old"))
+        sb, db = self.root / "kc-sb.json", self.root / "kc-live/cfg.json"
+        sb.write_text(cfg_json("ok@acme.test"))
+        db.parent.mkdir()
+        db.write_text('{"keep":1}')
+        env_patch = {"HOME": str(self.home), "PATH": f"{self.sec_bin}:{self.bin}"}
+        with mock.patch.dict(os.environ, env_patch), mock.patch("os.replace", side_effect=OSError("fail replace")):
+            rc = stage_login["commit_keychain"](stage_svc, target_svc, str(db.parent),
+                                                "claudeAiOauth.accessToken", str(sb), str(db), "oauthAccount")
+            self.assertEqual((rc, (self.home / target_svc).read_text(), db.read_text()),
+                             (1, creds_json("tok-old"), '{"keep":1}'))
+            (self.home / target_svc).unlink()
+            rc = stage_login["commit_keychain"](stage_svc, target_svc, str(db.parent),
+                                                "claudeAiOauth.accessToken", str(sb), str(db), "oauthAccount")
+            self.assertEqual((rc, (self.home / target_svc).exists(), db.read_text()), (1, False, '{"keep":1}'))
 
 if __name__ == "__main__":
     unittest.main()
