@@ -51,12 +51,12 @@ class ModelsJsonUsageOfLiveTasks(WeekMeters):
         self.seat(35, 3_002, model="anvil-9", orchestrator="nova", effort="high")
         found = self.teams([run("fix-api", 5), run("fix-docs", 4, **FAILED),
                             run("fix-login", 2, executor_effort="low")])
-        # team max: 10 points and 2,001 tokens, half of them live, 1,000.5 rounded half to even as
-        # the seat's split rounds; team low's one task is live
+        # team max: 10 points and 2,001.33 tokens, half of them live; team low's one task is
+        # live: each 1,000.67 tokens, 3,002 / 3 to six significant digits
         self.assertEqual({team["executor"]["effort"]: team["usage_live"]["orchestrator"]
                           for team in found["teams"]},
-                         {"max": {"points": {"acme": {"Max": 5}}, "unrated": 1_000},
-                          "low": {"points": {"acme": {"Max": 5}}, "unrated": 1_001}})
+                         {"max": {"points": {"acme": {"Max": 5}}, "unrated": 1_000.67},
+                          "low": {"points": {"acme": {"Max": 5}}, "unrated": 1_000.67}})
 
     def test_a_team_with_no_task_live_says_the_empty_usage(self):
         self.seat(35, 2_000, model="anvil-9", orchestrator="nova", effort="high")
