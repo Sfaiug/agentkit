@@ -716,11 +716,11 @@ def plans(cfg, until=None):
     return week_meters.plans(cfg, until - ledger.WINDOW, until)
 
 
-def counted(cfg, until=None):
-    """`(runs, plans, paid)` over the ledger's window ending at `until` (now): the shared week
-    meters read once, models' rates fitted from them, runs' and seats' usage valued at those rates,
-    the ledger counted with both (`ledger.counted`), the plans summed (`by_plan`), and each plan's
-    monthly price (`money.month`)."""
+def counted(cfg, until=None, *, with_own=False):
+    """`(runs, plans, paid)` (plus `own_crews` when `with_own`) over the ledger's window ending at
+    `until` (now): the shared week meters read once, models' rates fitted from them, runs' and
+    seats' usage valued at those rates, the ledger counted with both (`ledger.counted`), the plans
+    summed (`by_plan`), and each plan's monthly price (`money.month`)."""
     # here, not at the top: the boards and the screen need no database
     from . import ledger, money, week_meters
     until = time.time() if until is None else until
@@ -731,7 +731,9 @@ def counted(cfg, until=None):
     plans = by_plan(days, fits)
     by_run = week_meters.run_usage(cfg, since, until, fits, meters=meters)
     seats = week_meters.seat_usage(cfg, since, until, fits, meters=meters)
-    return ledger.counted(by_run, seats, until=until), plans, money.month(cfg, plans)
+    got = ledger.counted(by_run, seats, until=until, with_own=with_own)
+    paid = money.month(cfg, plans)
+    return (got[0], plans, paid, got[1]) if with_own else (got, plans, paid)
 
 
 def main(argv):
@@ -748,8 +750,8 @@ def main(argv):
         _, rows = refresh(cfg, refresh="--refresh" in flags)
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
     from . import own       # here, not at the top: the boards and the screen need no database
-    runs, plans, paid = counted(cfg)
-    mine = own.by_role(runs["crews"], team_now(cfg, seat), runs["seats"])
+    runs, plans, paid, own_crews = counted(cfg, with_own=True)
+    mine = own.by_role(own_crews, team_now(cfg, seat), runs["seats"])
     if "--json" not in flags:
         # your own tables alone, off no board: the owner, 24 Nov 2026, "I actually dont want
         # that we assess our decision on benchmark data at all"

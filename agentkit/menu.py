@@ -3779,7 +3779,8 @@ def _your_runs(cfg, session, selected, held):
     marks_read(cfg, session, selected)      # as `c` reads them before a draw: one saved since in
     title, note, clock = f"config · your runs · {session or NEW_SEATS}", "", motion.Clock(page=True)
     # back=False: a read left running would go on reading cfg while c changes it
-    runs, _, paid = waited(lambda: matrix.counted(cfg), title, doing=RUNS_DID, back=False)
+    runs, _, paid, own_crews = waited(lambda: matrix.counted(cfg, with_own=True), title,
+                                      doing=RUNS_DID, back=False)
     # The page's own marks, never written, so a look at how another model did changes no run.
     # The owner, 8 Dec 2026: "I notice right now when I select models in the "your runs" page
     # then the models in the config page change as well [...] dont let this be the case. The two
@@ -3797,7 +3798,7 @@ def _your_runs(cfg, session, selected, held):
 
     def team():
         """The tables of the page's visible marks, the page's opening rows and order kept."""
-        return own.by_role(runs["crews"], marked, runs["seats"], now)
+        return own.by_role(own_crews, marked, runs["seats"], now)
 
     mine = team()
     rows = list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))

@@ -186,7 +186,7 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.term.keys("Space")
         self.blinks(before_unrec, unrec, range(100))
         after = self.past(unrec, self.reach_space(f"● {NOVA}  "))
-        self.assertTrue(any("Marked together: 5 of 20 tasks went live" in plain(row)
+        self.assertTrue(any("Marked together: 23 of 44 tasks went live" in plain(row)
                             for row in after))
         self.assertTrue(any(plain(row).startswith(f"○ {NOVA} high") for row in after))
 

@@ -89,12 +89,12 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[6:7], WHOLE[4:7], KEYS, "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Down", head=HEAD)
         settled(self.term, [], WHOLE[12:15], KEYS, "Down", head=HEAD)
-        shown = settled(self.term, [], WHOLE[13:], KEYS, "Down", head=HEAD)
+        shown = settled(self.term, [], WHOLE[14:], KEYS, "Down", head=HEAD)
         written = self.config.read_bytes()
-        self.point_esc(shown, WHOLE[13:])
-        settled(self.term, [], WHOLE[13:], KEYS, "Space", head=HEAD)
+        self.point_esc(shown, WHOLE[14:])
+        settled(self.term, [], WHOLE[14:], KEYS, "Space", head=HEAD)
         self.assertEqual(self.config.read_bytes(), written)
-        settled(self.term, [], WHOLE[10:13], KEYS, "Up", head=HEAD)
+        settled(self.term, [], WHOLE[11:14], KEYS, "Up", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Up", head=HEAD)
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):

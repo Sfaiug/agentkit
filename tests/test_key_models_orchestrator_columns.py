@@ -75,7 +75,7 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             f"○ alto high{' ' * 17}20       100%           -       1.5 h       0.4  2.8 h      -",
             f"○ sage high{' ' * 17}20       100%           -     4.2 min       0.0  2.8 h      -"])
         # narrow terminal folds the two columns as the others do
-        self.assertIn("  tasks 20  went live 100%", folded)
+        self.assertIn("  tasks 20  went live 100%  in the end -", folded)
         self.assertIn("  answers in 69 s  left out 3.3", folded)
         # `--json` carries the four numbers on each orchestrator row
         orch = {row["name"]: {key: row[key] for key in ("turns", "turn_seconds", "checks", "gaps")}

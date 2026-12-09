@@ -26,24 +26,19 @@ from test_key_your_runs_screen import AT_100, KEYS, last_line
 # nova's rows: at high, then where no effort was recorded, each marked or not
 HIGH, UNRECORDED = AT_100[3][1:], AT_100[4][1:]
 MARKED_NOTE_100 = [
-    "tasks: those begun with the models marked in the other two roles "
-    "(any if none), at no other effort",
-    *NOTE_100[1:]]
+    "tasks: builders with the marked reviewers, reviewers with the marked builders, "
+    "orchestrators with",
+    "both (any if none), at no other effort",
+    *NOTE_100[2:]]
 
 
 def unrecorded(team, orchestrators):
-    """The page counting nova where no effort was recorded beside bolt and crux, those 20 tasks,
-    5 live, its first line starting `team`, the orchestrators' rows `orchestrators`; gale and
-    echo stay with 0 tasks."""
+    """The page with `orchestrators` marked beside bolt and crux: switching orchestrator keeps
+    every count (44 tasks, 23 live), only the first line's lead, the orchestrator marks and the
+    note change."""
     note = MARKED_NOTE_100 if team == "Marked together" else NOTE_100
-    return [f"{team}: 5 of 20 tasks went live, 11.0 h per task live, 4.0 h of it waiting", "",
-            AT_100[2], *orchestrators, "",
-            f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews    time  usage",
-            f"■ Bolt 3 max{' ' * 16}20        25%                15%      2.6  11.0 h      -",
-            f"□ gale high{' ' * 18}0", "",
-            f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms    time  usage",
-            f"■ Crux 2[ medium{' ' * 12}20        25%     3.2            0%  11.0 h      -",
-            f"□ echo medium{' ' * 16}0", "", *note]
+    return [AT_100[0].replace("Your team now", team), "", AT_100[2], *orchestrators,
+            *AT_100[5:-len(NOTE_100)], *note]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -117,8 +112,7 @@ class YourRunsSpaceMarks(Opened):
         rested(self.term, AT_100[4:5], AT_100)
 
     def test_a_model_held_at_no_effort_opens_unmarked_and_space_marks_it(self):
-        # nova at a blank effort opens unmarked: with no orchestrator marked, both nova rows count
-        # until Space marks the unrecorded row
+        # nova at a blank effort opens unmarked, and Space marks the unrecorded row
         akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""}},
                        orchestrator="nova", workers=["bolt"], reviewers=["crux"])
         opened = [*AT_100[:3], "○" + HIGH, *AT_100[4:-len(NOTE_100)], *MARKED_NOTE_100]

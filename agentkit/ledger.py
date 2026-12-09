@@ -186,7 +186,7 @@ def _seat(name, effort):
     return (None, None) if recorded(effort) is None else (name, effort)
 
 
-def counted(usage=None, seats=None, *, until=None):
+def counted(usage=None, seats=None, *, until=None, with_own=False):
     """{"since", "until", "teams", "crews", "sizes", "own_sizes", "first_issues", "rounds",
     "usage", "seats"}: the window; per team, most tasks first, each role's {"name", "effort",
     "harness", "model"} as its first run's row names them (the reviewer's effort its first
@@ -224,8 +224,9 @@ def counted(usage=None, seats=None, *, until=None):
     for row in history.changes_since(since):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
     reviewed, first_efforts, disputes = history._reviews_read()
-    # sized, by_issues, by_rounds: {crew: {bucket: that crew's tasks in that bucket}}
-    teams, crews, sizes, sized, own_sizes = {}, {}, {}, {}, {}
+    # sized, by_issues, by_rounds: {crew: {bucket: that crew's tasks in that bucket}};
+    # own_crews: as `crews` but with the first review's effort alone (None where never reviewed)
+    teams, crews, own_crews, sizes, sized, own_sizes = {}, {}, {}, {}, {}, {}
     first_issues, by_issues, rounds, by_rounds, by_line = {}, {}, {}, {}, {}
     for change, runs in changes.items():
         # the run a change is named for began it, whatever start a relaunch ties with; a change
@@ -247,16 +248,23 @@ def counted(usage=None, seats=None, *, until=None):
         by_run = [[row for row in reviewed.get(run["run_id"], ()) if _whole(row.get("round"), 1)]
                   for run in task]
         first_review = min(by_run[0], key=lambda row: row["round"], default=None)
+        reviewed_effort = first_efforts.get(task[0]["run_id"])
         first = {**task[0], "reviewer_effort": first_efforts.get(
             task[0]["run_id"], task[0].get("reviewer_effort"))}
         named = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort")}
                  for role in ROLES}
         roles = {role: {**did, "harness": first.get(f"{role}_harness"),
                         "model": first.get(f"{role}_model")} for role, did in named.items()}
+        # a task whose first run never reached a review has no reviewer effort in `own`, even
+        # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
+        # the reviewer it was assigned without counting as a review at an effort never run
+        own_named = {**named, "reviewer": {"name": first.get("reviewer"),
+                                           "effort": reviewed_effort}}
         # a task counts in its team and in its crew, the screens' team of names and efforts alone:
         # a crew's teams summed would round its hours and seat shares otherwise than it does
         key = repr(named)
-        both = [teams.setdefault(repr(roles), _team(roles)), crews.setdefault(key, _team(named))]
+        both = [teams.setdefault(repr(roles), _team(roles)), crews.setdefault(key, _team(named)),
+                own_crews.setdefault(repr(own_named), _team(own_named))]
         first_merged = history.merged(task[0])
         live = first_merged or any(map(history.merged, task[1:]))
         for team in both:
@@ -339,13 +347,16 @@ def counted(usage=None, seats=None, *, until=None):
         tried[0] += 1
         tried[1] += lived
     seat_rows, orch_usage = sum_seats(by_seat, work, outcomes)
-    return {"since": since, "until": until,
-            "teams": sorted(teams.values(), key=lambda team: -team["tasks"]),
-            "crews": sorted(crews.values(), key=lambda crew: -crew["tasks"]),
-            "sizes": [{"upto": upto, **count} for upto, count in sorted(sizes.items())],
-            "own_sizes": [{"upto": upto, **count} for upto, count in sorted(own_sizes.items())],
-            "first_issues": [{"issues": issues, **count}
-                             for issues, count in sorted(first_issues.items())],
-            "rounds": [{"rounds": number, **count} for number, count in sorted(rounds.items())],
-            "usage": {**sum_usage(usage), "orchestrator": orch_usage},
-            "seats": seat_rows}
+    result = {"since": since, "until": until,
+              "teams": sorted(teams.values(), key=lambda team: -team["tasks"]),
+              "crews": sorted(crews.values(), key=lambda crew: -crew["tasks"]),
+              "sizes": [{"upto": upto, **count} for upto, count in sorted(sizes.items())],
+              "own_sizes": [{"upto": upto, **count} for upto, count in sorted(own_sizes.items())],
+              "first_issues": [{"issues": issues, **count}
+                               for issues, count in sorted(first_issues.items())],
+              "rounds": [{"rounds": number, **count} for number, count in sorted(rounds.items())],
+              "usage": {**sum_usage(usage), "orchestrator": orch_usage},
+              "seats": seat_rows}
+    if with_own:
+        return result, sorted(own_crews.values(), key=lambda crew: -crew["tasks"])
+    return result

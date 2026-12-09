@@ -1,6 +1,6 @@
-"""The note under `ak models`'s tables opens by saying which tasks each role's rows count: those
-begun with the models you use now in the other two roles, at no other effort, so a model that built
-many tasks shows fewer under an orchestrator picked since, and the page says why.
+"""The note under `ak models`'s tables opens by saying which tasks each role's rows count: builders
+with the reviewers you use now, reviewers with the builders, orchestrators with both, at no other
+effort, so each table says whose tasks it counts.
 
 Black-box: the program `AK_BIN` names over tests/test_key_models_own_tables.py's history; judged
 by its output.  Fails against /bin/false.
@@ -24,8 +24,8 @@ class NoteSaysWhoseTasks(unittest.TestCase):
         self.assertTrue(note, done.out)
         self.assertEqual(
             note[0].split(" · ")[0],
-            "tasks: those begun with the models you use now in the other two roles, "
-            "at no other effort")
+            "tasks: builders with the reviewers you use now, reviewers with the builders, "
+            "orchestrators with both, at no other effort")
 
 
 if __name__ == "__main__":
