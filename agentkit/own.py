@@ -11,12 +11,9 @@ A role's table lists a row for every model at an effort held when the page opene
 at an effort that did that role in the ledger's teams, whatever is marked: each row sums the
 teams it did that role in whose two other roles match the marks as they stand (saying `0` tasks
 alone where none do), ordered by those drawn in use at opening first, in the order held, then by
-most tasks across the ledger, so marking and unmarking never move or drop a row.  A row's own
-page (`by_pair`) reads no team now: it sums, by the models at their efforts in the two other
-roles, every team in which the row's model did its role at the row's effort, and under them where
-the model's usage in its role went (`went`).  The owner, 24 Nov 2026: "I really like the current
-combination of models, and I would like to see why, in numbers"; 30 Nov 2026: "all spend we do
-shall flow in the calcualtion".
+most tasks across the ledger, so marking and unmarking never move or drop a row.  The owner,
+24 Nov 2026: "I really like the current combination of models, and I would like to see why, in
+numbers"; 30 Nov 2026: "all spend we do shall flow in the calcualtion".
 """
 
 import codecs
@@ -29,15 +26,11 @@ from . import config, menu, terminal, usage
 from .ledger import HOURS, ROLES, recorded
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
-# cells of a bar sharing out a whole (`went`), drawn as a login's meter on `c` is: no seat's
-# progress, so full in the text's colour, its rest the border's (docs/cli-design.md, Colour)
-BAR = 20
 # a row's mark's cell (`lines`), which a click on `config · your runs` flips: a tuple, so the
 # pointer lights the row it is on, never a mark a flip moved another row under it (terminal.lit)
 MARK = ("mark",)
 WORDS = {"orchestrator": "ORCHESTRATOR", "executor": "BUILDER", "reviewer": "REVIEWER"}
 DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "reviewing"}
-BY = {"orchestrator": "orchestrated by", "executor": "built by", "reviewer": "reviewed by"}
 NO_WORK = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0, "outcomes": 0,
            "outcomes_live": 0}
 
@@ -84,11 +77,9 @@ def last(role):
 # rounds, and for reviwer the more issues it finds the better, I guess also issues which we act
 # on"; "For orch I think it really mostly is just subjective feeling and how long it takes").
 LEAD = {"tasks": lambda row, _: str(row["tasks"]), "went live": share("live", "tasks")}
-# An orchestrator's columns read from `runs.seats`: of its model, not of a pair, so a row's own
-# page leaves them out (`pair_lines`)
-SEATED = {"in the end": share("outcomes_live", "outcomes", FEW), "answers in": answers_in,
-          "left out": left_out}
-COLUMNS = {"orchestrator": {**LEAD, **SEATED, **last("orchestrator")},
+COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcomes", FEW),
+                            "answers in": answers_in, "left out": left_out,
+                            **last("orchestrator")},
            "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
                         "reviews": per_task("reviews"), **last("executor")},
            "reviewer": {**LEAD, "issues": per_task("issues"),
@@ -107,12 +98,11 @@ MARKED_TASKS = ("tasks: those begun with the models marked in the other two role
                 "(any if none), at no other effort")
 
 
-def usage_of(found, key="usage"):
-    """What each role of the ledger's teams `found` took of each plan, together (`summed`): of
-    all their tasks, or with `key` `usage_live`, of those that went live."""
+def usage_of(found):
+    """What each role of the ledger's teams `found` took of each plan, together (`summed`)."""
     out = {role: {"points": {}, "unrated": 0} for role in ROLES}
     for team in found:
-        for role, used in team[key].items():
+        for role, used in team["usage"].items():
             to = out[role]
             to["unrated"] += used["unrated"]
             for provider, plans in used["points"].items():
@@ -199,85 +189,6 @@ def flip(now, role, row):
             else {**marks, held: True}}
 
 
-def by_pair(teams, role, row):
-    """The rows of `role`'s `row` (`by_role`'s) on its own page, one per pair of models at their
-    efforts in the two other roles it worked with: {"roles": {other role: {"name", "effort"}, a
-    name of None where no model did it}, **what a row sums (`summed`), "usage_live": what its
-    tasks that went live took (`usage_of`)} over every team of `teams` (`ledger.counted`'s crews)
-    in which its model did `role` at its effort (None where not recorded)."""
-    found = {}
-    for team in teams:
-        if (team[role]["name"], recorded(team[role]["effort"])) == (row["name"], row["effort"]):
-            pair = {other: {"name": team[other]["name"],
-                            "effort": None if team[other]["name"] is None
-                            else recorded(team[other]["effort"])}
-                    for other in ROLES if other != role}
-            found.setdefault(repr(pair), (pair, []))[1].append(team)
-    return [{"roles": pair, **summed(of), "usage_live": usage_of(of, "usage_live")}
-            for pair, of in found.values()]
-
-
-def pair_lines(pairs, role, cfg, room, paid):
-    """`pairs` (`by_pair`) as a row's own page draws them on `room` cells at `paid`: a table
-    under `role`'s COLUMNS but SEATED, each pair's row naming its two other roles (BY), each model
-    as a row names it, `none` where no model did it, most tasks first, then by those names, folded
-    where its widths pass `room` as `lines` folds a table, then where its usage went (`went`);
-    `No task yet` where there is no pair."""
-    if not pairs:
-        return terminal.wrap("No task yet", room)
-    columns = {head: text for head, text in COLUMNS[role].items() if head not in SEATED}
-    rows = sorted((-pair["tasks"], ", ".join(
-        f"{BY[other]} {named(cfg, did) if did['name'] is not None else 'none'}"
-        for other, did in pair["roles"].items()), numbers(pair, columns, paid)) for pair in pairs)
-    head, *drawn = table("WHO IT WORKED WITH", columns, [row[1:] for row in rows], room)
-    return [head, *(line for row in drawn for line in row), *went(pairs, role, room, paid)]
-
-
-def went(pairs, role, room, paid):
-    """Where the points a row's model took in `role` over all its `pairs` (`by_pair`) went, on
-    `room` cells at `paid`, after a blank line: a line for its tasks that went live
-    (`usage_live`), one for those that did not, each its share of the points of both, summed as
-    the usage column sums them (`took`), as a bar (BAR) and a whole percent, the two of one
-    whole, then what it took in money (`cost`), left out of both where a plan drawn on has no
-    price; below 60 cells, or where a line passes `room`, folded as `table` folds a row: its
-    words, then its bar, share and amount two in, as many to a line as fit (menu.packed).  None
-    where the pairs hold fewer than FEW tasks or took no points in `role`."""
-    whole, live = (usage_of(pairs, key)[role]["points"] for key in ("usage", "usage_live"))
-    parts = ({}, {})
-    for provider, drawn in whole.items():
-        for plan, points in drawn.items():
-            lived = live.get(provider, {}).get(plan, 0)
-            for part, value in zip(parts, (lived, points - lived)):
-                part.setdefault(provider, {})[plan] = value
-    plans = [priced({"usage": {role: {"points": part}}}, role, paid) for part in parts]
-    points = [sum(value for value, _ in line) for line in plans]
-    total = sum(points)
-    if sum(pair["tasks"] for pair in pairs) < FEW or not total:
-        return []
-    first = round(100 * points[0] / total)
-    # both lines name every plan drawn on, so one with no price leaves out both amounts
-    unpriced = any(price is None for _, price in plans[0])
-    said = [(word, f"{share}%", "" if unpriced else money(cost(line, 1), paid))
-            for word, share, line in zip(("tasks that went live", "tasks that did not"),
-                                         (first, 100 - first), plans)]
-    name, share_cells, amount_cells = (max(terminal.cells(texts[at]) for texts in said)
-                                       for at in range(3))
-    # below 60 cells a row folds (docs/cli-design.md)
-    folded = room < 60 or name + 2 + BAR + 2 + share_cells + 2 + amount_cells > room
-    lines = ["", terminal.styled("WHERE ITS USAGE WENT", "bold")]
-    for (word, share, amount), value in zip(said, points):
-        full, rest = terminal.share_parts(value / total, BAR)
-        bar = full + terminal.styled(rest, "border")
-        if folded:
-            lines += [word, *("  " + line for line in menu.packed(
-                [text for text in (bar, share, amount) if text], "  ", room - 2))]
-        else:
-            lines.append(f"{terminal.pad(word, name)}  {bar}"
-                         f"  {terminal.pad(share, share_cells, right=True)}"
-                         f"  {terminal.pad(amount, amount_cells, right=True)}".rstrip())
-    return lines
-
-
 def sizes(heading, heads, rows):
     """The cells each column of a table headed `heading` takes, its names' first, its `rows`
     (name, its texts under `heads`) each."""
@@ -285,13 +196,9 @@ def sizes(heading, heads, rows):
             for column in zip((heading, *heads), *((name, *texts) for name, texts in rows))]
 
 
-def table(heading, heads, rows, room, widths=None, folded=None):
+def table(heading, heads, rows, room, widths, folded):
     """A table headed `heading` of `rows`, (name, its texts under `heads`) each, on `room` cells
-    at `widths` (`sizes`, its own where None): its head, then each row's lines, folded where
-    `folded` (else where its widths pass `room`), as `lines` folds one."""
-    widths = widths or sizes(heading, heads, rows)
-    if folded is None:
-        folded = sum(widths) + 2 * (len(widths) - 1) > room
+    at `widths`: its head, then each row's lines, folded where `folded`, as `lines` folds one."""
     word, (name, *sized) = terminal.styled(heading, "bold"), widths
 
     def columns(texts):
@@ -320,8 +227,9 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
     after its column's name, wrapped between two of them.  The lines, and each row's as
     menu.matrix_page reads them, {line: ((role, its number in `own[role]`), cells)}, its first
-    line's cells its mark (MARK) and the row after it, every other line's the row around it (as
-    menu.page_body's); row `at` is highlighted, every line of it (`highlighted`)."""
+    line's cells its mark (MARK) and the row after it (terminal.HOVER), every other line's the
+    row (terminal.HOVER), so the pointer highlights any row while only a click on its mark acts;
+    row `at` is highlighted, every line of it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
     lead = "Marked together" if together else "Your team now"
     said = [f"{team['live']} of {tasks} tasks went live", *(
@@ -348,7 +256,7 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
             kind = "accent" if own[role][number]["in_use"] else "dim"
             row = [terminal.styled(first[0], kind) + first[1:], *rest]
             places.update((len(shown) + line, ((role, number), [
-                *[(1, 1, MARK)] * (line == 0), (1 + (line == 0), room, None)]))
+                *[(1, 1, MARK)] * (line == 0), (1 + (line == 0), room, terminal.HOVER)]))
                 for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
     shown += ["", *(terminal.styled(line, "muted")

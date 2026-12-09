@@ -7,7 +7,7 @@ its opening place under the highlight; config.toml stays byte for byte as it was
 config.toml holds at no effort opens unmarked, as `ak models` draws it, its row staying for Space
 to mark it, and an unmarked role constrains nothing from opening, returning to `Your team now`
 once the marks match those the page opened with.  The key line reads
-`↑↓ move   ␣ mark   ⏎ open   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
+`↑↓ move   ␣ mark   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
 colour over tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read
 as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
