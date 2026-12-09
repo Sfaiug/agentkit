@@ -36,7 +36,9 @@ class LandingTimesItsStaticChecks(unittest.TestCase):
     def test_passing_static_checks_print_one_pass_line_even_without_trailing_newline(self):
         proc, passed = self.landing({STATIC_CHECKS[0]: 'import sys; sys.stdout.write("end")\n',
                                      STATIC_CHECKS[1]: 'print("line")\n'})
-        self.assertEqual((proc.returncode, passed), (0, [f"tests/{n}.py" for n in STATIC_CHECKS]),
+        self.assertEqual((proc.returncode, passed),
+                         (0, [*(f"tests/{n}.py" for n in STATIC_CHECKS),
+                              "tests/smoke.sh", "tests/gate_contract.py"]),
                          proc.stdout + proc.stderr)
 
     def test_failing_static_check_prints_no_pass_line(self):

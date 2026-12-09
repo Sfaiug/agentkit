@@ -11,9 +11,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from suite_shares import SMOKE, STATIC_CHECKS, asked_for, listed, name_failed, shard, smoke_share
+
+CONTRACT = "tests/gate_contract.py"
 
 # A landing runs no live check (tests/live.sh does), whatever mode it was started in.
 os.environ.pop("AGENTKIT_SMOKE_LIVE", None)
@@ -47,11 +50,19 @@ def name_ran(tests, failed=()):
 
 @contextlib.contextmanager
 def waited(command, **kwargs):
-    """Run `command` in a Popen and name it once waited for, even on unwind: failed if it did."""
-    proc = None
+    """Run `command` in a Popen, time it to its exit, and name it once waited for, even on
+    unwind: failed if it did."""
+    proc, took = None, []
     try:
+        began = time.monotonic()
         with subprocess.Popen(part(*command), **kwargs) as proc:
-            yield proc
+            # Wait in a daemon thread so the check's seconds end when it does, not when the
+            # slower parts beside it finish; Popen.__exit__ still leaves promptly on SIGINT.
+            watcher = threading.Thread(
+                target=lambda: (proc.wait(), took.append(time.monotonic() - began)),
+                daemon=True)
+            watcher.start()
+            yield proc, lambda: (watcher.join(), took[0])[1]
     finally:
         if proc is not None and proc.returncode is not None:
             name_ran([command[-1]], [command[-1]] if proc.returncode else ())
@@ -63,21 +74,26 @@ def status(code):
     return 128 - code if code < 0 else code
 
 
+def report_passed(check, code, took):
+    """Print `PASS  <check> (<took>s)` on its own line (`suite_times.PASSED`) when `check` ran as
+    itself and passed, ignoring a closed stdout so it ends nothing early."""
+    if code != 0 or (only is not None and check not in only):
+        return
+    # Leading newline starts PASS on its own line without piping the check.
+    data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
+    try:
+        while data and (wrote := os.write(sys.stdout.fileno(), data)):
+            data = data[wrote:]
+    except OSError:
+        pass
+
+
 def run_static(check):
-    command = (sys.executable, check)
-    chosen = part(*command)
     began = time.monotonic()
-    code = subprocess.call(chosen, stderr=subprocess.STDOUT)
+    code = subprocess.call(part(sys.executable, check), stderr=subprocess.STDOUT)
     took = time.monotonic() - began
     name_ran([check], [check] if code else ())
-    # Leading newline starts PASS on its own line (suite_times.PASSED) without piping the check.
-    if code == 0 and chosen == command:
-        data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
-        try:
-            while data and (wrote := os.write(sys.stdout.fileno(), data)):
-                data = data[wrote:]
-        except OSError:
-            pass
+    report_passed(check, code, took)
     return code
 
 
@@ -96,11 +112,13 @@ if failed := [check for check, code in codes.items() if code]:
 # end of its standard input, closed below once smoke.sh and the contract have ended, and by
 # `files` itself, before it waits for the runner, when an error ends this script early.
 with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as checked, \
-        waited((sys.executable, "tests/gate_contract.py"), stdout=checked,
-               stderr=subprocess.STDOUT) as contract, \
+        waited((sys.executable, CONTRACT), stdout=checked,
+               stderr=subprocess.STDOUT) as (contract, contract_took), \
         subprocess.Popen([sys.executable, "tests/every_file.py", ".", "0"],
                          stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as files:
+    smoke_began = time.monotonic()
     smoke = subprocess.call(part("bash", SMOKE), stderr=subprocess.STDOUT)
+    smoke_took = time.monotonic() - smoke_began
     # smoke.sh's exit alone says it is red, whatever made it so: it is named by each block a check
     # failed in and the block it ended in, once, each by the tests it runs for, and ended in a
     # block, listed whole, by itself, as it ran none after that one; where neither is, by each
@@ -124,6 +142,7 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
         # An error here, as reading the share of a smoke.sh without its shared setup, ends this
         # script only once what the other two printed is shown; an interrupt waits for neither.
         unnamed = error
+    report_passed(SMOKE, smoke, smoke_took)
     # Separate handles keep the reader's position from moving the writer's.
     with open(output.name, "rb") as buffered:
         while True:
@@ -141,6 +160,7 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
         contract.wait()
         shutil.copyfileobj(contract_output, sys.stdout.buffer)
         sys.stdout.buffer.flush()
+    report_passed(CONTRACT, contract.returncode, contract_took())
     if unnamed is not None:
         raise unnamed
 # every_file.py named its own failed files before it ended.

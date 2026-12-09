@@ -91,6 +91,11 @@ class LiveCheckRunsOnlyLive(unittest.TestCase):
                                             for n in suite.STATIC_CHECKS)).match(out)
                 self.assertIsNotNone(prefix, out)
                 out = out[prefix.end():]
+                suffix = re.compile(
+                    r"\nPASS  tests/smoke\.sh \(\d+(?:\.\d+)?s\)\n"
+                    r"\nPASS  tests/gate_contract\.py \(\d+(?:\.\d+)?s\)\n\Z").search(out)
+                self.assertIsNotNone(suffix, out)
+                out = out[:suffix.start()]
             ran[command[-1]] = [line.removeprefix("ran ") for line in out.splitlines()]
         self.assertCountEqual(ran["tests/live.sh"], suite.LIVE_CHECKS)
         self.assertCountEqual(ran["tests/landing.py"], NAMED - suite.LIVE_CHECKS)

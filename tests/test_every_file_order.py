@@ -88,8 +88,6 @@ sys.exit(int(os.environ["ACME_FILES"]))
 ''')
         (self.root / "tests/gate_contract.py").write_text(
             'import os, sys\nprint("contract done")\nsys.exit(int(os.environ["ACME_CONTRACT"]))\n')
-        expected = ("smoke stdout\nsmoke stderr\nsmoke done\nfiles stdout\nfiles stderr\nfiles done\n"
-                    "contract done\n")
         for smoke, files, contract in ((0, 0, 0), (3, 0, 0), (0, 7, 0), (3, 7, 0), (0, 0, 5)):
             with self.subTest(smoke=smoke, files=files, contract=contract):
                 for name in ("smoke-started", "files-started"):
@@ -98,7 +96,12 @@ sys.exit(int(os.environ["ACME_FILES"]))
                 proc = subprocess.run(["bash", "-c", self.landing_line()], cwd=self.root, env=env,
                                       capture_output=True, text=True, timeout=30)
                 self.assertEqual(proc.returncode, files or smoke or contract, proc.stdout + proc.stderr)
-                self.assertEqual(self.after_static(proc.stdout), expected)
+                expected = (
+                    r"smoke stdout\nsmoke stderr\nsmoke done\n"
+                    + ("" if smoke else r"\nPASS  tests/smoke\.sh \(\d+(?:\.\d+)?s\)\n")
+                    + r"files stdout\nfiles stderr\nfiles done\ncontract done\n"
+                    + ("" if contract else r"\nPASS  tests/gate_contract\.py \(\d+(?:\.\d+)?s\)\n"))
+                self.assertRegex(self.after_static(proc.stdout), rf"\A{expected}\Z")
                 self.assertEqual(proc.stderr, "")
                 self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [], "suite output buffers leaked")
 
@@ -112,7 +115,9 @@ sys.exit(int(os.environ["ACME_FILES"]))
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("ValueError", proc.stderr)
-        self.assertEqual(self.after_static(proc.stdout), "files done\ncontract done\n")
+        self.assertRegex(
+            self.after_static(proc.stdout),
+            r"\Afiles done\ncontract done\n\nPASS  tests/gate_contract\.py \(\d+(?:\.\d+)?s\)\n\Z")
 
     def test_an_interrupt_while_smoke_sh_is_named_waits_for_no_part(self):
         # 8 Dec 2026: shown in a `finally` of the naming, what the other parts printed kept an
@@ -190,8 +195,11 @@ touch smoke-ended
                 stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         self.assertFalse(killed, log.read_text())
         self.assertEqual(code, 0, log.read_text())
-        self.assertEqual(self.after_static(log.read_text()).splitlines(),
-                         [f"smoke {n}" for n in range(10)] + [f"files {n}" for n in range(20)])
+        expected = ("\n".join(f"smoke {n}" for n in range(10))
+                    + r"\n\nPASS  tests/smoke\.sh \(\d+(?:\.\d+)?s\)\n"
+                    + "\n".join(f"files {n}" for n in range(20))
+                    + r"\n\nPASS  tests/gate_contract\.py \(\d+(?:\.\d+)?s\)\n")
+        self.assertRegex(self.after_static(log.read_text()), rf"\A{expected}\Z")
 
 
 if __name__ == "__main__":
