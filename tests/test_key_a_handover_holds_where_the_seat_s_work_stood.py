@@ -1,0 +1,55 @@
+"""A seat moved to another harness's model finds, in its handover file before its owner's words,
+where its work stood in ak at the move: its open plan line, what it waits on and the question it
+asked its owner that is not answered, which its conversation leaves out.  Black-box: `AK_BIN`'s
+popup moves a seat from Claude to Grok as test_key_a_handover_ends_on_what_its_owner_said.py
+moves one, the seat's own `ak` commands run in it and its turn ended as Claude ends one."""
+
+import unittest
+
+from fixtures.akbin import REAL_TMUX
+from fixtures.gitrig import Rig
+from fixtures.hookdrive import Hooks, transcript
+import test_key_a_handover_ends_on_what_its_owner_said as owner_said
+from test_key_a_handover_ends_on_what_its_owner_said import FIRST, QUESTION, SEAT
+
+SAID = f"## Its conversation on opus\n\n**user:** {FIRST}\n\n"
+WHAT, DATE = "the design review", "2099-01-01"
+
+
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class AHandoverHoldsWhereTheSeatSWorkStood(unittest.TestCase):
+    Moved = owner_said.AHandoverEndsOnWhatItsOwnerSaid
+    setUp, record, moved, ends_on = Moved.setUp, Moved.record, Moved.moved, Moved.ends_on
+
+    def says(self, *args):
+        """`ak ARGS` run in the seat."""
+        done = self.home.ak(*args, env={"AGENTKIT_SESSION": SEAT}, cwd=self.seat.cwd)
+        self.assertEqual(done.code, 0, done.err)
+
+    def test_it_holds_its_plan_line_its_wait_and_its_question_before_its_owner(self):
+        hooks = Hooks(self.home)
+        hooks.prompt(FIRST, self.seat)
+        self.says("orch", "project", str(Rig(self.home).path))
+        self.says("plan", "add", "The upload page has a retry button", "--check",
+                  "test -f retry.txt")
+        self.says("notify", "needs", QUESTION)
+        self.says("wait", "until", DATE, WHAT)
+        # its turn ended: the question it kept back for that end is asked
+        fired = hooks.fire("Stop", {"background_tasks": [], "stop_hook_active": False,
+                                    "transcript_path": transcript(self.home, SEAT, QUESTION)},
+                           seat=SEAT, pane=self.seat)
+        self.assertEqual(fired.code, 0, fired.err)
+        (line,) = (self.home.path / f".agentkit/state/plan-{SEAT}.md").read_text().splitlines()
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(self.ends_on(FIRST), f"{SAID}## Where its work stood in ak\n\n"
+                         f"Open plan lines:\n{line}\n\nWaiting on:\n{WHAT} until {DATE}\n\n"
+                         f"Asked its owner, unanswered:\n{QUESTION}\n\n")
+
+    def test_with_none_of_those_it_holds_no_such_line(self):
+        Hooks(self.home).prompt(FIRST, self.seat)
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(self.ends_on(FIRST), SAID)
+
+
+if __name__ == "__main__":
+    unittest.main()
