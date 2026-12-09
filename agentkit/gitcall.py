@@ -770,7 +770,7 @@ def repository_id(repo):
     code, told, _ = tool_run(["git", "-C", str(repo), "config", "--local", "--get", "ak.repository"])
     if code == 0 and re.fullmatch("[0-9a-f]{12}", told.strip()):     # a checkout's config: only a name
         return told.strip()
-    return hashlib.sha256(str(main_checkout(repo)).encode()).hexdigest()[:12]
+    return hashlib.sha256(os.fsencode(main_checkout(repo))).hexdigest()[:12]
 
 
 def clone_borrowing(source, target, *how):
@@ -1329,10 +1329,11 @@ def git_bytes(repo, *args, env=None):
 
 
 def common_dir(repo, env=None):
-    """The absolute git directory the checkout at `repo` shares with its linked worktrees, read
-    byte for byte: a text read turns a carriage return in its path into a newline."""
-    return Path(git_bytes(repo, "rev-parse", "--path-format=absolute", "--git-common-dir",
-                          env=env).removesuffix("\n"))
+    """The absolute git directory the checkout at `repo` shares with its linked worktrees, its
+    bytes named as the filesystem names them: a text read turns a carriage return into a newline,
+    and UTF-8 is not every filesystem encoding."""
+    named = git_bytes(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", env=env)
+    return Path(os.fsdecode(named.removesuffix("\n").encode("utf-8", "surrogateescape")))
 
 
 def patch_args(command, *args):
