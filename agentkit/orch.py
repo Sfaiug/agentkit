@@ -2721,7 +2721,7 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         return 0           # detached: restarting is neither attaching nor reading the seat
     # its own conversation only where the harness has opened it: an id nothing wrote
     # down is handed over as one to open, and the seat comes back with no past
-    return "resumed" if recorded and opened(harness, ran_in, recorded) else "fresh"
+    return "resumed" if recorded and opened(harness, ran_in, recorded, account) else "fresh"
 
 
 def reopen(cfg, name, **kw):
@@ -2751,15 +2751,16 @@ def reopen(cfg, name, **kw):
 # Muse still starts fresh. Cwd and timestamps never establish ownership.
 
 
-def opened(harness, cwd, conversation):
-    """Has that harness opened the conversation the seat was given, where it keeps them?
+def opened(harness, cwd, conversation, account=None):
+    """Has that harness opened the conversation the seat was given, where the login `account`
+    it launches on reads them?
 
     Not a question of which conversation is the seat's -- that was settled by the launcher --
     only of whether the harness has written this one down yet, which is its plugin's to answer
     because only that harness knows where it keeps them.  A store nothing here knows is taken at
     its word: the id came from a launch, so it stands.
     """
-    return harness_plugin(harness).opened(cwd, conversation)
+    return harness_plugin(harness).opened(cwd, conversation, account)
 
 
 def seat_harness(record, cfg=None):
@@ -2825,7 +2826,7 @@ def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=
     launch_cwd = cwd if Path(cwd).is_dir() else seat_cwd()
     with for_seat(seat):
         rulebook = write_rulebook(seat or "")
-        if not opened(harness, cwd, conversation):
+        if not opened(harness, cwd, conversation, account):
             fresh = command(cfg, model, conversation, fresh=True, account=account,
                             rulebook=rulebook, cwd=launch_cwd)
             if fresh:

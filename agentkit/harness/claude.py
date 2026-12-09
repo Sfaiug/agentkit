@@ -788,20 +788,17 @@ def session_title(record):
     return title
 
 
-def opened(cwd, conversation):
-    """Has Claude Code written that conversation down yet, where it keeps them?
+def opened(cwd, conversation, account=None):
+    """Has Claude Code written that conversation down yet, where the login `account` keeps them?
 
     Its directory per workspace: every character that is not a letter or a digit becomes a
     dash, and each transcript is named for the session it holds.  Claude Code writes the
     transcript at the first message and not at the prompt, so a seat nobody typed into has
-    nothing to resume, and `--resume` on it is an error rather than a conversation.
+    nothing to resume, and `--resume` on it is an error rather than a conversation.  A login
+    reads only its own directory, which the usual login's is through a link where the adapter
+    made it (adapters/claude.sh's `share`), so the login asked is the one launched on.
     """
-    from .. import config
-    # The exact owned id, rather than this caller's environment, selects the seat's login.
-    record = next((record for record in config.session_records().values()
-                   if record.get("conversation") == conversation and record.get("cwd") == str(cwd)),
-                  {"cwd": cwd})
-    return transcript_path(record, conversation).exists()
+    return transcript_path({"cwd": cwd, "account": account}, conversation).exists()
 
 
 def _write(path, data):

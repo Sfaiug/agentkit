@@ -7,7 +7,7 @@ it over an hour ago, acme-one with usage on its usual login.  One whose `left` h
 conversation of claude's under its own directory and that login, its transcript on disk, is
 launched on acme-one resuming it: its record is on that one, its `left` holding it and the one it
 left on beta-one.  So is one whose acme-one runs on the login `second` alone, its conversation
-left under it, whose `projects/` is the usual login's, as Claude's adapter links it (`share`).
+left under it in that login's own `projects/`, as one made before Claude's adapter linked it.
 One whose claude conversation was left under another directory, and one whose `left` holds none
 of claude's, open a new conversation, as on main.
 
@@ -52,16 +52,14 @@ class ASeatMovedBackResumesTheConversationItLeft(unittest.TestCase):
         akconfig.write(home, {"acme-one": "claude", "beta-one": "grokbuild"}, workers=["acme-one"],
                        providers={"anthropic": {"accounts": [login]}} if login else None)
         fake = fakeadapter.install(home, claude="pass", grokbuild="pass")["claude"]
-        if login:
-            (home.path / f".claude-{login}").mkdir()
-            (home.path / f".claude-{login}/projects").symlink_to(home.path / ".claude/projects")
         now = time.time()
         for name, (harness, elsewhere) in seats.items():
             cwd = home.path / (elsewhere or f"code/{name}")
             cls.homes[name], cls.claude[name] = home, fake
             cls.left[name], cls.beta[name] = str(uuid.uuid4()), str(uuid.uuid4())
-            home.write(f".claude/projects/{re.sub(r'[^A-Za-z0-9]', '-', str(cwd))}/"
-                       f"{cls.left[name]}.jsonl", '{"type":"user","message":{"role":"user"}}\n')
+            home.write(f".claude{'-' + login if login else ''}/projects/"
+                       f"{re.sub(r'[^A-Za-z0-9]', '-', str(cwd))}/{cls.left[name]}.jsonl",
+                       '{"type":"user","message":{"role":"user"}}\n')
             seat = Seat(home, name, model="beta-one", screen="grok-prompt-pane.txt",
                         composer="│ ❯", record={
                             "conversation": cls.beta[name], "back_to": "acme-one",
