@@ -1,24 +1,25 @@
 #!/bin/bash
-# Read-only Linux package-manager queries: detect the manager, map logical names to distro names,
-# and check installed/missing packages. Hides apt/dnf/pacman/zypper differences in one home.
-# Safe to source or execute under `set -euo pipefail`.
+# Read-only Linux package-manager queries (apt/dnf/pacman/zypper); hides distro CLI and name
+# differences in one sourceable + CLI module, safe under `set -euo pipefail`.
 
-pkg_manager() {
-  local cmd p
+pkg_manager() (
+  set +h
+  [ -n "${PATH:-}" ] || return 1
+  local cmd dir p; local -a dirs
+  # Split PATH on `:` (not newline) and check each dir via type -P to skip stale hashes/FIFOs.
+  IFS=: read -r -d '' -a dirs < <(printf '%s:\0' "$PATH")
   for cmd in apt-get dnf pacman zypper; do
-    # Subshell hash -r + type -aP skips stale hash entries and non-regular PATH hits (e.g. FIFOs).
-    while IFS= read -r p; do
-      if [ -f "$p" ] && [ -x "$p" ]; then printf '%s\n' "${cmd%-get}"; return 0; fi
-    done < <(hash -r; type -aP "$cmd" 2>/dev/null || true)
+    for dir in "${dirs[@]}"; do
+      if p=$(PATH="${dir:-.}" type -P "$cmd" 2>/dev/null) && [ -f "$p" ] && [ -x "$p" ]; then printf '%s\n' "${cmd%-get}"; return 0; fi
+    done
   done
   return 1
-}
+)
 
 pkg_map() (
   shopt -u nocasematch
   local mgr="${1:-}" name="${2:-}"
-  case "$mgr" in apt|dnf|pacman|zypper) ;; *) return 1 ;; esac
-  [ -n "$name" ] || return 1
+  case "$mgr" in apt|dnf|pacman|zypper) ;; *) return 1 ;; esac; [ -n "$name" ] || return 1
   case "$name" in bwrap) printf '%s\n' bubblewrap; return 0 ;; nodejs) printf '%s\n' "nodejs npm"; return 0 ;; esac
   case "$mgr:$name" in
     pacman:gh) printf '%s\n' github-cli ;;
@@ -61,8 +62,7 @@ pkg_missing() (
     # read -d '' splits on whitespace without pathname globbing; EOF returns 1.
     IFS=$' \t\n' read -r -d '' -a parts <<< "$mapped" || true
     for pkg in ${parts[@]+"${parts[@]}"}; do
-      case "$seen" in *"$nl$pkg$nl"*) continue ;; esac
-      seen+="$pkg$nl"
+      case "$seen" in *"$nl$pkg$nl"*) continue ;; esac; seen+="$pkg$nl"
       pkg_installed "$pkg" || printf '%s\n' "$pkg"
     done
   done

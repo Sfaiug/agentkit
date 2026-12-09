@@ -13,8 +13,7 @@ MAPS = {
     "openssh-server": ("openssh-server", "openssh-server", "openssh", "openssh"),
     "xvfb": ("xvfb", "xorg-x11-server-Xvfb", "xorg-server-xvfb", "xorg-x11-server-extra"),
     "websockify": ("websockify", "python3-websockify", "python-websockify", "python3-websockify"),
-    "fonts": ("fonts-dejavu fonts-noto-core fonts-noto-color-emoji",
-              "dejavu-sans-fonts google-noto-sans-fonts google-noto-emoji-color-fonts",
+    "fonts": ("fonts-dejavu fonts-noto-core fonts-noto-color-emoji", "dejavu-sans-fonts google-noto-sans-fonts google-noto-emoji-color-fonts",
               "ttf-dejavu noto-fonts noto-fonts-emoji", "dejavu-fonts noto-sans-fonts noto-coloremoji-fonts"),
 }
 STUBS = {
@@ -28,9 +27,9 @@ BACKENDS = (("apt", "apt-get", "dpkg-query", "openssh-client\nopenssh-server\n")
 
 
 class PkgDetectAndMap(unittest.TestCase):
-    def make_bin(self, files):
+    def make_bin(self, files, sub=""):
         tmp = tempfile.TemporaryDirectory(prefix=".ak-test-pkg-"); self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(tmp.name) / sub; root.mkdir(parents=True, exist_ok=True)
         for name, spec in files.items():
             body, mode = spec if isinstance(spec, tuple) else (spec, 0o755)
             p = root / name; p.write_text(body); p.chmod(mode)
@@ -43,36 +42,37 @@ class PkgDetectAndMap(unittest.TestCase):
         return subprocess.run(["/bin/bash", "-c", f'set -euo pipefail; source "{PKG}"; {code}', *args],
                               env={"PATH": str(path)}, cwd=cwd, capture_output=True, text=True, timeout=15)
 
-    def test_detect_managers_precedence_stale_hash_and_non_regular(self):
+    def test_detect_managers_precedence_and_path_edge_cases(self):
         for cmd, want in (("apt-get", "apt"), ("dnf", "dnf"), ("pacman", "pacman"), ("zypper", "zypper")):
             b = self.make_bin({cmd: "#!/bin/sh\n"})
             for r in (self.cli(b, "detect"), self.src(b, "pkg_manager")):
                 self.assertEqual((r.returncode, r.stdout), (0, f"{want}\n"), r.stderr)
-        b = self.make_bin({"apt-get": ("#!/bin/sh\n", 0o644), "dnf": "#!/bin/sh\n"})
-        self.assertEqual(((r := self.cli(b, "detect")).returncode, r.stdout), (0, "dnf\n"))
+        self.assertEqual(((r := self.cli(self.make_bin({"apt-get": ("#!/bin/sh\n", 0o644), "dnf": "#!/bin/sh\n"}), "detect")).returncode, r.stdout), (0, "dnf\n"))
         self.assertEqual(self.cli(self.make_bin({"apt-get": "#!/bin/sh\n", "dnf": "#!/bin/sh\n"}), "detect").stdout, "apt\n")
-        for files in ({"apt-get": ("#!/bin/sh\n", 0o644)}, {}):
-            b = self.make_bin(files)
+        for b in (self.make_bin({"apt-get": ("#!/bin/sh\n", 0o644)}), self.make_bin({})):
             self.assertEqual((self.cli(b, "detect").returncode, self.src(b, "pkg_manager").returncode), (1, 1))
-        # Stale hash entry or executable FIFO earlier on PATH must not hide a valid manager later.
+        # Stale hash, executable FIFO, set +h, and newline in PATH entry.
         early, late = self.make_bin({"apt-get": "#!/bin/sh\n"}), self.make_bin({"apt-get": "#!/bin/sh\n", "dnf": "#!/bin/sh\n"})
         both = f"{early}:{late}"
-        r = self.src(both, 'hash apt-get; /bin/rm "$1"; pkg_manager', "acme", str(early / "apt-get"))
-        self.assertEqual((r.returncode, r.stdout), (0, "apt\n"), r.stderr)
+        self.assertEqual(((r := self.src(both, 'hash apt-get; /bin/rm "$1"; pkg_manager', "acme", str(early / "apt-get"))).returncode, r.stdout), (0, "apt\n"), r.stderr)
         os.mkfifo(early / "apt-get"); (early / "apt-get").chmod(0o755)
-        self.assertEqual(((r := self.cli(both, "detect")).returncode, r.stdout), (0, "apt\n"), r.stderr)
+        for r in (self.cli(both, "detect"), self.src(late, "set +h; pkg_manager"),
+                  self.cli(self.make_bin({"apt-get": "#!/bin/sh\n"}, sub="acme\npath"), "detect")):
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "apt\n", ""))
 
     def test_map_passthrough_invalid_and_nocasematch(self):
-        b = self.make_bin({"dnf": "#!/bin/sh\n", "rpm": STUBS["rpm"]})
+        b = self.make_bin({})
         for logical, wants in {**MAPS, **{u: (u,) * 4 for u in ("acme", "-acme", "acme:bwrap")}}.items():
             for mgr, want in zip(MGRS, wants):
                 r = self.cli(b, "map", mgr, logical)
                 self.assertEqual((r.returncode, r.stdout), (0, f"{want}\n"), (mgr, logical, r.stderr))
+        self.assertEqual(self.src(b, "pkg_map pacman gh").stdout, "github-cli\n")
         for args in (("map", "acme", "gh"), ("map", "", "gh"), ("map", "apt", ""), ("map", "apt")):
             self.assertEqual(self.cli(b, *args).returncode, 1, args)
-        for cmd, want in (("pkg_map APT ssh-client", (1, "")), ("pkg_map apt BWRAP", (0, "BWRAP\n")),
-                          ("pkg_map pacman GH", (0, "GH\n")), ("pkg_missing acme ACME", (0, "acme\nACME\n"))):
-            r = self.src(b, f"shopt -s nocasematch; {cmd}")
+        dnf = self.make_bin({"dnf": "#!/bin/sh\n", "rpm": STUBS["rpm"]})
+        for path, cmd, want in ((b, "pkg_map APT ssh-client", (1, "")), (b, "pkg_map apt BWRAP", (0, "BWRAP\n")),
+                                (b, "pkg_map pacman GH", (0, "GH\n")), (dnf, "pkg_missing acme ACME", (0, "acme\nACME\n"))):
+            r = self.src(path, f"shopt -s nocasematch; {cmd}")
             self.assertEqual((r.returncode, r.stdout), want, (cmd, r.stderr))
 
     def test_installed_missing_dedup_no_glob_and_cli_guard(self):
