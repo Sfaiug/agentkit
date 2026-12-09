@@ -206,17 +206,18 @@ status() {
   body=$(ask -D "$df" 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1')
   code=${body##*$'\n'}; body=${body%$'\n'*}
 }
-# The organization this login belongs to, as Claude Code keeps it beside the login, read as
-# `usage` and `reset` have always read it, each JSON document in the file in turn.
-# `organization uuid` reads the file as Claude Code does, one document, and only a UUID there,
-# lowered, for a comparison where its case means nothing.
+# The organization this login belongs to, as Claude Code keeps it beside the login: read as
+# `usage` and `reset` have always read it, or with `uuid` as Claude Code reads the file, one JSON
+# document, and only a UUID there, lowered, for a comparison where its case means nothing.
 organization() {
-  local org
-  org=$(jq -rs --arg as "${1:-}" 'if $as == "uuid"
-          then select(length == 1) | .[0].oauthAccount.organizationUuid | strings
-            | ascii_downcase | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
-          else .[] | .oauthAccount.organizationUuid // empty end' \
-        "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null) || return 1
+  local org file="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  if [ "${1:-}" = uuid ]; then
+    org=$(jq -rs 'select(length == 1) | .[0].oauthAccount.organizationUuid | strings
+            | ascii_downcase | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' \
+          "$file" 2>/dev/null)
+  else
+    org=$(jq -r '.oauthAccount.organizationUuid // empty' "$file" 2>/dev/null)
+  fi || return 1
   case "$org" in ''|*[!0-9a-f-]*) return 1 ;; esac
   printf '%s' "$org"
 }
