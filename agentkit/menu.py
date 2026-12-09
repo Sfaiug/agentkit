@@ -136,12 +136,12 @@ import sys
 import threading
 import time
 import unicodedata
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import carried, done_check, logins, look, machines, money, open_runs, parsed, record, releases
-from . import popup_swap, size_table, standby, takers, warm
+from . import carried, done_check, live_sync, logins, look, machines, money, open_runs, parsed
+from . import popup_swap, record, releases, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
@@ -168,6 +168,8 @@ LOOK_EVERY = 0.25        # ... the wait between two looks after the first: a wor
                          # the last look cost spent a hundredth of a thread on any host, a third of
                          # what a screen over sixty gone seats may spend on a quiet one
                          # (tests/test_key_gone_seats_cost_an_open_screen_little.py)
+FIRST_LOOK = 0.05        # ... and before the first: the first frame has the interpreter that long
+HUB_WAIT = 0.05          # the longest a key waits on the warm server before it goes cold
 # A menu starts over once a read it asked for is owed STUCK times the slowest a read lately took
 # to land, from its ask or its round's start, OWED at the least (`Live.stuck`).  A read slower
 # than any lately raises that wait as it lands; as reads quicken it halves every SLOW_HALF
@@ -272,6 +274,32 @@ def holding(cfg):
     return now
 
 
+def _hub_wait():
+    """How long a key waits on the warm server: HUB_WAIT, or its own WAIT where shorter; None
+    where that has no limit."""
+    return None if warm.WAIT is None else min(warm.WAIT, HUB_WAIT)
+
+
+def _recorded_extra(state):
+    """(name, inode, mtime) of every seat's session, plan and notify file in `state`, in name
+    order: what `Live.recorded` keeps while `state` is unchanged (`parsed`), as each is written
+    by a replace, which changes `state`.  Not a seat record, touched in place too, which
+    `recorded` stats itself; nor a hook's word: `watch.hook_look` writes the seat record right
+    after it, and a read woken between would draw the old word.  Only a file gone is passed
+    over: any other error is raised, for `parsed` never to keep it."""
+    found = []
+    for name in os.listdir(state):
+        kind, seat = config.seat_file_owner(name) or (None, None)
+        if kind in ("session", "plan", "notify") and (
+                name == f"{kind}-{seat}.{config.SEAT_FILES[kind]}"):   # no temporary beside one
+            try:
+                info = os.stat(os.path.join(state, name))
+            except live_sync.GONE:
+                continue
+            found.append((name, info.st_ino, info.st_mtime_ns))
+    return tuple(sorted(found))
+
+
 class Live:
     """The main screen's usage probe and its reads, off the thread that draws, and their way of
     asking for a draw.
@@ -309,6 +337,8 @@ class Live:
         self.met = set()                 # the listed seats a pass of this menu's has looked at
         self.asked, self.looking = threading.Event(), False   # a read asked for, and a look
         self.last = None                 # where each read leaves the seats and their groups
+        self.fresh_at = 0.0              # on time.monotonic: no warm read begun by then is
+                                         # drawn over `last` (`back`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
         self.said = []                   # warnings no notice has shown yet (`loop`, `tidy`)
@@ -449,6 +479,7 @@ class Live:
             self.read_from = found, records
             self.meet(look)
             self.last[:] = found, groups
+            self.fresh_at = max(self.fresh_at, time.monotonic())   # once all `rows` saw was there
             now = CLOCK()
             self.slowest = max(now - began, self.slowest * 0.5 ** ((now - self.landed) / SLOW_HALF))
             self.landed, self.owed = now, None
@@ -517,8 +548,10 @@ class Live:
         self.last, primed = last, warm.primed() or warm.handed(CODE) or warm.latest(CODE)
         if primed:
             # a read in hand, read again at the watcher's first look: a read beside the first
-            # frame would hold it back, the two on one interpreter
+            # frame would hold it back, the two on one interpreter.  Made by now, when is not
+            # known: no warm read begun before is drawn over it
             last[:], self.seen, self.looking = primed, None, True
+            self.fresh_at = time.monotonic()
             switches_handed(primed[1])
         else:
             began, now = CLOCK(), self.recorded()
@@ -540,27 +573,39 @@ class Live:
             self.watching.clear()
 
     def back(self):
-        """The owner is back: the menu draws what the last read left at once, and the watcher
-        reads again behind it, every seat looked at, each read landing drawn as it lands."""
+        """The owner is back: the menu draws at once what the last read left, or the warm server's
+        read where that began after it, waited on for HUB_WAIT at most (`_hub_wait`); and the
+        watcher reads again behind it, every seat looked at, each read landing drawn as it lands.
+        Away, no read of this menu's lands (`read`), so none lands between the two."""
+        if self.last is not None and (got := warm.latest_stamped(CODE, wait=_hub_wait())):
+            fresh, read_at = got
+            with self.reading:
+                if read_at > self.fresh_at:     # never an older read over a newer one
+                    self.last[:], self.fresh_at = fresh, read_at
+                    switches_handed(fresh[1])
         self.watching.set()
         self.owed = None                 # none was owed while away: its wait starts here
         self.ask(look=True)
 
     def recorded(self):
-        """usage.json, the runs' moved mark, the background a menu kept (terminal.kept) and every
-        seat record: each one's name, inode and mtime; and each project's feature switches as its
-        `list` last answered, so their landing is news too; and, once one is due again
+        """usage.json, the runs' and tmux's moved marks, watch.json, the background a menu kept
+        (terminal.kept), every seat record, and every seat's session, plan and notify files
+        (`_recorded_extra`): each one's name, inode and mtime; and each project's feature switches
+        as its `list` last answered, so their landing is news too; and, once one is due again
         (`switches_due`), when the one it follows was asked: only a read asks for it, so a quiet
         reader's (`warm`) would else never come, and a throttled one that missed a whole cycle
         still sees the next as news."""
         found = []
-        for path in [config.STATE / "usage.json", config.runs_moved_path(), config.STATE /
+        for path in [config.STATE / "usage.json", config.runs_moved_path(),
+                     live_sync.seats_moved_path(), config.STATE / "watch.json", config.STATE /
                      terminal.KEPT, *(path for _, path in config.seat_files("seat"))]:
             try:
                 stat = path.stat()
             except OSError:
                 continue
             found.append((path.name, stat.st_ino, stat.st_mtime_ns))
+        with suppress(OSError):         # one that cannot be read now is read at the next round
+            found += parsed.read(config.STATE, _recorded_extra)
         with _SWITCHES_LOCK:
             found += [(key, entry["rows"], entry["error"],
                        entry["asked"] if switches_due(entry) else None)
@@ -579,7 +624,7 @@ class Live:
             self.ask()
 
     def _watch(self):
-        wait = STIR                  # the first look leaves the first frame the interpreter
+        wait = min(FIRST_LOOK, STIR)   # the first look leaves the first frame the interpreter
         while True:
             self.asked.wait(wait)
             wait = LOOK_EVERY
@@ -2490,7 +2535,11 @@ def close_seat(name, dry_run, refused=None):
 def stop_behind(name, dry_run):
     """Stop the popup's own seat behind it, in a process of its own (`teardown`), so the popup
     going ends nothing halfway.  An adapter manifest its environment (`config.owner_env`) cannot
-    read is the stop's refusal, as a process that cannot start is."""
+    read is the stop's refusal, as a process that cannot start is.  A fork of the warm server,
+    its imports done, stops it instead where one is ready within HUB_WAIT (`warm.stop_seat`),
+    never a dry run's."""
+    if not dry_run and warm.stop_seat(name, False, wait=_hub_wait()):
+        return
     try:
         subprocess.Popen(teardown(name, dry_run), cwd=config.REPO,
                          env=owner.unmarked(config.owner_env()),
