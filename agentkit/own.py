@@ -1,19 +1,26 @@
-"""Each role's models by the tasks they did with the team now, off the ledger's teams by name and
-effort (`ledger.counted`'s crews): `ak models --json`'s `own`, and the lines `ak models` draws of
-it (`lines`).
+"""Each role's models by the tasks they did with the builders and reviewers now, off the ledger's
+teams by name and effort (`ledger.counted`'s crews): `ak models --json`'s `own`, and the lines
+`ak models` draws of it (`lines`).
 It hides which teams a row sums, and when a row says nothing yet.  A ledger team
 has a role of the team now's where its model there is one the team now holds for that role, at
 the effort held or at none recorded: an effort ak did not record (none, or a blank, as
 config.launched_effort reads one) is no other effort; where the team now holds none for a role,
 as no reviewers, it has that role where no model did it, while on `your runs` (`opened` given)
 a role with no model marked constrains nothing and any team matches it, whichever model did it.
-A role's table lists a row for every model at an effort held when the page opened and every model
-at an effort that did that role in the ledger's teams, whatever is marked: each row sums the
-teams it did that role in whose two other roles match the marks as they stand (saying `0` tasks
-alone where none do), ordered by those drawn in use at opening first, in the order held, then by
-most tasks across the ledger, so marking and unmarking never move or drop a row.  The owner,
+Only the marked builders and reviewers constrain what is counted, never the orchestrator: a
+builder's row sums the teams one of the marked reviewers reviewed in, whoever orchestrated; a
+reviewer's row sums the teams one of the marked builders built in, whoever orchestrated; an
+orchestrator's row and `team` sum the teams whose builder and reviewer are both marked ones,
+whoever orchestrated for `team` (the tasks the orchestrators' rows share out).  A role's table
+lists a row for every model at an effort held when the page opened and every model at an effort
+that did that role in the ledger's teams, whatever is marked (saying `0` tasks alone where no
+team matches), ordered by those drawn in use at opening first, in the order held, then by most
+tasks across the ledger, so marking and unmarking never move or drop a row.  The owner,
 24 Nov 2026: "I really like the current combination of models, and I would like to see why, in
-numbers"; 30 Nov 2026: "all spend we do shall flow in the calcualtion".
+numbers"; 30 Nov 2026: "all spend we do shall flow in the calcualtion"; 1 Dec 2026: "regardless
+of orch numbers should be shown. not all 3 roles have to match, rather onyl the one which matters,
+so basically only the revierwer I think. [...] Or at least keep that pair?"; asked on 8 Dec 2026
+whether to build exactly this: "Build it".
 """
 
 import codecs
@@ -31,6 +38,9 @@ FEW = 20        # a row or the team of fewer tasks says only how many: a few tas
 MARK = ("mark",)
 WORDS = {"orchestrator": "ORCHESTRATOR", "executor": "BUILDER", "reviewer": "REVIEWER"}
 DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "reviewing"}
+# The roles whose marks constrain what is counted: builders under marked reviewers, reviewers
+# under marked builders, orchestrators and `team` under both, whoever orchestrated.
+PAIR = ("executor", "reviewer")
 NO_WORK = {"turns": 0, "turn_seconds": None, "checks": 0, "gaps": 0, "outcomes": 0,
            "outcomes_live": 0}
 
@@ -86,16 +96,16 @@ COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcom
                         "false alarms": share("taken_back", "issues"), **last("reviewer")}}
 # What COLUMNS' short headings count, said once under the tables, set apart as parts of a line
 # are (terminal.separator)
-NOTE = ["tasks: those begun with the models you use now in the other two roles, "
-        "at no other effort",
+NOTE = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
+        "orchestrators with both, at no other effort",
         "in the end: what its tasks were for that went live, by any task written for it",
         "answers in: half its turns take no longer",
         "left out: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
         "time and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
-MARKED_TASKS = ("tasks: those begun with the models marked in the other two roles "
-                "(any if none), at no other effort")
+MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the marked builders, "
+                "orchestrators with both (any if none), at no other effort")
 
 
 def usage_of(found):
@@ -127,16 +137,17 @@ def by_role(teams, now, seats, opened=None):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's crews `teams`, the team
     or marks `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
     (matrix.team_now), and `seats`, `ledger.counted`'s per-seat counts.  `team` sums the teams
-    all three of whose roles match `now`, an empty role matching none when `opened` is omitted
-    (a team configured without that role) and constraining nothing when `opened` is given (a role
-    with no model marked on `your runs`); a role's rows {"name", "effort", "in_use", "tasks",
-    "live", "first_pass", "reviews", "issues", "disputed", "taken_back", "hours", "usage"} cover
-    every model at an effort in `opened` (`now` when omitted) or `now` and every model at an
-    effort that did that role in `teams`, each summing the teams it did that role in whose two
-    other roles match `now` (each orchestrator row also carrying its `turns`, `turn_seconds`,
-    `checks`, `gaps`, `outcomes` and `outcomes_live` from `seats`), in use where drawn so in
-    `now`: those drawn in use in `opened` first, in the order held, then by most tasks across
-    `teams`, name and effort, None last."""
+    whose builder and reviewer match `now`, whoever orchestrated, an empty role matching none when
+    `opened` is omitted (a team configured without that role) and constraining nothing when
+    `opened` is given (a role with no model marked on `your runs`); a role's rows {"name",
+    "effort", "in_use", "tasks", "live", "first_pass", "reviews", "issues", "disputed",
+    "taken_back", "hours", "usage"} cover every model at an effort in `opened` (`now` when
+    omitted) or `now` and every model at an effort that did that role in `teams`, each summing the
+    teams it did that role in whose builder and reviewer, other than its own role, match `now`
+    (each orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes`
+    and `outcomes_live` from `seats`), in use where drawn so in `now`: those drawn in use in
+    `opened` first, in the order held, then by most tasks across `teams`, name and effort, None
+    last."""
     first = now if opened is None else opened
 
     # On `your runs` (`opened` given), a role with no model marked constrains nothing, and every
@@ -153,10 +164,10 @@ def by_role(teams, now, seats, opened=None):
 
     by_seat = {(seat["name"], seat["effort"]): {key: seat[key] for key in NO_WORK}
                for seat in seats}
-    own = {"team": summed([team for team in teams if all(ours(team, role) for role in ROLES)])}
+    own = {"team": summed([team for team in teams if all(ours(team, role) for role in PAIR)])}
     for role in ROLES:
-        # {(name, effort): the teams it did role in under the other roles' marks}, and its total
-        # tasks across `teams` so marking and unmarking never move a row
+        # {(name, effort): the teams it did role in under the other marked roles of PAIR}, and its
+        # total tasks across `teams` so marking and unmarking never move a row
         did = {held: [] for held in [*first[role], *now[role]]}
         total = {}
         for team in teams:     # a role no model did, as a run launched from no seat, no row
@@ -165,7 +176,7 @@ def by_role(teams, now, seats, opened=None):
             one = (team[role]["name"], recorded(team[role]["effort"]))
             total[one] = total.get(one, 0) + team["tasks"]
             did.setdefault(one, [])
-            if all(ours(team, other) for other in ROLES if other != role):
+            if all(ours(team, other) for other in PAIR if other != role):
                 did[one].append(team)
         in_use = {held for held, drawn in now[role].items() if drawn}
         lead = [held for held, drawn in first[role].items() if drawn]

@@ -85,12 +85,12 @@ class YourRunsIsOnePage(unittest.TestCase):
         settled(term, AT_100[11:12], "Escape")
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
-        # 40 by 35 cells: 29 folded lines, Bolt lit at the top and echo, the last row, at the foot;
+        # 40 by 36 cells: 30 folded lines, Bolt lit at the top and echo, the last row, at the foot;
         # the pointer onto echo turns the page on to the note's last line, so a click read with it
         # at Bolt's mark is answered on echo's last line, outside its mark
-        term, title = self.open((40, 35)), "agentkit · your runs · new seats"
-        settled(term, FOLDED[4:8], body=FOLDED[:29], title=title)
-        shown = settled(term, FOLDED[14:18], "Down", "Down", body=FOLDED[:29], title=title)
+        term, title = self.open((40, 36)), "agentkit · your runs · new seats"
+        settled(term, FOLDED[4:8], body=FOLDED[:30], title=title)
+        shown = settled(term, FOLDED[14:18], "Down", "Down", body=FOLDED[:30], title=title)
         bolt, echo = (shown.index(FOLDED[at]) + 1 for at in (14, 25))
         term.type(point(4, echo) + click(1, bolt))
         settled(term, FOLDED[25:28], body=FOLDED[13:], title=title)

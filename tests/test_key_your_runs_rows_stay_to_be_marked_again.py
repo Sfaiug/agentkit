@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_key_models_own_tables import HEADS, NOVA
 from test_key_your_runs_highlight import rested
 from test_key_your_runs_screen import AT_100
-from test_key_your_runs_space_marks import HIGH, MARKED_NOTE_100, UNRECORDED, Opened, unrecorded
+from test_key_your_runs_space_marks import MARKED_NOTE_100, Opened
 
 
 class YourRunsRowsStayToBeMarkedAgain(Opened):
@@ -58,26 +58,45 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
 
     def test_a_zero_task_row_stays_in_place_and_can_be_marked(self):
         self.open()
-        # switch orchestrator to nova unrecorded: gale and echo stay with 0 tasks alone
-        rested(self.term, AT_100[4:5], AT_100, "Down")
-        switched = unrecorded("Marked together", ["○" + HIGH, "●" + UNRECORDED])
-        rested(self.term, ["●" + UNRECORDED], switched, "Space")
-        # mark gale's 0-task row in place, then unmark bolt so only the 0-task builder is marked
-        rested(self.term, switched[8:9], switched, "Down", "Down")
+        # switch reviewer to echo alone: gale (reviewed only by crux) stays with 0 tasks alone
+        rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
+        echo_marked = "■" + AT_100[12][1:]
+        with_echo = [
+            "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
+            *AT_100[1:3],
+            f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
+            *AT_100[4:7],
+            f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
+            *AT_100[8:12], echo_marked, "", *MARKED_NOTE_100]
+        rested(self.term, [echo_marked], with_echo, "Space")
+        rested(self.term, with_echo[11:12], with_echo, "Up")
+        crux_unmarked = "□" + AT_100[11][1:]
+        bolt_echo = f"■ Bolt 3 max{' ' * 16}30         0%                 0%      3.0"
+        echo_only = [
+            "Marked together: 0 of 30 tasks went live", "",
+            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
+            f"● {NOVA} high     30         0%           -           -         -",
+            f"○ {NOVA}           0", "",
+            f"BUILDER{' ' * 18}{HEADS['BUILDER']}", bolt_echo,
+            f"□ gale high{' ' * 18}0", "",
+            AT_100[10], crux_unmarked, echo_marked, "", *MARKED_NOTE_100]
+        rested(self.term, [crux_unmarked], echo_only, "Space")
+        # mark gale's 0-task row in place, then unmark bolt so only the 0-task pair is marked
+        rested(self.term, echo_only[8:9], echo_only, "Up")
         gale_marked = f"■ gale high{' ' * 18}0"
-        both = [*switched[:3],
-                f"○ {NOVA} high     43        65%           -           -         -   4.2 h      -",
-                *switched[4:8], gale_marked, *switched[9:]]
+        both = [*echo_only[:8], gale_marked, "", AT_100[10],
+                f"□ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
+                echo_marked, "", *MARKED_NOTE_100]
         rested(self.term, [gale_marked], both, "Space")
         rested(self.term, both[7:8], both, "Up")
-        bolt_unmarked = "□" + both[7][1:]
+        bolt_unmarked = "□" + bolt_echo[1:]
         rested(self.term, [bolt_unmarked], [
             "Marked together has no task yet", "",
             f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
-            f"○ {NOVA} high     19", f"● {NOVA}           0", "",
+            f"● {NOVA} high      0", f"○ {NOVA}           0", "",
             both[6], bolt_unmarked, gale_marked, "",
             f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}",
-            f"■ Crux 2[ medium{' ' * 13}0", f"□ echo medium{' ' * 16}0", "",
+            f"□ Crux 2[ medium{' ' * 12}19", f"■ echo medium{' ' * 16}0", "",
             *MARKED_NOTE_100], "Space")
 
 
