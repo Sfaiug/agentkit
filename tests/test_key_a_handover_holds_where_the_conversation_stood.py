@@ -27,25 +27,31 @@ class AHandoverHoldsWhereTheConversationStood(unittest.TestCase):
     Moved = owner_said.AHandoverEndsOnWhatItsOwnerSaid
     setUp, record, moved, ends_on = Moved.setUp, Moved.record, Moved.moved, Moved.ends_on
 
+    def compacts(self, summary):
+        """A compaction to `summary` written as Claude Code writes one; its moment as the
+        handover dates it, the home's zone being UTC."""
+        at = datetime.now(timezone.utc)
+        written = at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        path = conversation(self.home, self.seat)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as kept:
+            kept.write(json.dumps({
+                "type": "system", "subtype": "compact_boundary", "timestamp": written,
+                "content": "Conversation compacted", "level": "info",
+                "compactMetadata": {"trigger": "auto", "preTokens": 167000}}) + "\n")
+            kept.write(json.dumps({
+                "type": "user", "timestamp": written, "isCompactSummary": True,
+                "isVisibleInTranscriptOnly": True,
+                "message": {"role": "user", "content": summary}}) + "\n")
+        return at.strftime("%Y-%m-%d %H:%M")
+
     def said_on_claude(self, *summaries):
-        """Two prompts, a compaction for each of `summaries`, one prompt more; each
-        compaction's moment as the handover dates it, the home's zone being UTC."""
-        hooks, stamps = Hooks(self.home), []
+        """Two prompts, a compaction for each of `summaries`, one prompt more, then the move;
+        the handover before its owner's part, and each compaction's moment."""
+        hooks = Hooks(self.home)
         hooks.prompt(FIRST, self.seat)
         hooks.prompt(SECOND, self.seat)
-        for summary in summaries:
-            at = datetime.now(timezone.utc)
-            written = at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-            with conversation(self.home, self.seat).open("a") as kept:
-                kept.write(json.dumps({
-                    "type": "system", "subtype": "compact_boundary", "timestamp": written,
-                    "content": "Conversation compacted", "level": "info",
-                    "compactMetadata": {"trigger": "auto", "preTokens": 167000}}) + "\n")
-                kept.write(json.dumps({
-                    "type": "user", "timestamp": written, "isCompactSummary": True,
-                    "isVisibleInTranscriptOnly": True,
-                    "message": {"role": "user", "content": summary}}) + "\n")
-            stamps.append(at.strftime("%Y-%m-%d %H:%M"))
+        stamps = [self.compacts(summary) for summary in summaries]
         hooks.prompt(THIRD, self.seat)
         self.moved("Down", "grok", "│ ❯")
         return self.ends_on(FIRST, SECOND, THIRD), stamps
@@ -65,6 +71,12 @@ class AHandoverHoldsWhereTheConversationStood(unittest.TestCase):
 
     def test_a_last_summary_holding_no_text_hands_on_no_older_one(self):
         self.assertEqual(self.said_on_claude(SUMMARY, "")[0], SAID)
+
+    def test_compacted_with_no_turn_to_read_it_holds_the_summary(self):
+        at = self.compacts(SUMMARY)
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(self.handed.read_text(), "## Its conversation on opus\n\n## Where it "
+                         f"stood when last compacted\n\n### {at}\n{SUMMARY}\n\n")
 
 
 if __name__ == "__main__":
