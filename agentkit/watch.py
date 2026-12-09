@@ -856,8 +856,8 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
 
 def _wait_prompt(session, harness, wait):
     """Wait for `session` to read at its prompt with an empty composer for half a second
-    (SENT_POLL), polling at SENT_POLL, for up to `wait` seconds besides up to BLANK_WAIT after
-    polls that read its pane blank; a blank read with BLANK_WAIT used up ends the wait."""
+    (SENT_POLL), polling at SENT_POLL, till `wait` seconds have passed after polls that read
+    something drawn or BLANK_WAIT after polls that read its pane blank."""
     # Go on once the prompt holds empty for half a second rather than sleeping the full
     # INBOX_WARMUP while the harness sits waiting.  Measured on installed ak (2ddb06785),
     # 1 Dec 2026, on the two harnesses whose move types the line: the first read at its prompt
@@ -874,17 +874,17 @@ def _wait_prompt(session, harness, wait):
         now = time.monotonic()
         # Count faked sleeps too so a test stubbing `time.sleep` is not held for real time.
         dt = max(slept, now - last)
-        # Time after a blank read comes out of BLANK_WAIT, and past it out of `wait`, so a capture
-        # running over BLANK_WAIT stays within both.
-        given = min(dt, blank_left) if after_blank else 0.0
-        last, left, blank_left = now, left - dt + given, blank_left - given
+        if after_blank:
+            blank_left -= dt
+        else:
+            left -= dt
+        last = now
         if ready_for is not None:
             ready_for += dt
 
-    def over():
-        return left <= 0 or blank and blank_left <= 0
-
-    while not over():
+    # Either budget used up ends the wait, so a capture running over one is never paid for out
+    # of the other and the whole wait stays within both and its last capture and sleep.
+    while min(left, blank_left) > 0:
         pane = None
         try:
             if harness:
@@ -903,7 +903,7 @@ def _wait_prompt(session, harness, wait):
                 return
         else:
             ready_for = None
-        if over():
+        if min(left, blank_left) <= 0:
             return
         step = min(SENT_POLL, blank_left if blank else left)
         time.sleep(step)

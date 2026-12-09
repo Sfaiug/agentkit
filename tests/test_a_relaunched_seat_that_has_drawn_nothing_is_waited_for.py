@@ -5,6 +5,7 @@ In-process, driving `watch.continue_turns` with a fake tmux and `tests/fixtures/
 
 from pathlib import Path
 import sys, unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
@@ -43,8 +44,9 @@ class RelaunchedBlank(RelaunchedPromptReady):
         self.assertEqual(self.typed(), [])
 
     def test_loading_screen_throughout_sleeps_no_longer_than_wait(self):
-        self.assertEqual(self.typed(0, LOADING), [])
-        self.assertLessEqual(sum(self.clock.sleeps), watch.INBOX_WARMUP)     # the pass's `wait`
+        with patch.object(watch, "_wait_prompt", wraps=watch._wait_prompt) as waited:
+            self.assertEqual(self.typed(0, LOADING), [])
+        self.assertLessEqual(sum(self.clock.sleeps), waited.call_args.args[2])    # all the pass slept
 
     def captured(self, wait, read):
         """The timeouts of the captures `_wait_prompt` makes, each read by `read`."""
