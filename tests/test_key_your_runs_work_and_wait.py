@@ -76,7 +76,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
              f"□ echo medium{' ' * 15}20         0%     4.0            0%"])
         # The note explains what work and wait hold, in one line, with no `time`
         note = body[len(body) - list(reversed(body)).index(""):]
-        self.assertIn("work: building and reviewing · wait: the task's own checks and waiting", note)
+        self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", note)
         self.assertFalse(any("time" in line.split() for line in note), note)
         # Marking gale beside bolt sums all four parts across both (54 h work, 104 h wait / 30 live)
         term.keys("Down", "Down", "Space")
@@ -90,6 +90,10 @@ class YourRunsWorkAndWait(unittest.TestCase):
         self.assertIn(
             f"■ Crux 2[ medium{' ' * 12}40        75%     1.4            0%  1.8 h  3.5 h      -",
             marked)
+        # On 80 cells too, work and wait stay together on one line of the note
+        term.resize(80, 40)
+        narrow = body_lines(lines(term.wait(lambda s: "  tasks 40" in s and "week on its plan" in s)))
+        self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", narrow)
 
     def test_folded_rows_show_work_and_wait_and_none_for_zero_live(self):
         _, body = self.open_your_runs(size=(40, 56))

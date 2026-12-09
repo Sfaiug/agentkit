@@ -111,8 +111,7 @@ NOTE = ["tasks: builders with the reviewers you use now, reviewers with the buil
         "answers in: half its turns take no longer",
         "left out: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
-        "work: building and reviewing",
-        "wait: the task's own checks and waiting",
+        "work: building and reviewing, wait: the task's own checks and waiting",
         "work, wait and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
 MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the marked builders, "

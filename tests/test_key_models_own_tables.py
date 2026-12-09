@@ -70,7 +70,7 @@ TASKS = ("tasks: builders with the reviewers you use now, reviewers with the bui
 IN_THE_END = "in the end: what its tasks were for that went live, by any task written for it"
 NOTE = [TASKS, IN_THE_END, "answers in: half its turns take no longer · "
         "left out: what you asked for that a finished job lacked, per check",
-        "reviews and issues: per task · work: building and reviewing · "
+        "reviews and issues: per task · work: building and reviewing, "
         "wait: the task's own checks and waiting",
         "work, wait and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
@@ -79,7 +79,7 @@ NOTE_100 = ["tasks: builders with the reviewers you use now, reviewers with the 
             IN_THE_END, "answers in: half its turns take no longer",
             "left out: what you asked for that a finished job lacked, per check · "
             "reviews and issues: per task",
-            "work: building and reviewing · wait: the task's own checks and waiting",
+            "work: building and reviewing, wait: the task's own checks and waiting",
             "work, wait and usage: per task that went live, "
             "usage also as a share of one login's week on its plan"]
 NOTE_FOLDED = ["tasks: builders with the reviewers you",
@@ -90,8 +90,8 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "answers in: half its turns take no", "longer",
                "left out: what you asked for that a", "finished job lacked, per check",
                "reviews and issues: per task",
-               "work: building and reviewing",
-               "wait: the task's own checks and waiting",
+               "work: building and reviewing, wait: the",
+               "task's own checks and waiting",
                "work, wait and usage: per task that went",
                "live, usage also as a share of one", "login's week on its plan"]
 # The widest page ak draws, on which the three tables fit as columns (and on 100 cells too)
