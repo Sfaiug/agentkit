@@ -76,10 +76,17 @@ def left_out(row, _):
     return fixed(Fraction(row["gaps"], row["checks"]), 1) if row["checks"] >= FEW else "-"
 
 
+# Models are compared on work (building and reviewing) and wait (the task's own checks and
+# waiting), ledger.HOURS' four parts two and two (the owner, 1 Dec 2026: "Work and wait").
+WORK, WAIT = ("build", "review"), ("checks", "waiting")
+
+
 def last(role):
     """The columns every table ends in, none said of a row none of whose tasks went live: the
-    hours per task live, then what its model took of its plans in `role` (`took`)."""
-    return {"time": lambda row, _: per_live(row) if row["live"] else "",
+    hours of work (`WORK`) and of wait (`WAIT`) per task live, then what its model took of its
+    plans in `role` (`took`)."""
+    return {"work": lambda row, _: per_live(row, WORK) if row["live"] else "",
+            "wait": lambda row, _: per_live(row, WAIT) if row["live"] else "",
             "usage": lambda row, paid: took(row, role, paid) if row["live"] else ""}
 
 
@@ -104,7 +111,9 @@ NOTE = ["tasks: builders with the reviewers you use now, reviewers with the buil
         "answers in: half its turns take no longer",
         "left out: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
-        "time and usage: per task that went live, "
+        "work: building and reviewing",
+        "wait: the task's own checks and waiting",
+        "work, wait and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
 MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the marked builders, "
                 "orchestrators with both (any if none), at no other effort")
@@ -278,7 +287,7 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     team, tasks = own["team"], own["team"]["tasks"]
     lead = "Marked together" if together else "Your team now"
     said = [f"{team['live']} of {tasks} tasks went live", *(
-        [f"{per_live(team)} per task live", f"{per_live(team, ['waiting'])} of it waiting",
+        [f"{per_live(team, WORK)} of work and {per_live(team, WAIT)} of wait per task live",
          *spent(team, paid)] if team["live"] else [])] if tasks >= FEW else [
         f"{tasks} task{'s' * (tasks > 1)}"]
     # a line too wide breaks between its clauses, each ending in `,` or `:`
@@ -376,7 +385,7 @@ def highlighted(line):
     return terminal.highlight(line, False) if terminal.colour_depth() else f"\033[1m{line}\033[0m"
 
 
-def per_live(counts, parts=HOURS):
+def per_live(counts, parts):
     """`2.7 h`: the hours a row's or the team's tasks spent on `parts` per task that went live."""
     return f"{math.fsum(counts['hours'][part] for part in parts) / counts['live']:.1f} h"
 

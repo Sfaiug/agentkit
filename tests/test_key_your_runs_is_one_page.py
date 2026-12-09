@@ -85,15 +85,15 @@ class YourRunsIsOnePage(unittest.TestCase):
         settled(term, AT_100[11:12], "Escape")
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
-        # 40 by 36 cells: 30 folded lines, Bolt lit at the top and echo, the last row, at the foot;
+        # 40 by 39 cells: 33 folded lines, Bolt lit at the top and echo, the last row, at the foot;
         # the pointer onto echo turns the page on to the note's last line, so a click read with it
         # at Bolt's mark is answered on echo's last line, outside its mark
-        term, title = self.open((40, 36)), "agentkit · your runs · new seats"
-        settled(term, AT_40[4:8], body=AT_40[:30], title=title)
-        shown = settled(term, AT_40[14:18], "Down", "Down", body=AT_40[:30], title=title)
-        bolt, echo = (shown.index(AT_40[at]) + 1 for at in (14, 27))
+        term, title = self.open((40, 39)), "agentkit · your runs · new seats"
+        settled(term, AT_40[5:9], body=AT_40[:33], title=title)
+        shown = settled(term, AT_40[15:19], "Down", "Down", body=AT_40[:33], title=title)
+        bolt, echo = (shown.index(AT_40[at]) + 1 for at in (15, 29))
         term.type(point(4, echo) + click(1, bolt))
-        settled(term, AT_40[27:30], body=AT_40[15:], title=title)
+        settled(term, AT_40[29:32], body=AT_40[16:], title=title)
 
     def test_enter_and_a_click_off_a_rows_mark_keep_the_model_lists_note(self):
         self.home.write(".agentkit/state/boards.json", boards())

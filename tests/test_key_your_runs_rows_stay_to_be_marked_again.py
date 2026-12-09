@@ -25,21 +25,22 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
         rested(self.term, AT_100[7:8], AT_100, "Down", "Down")
         bolt_open = "□" + AT_100[7][1:]
         no_builder = [
-            "Marked together: 33 of 64 tasks went live, 5.3 h per task live, 1.9 h of it waiting",
+            "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
             "", AT_100[2],
-            f"● {NOVA} high     44        64%           -           -         -   4.3 h      -",
+            f"● {NOVA} high     44        64%           -           -         -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt_open, *AT_100[8:11],
-            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  5.3 h      -",
+            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100]
         rested(self.term, [bolt_open], no_builder, "Space")
         # unmark the only reviewer too: every opening row stays and nova high counts all 74 tasks
         rested(self.term, no_builder[11:12], no_builder, "Down", "Down")
-        bolt_all = f"□ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -"
-        crux_all = f"□ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  5.3 h      -"
+        bolt_all = (f"□ Bolt 3 max{' ' * 16}74        31%                22%      2.5  "
+                    "4.8 h  4.0 h      -")
+        crux_all = f"□ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  2.9 h  2.4 h      -"
         neither = [
-            "Marked together: 33 of 94 tasks went live, 7.8 h per task live, 2.8 h of it waiting",
+            "Marked together: 33 of 94 tasks went live, 4.3 h of work and 3.6 h of wait per task live",
             "", AT_100[2],
-            f"● {NOVA} high     74        38%           -           -         -   7.3 h      -",
+            f"● {NOVA} high     74        38%           -           -         -  4.0 h  3.3 h      -",
             *AT_100[4:7], bolt_all, *AT_100[8:11], crux_all, AT_100[12], "", *MARKED_NOTE_100]
         rested(self.term, [crux_all], neither, "Space")
         # Space on the builder marks it again, and Space on the reviewer restores the opening page
@@ -47,9 +48,9 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
         bolt_marked = "■" + bolt_all[1:]
         crux_open = "□" + AT_100[11][1:]
         builder_back = [
-            "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
+            "Marked together: 23 of 74 tasks went live, 4.8 h of work and 4.0 h of wait per task live",
             *AT_100[1:3],
-            f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
+            f"● {NOVA} high     54        33%           -           -         -  4.5 h  3.8 h      -",
             *AT_100[4:7], bolt_marked, *AT_100[8:11], crux_open, AT_100[12], "", *MARKED_NOTE_100]
         rested(self.term, [bolt_marked], builder_back, "Space")
         rested(self.term, [crux_open], builder_back, "Down", "Down")
@@ -61,11 +62,11 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
         echo_marked = "■" + AT_100[12][1:]
         with_echo = [
-            "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
+            "Marked together: 23 of 74 tasks went live, 4.8 h of work and 4.0 h of wait per task live",
             *AT_100[1:3],
-            f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
+            f"● {NOVA} high     54        33%           -           -         -  4.5 h  3.8 h      -",
             *AT_100[4:7],
-            f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
+            f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  4.8 h  4.0 h      -",
             *AT_100[8:12], echo_marked, "", *MARKED_NOTE_100]
         rested(self.term, [echo_marked], with_echo, "Space")
         rested(self.term, with_echo[11:12], with_echo, "Up")
@@ -84,7 +85,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
         rested(self.term, echo_only[8:9], echo_only, "Up")
         gale_marked = f"■ gale high{' ' * 18}0"
         both = [*echo_only[:8], gale_marked, "", AT_100[10],
-                f"□ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  5.3 h      -",
+                f"□ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  2.9 h  2.4 h      -",
                 echo_marked, "", *MARKED_NOTE_100]
         rested(self.term, [gale_marked], both, "Space")
         rested(self.term, both[7:8], both, "Up")
@@ -94,7 +95,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
             f"● {NOVA} high      0", f"○ {NOVA} low       0", "",
             both[6], bolt_unmarked, gale_marked, "", AT_100[10],
-            f"□ Crux 2[ medium{' ' * 12}20        50%     2.3            0%  5.5 h      -",
+            f"□ Crux 2[ medium{' ' * 12}20        50%     2.3            0%  3.0 h  2.5 h      -",
             f"■ echo medium{' ' * 16}0", "",
             *MARKED_NOTE_100], "Space")
 

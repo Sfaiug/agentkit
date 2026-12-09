@@ -44,8 +44,9 @@ class ModelsAscii(unittest.TestCase):
                 self.assertEqual(shown[-4:], [
                     "answers in: half its turns take no longer, "
                     "left out: what you asked for that a finished job lacked, per check",
-                    "reviews and issues: per task",
-                    "time and usage: per task that went live, "
+                    "reviews and issues: per task, work: building and reviewing, "
+                    "wait: the task's own checks and waiting",
+                    "work, wait and usage: per task that went live, "
                     "usage also as a share of one login's week on its plan",
                     "no amount: no price in euros for OpenAI - pro (c, Money)"])
 

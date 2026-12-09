@@ -2,10 +2,11 @@
 (tests/test_key_models_json_own_rows.py), and one muted line under the last table saying what
 their short headings count, and nothing over them: it asks no board and needs none held.  The
 line on the team now: the team now's tasks, those that went live and per task live the hours
-they spent and of them waiting and, where every plan they took points of has a price, what they
+of work and of wait and, where every plan they took points of has a price, what they
 took per task live in money, in all and by role, a role that took none left out; then each
 role's rows in `own`'s order, those in use marked, each with its tasks, the share that went live,
-its role's own numbers, time (per task live, every hour its tasks spent), and usage (per task
+its role's own numbers, work and wait (per task live, building and reviewing in work, the task's
+own checks and waiting in wait), and usage (per task
 live, what its model took of its plans in that role over all its tasks, in money and as a share
 of a week — the share alone where a plan it took points of has no price, a dash where it holds
 no points): an orchestrator's share of what its tasks were for that went live (`in the end`, a
@@ -13,7 +14,7 @@ dash below 20 of them), median turn time (`answers in`) and missing asks per don
 out`, each a dash below 20 turns or checks), a builder's share that passed its first review
 and reviews per task, a reviewer's issues per task and the share of them it took back (false
 alarms, a dash where it counts none).
-A row of fewer than 20 tasks shows its tasks alone, one with none live neither time nor usage.
+A row of fewer than 20 tasks shows its tasks alone, one with none live neither work, wait nor usage.
 A model is named as every screen names it at its effort, plain whatever its label holds, by the
 name its runs kept once no longer configured or where its label drawn plain is empty.  All three
 tables print, a history of one role's former model alone too, the names, tasks and went live
@@ -57,26 +58,29 @@ TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None
          ("gale", 19, 10, {"executor": "gale", "executor_effort": "high"}),
          ("echo", 30, 0, {"reviewer": "echo"})]
 NOVA = "Acme Nova 7 Plus"
-HEADS = {"ORCHESTRATOR": "tasks  went live  in the end  answers in  left out  time  usage",
-         "BUILDER": "tasks  went live  passed 1st review  reviews  time  usage",
-         "REVIEWER": "tasks  went live  issues  false alarms  time  usage"}
-# The team now: the first two teams, 23 of 44 live, 121 hours, 44 of them waiting
-TEAM = ["Your team now: 23 of 44 tasks went live,", "5.3 h per task live, 1.9 h of it waiting"]
+HEADS = {"ORCHESTRATOR": "tasks  went live  in the end  answers in  left out  work  wait  usage",
+         "BUILDER": "tasks  went live  passed 1st review  reviews  work  wait  usage",
+         "REVIEWER": "tasks  went live  issues  false alarms  work  wait  usage"}
+# The team now: the first two teams, 23 of 44 live, 66 h of work and 55 h of wait
+TEAM = ["Your team now: 23 of 44 tasks went live,", "2.9 h of work and 2.4 h of wait per task",
+        "live"]
 # Under the last table: what the short headings count, wide, on 100 cells and on 40
 TASKS = ("tasks: builders with the reviewers you use now, reviewers with the builders, "
          "orchestrators with both, at no other effort")
 IN_THE_END = "in the end: what its tasks were for that went live, by any task written for it"
 NOTE = [TASKS, IN_THE_END, "answers in: half its turns take no longer · "
         "left out: what you asked for that a finished job lacked, per check",
-        "reviews and issues: per task",
-        "time and usage: per task that went live, "
+        "reviews and issues: per task · work: building and reviewing · "
+        "wait: the task's own checks and waiting",
+        "work, wait and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
 NOTE_100 = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
             "orchestrators with", "both, at no other effort",
             IN_THE_END, "answers in: half its turns take no longer",
             "left out: what you asked for that a finished job lacked, per check · "
             "reviews and issues: per task",
-            "time and usage: per task that went live, "
+            "work: building and reviewing · wait: the task's own checks and waiting",
+            "work, wait and usage: per task that went live, "
             "usage also as a share of one login's week on its plan"]
 NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "use now, reviewers with the builders,",
@@ -86,36 +90,39 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "answers in: half its turns take no", "longer",
                "left out: what you asked for that a", "finished job lacked, per check",
                "reviews and issues: per task",
-               "time and usage: per task that went live,",
-               "usage also as a share of one login's", "week on its plan"]
+               "work: building and reviewing",
+               "wait: the task's own checks and waiting",
+               "work, wait and usage: per task that went",
+               "live, usage also as a share of one", "login's week on its plan"]
 # The widest page ak draws, on which the three tables fit as columns (and on 100 cells too)
 WIDE = 120
 OWN = [" ".join(TEAM), "",
-       f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out    time  usage",
-       f"● {NOVA} high     24        75%           -           -         -   3.7 h      -",
-       f"○ {NOVA}          20        25%           -           -         -  11.0 h      -",
+       f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait  usage",
+       f"● {NOVA} high     24        75%           -           -         -  2.0 h  1.7 h      -",
+       f"○ {NOVA}          20        25%           -           -         -  6.0 h  5.0 h      -",
        "",
-       f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   time  usage",
-       f"■ Bolt 3 max{' ' * 16}44        52%                36%      2.1  5.3 h      -",
+       f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
+       f"■ Bolt 3 max{' ' * 16}44        52%                36%      2.1  2.9 h  2.4 h      -",
        f"□ gale high{' ' * 17}19",
        "",
-       f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   time  usage",
-       f"■ Crux 2[ medium{' ' * 12}44        52%     2.2            0%  5.3 h      -",
+       f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",
+       f"■ Crux 2[ medium{' ' * 12}44        52%     2.2            0%  2.9 h  2.4 h      -",
        f"□ echo medium{' ' * 15}30         0%     4.0            0%",
        "", *NOTE]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  went live 75%  in the end -", "  answers in -  left out -  time 3.7 h",
-          "  usage -", f"○ {NOVA}",
-          "  tasks 20  went live 25%  in the end -", "  answers in -  left out -  time 11.0 h",
-          "  usage -",
+          "  tasks 24  went live 75%  in the end -", "  answers in -  left out -  work 2.0 h",
+          "  wait 1.7 h  usage -", f"○ {NOVA}",
+          "  tasks 20  went live 25%  in the end -", "  answers in -  left out -  work 6.0 h",
+          "  wait 5.0 h  usage -",
           "", "BUILDER", "■ Bolt 3 max",
           "  tasks 44  went live 52%", "  passed 1st review 36%  reviews 2.1",
-          "  time 5.3 h  usage -",
+          "  work 2.9 h  wait 2.4 h  usage -",
           "□ gale high", "  tasks 19",
           "", "REVIEWER", "■ Crux 2[ medium",
-          "  tasks 44  went live 52%  issues 2.2", "  false alarms 0%  time 5.3 h  usage -",
+          "  tasks 44  went live 52%  issues 2.2", "  false alarms 0%  work 2.9 h",
+          "  wait 2.4 h  usage -",
           "□ echo medium",
           "  tasks 30  went live 0%  issues 4.0", "  false alarms 0%",
           "", *NOTE_FOLDED]
@@ -181,7 +188,8 @@ def used_home(*second):
 
 
 # used_home's team now, before what it took
-USED_TEAM = "Your team now: 20 of 20 tasks went live, 2.8 h per task live, 1.0 h of it waiting"
+USED_TEAM = ("Your team now: 20 of 20 tasks went live, "
+             "1.5 h of work and 1.2 h of wait per task live")
 
 
 class ModelsOwnTables(unittest.TestCase):
@@ -214,7 +222,7 @@ class ModelsOwnTables(unittest.TestCase):
     def took(self, currency="USD"):
         """Each row in use's usage per task live in `self.used`, wide, in `currency`, by its
         model's name's first word."""
-        return {line.split()[1]: line.split("2.8 h")[1].strip()
+        return {line.split()[1]: line.split("1.2 h")[1].strip()
                 for line in self.priced(currency) if line.startswith(("●", "■"))}
 
     def test_on_a_wide_page_each_role_s_rows_stand_under_their_headings(self):
@@ -247,15 +255,16 @@ class ModelsOwnTables(unittest.TestCase):
     def test_an_over_wide_folded_pair_s_second_line_starts_under_its_first(self):
         shown = self.own(20)
         at = shown.index("BUILDER")
-        self.assertEqual(shown[at:at + 9], [
+        self.assertEqual(shown[at:at + 10], [
             "BUILDER", "■ Bolt 3 max", "  tasks 44", "  went live 52%",
-            "  passed 1st review", "  36%", "  reviews 2.1", "  time 5.3 h", "  usage -"])
+            "  passed 1st review", "  36%", "  reviews 2.1", "  work 2.9 h", "  wait 2.4 h",
+            "  usage -"])
         # a number wider than the screen is cut, its lines kept under its row's
         with home_of([("now", 20, 20, {"executor_seconds": 2.0 ** 200 * 3600})]) as home:
             shown = self.own(40, home)
-        at, hours = shown.index("  time"), f"{2 ** 200}.0"
-        self.assertEqual(shown[at:at + 4], ["  time", f"  {hours[:38]}", f"  {hours[38:]} h",
-                                            "  usage -"])
+        at, hours = shown.index("  work"), f"{2 ** 200}.0"
+        self.assertEqual(shown[at:at + 4], ["  work", f"  {hours[:38]}", f"  {hours[38:]} h",
+                                            "  wait 1.2 h  usage -"])
 
     def test_false_alarms_are_the_share_of_a_reviewer_s_issues_it_took_back(self):
         # crux's 20 tasks each fail once on 2 issues, of the 40 one conceded, one dropped and
@@ -269,8 +278,8 @@ class ModelsOwnTables(unittest.TestCase):
             shown = self.own(WIDE, home)
         self.assertEqual(shown[shown.index(OWN[10]):], [
             OWN[10],
-            f"■ Crux 2[ medium{' ' * 12}20       100%     2.0            5%  2.8 h      -",
-            f"□ echo medium{' ' * 15}20       100%     0.0             -  2.8 h      -",
+            f"■ Crux 2[ medium{' ' * 12}20       100%     2.0            5%  1.5 h  1.2 h      -",
+            f"□ echo medium{' ' * 15}20       100%     0.0             -  1.5 h  1.2 h      -",
             "", *NOTE])
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
@@ -319,9 +328,10 @@ class ModelsOwnTables(unittest.TestCase):
             self.assertEqual(self.priced(home=home)[:2], [f"{USED_TEAM}, {spent[0]}",
                                                           " ".join(spent[1:])])
             # on 40 cells it breaks between its clauses
-            self.assertEqual(self.priced(columns=40, home=home)[:6], [
-                "Your team now: 20 of 20 tasks went live,", "2.8 h per task live,",
-                "1.0 h of it waiting,", spent[0], " ".join(spent[1:3]), spent[3]])
+            self.assertEqual(self.priced(columns=40, home=home)[:5], [
+                "Your team now: 20 of 20 tasks went live,",
+                "1.5 h of work and 1.2 h of wait per task", f"live, {spent[0]}",
+                " ".join(spent[1:3]), spent[3]])
 
     def test_a_role_that_took_no_points_is_left_out_of_the_team_s_line(self):
         self.assertEqual(self.priced()[:2], [f"{USED_TEAM}, $0.67 per task live:",
