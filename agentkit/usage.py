@@ -13,7 +13,7 @@ anything.
 
 Exhaustion is the one hard exclusion of usage, and it is not a knob: a meter is spent at 100%
 used and not one point earlier, because a subscription is bought to be used to the end.
-Beside it, a model off in the model list (`matrix.off`) is never picked.  The worker
+The worker
 pick (`pick_order`) takes whatever is left in an order drawn per run among the role's marks;
 the orchestrator choice (`ak orch`) ignores every number and takes the default orchestrator
 while it still has something to spend.
@@ -38,7 +38,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
-from . import (cap_share, command_help, config, gitcall, history, logins, matrix, money, spend,
+from . import (cap_share, command_help, config, gitcall, history, logins, money, spend,
                staffing, terminal, turns, usage_probe, usage_turn, worker)
 from .harness import limited, load as harness_plugin
 
@@ -2105,15 +2105,13 @@ def spent_meter(cfg, name, providers):
 
 
 def unready(cfg, name, providers):
-    """Why this model cannot run a turn here, or None when nothing says so: off in the model
-    list (matrix.off), so a named or saved model is refused or handed over as one whose
-    harness cannot run, else what its harness said.
+    """Why this model cannot run a turn here, or None when nothing says so: what its harness said,
+    so a named or saved model is refused or handed over as one whose harness cannot run.
 
     Read off the `harnesses` a pick's `readiness` asked; a read that carries none withholds
     nothing, as a turn goes ahead on an `auth` verb that said nothing.
     """
-    if name in matrix.off(cfg):
-        return matrix.OFF
+    # 9 Dec 2026: [models.*] (via c -> Models) is the sole runtime on/off switch; models_off/companies no longer block configured models.
     return getattr(providers, "harnesses", {}).get(_asked(cfg, config.model(cfg, name)))
 
 
@@ -2158,8 +2156,8 @@ class _Order(list):
         self.reads = reads
 
 
-def _candidates(cfg, providers, names, *, off=None):
-    """(candidates, reads, gates) for `names` in `config.offered`: models not off or spent,
+def _candidates(cfg, providers, names):
+    """(candidates, reads, gates) for `names` in `config.offered`: models not spent,
     payg left out while any subscription model is below pace (`margin`)."""
     limit = margin(cfg)
 
@@ -2168,10 +2166,8 @@ def _candidates(cfg, providers, names, *, off=None):
         return (harness_plugin(entry["harness"]).mode(entry) or entry.get("mode")
                 or cfg["providers"][entry["provider"]].get("mode", "subscription"))
 
-    off = matrix.off(cfg) if off is None else off
-    reads = {n: _worker_reading(cfg, n, providers) for n in names if n not in off}
-    gates = {n: (True, matrix.OFF) if n in off else model_exhausted(cfg, n, providers, reading=reads[n])
-             for n in names}
+    reads = {n: _worker_reading(cfg, n, providers) for n in names}
+    gates = {n: model_exhausted(cfg, n, providers, reading=reads[n]) for n in names}
     candidates = [n for n in names if not gates[n][0]]
     subs = [n for n in candidates if mode(n) != "payg"]
     if any((pace := model_pace(cfg, n, reads[n])[0]) is None or pace <= limit for n in subs):
@@ -2193,7 +2189,7 @@ def pick_order(cfg, providers, workers=None, *, role="executor", orchestrator=No
     and across runs each of N candidates comes first about one time in N.  With no text, or an
     empty one -- a pick for no run -- they come as the role's marks list them (`marked`).
 
-    The exclusions are a model off in the model list (`matrix.off`) and a gate meter at 100%
+    The exclusion is a gate meter at 100%
     used with no credits left; `skip` names models a caller leaves out before any of this reads
     the list, as is a name the config no longer offers (`config.offered`): a run's saved lists
     outlive the config, and a mark retired since leaves the run the others it allowed.  payg
@@ -2305,7 +2301,7 @@ def _monthly(cfg, provider, account, plan):
 
 
 def marked_providers(cfg):
-    """The providers that have a model on (not in `matrix.off`) and marked for a role:
+    """The providers that have a model marked for a role:
     as `[defaults]`'s orchestrator, a worker or a reviewer, or as a seat record's own.
     Computed once per report so two logins of one provider never disagree."""
     records = (cfg.get("defaults") or {}, *config.session_records().values())
@@ -2313,7 +2309,7 @@ def marked_providers(cfg):
         record.get("orchestrator"),
         *(record.get("workers") if isinstance(record.get("workers"), list) else ()),
         *(record.get("reviewers") if isinstance(record.get("reviewers"), list) else ()),
-    ) if isinstance(name, str)} - matrix.off(cfg)
+    ) if isinstance(name, str)}
     return {cfg["models"][name]["provider"] for name in config.offered(cfg) if name in used}
 
 

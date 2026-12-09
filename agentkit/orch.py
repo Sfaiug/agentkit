@@ -167,20 +167,18 @@ _PROCESSES = {}            # the last reading of the process table, when, and wh
 def seat_models(cfg):
     """(names, left out): the models a seat may run on, as a pick tries them -- the default
     orchestrator, then every other offered model in list order -- and, by name, why each of
-    the rest may not: off in the model list (matrix.off), or its harness not installed
-    (`config.harness_present`) while a model not off has its own installed.  Where none has,
+    the rest may not: its harness not installed (`config.harness_present`) while another
+    model has its own installed.  Where none has,
     none is left out for that: a pick still has its default, which `refuse_start` refuses."""
-    default, off = cfg["defaults"]["orchestrator"], matrix.off(cfg)
+    default = cfg["defaults"]["orchestrator"]
     names = [default, *(name for name in config.offered(cfg) if name != default)]
-    out = {name: matrix.OFF for name in names if name in off}
-    harness = {name: cfg["models"][name]["harness"] for name in names if name not in out}
+    harness = {name: cfg["models"][name]["harness"] for name in names}
     # one look a harness, so its models agree however an install moves meanwhile
     live = versions.live()
     installed = {each: config.harness_present(each, live) for each in set(harness.values())}
     missing = {name: f"{harness[name]} is not installed" for name in harness
                if not installed[harness[name]]}
-    if len(out) + len(missing) < len(names):
-        out.update(missing)
+    out = missing if len(missing) < len(names) else {}
     return [name for name in names if name not in out], out
 
 
@@ -191,14 +189,13 @@ def in_order(cfg):
 
 def refuse_start(cfg, model, providers, prompting=True):
     """The account a new seat on `model` opens on (`opening_account`), refusing one that
-    cannot open here in `create`'s order: no working seat login, `model` off
-    (`matrix.refuse_off`), then its harness not installed (`config.harness_present`) -- a seat
+    cannot open here in `create`'s order: no working seat login, then its harness not installed
+    (`config.harness_present`) -- a seat
     on that one opens a pane saying only that the harness ended.  Asked by `create`, `ensure`
     and `create`'s previews once the name is free and the model is known, before anything is
     saved or started for the seat; a move asks `orch.move`."""
     account = opening_account(cfg, model, providers, prompting)
     harness = config.model(cfg, model)["harness"]
-    matrix.refuse_off(cfg, model)
     if not config.harness_present(harness, versions.live()):
         raise config.Error(f"{model}: {harness} is not installed on this machine; "
                            f"./install.sh, run in a terminal, installs it")
@@ -213,13 +210,10 @@ def choose(cfg, providers):
     5h session window it runs inside, reads 100% used, or `seat_models` leaves it out.  Then the
     first model in that order that can still be spent takes the seat.  Never refuses for usage
     either -- a refusal costs more than an overspend, so with every model spent the first is
-    launched anyway with a WARN; only with every model off is there none to launch.  A model
+    launched anyway with a WARN.  A model
     on credits (`usage.on_credits`) goes after every one with a window left.
     """
     (names, out), default = seat_models(cfg), cfg["defaults"]["orchestrator"]
-    if not names:
-        raise config.Error(f"every model is {matrix.OFF}: turn one on with `companies` or "
-                           "`models_off` in config.toml")
     notes = [f"skipped {default}: {out[default]}"] if default in out else []
     default, credits = names[0], None
     for name in names:
@@ -325,10 +319,9 @@ def command(cfg, name, conversation=None, fresh=False, account=None, rulebook=No
     `line` is what the harness opens on as its first prompt, in $AGENTKIT_FIRST_PROMPT, where
     its manifest says it takes one (`takes_line`); none is passed on from this process.  The
     config's `remote_control` goes in $AGENTKIT_REMOTE_CONTROL, so a seat's every launch follows
-    it.  A model off in the model list opens no seat, a dry run's included (matrix.refuse_off).
+    it.
     """
     entry = config.model(cfg, name)
-    matrix.refuse_off(cfg, name)
     adapter = config.adapter(entry["harness"], versions.live())
     rulebook = rulebook or write_rulebook(os.environ.get(config.SESSION_ENV, ""))
     told = {**config.account_env(account), config.RULEBOOK_ENV: str(rulebook),
@@ -4514,13 +4507,12 @@ def ask_name(taken, default=None, auto=False, screen=None):
 def prompt_orchestrator(cfg, default, providers, reason):
     """Orchestrator first: a number or a model name. Enter takes the default; Esc goes back.
 
-    Every model is a choice but one off in the model list, which no seat runs.  When `choose()`
+    Every model is a choice.  When `choose()`
     passed the default orchestrator over, its reason follows the bracket in its own words: the
     skipped models, or the whole WARN when every model is spent anyway.  With the default
     taken, nothing follows.
     """
-    off = matrix.off(cfg)
-    names = [name for name in config.offered(cfg) if name not in off]
+    names = config.offered(cfg)
     suffix = ""
     if default != cfg["defaults"]["orchestrator"] or reason.startswith("WARN"):
         _, own_why = usage.model_spent(cfg, default, providers)
@@ -4764,7 +4756,6 @@ def _switch_plan(cfg, name, model, providers, effort=None, in_place=None, told=N
         return "", record.get("account")
     try:
         harness = config.model(cfg, model)["harness"]
-        matrix.refuse_off(cfg, model)   # a move in place builds no command to refuse it
     except config.Error as exc:
         return str(exc), None
     if not config.harness_present(harness):
@@ -5204,7 +5195,7 @@ def default_crew(cfg, providers, default):
     `choose` launches it, reviews and nobody builds."""
     names, (lineup, _) = config.offered(cfg), matrix.listed()
     order, out = seat_models(cfg)
-    fresh = [name for name in names if out.get(name) in (None, matrix.OFF)
+    fresh = [name for name in names if name not in out
              and not spent_note(cfg, name, providers)]
     model = next((name for name in [default, *order] if name in fresh), None)
     base = cfg["defaults"]

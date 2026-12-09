@@ -5,7 +5,7 @@ automatically back from the fallback model".  A seat on acme-two, which its reco
 with, moved there off acme-one (`back_to`) over an hour ago, acme-one with usage on its login
 again, is moved back in place by a tick: its record runs acme-one and keeps acme-one to go back
 to, its pane takes the move's lines, and a second tick types nothing more.  One on a login
-acme-one is spent on, one whose main is off, one moved a minute ago, one no move stamped, one
+acme-one is spent on, one whose main is removed, one moved a minute ago, one no move stamped, one
 holding no main and one on acme-two that its record does not continue with stay on acme-two,
 nothing typed.
 
@@ -30,7 +30,7 @@ BACK = ["/model acme-one", "/effort high"]
 # its main, what it continues with, how long ago it moved (None: no move stamped) and its login
 SEATS = {"goes-back": ("acme-one", "acme-two", HOUR + 60, "default"),
          "spent-here": ("acme-one", "acme-two", HOUR + 60, "second"),
-         "main-off": ("acme-off", "acme-two", HOUR + 60, "default"),
+         "main-removed": ("acme-gone", "acme-two", HOUR + 60, "default"),
          "just-moved": ("acme-one", "acme-two", 60, "default"),
          "never-stamped": ("acme-one", "acme-two", None, "default"),
          "no-main": (None, "acme-two", HOUR + 60, "default"),
@@ -44,9 +44,8 @@ class ASeatGoesBackToItsMainOrchestrator(unittest.TestCase):
         cls.home = home = Home()
         cls.addClassCleanup(home.close)
         akconfig.write(home, {name: "claude" for name in (
-            "acme-one", "acme-two", "acme-three", "acme-off")}, workers=["acme-one"],
-            providers={"anthropic": {"accounts": ["default", "second"]}},
-            settings={"models_off": ["acme-off"]})
+            "acme-one", "acme-two", "acme-three")}, workers=["acme-one"],
+            providers={"anthropic": {"accounts": ["default", "second"]}})
         fakeadapter.install(home, claude="pass")
         now = time.time()
         cls.seats = {name: Seat(home, name, model="acme-two", record={
@@ -92,7 +91,7 @@ class ASeatGoesBackToItsMainOrchestrator(unittest.TestCase):
                  "acme-one, its main, which has usage again" in line]
         self.assertEqual(len(moved), 1, self.out)
 
-    def test_one_whose_main_is_spent_off_just_left_unstamped_none_or_not_continued_from_stays(
+    def test_one_whose_main_is_spent_removed_just_left_unstamped_none_or_not_continued_from_stays(
             self):
         for name, (main, *_) in SEATS.items():
             if name != "goes-back":

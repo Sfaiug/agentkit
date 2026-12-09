@@ -1,6 +1,6 @@
-"""A paid login whose provider has no model on and marked for a role says so after its price in
+"""A paid login whose provider has no model marked for a role says so after its price in
 `ak usage`'s `a month` cell (`$8 · no role marks its models`) and is `marked` false in
-`ak usage --json`.  A login whose provider has a model on and marked in `[defaults]` or a seat's
+`ak usage --json`.  A login whose provider has a model marked in `[defaults]` or a seat's
 record reads as today and is `marked` true; one with no price says `-` either way, and on a narrow
 terminal the `a month` cell folds at words as any cell does.
 
@@ -57,13 +57,11 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
             meter.week(provider, "default", used=50)
         self.plans = {provider: plan for provider, (_, plan) in PLANS.items()}
 
-    def run_usage(self, *, orchestrator="anvil", workers=("anvil", "crux"), reviewers=None,
-                  models_off=("crux",), seats=None, env=WIDE):
-        settings = {"models_off": list(models_off)} if models_off else None
+    def run_usage(self, *, orchestrator="anvil", workers=("anvil",), reviewers=None, seats=None,
+                  env=WIDE):
         akconfig.write(self.home, MODELS, orchestrator=orchestrator, workers=list(workers),
                        reviewers=list(reviewers) if reviewers is not None else None,
-                       providers={name: {"mode": "subscription"} for name in PLANS},
-                       settings=settings)
+                       providers={name: {"mode": "subscription"} for name in PLANS})
         self.home.write(".agentkit/state/logins.json", {
             provider: {"default": {"email": f"default@{provider}.test", "ends": None,
                                    "plan": plan, "checked_at": time.time()}}
@@ -76,9 +74,8 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
         self.assertEqual(text.code, 0, text.out + text.err)
         return json.loads(data.out)["providers"], text.out
 
-    def test_four_priced_logins_say_which_have_no_marked_on_model(self):
-        # anvil is marked by [defaults], bolt only by a seat record, crux is off in the model list
-        # though in [defaults].workers, and dart is marked by nothing.
+    def test_four_priced_logins_say_which_have_no_marked_model(self):
+        # anvil is marked by [defaults], bolt only by a seat record, crux and dart by nothing.
         found, text = self.run_usage(seats={"fix-api": {"orchestrator": "anvil",
                                                         "workers": ["bolt"]}})
         self.assertEqual({name: (found[name]["price"], found[name]["marked"],
@@ -90,11 +87,9 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
                           "xai": (8, False, "$8 · no role marks its models")})
 
     def test_a_seat_or_defaults_reviewer_marks_its_provider(self):
-        # bolt only as a seat's orchestrator, dart only as a seat's reviewer; crux off in the
-        # model list stays unmarked even when named by a seat.
+        # bolt only as a seat's orchestrator, dart only as a seat's reviewer; crux by nothing.
         found, text = self.run_usage(
-            workers=("anvil",),
-            seats={"fix-api": {"orchestrator": "bolt", "workers": ["crux"], "reviewers": ["dart"]}})
+            seats={"fix-api": {"orchestrator": "bolt", "reviewers": ["dart"]}})
         self.assertEqual({name: (found[name]["marked"], meters.cell(text, label, "a month"))
                           for name, (label, _) in PLANS.items()},
                          {"anthropic": (True, "$200"),
@@ -103,7 +98,7 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
                           "xai": (True, "$8")})
         # With no seat record, [defaults].reviewers still marks its provider.
         (self.home.path / ".agentkit/state/session-fix-api.json").unlink()
-        found, text = self.run_usage(workers=("anvil",), reviewers=("dart",), models_off=())
+        found, text = self.run_usage(reviewers=("dart",))
         self.assertEqual((found["xai"]["marked"], meters.cell(text, "Grok", "a month")),
                          (True, "$8"))
         self.assertEqual((found["openai"]["marked"], meters.cell(text, "ChatGPT", "a month")),
@@ -111,7 +106,7 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
 
     def test_an_unpriced_login_says_nothing_more_in_a_month(self):
         self.plans["xai"] = None
-        found, text = self.run_usage(workers=("anvil",), models_off=())
+        found, text = self.run_usage()
         self.assertEqual((found["xai"]["price"], found["xai"]["marked"]), (None, False))
         self.assertEqual(meters.cell(text, "Grok", "a month"), "-")
         self.assertEqual(meters.cell(text, "Gemini", "a month"),
@@ -134,8 +129,7 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
                     {"LC_ALL": "C.UTF-8", "PYTHONIOENCODING": "ascii"}):
             for width in ("200", "40"):
                 with self.subTest(env=env, width=width):
-                    _, text = self.run_usage(
-                        workers=("anvil",), models_off=(), env={"COLUMNS": width, **env})
+                    _, text = self.run_usage(env={"COLUMNS": width, **env})
                     self.assertTrue(text.isascii(), text)
                     if width == "200":
                         self.assertEqual(meters.cell(text, "Grok", "a month"),

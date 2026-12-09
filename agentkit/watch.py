@@ -51,7 +51,7 @@ from urllib.parse import urlsplit
 
 from . import (aside_editor, box, browser, change_rules, command_help, config, front, gc, gitcall,
                hand_back, handback, history, host, lease, login_refusals, logins, look,
-               machine_turn, matrix, notify, orch, owner, parsed, pause, questions, seat_pass,
+               machine_turn, notify, orch, owner, parsed, pause, questions, seat_pass,
                seat_tokens, staffing,
                standby, statusbar, step_down, transitions, turns, update, usage, versions, warm, worker)
 from . import record as run_record
@@ -6898,7 +6898,7 @@ def continue_with(cfg, name, waiting, log):
 
     def runs(conf, mark):     # one to move to, on the config `conf`
         try:
-            return (mark != left and mark in config.offered(conf) and mark not in matrix.off(conf)
+            return (mark != left and mark in config.offered(conf)
                     and config.model(conf, mark)["provider"] == provider
                     and not spent_on(conf, mark, provider, reading))
         except config.Error:
@@ -8349,7 +8349,7 @@ def _continue_with(cfg, providers, state, own, *roles):
     they stand now, less its own and any the config no longer offers.  The lists hold both roles,
     one not rebound as its own, so reviewers that followed the builders stay those they were;
     its own on every role are ({}, None).  A role none of whose own a launch would staff it from
-    (`staffing.pair_refusal`'s rule: off, barred, gone, or none marked, as reviewers of a run
+    (`staffing.pair_refusal`'s rule: unready, barred, gone, or none marked, as reviewers of a run
     reviewing nothing) waits on no usage, so has nothing to continue from; a seat with no record,
     or one that will not read, nothing to continue with."""
     continued, table = state.get("continued") or {}, {}
@@ -8390,7 +8390,7 @@ def parked_pick(cfg, providers, workers, state, now):
     """(why, moved, executor, reviewer, skipped) an `exhausted` run resumes on, or None while
     nothing can run.  The tick reads `cfg`, `providers` (`usage.readiness`), `workers` (the list
     for a record that holds none) and `now` once a pass and hands them in; the picks beneath read
-    seats, logins, the model-off cache and the clock themselves.  The resume's own pick
+    seats, logins and the clock themselves.  The resume's own pick
     (`staffing.resume_models`) finds a worker that can execute again, or, needing none, an
     eligible reviewer can review again -- where none of its own can, on its roles' continue-with
     marks where those can, and before anything else on the marks its continued roles left where

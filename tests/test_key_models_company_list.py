@@ -34,7 +34,7 @@ import test_key_a_press_that_changes_a_value_flashes as value_flashes
 from test_key_models_on import MODELS, boards as listed
 from test_key_your_runs_highlight import COLOURED
 
-SAID = ("ak uses only the models that are on. Space marks one on or off, or, on a company's "
+SAID = ("ak compares only the models that are on. Space marks one on or off, or, on a company's "
         "name, all of them. A company with none on leaves the list.")
 TITLE = "agentkit · config · your runs · new seats · models"
 KEYS = "  ↑↓←→ move   ␣ mark   a add a company   esc back"

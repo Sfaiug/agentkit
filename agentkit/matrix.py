@@ -1,7 +1,7 @@
 """Every current model on the boards, a row per release and effort with the installed harnesses'
 models that are it (`lineup`), answered per role on quality and cost (`answer`), using
 `quality.pick`.  Only the models of your
-companies you left on are compared (`compared`) or used (`off`): the owner, 5 Nov 2026.  `ak
+companies you left on are compared (`compared`): the owner, 5 Nov 2026.  `ak
 models` prints, off no board, each role's models by the tasks they did with the team now
 (own.py); `--json` carries the answer and beside it ak's own run numbers per configured model,
 the effort its runs recorded and role, with their count, which never rank (`live`).
@@ -510,46 +510,6 @@ def compared(cfg, reading=None):
     of `ours` (off `reading` alike) whose slug `models_off` in the config does not hold.  A
     company's next release is on by itself."""
     return ours(cfg, reading) - set(cfg.get("models_off") or ())
-
-
-def off(cfg):
-    """The configured models ak never uses: each running a listed release that is not on, or
-    one `models_off` holds however the boards list it, as its owner said of a model off: "ak
-    never uses it".  The release a model runs is the one whose rows of the lineup last stored
-    hold its harness and model in their `yours`, scored or not; else, once no
-    row holds it, a slug of `models_off` its own id (`config.model_id`) names (`found`).  A
-    model running an unlisted release nobody turned off, or none, is not the list's to turn
-    off: so one off through its company alone is on again once the boards rate its release no
-    more, and one whose id names no slug of `models_off` once they list it no more, where a
-    role still marks it.  The owner, 21 Nov 2026, left it so ("Drop it"): three designs
-    remembering what was off failed nine reviews on a config edit beside a refresh, and no
-    model of theirs off is marked.  The picks leave them out (usage.pick_order, usage.unready,
-    orch.in_order), and a turn or a seat named on one outright is refused (`refuse_off`)."""
-    lineup, makers = listed()
-    turned = set(cfg.get("models_off") or ())
-    if not makers and not turned:
-        return set()
-    gone = set(makers) - ours(cfg, (lineup, makers)) | turned
-    named = _release_index({"slug": slug, "name": None} for slug in turned)
-
-    def is_off(entry):
-        mine = {"harness": entry["harness"], "model": entry.get("model")}
-        held = [row["release"] for row in lineup if mine in row["yours"]]
-        own = config.model_id(entry)
-        return held[0] in gone if held else bool(own and found(named, own))
-    return {name for name in config.offered(cfg) if is_off(cfg["models"][name])}
-
-
-OFF = "off in the model list"     # why a pick leaves out a model of `off`
-
-
-def refuse_off(cfg, name):
-    """Refuse a turn or a seat on `name` while it is off: every turn (worker.call) and every
-    seat's command (orch.command) ask this first, so no named, saved or configured model gets
-    around the picks."""
-    if name in off(cfg):
-        raise config.Error(f"{name} is {OFF}: turn it on with `companies` or `models_off` "
-                           "in config.toml")
 
 
 # the run's column holding the effort the role ran it at (None where it was not recorded); a

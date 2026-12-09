@@ -9,7 +9,7 @@ acme-bare (a table naming no model), acme-any (its harness's own pick, which onl
 then acme-two (its harness, room on its login) to continue with, is moved in place by a tick: its
 record runs acme-two, keeping acme-one to go back to, its wait is over, and its pane takes the
 move's lines, then the line telling its turn to go on, once.
-One on a login acme-two is spent on, one holding a model that is off, one moved a minute ago and
+One on a login acme-two is spent on, one holding a model removed, one moved a minute ago and
 back on acme-one (its harness refused the move) and one holding none wait as on main.
 
 Black-box: AK_BIN as `ak watch` ticks (tests/fixtures/akbin.py), the readings staged spent on
@@ -37,7 +37,7 @@ REFUSED = {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_li
            "message": {"role": "assistant", "content": [
                {"type": "text", "text": "Back after a little rest"}]}}
 # what each seat continues with, and the login it is on
-STAY = {"spent-here": (["acme-two"], "second"), "off": (["acme-off"], "default"),
+STAY = {"spent-here": (["acme-two"], "second"), "removed": (["acme-gone"], "default"),
         "just-moved": (["acme-two"], "default"), "holds-none": (None, "default")}
 
 
@@ -48,10 +48,9 @@ class ASpentSeatContinuesOnItsContinueWithOrchestrator(unittest.TestCase):
         cls.home = home = Home()
         cls.addClassCleanup(home.close)
         conf = akconfig.write(home, {name: "claude" for name in (
-            "acme-one", "acme-two", "acme-off", "acme-bare")} | {
+            "acme-one", "acme-two", "acme-bare")} | {
                 "acme-any": {"harness": "claude", "model": "default"}, "beta-one": "codex"},
-            workers=["acme-one"], providers={"anthropic": {"accounts": ["default", "second"]}},
-            settings={"models_off": ["acme-off"]})
+            workers=["acme-one"], providers={"anthropic": {"accounts": ["default", "second"]}})
         conf.write_text(conf.read_text().replace('model = "acme-bare"\n', ''))
         fakeadapter.install(home, claude="pass", codex="pass")
         now = time.time()
