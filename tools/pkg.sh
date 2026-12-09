@@ -6,21 +6,20 @@
 pkg_manager() {
   local cmd p
   for cmd in apt-get dnf pacman zypper; do
-    if p=$(type -P "$cmd" 2>/dev/null) && [ -f "$p" ] && [ -x "$p" ]; then
-      printf '%s\n' "${cmd%-get}"; return 0
-    fi
+    # Subshell hash -r + type -aP skips stale hash entries and non-regular PATH hits (e.g. FIFOs).
+    while IFS= read -r p; do
+      if [ -f "$p" ] && [ -x "$p" ]; then printf '%s\n' "${cmd%-get}"; return 0; fi
+    done < <(hash -r; type -aP "$cmd" 2>/dev/null || true)
   done
   return 1
 }
 
-pkg_map() {
+pkg_map() (
+  shopt -u nocasematch
   local mgr="${1:-}" name="${2:-}"
   case "$mgr" in apt|dnf|pacman|zypper) ;; *) return 1 ;; esac
   [ -n "$name" ] || return 1
-  case "$name" in
-    bwrap) printf '%s\n' bubblewrap; return 0 ;;
-    nodejs) printf '%s\n' "nodejs npm"; return 0 ;;
-  esac
+  case "$name" in bwrap) printf '%s\n' bubblewrap; return 0 ;; nodejs) printf '%s\n' "nodejs npm"; return 0 ;; esac
   case "$mgr:$name" in
     pacman:gh) printf '%s\n' github-cli ;;
     dnf:cron|pacman:cron|zypper:cron) printf '%s\n' cronie ;;
@@ -41,26 +40,24 @@ pkg_map() {
     apt:docker) printf '%s\n' docker.io ;;
     *) printf '%s\n' "$name" ;;
   esac
-}
+)
 
 pkg_installed() {
   local pkg="${1:-}" mgr status
   [ -n "$pkg" ] && mgr=$(pkg_manager) || return 1
   case "$mgr" in
-    apt) status=$(dpkg-query -W -f='${Status}' -- "$pkg" 2>/dev/null) || return 1
-         [ "$status" = "install ok installed" ] ;;
+    apt) status=$(dpkg-query -W -f='${Status}' -- "$pkg" 2>/dev/null) || return 1; [ "$status" = "install ok installed" ] ;;
     dnf|zypper) rpm -q -- "$pkg" >/dev/null 2>&1 ;;
     pacman) pacman -Q -- "$pkg" >/dev/null 2>&1 ;;
   esac
 }
 
-pkg_missing() {
-  local mgr logical mapped pkg nl=$'\n' seen=$'\n'
-  local -a parts
+pkg_missing() (
+  shopt -u nocasematch
+  local mgr logical mapped pkg nl=$'\n' seen=$'\n'; local -a parts
   mgr=$(pkg_manager) || return 1
   for logical in "$@"; do
     mapped=$(pkg_map "$mgr" "$logical") || return 1
-    parts=()
     # read -d '' splits on whitespace without pathname globbing; EOF returns 1.
     IFS=$' \t\n' read -r -d '' -a parts <<< "$mapped" || true
     for pkg in ${parts[@]+"${parts[@]}"}; do
@@ -69,9 +66,10 @@ pkg_missing() {
       pkg_installed "$pkg" || printf '%s\n' "$pkg"
     done
   done
-}
+)
 
-if [ "${BASH_SOURCE[0]:-}" = "$0" ]; then
+# `return` succeeds only when sourced, even if a `bash -c` caller sets `$0` to this path.
+if ! (return 0 2>/dev/null); then
   set -euo pipefail
   case "${1:-}" in
     detect) shift; pkg_manager "$@" ;;
