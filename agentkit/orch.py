@@ -4636,21 +4636,33 @@ def handover(name, record, old_model, old_harness, owned):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
-    then every word its owner said to it, whole, where those read.  None where the seat said
-    nothing since it last moved, as a new seat moved before its first word.
+    then the summary its harness last compacted it to (`compacted`), then every word its owner
+    said to it, whole, where those read.  None where the seat said nothing since it last moved
+    and holds no summary, as a new seat moved before its first word.
     """
     plugin = harness_plugin(old_harness) if old_harness else None
     said = plugin.said(record, record.get("cwd"), owned) if plugin and owned else None
+
+    def dated(text, at):        # an entry opening on a line of when it was written
+        return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
+    # The owner, 8 Dec 2026, approved handing over "the old program's own latest compaction
+    # summary plus everything said since": the account of where the work stood that its model
+    # last worked from, which `said` leaves out, dated to be read against the owner's words.
+    try:
+        summary = plugin.compacted(record, record.get("cwd"), owned) if plugin and owned else None
+        stood = f"## Where it stood when last compacted\n\n{dated(*summary)}" if summary else ""
+    except Exception:       # whatever its reader raises, the move hands on the rest
+        stood = ""
     if said is None:
         where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
         told = (f"Its harness reads none of it back; its raw transcript is at {where}.\n\n"
                 if where else "It cannot be read here.\n\n")
-    elif not said:
+    elif not said and not stood:
         return None
     else:
         told = "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
                        for turn in said)
-    given = f"## Its conversation on {old_model}\n\n{told}"
+    given = f"## Its conversation on {old_model}\n\n{told}{stood}"
     # The owner, 8 Dec 2026, of a seat moving to another provider: "Lets make sure how we do
     # this works to the best of the intended ability. That switching cross orch as providers we
     # are able to give the new all the relevant data required."  Their every word ends a file read
@@ -4659,8 +4671,7 @@ def handover(name, record, old_model, old_harness, owned):
     try:
         with harness.strictly():
             words = done_check.owner_words(name, notify.conversations_of(name))
-        owner = "".join(f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{shown}\n\n"
-                        for at, _, shown in words)
+        owner = "".join(dated(shown, at) for at, _, shown in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
         return given
     return f"{given}## What your owner said\n\n{owner}" if owner else given

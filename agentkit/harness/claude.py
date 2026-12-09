@@ -251,8 +251,7 @@ def prompt(entry):
         if any(isinstance(part, dict) and part.get("type") == "tool_result"
                for part in content):
             return None
-        content = "\n".join(part["text"] for part in content if isinstance(part, dict)
-                            and part.get("type") == "text" and isinstance(part.get("text"), str))
+        content = _text(content)
     # Claude renders command results and interrupts as unmarked user entries.
     # These protocol frames are bookkeeping even when isMeta is absent.
     if entry.get("type") == "user" and isinstance(content, str) and (
@@ -271,8 +270,13 @@ def answer(entry):
             or any(entry.get(key) for key in UNSAID) or not isinstance(message, dict)
             or not isinstance(message.get("content"), list)):
         return None
-    return "\n".join(part["text"] for part in message["content"] if isinstance(part, dict)
-                     and part.get("type") == "text" and isinstance(part.get("text"), str)) or None
+    return _text(message["content"]) or None
+
+
+def _text(parts):
+    """The text parts of a message's content, a line each."""
+    return "\n".join(part["text"] for part in parts if isinstance(part, dict)
+                     and part.get("type") == "text" and isinstance(part.get("text"), str))
 
 
 def said(record, cwd, conversation):
@@ -280,6 +284,21 @@ def said(record, cwd, conversation):
     names = read_by(record, cwd, conversation)
     # a conversation nobody typed into has no file yet: it said nothing
     return (turns(names, prompt, answer) or []) if names else None
+
+
+def compacted(record, cwd, conversation):
+    """(text, when) of the summary that conversation's last compaction left, the line Claude Code
+    writes in place of the turns it compacted; None where it has none, or that line no text."""
+    from . import entries, moment
+    last = {}
+    for entry in entries(read_by(record, cwd, conversation)):
+        if entry.get("isCompactSummary"):
+            last = entry
+    message = last.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    text = _text(content) if isinstance(content, list) else content
+    at = moment(last.get("timestamp"))
+    return (text, at) if isinstance(text, str) and text.strip() and at is not None else None
 
 
 def user_messages(record, cwd, conversation):
