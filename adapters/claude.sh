@@ -206,14 +206,15 @@ status() {
   body=$(ask -D "$df" 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1')
   code=${body##*$'\n'}; body=${body%$'\n'*}
 }
-# The organization this login belongs to, as Claude Code keeps it beside the login, in the lower
-# case `usage` and `reset` have always taken; `organization any` takes either case, lowered, for
-# a comparison where a UUID's case means nothing.
+# The organization this login belongs to, as Claude Code keeps it beside the login, read as
+# `usage` and `reset` have always read it; `organization uuid` reads only a UUID, in either
+# case, lowered, for a comparison where its case means nothing.
 organization() {
   local org
-  org=$(jq -r '.oauthAccount.organizationUuid // empty' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" \
-        2>/dev/null) || return 1
-  [ "${1:-}" != any ] || org=$(printf '%s' "$org" | tr ABCDEF abcdef)
+  org=$(jq -r --arg as "${1:-}" '.oauthAccount.organizationUuid // empty
+          | if $as == "uuid" then strings | ascii_downcase
+              | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")) else . end' \
+        "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null) || return 1
   case "$org" in ''|*[!0-9a-f-]*) return 1 ;; esac
   printf '%s' "$org"
 }
@@ -276,7 +277,7 @@ run)
   # naming that organization and no other; anything else, a curl too old to name its headers
   # too, and the turn runs on its sign-in.  Asked afresh each turn, as the request spends no
   # usage and a kept answer outlives a move.
-  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && org=$(organization any); then
+  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && org=$(organization uuid); then
     said=$(models_api "$CLAUDE_CODE_OAUTH_TOKEN" "" -m 10 -o /dev/null \
                -w '{"code":"%{http_code}","headers":%{header_json}}') &&
       jq -e --arg org "$org" '.code == "200" and
