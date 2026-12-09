@@ -2944,6 +2944,8 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
         for owed in watch.seat_read(current).get("owed_lines") or ():
             if owed.get("switch"):
                 watch.owe_line(current, owed)
+        # An earlier launch's untyped mark is not for this pane; cleared under the typing lock.
+        watch.seat_write(current, midturn=None)
     plugin.retire(before)   # its harness is gone now, replaced by this one
     if plugin.title_command(name):
         # A held rename survives a relaunch on the same conversation: our own last

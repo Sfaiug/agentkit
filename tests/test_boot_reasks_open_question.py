@@ -182,8 +182,10 @@ class BootReasks(Sandbox):
         self.fail_enter = fail_enter
         newer = {"boot": "after", "at": time.time(), "name": "needs",
                  "line": "You now run on another model; read your plan and go on."}
-        self.meanwhile.append(lambda: watch.seat_write("needs", midturn=newer))
-        self.boot()
+        enter = self.tmux
+        with patch.object(orch, "tmux_out", side_effect=lambda *a, **k: (
+                watch.seat_write("needs", midturn=newer), enter(*a, **k))[1]):
+            self.boot()
         self.assertEqual(self.texts, [("needs", watch.ASKED_LINE)])
         self.assertEqual(watch.seat_read("needs")["midturn"], newer)
 
