@@ -314,9 +314,10 @@ def calls(record, cwd, conversation):
     for entry in entries(read_by(record, cwd, conversation)):
         at = moment(entry.get("timestamp"))
         if prompt(entry) is not None:
-            # since by time, not place: a prompt queued while a turn runs is written where the
-            # model takes it in, after calls made once it was typed; one of no time ends them all
-            made = [call for call in made if at is not None and call[0] > at]
+            # A prompt typed ends the calls before it.  One queued while a turn runs is written
+            # where the model takes it in (an attachment), after calls made once it was typed.
+            queued = entry["type"] == "attachment" and at is not None
+            made = [call for call in made if queued and call[0] > at]
         made += [(at or 0, part.get("name"), part.get("input")) for part in _parts(entry) or ()
                  if isinstance(part, dict) and part.get("type") == "tool_use"]
     return [call[1:] for call in made]
