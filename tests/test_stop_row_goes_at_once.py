@@ -61,14 +61,18 @@ class StopBehindTheRow(unittest.TestCase):
                              ["stop: owned by seat fix-api; a seat stops only its own runs"])
 
     def test_a_manifest_the_stop_cannot_read_is_its_refusal(self):
-        (self.hold.parent / "acme.toml").write_text("not = toml =\n")
-        with patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(self.hold.parent)}), \
-                patch.object(ak_menu, "pause") as paused, \
-                patch.object(ak_menu.subprocess, "Popen") as launched:
-            ak_menu.stop_behind("fix-api", False)
-        launched.assert_not_called()
-        [(said,)] = [call.args for call in paused.call_args_list]
-        self.assertTrue(said.startswith("stop: ") and "acme.toml" in said, said)
+        for number, manifest in enumerate(("not = toml =\n", "[launch]\nseat_env = 1\n")):
+            adapters = self.hold.parent / f"adapters-{number}"
+            adapters.mkdir()
+            (adapters / "acme.toml").write_text(manifest)
+            with self.subTest(manifest=manifest), \
+                    patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}), \
+                    patch.object(ak_menu, "pause") as paused, \
+                    patch.object(ak_menu.subprocess, "Popen") as launched:
+                ak_menu.stop_behind("fix-api", False)
+                launched.assert_not_called()
+                [(said,)] = [call.args for call in paused.call_args_list]
+                self.assertTrue(said.startswith("stop: ") and "acme" in said, said)
 
     def test_a_menu_collecting_while_a_notice_is_left_loses_none(self):
         state = Path(tempfile.mkdtemp(dir=self.hold.parent))
