@@ -5,13 +5,18 @@ It hides which teams a row sums, and when a row says nothing yet.  A ledger team
 has a role of the team now's where its model there is one the team now holds for that role, at
 the effort held or at none recorded: an effort ak did not record (none, or a blank, as
 config.launched_effort reads one) is no other effort; where the team now holds none for a role,
-as no reviewers, it has that role where no model did it.  A role's row is a model at an effort that
-did that role in a team whose two other roles are both the team now's, so a builder's numbers
-never move with a reviewer no longer used.  A row's own page (`by_pair`) reads no team now: it
-sums, by the models at their efforts in the two other roles, every team in which the row's model
-did its role at the row's effort, and under them where the model's usage in its role went
-(`went`).  The owner, 24 Nov 2026: "I really like the current combination of models, and I would
-like to see why, in numbers"; 30 Nov 2026: "all spend we do shall flow in the calcualtion".
+as no reviewers, it has that role where no model did it, while on `your runs` (`opened` given)
+a role with no model marked constrains nothing and any team matches it, whichever model did it.
+A role's table lists a row for every model at an effort held when the page opened and every model
+at an effort that did that role in the ledger's teams, whatever is marked: each row sums the
+teams it did that role in whose two other roles match the marks as they stand (saying `0` tasks
+alone where none do), ordered by those drawn in use at opening first, in the order held, then by
+most tasks across the ledger, so marking and unmarking never move or drop a row.  A row's own
+page (`by_pair`) reads no team now: it sums, by the models at their efforts in the two other
+roles, every team in which the row's model did its role at the row's effort, and under them where
+the model's usage in its role went (`went`).  The owner, 24 Nov 2026: "I really like the current
+combination of models, and I would like to see why, in numbers"; 30 Nov 2026: "all spend we do
+shall flow in the calcualtion".
 """
 
 import codecs
@@ -98,6 +103,8 @@ NOTE = ["tasks: those begun with the models you use now in the other two roles, 
         "reviews and issues: per task",
         "time and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
+MARKED_TASKS = ("tasks: those begun with the models marked in the other two roles "
+                "(any if none), at no other effort")
 
 
 def usage_of(found, key="usage"):
@@ -126,40 +133,59 @@ def summed(found):
             "usage": usage_of(found)}
 
 
-def by_role(teams, now, seats, kept=None):
+def by_role(teams, now, seats, opened=None):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's crews `teams`, the team
-    now `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
+    or marks `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
     (matrix.team_now), and `seats`, `ledger.counted`'s per-seat counts.  `team` sums the teams
-    all three of whose roles are the team now's; a role's rows {"name", "effort", "in_use",
-    "tasks", "live", "first_pass", "reviews", "issues", "disputed", "taken_back", "hours",
-    "usage"} sum the teams their model at their effort (None where not recorded) did that role
-    in, each orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`,
-    `outcomes` and `outcomes_live` from `seats`, each held model with its row at its effort now,
-    in use where drawn so, and a row at each model and effort `kept`, {role: [(name, effort)]},
-    holds, so a page's row stays while it is open: those in use first, in the order held, then
-    most tasks, name and effort, None last."""
+    all three of whose roles match `now`, an empty role matching none when `opened` is omitted
+    (a team configured without that role) and constraining nothing when `opened` is given (a role
+    with no model marked on `your runs`); a role's rows {"name", "effort", "in_use", "tasks",
+    "live", "first_pass", "reviews", "issues", "disputed", "taken_back", "hours", "usage"} cover
+    every model at an effort in `opened` (`now` when omitted) or `now` and every model at an
+    effort that did that role in `teams`, each summing the teams it did that role in whose two
+    other roles match `now` (each orchestrator row also carrying its `turns`, `turn_seconds`,
+    `checks`, `gaps`, `outcomes` and `outcomes_live` from `seats`), in use where drawn so in
+    `now`: those drawn in use in `opened` first, in the order held, then by most tasks across
+    `teams`, name and effort, None last."""
+    first = now if opened is None else opened
+
+    # On `your runs` (`opened` given), a role with no model marked constrains nothing, and every
+    # model that did a role in `teams` keeps its row in its opening order so unmarking everything
+    # never empties the page.  The owner, 8 Dec 2026: "when I ahve unselected all, I cant seem to
+    # reselct them, THis seems like a proper bug we need fixed. Once in this state I cant
+    # manualyl ever go back."
     def ours(team, role):
         did = team[role]
+        if not now[role]:
+            return opened is not None or did["name"] is None
         return any(did["name"] == name and recorded(did["effort"]) in (None, effort)
-                   for name, effort in now[role]) if now[role] else did["name"] is None
+                   for name, effort in now[role])
+
     by_seat = {(seat["name"], seat["effort"]): {key: seat[key] for key in NO_WORK}
                for seat in seats}
     own = {"team": summed([team for team in teams if all(ours(team, role) for role in ROLES)])}
     for role in ROLES:
-        # {(name, effort): the teams it did role in}
-        did = {held: [] for held in [*now[role], *(kept or {}).get(role, ())]}
+        # {(name, effort): the teams it did role in under the other roles' marks}, and its total
+        # tasks across `teams` so marking and unmarking never move a row
+        did = {held: [] for held in [*first[role], *now[role]]}
+        total = {}
         for team in teams:     # a role no model did, as a run launched from no seat, no row
-            if team[role]["name"] is not None and all(ours(team, other) for other in ROLES
-                                                      if other != role):
-                did.setdefault((team[role]["name"], recorded(team[role]["effort"])),
-                               []).append(team)
-        in_use = [held for held, drawn in now[role].items() if drawn]
+            if team[role]["name"] is None:
+                continue
+            one = (team[role]["name"], recorded(team[role]["effort"]))
+            total[one] = total.get(one, 0) + team["tasks"]
+            did.setdefault(one, [])
+            if all(ours(team, other) for other in ROLES if other != role):
+                did[one].append(team)
+        in_use = {held for held, drawn in now[role].items() if drawn}
+        lead = [held for held, drawn in first[role].items() if drawn]
         rows = {one: {"name": one[0], "effort": one[1], "in_use": one in in_use,
                       **summed(found),
                       **(by_seat.get(one, NO_WORK) if role == "orchestrator" else {})}
                 for one, found in did.items()}
-        own[role] = [*(rows.pop(one) for one in in_use), *sorted(rows.values(), key=lambda row: (
-            -row["tasks"], row["name"], row["effort"] is None, row["effort"] or ""))]
+        own[role] = [*(rows.pop(one) for one in lead), *sorted(rows.values(), key=lambda row: (
+            -total.get((row["name"], row["effort"]), 0), row["name"],
+            row["effort"] is None, row["effort"] or ""))]
     return own
 
 
@@ -280,14 +306,15 @@ def table(heading, heads, rows, room, widths=None, folded=None):
               for label, texts in rows)]
 
 
-def lines(own, cfg, room, paid, at=None, together=False):
+def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `paid`
     (`money.month`'s) says: a line on the team now, or with `together` on the models marked
     together in its stead (`spent` among its clauses), then a table a role of its rows in
     `own`'s order under its role's COLUMNS, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
     several), named as every screen names it (`named`), and under the last table a muted note
-    saying what the short headings count and any drawn plan without a price (`note`).  The name
+    saying what the short headings count (for the visible marks where `together` or `marked`) and
+    any drawn plan without a price (`note`).  The name
     and LEAD's columns are sized once for the
     three tables, to stand under each other, each other column for its own; where a table passes
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
@@ -325,19 +352,22 @@ def lines(own, cfg, room, paid, at=None, together=False):
                 for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
     shown += ["", *(terminal.styled(line, "muted")
-                    for line in menu.packed(note(own, cfg, paid), terminal.separator(), room))]
+                    for line in menu.packed(note(own, cfg, paid, together or marked),
+                                            terminal.separator(), room))]
     return shown, places
 
 
-def note(own, cfg, paid):
-    """`NOTE`, plus one part naming each unpriced plan drawn (`unpriced`) and where its price is
-    taken where any drawn line left an amount out for lack of a price in `paid`'s currency."""
+def note(own, cfg, paid, together=False):
+    """`NOTE` (its opening line naming the marked roles when `together`), plus one part naming
+    each unpriced plan drawn (`unpriced`) and where its price is taken where any drawn line left
+    an amount out for lack of a price in `paid`'s currency."""
+    base = [MARKED_TASKS, *NOTE[1:]] if together else NOTE
     missing = unpriced(own, paid)
     if not missing:
-        return NOTE
+        return base
     plans = ", ".join(plan_name(cfg, provider, plan) for provider, plan in missing)
     currency = menu.CURRENCY_NAMES[paid["currency"]]
-    return [*NOTE, f"no amount: no price in {currency} for {plans} (c, Money)"]
+    return [*base, f"no amount: no price in {currency} for {plans} (c, Money)"]
 
 
 def plan_name(cfg, provider, plan):

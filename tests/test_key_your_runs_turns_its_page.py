@@ -21,6 +21,7 @@ from test_key_models_own_tables import HEADS, NOTE_100, NOVA, home_of
 from test_key_your_runs_a_models_page import BACK, HEAD, settled
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_screen import KEYS, KEYS_40
+from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 WHOLE = [
     "Your team now has no task yet", "",
@@ -101,7 +102,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[6:7], WHOLE, KEYS, "Up", "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE, KEYS, "Down", head=HEAD)
         crux = "□" + WHOLE[9][1:]
-        unmarked = ["Marked together has no task yet", *WHOLE[1:9], crux, *WHOLE[10:]]
+        unmarked = ["Marked together has no task yet", *WHOLE[1:9], crux, "", *MARKED_NOTE_100]
         settled(self.term, [crux], unmarked, KEYS, "Down", "Space", head=HEAD)
         settled(self.term, WHOLE[6:7], unmarked, KEYS, "Up", head=HEAD)
 

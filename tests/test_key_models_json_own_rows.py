@@ -3,12 +3,12 @@ The team now: each role's models [defaults] holds, in the order held, each at th
 launched now records.  A team of the last 30 days (`runs`, tests/
 test_key_models_json_counts_tasks_by_team.py) has a role of the team now's where its model there
 is one held for that role, at the effort held or at none recorded, a blank being none.  A role's
-rows: a model at an effort that did that role in a team whose two other roles are both the team
-now's, summing those teams (their `usage` role by role and plan by plan, exact), each orchestrator
-row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live`
-from `runs.seats`; each model held its row at its effort now, in use, zeros and empty usage where
-it did nothing; those in use first in the order held, then most tasks, name and effort, none
-last.
+rows: every model held (at its effort now, in use) and every model at an effort that did that
+role in the last 30 days, each summing the teams it did that role in whose two other roles are
+both the team now's (zeros and empty usage where none do, their `usage` role by role and plan by
+plan, exact), each orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`,
+`outcomes` and `outcomes_live` from `runs.seats`; those in use first in the order held, then most
+tasks across the ledger, name and effort, none last.
 `team` sums the teams all three of whose roles are the team now's.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, the
@@ -98,13 +98,13 @@ class ModelsJsonOwnRows(unittest.TestCase):
         self.assertEqual(own["orchestrator"], [
             orch("nova", "high", True, 5, 2, 4, 4), orch("nova", None, False, 1, 1),
             orch("sage", "high", False, 1, 1)])
-        # flux built for echo alone, and bolt's build for echo is in none of bolt's rows; dune,
-        # held, did nothing
+        # flux built for echo alone, so its row stays with 0 tasks, and bolt's build for echo is
+        # in none of bolt's rows; dune, held, did nothing
         self.assertEqual(own["executor"], [
             row("dune", "low", True, 0, 0), row("bolt", "max", True, 5, 3, 4, 4),
             row("gale", "high", False, 2, 2), row("ash", "high", False, 1, 0),
             row("bolt", "high", False, 1, 0), row("bolt", "low", False, 1, 1),
-            row("bolt", None, False, 1, 0)])
+            row("bolt", None, False, 1, 0), row("flux", "high", False, 0, 0)])
         # a blank effort and none are one row; bolt, held for both roles, reviewed nothing
         self.assertEqual(own["reviewer"], [
             row("crux", "medium", True, 4, 2), row("bolt", "high", True, 0, 0),

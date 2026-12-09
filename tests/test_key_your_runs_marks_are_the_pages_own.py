@@ -17,6 +17,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, TEAMS, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, last_line
+from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 # echo marked beside crux: its 30 tasks, none live, join the team's and nova's and bolt's
 ECHO = "■" + AT_100[12][1:]
@@ -25,7 +26,7 @@ MARKED = ["Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h
           f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
           *AT_100[4:7],
           f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
-          *AT_100[8:12], ECHO, *AT_100[13:]]
+          *AT_100[8:12], ECHO, "", *MARKED_NOTE_100]
 
 
 

@@ -3784,24 +3784,22 @@ def _your_runs(cfg, session, selected, held):
     # then the models in the config page change as well [...] dont let this be the case. The two
     # should not be linked."
     now = matrix.team_now(cfg, held_over(cfg, selected, held))
-    # the page's marks are the rows drawn in use: a model held at no effort is not among them,
-    # though the team now, counted while they are those the page opened with, holds it, and its
-    # row stays for a mark
+    # the page's marks are the rows drawn in use: a role with none marked constrains nothing from
+    # opening, so what is marked on screen always matches what the page counts
     opened = marked = {role: {one: True for one, drawn in team.items() if drawn}
                        for role, team in now.items()}
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
-        return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened)
+        return own.lines(mine, cfg, terminal.layout_width(), paid, at, marked != opened,
+                         marked=not all(marked.values()))
 
-    def team(kept=None):
-        """The tables of the page's marks, the team now's rows and `kept`'s, {role: [(name,
-        effort)]}, among them, and the rows the highlight moves through."""
-        mine = own.by_role(runs["crews"], now if marked == opened else marked, runs["seats"],
-                           {role: [*now[role], *(kept or {}).get(role, ())] for role in now})
-        return mine, list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
+    def team():
+        """The tables of the page's visible marks, the page's opening rows and order kept."""
+        return own.by_role(runs["crews"], marked, runs["seats"], now)
 
-    mine, rows = team()
+    mine = team()
+    rows = list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
     keys = terminal.keys("p models", "esc back", space="mark", enter="open", move=("move",))
     here, top, past = rows[0], 0, 0
     while True:
@@ -3865,14 +3863,11 @@ def _your_runs(cfg, session, selected, held):
         note = ""
         if act == "space":
             role, row = here[0], mine[here[0]][here[1]]
-            one = (row["name"], row["effort"])
             after = own.flip(marked, role, row)
             if after != marked:
                 blink(held_cells(places, here))
                 marked = after
-                mine, rows = team({role: [one]})
-                here = (role, next(number for number, other in enumerate(mine[role])
-                                   if (other["name"], other["effort"]) == one))
+                mine = team()
 
 
 @terminal.clicks_its_own
