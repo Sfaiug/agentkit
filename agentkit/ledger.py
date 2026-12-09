@@ -191,7 +191,8 @@ def counted(usage=None, seats=None, *, until=None):
     "usage", "seats"}: the window; per team, most tasks first, each role's {"name", "effort",
     "harness", "model"} as its first run's row names them (the reviewer's effort its first
     review's, else the row's where the run never reached a review), and per crew the same of each
-    role's {"name", "effort"} alone, as the screens count a model, each with its tasks, those
+    role's {"name", "effort"} alone, as the screens count a model (the reviewer's effort its first
+    review's alone, None where the first run never reached a review), each with its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first run's first review (first written of its lowest round) was round 1 with verdict
     `PASS` (`first_pass`), the `reviews` rows with a round above zero over every run of them
@@ -247,12 +248,20 @@ def counted(usage=None, seats=None, *, until=None):
         by_run = [[row for row in reviewed.get(run["run_id"], ()) if _whole(row.get("round"), 1)]
                   for run in task]
         first_review = min(by_run[0], key=lambda row: row["round"], default=None)
+        reviewed_effort = first_efforts.get(task[0]["run_id"])
         first = {**task[0], "reviewer_effort": first_efforts.get(
             task[0]["run_id"], task[0].get("reviewer_effort"))}
-        named = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort")}
+        # a crew's reviewer effort is its first review's alone: a task whose first run never
+        # reached a review has no reviewer effort (even where runs.reviewer_effort kept the
+        # assigned one), so it stays in its builder's row under the reviewer it was assigned
+        # without being counted as a review at an effort the reviewer never ran
+        named = {role: {"name": first.get(role),
+                        "effort": (reviewed_effort if role == "reviewer"
+                                   else first.get(f"{role}_effort"))}
                  for role in ROLES}
-        roles = {role: {**did, "harness": first.get(f"{role}_harness"),
-                        "model": first.get(f"{role}_model")} for role, did in named.items()}
+        roles = {role: {"name": first.get(role), "effort": first.get(f"{role}_effort"),
+                        "harness": first.get(f"{role}_harness"),
+                        "model": first.get(f"{role}_model")} for role in ROLES}
         # a task counts in its team and in its crew, the screens' team of names and efforts alone:
         # a crew's teams summed would round its hours and seat shares otherwise than it does
         key = repr(named)

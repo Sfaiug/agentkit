@@ -137,17 +137,17 @@ def by_role(teams, now, seats, opened=None):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's crews `teams`, the team
     or marks `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
     (matrix.team_now), and `seats`, `ledger.counted`'s per-seat counts.  `team` sums the teams
-    whose builder and reviewer match `now`, whoever orchestrated, an empty role matching none when
-    `opened` is omitted (a team configured without that role) and constraining nothing when
-    `opened` is given (a role with no model marked on `your runs`); a role's rows {"name",
-    "effort", "in_use", "tasks", "live", "first_pass", "reviews", "issues", "disputed",
-    "taken_back", "hours", "usage"} cover every model at an effort in `opened` (`now` when
-    omitted) or `now` and every model at an effort that did that role in `teams`, each summing the
-    teams it did that role in whose builder and reviewer, other than its own role, match `now`
-    (each orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes`
-    and `outcomes_live` from `seats`), in use where drawn so in `now`: those drawn in use in
-    `opened` first, in the order held, then by most tasks across `teams`, name and effort, None
-    last."""
+    with an orchestrator whose builder and reviewer match `now`, whoever orchestrated (the tasks
+    the orchestrators' rows share out), an empty role matching none when `opened` is omitted (a
+    team configured without that role) and constraining nothing when `opened` is given (a role
+    with no model marked on `your runs`); a role's rows {"name", "effort", "in_use", "tasks",
+    "live", "first_pass", "reviews", "issues", "disputed", "taken_back", "hours", "usage"} cover
+    every model at an effort in `opened` (`now` when omitted) or `now` and every model at an
+    effort that did that role in `teams`, each summing the teams it did that role in whose
+    builder and reviewer, other than its own role, match `now` (each orchestrator row also
+    carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live` from
+    `seats`), in use where drawn so in `now`: those drawn in use in `opened` first, in the order
+    held, then by most tasks across `teams`, name and effort, None last."""
     first = now if opened is None else opened
 
     # On `your runs` (`opened` given), a role with no model marked constrains nothing, and every
@@ -164,7 +164,11 @@ def by_role(teams, now, seats, opened=None):
 
     by_seat = {(seat["name"], seat["effort"]): {key: seat[key] for key in NO_WORK}
                for seat in seats}
-    own = {"team": summed([team for team in teams if all(ours(team, role) for role in PAIR)])}
+    # `team` is the tasks the orchestrators' rows share out, so a run launched from no seat
+    # (orchestrator None, which gets no orchestrator row) is excluded from `team` too
+    own = {"team": summed([team for team in teams
+                           if team["orchestrator"]["name"] is not None
+                           and all(ours(team, role) for role in PAIR)])}
     for role in ROLES:
         # {(name, effort): the teams it did role in under the other marked roles of PAIR}, and its
         # total tasks across `teams` so marking and unmarking never move a row
