@@ -14,6 +14,7 @@ while the clock stands, so the clock never moved after the change tells the two 
 from pathlib import Path
 import re
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -57,8 +58,11 @@ class LandsAtOnce:
     def landed(self, since, *texts):
         """Each of `texts` written since byte `since` in its colour at rest from its first write,
         the screen's background never: still so after a key and the whole screen drawn again."""
-        background = tuple(map(int, re.search(rb"\x1b\[48;2;(\d+);(\d+);(\d+)",
-                                              self.raw.read_bytes()).groups()))
+        deadline = time.monotonic() + 30
+        while not (found := re.search(rb"\x1b\[48;2;(\d+);(\d+);(\d+)", self.raw.read_bytes())):
+            assert time.monotonic() < deadline, "screen background never written"
+            time.sleep(0.05)
+        background = tuple(map(int, found.groups()))
         for text in texts:
             with self.subTest(text=text):
                 ink = self.inks(text, since)[0]
