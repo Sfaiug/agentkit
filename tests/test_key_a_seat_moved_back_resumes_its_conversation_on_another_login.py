@@ -1,9 +1,8 @@
 """A seat moved back onto its main resumes what it left there, whatever login the main runs on.
 
 acme-one's provider lists `default` and `second`, `second` spent and `default` with usage; both
-seats left a claude conversation on `second`.  One whose transcript is in the shared `projects/`
-resumes that id on `default`; one whose transcript sits only in `second`'s own `projects/` (no
-link, as before the adapter linked them) opens a new conversation on `default`.
+seats left a claude conversation on `second`.  Shared `projects/` resumes that id on `default`;
+`second`'s own unlinked `projects/` opens a new conversation (distinct id) on `default`.
 """
 
 import json
@@ -53,20 +52,20 @@ class ASeatMovedBackResumesItsConversationOnAnotherLogin(unittest.TestCase):
                 "xai": {**read[20], "provider": "xai"}}})
         done = home.tick()
         assert done.code == 0, done.out + done.err
-        calls = {name: [call for call in claude.calls("interactive")
-                        if call["env"].get("AGENTKIT_SESSION") == name]
-                 for name in left}
-        records = {name: json.loads((home.path / f".agentkit/state/session-{name}.json")
-                                    .read_text()) for name in left}
-        [call], record = calls["shared"], records["shared"]
+        by = {n: [c for c in claude.calls("interactive") if c["env"].get("AGENTKIT_SESSION") == n]
+              for n in left}
+        records = {n: json.loads((home.path / f".agentkit/state/session-{n}.json").read_text())
+                   for n in left}
+        [call], record = by["shared"], records["shared"]
         self.assertEqual((call["env"].get("AGENTKIT_ACCOUNT"), call["argv"][2:],
                           record["orchestrator"], record["account"], record["conversation"]),
                          ("", [left["shared"]], "acme-one", "default", left["shared"]))
-        [call], record = calls["unlinked"], records["unlinked"]
+        [call], record = by["unlinked"], records["unlinked"]
         conversation, new = call["argv"][2:]
         self.assertEqual((call["env"].get("AGENTKIT_ACCOUNT"), new, record["orchestrator"],
                           record["account"], record["conversation"]),
                          ("", "new", "acme-one", "default", conversation))
+        self.assertNotEqual(conversation, left["unlinked"])
 
 
 if __name__ == "__main__":

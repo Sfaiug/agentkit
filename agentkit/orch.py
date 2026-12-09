@@ -5059,12 +5059,14 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     # The owner, 8 Dec 2026, approved for a seat that continued on another provider's model: "on
     # the way back the main resumes its own original conversation" and "gets only what happened
     # on the fallback".  It stays in `left`, read once (`notify.conversations_of`).  The login is
-    # not compared: a seat often returns on another login sharing conversations, and
-    # `resume_command` asks `opened` whether the launch's login holds it, as for `kept`.
+    # not compared: a seat often returns on another login sharing conversations, so `opened`
+    # decides whether the launch's login holds it; else a fresh id keeps the old one distinct.
     was = next((was for was in reversed(record.get("left") or ())
                 if was.get("harness") == new_harness), {}) if resumes else {}
     again = kept or (was.get("conversation") if harness_plugin(new_harness).reopens
-                     and was.get("cwd") == record.get("cwd") else None)
+                     and was.get("cwd") and was.get("cwd") == record.get("cwd")
+                     and was.get("conversation")
+                     and opened(new_harness, was["cwd"], was["conversation"], account) else None)
     if asked and not asked(bool(kept)):
         return None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
