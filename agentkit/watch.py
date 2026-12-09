@@ -8316,13 +8316,13 @@ def _continue_with(cfg, providers, state, own, *roles):
 
 def parked_pick(cfg, providers, workers, state, now):
     """(why, moved, executor, reviewer, skipped) an `exhausted` run resumes on, or None while
-    nothing can run, decided on its own record and the inputs given alone: `providers` asked
+    nothing can run, on what the tick reads once a pass and hands it: `cfg`, `providers` asked
     whether each harness can run (`usage.readiness`), `workers` the list for a record that holds
-    none.  The resume's own pick (`staffing.resume_models`) finds a worker that can execute
-    again, or, needing none, an eligible reviewer can review again -- where none of its own can,
-    on its roles' continue-with marks where those can, and before anything else on the marks its
-    continued roles left where those can (`_continue_with`).  A pick no list could ever staff
-    raises its refusal."""
+    none, and `now`.  The resume's own pick (`staffing.resume_models`) finds a worker that can
+    execute again, or, needing none, an eligible reviewer can review again -- where none of its
+    own can, on its roles' continue-with marks where those can, and before anything else on the
+    marks its continued roles left where those can (`_continue_with`).  A pick no list could
+    ever staff raises its refusal."""
     saved = state.get("executor")
     bound, review_bound = config.role_groups(
         cfg, staffing.run_workers(cfg, state), state.get("reviewers"))
