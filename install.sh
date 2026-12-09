@@ -29,11 +29,22 @@ shell_quote() {
 }
 # Keep how this install was invoked before option parsing shifts $@ away, absolute and quoted so
 # any "run this again" message runs from any folder.
-self="${REPO%/}/${BASH_SOURCE[0]##*/}"
+abs_path() {
+  local path=$2
+  case $path in /*) ;; *)
+    while case $path in ./*) path=${path#./} ;; /*) path=${path#/} ;; *) false ;; esac; do :; done
+    path="${PWD%/}/$path" ;;
+  esac
+  printf -v "$1" '%s' "$path"
+}
+abs_path self "${BASH_SOURCE[0]}"
 if [ -x "$self" ]; then INSTALL_SELF=("$self"); else INSTALL_SELF=(bash "$self"); fi
-INSTALL_ARGV=("${INSTALL_SELF[@]}" ${1+"$@"})
-INSTALL_SELF_CMD=$(shell_quote "${INSTALL_SELF[@]}")
-INSTALL_RERUN=$(shell_quote "${INSTALL_ARGV[@]}")
+INSTALL_ARGV=("${INSTALL_SELF[@]}") prev=""
+for arg; do
+  if [ "$prev" = --phone-key ]; then [ ! -f "$arg" ] || abs_path arg "$arg"; prev=""; else prev=$arg; fi
+  INSTALL_ARGV+=("$arg")
+done
+INSTALL_SELF_CMD=$(shell_quote "${INSTALL_SELF[@]}") INSTALL_RERUN=$(shell_quote "${INSTALL_ARGV[@]}")
 AK="$HOME/.agentkit"
 BIN="$HOME/.local/bin"
 NPM_PREFIX="$HOME/.npm-global"
@@ -62,7 +73,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # serves this shell alone, and -x refuses the file bash names when none on PATH can run.  sudo
 # runs apt-get's file, and an adapter its model program's.
 program() { [ -x "$(type -P "$1")" ]; }
-note() { echo "note: $*" >&2; }
+note() { printf 'note: %s\n' "$*" >&2; }
 # gh's bare login asks host, protocol, git and browser-or-token before its one-time code;
 # these answer all four (`--web` takes github.com, and setup-git follows the login)
 GH_LOGIN="gh auth login -p https -w"
@@ -383,7 +394,7 @@ require_python
 # (update.go_live), its .git a file once a version is swapped in (versions.py).
 if [ "$MACHINE" = 1 ]; then
   linux_machine_up ||
-    { echo "install.sh: this Mac's Linux machine is not up; see above, then run $INSTALL_RERUN again" >&2; exit 1; }
+    { printf '%s\n' "install.sh: this Mac's Linux machine is not up; see above, then run $INSTALL_RERUN again" >&2; exit 1; }
   if ! linux_machine_run test -e agentkit/.git; then
     copy=$(mktemp -d)
     # Named origin whatever clone.defaultRemoteName says, so the lines below act on it.
@@ -400,7 +411,7 @@ if [ "$MACHINE" = 1 ]; then
   fi
   # Failing here records no server, so the next install sets the machine up again.
   linux_machine_run bash agentkit/install.sh --server ||
-    { echo "install.sh: the server install in this Mac's Linux machine did not finish; run $INSTALL_RERUN again" >&2; exit 1; }
+    { printf '%s\n' "install.sh: the server install in this Mac's Linux machine did not finish; run $INSTALL_RERUN again" >&2; exit 1; }
 fi
 
 # --- (3) the harnesses: each adapter installs and logs its own in ------------
@@ -1118,7 +1129,7 @@ else
   if [ -e "$UNIT_LIMITS" ] && [ "$unit_ours" = 0 ]; then
     echo "user-unit: $UNIT_LIMITS is yours, not agentkit's; left byte-identical"
   elif ! have sudo || ! sudo -n true 2>/dev/null; then
-    echo "user-unit: no passwordless sudo, so $UNIT_LIMITS is not written; run \`sudo -v\` and re-run $INSTALL_RERUN to add it"
+    printf '%s\n' "user-unit: no passwordless sudo, so $UNIT_LIMITS is not written; run \`sudo -v\` and re-run $INSTALL_RERUN to add it"
   else
   # Memory is a share above the slice's 70%, and tasks are a share of the kernel's
   # thread limit, so systemd follows this machine with no rewrite: 8% so the ceiling does not

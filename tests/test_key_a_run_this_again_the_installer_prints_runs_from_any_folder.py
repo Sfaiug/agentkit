@@ -20,32 +20,22 @@ class RerunCommandRunsFromAnyFolder(unittest.TestCase):
     def test_rerun_commands_run_from_another_folder_for_spaced_checkout(self):
         for mode in (0o755, 0o644):
             with Home() as home:
-                installer.prepare(home)
-                installer.own_home(home)
-                core_pattern = home.root / "core_pattern"
-                core_pattern.write_text("core\n")
-                home.env.update(AK_LIMA_CIDATA=str(home.root / "lima-cidata"),
-                                AK_CORE_PATTERN=str(core_pattern))
-                script = installer.copy(home.root / "acme checkout")
-                script.chmod(mode)
-
+                installer.prepare(home); installer.own_home(home)
+                core = home.root / "core_pattern"; core.write_text("core\n")
+                home.env.update(AK_LIMA_CIDATA=str(home.root / "lima-cidata"), AK_CORE_PATTERN=str(core))
+                script = installer.copy(home.root / "acme checkout"); script.chmod(mode)
                 done = home.run("bash", "./install.sh", "--server", cwd=script.parent)
                 self.assertEqual(done.code, 0, done.out + done.err)
 
-                [core_note] = [line for line in done.err.splitlines()
-                               if line.startswith("note: core dumps: ") and " and re-run " in line]
-                note_cmd = core_note.split(" and re-run ", 1)[1]
-                [webhook] = [item for item in listed(done)[1]
-                             if item.startswith("  discord webhook -- re-run ")]
-                closing_cmd = webhook.removeprefix("  discord webhook -- re-run ").split(
-                    " from a terminal", 1)[0]
+                [note] = [l for l in done.err.splitlines() if l.startswith("note: core dumps: ") and " and re-run " in l]
+                [hook] = [i for i in listed(done)[1] if i.startswith("  discord webhook -- re-run ")]
+                commands = (("note", note.split(" and re-run ", 1)[1]),
+                            ("closing", hook.removeprefix("  discord webhook -- re-run ").split(" from a terminal", 1)[0]))
 
-                script.write_text(LOG.format(python=shlex.quote(sys.executable),
-                                             log=shlex.quote(str(home.log("install")))))
+                script.write_text(LOG.format(python=shlex.quote(sys.executable), log=shlex.quote(str(home.log("install")))))
                 script.chmod(mode)
-                elsewhere = home.root / "elsewhere"
-                elsewhere.mkdir()
-                for label, command in (("note", note_cmd), ("closing", closing_cmd)):
+                elsewhere = home.root / "elsewhere"; elsewhere.mkdir()
+                for label, command in commands:
                     with self.subTest(message=label, mode=oct(mode)):
                         home.log("install").unlink(missing_ok=True)
                         ran = home.run("bash", "-c", command, cwd=elsewhere)
