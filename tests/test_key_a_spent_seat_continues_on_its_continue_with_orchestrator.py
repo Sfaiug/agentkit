@@ -4,13 +4,13 @@ The owner, 1 Dec 2026, of the model marks of every role: "I want the following m
 if out of usage, then continue with the following model/s".  That day every Fable seat stood `out
 of usage` until its week reset while Opus had usage on the same logins, and the owner moved
 twenty seats by hand.  A seat on acme-one, spent on every login, waiting with a turn to go on and
-holding beta-one (another harness), acme-bare (a table naming no model), acme-any (its harness's
-own pick, which only a launch names) then acme-two (its harness, room on its login) to continue
-with, is moved in place by a tick: its record runs acme-two, keeping acme-one to go back to, its
-wait is over, and its pane takes the move's lines, then the line telling its turn to go on, once.
+holding beta-one (another provider's, which a restart takes only where none of its own can run),
+acme-bare (a table naming no model), acme-any (its harness's own pick, which only a launch names)
+then acme-two (its harness, room on its login) to continue with, is moved in place by a tick: its
+record runs acme-two, keeping acme-one to go back to, its wait is over, and its pane takes the
+move's lines, then the line telling its turn to go on, once.
 One on a login acme-two is spent on, one holding a model that is off, one moved a minute ago and
-back on acme-one (its harness refused the move), one holding none and one holding only beta-one
-wait as on main.
+back on acme-one (its harness refused the move) and one holding none wait as on main.
 
 Black-box: AK_BIN as `ak watch` ticks (tests/fixtures/akbin.py), the readings staged spent on
 every login as tests/test_key_a_model_is_spent_only_when_every_login_is.py stages them, each
@@ -38,8 +38,7 @@ REFUSED = {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_li
                {"type": "text", "text": "Back after a little rest"}]}}
 # what each seat continues with, and the login it is on
 STAY = {"spent-here": (["acme-two"], "second"), "off": (["acme-off"], "default"),
-        "just-moved": (["acme-two"], "default"), "holds-none": (None, "default"),
-        "other-harness": (["beta-one"], "default")}
+        "just-moved": (["acme-two"], "default"), "holds-none": (None, "default")}
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")

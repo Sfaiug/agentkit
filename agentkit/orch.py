@@ -4764,8 +4764,9 @@ def listed_login(cfg, model, providers):
 
 
 def _one_line(exc):
-    """The failure as the one line under the rows: no adapter stderr ever spans two."""
-    return " ".join(str(exc).split())
+    """The failure as the one line under the rows: no adapter stderr ever spans two, and one
+    saying nothing names its kind, as "" says a move went."""
+    return " ".join(str(exc).split()) or type(exc).__name__
 
 
 def switch_lines(cfg, name, model, effort=None):
@@ -4917,7 +4918,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
     return ""
 
 
-def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None):
+def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None, main=None):
     """Move the open seat to another orchestrator at once, under the same name: inside its
     running harness where that takes lines for it (`switch_lines`), asking nothing; else by a
     restart.
@@ -4948,9 +4949,12 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     and gives it back where that launch fails, so it holds the effort the last launch ran at.
     The record drops the main a tick's move would take it back to (`back_to`,
     `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
+    Given `main`, the tick's own move, it keeps that one to go back to and when it moved
+    (`auto_moved_at`) instead.
     """
     from . import watch   # here, not at the top: watch imports this module
-    picked = {"orchestrator": model, "back_to": None}
+    picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
+                                        if main else {"back_to": None})}
     taken = []    # `model`'s efforts as the move's own write found and wrote them (take_move)
 
     def given_back():
