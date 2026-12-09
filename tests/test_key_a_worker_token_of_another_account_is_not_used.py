@@ -30,7 +30,7 @@ OTHER = "07e40000-0000-4000-8000-00000000b002"
 TOKEN = "sk-ant-oat01-acme-worker"
 EXPORTED = "sk-ant-oat01-acme-exported"
 
-# One line per turn: the token it was handed, `(none)` where it had none at all.
+# One line a turn: the token it was handed, `(none)` where it had none at all.
 CLAUDE = """#!/bin/sh
 cat >/dev/null
 printf '%s\\n' "${CLAUDE_CODE_OAUTH_TOKEN-(none)}" >>"$TURNS"
@@ -101,12 +101,13 @@ class AWorkerTokenOfAnotherAccountIsNotUsed(unittest.TestCase):
         """One turn on login `account` (None: the usual one): the token its claude was handed,
         None for none."""
         env = {**self.env, **env, **({"AGENTKIT_ACCOUNT": account} if account else {})}
+        self.turns.unlink(missing_ok=True)       # so a turn that never ran claude reads as none
         proc = subprocess.run(
             ["bash", str(REPO / "adapters/claude.sh"), "run", "claude-acme-1", "low", str(self.ws),
              str(self.root / "prompt.md"), str(self.root / "out")],
             capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        handed = self.turns.read_text().splitlines()[-1]
+        [handed] = self.turns.read_text().splitlines()
         return None if handed == "(none)" else handed
 
     def test_a_token_of_its_sign_ins_organization_runs_the_turn(self):
@@ -135,6 +136,13 @@ class AWorkerTokenOfAnotherAccountIsNotUsed(unittest.TestCase):
         self.assertEqual(self.api.asked, [TOKEN] * 3)
         self.assertEqual((token.stat().st_ino, token.stat().st_mtime_ns, token.read_text()),
                          (kept.st_ino, kept.st_mtime_ns, TOKEN + "\n"))
+
+    def test_one_request_goes_to_the_address_as_written(self):
+        # a `[1-2]` that curl expanded would ask twice, and its last answer would decide
+        self.sign_in(ACME)
+        self.assertEqual(self.turn(ANTHROPIC_BASE_URL=self.env["ANTHROPIC_BASE_URL"] + "/a[1-2]"),
+                         TOKEN)
+        self.assertEqual(self.api.asked, [TOKEN])
 
     def test_a_sign_in_naming_no_organization_gets_its_token_unasked(self):
         self.api.answers = {}                    # were it asked, the token would be refused

@@ -206,23 +206,26 @@ status() {
   body=$(ask -D "$df" 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1')
   code=${body##*$'\n'}; body=${body%$'\n'*}
 }
-# The organization this login belongs to, as Claude Code keeps it beside the login, in lower
-# case: a UUID's case means nothing.
+# The organization this login belongs to, as Claude Code keeps it beside the login, in the lower
+# case `usage` and `reset` have always taken; `organization any` takes either case, lowered, for
+# a comparison where a UUID's case means nothing.
 organization() {
   local org
-  org=$(jq -r '.oauthAccount.organizationUuid // empty | ascii_downcase' \
-        "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null) || return 1
+  org=$(jq -r '.oauthAccount.organizationUuid // empty' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" \
+        2>/dev/null) || return 1
+  [ "${1:-}" != any ] || org=$(printf '%s' "$org" | tr ABCDEF abcdef)
   case "$org" in ''|*[!0-9a-f-]*) return 1 ;; esac
   printf '%s' "$org"
 }
 # Anthropic's models API asked with token $1 for the page after model id $2 (none: the first),
 # curl given the rest: the catalog's listing, and a turn's check of whose its token is.  The
-# token goes down stdin, in no argument list and no file, and `-q` reads no .curlrc, which
-# could retry the request or trace the token into a file.  $ANTHROPIC_BASE_URL is claude's own,
-# and where the tests' fake API lives.
+# token goes down stdin, in no argument list and no file; `-q` reads no .curlrc, which could
+# retry the request or trace the token into a file, and `-g` asks $ANTHROPIC_BASE_URL as
+# written, where a `[1-2]` would be several requests.  That variable is claude's own, and where
+# the tests' fake API lives.
 models_api() {
   local at=$1 after=$2; shift 2
-  printf 'Authorization: Bearer %s\n' "$at" | curl -q -s -H @- \
+  printf 'Authorization: Bearer %s\n' "$at" | curl -q -g -s -H @- \
       -H 'anthropic-beta: oauth-2025-04-20' -H 'anthropic-version: 2023-06-01' "$@" \
       "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}/v1/models?limit=1000${after:+&after_id=$after}"
 }
@@ -273,7 +276,7 @@ run)
   # naming that organization and no other; anything else, a curl too old to name its headers
   # too, and the turn runs on its sign-in.  Asked afresh each turn, as the request spends no
   # usage and a kept answer outlives a move.
-  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && org=$(organization); then
+  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && org=$(organization any); then
     said=$(models_api "$CLAUDE_CODE_OAUTH_TOKEN" "" -m 10 -o /dev/null \
                -w '{"code":"%{http_code}","headers":%{header_json}}') &&
       jq -e --arg org "$org" '.code == "200" and
