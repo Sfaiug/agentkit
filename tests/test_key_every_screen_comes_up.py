@@ -40,15 +40,17 @@ from test_key_models_on import MODELS
 HALF = 0.075    # seconds: half the 0.15 a screen takes to come up (motion.FADE)
 UPDATE = "\x1b[?2026l"      # a synchronized update's end: what it wrote shows at once
 HIGHLIGHT = tuple(bytes.fromhex(BLACK[2]))      # the theme's selection, (r, g, b)
-SIZES = (100, 40), (100, 41)    # the terminal's, a resize from one to the other
+SIZES = (100, 40), (101, 40)    # the terminal's, a resize from one width to the other: its
+                                # draw known by a rule that wide
 ENV = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
        "COLORTERM": "truecolor"}      # every colour as it is, and no network but a dead proxy
 
 
 def inks(out, text):
-    """The colour, (r, g, b), each synchronized update in `out` that writes `text` leaves it in:
-    its last write's in the update, which a person sees; None for the terminal's own."""
-    fore, found, update = None, [], 0
+    """The colour, (r, g, b), each completed synchronized update in `out` that writes `text`
+    leaves it in: its last write's in the update, which a person sees; None for the terminal's
+    own."""
+    fore, found, seen = None, [], []
     for part in re.finditer(rf"\x1b\[([\d;]*)m|({re.escape(UPDATE)})|({re.escape(text)})", out):
         if part[1] is not None:
             codes = [int(code or 0) for code in part[1].split(";")]
@@ -60,9 +62,10 @@ def inks(out, text):
                     size = 4 if codes[:1] == [2] else 2
                     fore, codes = (tuple(codes[1:size]) if code == 38 else fore), codes[size:]
         elif part[2]:
-            update = len(found)     # where the next update's goes
+            found.extend(seen)
+            seen = []
         else:
-            found[update:] = [fore]
+            seen = [fore]
     return found
 
 
@@ -83,6 +86,7 @@ class Screens(unittest.TestCase):
         akconfig.write(self.home, {name: MODELS[name] for name in ("mid", "bolt", "flash")},
                        orchestrator="mid", workers=["flash"])
         self.clock, self.raw = self.home.root / "clock", self.home.root / "raw"
+        self.raw.touch()        # before pipe-pane's shell opens it, which a read may come before
         self.at(1000)
         self.term = Terminal(self.home, size=SIZES[0],
                              env={"AK_MOTION_CLOCK": str(self.clock), **ENV})
@@ -158,7 +162,17 @@ class Screens(unittest.TestCase):
         self.term.keys(*keys)
         if resized:
             self.sized = 1 - self.sized
-            self.term.resize(*SIZES[self.sized])
+            width, height = SIZES[self.sized]
+            self.term.resize(width, height)
+            # ak has read the resize once it writes the screen whole at that width (`\x1b[H`,
+            # terminal.written): a key read before it, drawn at the new width too, writes only
+            # the rows it changed.  Judged here, that draw is never the next step's
+            whole = re.compile(rf"\x1b\[H.*(?<!─)─{{{width}}}(?!─)", re.S)
+            deadline = time.monotonic() + 30
+            while not any(map(whole.search, self.raw.read_bytes()[since:].decode(
+                    "utf-8", "replace").split(UPDATE)[:-1])):
+                assert time.monotonic() < deadline, f"resize to {width}x{height} never drew"
+                time.sleep(0.05)
         self.assertEqual(set(self.inks(text, since)), {ink})
 
 
@@ -219,9 +233,12 @@ class EveryScreenComesUp(Screens):
         for text in ("▏", "build and review"):
             with self.subTest(text=text):
                 self.comes_up(["n"], text, "Down", lit=True)
+                since = self.raw.stat().st_size
                 self.term.keys("Escape")    # the row fades out, for `n` to make it again
                 # advance past its fade once Esc lands, so the next `n` is not dropped by it
                 self.term.wait(lambda screen: "esc leave" in screen or bool(self.at(self.now + 1)))
+                # the fade's writes all in the pane's file, none read as the next `n`'s
+                self.inks("leave", since)
 
 
 if __name__ == "__main__":
