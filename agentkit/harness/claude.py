@@ -16,6 +16,8 @@ import tempfile
 SOURCE = "claude-hook"
 TMP_CLAUDE_AGE = 86400          # a gone session's scratch folder goes after a day
 PROJECT_CUT = 200               # Claude Code ends a project name past this with a hash of the path
+# a conversation a seat left here opens again by its id alone, `--resume <id>` (`Harness.reopens`)
+REOPENS = True
 
 
 # What Claude Code writes as the conversation's last message when the owner interrupts a turn
@@ -795,9 +797,11 @@ def opened(cwd, conversation):
     nothing to resume, and `--resume` on it is an error rather than a conversation.
     """
     from .. import config
-    # The exact owned id, rather than this caller's environment, selects the seat's login.
-    record = next((record for record in config.session_records().values()
-                   if record.get("conversation") == conversation and record.get("cwd") == str(cwd)),
+    # The exact owned id, rather than this caller's environment, selects the seat's login: a
+    # record's own, or one a seat left (`left`), which its move back resumes.
+    record = next((was for record in config.session_records().values()
+                   for was in (record, *(record.get("left") or ()))
+                   if was.get("conversation") == conversation and was.get("cwd") == str(cwd)),
                   {"cwd": cwd})
     return transcript_path(record, conversation).exists()
 

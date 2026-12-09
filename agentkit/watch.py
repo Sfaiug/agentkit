@@ -6975,7 +6975,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
         try:
             said = orch.switch_orchestrator(
                 cfg, name, mark, providers, main=None if home else record.get("back_to") or left,
-                still=None if waiting else paused)
+                still=None if waiting else paused, resumes=home)
         except (config.Error, OSError) as exc:
             said = orch._one_line(exc)
         log(f"WARN {name} moving from {left} to {mark}: {said}" if said else

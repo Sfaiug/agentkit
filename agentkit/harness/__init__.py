@@ -1058,6 +1058,12 @@ class Harness:
         """Whether `error` reads anything: a transcript alone may hold no error a reader knows."""
         return self._hook("error") is not None
 
+    @property
+    def reopens(self):
+        """Whether a conversation a seat left on it opens again by its id alone, its plugin's
+        `REOPENS`: False by default."""
+        return self._hook("REOPENS") is True
+
     # --- what its own installation and usage call know --------------------
 
     def identity(self, text, argv):
