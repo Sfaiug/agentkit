@@ -86,7 +86,7 @@ class BoundedWait(Sandbox):
     def test_the_shorter_of_wait_and_WAIT_bounds_each_call(self):
         for name, (_, _, answered, _) in CALLS.items():
             for most, wait, limit in ((1.0, 0.05, 0.05), (1.0, None, 1.0), (0.05, 1.0, 0.05),
-                                      (None, 0.05, 0.05), (None, None, None)):
+                                      (1.0, 10**400, 1.0), (None, 0.05, 0.05), (None, None, None)):
                 with self.subTest(name=name, WAIT=most, wait=wait):
                     got, conn, _ = self.call(name, most, wait)
                     self.assertEqual(got, answered(conn))
@@ -94,9 +94,10 @@ class BoundedWait(Sandbox):
                     self.assertEqual(set(conn.timeouts), {limit})
 
     def test_a_limit_not_above_zero_never_connects(self):
-        # a NaN on either side, whichever `min` would have kept
+        # a NaN on either side, whichever `min` would have kept; an int no float holds
         for most, wait in ((1.0, 0), (1.0, -1.0), (1.0, math.nan), (None, 0), (None, math.nan),
-                           (0, 0.05), (0, None), (math.nan, 0.05), (math.nan, None)):
+                           (0, 0.05), (0, None), (math.nan, 0.05), (math.nan, None),
+                           (0, 10**400), (1.0, -(10**400))):
             for name, (_, _, _, refused) in CALLS.items():
                 with self.subTest(name=name, WAIT=most, wait=wait):
                     got, _, made = self.call(name, most, wait)

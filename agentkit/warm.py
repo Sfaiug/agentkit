@@ -754,11 +754,11 @@ def _same_uid(conn):
 def _limit(wait):
     """How long a call waits on the server: WAIT, or `wait` where shorter, as a foreground screen
     asks; None, unbounded.  A NaN either side is the limit, for the caller to refuse: `min` keeps
-    one only where it comes first, and no wait is shorter than a NaN WAIT."""
-    import math
+    one only where it comes first, and no wait is shorter than a NaN WAIT.  Comparisons alone,
+    as `min`'s: an int past a float's range compares exactly where a conversion would overflow."""
     if wait is None or WAIT is None:
         return WAIT if wait is None else wait
-    return wait if math.isnan(wait) or wait < WAIT else WAIT
+    return wait if wait != wait or wait < WAIT else WAIT
 
 
 def _ask(conn, *words, environ=os.environb, wait=None):
