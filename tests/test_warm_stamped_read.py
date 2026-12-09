@@ -41,7 +41,7 @@ class Peer:
     """A Unix socket's far end, in-process: it says `incoming` and keeps what it is sent."""
 
     def __init__(self, incoming=b""):
-        self.incoming, self.sent, self.timeouts, self.connected = incoming, [], [], False
+        self.incoming, self.sent, self.timeouts = incoming, [], []
 
     def __enter__(self):
         return self
@@ -53,7 +53,7 @@ class Peer:
         self.timeouts.append(seconds)
 
     def connect(self, _address):
-        self.connected = True
+        pass
 
     def sendall(self, data):
         self.sent.append(data)
@@ -65,8 +65,8 @@ class Peer:
 
 class Reader(unittest.TestCase):
     def frames(self, stamp):
-        """What `_read`, `stamp`ed or not, frames for its server while each read takes 0.3 of a
-        clock that starts at 1.0 and moves by POLL a sleep: each frame, and when each read began."""
+        """`_read`'s frames, `stamp`ed or not, each read taking 0.3 of a clock its sleeps move
+        too, until its server goes at 12; and when each read began."""
         clock = SimpleNamespace(now=1.0, began=[])
 
         def rows(_cfg, kept):
@@ -74,40 +74,33 @@ class Reader(unittest.TestCase):
             clock.now += 0.3                       # the read takes its time: the stamp is before
             return READ[0], [], READ[1]
 
-        def sleep(seconds):
-            clock.now += seconds
-
-        reads, written = os.pipe()
+        fake = SimpleNamespace(monotonic=lambda: clock.now,
+                               sleep=lambda seconds: setattr(clock, "now", clock.now + seconds))
         tracker = SimpleNamespace(poll=lambda **_: None)
-        fake = SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)
-        with patch.object(warm, "time", fake), \
-                patch.object(warm.os, "times", lambda: (0.0,) * 5), \
+        reads, written = os.pipe()
+        with patch.object(warm, "time", fake), patch.object(warm.os, "times", lambda: (0.0,) * 5), \
                 patch.object(warm.os, "getppid", lambda: 4242 if clock.now < 12.0 else 1), \
                 patch.object(warm.os, "nice"), patch.object(config, "load", return_value={}), \
                 patch.object(live_sync, "ChangeTracker", lambda: tracker), \
                 patch.object(menu, "rows", rows), patch.dict(menu._SWITCHES, clear=True), \
-                patch.object(warm.os, "_exit", side_effect=SystemExit):
-            with self.assertRaises(SystemExit):
-                warm._read(written, 4242, stamped=stamp)
+                patch.object(warm.os, "_exit", side_effect=SystemExit), \
+                self.assertRaises(SystemExit):
+            warm._read(written, 4242, stamped=stamp)
         os.close(written)
         with open(reads, "rb") as pipe:
-            heard = pipe.read()
-        frames = []
+            heard, frames = pipe.read(), []
         while heard:
             size = int.from_bytes(heard[:4], "big")
             frames.append(heard[4:4 + size])
             heard = heard[4 + size:]
         return frames, clock.began
 
-    def test_each_read_is_stamped_with_the_clock_before_it_began(self):
+    def test_each_read_is_stamped_with_the_clock_before_it_began_or_framed_alone(self):
         frames, began = self.frames(stamp=True)
         self.assertGreater(len(began), 1)
-        self.assertEqual([struct.unpack("!d", frame[:8])[0] for frame in frames], began)
-        self.assertEqual([pickle.loads(frame[8:]) for frame in frames], [READ] * len(began))
-
-    def test_an_unstamped_reader_frames_the_read_alone(self):
+        self.assertEqual(frames, [struct.pack("!d", at) + pickle.dumps(READ) for at in began])
         frames, began = self.frames(stamp=False)
-        self.assertEqual([pickle.loads(frame) for frame in frames], [READ] * len(began))
+        self.assertEqual(frames, [pickle.dumps(READ)] * len(began))
 
 
 class LiveServer(Sandbox):
@@ -116,13 +109,12 @@ class LiveServer(Sandbox):
         os.environ.pop(warm.COLD, None)            # the Sandbox puts the environment back
         self.warm_state, self.warm_base = warm.place(str(config.REPO))
         Path(self.warm_state).mkdir(parents=True, exist_ok=True)
-        self.sock_path = Path(self.warm_state) / f"{self.warm_base}.sock"
 
     def start_server(self, code=menu.CODE, reader=None):
         """A warm server in this HOME reading `READ` made under `code`, its reader `reader` where
         given, once `latest` gives what it holds."""
-        lock = os.open(Path(self.warm_state) / f"{self.warm_base}.lock",
-                       os.O_RDWR | os.O_CREAT, 0o600)
+        base = Path(self.warm_state) / self.warm_base
+        lock = os.open(f"{base}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pid = os.fork()
         if pid == 0:
@@ -140,12 +132,8 @@ class LiveServer(Sandbox):
             finally:
                 os._exit(1)
         os.close(lock)
-
-        def stop():
-            self.sock_path.unlink(missing_ok=True)
-            os.waitpid(pid, 0)
-
-        self.addCleanup(stop)
+        self.addCleanup(os.waitpid, pid, 0)
+        self.addCleanup(Path(f"{base}.sock").unlink, missing_ok=True)   # the server leaves
         deadline = time.monotonic() + 30
         while warm.latest(code, wait=deadline - time.monotonic()) is None:
             self.assertGreater(deadline - time.monotonic(), 0, "warm server never held a read")
@@ -154,13 +142,9 @@ class LiveServer(Sandbox):
     def test_the_last_read_comes_with_when_it_began(self):
         before = time.monotonic()
         self.start_server()
-        got = warm.latest_stamped(menu.CODE)
-        self.assertIsNotNone(got)
-        read, read_at = got
+        read, read_at = warm.latest_stamped(menu.CODE)
         self.assertEqual(read, READ)
-        self.assertIsInstance(read_at, float)
-        self.assertLessEqual(before, read_at)      # the host's clock, read in the server's reader
-        self.assertLessEqual(read_at, time.monotonic())
+        self.assertTrue(before <= read_at <= time.monotonic())   # the host's clock, in the reader
         self.assertEqual(warm.latest(menu.CODE), READ)
 
     def test_another_code_or_environment_or_a_popup_s_fallback_gets_none(self):
@@ -217,13 +201,10 @@ class Answers(Sandbox):
     def test_wait_bounds_the_call_and_a_spent_one_never_connects(self):
         with patch.object(warm, "WAIT", 1.0):
             got, peer = self.ask(stamped(5.0), wait=0.05)
-            self.assertEqual(got, (READ, 5.0))
-            self.assertEqual(set(peer.timeouts), {0.05})
+            self.assertEqual((got, set(peer.timeouts)), ((READ, 5.0), {0.05}))
             for wait in (0, -1.0, math.nan):
-                with self.subTest(wait=wait):
-                    got, peer = self.ask(stamped(5.0), wait=wait)
-                    self.assertIsNone(got)
-                    self.assertFalse(peer.connected)
+                got, peer = self.ask(stamped(5.0), wait=wait)
+                self.assertEqual((got, peer.timeouts), (None, []), wait)
 
     def test_the_server_s_fork_answers_with_a_stamp_only_one_it_can_trust(self):
         home = os.environ["HOME"]
@@ -240,12 +221,10 @@ class Answers(Sandbox):
             return b"".join(peer.sent)
 
         self.assertEqual(answer(b"read_stamped", 5.0), stamped(5.0))
-        self.assertEqual(answer(b"read", 5.0),
-                         framed(os.fsencode(menu.CODE) + b"\0" + pickle.dumps(READ)))
         for read_at in (None, math.nan, math.inf):
-            with self.subTest(read_at=read_at):
-                self.assertEqual(answer(b"read_stamped", read_at), b"")
-                self.assertNotEqual(answer(b"read", read_at), b"")
+            self.assertEqual(answer(b"read_stamped", read_at), b"", read_at)
+            self.assertEqual(answer(b"read", read_at),
+                             framed(os.fsencode(menu.CODE) + b"\0" + pickle.dumps(READ)))
 
 
 if __name__ == "__main__":

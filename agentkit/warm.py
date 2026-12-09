@@ -11,15 +11,14 @@ draws the last read at once and reads again behind it, as a menu back from a sea
 (`menu.Live.back`), where the popup's environment is the reader's in what a seat's is made of
 (`orch.seat_env`).  A menu started from a shell asks the server for that last read over the same
 socket (`latest`), under the same checkout and environment rule and only for its own code, drawing
-it at once and reading again behind it too; `latest_stamped` gives it with when that read began,
-for a menu to keep the newer of it and a read of its own.  An open screen subscribes over that
-socket as well (`subscribe`), under the same rule, and hears a byte at each new read, to ask
-`latest` for it rather than poll.  `stop_seat` stops a seat through that socket, under the same
-rule, in a fork with the imports done.  The menu leads a session of its own, which takes the
-terminal once the client lets it go (`_take_terminal`): what the menu runs, a login, opens /dev/tty
-and hears the terminal's signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its own; the
-client forwards to the menu's process group whatever signal still reaches it.  Beside the reader it
-forks a looker, which looks at a seat as the seat's hook hears an event (`looker`).
+it at once and reading again behind it too.  An open screen subscribes over that socket as well
+(`subscribe`), under the same rule, and hears a byte at each new read, to ask `latest` for it rather
+than poll.  `stop_seat` stops a seat through that socket, under the same rule, in a fork with the
+imports done.  The menu leads a session of its own, which takes the terminal once the client lets it
+go (`_take_terminal`): what the menu runs, a login, opens /dev/tty and hears the terminal's
+signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its own; the client forwards to the
+menu's process group whatever signal still reaches it.  Beside the reader it forks a looker,
+which looks at a seat as the seat's hook hears an event (`looker`).
 
 Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak` as
 the popup always did, and starts a server where an install is stamped -- only there can one
