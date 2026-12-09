@@ -70,10 +70,13 @@ def chosen(lp):
     # target is red on now: "Leave it out".  No round can fix what the target already fails; the
     # change's own edits to it are checked by the whole suite at landing.
     # Names are compared as the two records spell them: a red the line names otherwise than the
-    # time record does (a `#` block of the file, `tests/a.sh` for `./tests/a.sh`) holds nothing.
-    # Two builds that matched other spellings failed review, on 4 and 7 Dec 2026, each fix
-    # opening another case (a `#` in a file's name, `..`, links), and no project's records held
-    # such a name.  Owner, 8 Dec 2026, asked whether to stop there: "Stop here".
+    # time record does (a `#` block of the file, `tests/a.sh` for `./tests/a.sh`) holds nothing
+    # here and counts toward no stopper below.  Two builds that matched other spellings failed
+    # review, on 4 and 7 Dec 2026, each fix opening another case (a `#` in a file's name, `..`,
+    # links), and no project's records held such a name.  Owner, 8 Dec 2026, asked whether to
+    # stop there: "Stop here".  ak's own records hold one since its `tests/smoke.sh` got a time
+    # (9 Dec 2026, #4822): its blocks are red as `tests/smoke.sh#N`, which in the 14 days before
+    # stopped 2 of 376 runs at landing and never held the target red.
     tests = sorted({file for file in (test.partition("::")[0] for test in times)
                     if os.path.normpath(file) in changed and file not in held})
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
