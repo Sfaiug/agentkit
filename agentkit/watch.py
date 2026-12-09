@@ -8223,13 +8223,12 @@ def _continue_with(cfg, providers, state, own, *roles):
     reviewing nothing) waits on no usage, so has nothing to continue from; a seat with no record,
     or one that will not read, nothing to continue with."""
     continued, table = state.get("continued") or {}, {}
-    if not state.get("job_id"):  # its job holds its task for usage (job.py) and settles its run
-        try:
-            seat = transitions.launched_session(state)
-            held = config.load_session(cfg, seat, required=False) if seat else cfg["defaults"]
-            table = (held or {}).get("continue_with") or {}
-        except config.Error:
-            pass
+    try:
+        seat = transitions.launched_session(state)
+        held = config.load_session(cfg, seat, required=False) if seat else cfg["defaults"]
+        table = (held or {}).get("continue_with") or {}
+    except config.Error:
+        pass
     offered = config.offered(cfg)
     choices = []    # each role's (marks, what `continued` then keeps of it, why), main first
     for role in roles:
@@ -8277,7 +8276,8 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
     A transport resume that fails again waits out the hour like an error before the
     next one, so a dead reviewer costs reviewer turns by the hour, not by the tick.
     A run a later merged run replaced is stood down, marked `replaced`, never
-    resumed: its work is done, elsewhere, and no wait survives on it.
+    resumed: its work is done, elsewhere, and no wait survives on it.  Any other run of a job
+    is its job's to resume, never the tick's.
     """
     from . import menu as menu_mod, run as run_mod
     now = time.time() if now is None else now
@@ -8318,6 +8318,8 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
                     if not dry_run and not state.get("replaced"):
                         state["replaced"] = True
                     continue
+                if state.get("job_id"):
+                    continue  # its job resumes it (`job.job_adopt_worker`): two would race
                 transport = waits == "reviewer"
                 last = state.get("exhausted_resume_at")
                 if (isinstance(last, (int, float)) and not isinstance(last, bool)
