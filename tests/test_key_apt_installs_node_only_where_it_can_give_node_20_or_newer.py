@@ -52,7 +52,7 @@ def _stanza(pkg, ver, arch):
 def _indexes(apt_conf):
     env = {"PATH": os.pathsep.join(SYSTEM), "LC_ALL": "C", "APT_CONFIG": str(apt_conf)}
     out = subprocess.check_output([REAL_APT, "--print-uris", "update"], env=env, text=True)
-    return [line.split()[1] for line in out.splitlines() if line.split()[1].endswith("_Packages")]
+    return [line.rsplit(None, 2)[1] for line in out.splitlines() if line.rsplit(None, 2)[1].endswith("_Packages")]
 
 
 def _installed(events, ok_only=False):
@@ -76,7 +76,7 @@ class AptInstallsNodeOnlyWhere20OrNewer(unittest.TestCase):
         apt = home.root / "apt"
         for name in ("distro", "nodesource", "lists", "sources.list.d", "empty"):
             (apt / name).mkdir(parents=True)
-        (apt / "sources.list").write_text(f"deb [trusted=yes] file:{apt / 'distro'} ./\n")
+        (apt / "sources.list").write_text(f"deb [trusted=yes] {(apt / 'distro').as_uri()} ./\n")
         (apt / "status").touch()
         apt_conf = apt / "apt.conf"
         apt_conf.write_text("".join(f'{k} "{v}";\n' for k, v in {
@@ -89,7 +89,7 @@ class AptInstallsNodeOnlyWhere20OrNewer(unittest.TestCase):
 
         distro_idx = _indexes(apt_conf)[0]
         (apt / "lists" / distro_idx).write_text(_stanza("nodejs", distro_node, arch) + _stanza("npm", NPM_VER, arch))
-        ns_list, ns_source = apt / "sources.list.d" / "nodesource.list", f"deb [trusted=yes] file:{apt / 'nodesource'} ./"
+        ns_list, ns_source = apt / "sources.list.d" / "nodesource.list", f"deb [trusted=yes] {(apt / 'nodesource').as_uri()} ./"
         ns_list.write_text(ns_source + "\n")
         ns_idx = next(idx for idx in _indexes(apt_conf) if idx != distro_idx)
         ns_list.unlink()
