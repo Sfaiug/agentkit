@@ -1989,6 +1989,14 @@ def shares(reds, others):
     return red, min(turns.OUT_CAP, (turns.PIECES_CAP - reds * red) // max(others, 1))
 
 
+def go_label(shard, only, chosen=False):
+    """How the log names a go of the piece `shard` by what it was handed: the piece, or with
+    `only` just those of its tests, a quick set's (`chosen`) or those a go before named failed."""
+    if only is None:
+        return shard
+    return f"{shard}, {'its chosen tests' if chosen else 'its failed tests alone'}"
+
+
 def unnamed(code, only, ran, output):
     """`code`, or 1 for a run of just the tests `only` lists that exited 0 without naming each
     one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0."""
@@ -2043,7 +2051,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
-              known=(), **kwargs):
+              known=(), chosen=False, **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -2053,7 +2061,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
     With `shard` (`k/N`) one piece runs alone with that share set, as the lander probes the
     target's tip: on one turn, never split again, measuring nothing, its cost the suite's;
     with `only` too, just those of its tests, as one share, green only where the runner names
-    each one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0.
+    each one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0; with
+    `chosen` too, they are a quick set's, as the log names them (`go_label`).
     `pieces`, a dict, gets each piece's exit as the runner saw it, by share -- None for one
     killed at the limit, `OUT_OF_MEMORY` for one the kernel killed for memory -- so a caller
     decides from codes, never from what a piece printed.
@@ -2095,8 +2104,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
 
     env = suite_env()
     if shard is not None:
-        label, share = ((shard, shard) if only is None else
-                        (f"{shard}, its failed tests alone", "1/1"))
+        label, share = go_label(shard, only, chosen), shard if only is None else "1/1"
         if log is not None:
             log(f"AK_SHARD={label} runs here: command is not sent to the suite helper "
                 "(pinned piece)")
@@ -2213,7 +2221,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 run_record.stop_check(run_dir)
                 piece = files.enter_context(tempfile.NamedTemporaryFile(
                     dir=activity.parent, prefix=f"{activity.stem}-piece-", suffix=".log"))
-                label = shard if only is None else f"{shard}, its failed tests alone"
+                label = go_label(shard, only)
                 header = f"--- AK_SHARD={label} ---\n".encode()
 
                 class Output:
@@ -2955,7 +2963,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                         run_dir=run_dir, log=log, on_wait=waited, measure=heavy, shard=shard,
                         pieces=None if pieces is None else pieces.setdefault(cmd, {}),
-                        only=handed, confirmed=reds, flaky=flakes, named=named,
+                        only=handed, chosen=chosen and whole is None, confirmed=reds,
+                        flaky=flakes, named=named,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing, used=ended,
