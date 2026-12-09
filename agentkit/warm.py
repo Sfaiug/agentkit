@@ -358,7 +358,7 @@ def serve(lock):
     import socket
     # the menu, and what `menu.main` and its fork (`_menu`) import on the way to its first frame
     from . import config, macbridge, menu, notify, orch, terminal, update, watch  # noqa: F401
-    import pickle, pkgutil, runpy  # noqa: E401, F401
+    import math, pickle, pkgutil, runpy, struct  # noqa: E401, F401
     config.load()                      # what it parses with, imported once here
     for name in (config.SESSION_ENV, "TMUX", "TMUX_PANE", terminal.PAD_ENV, orch.CLIENT_ENV, *_STRIP):
         os.environ.pop(name, None)     # the popup's that started it: no seat is the reader's
@@ -390,7 +390,7 @@ def serve(lock):
         listener.close()
         os.close(lock)
         os.close(reads)
-        _read(written, server)
+        _read(written, server, stamped=True)
     os.close(written)
     # made after the looker's and reader's forks, so neither holds them: a menu's fork hands this
     # server each subscriber it lets in (`_menu`)
@@ -406,7 +406,7 @@ def serve(lock):
         subscriber.close()
 
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each menu's fork reaped as it ends
-    latest, heard, moved = None, b"", False
+    latest, read_at, heard, moved = None, None, b"", False
     while True:
         _resident()
         ready = {key.fileobj for key, _ in watched.select(menu.STIR)}
@@ -425,7 +425,11 @@ def serve(lock):
             heard += chunk             # each read framed by its length (`_read`)
             while len(heard) >= 4 and len(heard) >= 4 + int.from_bytes(heard[:4], "big"):
                 end = 4 + int.from_bytes(heard[:4], "big")
-                latest, heard = heard[4:end], heard[end:]
+                body, heard = heard[4:end], heard[end:]
+                stamp = struct.unpack("!d", body[:8])[0] if len(body) >= 8 else math.nan
+                if not math.isfinite(stamp):
+                    continue           # no read the reader frames (`_read`)
+                read_at, latest = stamp, body[8:]
                 for subscriber in subscribers[:]:
                     try:
                         subscriber.send(b".")
@@ -460,7 +464,7 @@ def serve(lock):
                     each.close()       # each subscriber the server's alone to let go
                 os.close(lock)
                 os.close(reads)
-                _menu(conn, latest, names, own, sub_tx)
+                _menu(conn, latest, names, own, sub_tx, read_at=read_at)
             conn.close()
     try:
         if os.stat(sock).st_ino == ino:
@@ -516,10 +520,12 @@ def _resident():
         os.close(mem)
 
 
-def _read(out, server=None):
-    """The reader, forked from `server`: each read framed onto `out` as it lands, under a mark of
-    its own, as the server is unmarked, until the server or its pipe is gone."""
+def _read(out, server=None, stamped=False):
+    """The reader, forked from `server`: each read framed onto `out` as it lands, `stamped` with
+    when it began, under a mark of its own, as the server is unmarked, until the server or its
+    pipe is gone."""
     import pickle
+    import struct
     from . import config, live_sync, menu, owner
     owner.mark("menu reader")
     os.nice(NICE)
@@ -539,8 +545,10 @@ def _read(out, server=None):
         if dirty and now >= due:
             began = sum(os.times()[:4])    # its CPU, its ended children's with it
             try:
+                # when the read begins: a stamp never later than what it sees
+                stamp = struct.pack("!d", time.monotonic()) if stamped else b""
                 found, _, groups = menu.rows(config.load(), kept=kept)
-                frame = pickle.dumps([found, groups])
+                frame = stamp + pickle.dumps([found, groups])
             except (config.Error, OSError, ValueError, TypeError, KeyError):
                 pass    # as a menu's read: what cannot be read now stays dirty, for later
             else:
@@ -566,17 +574,20 @@ def _same_env(environ, names, own):
             for name in names] == own
 
 
-def _menu(conn, latest, names, own, subs=None):
-    """In a fork of the server: answer a shell menu's `read` with `latest` where this checkout
-    and its compared environment (`names`, `own`) match; hand a screen's `subscribe` to the server
+def _menu(conn, latest, names, own, subs=None, read_at=None):
+    """In a fork of the server: answer a shell menu's `read` with `latest`, and its
+    `read_stamped` with `read_at`, when that read began, before it, where this checkout and its
+    compared environment (`names`, `own`) match; hand a screen's `subscribe` to the server
     on `subs` where they do and its code is this one's; stop a seat for `stop` where they do,
     once its client says go (`_stop`); else run the popup's menu in a fork of
     this one, on the client's terminal, its first frame `latest` under the same rule, while this
     one waits and tells the client its code.  Never returns."""
+    import math
     import pickle
     import runpy
     import signal
     import socket
+    import struct
     from . import config, menu as menu_mod
     global _PRIMED, _RELEASE_FD
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # the menu waited on, and what it starts
@@ -587,9 +598,12 @@ def _menu(conn, latest, names, own, subs=None):
         fields = _exactly(conn, int.from_bytes(head, "big")).split(b"\0")
         if os.fsdecode(fields[0]) != str(config.REPO):
             raise OSError("not this checkout's")
-        if not fds and fields[1] == b"read":
-            if latest and _same_uid(conn) and _same_env(_environ(fields[2:]), names, own):
-                frame = os.fsencode(menu_mod.CODE) + b"\0" + latest
+        if not fds and fields[1] in (b"read", b"read_stamped"):
+            stamped = fields[1] == b"read_stamped"
+            if (latest and (not stamped or read_at is not None and math.isfinite(read_at))
+                    and _same_uid(conn) and _same_env(_environ(fields[2:]), names, own)):
+                stamp = struct.pack("!d", read_at) if stamped else b""
+                frame = os.fsencode(menu_mod.CODE) + b"\0" + stamp + latest
                 conn.sendall(len(frame).to_bytes(4, "big") + frame)
             os._exit(0)
         if not fds and fields[1] == b"subscribe":
@@ -791,22 +805,47 @@ def _ask(conn, *words, environ=os.environb, wait=None):
 def latest(code, wait=None):
     """The warm server's last read, where this checkout, its compared environment, this user and
     `code` match and the server answers within `_limit(wait)`; else None."""
+    if os.environ.pop(COLD, None):
+        return None
+    got = _last(code, wait, b"read")
+    return got[0] if got else None
+
+
+def latest_stamped(code, wait=None):
+    """`latest`'s (read, read_at): read_at when the server's reader began that read, on this
+    host's monotonic clock, for a menu to keep the newer of it and its own read; else None.  A
+    popup's fallback (`COLD`) stays, for the `latest` its menu asks first."""
+    return None if os.environ.get(COLD) else _last(code, wait, b"read_stamped")
+
+
+def _last(code, wait, word):
+    """The warm server's answer to `word`, `read` for `latest` or `read_stamped` for
+    `latest_stamped`, as (read, read_at), read_at None for `read`, under `latest`'s rule; else
+    None."""
+    import math
     import pickle
     import socket
+    import struct
     limit = _limit(wait)
-    if os.environ.pop(COLD, None) or (limit is not None and not (limit > 0)):
+    if limit is not None and not (limit > 0):
         return None
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            deadline = _ask(conn, b"read", wait=limit)
+            deadline = _ask(conn, word, wait=limit)
             size = int.from_bytes(_exactly(conn, 4, deadline), "big")
             made, sep, body = _exactly(conn, size, deadline).partition(b"\0")
             if not sep or made != os.fsencode(code):
                 return None
+            read_at = None
+            if word == b"read_stamped":
+                read_at, body = struct.unpack("!d", body[:8])[0], body[8:]
+                if not math.isfinite(read_at):
+                    return None
             read = pickle.loads(body)
-    except Exception:     # no server, silent, other checkout/env/user, or bytes that are no read
+    # no server, silent, other checkout/env/user, or bytes that are no stamp or read
+    except Exception:
         return None
-    return read if isinstance(read, list) and len(read) == 2 else None
+    return (read, read_at) if isinstance(read, list) and len(read) == 2 else None
 
 
 def subscribe(code, wait=None):
