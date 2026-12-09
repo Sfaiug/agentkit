@@ -29,17 +29,18 @@ class AHandoverHoldsWhereTheSeatSWorkStood(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
 
     def planned(self):
-        """The seat filed under a project and given an open line on it there; that line."""
-        self.says("orch", "project", str(Rig(self.home).path))
+        """The seat filed under a project and given an open line on it there; both."""
+        project = Rig(self.home).path
+        self.says("orch", "project", str(project))
         self.says("plan", "add", "The upload page has a retry button", "--check",
                   "test -f retry.txt")
         (line,) = (self.home.path / f".agentkit/state/plan-{SEAT}.md").read_text().splitlines()
-        return line
+        return project, line
 
     def test_it_holds_its_plan_line_its_wait_and_its_question_before_its_owner(self):
         hooks = Hooks(self.home)
         hooks.prompt(FIRST, self.seat)
-        line = self.planned()
+        project, line = self.planned()
         self.says("notify", "needs", QUESTION)
         self.says("wait", "until", DATE, WHAT)
         # its turn ended: the question it kept back for that end is asked
@@ -49,6 +50,7 @@ class AHandoverHoldsWhereTheSeatSWorkStood(unittest.TestCase):
         self.assertEqual(fired.code, 0, fired.err)
         self.moved("Down", "grok", "│ ❯")
         self.assertEqual(self.ends_on(FIRST), f"{SAID}{STOOD}"
+                         f"Its project:\n{project}\n\n"
                          f"Open plan lines:\n{line}\n\nWaiting on:\n{WHAT} until {DATE}\n\n"
                          f"Asked its owner, unanswered:\n{QUESTION}\n\n")
 
@@ -58,10 +60,10 @@ class AHandoverHoldsWhereTheSeatSWorkStood(unittest.TestCase):
         self.assertEqual(self.ends_on(FIRST), SAID)
 
     def test_having_said_nothing_it_holds_its_open_plan_line(self):
-        line = self.planned()
+        project, line = self.planned()
         self.moved("Down", "grok", "│ ❯")
         self.assertEqual(self.handed.read_text(), "## Its conversation on opus\n\n"
-                         f"{STOOD}Open plan lines:\n{line}\n\n")
+                         f"{STOOD}Its project:\n{project}\n\nOpen plan lines:\n{line}\n\n")
 
     def test_a_question_in_no_utf_8_is_left_out_and_the_seat_moves(self):
         Hooks(self.home).prompt(FIRST, self.seat)
