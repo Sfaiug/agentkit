@@ -751,15 +751,24 @@ def _same_uid(conn):
     return False
 
 
-def _ask(conn, *words, environ=os.environb):
+def _limit(wait):
+    """How long a call waits on the server: WAIT, or `wait` where shorter, as a foreground screen
+    asks; None, unbounded.  NaN stays NaN, `wait` first in `min`, for the caller to refuse."""
+    return WAIT if wait is None else wait if WAIT is None else min(wait, WAIT)
+
+
+def _ask(conn, *words, environ=os.environb, wait=None):
     """`conn` connected to this checkout's warm server, and `words` sent it with `environ`, this
-    process's unless given, once the server runs as this user, within WAIT: the deadline for its
-    answer (None with no WAIT); else OSError."""
+    process's unless given, once the server runs as this user, within `_limit(wait)`: the
+    deadline for its answer (None with no limit); else OSError."""
     from . import config
-    deadline = None if WAIT is None else time.monotonic() + WAIT
+    limit = _limit(wait)
+    if limit is not None and not (limit > 0):
+        raise TimeoutError("timed out")
+    deadline = None if limit is None else time.monotonic() + limit
     repo = str(config.REPO)
     state, name = place(repo)
-    conn.settimeout(WAIT)
+    conn.settimeout(limit)
     _at(conn.connect, state, name + ".sock")
     if not _same_uid(conn):
         raise PermissionError("not this user's")
@@ -775,16 +784,17 @@ def _ask(conn, *words, environ=os.environb):
     return deadline
 
 
-def latest(code):
+def latest(code, wait=None):
     """The warm server's last read, where this checkout, its compared environment, this user and
-    `code` match and the server answers within WAIT; else None."""
+    `code` match and the server answers within `_limit(wait)`; else None."""
     import pickle
     import socket
-    if os.environ.pop(COLD, None) or (WAIT is not None and WAIT <= 0):
+    limit = _limit(wait)
+    if os.environ.pop(COLD, None) or (limit is not None and not (limit > 0)):
         return None
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            deadline = _ask(conn, b"read")
+            deadline = _ask(conn, b"read", wait=limit)
             size = int.from_bytes(_exactly(conn, 4, deadline), "big")
             made, sep, body = _exactly(conn, size, deadline).partition(b"\0")
             if not sep or made != os.fsencode(code):
@@ -795,20 +805,21 @@ def latest(code):
     return read if isinstance(read, list) and len(read) == 2 else None
 
 
-def subscribe(code):
+def subscribe(code, wait=None):
     """A non-blocking socket the warm server sends b"." on at each new read, for `latest`, where
     this checkout, its compared environment, this user and `code` match and the server answers
-    within WAIT; else None.  The server lets it go, and it reads EOF, once the server leaves or
-    MAX_SUBSCRIBERS newer ones came."""
+    within `_limit(wait)`; else None.  The server lets it go, and it reads EOF, once the server
+    leaves or MAX_SUBSCRIBERS newer ones came."""
     import socket
+    limit = _limit(wait)
     # NUL would end the code the server compares and start the environment
     if (not isinstance(code, str) or "\0" in code or os.environ.get(COLD)
-            or (WAIT is not None and WAIT <= 0)):
+            or (limit is not None and not (limit > 0))):
         return None
     conn, keep = None, False
     try:
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        if _exactly(conn, 1, _ask(conn, b"subscribe", os.fsencode(code))) != b"S":
+        if _exactly(conn, 1, _ask(conn, b"subscribe", os.fsencode(code), wait=limit)) != b"S":
             return None
         conn.setblocking(False)
         keep = True
@@ -821,17 +832,18 @@ def subscribe(code):
             conn.close()
 
 
-def stop_seat(name, dry_run=False):
+def stop_seat(name, dry_run=False, wait=None):
     """Seat `name` stopped by a fork of the warm server, its imports done, as `menu.teardown`'s
     process stops it, where this checkout, its compared environment and this user match and the
-    server is ready within WAIT: True once that fork is told to go; else False, nothing stopped
-    there, for the caller to stop it cold."""
+    server is ready within `_limit(wait)`: True once that fork is told to go; else False, nothing
+    stopped there, for the caller to stop it cold."""
     import socket
     from . import config, owner
+    limit = _limit(wait)
     # a dry run prints what it would stop, which nobody behind the popup reads; NUL would end the
     # name the server stops and start the environment
     if (dry_run or not isinstance(name, str) or not name or "\0" in name or os.environ.get(COLD)
-            or (WAIT is not None and WAIT <= 0)):
+            or (limit is not None and not (limit > 0))):
         return False
     went = False
     try:
@@ -839,7 +851,7 @@ def stop_seat(name, dry_run=False):
         # it is left to the cold stop, never met after go
         environ = owner.unmarked(config.owner_env())
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            deadline = _ask(conn, b"stop", os.fsencode(name), b"0", environ=environ)
+            deadline = _ask(conn, b"stop", os.fsencode(name), b"0", environ=environ, wait=limit)
             if _exactly(conn, 1, deadline) == b"R":
                 conn.sendall(b"G")
                 went = True     # the stop is the fork's from here: nothing goes cold after
