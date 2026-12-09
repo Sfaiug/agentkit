@@ -143,10 +143,14 @@ class StopNudge(Sandbox):
     def test_a_dry_run_only_looks(self):
         self.assertEqual(self.nudge(True), [("look", SEAT)])
 
-    def test_a_seat_nudged_after_a_rename_is_published_under_its_new_name(self):
+    def test_a_seat_nudged_after_a_rename_is_published_under_its_new_name_and_lock(self):
         def renamed_then_nudged(*_):
             config.session_path(SEAT).write_text(json.dumps({"renamed": "fix-db"}))
             return True
+
+        def publish(seat, **_):
+            with notify.session_lock(seat["name"], wait=False) as free:
+                published.append((seat["name"], free is None))
         published = []
         with patch.dict(os.environ, {"TMUX": "/tmp/acme,1,1", "TMUX_PANE": "%1"}), \
                 patch.object(watch.owner, "mark"), \
@@ -157,10 +161,10 @@ class StopNudge(Sandbox):
                 patch.object(watch, "pane_text", return_value=""), \
                 patch.object(watch, "dismiss", return_value=set()), \
                 patch.object(watch, "stop_nudge", side_effect=renamed_then_nudged), \
-                patch.object(watch, "announce_state",
-                             side_effect=lambda seat, **_: published.append(seat["name"])):
+                patch.object(watch, "announce_state", side_effect=publish):
             watch.hook_look(SEAT, records=[])
-        self.assertEqual(published, [SEAT, "fix-db"])    # the retired name gets no record back
+        # held: no rename can retire the name between finding it and publishing under it
+        self.assertEqual(published, [(SEAT, False), ("fix-db", True)])
 
 
 if __name__ == "__main__":
