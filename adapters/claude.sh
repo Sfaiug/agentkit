@@ -457,8 +457,7 @@ logout)
   # (44) says: one that will not answer (36, interaction not allowed) may still hold the login.
   if [ ! -e "$CREDS" ]; then
     program security || exit 0
-    security find-generic-password -s "$KEYCHAIN_SVC" -a "$KEYCHAIN_ACCT" </dev/null >/dev/null 2>&1
-    [ $? -ne 44 ] || exit 0
+    security find-generic-password -s "$KEYCHAIN_SVC" -a "$KEYCHAIN_ACCT" </dev/null >/dev/null 2>&1 || [ $? -ne 44 ] || exit 0
   fi
   unset CLAUDE_CODE_OAUTH_TOKEN   # the sign-out is the login's own, never a token's
   claude auth logout ;;
