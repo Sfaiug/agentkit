@@ -8316,13 +8316,13 @@ def _continue_with(cfg, providers, state, own, *roles):
 
 def parked_pick(cfg, providers, workers, state, now):
     """(why, moved, executor, reviewer, skipped) an `exhausted` run resumes on, or None while
-    nothing can run, on what the tick reads once a pass and hands it: `cfg`, `providers` asked
-    whether each harness can run (`usage.readiness`), `workers` the list for a record that holds
-    none, and `now`.  The resume's own pick (`staffing.resume_models`) finds a worker that can
-    execute again, or, needing none, an eligible reviewer can review again -- where none of its
-    own can, on its roles' continue-with marks where those can, and before anything else on the
-    marks its continued roles left where those can (`_continue_with`).  A pick no list could
-    ever staff raises its refusal."""
+    nothing can run.  The tick reads `cfg`, `providers` (`usage.readiness`), `workers` (the list
+    for a record that holds none) and `now` once a pass and hands them in; the picks beneath read
+    seats, logins, the model-off cache and the clock themselves.  The resume's own pick
+    (`staffing.resume_models`) finds a worker that can execute again, or, needing none, an
+    eligible reviewer can review again -- where none of its own can, on its roles' continue-with
+    marks where those can, and before anything else on the marks its continued roles left where
+    those can (`_continue_with`).  A pick no list could ever staff raises its refusal."""
     saved = state.get("executor")
     bound, review_bound = config.role_groups(
         cfg, staffing.run_workers(cfg, state), state.get("reviewers"))
@@ -8390,7 +8390,7 @@ def resume_exhausted(cfg=None, providers=None, workers=None, dry_run=False, log=
     Every run in state `exhausted` is checked against the usage providers the tick
     already read: a run whose worktree is gone is left for an explicit resume, with a
     WARN, however dry every provider is; a run whose worktree still exists is resumed
-    when `parked_pick` finds it a pair.  The resume is the one the command runs
+    on what `parked_pick` finds can run.  The resume is the one the command runs
     (`ak run resume <id> --bg`, detached, never waited on), handing over
     to that worker when the saved executor is still dry.  One log line per resume:
     `resumed <id>: <provider> window refilled`.  Retry metadata goes on disk before
