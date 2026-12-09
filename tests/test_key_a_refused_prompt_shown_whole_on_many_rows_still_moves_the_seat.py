@@ -19,7 +19,9 @@ ROWS = tuple(f"Check acme ledger section {n} against the monthly report." for n 
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "needs tmux and a boxed watch tick")
-class RefusedPromptOnManyRowsMovesToLoginWithRoom(unittest.TestCase):
+class TwoLogins(unittest.TestCase):
+    """An OpenCode seat refused on its first login, a second login with room."""
+
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
@@ -57,6 +59,8 @@ class RefusedPromptOnManyRowsMovesToLoginWithRoom(unittest.TestCase):
         return (bool(accts["default"].get("exhausted")), bool(accts["second"].get("exhausted")),
                 acct, pid.out.strip())
 
+
+class RefusedPromptOnManyRowsMovesToLoginWithRoom(TwoLogins):
     def test_refused_prompt_shown_whole_on_thirteen_rows_moves_to_second_login(self):
         self.assertEqual(len(ROWS), 13)
         seat = self.opencode_seat(ROWS, " ".join(ROWS))

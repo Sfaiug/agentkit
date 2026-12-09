@@ -4947,7 +4947,8 @@ def _cropped_composer_rows(harness, pane):
     return _unscrolled(chrome, [_inside_box(row) for row in tail])
 
 
-def composer_holds(name, session, line, cfg=None, *, exact=False, harness=None, pane=None, owner=True):
+def composer_holds(name, session, line, cfg=None, *, exact=False, end=False, harness=None, pane=None,
+                   owner=True):
     """What that seat's composer holds now, off one capture: "line", "empty", or "other" --
     anything else, nothing read, or a question to the owner on the screen, as a dialog that
     keeps the composer drawn is.
@@ -4962,8 +4963,9 @@ def composer_holds(name, session, line, cfg=None, *, exact=False, harness=None, 
     is lost and a cursor is drawn differently by every harness.  It is also a composer read whole holding that line joined in order with others
     ak typed there (`_joined`): a line drawn late joins the next.
     `exact` requires the whole composer to be read and hold the full line: a cropped or
-    scrolled composer, suffix or paste fold is no proof without a delivery mark.  `harness`,
-    given, is the one a caller read the seat as, and the composer is read as that one's.
+    scrolled composer, suffix or paste fold is no proof without a delivery mark; `end` takes
+    its end there too (`_shows_end`), as a field shows a line taller than it without a mark.
+    `harness`, given, is the one a caller read the seat as, and the composer is read as that one's.
     """
     try:
         name = config.resolve_session(name)
@@ -4986,9 +4988,8 @@ def composer_holds(name, session, line, cfg=None, *, exact=False, harness=None, 
     read = held if exact else re.sub(r"\s+", "", "".join(_composer_rows(harness, pane, exact=True, _whole=False) or ()))
     if not owner and read and _joined(name, read, owner=False) is None:
         return "other"
-    if held and (held == whole or not exact and (
-            _shows_end(rows, whole)
-            or folded and chrome["folded"].fullmatch(held))):
+    if held and (held == whole or (end or not exact) and _shows_end(rows, whole)
+                 or not exact and folded and chrome["folded"].fullmatch(held)):
         return "line"
     return "line" if read and whole in [re.sub(r"\s+", "", typed)
                                         for typed in _joined(name, read, owner=owner) or ()] else "other"
@@ -6215,16 +6216,16 @@ def _last_user_prompt(name):
     return last if isinstance(last, str) and last.strip() else None
 
 
-def _holds_refused_prompt(session, name, harness, cfg, *, pane=None, prompt=None):
+def _holds_refused_prompt(session, name, harness, cfg, *, pane=None, prompt=None, end=False):
     """The `(pinned session, prompt)` when `session`'s pinned pane holds nothing unread and
-    `composer_holds(..., exact=True)` reads its composer as `_last_user_prompt(name)` (and
-    `prompt`, when given), else None."""
+    `composer_holds(..., exact=True, end=end)` reads its composer as `_last_user_prompt(name)`
+    (and `prompt`, when given), else None."""
     session = pinned(session)
     if not re.fullmatch(r"%[0-9]+", session.get("pane") or ""):
         return None
     current = _last_user_prompt(name)
     if (not current or prompt is not None and current != prompt or pane_unread(session)
-            or composer_holds(name, session, current, cfg, exact=True, harness=harness,
+            or composer_holds(name, session, current, cfg, exact=True, end=end, harness=harness,
                               pane=pane) != "line"):
         return None
     return session, current
@@ -6587,14 +6588,19 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         # it again at the move's last look.  The owner, 19 Nov 2026: "Obvisouly the account
         # should switch if another has usage remaining. This should happen as fast as
         # possible."; 5 Nov 2026: "the text in the input field should never be deleted";
-        # 7 Dec 2026: "Build the switch" and "Build: spacing-only edits may be lost".
+        # 7 Dec 2026: "Build the switch" and "Build: spacing-only edits may be lost".  A prompt
+        # taller than the field shows only its last rows, no mark for those above (measured
+        # 8 Dec 2026: 16 text rows at most in a 50-row pane, 13 in 40), so more than one row of
+        # its end moves the seat too (`end`), an edit above them lost with the move.  The owner,
+        # 9 Dec 2026: "Move on a matching end"; asked whether the comparison may ignore all
+        # whitespace or should be narrowed to runs of spaces: "Keep as built".
         restored = None
         if (target is not None and (owned or continuing)
                 and (draft := composer_draft(harness, pane)) != ""
                 and not (restores_prompt(harness) and target != current and owned and refusal
                          and (until is None or until > now)
                          and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
-                                                                pane=pane)))):
+                                                                pane=pane, end=True)))):
             if (waiting and target == current and continuing and draft
                     and restores_prompt(harness)
                     and _resend_refused_prompt(current_seat, name, harness, cfg, log)):
@@ -6641,7 +6647,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                         target_seat = dict(current_seat, pane=at)
                         ok = ((not bound or at == bound)
                               and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
-                                                              prompt=restored[1]))
+                                                              prompt=restored[1], end=True))
                                    if restored else field_empty(harness, pane_text(target_seat))))
                         kept = not ok
                         return ok
