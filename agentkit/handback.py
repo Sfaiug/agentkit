@@ -510,11 +510,16 @@ def redress_seat(session):
 
 
 def publish_seat(session):
-    """`redress_seat`'s job: that seat's bar, if tmux still holds it on agentkit's own server."""
+    """`redress_seat`'s job: that seat's bar, if tmux still holds it on agentkit's own server.
+    Under the seat's lock, which a rename takes too: a rename between finding the seat and
+    announcing it would write its seat file back under the name it retired."""
     from . import watch  # here, not at the top: it reaches run
-    seat = orch.find(session)
-    if seat is not None and orch.on_own_server(seat):
-        watch.announce_state(seat)
+    with notify.session_lock(session) as current:
+        seat = orch.find(current)
+        # the locked seat alone: `find` falls back to the name's slug, another seat's lock
+        if (seat is not None and config.normalize_session(seat["name"]) == current
+                and orch.on_own_server(seat)):
+            watch.announce_state(seat)
 
 
 def seat_tallies(records, now=None):
