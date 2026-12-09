@@ -1422,7 +1422,7 @@ def read_key(timeout=None, wake=None):
     """
     global _PRESSED, _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
     global _RESIZES
-    key, _NEXT = _NEXT, None
+    key, _NEXT, sized = _NEXT, None, False
     fd = sys.stdin.fileno()
     until = None if timeout is None else time.monotonic() + timeout
     while key is None:
@@ -1434,15 +1434,17 @@ def read_key(timeout=None, wake=None):
                 left = due if left is None else min(left, due)
             ready = select.select([fd] + [end for end in (wake, again) if end is not None],
                                   [], [], left)[0]
+            if again is not None and again in ready:
+                # Drain a resize ready alongside a key so the key's draw writes whole at the new
+                # size instead of leaving a stale wake queued after it.
+                _ASKED, _UP, _UNSEEN, _RESIZES, sized = True, _UP and [], False, _RESIZES + 1, True
+                try:
+                    os.read(again, 4096)
+                except OSError:
+                    pass
             if fd not in ready:
                 if _HELD is not None and time.monotonic() >= _MOVED + motion.FRAME:
                     break
-                if again is not None and again in ready:
-                    _ASKED, _UP, _UNSEEN, _RESIZES = True, _UP and [], False, _RESIZES + 1
-                    try:
-                        os.read(again, 4096)
-                    except OSError:
-                        pass
                 return None
         key = _key(fd)
         if key is None:            # the button went down: the click is when it comes up
@@ -1462,6 +1464,8 @@ def read_key(timeout=None, wake=None):
                      or on[:2] != under(_POINTER, _SPOTS)[:2] or _off(on) != _AWAY)
             _HELD, key = (key, _HELD[1] if _HELD else time.monotonic()) if moved else None, None
         if key is None:
+            if sized:
+                return None        # a resize already drained above still asks for a draw
             now = time.monotonic()
             if _HELD is not None and now >= _HELD[1] + motion.FRAME:
                 break              # a frame's worth read through: what is sent after, next
@@ -1487,7 +1491,7 @@ def read_key(timeout=None, wake=None):
     _AWAY, _POINTER, _POINTED = False, key if key.name == "click" and not _UNSEEN else None, spot
     if _UNSEEN and (key.name in ("enter", "space") or spot.what is None
                     and spot.cell in ("⏎", "enter", "␣", "space")):
-        _ASKED = True
+        _ASKED, _UNSEEN = True, not sized
         return None                # the highlight back where the keys left it, and drawn
     return key
 
@@ -2033,7 +2037,7 @@ def written(lines, frame="", rising=False, screen=None):
     reads the same in another theme is painted anew.  The cursor ends under them, where a
     prompt goes.  `frame` goes in the same update (`over`); lines `rising` are its to write, never
     first as they are, on a cleared screen."""
-    global _UP, _UP_OF, _WHOLE
+    global _UP, _UP_OF, _WHOLE, _ASKED
     starts, screen = _starts(lines), (screen, theme(), colour("background"))
     # A screen with more lines than the terminal has rows scrolls: its header leaves and a click
     # lands a row off (new seats' `c` at 100 by 7).  The owner, 8 Dec 2026, left it so ("Drop
@@ -2046,6 +2050,7 @@ def written(lines, frame="", rising=False, screen=None):
     else:
         text = _differing(starts.items())
         text += f"\033[{len(lines) + 1};1H\033[J" if text or len(lines) < len(_UP) else ""
+    _ASKED = False
     # a row a line wraps onto is no row of its own: once it is one again, it is written
     _UP = None if _UP is None else [starts.get(row) for row in range(1, len(lines) + 1)]
     _UP_OF = screen
@@ -2069,11 +2074,13 @@ def put_back():
     so what was asked against it still finds it (`menu.blink`).  Not after a resize or a return
     from ^Z, even one back to the same size, whose next draw lays the screen out anew."""
     global _SPOTS, _SHOWN, _PAINTED
-    was, laid = (_SPOTS, _SHOWN, _PAINTED, _UP_OF, list(_OVER)), (width(), height(), _RESIZES)
+    was = (_SPOTS, _SHOWN, _PAINTED, _UP_OF, list(_OVER))
+    laid, stale = (width(), height(), _RESIZES), _ASKED
     try:
         yield
     finally:
-        if _PAINTED is not was[2] and taken() and (width(), height(), _RESIZES) == laid:
+        if (not stale and not _ASKED and _PAINTED is not was[2] and taken()
+                and (width(), height(), _RESIZES) == laid):
             _SPOTS, _SHOWN, _PAINTED, up, frames = was
             written(_PAINTED, "".join(f"\033[{row};{column}H{text}"
                                       for row, column, _, text in frames), screen=up and up[0])

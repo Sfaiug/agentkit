@@ -166,20 +166,19 @@ class Screens(unittest.TestCase):
         since = self.raw.stat().st_size
         self.term.keys(*keys)
         if resized:
-            # One resize past `keys` so the last runs with no key pending: when a key and a
-            # resize are both pending, read_key reads the key first, and a periodic whole repaint
-            # (terminal.TICK) can draw whole at the new width while SIGWINCH is still queued.
-            for _ in range(len(keys) + 1):
-                mark = self.raw.stat().st_size
-                self.sized = 1 - self.sized
-                width, height = SIZES[self.sized]
-                self.term.resize(width, height)
-                whole = re.compile(rf"\x1b\[H.*(?<!─)─{{{width}}}(?!─)", re.S)
-                deadline = time.monotonic() + 30
-                while not any(map(whole.search, UPDATE.findall(
-                        self.raw.read_bytes()[mark:].decode("utf-8", "replace")))):
-                    assert time.monotonic() < deadline, f"resize to {width}x{height} never drew"
-                    time.sleep(0.05)
+            self.sized = 1 - self.sized
+            width, height = SIZES[self.sized]
+            self.term.resize(width, height)
+            # ak has read the resize once it writes the screen whole at that width (`\x1b[H`,
+            # terminal.written): a key read alongside it drains the resize first (read_key), and
+            # one read before it writes only changed rows.  Judged here, that draw is never the
+            # next step's
+            whole = re.compile(rf"\x1b\[H.*(?<!─)─{{{width}}}(?!─)", re.S)
+            deadline = time.monotonic() + 30
+            while not any(map(whole.search, UPDATE.findall(
+                    self.raw.read_bytes()[since:].decode("utf-8", "replace")))):
+                assert time.monotonic() < deadline, f"resize to {width}x{height} never drew"
+                time.sleep(0.05)
         self.assertEqual(set(self.inks(text, since)), {ink})
 
 

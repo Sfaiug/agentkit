@@ -739,7 +739,10 @@ def moving(clock, wake=None, timeout=TICK, going=None, rest=True):
     """
     until = time.monotonic() + (left := math.inf if timeout is None
                                 else max(0, min(timeout, terminal.whole_in())))
-    terminal.asked_again()          # a draw asked for before the one just made is answered
+    if terminal.asked_again():
+        clock.clear()
+        clock.forget()
+        return None
     while True:
         due = clock.wait()
         if due is None and going is not None:
@@ -820,7 +823,6 @@ def fade_out(clock, rows):
     rows that are going, and the screen after it would read it at rows moved under it."""
     if not motion.movable():
         return
-    terminal.asked_again()          # a resize the last draw answered is none meanwhile
     leaving = terminal.standing(rows)
     if not leaving:
         return
@@ -861,7 +863,6 @@ def blink(cells):
     clock, a resize or anything the keyboard sent ending it at once; nothing where none moves."""
     if not cells or not motion.movable():
         return
-    terminal.asked_again()          # a resize the last draw answered is none meanwhile
     size = (terminal.width(), terminal.height())
     lines, accent = terminal.on_screen(), terminal.colour("accent")
     for row, first, last in cells:
