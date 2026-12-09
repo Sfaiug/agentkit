@@ -96,7 +96,9 @@ class Retire(unittest.TestCase):
         config.save_session(self.cfg, name, "opus", ["astra"], {
             "cwd": str(checkout), "conversation": "thread", "id_source": harness.LAUNCHER})
         config.update_session(name, repo=str(checkout) if checkout else None)
-        watch.seat_write(name, word=word)
+        # the state its look saw beside the word: a plan written redresses the seat, deciding
+        # its word again from that state (`plan._redress`)
+        watch.seat_write(name, word=word, state="working" if word == "working" else "at_prompt")
         self.seats.append({"name": name, "created": created, "legacy": False, **closed})
 
     def switches(self, *rows):
