@@ -20,8 +20,9 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
 TICK = 10.0     # seconds: the longest any row goes unwritten (terminal.TICK)
-UPDATE = re.compile(r"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)     # a draw or a frame, finished
-SGR = re.compile(r"\x1b\[[\d;]*m")
+UPDATE = re.compile(rb"\x1b\[\?2026h(.*?)\x1b\[\?2026l", re.S)    # a draw or a frame, finished
+SGR = re.compile(rb"\x1b\[[\d;]*m")
+LIT = re.compile(r"^› (.*?)(?:  |$)", re.M)        # the name on the row the highlight is on
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -40,6 +41,9 @@ class TheWholeScreenIsWrittenOnTheMotionClock(unittest.TestCase):
         self.term.keys("c")
         self.term.wait("esc back")
         self.at(self.now + 1)       # past the page's coming up, short of TICK
+        # where the pipe holds the page at rest, its name written out: every write of it coming
+        # up, each whole, is before
+        self.since = self.past(lambda update: "agentkit · config" in update, 0)
 
     def at(self, seconds):
         """ak's motion at `seconds` from now on: its clock's file swapped whole, never read half
@@ -49,25 +53,29 @@ class TheWholeScreenIsWrittenOnTheMotionClock(unittest.TestCase):
         new.write_text(repr(seconds))
         new.replace(self.clock)
 
-    def drawn(self, key, test, since):
-        """`key` pressed: once a finished update the pane was written from byte `since`, its
-        colours left out, passes `test`."""
+    def past(self, test, since):
+        """Where the pane was written to through its first finished update from byte `since`
+        that passes `test`, its colours left out, once one does."""
         deadline = time.monotonic() + 30
-        self.term.keys(key)
-        while not any(map(test, updates := [SGR.sub("", update) for update in UPDATE.findall(
-                self.raw.read_bytes()[since:].decode("utf-8", "replace"))])):
-            assert time.monotonic() < deadline, f"{key} never drew so; written {updates}"
+        while not (end := next((update.end() for update in UPDATE.finditer(
+                self.raw.read_bytes(), since) if test(SGR.sub(b"", update[1]).decode(
+                    "utf-8", "replace"))), None)):
+            assert time.monotonic() < deadline, f"never written so from byte {since}"
             time.sleep(0.05)
+        return end
 
     def test_the_screen_is_written_whole_once_the_clock_passes_tick(self):
-        since = self.raw.stat().st_size
         time.sleep(TICK + 1)        # past TICK of real time, the clock held
-        # the highlight a row down, its draw the first to write it
-        self.drawn("j", lambda update: "›" in update, self.raw.stat().st_size)
-        self.assertEqual(self.raw.read_bytes()[since:].count(b"\x1b[H"), 0, "whole on real time")
+        was = LIT.findall(self.term.screen())
+        self.term.keys("j")
+        name = LIT.findall(self.term.wait(lambda screen: LIT.findall(screen) not in ([], was)))[0]
+        self.past(lambda update: f"› {name}" in update, self.since)     # j's draw: no frame's
+        self.assertEqual(self.raw.read_bytes()[self.since:].count(b"\x1b[H"), 0,
+                         "whole on real time")
         since = self.raw.stat().st_size
         self.at(self.now + TICK)    # the next draw, the key's or the highlight's at rest, whole
-        self.drawn("k", lambda update: "\x1b[H" in update and "›" in update, since)
+        self.term.keys("k")
+        self.past(lambda update: "\x1b[H" in update, since)
 
 
 if __name__ == "__main__":
