@@ -736,13 +736,13 @@ fi
 # --- (f) secrets: asked for once, when there is someone to ask ----------------
 # `claude setup-token` mints a long-lived token, and a worker given one never reads or refreshes
 # the seat's own ~/.claude/.credentials.json: the refresh race that logged the whole box out at
-# one in the morning cannot happen again.  Asked once, only where there is somebody to ask and
-# only while the file is absent; the seat itself keeps its own interactive login, and a box
-# without the file falls back to exactly today's behaviour.
+# one in the morning cannot happen again.  Asked once, only where there is somebody to ask,
+# the file is absent and the seat login is good (`setup-token` traps a user whose login failed);
+# the seat keeps its own interactive login, and a box without the file falls back as before.
 claude_worker_token() {
   local file="$AK/secrets/claude_oauth_token" answer
   [ ! -s "$file" ] || return 0            # already minted: setup-token is never run again
-  [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ] && [ "$TTY" = 1 ] && have claude || return 0
+  [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ] && [ "$TTY" = 1 ] && have claude && "$REPO/adapters/claude.sh" auth seat </dev/null >/dev/null 2>&1 || return 0
   echo "claude: minting a worker token so headless turns never share the seat's OAuth pair"
   claude setup-token || note "claude setup-token did not finish"
   read -r -p "Paste the token it printed (Enter to skip): " answer || answer=""
