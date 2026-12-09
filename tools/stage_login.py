@@ -195,7 +195,7 @@ def file_ids(paths, read=os.stat):
 
 def _pair_tx(prepare, src_b, dst_b, merge_key):
     """Checks every path before creating or opening any, then runs swap locked with signals blocked;
-    when it fails, each change swap recorded in undo is put back on its own, newest first."""
+    when it fails, each change swap recorded in undo is put back on its own, in the order recorded."""
     try:
         sources, target_a, lock_dir, swap = prepare()
         src_b_data = load_json(read_reg_mode(src_b)[0])
@@ -203,9 +203,10 @@ def _pair_tx(prepare, src_b, dst_b, merge_key):
             raise ValueError(f"missing {merge_key}")
         targets = [t for t in (target_a, plan_dst(dst_b)) if t]
         lock_path = os.path.join(ensure_parent(lock_dir, create=False), ".stage-pair.lock")
-        paths, ids = targets + [lock_path], file_ids(targets + sources + [src_b]) + file_ids([lock_path], os.lstat)
+        # each file written is its own, never another one written or a source; sources may share one
+        paths, ids = targets + [lock_path], file_ids(targets) + file_ids([lock_path], os.lstat)
         if (len(set(paths)) < len(paths) or any(Path(x) in Path(y).parents for x in paths for y in paths)
-                or len(set(ids)) < len(ids)):
+                or len(set(ids)) < len(ids) or set(ids) & set(file_ids(sources + [src_b]))):
             raise ValueError("invalid destination pair")
         for path in paths: ensure_parent(os.path.dirname(path))
         target_b = targets[-1]
@@ -228,7 +229,7 @@ def _pair_tx(prepare, src_b, dst_b, merge_key):
                 old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
                 swap(undo, temps, target_b, tmp_b, raw_b, mode_b)
             except BaseException:
-                for back in reversed(undo):
+                for back in undo:
                     try: back()
                     except Exception: pass   # one that cannot go back holds back no other
                 raise
@@ -262,7 +263,7 @@ def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key, svc=None):
             os.replace(tmp_a, target_a)
             undo.append(back_a)
             os.replace(tmp_b, target_b)
-            if had_kc:
+            if had_kc:   # the Keychain goes back last, so a stalled security call holds back no file
                 undo += [back_b, lambda: _kc_write(svc, kc_acct, kc_val)]
                 _kc_delete(svc, kc_acct)
         return [src_a], target_a, os.path.dirname(target_a), swap
@@ -291,17 +292,17 @@ def _kc_item(verb, svc, acct, *flags):
     if p.returncode: raise OSError(f"security {verb} exited {p.returncode}")   # a denied Keychain is no absence
     return p
 
-def _kc_field(out, key):
+def _kc_field(out, key, empty):
     """key's value as -g prints it: "text" when every byte is printable, else 0x<HEX> then text to ignore,
-    or nothing; -w would print text deadbeef and bytes DE AD BE EF alike."""
-    m = re.search(rb"^ *" + key + rb'(?:"([ -~]*)"|0x((?:[0-9A-Fa-f]{2})+)(?: .*)?|<NULL>|)$', out, re.M)
+    or empty; -w would print text deadbeef and bytes DE AD BE EF alike."""
+    m = re.search(rb"^ *" + key + rb'(?:"([ -~]*)"|0x((?:[0-9A-Fa-f]{2})+)(?: .*)?|' + empty + rb")$", out, re.M)
     if m is None: raise OSError("unreadable Keychain item")
     return m[1] if m[1] is not None else bytes.fromhex(m[2].decode()) if m[2] else b""
 
 def _kc_read(svc, acct=None):
     p = _kc_item("find-generic-password", svc, acct, "-g")
     if p is None: return False, None, None
-    return True, _kc_field(p.stdout, rb'"acct"<blob>=').decode(), _kc_field(p.stderr, rb"password: ?")
+    return True, _kc_field(p.stdout, rb'"acct"<blob>=', rb"<NULL>").decode(), _kc_field(p.stderr, rb"password: ?", b"")
 
 def _kc_write(svc, acct, payload):
     # on stdin, as every process can read another's argv

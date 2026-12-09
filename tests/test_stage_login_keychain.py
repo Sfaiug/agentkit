@@ -18,8 +18,8 @@ class StageLoginKeychain(unittest.TestCase):
         root = self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="stage-kc-")))
         self.home, self.kc, self.log, self.fault = root / "home", {}, [], {}
         self.da, self.cfg, self.lock = self.home / "a.json", self.home / "cfg.json", self.home / ".stage-pair.lock"
-        (root / "a.json").write_text('{"tok": {"key": "new"}}')
-        (root / "b.json").write_text('{"acct": {"email": "new@acme.test"}}')
+        (root / "a.json").write_text('{"tok": {"key": "new"}, "acct": {"email": "new@acme.test"}}')
+        os.link(root / "a.json", root / "b.json")   # sources are only read, so they may share one file
         self.g = runpy.run_path(str(STAGE))["main"].__globals__   # the namespace its functions run in
         self.g["subprocess"] = types.SimpleNamespace(run=self.security, DEVNULL=subprocess.DEVNULL)
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
@@ -62,6 +62,7 @@ class StageLoginKeychain(unittest.TestCase):
                                (b'    "acct"<blob>=<NULL>\n', b"password: 0xDeAdBeEf\n", (True, "", b"\xde\xad\xbe\xef")),
                                (b'"acct"<blob>="me"\n', b"password: \n", (True, "me", b"")),
                                (b'"acct"<blob>="me"\n', b'password: "a\tb"\n', OSError),   # never text, so never quoted
+                               (b'"acct"<blob>="me"\n', b"password: <NULL>\n", OSError),   # an account's empty only
                                (b'"acct"<blob>="me"\n', b'password: "a\x00b"\n', OSError),
                                (b'"acct"<blob>="me"\n', b'password: "\xc3\xa9"\n', OSError)):
             self.g["subprocess"].run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, out, err)
@@ -105,16 +106,20 @@ class StageLoginKeychain(unittest.TestCase):
         self.assertEqual((self.pair(dst_b=sub / "cfg.json"), self.pair(dst_a=sub / "a.json", dst_b=sub),
                           self.keychain(sub / "cfg.json", sub / "cfg.json"), sub.exists()), (1, 1, 1, False))
         self.lock.unlink()
-        self.assertEqual((self.pair(dst_b=alias), self.lock.exists(), state()), (1, False, before))   # one file twice
+        self.assertEqual((self.pair(dst_b=alias), self.pair(dst_b=self.root / "b.json"), self.lock.exists(), state()),
+                         (1, 1, False, before))   # one file written twice, and a source written
         os.link(self.cfg, link := self.root / "cfg-link")
         self.log.clear()
         with mock.patch("os.replace", side_effect=[mock.DEFAULT, OSError("injected"), mock.DEFAULT], wraps=os.replace):
             self.assertEqual(self.pair("--delete-keychain", "cred"), 1)   # the second rename fails
         self.assertEqual((state(), self.cfg.samefile(link), self.log),
                          (before, True, [("find-generic-password", True)]))   # read under the lock, never deleted
+        kc_write, files = self.g["_kc_write"], []
+        self.g["_kc_write"] = lambda *a: (files.append(state()[0]), kc_write(*a))
         for fault in ({"delete-generic-password": (-2, "", True)}, {"find-generic-password": (51, "denied", False)}):
             with mock.patch.dict(self.fault, fault):   # deleted then interrupted, and a denial that is no absence
                 self.assertEqual((self.pair("--delete-keychain", "cred"), state()), (1, before), fault)
+        self.assertEqual(files, [before[0]])   # both files were back before the Keychain's restore began
         write_temp = self.g["write_temp"] = mock.Mock(wraps=self.g["write_temp"])   # a plain pair never copies cfg
         self.assertEqual((self.pair(), [c.args[1] for c in write_temp.call_args_list].count(b'{"keep": 1}')), (0, 0))
         self.assertEqual((self.pair("--delete-keychain", "cred"), ("cred", "me") in self.kc), (0, False))
