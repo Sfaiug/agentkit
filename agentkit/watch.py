@@ -62,6 +62,16 @@ from .lifecycle import LIVE, WATCH, facts as hook_facts, held_work, state as hoo
 
 INBOX_WARMUP = 10       # seconds a seat just started gets before it is typed into; `continue_turns`
                         # waits at most this long, going on once its prompt holds empty for SENT_POLL
+# ... and, apart, at most this long while its pane reads blank, after which the wait ends and the
+# line is left to a later tick.  Measured 8 Dec 2026 on installed ak with a real harness in a
+# sealed box, load 70 to 87 on 18 processors: a seat on an added subscription restarted on another
+# model drew its first screen 10.3 and 16.0 s after its relaunch was back (2 of 3 runs), and a
+# seat moved to a login with room its input field 10.7 to 19.6 s after (6 of 17), each typed
+# nothing until the next tick, minutes later; in the other 11 it was drawn within ten seconds and
+# typed 0.6 to 1.4 s after.  The owner, 19 Nov 2026: "Obvisouly the account
+# should switch if another has usage remaining. This should happen as fast as possible."; of
+# every harness, 26 Nov 2026: "All should work the same way with ak."
+BLANK_WAIT = 60
 # what a seat reopened after its process died mid-turn is told, in a run's mid-turn words
 MIDTURN_LINE = ("Your process was ended, not by you, in the middle of a turn. "
                 "Continue that turn and finish it; do not start over.")
@@ -845,8 +855,9 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
 
 
 def _wait_prompt(session, harness, wait):
-    """Wait up to `wait` seconds for `session` to read at its prompt with an empty composer
-    for half a second (SENT_POLL), polling at SENT_POLL."""
+    """Wait for `session` to read at its prompt with an empty composer for half a second
+    (SENT_POLL), polling at SENT_POLL, till `wait` seconds have passed after polls that read
+    something drawn or BLANK_WAIT after polls that read its pane blank."""
     # Go on once the prompt holds empty for half a second rather than sleeping the full
     # INBOX_WARMUP while the harness sits waiting.  Measured on installed ak (2ddb06785),
     # 1 Dec 2026, on the two harnesses whose move types the line: the first read at its prompt
@@ -856,26 +867,35 @@ def _wait_prompt(session, harness, wait):
     # owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
     # This should happen as fast as possible."; 26 Nov 2026: "All should work the same way
     # with ak."
-    left, ready_for, last = wait, None, time.monotonic()
+    left, blank_left, blank, ready_for, last = wait, BLANK_WAIT, False, None, time.monotonic()
 
-    def advance(slept=0.0):
-        nonlocal left, ready_for, last
+    def advance(slept=0.0, after_blank=False):
+        nonlocal left, blank_left, ready_for, last
         now = time.monotonic()
         # Count faked sleeps too so a test stubbing `time.sleep` is not held for real time.
         dt = max(slept, now - last)
-        last, left = now, left - dt
+        if after_blank:
+            blank_left -= dt
+        else:
+            left -= dt
+        last = now
         if ready_for is not None:
             ready_for += dt
 
-    while left > 0:
+    # Either budget used up ends the wait, so a capture running over one is never paid for out
+    # of the other and the whole wait stays within both and its last capture and sleep.
+    while min(left, blank_left) > 0:
+        pane = None
         try:
-            pane = ((pane_capture(session, timeout=left) if pane_text is _PANE_TEXT
-                     else pane_text(session)) or "") if harness else ""
-            ready = bool(harness and screen_state(harness, pane)[0] == "at_prompt"
+            if harness:
+                pane = (pane_capture(session, timeout=left) if pane_text is _PANE_TEXT
+                        else pane_text(session))
+            ready = bool(pane and screen_state(harness, pane)[0] == "at_prompt"
                          and composer_draft(harness, pane) == "")
         except (config.Error, OSError):
             ready = False
-        advance()
+        advance(after_blank=blank and pane is not None)     # a capture not given is `wait`'s
+        blank = pane is not None and not pane.strip()
         if ready:
             if ready_for is None:
                 ready_for = 0.0
@@ -883,11 +903,11 @@ def _wait_prompt(session, harness, wait):
                 return
         else:
             ready_for = None
-        if left <= 0:
+        if min(left, blank_left) <= 0:
             return
-        step = min(SENT_POLL, left)
+        step = min(SENT_POLL, blank_left if blank else left)
         time.sleep(step)
-        advance(step)
+        advance(step, after_blank=blank)
 
 
 def prompted_at(name):
