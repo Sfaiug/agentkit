@@ -953,7 +953,8 @@ _SHOWN = []        # ... its lines as drawn, and with the pointer's light (`reli
 _PAINTED = []
 _OVER = []         # ... and what frames wrote on it since, (row, column, its cells, text) in order
 _POINTED = Spot()  # ... the `Spot` it was on when its move or click was last answered
-TICK = 10.0        # the longest any row goes unwritten: a stray write, a child's, heals by then
+TICK = 10.0        # the longest any row goes unwritten: a stray write, a child's, heals by then;
+                   # on motion's clock (`motion.moment`), so a key holding it knows each whole write
 _UP = None         # while a `Keyboard` has the terminal, its rows as written, top down, None for
                    # one written over since (`over`); empty, nothing on it is known
 _UP_OF, _WHOLE = None, 0.0     # ... the screen and theme they are of, and when all went last
@@ -1991,7 +1992,7 @@ def _differing(rows):
 
 def whole_in():
     """Seconds until the next draw writes every row again; a wait for one ends by then."""
-    return _WHOLE + TICK - time.monotonic() if _UP else float("inf")
+    return _WHOLE + TICK - motion.moment() if _UP else float("inf")
 
 
 def over(frame, rows=""):
@@ -2040,8 +2041,8 @@ def written(lines, frame="", rising=False, screen=None):
     # both"): three designs cutting it failed review, since `lit`, `under`, `relight`, `doing`,
     # the clock's frames and a resize between two of them each count a screen's rows themselves.
     if (rising or not _UP or screen != _UP_OF or len(lines) >= height()
-            or time.monotonic() >= _WHOLE + TICK):
-        _WHOLE, text = time.monotonic(), "\033[H" + "".join(
+            or motion.moment() >= _WHOLE + TICK):
+        _WHOLE, text = motion.moment(), "\033[H" + "".join(
             cleared(line) + "\n" for line in (() if rising else starts.values())) + "\033[J"
     else:
         text = _differing(starts.items())
