@@ -857,6 +857,13 @@ class Harness:
         hook = self._hook("compacted")
         return hook(record, cwd, conversation) if hook else None
 
+    def calls(self, record, cwd, conversation):
+        """The tool calls that conversation made since the last message the user side typed into
+        it, ak included, read where `said` reads it, as (name, input as recorded), oldest first;
+        none where this harness reads none."""
+        hook = self._hook("calls")
+        return hook(record, cwd, conversation) if hook else []
+
     def read_by(self, record, cwd, conversation):
         """The names of the one file that conversation's messages and answers are read from, in
         the order its readers try them (`entries`), none where it has no file yet.  None where

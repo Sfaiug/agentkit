@@ -4632,13 +4632,14 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
         peer for peer in group if peer != name]})
 
 
-def handover(name, record, old_model, old_harness, owned):
+def handover(name, record, old_model, old_harness, owned, cut):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
-    then the summary its harness last compacted it to (`compacted`), then every word its owner
-    said to it, whole, where those read.  None where the seat said nothing since it last moved
-    and holds no summary, as a new seat moved before its first word.
+    then the summary its harness last compacted it to (`compacted`), then, moved mid-turn (`cut`),
+    the tool calls that turn made (`calls`), then every word its owner said to it, whole, where
+    those read.  None where the seat said nothing since it last moved and holds no summary or
+    call, as a new seat moved before its first word.
     """
     plugin = harness_plugin(old_harness) if old_harness else None
     said = plugin.said(record, record.get("cwd"), owned) if plugin and owned else None
@@ -4653,16 +4654,26 @@ def handover(name, record, old_model, old_harness, owned):
         stood = f"## Where it stood when last compacted\n\n{dated(*summary)}" if summary else ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         stood = ""
+    # The owner, 8 Dec 2026, wanting the new model given "all the relevant data required",
+    # approved handing over, "for a cut turn, its commands and edits since the owner's last
+    # message": what is done already, which `said` leaves out, for the turn to go on from
+    # (`watch.MOVED_LINE`), each call as its harness recorded it.
+    try:
+        made = plugin.calls(record, record.get("cwd"), owned) if plugin and owned and cut else []
+        did = "".join(f"{tool}\n{json.dumps(args)}\n\n" for tool, args in made)
+        did = f"## What its cut turn did\n\n{did}" if did else ""
+    except Exception:       # whatever its reader raises, the move hands on the rest
+        did = ""
     if said is None:
         where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
         told = (f"Its harness reads none of it back; its raw transcript is at {where}.\n\n"
                 if where else "It cannot be read here.\n\n")
-    elif not said and not stood:
+    elif not said and not stood and not did:
         return None
     else:
         told = "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
                        for turn in said)
-    given = f"## Its conversation on {old_model}\n\n{told}{stood}"
+    given = f"## Its conversation on {old_model}\n\n{told}{stood}{did}"
     # The owner, 8 Dec 2026, of a seat moving to another provider: "Lets make sure how we do
     # this works to the best of the intended ability. That switching cross orch as providers we
     # are able to give the new all the relevant data required."  Their every word ends a file read
@@ -5047,7 +5058,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         except FileNotFoundError:
             before = None
         try:
-            given = None if kept else handover(name, record, old_model, old_harness, owned)
+            given = None if kept else handover(name, record, old_model, old_harness, owned,
+                                               bool(line))
             if given:
                 replace_file(handed, (before or b"") + given.encode())
             ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")

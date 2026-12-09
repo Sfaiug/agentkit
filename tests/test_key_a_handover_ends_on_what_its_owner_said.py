@@ -26,6 +26,7 @@ AK_LINE = "Go on with the plan's open lines."
 QUESTION = "Which page gets the button first?"
 OPTIONS = [{"label": "Upload", "description": "where the files go"},
            {"label": "Settings", "description": ""}]
+ASKED = {"questions": [{"question": QUESTION, "options": OPTIONS}]}
 SECOND = "Also email me a receipt after every upload.\n\n\n"     # two blank lines, kept
 THIRD = "And keep the receipts a year."
 # the card as the done check shows it: the seat's question and choices, then the owner's pick
@@ -83,14 +84,13 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
             "conversation": self.seat.record["conversation"], "after": 1}) + "\n")
         hooks.prompt(AK_LINE, self.seat)
         hooks.prompt(SECOND, self.seat)
-        asked = {"questions": [{"question": QUESTION, "options": OPTIONS}]}
         with conversation(self.home, self.seat).open("a") as kept:
             kept.write(line(type="assistant", message={"role": "assistant", "content": [
                 {"type": "tool_use", "id": "toolu_card", "name": "AskUserQuestion",
-                 "input": asked}]}))
+                 "input": ASKED}]}))
             kept.write(line(type="user", message={"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "toolu_card", "content": "answered"}]},
-                toolUseResult={**asked, "answers": {QUESTION: "Upload"}}))
+                toolUseResult={**ASKED, "answers": {QUESTION: "Upload"}}))
 
     def ends_on(self, *said):
         """What the handover file holds before its last line `## What your owner said`, after
@@ -101,9 +101,10 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
 
     def test_moved_it_ends_on_every_word_of_its_owner_whole(self):
         self.said_on_claude()
-        self.moved("Down", "grok", "│ ❯")
+        self.moved("Down", "grok", "│ ❯")      # its turn in flight, on the card it asked
         self.assertEqual(self.ends_on(FIRST, SECOND, CARD), "## Its conversation on opus\n\n"
-                         + "".join(f"**user:** {text}\n\n" for text in (FIRST, AK_LINE, SECOND)))
+                         + "".join(f"**user:** {text}\n\n" for text in (FIRST, AK_LINE, SECOND))
+                         + f"## What its cut turn did\n\nAskUserQuestion\n{json.dumps(ASKED)}\n\n")
 
     def test_moved_back_it_ends_on_every_message_once_the_last_one_last(self):
         self.said_on_claude()

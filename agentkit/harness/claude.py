@@ -264,13 +264,19 @@ def prompt(entry):
 
 def answer(entry):
     """The model's visible words one transcript line holds, or None for its thinking, its tool
-    calls, a subagent's, and an API error Claude Code wrote in its place."""
+    calls, and what `_parts` reads none of."""
+    return _text(_parts(entry) or []) or None
+
+
+def _parts(entry):
+    """The content parts of a line of the model's, or None for anything else: a subagent's, and
+    an API error Claude Code wrote in its place."""
     message = entry.get("message")
     if (entry.get("type") != "assistant" or entry.get("isApiErrorMessage")
             or any(entry.get(key) for key in UNSAID) or not isinstance(message, dict)
             or not isinstance(message.get("content"), list)):
         return None
-    return _text(message["content"]) or None
+    return message["content"]
 
 
 def _text(parts):
@@ -299,6 +305,22 @@ def compacted(record, cwd, conversation):
     text = _text(content) if isinstance(content, list) else content
     at = moment(last.get("timestamp"))
     return (text, at) if isinstance(text, str) and text.strip() and at is not None else None
+
+
+def calls(record, cwd, conversation):
+    """Each tool_use part of the model's lines since the last prompt, as (name, input)."""
+    from . import entries, moment
+    made = []
+    for entry in entries(read_by(record, cwd, conversation)):
+        at = moment(entry.get("timestamp"))
+        if prompt(entry) is not None:
+            # A prompt typed ends the calls before it.  One queued while a turn runs is written
+            # where the model takes it in (an attachment), after calls made once it was typed.
+            queued = entry["type"] == "attachment" and at is not None
+            made = [call for call in made if queued and call[0] > at]
+        made += [(at or 0, part.get("name"), part.get("input")) for part in _parts(entry) or ()
+                 if isinstance(part, dict) and part.get("type") == "tool_use"]
+    return [call[1:] for call in made]
 
 
 def user_messages(record, cwd, conversation):
