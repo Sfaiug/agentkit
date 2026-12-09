@@ -30,7 +30,7 @@ import re
 import sys
 
 from . import config, menu, terminal, usage
-from .ledger import HOURS, ROLES, recorded
+from .ledger import HOURS, ROLES, _seat, recorded
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
 # a row's mark's cell (`lines`), which a click on `config · your runs` flips: a tuple, so the
@@ -108,11 +108,17 @@ MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the m
                 "orchestrators with both (any if none), at no other effort")
 
 
-def usage_of(found):
-    """What each role of the ledger's teams `found` took of each plan, together (`summed`)."""
+def usage_of(found, seat_usage, wrote):
+    """What each role of the ledger's teams `found` took of each plan, together (`summed`):
+    builder and reviewer summed from `found`, orchestrator shared once per seat from `seat_usage`
+    over `wrote` so unrated tokens never round twice across split crews."""
     out = {role: {"points": {}, "unrated": 0} for role in ROLES}
+    by_seat = {}
     for team in found:
-        for role, used in team["usage"].items():
+        seat = _seat(team["orchestrator"]["name"], team["orchestrator"]["effort"])
+        by_seat[seat] = by_seat.get(seat, 0) + team["tasks"]
+        for role in PAIR:
+            used = team["usage"][role]
             to = out[role]
             to["unrated"] += used["unrated"]
             for provider, plans in used["points"].items():
@@ -120,17 +126,28 @@ def usage_of(found):
                     if value:
                         kept = to["points"].setdefault(provider, {})
                         kept[plan] = kept.get(plan, Fraction(0)) + value
+    for seat, tasks in by_seat.items():
+        if not (used := seat_usage.get(seat)):
+            continue
+        share = Fraction(tasks, wrote[seat])
+        to = out["orchestrator"]
+        to["unrated"] += round(used["unrated"] * share)
+        for provider, plans in used["points"].items():
+            for plan, value in plans.items():
+                if value:
+                    kept = to["points"].setdefault(provider, {})
+                    kept[plan] = kept.get(plan, Fraction(0)) + value * share
     return out
 
 
-def summed(found):
+def summed(found, seat_usage, wrote):
     """The counts, hours and usage of the ledger's teams `found` together: what a row sums."""
     return {**{key: sum(team[key] for team in found)
                for key in ("tasks", "live", "first_pass", "reviews", "issues",
                            "disputed", "taken_back")},
             "hours": {part: math.fsum(team["hours"][part] for team in found)
                       for part in HOURS},
-            "usage": usage_of(found)}
+            "usage": usage_of(found, seat_usage, wrote)}
 
 
 def by_role(teams, now, seats, opened=None):
@@ -164,11 +181,16 @@ def by_role(teams, now, seats, opened=None):
 
     by_seat = {(seat["name"], seat["effort"]): {key: seat[key] for key in NO_WORK}
                for seat in seats}
+    seat_usage = {(seat["name"], seat["effort"]): seat for seat in seats}
+    wrote = {}
+    for team in teams:
+        seat = _seat(team["orchestrator"]["name"], team["orchestrator"]["effort"])
+        wrote[seat] = wrote.get(seat, 0) + team["tasks"]
     # `team` is the tasks the orchestrators' rows share out, so a run launched from no seat
     # (orchestrator None, which gets no orchestrator row) is excluded from `team` too
     own = {"team": summed([team for team in teams
                            if team["orchestrator"]["name"] is not None
-                           and all(ours(team, role) for role in PAIR)])}
+                           and all(ours(team, role) for role in PAIR)], seat_usage, wrote)}
     for role in ROLES:
         # {(name, effort): the teams it did role in under the other marked roles of PAIR}, and its
         # total tasks across `teams` so marking and unmarking never move a row
@@ -185,7 +207,7 @@ def by_role(teams, now, seats, opened=None):
         in_use = {held for held, drawn in now[role].items() if drawn}
         lead = [held for held, drawn in first[role].items() if drawn]
         rows = {one: {"name": one[0], "effort": one[1], "in_use": one in in_use,
-                      **summed(found),
+                      **summed(found, seat_usage, wrote),
                       **(by_seat.get(one, NO_WORK) if role == "orchestrator" else {})}
                 for one, found in did.items()}
         own[role] = [*(rows.pop(one) for one in lead), *sorted(rows.values(), key=lambda row: (
