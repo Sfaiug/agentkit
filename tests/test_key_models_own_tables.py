@@ -4,7 +4,8 @@ their short headings count, and nothing over them: it asks no board and needs no
 line on the team now: the team now's tasks, those that went live and per task live the hours
 of work and of wait and, where every plan they took points of has a price, what they
 took per task live in money, in all and by role, a role that took none left out; then each
-role's rows in `own`'s order, those in use marked, each with its tasks, the share that went live,
+role's rows in `own`'s order, those in use marked, each with its tasks, the share that went live
+then the range its true rate lies in, 95% sure (the Wilson score interval, in whole percents),
 its role's own numbers, work and wait (per task live, building and reviewing in work, the task's
 own checks and waiting in wait), and usage (per task
 live, what its model took of its plans in that role over all its tasks, in money and as a share
@@ -67,15 +68,16 @@ TEAM = ["Your team now: 23 of 44 tasks went live,", "2.9 h of work and 2.4 h of 
 # Under the last table: what the short headings count, wide, on 100 cells and on 40
 TASKS = ("tasks: builders with the reviewers you use now, reviewers with the builders, "
          "orchestrators with both, at no other effort")
+WENT_LIVE = "went live: then its true rate, 95% sure"
 IN_THE_END = "in the end: what its tasks were for that went live, by any task written for it"
-NOTE = [TASKS, IN_THE_END, "answers in: half its turns take no longer · "
+NOTE = [TASKS, f"{WENT_LIVE} · {IN_THE_END}", "answers in: half its turns take no longer · "
         "left out: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task · work: building and reviewing, "
         "wait: the task's own checks and waiting",
         "work, wait and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
 NOTE_100 = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
-            "orchestrators with", "both, at no other effort",
+            "orchestrators with", f"both, at no other effort · {WENT_LIVE}",
             IN_THE_END, "answers in: half its turns take no longer",
             "left out: what you asked for that a finished job lacked, per check · "
             "reviews and issues: per task",
@@ -85,6 +87,7 @@ NOTE_100 = ["tasks: builders with the reviewers you use now, reviewers with the 
 NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "use now, reviewers with the builders,",
                "orchestrators with both, at no other", "effort",
+               WENT_LIVE,
                "in the end: what its tasks were for that",
                "went live, by any task written for it",
                "answers in: half its turns take no", "longer",
@@ -98,33 +101,33 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
 WIDE = 120
 OWN = [" ".join(TEAM), "",
        f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait  usage",
-       f"● {NOVA} high     24        75%           -           -         -  2.0 h  1.7 h      -",
-       f"○ {NOVA}          20        25%           -           -         -  6.0 h  5.0 h      -",
+       f"● {NOVA} high     24  75% 55–88           -           -         -  2.0 h  1.7 h      -",
+       f"○ {NOVA}          20  25% 11–47           -           -         -  6.0 h  5.0 h      -",
        "",
        f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
-       f"■ Bolt 3 max{' ' * 16}44        52%                36%      2.1  2.9 h  2.4 h      -",
+       f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  2.9 h  2.4 h      -",
        f"□ gale high{' ' * 17}19",
        "",
        f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",
-       f"■ Crux 2[ medium{' ' * 12}44        52%     2.2            0%  2.9 h  2.4 h      -",
-       f"□ echo medium{' ' * 15}30         0%     4.0            0%",
+       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2            0%  2.9 h  2.4 h      -",
+       f"□ echo medium{' ' * 15}30    0% 0–11     4.0            0%",
        "", *NOTE]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  went live 75%  in the end -", "  answers in -  left out -  work 2.0 h",
-          "  wait 1.7 h  usage -", f"○ {NOVA}",
-          "  tasks 20  went live 25%  in the end -", "  answers in -  left out -  work 6.0 h",
-          "  wait 5.0 h  usage -",
+          "  tasks 24  went live 75% 55–88", "  in the end -  answers in -  left out -",
+          "  work 2.0 h  wait 1.7 h  usage -", f"○ {NOVA}",
+          "  tasks 20  went live 25% 11–47", "  in the end -  answers in -  left out -",
+          "  work 6.0 h  wait 5.0 h  usage -",
           "", "BUILDER", "■ Bolt 3 max",
-          "  tasks 44  went live 52%", "  passed 1st review 36%  reviews 2.1",
+          "  tasks 44  went live 52% 38–66", "  passed 1st review 36%  reviews 2.1",
           "  work 2.9 h  wait 2.4 h  usage -",
           "□ gale high", "  tasks 19",
           "", "REVIEWER", "■ Crux 2[ medium",
-          "  tasks 44  went live 52%  issues 2.2", "  false alarms 0%  work 2.9 h",
-          "  wait 2.4 h  usage -",
+          "  tasks 44  went live 52% 38–66", "  issues 2.2  false alarms 0%",
+          "  work 2.9 h  wait 2.4 h  usage -",
           "□ echo medium",
-          "  tasks 30  went live 0%  issues 4.0", "  false alarms 0%",
+          "  tasks 30  went live 0% 0–11", "  issues 4.0  false alarms 0%",
           "", *NOTE_FOLDED]
 
 
@@ -250,13 +253,13 @@ class ModelsOwnTables(unittest.TestCase):
                                             "  tasks 24"])
         at = shown.index("BUILDER")
         self.assertEqual(shown[at:at + 5], ["BUILDER", "■ Bolt 3 max", "  tasks 44",
-                                            "  went live 52%", " passed 1st review 36%"])
+                                            "  went live 52% 38–66", " passed 1st review 36%"])
 
     def test_an_over_wide_folded_pair_s_second_line_starts_under_its_first(self):
         shown = self.own(20)
         at = shown.index("BUILDER")
         self.assertEqual(shown[at:at + 10], [
-            "BUILDER", "■ Bolt 3 max", "  tasks 44", "  went live 52%",
+            "BUILDER", "■ Bolt 3 max", "  tasks 44", " went live 52% 38–66",
             "  passed 1st review", "  36%", "  reviews 2.1", "  work 2.9 h", "  wait 2.4 h",
             "  usage -"])
         # a number wider than the screen is cut, its lines kept under its row's
@@ -276,10 +279,12 @@ class ModelsOwnTables(unittest.TestCase):
         with home_of([("now", 20, 20, {}), ("echo", 20, 20, {"reviewer": "echo"})], reviewed,
                      findings) as home:
             shown = self.own(WIDE, home)
-        self.assertEqual(shown[shown.index(OWN[10]):], [
-            OWN[10],
-            f"■ Crux 2[ medium{' ' * 12}20       100%     2.0            5%  1.5 h  1.2 h      -",
-            f"□ echo medium{' ' * 15}20       100%     0.0             -  1.5 h  1.2 h      -",
+        # `went live` heads its wider cells
+        head = f"REVIEWER{' ' * 17}tasks    went live  issues  false alarms   work   wait  usage"
+        self.assertEqual(shown[shown.index(head):], [
+            head,
+            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100     2.0            5%  1.5 h  1.2 h      -",
+            f"□ echo medium{' ' * 15}20  100% 84–100     0.0             -  1.5 h  1.2 h      -",
             "", *NOTE])
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):

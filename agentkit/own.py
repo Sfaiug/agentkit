@@ -29,6 +29,7 @@ import codecs
 from fractions import Fraction
 import math
 import re
+from statistics import NormalDist
 import sys
 
 from . import config, menu, terminal, usage
@@ -51,6 +52,19 @@ def share(part, whole, least=1):
     """A row's `part` of its `whole` as a whole percent, `-` where it counts fewer than `least`."""
     return lambda row, _: (f"{round(100 * row[part] / row[whole])}%" if row[whole] >= least
                            else "-")
+
+
+def likely(part, whole):
+    """`50% 35–65`: a row's `part` of its `whole` (`share`), then the range its true rate likely
+    lies in, in whole percents: the Wilson score interval at 95%."""
+    z = NormalDist().inv_cdf(0.975)
+
+    def text(row, paid):
+        some, total = row[part], row[whole]
+        mid, half = some + z * z / 2, z * math.sqrt(some * (total - some) / total + z * z / 4)
+        low, high = (round(100 * (mid + side * half) / (total + z * z)) for side in (-1, 1))
+        return f"{share(part, whole)(row, paid)} {low}{'–' if terminal.utf8() else '-'}{high}"
+    return text
 
 
 def per_task(part):
@@ -95,7 +109,7 @@ def last(role):
 # (the owner, 24 Nov 2026: "for exec how fast and it goes through without any extra findings and
 # rounds, and for reviwer the more issues it finds the better, I guess also issues which we act
 # on"; "For orch I think it really mostly is just subjective feeling and how long it takes").
-LEAD = {"tasks": lambda row, _: str(row["tasks"]), "went live": share("live", "tasks")}
+LEAD = {"tasks": lambda row, _: str(row["tasks"]), "went live": likely("live", "tasks")}
 COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcomes", FEW),
                             "answers in": answers_in, "left out": left_out,
                             **last("orchestrator")},
@@ -107,6 +121,7 @@ COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcom
 # are (terminal.separator)
 NOTE = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
         "orchestrators with both, at no other effort",
+        "went live: then its true rate, 95% sure",
         "in the end: what its tasks were for that went live, by any task written for it",
         "answers in: half its turns take no longer",
         "left out: what you asked for that a finished job lacked, per check",

@@ -25,7 +25,8 @@ OWN = ["Your team now has no task yet", "",
        "REVIEWER          tasks  went live  issues  false alarms  work  wait  usage",
        "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "",
        "tasks: builders with the reviewers you use now, reviewers with the builders, "
-       "orchestrators with", "both, at no other effort",
+       "orchestrators with",
+       "both, at no other effort · went live: then its true rate, 95% sure",
        "in the end: what its tasks were for that went live, by any task written for it",
        "answers in: half its turns take no longer",
        "left out: what you asked for that a finished job lacked, per check · "

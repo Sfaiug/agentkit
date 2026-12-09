@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, home_of
+from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, WENT_LIVE, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, TEAMS, last_line
 
@@ -29,7 +29,7 @@ HIGH, LOW = AT_100[3][1:], AT_100[4][1:]
 MARKED_NOTE_100 = [
     "tasks: builders with the marked reviewers, reviewers with the marked builders, "
     "orchestrators with",
-    "both (any if none), at no other effort",
+    f"both (any if none), at no other effort · {WENT_LIVE}",
     *NOTE_100[2:]]
 
 
@@ -81,9 +81,9 @@ class YourRunsSpaceMarks(Opened):
         rested(self.term, [bolt], [
             "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
             "", AT_100[2],
-            f"● {NOVA} high     44        64%           -           -         -  2.4 h  2.0 h      -",
+            f"● {NOVA} high     44  64% 49–76           -           -         -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt, *AT_100[8:11],
-            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  2.9 h  2.4 h      -",
+            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
@@ -94,9 +94,9 @@ class YourRunsSpaceMarks(Opened):
         rested(self.term, [gale], [
             "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
             "", AT_100[2],
-            f"● {NOVA} high     44        64%           -           -         -  2.4 h  2.0 h      -",
+            f"● {NOVA} high     44  64% 49–76           -           -         -  2.4 h  2.0 h      -",
             *AT_100[4:8], gale, "", AT_100[10],
-            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  2.9 h  2.4 h      -",
+            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_another_orchestrators_row_takes_the_mark(self):
@@ -145,20 +145,23 @@ class ModelsHeldAtNoEffort(Opened):
         # nova, bolt and crux at a blank effort open unmarked, so no role constrains another at
         # opening either, and marking and clearing bolt returns to that opening page
         held_at_no_effort(self.home)
-        # each row all live, passing its one review, in 1.5 h work and 1.2 h wait: 5 cells each
-        said = {"ORCHESTRATOR": "       100%           -           -         -  1.5 h  1.2 h      -",
-                "BUILDER": "       100%               100%      1.0  1.5 h  1.2 h      -",
-                "REVIEWER": "       100%     0.0             -  1.5 h  1.2 h      -"}
+        # each row all live, its range by its tasks, passing its one review, in 1.5 h work and
+        # 1.2 h wait: 5 cells each
+        live = {20: "100% 84–100", 40: "100% 91–100"}
+        said = {"ORCHESTRATOR": "           -           -         -  1.5 h  1.2 h      -",
+                "BUILDER": "               100%      1.0  1.5 h  1.2 h      -",
+                "REVIEWER": "     0.0             -  1.5 h  1.2 h      -"}
+        heads = {heading: head.replace("tasks  ", "tasks    ")
+                 .replace("  work  wait", "   work   wait") for heading, head in HEADS.items()}
 
         def body(team, nova, builders, crux):
             """The page, its first line `team` over `crux`'s tasks, its rows (mark, name, tasks),
-            each saying what `said` does after its tasks."""
+            each saying `live` of its tasks and what `said` does after."""
             return [f"{team}: {crux[2]} of {crux[2]} tasks went live, 1.5 h of work and 1.2 h "
                     "of wait per task live", "", *[line for heading, rows in (
                         ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
-                        for line in [f"{heading:<25}"
-                                     f"{HEADS[heading].replace('  work  wait', '   work   wait')}",
-                                     *(f"{mark} {name:<21}{tasks:>7}{said[heading]}"
+                        for line in [f"{heading:<25}{heads[heading]}",
+                                     *(f"{mark} {name:<21}{tasks:>7}  {live[tasks]}{said[heading]}"
                                        for mark, name, tasks in rows), ""]],
                     *MARKED_NOTE_100]
         nova, bolt, gale, crux = f"{NOVA} high", "Bolt 3 max", "gale high", "Crux 2[ medium"
