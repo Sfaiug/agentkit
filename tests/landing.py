@@ -74,24 +74,24 @@ def status(code):
     return 128 - code if code < 0 else code
 
 
-def write_stdout(data):
+def write_stdout(data, ignore_all=False):
     """Write `data` directly to stdout, ignoring a closed stdout (`None`, `EPIPE`, `EBADF`) so it
-    ends nothing early and leaves nothing buffered in `sys.stdout` for shutdown; other write errors
-    such as a full device still fail the run."""
+    ends nothing early and leaves nothing buffered in `sys.stdout` for shutdown; with `ignore_all`,
+    any write error is ignored so a timing line never skips a check or hides its exit."""
     if sys.stdout is None:
         return False
     try:
         while data and (wrote := os.write(sys.stdout.fileno(), data)):
             data = data[wrote:]
     except OSError as exc:
-        if exc.errno not in (errno.EPIPE, errno.EBADF):
+        if not ignore_all and exc.errno not in (errno.EPIPE, errno.EBADF):
             raise
         return False
     return True
 
 
 def drain(stream):
-    """Copy whatever `stream` has ready to stdout, stopping on a closed pipe."""
+    """Copy whatever `stream` has ready to stdout, stopping on a closed stdout."""
     while chunk := stream.read(65536):
         if not write_stdout(chunk):
             break
@@ -99,10 +99,10 @@ def drain(stream):
 
 def report_passed(check, code, took):
     """Print `PASS  <check> (<took>s)` on its own line (`suite_times.PASSED`) when `check` ran as
-    itself and passed, ignoring a closed stdout so it ends nothing early."""
+    itself and passed; a write error ends nothing early."""
     if code == 0 and (only is None or check in only):
         # Leading newline starts PASS on its own line without piping the check.
-        write_stdout(f"\nPASS  {check} ({took:.1f}s)\n".encode())
+        write_stdout(f"\nPASS  {check} ({took:.1f}s)\n".encode(), ignore_all=True)
 
 
 def run_static(check):

@@ -103,12 +103,23 @@ class LandingTimesItsSmokeRunAndContract(unittest.TestCase):
                 self.assertEqual((proc.returncode, read("f"), read("r")),
                                  (code, failed, ran), proc.stderr)
 
-    def test_full_stdout_fails_instead_of_dropping_output(self):
+    def test_full_stdout_fails_on_buffered_output_but_not_on_silent_timing_lines(self):
         for bodies in ({"every_file": 'print("files done")\n'},
                        {"gate_contract": 'print("contract done")\n'}):
-            with self.subTest(bodies=list(bodies)), open("/dev/full", "wb") as full:
+            with self.subTest(buffered=list(bodies)), open("/dev/full", "wb") as full:
                 proc, _ = self.landing(bodies, shard="2/2", stdout=full)
                 self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        static, red = (f"tests/{name}.py" for name in STATIC_CHECKS[:2])
+        for only, bodies, failed in (
+                ([static, red], {STATIC_CHECKS[1]: "raise SystemExit(7)\n"}, [red]),
+                ([SMOKE, CONTRACT], {"gate_contract": "raise SystemExit(7)\n"}, [CONTRACT]),
+                ([CONTRACT], {"every_file": "raise SystemExit(7)\n"}, [])):
+            with self.subTest(only=only), open("/dev/full", "wb") as full:
+                proc, _ = self.landing(bodies, only=only, stdout=full, AK_RAN="r", AK_FAILED="f")
+                read = lambda name: sorted((self.root / name).read_text().splitlines()) \
+                    if (self.root / name).exists() else []
+                self.assertEqual((proc.returncode, read("r"), read("f")),
+                                 (7, sorted(only), failed), proc.stderr)
 
 
 class QuickSetPicksTimedSmokeAndContract(Sandbox):
