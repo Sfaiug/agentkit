@@ -107,11 +107,8 @@ class LimitsPage(unittest.TestCase):
         """`name` pointed and stepped one key at a time (a save past motion.WAIT draws a wait
         and drops queued keys), once its lit row reads `expected`."""
         screen = self.point(term, name)
-        stop = expected.removeprefix("◂ ").split(" ▸")[0].split(" default ")[0]
         for arrow in arrows:
             before = shown_value(screen, name)
-            if before == stop:
-                break
             term.keys(arrow)
             screen = term.wait(lambda screen, was=before:
                                (now := shown_value(screen, name)) is not None and now != was)
@@ -206,12 +203,12 @@ class LimitsPage(unittest.TestCase):
         term.wait("review off")
 
     def test_both_line_limits_end_with_no_limit_and_save_it(self):
-        for key, name in zip(("executor_lines", "orchestrator_lines"), NAMES[1:]):
+        for key, name, steps, default in (("executor_lines", NAMES[1], 8, "300"),
+                                          ("orchestrator_lines", NAMES[2], 7, "50")):
             with self.subTest(key=key):
                 term = self.c()
                 self.limits(term)
-                default = "300" if key == "executor_lines" else "50"
-                self.moved(term, name, ("Right",) * 20, f"◂ no limit default {default}")
+                self.moved(term, name, ("Right",) * steps, f"◂ no limit default {default}")
                 self.assertEqual(akconfig.read(self.home)[key], "no limit")
                 term.keys("Right", "Escape")   # → at the top moves nothing before Esc leaves
                 term.wait(("executor" if key == "executor_lines" else "orchestrator") + " no limit")
