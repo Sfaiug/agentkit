@@ -94,6 +94,7 @@ class InstallQuestion(unittest.TestCase):
         return (
             "set -euo pipefail\n"
             f"REPO={shlex.quote(str(self.root / 'repo'))}\n"
+            f"INSTALL_RERUN={shlex.quote(str(self.root / 'repo/install.sh'))}\n"
             f"AK={shlex.quote(str(self.home / '.agentkit'))}\n"
             "ROLE=server\nSANDBOX=0\nOS=Linux\n"
             f"TTY={tty}\n"

@@ -53,6 +53,7 @@ class InstallGithubLogin(unittest.TestCase):
         script = (
             "set -euo pipefail\n"
             f"REPO={shlex.quote(str(self.root / 'repo'))}\n"
+            f"INSTALL_RERUN={shlex.quote(str(self.root / 'repo/install.sh'))}\n"
             f"AK={shlex.quote(str(self.home / '.agentkit'))}\n"
             f"ROLE=server\nSANDBOX=0\nALIAS=\nOS=Linux\nTTY={tty}\n"
             "note() { echo \"note: $*\" >&2; }\n"

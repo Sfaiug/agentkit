@@ -55,7 +55,7 @@ class CronCannotStart(unittest.TestCase):
                 target = str(script.relative_to(home.root)) if relative else str(script)
                 rerun = self.assert_failed(home, home.run("bash", target, *args, cwd=home.root))
                 self.assertTrue((home.root / "crontab").read_text().endswith(" # agentkit watch\n"))
-                self.assertEqual(shlex.split(rerun), (["bash"] if mode == 0o644 else []) + [target, *args])
+                self.assertEqual(shlex.split(rerun), (["bash"] if mode == 0o644 else []) + [str(script), *args])
                 (home.root / "proc/9").mkdir()
                 (home.root / "proc/9/status").write_text("Name:\tcron\nState:\tS (sleeping)\n")
                 done = home.run("bash", "-c", rerun, cwd=home.root)

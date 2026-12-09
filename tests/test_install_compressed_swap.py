@@ -52,7 +52,7 @@ class CompressedSwap(unittest.TestCase):
         self.swaps.write_text(swaps)
         source = (REPO / "install.sh").read_text()
         body = source[source.index("# --- (g2a)"):source.index("# --- (g2b)")]
-        prelude = ('set -euo pipefail\nSANDBOX=0\n'
+        prelude = ('set -euo pipefail\nSANDBOX=0\nINSTALL_RERUN=/tmp/install.sh\n'
                    'have() { command -v "$1" >/dev/null 2>&1; }\n'
                    'note() { echo "note: $*" >&2; }\n')
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",

@@ -51,7 +51,7 @@ class RoomForInotify(unittest.TestCase):
                        source.index("# --- (g2a)")]
                 + source[source.index("# --- every session has room for its inotify"):
                          source.index("# --- (i)")])
-        prelude = (f'set -euo pipefail\nSANDBOX={sandbox}\n'
+        prelude = (f'set -euo pipefail\nSANDBOX={sandbox}\nINSTALL_RERUN=/tmp/install.sh\n'
                    'have() { command -v "$1" >/dev/null 2>&1; }\n'
                    'note() { echo "note: $*" >&2; }\n')
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",

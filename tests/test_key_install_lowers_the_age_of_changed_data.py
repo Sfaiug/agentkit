@@ -51,7 +51,7 @@ class ChangedDataAge(unittest.TestCase):
                        source.index("# --- (g2a)")]
                 + source[source.index("# --- the kernel writes changed data out sooner"):
                          source.index("# --- every session has room for its inotify")])
-        prelude = (f'set -euo pipefail\nSANDBOX={sandbox}\nROLE={role}\n'
+        prelude = (f'set -euo pipefail\nSANDBOX={sandbox}\nROLE={role}\nINSTALL_RERUN=/tmp/install.sh\n'
                    'have() { command -v "$1" >/dev/null 2>&1; }\n'
                    'note() { echo "note: $*" >&2; }\n')
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}",

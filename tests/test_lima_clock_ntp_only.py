@@ -98,7 +98,7 @@ class LimaClock(test_slice.Installer):
                 self.agent.write_text(HOLDS_CLOCK)
                 restarts, notes = self.again(AK_SYSTEMD_FAILS=step)
                 self.assertEqual(len(notes), 1, notes)
-                self.assertIn("re-run ./install.sh", notes[0])
+                self.assertIn(f"re-run {test_slice.shlex.quote(str(test_slice.REPO / 'install.sh'))}", notes[0])
                 self.assertEqual(self.agent.read_text(), HOLDS_CLOCK)
                 self.assertEqual(self.again(), (1, []))
                 self.in_force()

@@ -19,10 +19,21 @@ export DISABLE_AUTOUPDATER=1 MUSE_NO_AUTO_UPDATE=1 MUSE_LAUNCHER_INSTALL=0
 # cd looks a relative path up in CDPATH, printing where it went, unless it starts with ./
 REPO=$(dirname -- "${BASH_SOURCE[0]}"); case $REPO in /*) ;; *) REPO=./$REPO ;; esac
 REPO=$(cd -- "$REPO" && pwd)
-# Keep how this install was invoked before option parsing shifts $@ away.
-self=$0; case $self in */*) ;; *) self="$REPO/${self##*/}" ;; esac
-case $self in [-+]*) self="./$self" ;; esac
-if [ -x "$self" ]; then INSTALL_ARGV=("$self" ${1+"$@"}); else INSTALL_ARGV=(bash "$self" ${1+"$@"}); fi
+shell_quote() {
+  local LC_ALL=C out="" word
+  for word in "$@"; do
+    case $word in *$'\n'*) printf -v word '%q' "$word" ;; ''|*[!A-Za-z0-9_@:,./-]*) word="'${word//\'/\'\\\'\'}'" ;; esac
+    out+="${out:+ }$word"
+  done
+  printf '%s' "$out"
+}
+# Keep how this install was invoked before option parsing shifts $@ away, absolute and quoted so
+# any "run this again" message runs from any folder.
+self="${REPO%/}/${BASH_SOURCE[0]##*/}"
+if [ -x "$self" ]; then INSTALL_SELF=("$self"); else INSTALL_SELF=(bash "$self"); fi
+INSTALL_ARGV=("${INSTALL_SELF[@]}" ${1+"$@"})
+INSTALL_SELF_CMD=$(shell_quote "${INSTALL_SELF[@]}")
+INSTALL_RERUN=$(shell_quote "${INSTALL_ARGV[@]}")
 AK="$HOME/.agentkit"
 BIN="$HOME/.local/bin"
 NPM_PREFIX="$HOME/.npm-global"
@@ -372,7 +383,7 @@ require_python
 # (update.go_live), its .git a file once a version is swapped in (versions.py).
 if [ "$MACHINE" = 1 ]; then
   linux_machine_up ||
-    { echo "install.sh: this Mac's Linux machine is not up; see above, then run ./install.sh again" >&2; exit 1; }
+    { echo "install.sh: this Mac's Linux machine is not up; see above, then run $INSTALL_RERUN again" >&2; exit 1; }
   if ! linux_machine_run test -e agentkit/.git; then
     copy=$(mktemp -d)
     # Named origin whatever clone.defaultRemoteName says, so the lines below act on it.
@@ -389,7 +400,7 @@ if [ "$MACHINE" = 1 ]; then
   fi
   # Failing here records no server, so the next install sets the machine up again.
   linux_machine_run bash agentkit/install.sh --server ||
-    { echo "install.sh: the server install in this Mac's Linux machine did not finish; run ./install.sh again" >&2; exit 1; }
+    { echo "install.sh: the server install in this Mac's Linux machine did not finish; run $INSTALL_RERUN again" >&2; exit 1; }
 fi
 
 # --- (3) the harnesses: each adapter installs and logs its own in ------------
@@ -419,7 +430,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     # line, which EOF leaves open; both go to stdout, the terminal TTY vouches for, since a
     # stderr that has gone away would end the install with SIGPIPE.
     read -r -p "Which subscription do you have ($names, or all)? [all] " answer ||
-      { echo; note "no answer; installing nothing -- run ./install.sh again to choose" 2>&1
+      { echo; note "no answer; installing nothing -- run $INSTALL_RERUN again to choose" 2>&1
         answer="" chosen=""; }
     # `read` trims the answer, and case folds as ASCII: a Turkish locale folds I to no i.  A
     # subscription's name is matched as typed; a program's, and `all`, with every ASCII space
@@ -434,14 +445,14 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
            if [ "$answer" = "$name" ] || [ "$program" = "$bin" ]; then chosen=$each; fi
          done
          [ -n "$chosen" ] ||
-           note "'$answer' is not one of: $names, or all; installing nothing -- run ./install.sh again to choose" ;;
+           note "'$answer' is not one of: $names, or all; installing nothing -- run $INSTALL_RERUN again to choose" ;;
     esac
   fi
   for each in $chosen; do
     IFS=: read -r _ bin h <<<"$each"
     if [ "$TTY" = 1 ]; then
       "$REPO/adapters/$h.sh" install || note "$bin did not install; see above"
-      "$REPO/adapters/$h.sh" login || note "$bin login did not finish; run ./install.sh again to retry"
+      "$REPO/adapters/$h.sh" login || note "$bin login did not finish; run $INSTALL_RERUN again to retry"
     else
       "$REPO/adapters/$h.sh" login </dev/null || true    # says whether it is logged in, and how to
     fi
@@ -1017,7 +1028,7 @@ if [ "$SANDBOX" = 1 ] || ! core_now=$(cat -- "$CORE_PATTERN" 2>/dev/null) ||
    [ "${core_now:0:1}" = "|" ]; then
   :   # a sandbox touches no host, and one with no pattern to read (a Mac) has none to set
 elif ! have sudo || ! sudo -n true 2>/dev/null; then
-  note "core dumps: no passwordless sudo, so kernel.core_pattern is not set to discard them; run \`sudo -v\` and re-run ./install.sh"
+  note "core dumps: no passwordless sudo, so kernel.core_pattern is not set to discard them; run \`sudo -v\` and re-run $INSTALL_RERUN"
 elif sysctl_set "$CORE_PATTERN" kernel.core_pattern '|/bin/false' no-core-dumps \
        "a crashed program leaves no core dump file"; then
   echo "core dumps: a crashed program leaves none, now and on every boot"
@@ -1058,7 +1069,7 @@ else
   if [ "$zswap_live" = 1 ] && [ "$(cat -- "$ZSWAP_TMPFILES" 2>/dev/null)"$'\n' = "$zswap_entry" ]; then
     :
   elif ! have sudo || ! sudo -n true 2>/dev/null; then
-    note "zswap: no passwordless sudo, so swap is not compressed in RAM; run \`sudo -v\` and re-run ./install.sh"
+    note "zswap: no passwordless sudo, so swap is not compressed in RAM; run \`sudo -v\` and re-run $INSTALL_RERUN"
   elif zswap_on; then
     echo "zswap: swapped pages are compressed in RAM with zstd first, now and on every boot"
   else
@@ -1107,7 +1118,7 @@ else
   if [ -e "$UNIT_LIMITS" ] && [ "$unit_ours" = 0 ]; then
     echo "user-unit: $UNIT_LIMITS is yours, not agentkit's; left byte-identical"
   elif ! have sudo || ! sudo -n true 2>/dev/null; then
-    echo "user-unit: no passwordless sudo, so $UNIT_LIMITS is not written; run \`sudo -v\` and re-run ./install.sh to add it"
+    echo "user-unit: no passwordless sudo, so $UNIT_LIMITS is not written; run \`sudo -v\` and re-run $INSTALL_RERUN to add it"
   else
   # Memory is a share above the slice's 70%, and tasks are a share of the kernel's
   # thread limit, so systemd follows this machine with no rewrite: 8% so the ceiling does not
@@ -1138,7 +1149,7 @@ EOF
       note "run \`sudo systemctl set-property --runtime user@$(id -u).service $unit_now\` to apply the ceiling"
     echo "user-unit: $UNIT_LIMITS caps user@$(id -u).service at $unit_tasks tasks and $unit_memory of memory; CPU yields to other work"
   else
-    note "user-unit: $UNIT_LIMITS could not be written; run \`sudo -v\` and re-run ./install.sh"
+    note "user-unit: $UNIT_LIMITS could not be written; run \`sudo -v\` and re-run $INSTALL_RERUN"
   fi
   fi
 fi
@@ -1172,7 +1183,7 @@ elif { sudo -n true && sudo -n mkdir -p -- "${LIMA_CLOCK%/*}" &&
      } 2>/dev/null; then
   echo "clock: NTP keeps the clock alone; Lima's guest agent may not set it"
 else
-  note "clock: Lima's guest agent may still set the clock; run \`sudo -v\` and re-run ./install.sh"
+  note "clock: Lima's guest agent may still set the clock; run \`sudo -v\` and re-run $INSTALL_RERUN"
 fi
 
 # --- (g3) the ceiling for everything the toolkit starts ---------------------
@@ -1482,7 +1493,7 @@ elif ! sudo -n true 2>/dev/null; then
   # a fresh server, which most needs the note, has none yet, so it hears what was not read;
   # only the ext family has the journal read here, and the kernel names all three ext2/ext3
   [ "$(stat -L -f -c %T -- "$AK" 2>/dev/null)" != ext2/ext3 ] ||
-    note "journal: no passwordless sudo, so the journal size of the filesystem holding $AK is not read; run \`sudo -v\` and re-run ./install.sh"
+    note "journal: no passwordless sudo, so the journal size of the filesystem holding $AK is not read; run \`sudo -v\` and re-run $INSTALL_RERUN"
 elif fs_dev=$(stat -L -c %d -- "$AK" 2>/dev/null) && whole "$fs_dev" &&
    # the device's major and minor, as glibc's major() and minor() split its number
    fs_major=$((fs_dev >> 8 & 0xfff | fs_dev >> 32 & 0xfffff000)) &&
@@ -1546,7 +1557,7 @@ for dirty in "dirty_expire_centisecs 1000 changed data is old enough to write ou
   fi
 done
 [ -z "$stays" ] ||
-  note "changed data: no passwordless sudo, so ${stays#, }; run \`sudo -v\` and re-run ./install.sh"
+  note "changed data: no passwordless sudo, so ${stays#, }; run \`sudo -v\` and re-run $INSTALL_RERUN"
 
 # --- every session has room for its inotify instances ------------------------
 # Each harness process holds an inotify instance or two, and the kernel allows one user 128
@@ -1560,7 +1571,7 @@ if [ "$SANDBOX" = 1 ] || ! inotify_now=$(cat -- "$INOTIFY_INSTANCES" 2>/dev/null
    [ "$inotify_now" -ge $inotify_floor ]; then
   :   # a sandbox touches no host, and one with no limit to read (a Mac) has none to set
 elif ! have sudo || ! sudo -n true 2>/dev/null; then
-  note "inotify: no passwordless sudo, so fs.inotify.max_user_instances stays $inotify_now; run \`sudo -v\` and re-run ./install.sh"
+  note "inotify: no passwordless sudo, so fs.inotify.max_user_instances stays $inotify_now; run \`sudo -v\` and re-run $INSTALL_RERUN"
 elif sysctl_set "$INOTIFY_INSTANCES" fs.inotify.max_user_instances $inotify_floor inotify \
        "every session has room for its inotify instances"; then
   echo "inotify: room for $inotify_floor instances per user, now and on every boot"
@@ -1572,18 +1583,10 @@ fi
 # A run with no terminal cannot finish a device-code login or ask for a secret, and a newcomer
 # who is told "installed" and nothing else has no way to know that.  So every install's summary
 # lists what is still missing and the one command that fixes each.
-shell_quote() {
-  local LC_ALL=C out="" word
-  for word in "$@"; do
-    case $word in *$'\n'*) printf -v word '%q' "$word" ;; ''|*[!A-Za-z0-9_@:,./-]*) word="'${word//\'/\'\\\'\'}'" ;; esac
-    out+="${out:+ }$word"
-  done
-  printf '%s' "$out"
-}
 pending=""
 add_pending() { pending="$pending  $1"$'\n'; }
 [ -z "${CLIENT_PRUNE_PENDING:-}" ] || add_pending "$CLIENT_PRUNE_PENDING"
-[ "${CRON_DOWN:-0}" = 0 ] || add_pending "cron -- start it with \`sudo service cron start\`, have it start with this machine, then run: $(shell_quote "${INSTALL_ARGV[@]}")"
+[ "${CRON_DOWN:-0}" = 0 ] || add_pending "cron -- start it with \`sudo service cron start\`, have it start with this machine, then run: $INSTALL_RERUN"
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   # One model program is enough (step 3), so the ones not chosen are not named: only a
   # machine with none at all is told, once, how to get one.
@@ -1600,7 +1603,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     fi
   done
   [ -n "$found" ] ||
-    add_pending "no model program is installed -- re-run ./install.sh in a terminal; it asks which to install"
+    add_pending "no model program is installed -- re-run $INSTALL_RERUN in a terminal; it asks which to install"
   if have gh && ! gh auth status >/dev/null 2>&1; then
     add_pending "gh login -- \`$GH_LOGIN\`, so runs can push, open and merge PRs"
   fi
@@ -1629,10 +1632,10 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ] && program claude; then
   fi
 fi
 if [ "$ROLE" = server ] && [ ! -s "$AK/secrets/discord_webhook" ]; then
-  add_pending "discord webhook -- re-run ./install.sh from a terminal, or write the URL to $AK/secrets/discord_webhook"
+  add_pending "discord webhook -- re-run $INSTALL_RERUN from a terminal, or write the URL to $AK/secrets/discord_webhook"
 fi
 if [ "$ROLE" = server ] && [ ! -s "$AK/secrets/discord_user_id" ]; then
-  add_pending "discord user id -- re-run ./install.sh from a terminal, or write it to $AK/secrets/discord_user_id"
+  add_pending "discord user id -- re-run $INSTALL_RERUN from a terminal, or write it to $AK/secrets/discord_user_id"
 fi
 # Derive the closing mode here too: this section can run after a resumed partial install.
 MODE=server
@@ -1668,14 +1671,11 @@ if [ -f "$REPO/tools/machine.sh" ] && { [ "${MACHINE:-0}" = 1 ] ||
       install_line=$(awk 'index($0, "git clone") && index($0, "install.sh") { n++; line = $0 }
         END { if (n == 1) print line }' "$REPO/README.md" 2>/dev/null || true)
       if [ -n "$install_line" ]; then
-        install_self="$REPO/${BASH_SOURCE[0]##*/}"
-        if [ -x "$install_self" ]; then install_cmd=$(shell_quote "$install_self")
-        else install_cmd=$(shell_quote bash "$install_self"); fi
         printf '%s\n' \
           "For a machine that stays on (a rented VM, a PC, a Mac mini), paste there:" \
           "  $install_line" \
           "then here, with what you type after ssh to reach that machine in place of NAME:" \
-          "  $install_cmd --client NAME"
+          "  $INSTALL_SELF_CMD --client NAME"
       fi ;;
   esac
 fi

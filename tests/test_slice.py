@@ -573,6 +573,7 @@ class Installer(Slice):
         body = source[source.index(self.SECTION):source.index(self.NEXT)]
         prelude = ('set -euo pipefail\numask 077\n'   # as install.sh's step (1) leaves it
                    f'HOME={shlex.quote(str(home))}\nREPO={shlex.quote(str(REPO))}\n'
+                   f'INSTALL_RERUN={shlex.quote(str(REPO / "install.sh"))}\n'
                    'ROLE=server\nSANDBOX=0\n'
                    'have() { command -v "$1" >/dev/null 2>&1; }\n'
                    'note() { echo "note: $*" >&2; }\n')
