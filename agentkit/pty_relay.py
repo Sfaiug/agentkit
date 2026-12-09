@@ -131,41 +131,44 @@ class Relay:
         return bool(self.esc and self.esc.cancelled)
 
     @staticmethod
-    def read_ready(fd, wait=0):
-        """Every byte `fd` has ready, after up to `wait` seconds for the first, and whether it
-        ended (EOF or EIO)."""
-        out = bytearray()
+    def reads(fd, wait=0):
+        """Each read of what `fd` has ready, after up to `wait` seconds for the first; an empty
+        one ends them when `fd` ended (EOF or EIO)."""
         while select.select([fd], [], [], wait)[0]:
             wait = 0
             try:
                 data = os.read(fd, BUFFER_LIMIT)
             except BlockingIOError:
-                break
+                return
             except OSError as exc:
                 if exc.errno != errno.EIO:
                     raise
                 data = b''
+            yield data
             if not data:
-                return bytes(out), True
-            out.extend(data)
-        return bytes(out), False
+                return
+
+    @classmethod
+    def read_ready(cls, fd):
+        """Every byte `fd` has ready now, and whether it ended (EOF or EIO)."""
+        reads = list(cls.reads(fd))
+        return b''.join(reads), b'' in reads
 
     def cancel_tail(self):
-        """After an Esc cancel, the input that followed it. Only part of a sequence a double
-        Esc's second Esc began waits, until the detector's deadline, and a wait that brings
-        nothing ends it: input after that stays queued for the next reader."""
+        """After an Esc cancel, the input that followed it. Each read is fed when it was made, so
+        only bytes read by the deadline complete a sequence a double Esc's second Esc began.
+        Only such a begun sequence waits, and a wait that brings nothing ends it."""
         if not self.cancelled:
             return b''
-        now, wait = time.monotonic(), 0
+        wait = 0
         while self.input_open:
-            data, eof = self.read_ready(self.stdin, wait)
-            self.input_open = not eof
-            # A wait ends by the deadline, so what it brings came in time, however long it drains.
-            self.esc.feed(data, now)
+            data = b''
+            for data in self.reads(self.stdin, wait):
+                self.input_open = bool(data)
+                self.esc.feed(data, time.monotonic())
             if wait and not data or not (self.esc._double and self.esc.after):
                 break
-            now = time.monotonic()
-            wait = self.esc.deadline - now
+            wait = self.esc.deadline - time.monotonic()
             if wait <= 0:
                 break
         return self.esc.reconstruct_tail(finalize=True)
