@@ -166,11 +166,13 @@ def _redress(name):
     Under the seat's lock -- held on inside `held` -- so no rename retires the seat between
     finding it and dressing its bar, which would write a seat file back under the old name.
     A bar that cannot be dressed never fails the plan written."""
-    from . import notify, orch, watch
     try:
+        from . import notify, orch, watch
         with notify.session_lock(name) as current:
-            seat = orch.find(current)
-            if seat and orch.on_own_server(seat) and not any(seat.get(k) for k in orch.CLOSED):
+            seat = orch.find(current) or {}
+            # the locked seat alone: `find` falls back to the name's slug, another seat's lock
+            if (config.normalize_session(seat.get("name")) == current and orch.on_own_server(seat)
+                    and not any(seat.get(k) for k in orch.CLOSED)):
                 watch.announce_state(seat)
     except Exception:
         pass

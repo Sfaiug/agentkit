@@ -14,14 +14,15 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox
+import agentkit
 from agentkit import config, notify, orch, plan, watch
 
 LINES = ["- [ ] the parser works", "- [x] the lexer works"]
 
 
 class PlanRedressesBar(Sandbox):
-    def written(self, seats, inside_held=False, failing=False):
-        """The plan written for fix-api among `seats`: the seats whose bar was dressed, each
+    def written(self, seats, inside_held=False, failing=False, name="fix-api"):
+        """The plan written for `name` among `seats`: the seats whose bar was dressed, each
         with the plan it saw and whether a rename could have taken the seat's lock then."""
         dressed = []
 
@@ -41,11 +42,11 @@ class PlanRedressesBar(Sandbox):
         with patch.object(orch, "sessions", return_value=seats), \
                 patch.object(watch, "announce_state", side_effect=announce):
             if inside_held:
-                with plan.held("fix-api") as current:
+                with plan.held(name) as current:
                     plan.write(current, LINES)
             else:
-                plan.write("fix-api", LINES)
-        self.assertEqual(plan.lines("fix-api"), LINES)
+                plan.write(name, LINES)
+        self.assertEqual(plan.lines(name), LINES)
         return dressed
 
     def test_a_live_seat_is_dressed_under_its_lock_with_the_plan_written(self):
@@ -60,12 +61,21 @@ class PlanRedressesBar(Sandbox):
                      {"name": "other"}):
             with self.subTest(seat=seat):
                 self.assertEqual(self.written([seat]), [])
+        # a seat whose record keeps a spaced name reaches the slugged seat only by `find`'s
+        # fallback, whose lock it does not hold
+        config.session_path("fix api").write_text("{}\n")
+        self.assertEqual(self.written([{"name": "fix-api"}], name="fix api"), [])
 
     def test_a_bar_that_cannot_be_dressed_never_fails_the_write(self):
         self.assertEqual(len(self.written([{"name": "fix-api"}], failing=True)), 1)
         with patch.object(orch, "sessions", side_effect=config.Error("no tmux")):
             plan.write("fix-api", LINES[:1])
         self.assertEqual(plan.lines("fix-api"), LINES[:1])
+        # nor does a publisher that cannot load
+        with patch.dict(sys.modules, {"agentkit.watch": None}), patch.dict(vars(agentkit)):
+            del vars(agentkit)["watch"]
+            plan.write("fix-api", LINES)
+        self.assertEqual(plan.lines("fix-api"), LINES)
 
 
 if __name__ == "__main__":
