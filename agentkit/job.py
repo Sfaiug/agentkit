@@ -728,29 +728,25 @@ def job_wait_parked(job_dir, job, task, log, lock, run_state, where):
     return True
 
 
-def job_parked_pick(kept, state, providers):
+def job_parked_pick(kept, providers):
     """Whether the tick's pick (`watch.parked_pick`) resumes the kept run `kept` parked out of
     usage, its worktree there: True once the pair it answered is written on its record, False
-    where it answered none or raised, and None for any other run, or one no longer parked, which
-    the gate decides as ever.  `state` is the gate's read, `providers` its usage read."""
-    def parked(held):
-        wt = held.get("worktree")
-        return transitions.exhausted_wait(held) == "window" and wt and Path(wt).is_dir()
-
-    if not kept or not parked(state):
+    where it answered none or anything raised, and None for any other run, which the gate
+    decides as ever.  `providers` is the gate's usage read."""
+    if not kept:
         return None
     try:
-        cfg = config.load()
-        with record.record(config.RUNS / kept) as held:
-            if not parked(held):
+        with record.record(config.RUNS / kept) as state:
+            wt = state.get("worktree")
+            if transitions.exhausted_wait(state) != "window" or not wt or not Path(wt).is_dir():
                 return None
-            now = time.time()
+            cfg, now = config.load(), time.time()
             # a record holding no list reads [defaults]'s, as the tick does: never this
             # process's own seat's, the job's
-            picked = watch.parked_pick(cfg, providers, config.run_defaults(cfg)["workers"], held,
-                                       now)
+            picked = watch.parked_pick(cfg, providers, config.run_defaults(cfg)["workers"],
+                                       state, now)
             if picked:
-                watch.bind_parked(cfg, config.RUNS / kept, held, picked, now)
+                watch.bind_parked(cfg, config.RUNS / kept, state, picked, now)
     except (config.Error, turns.Exhausted, OSError, ValueError, KeyError, TypeError,
             AttributeError):
         return False
@@ -1476,8 +1472,7 @@ def run_job_loop(cfg, job_dir, job):
                 # automatically back from the fallback model".  A kept run on continue-with marks
                 # asks the tick's pick before this one, so it goes back once its main can run;
                 # any other only where this one finds no pair (below).
-                resumed = (job_parked_pick(kept, state, providers) if state.get("continued")
-                           else None)
+                resumed = job_parked_pick(kept, providers) if state.get("continued") else None
                 if resumed is None:
                     staffing.pick_models(cfg, providers, opts.get("--exec"), want_review,
                                          lambda _: None)
@@ -1486,7 +1481,7 @@ def run_job_loop(cfg, job_dir, job):
                 # a pair no budget can make is not waited for: the task's run refuses it at launch
                 waits = not (staffing.pair_refusal(cfg, providers, None, opts.get("--exec"),
                                                    want_review)
-                             or job_parked_pick(kept, state, providers))
+                             or job_parked_pick(kept, providers))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 waits = True
             except config.Error as exc:
