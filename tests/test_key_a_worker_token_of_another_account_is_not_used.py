@@ -147,9 +147,11 @@ class AWorkerTokenOfAnotherAccountIsNotUsed(unittest.TestCase):
     def test_a_sign_in_naming_no_organization_gets_its_token_unasked(self):
         self.api.answers = {}                    # were it asked, the token would be refused
         self.assertEqual(self.turn(), TOKEN)     # no .claude.json at all
-        # None: a sign-in that names none; a number or a string that is no UUID names none either
+        # None: a sign-in that names none; a number or a string that is no UUID names none
+        # either, nor a file of two documents, which Claude Code cannot read
         for text in ("{}", "not json", None, '{"oauthAccount":{"organizationUuid":1234}}',
-                     '{"oauthAccount":{"organizationUuid":"1234"}}'):
+                     '{"oauthAccount":{"organizationUuid":"1234"}}',
+                     json.dumps({"oauthAccount": {"organizationUuid": ACME}}) + "\n{}"):
             with self.subTest(text=text):
                 self.sign_in(None, text=text)
                 self.assertEqual(self.turn(), TOKEN)
