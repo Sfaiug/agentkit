@@ -85,7 +85,7 @@ class InstallFindsBinary(unittest.TestCase):
         # no real harness binary on this box can leak into a "not on PATH" assertion.
         self.tools = self.root / "tools"
         self.tools.mkdir()
-        for tool in ("bash", "head", "grep", "cat", "dirname"):
+        for tool in ("bash", "head", "grep", "cat", "dirname", "python3"):
             target = shutil.which(tool)
             self.assertIsNotNone(target, f"{tool} is required to drive the adapters")
             (self.tools / tool).symlink_to(target)
