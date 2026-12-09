@@ -6024,9 +6024,13 @@ def stop_nudge(session, harness, pane, notice, records, dry_run, log):
     # A reply of the owner's answers a question first, the tick's typed-answer pass being later.
     # Answering takes `state_lock` (`forget`), which `orch.rename` takes before the seat's lock,
     # so it runs before either is held.  The seat's lock goes before `announcing`, as `orch` takes
-    # both, and the typing below (`type_into`) holds it on under the name it is taken by.
+    # both, and the typing below (`type_into`) holds it on.
     notify.answer_written(config.resolve_session(session["name"]))
     with notify.session_lock(session["name"]) as name, announcing(name):
+        if name != session["name"]:
+            # renamed since its caller read it: the pane and screen it was handed may be
+            # another seat's by now, so the next look, under the new name, judges the stop
+            return
         return _stop_nudge(dict(session, name=name), harness, pane, notice, records, dry_run, log)
 
 

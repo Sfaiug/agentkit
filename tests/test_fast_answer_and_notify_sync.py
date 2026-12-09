@@ -143,10 +143,10 @@ class StopNudge(Sandbox):
         self.assertEqual(self.nudge(False), [("answered", SEAT), ("announcing", SEAT),
                                              ("look", SEAT)])
 
-    def test_a_seat_renamed_meanwhile_is_looked_at_under_its_new_name(self):
+    def test_a_seat_renamed_meanwhile_is_left_to_a_look_under_its_new_name(self):
+        # its pane and screen were read under the retired name, and may be another seat's
         self.assertEqual(self.nudge(False, renamed=True), [("answered", SEAT),
-                                                           ("announcing", "fix-db"),
-                                                           ("look", "fix-db")])
+                                                           ("announcing", "fix-db")])
 
     def test_a_dry_run_only_looks(self):
         self.assertEqual(self.nudge(True), [("look", SEAT)])
