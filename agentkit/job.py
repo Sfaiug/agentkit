@@ -735,22 +735,24 @@ def job_parked_pick(kept, state, providers):
     where it answered none or anything raised, and None for any other kept run, which the gate
     decides as ever.  `state` is the gate's read of it, `providers` its usage read."""
     try:
-        if kept and transitions.exhausted_wait(state) != "window":
-            return None     # the gate's read first: a stop holds its run's lock as it cleans up
-        cfg, now = config.load(), time.time()
-        # a record holding no list reads [defaults]'s, as the tick does: never this process's
-        # own seat's, the job's
-        workers = config.run_defaults(cfg)["workers"]
         if not kept:
             # The owner, 1 Dec 2026: "I want the following main models, but if out of usage,
             # then continue with the following model/s".  The task is let through: its run
             # parks at its own pick, and this gate resumes it on the pair answered here.
-            return bool(watch.parked_pick(cfg, providers, workers, state, now))
+            cfg = config.load()
+            return bool(watch.parked_pick(cfg, providers, config.run_defaults(cfg)["workers"],
+                                          state, time.time()))
+        if transitions.exhausted_wait(state) != "window":
+            return None     # the gate's read first: a stop holds its run's lock as it cleans up
         with record.record(config.RUNS / kept) as state:
             wt = state.get("worktree")
             if transitions.exhausted_wait(state) != "window" or not wt or not Path(wt).is_dir():
                 return None
-            picked = watch.parked_pick(cfg, providers, workers, state, now)
+            cfg, now = config.load(), time.time()
+            # a record holding no list reads [defaults]'s, as the tick does: never this
+            # process's own seat's, the job's
+            picked = watch.parked_pick(cfg, providers, config.run_defaults(cfg)["workers"],
+                                       state, now)
             if picked:
                 watch.bind_parked(cfg, config.RUNS / kept, state, picked, now)
     except (config.Error, turns.Exhausted, OSError, ValueError, KeyError, TypeError,
