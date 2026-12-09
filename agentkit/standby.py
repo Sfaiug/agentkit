@@ -402,15 +402,31 @@ def _copy(alias, home, copied):
     # replays over it when `_page` or a takeover opens it, corrupting the database.  `--ignore-times`
     # holds metadata-only changes (such as mode) there too rather than applying them in place; the
     # drawn bare name avoids colliding with anything here, and rsync makes it beside each file.
-    held = f".standby-{secrets.token_hex(16)}"
+    # A transfer rsync ends itself with an error (such as exit 23 when the home cannot open one of
+    # the two) still puts in place each file it received, leaving the pair mismatched on every later
+    # pass while the fault lasts.  `--backup` with a second drawn bare `--backup-dir` has rsync move
+    # aside whatever it replaces or deletes, so a failed transfer puts each kept file back and
+    # removes one that was absent before.  The owner, 9 Dec 2026, asked whether to close this and
+    # told that a fault stopping one of the two history files stops it at every pass: "Build it".
+    held, aside = (f".standby-{secrets.token_hex(16)}" for _ in range(2))
+    absent = {name for name in pair if not os.path.lexists(config.HOME / name)}
     try:
-        return _rsync([*base, "--delay-updates", "--delete-after", "--ignore-times",
-                       f"--partial-dir={held}", *rules, *(f"--filter=+ /{name}" for name in pair),
-                       "--filter=- /*",
-                       "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
-                       f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)
+        why = _rsync([*base, "--delay-updates", "--delete-after", "--ignore-times",
+                      "--backup", f"--backup-dir={aside}", f"--partial-dir={held}", *rules,
+                      *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
+                      "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
+                      f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)
+        if why:
+            for name in pair:
+                with contextlib.suppress(OSError):
+                    if name in absent:
+                        (config.HOME / name).unlink(missing_ok=True)
+                    else:
+                        os.replace(config.HOME / aside / name, config.HOME / name)
+        return why
     finally:
         shutil.rmtree(config.HOME / held, ignore_errors=True)
+        shutil.rmtree(config.HOME / aside, ignore_errors=True)
 
 
 def _fits(words, grammar):
