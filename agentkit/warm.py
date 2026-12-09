@@ -394,7 +394,7 @@ def serve(lock):
     # made after the looker's and reader's forks, so neither holds them: a menu's fork hands this
     # server each subscriber it lets in (`_menu`)
     sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-    subscribers = []                   # their descriptors, oldest first
+    subscribers = []                   # oldest first
     watched = selectors.DefaultSelector()   # no FD_SETSIZE cap on its descriptors, as select has
     for each in (listener, reads, sub_rx):
         watched.register(each, selectors.EVENT_READ)
@@ -402,7 +402,7 @@ def serve(lock):
     def drop(subscriber):
         subscribers.remove(subscriber)
         watched.unregister(subscriber)
-        os.close(subscriber)
+        subscriber.close()
 
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each menu's fork reaped as it ends
     latest, heard, moved = None, b"", False
@@ -427,33 +427,38 @@ def serve(lock):
                 latest, heard = heard[4:end], heard[end:]
                 for subscriber in subscribers[:]:
                     try:
-                        os.write(subscriber, b".")
+                        subscriber.send(b".")
                     except BlockingIOError:
                         pass           # a wake it has yet to read says as much
                     except OSError:
                         drop(subscriber)
         if sub_rx in ready:
             for fd in socket.recv_fds(sub_rx, 1, 1)[1]:
-                try:            # whatever the descriptor is: one that fails here evicts nobody
-                    os.set_blocking(fd, False)
-                    os.write(fd, b"S")
-                    watched.register(fd, selectors.EVENT_READ)
+                try:
+                    subscriber = socket.socket(fileno=fd)   # refuses, unwritten, what is no socket
                 except OSError:
                     os.close(fd)
                     continue
+                try:
+                    subscriber.setblocking(False)
+                    subscriber.send(b"S")   # first: one that cannot hear it evicts nobody
+                except OSError:
+                    subscriber.close()
+                    continue
                 if len(subscribers) >= MAX_SUBSCRIBERS:
                     drop(subscribers[0])
-                subscribers.append(fd)
+                subscribers.append(subscriber)
+                watched.register(subscriber, selectors.EVENT_READ)
         if listener in ready:
             try:
                 conn, _ = listener.accept()
             except OSError:
                 continue
             if os.fork() == 0:
-                listener.close()
-                sub_rx.close()
-                for fd in (lock, reads, *subscribers):
-                    os.close(fd)       # each subscriber the server's alone to let go
+                for each in (listener, sub_rx, *subscribers):
+                    each.close()       # each subscriber the server's alone to let go
+                os.close(lock)
+                os.close(reads)
                 _menu(conn, latest, names, own, sub_tx)
             conn.close()
     try:
@@ -463,7 +468,7 @@ def serve(lock):
         pass
     listener.close()
     for subscriber in subscribers:
-        os.close(subscriber)           # each screen hears at once that no wake will come
+        subscriber.close()             # each screen hears at once that no wake will come
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # the reader waited on: gone before the lock
     try:
         os.kill(reader, signal.SIGTERM)

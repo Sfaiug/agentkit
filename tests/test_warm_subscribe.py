@@ -4,7 +4,7 @@ user, this checkout's compared environment and its own code (`menu.CODE`) subscr
 gone is let go; past MAX_SUBSCRIBERS the oldest goes, and only for one that heard its b"S".  Each
 server here reads again every POLL and shares with the test the channel its menus' forks hand it
 subscribers on (`_menu`), so the test hands it what no client could on cue: an end already
-closed, one that cannot take a byte more, or no socket at all.
+closed, one that cannot take a byte more, or no socket at all: a pipe or a file, never written.
 """
 
 import errno
@@ -14,6 +14,7 @@ from pathlib import Path
 import select
 import socket
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 import unittest
@@ -193,14 +194,21 @@ class Subscribe(Sandbox):
             except BlockingIOError:
                 pass
         reader, writer = os.pipe()
-        self.addCleanup(os.close, writer)
-        for candidate in (closed.detach(), reader, full.detach()):
+        self.addCleanup(os.close, reader)
+        os.set_blocking(reader, False)
+        file = tempfile.TemporaryFile(buffering=0)
+        self.addCleanup(file.close)
+        file.write(b"fix-api")
+        file.seek(0)
+        for candidate in (closed.detach(), writer, os.dup(file.fileno()), full.detach()):
             socket.send_fds(tx, [b"S"], [candidate])
             os.close(candidate)
         hung_up = select.poll()     # read nothing: a byte read would let the full one hear
         hung_up.register(filled, select.POLLHUP)
         self.assertTrue(hung_up.poll(30_000))   # it let the full one go, and those before
         filled.close()
+        self.assertEqual(os.read(reader, 1), b"")       # the pipe let go, never written
+        self.assertEqual(os.pread(file.fileno(), 64, 0), b"fix-api")
         self.assertFalse(self.gone(first))
         self.assertFalse(self.gone(second))
         third = self.admit(tx)
