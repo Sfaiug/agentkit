@@ -50,7 +50,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         term.keys("c")
         term.wait("Your runs")
         term.keys(*["Down"] * 20, "Enter")
-        shown = lines(term.wait(lambda s: "p models" in s and "REVIEWER" in s))
+        shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
         self.assertTrue(shown[0].startswith(
             HEAD if size[0] >= 100 else "agentkit · your runs · new seats"), shown[0])
         self.assertEqual(last_line(shown), KEYS)

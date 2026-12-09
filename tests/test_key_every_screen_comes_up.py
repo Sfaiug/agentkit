@@ -1,18 +1,13 @@
-"""Every page comes up as a page `c` opens does (motion.Clock.rise): the company list, its
-`add a company`, `why`, the list a harness adds a model from, a card, a new seat's row, its caret,
-and the line under it, a working seat's plan line beside them, are each written, as they open,
-a frame whose text is part way from the background, or the highlight it is on, to its colour
-before the one at rest; a key that changes nothing read half way is answered at rest, and one
-read at rest, a resize or a way back from the screen it opened draws it only at rest: the
-resize whichever of the program's threads the system hands its SIGWINCH to.  A mark
-turned on or off on the company list, once its cell's blink is past
-(tests/test_key_models_company_list.py), is written half way before it
-is on or off: a dim `■` in the open one's ink, the owner's font rule's for the task's `▣`
-(tests/test_key_motion_every_font_carries.py).  The owner (10 Nov 2026): "make it animation
-consistent. [...] We want ak to feel like one app."
+"""Every page comes up as a page `c` opens does (motion.Clock.rise): `Your runs`, `why`, the
+list a harness adds a model from, a card, a new seat's row, its caret, and the line under it, a
+working seat's plan line beside them, are each written, as they open, a frame whose text is part
+way from the background, or the highlight it is on, to its colour before the one at rest; a key
+that changes nothing read half way is answered at rest, and one read at rest or a resize draws it
+only at rest: the resize whichever of the program's threads the system hands its SIGWINCH to.
+The owner (10 Nov 2026): "make it animation consistent. [...] We want ak to feel like one app."
 
 Black-box: `AK_BIN`'s menu in a person's terminal (tests/fixtures/akterm.py) in every colour,
-over tests/test_key_models_company_list.py's boards and harnesses and the OpenCode of
+over tests/test_key_models_on.py's boards and harnesses and the OpenCode of
 tests/test_key_lists_name_what_enter_does.py; its clock injected as in
 tests/test_key_c_pages_come_up.py, each update's colours read from tmux's `pipe-pane`.  Fails
 against `/bin/false`.
@@ -34,8 +29,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
 from test_key_lists_name_what_enter_does import OPENCODE
 from fixtures.akboards import ENV
-from test_key_models_company_list import boards
-from test_key_models_on import MODELS
+from test_key_models_on import MODELS, boards
 
 HALF = 0.075    # seconds: half the 0.15 a screen takes to come up (motion.FADE)
 HOLD, RELEASE = "\x1b[?2026h", "\x1b[?2026l"    # a synchronized update's start and end
@@ -121,19 +115,6 @@ class Screens(unittest.TestCase):
             time.sleep(0.05)
         return found
 
-    def blinked(self, accent, *keys):
-        """`keys` pressed, the clock standing till what the last changed blinks on `accent`, then
-        past the blink (motion.FADE), so the press is read before it moves: where the pane was
-        written from before them."""
-        since, lit = self.raw.stat().st_size, "48;2;{};{};{}".format(*accent).encode()
-        self.term.keys(*keys)
-        deadline = time.monotonic() + 30
-        while lit not in self.raw.read_bytes()[since:]:
-            assert time.monotonic() < deadline, f"{keys} never blinked"
-            time.sleep(0.05)
-        self.at(self.now + 1)
-        return since
-
     def comes_up(self, keys, text, still="x", lit=False):
         """`keys` pressed, the clock standing: `text` written in the background first, or the
         highlight's where it is `lit` on it, half way through the motion part way to its colour,
@@ -182,25 +163,12 @@ class Screens(unittest.TestCase):
 
 
 class EveryScreenComesUp(Screens):
-    def test_the_company_list_and_your_runs_come_up_and_the_lists_marks_move_as_cs(self):
+    def test_your_runs_comes_up(self):
         self.term.keys("c")
         self.term.wait("Your runs")
         self.term.keys(*["Down"] * 20)
         self.term.wait("› Your runs")
-        runs = self.comes_up(["Enter"], "Your team now")
-        listed = self.comes_up(["p"], "Crux 2")     # the accent its cells blink on
-        since = self.blinked(listed, "Right", "Space")          # Acme Max 5 off
-        self.at(self.now + 10)
-        empty = self.inks("□", since)[-1]
-        for mark, ink in (("■", listed), ("□", empty)):       # on, and off again
-            since = self.blinked(listed, "Space")
-            # half way while the clock stands: the full shape in the open one's ink
-            self.inks("■", since, lambda found: found[-1] == empty)
-            self.at(self.now + 10)
-            self.inks(mark, since, lambda found: found[-1] == ink)
-        self.comes_up(["a"], "1 model")
-        self.as_it_is(["Escape"], "Crux 2", listed)
-        self.as_it_is(["Escape"], "Your team now", runs)
+        self.comes_up(["Enter"], "Your team now")
 
     def test_the_list_a_harness_adds_a_model_from_comes_up(self):
         self.term.keys("c")

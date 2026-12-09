@@ -753,8 +753,7 @@ def toggle(mark, width, kind=None, lit=False):
     `■` and `□` where any may be on -- in its column `width` cells wide, the one way a screen
     draws one and its frames move it (motion.toggled): ` ■ ` from the column's middle in `kind`,
     the accent where it is on and dim where it is off, and where the keys are, `lit`, its whole
-    column lit (`selected`), set or not, bracketed `[■]` where there is no colour to light it; a
-    cell's words, `■ Acme 5` on the company list, are drawn as one."""
+    column lit (`selected`), set or not, bracketed `[■]` where there is no colour to light it."""
     size = cells(mark) + 2
     shown, lead = f" {mark} ", (width - size) // 2
     if lit and not colour_depth():

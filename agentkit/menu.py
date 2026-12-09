@@ -3801,8 +3801,7 @@ def your_runs_screen(cfg, session, selected, held):
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
     pointer onto one, the pointer off them putting it out; the page follows it no
     further than it must (matrix_page), but to the team line on the first row and the note on
-    the last, at any size, and one too short for any of their lines keeps its header, as `p`'s
-    note keeps its start; where the first row and the team line, or the last row and the note,
+    the last, at any size; where the first row and the team line, or the last row and the note,
     pass the page, ↑ on the first turns up to the first line and ↓ on the last on to the note's
     last line, the highlight out, the other key turning back before the highlight moves again,
     and keys that change the row doing nothing while turned off it.  Space, or a click on its
@@ -3811,8 +3810,8 @@ def your_runs_screen(cfg, session, selected, held):
     team so marked, the history read once, its first line naming them `Marked together` while
     they are not those it opened with, and the highlight stays on its row, kept though no task
     or use holds it, as the team now's rows are.  Nothing is written: Esc forgets the page's
-    marks.  Enter, and a click on a row anywhere but its mark (terminal.HOVER), do nothing; `p`
-    opens the company list; Esc goes back.
+    marks.  Enter, and a click on a row anywhere but its mark (terminal.HOVER), do nothing;
+    Esc goes back.
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
     global _held
@@ -3827,7 +3826,7 @@ def _your_runs(cfg, session, selected, held):
     """your_runs_screen's page over `cfg`, read until Esc."""
     from . import own     # here, not at the top: own imports menu
     marks_read(cfg, session, selected)      # as `c` reads them before a draw: one saved since in
-    title, note, clock = f"config · your runs · {session or NEW_SEATS}", "", motion.Clock(page=True)
+    title, clock = f"config · your runs · {session or NEW_SEATS}", motion.Clock(page=True)
     # back=False: a read left running would go on reading cfg while c changes it
     runs, _, paid, own_crews = waited(lambda: matrix.counted(cfg, with_own=True), title,
                                       doing=RUNS_DID, back=False)
@@ -3857,16 +3856,16 @@ def _your_runs(cfg, session, selected, held):
     # One page: no row opens a page of its own, as marking a model in another role shows every
     # row under it.  The owner, 8 Dec 2026: "not a big fan of this view I have to say. and I also
     # dont really like that the page is able to go multiple layers deep."
-    keys = terminal.keys("p models", "esc back", space="mark", enter=None, move=("move",))
+    # 9 Dec 2026: Your runs is read-only; c -> Models is the single place turning models on/off, so p models was removed.
+    keys = terminal.keys("esc back", space="mark", enter=None, move=("move",))
     here, top, past = rows[0], 0, 0
     while True:
         was = bool(past)
         lines, places = page(mine, None if terminal.away() or was else here)
-        said, room = note_lines(note), max(0, page_room((), keys))
-        fits = max(0, room - len(said))
+        fits = max(0, page_room((), keys))
         # a row both first and last shows the team line, as the page opens
         want = 0 if here == rows[0] else len(lines) if here == rows[-1] else top
-        base = matrix_page(lines, places, here, want, said, keys)[0]
+        base = matrix_page(lines, places, here, want, (), keys)[0]
         # the pages ↑ on the first row and ↓ on the last turn to: first line and note's last
         start = 0 if here == rows[0] else base
         end = max(base, len(lines) - fits) if here == rows[-1] else base
@@ -3874,9 +3873,8 @@ def _your_runs(cfg, session, selected, held):
         top = base + past
         if bool(past) != was and not terminal.away():
             lines, places = page(mine, None if past else here)
-        body = [*lines[top:top + fits], *said] if len(said) <= room else said[1:1 + room]
         placed = page_places(places, top, fits)
-        spots = terminal.frame(title, body, keys, places=placed,
+        spots = terminal.frame(title, lines[top:top + fits], keys, places=placed,
                                drawn=lambda: clock.drawn((), None))
         key = terminal.read_key() if clock.wait() is None else moving(clock, timeout=TICK)
         if key is None:
@@ -3898,228 +3896,18 @@ def _your_runs(cfg, session, selected, held):
             continue
         if act in ("esc", "eof", "back"):
             return
-        if act == "p":
-            clock.forget()
-            note = company_list(cfg, title)
-            continue
         clock.settle()
-        if not act or step:
-            note = ""
-            continue
         # any other key, Enter too, leaves the page as it was; Space acts only on a highlighted
         # row whose first line (mark and name) was in the last frame's body
         if act != "space" or past or not any(row == here and line == 0
                                              for row, _, line in placed.values()):
             continue
-        note = ""
         role, row = here[0], mine[here[0]][here[1]]
         after = own.flip(marked, role, row)
         if after != marked:
             blink(held_cells(places, here))
             marked = after
             mine = team()
-
-
-ADD_COMPANY = ("row", "add")      # the company list's `+ add a company`, which a click opens
-UNKNOWN = "unknown"     # the name the company lists give a maker the boards leave unnamed
-
-
-def companies_listed(cfg):
-    """Each company with a listed model (matrix.listed), strongest first as the lineup orders
-    them, its listed models in that order, {maker: {slug: name}}; and your companies
-    (matrix.companies) in their order (matrix.company_order)."""
-    lineup, found = matrix.listed()
-    makers, had = {}, matrix.companies(cfg, lineup)
-    for row in lineup:
-        if row["release"] in found:
-            makers.setdefault(row["maker"], {})[row["release"]] = row["name"]
-    return makers, [maker for maker in matrix.company_order(cfg, lineup) if maker in had]
-
-
-def models_listed(cfg, yours, off):
-    """`yours` saved as `companies` and the slugs `off` as `models_off` at once (_saved), so a
-    first change writes the companies the config had.  What to say, or ""."""
-    before = copy.deepcopy(cfg)
-    cfg.update(companies=yours, models_off=sorted(off))
-    if not off:
-        del cfg["models_off"]
-    return _saved(cfg, cfg, before)
-
-
-def companies_body(makers, yours, off, at=None, column=0, moves=None):
-    """The company list's lines and {line: (row, cells)}: each of `yours` with a listed model a
-    line, its name, then each of those models (`makers`), `■` on in the accent, or `□` and dim
-    where `off` holds it; where the width runs out they go on under the column where they
-    began, and all under the name where one would not fit whole beside the names.  The keys'
-    cell, `column` of the row `at` (its name 0), is lit (terminal.toggle).  Last, `+ add a
-    company`; each mark and its move (motion.toggled) goes on `moves`."""
-    room, (on, out) = terminal.layout_width(), "■□" if terminal.utf8() else "#-"
-    # the last column a cell reaches: its space after may go past the row, but not the `]` a
-    # cell lit without colour ends in (terminal.toggle)
-    edge = room + bool(terminal.colour_depth())
-    shown = [maker for maker in yours if maker in makers]
-    label = min(max((terminal.cells(maker or UNKNOWN) for maker in shown), default=0), edge - 3)
-    lines, places = [], {}
-    for maker in shown:
-        row, parts = ("company", maker), [[" ", []]]
-        widest = max((terminal.cells(terminal.plain(name)) for name in makers[maker].values()),
-                     default=0)
-        # the models' first column: after a space, the name's cell and one, or under the name
-        beside = label + 4 + widest + 3 <= edge
-        start = label + 4 if beside else 2
-        texts = [(terminal.cut(maker or UNKNOWN, label), None),
-                 *((f"{out if slug in off else on} {terminal.cut(name, edge - start - 3)}",
-                    "dim" if slug in off else "accent") for slug, name in makers[maker].items())]
-        for number, (text, kind) in enumerate(texts):
-            first, width = terminal.cells(parts[-1][0]) + 1, terminal.cells(text) + 2
-            if number and (first + width - 1 > edge or number == 1 and not beside):
-                parts.append([" " * (start - 1), []])
-                first = start
-            parts[-1][0] += terminal.toggle(text, width, kind, row == at and number == column)
-            parts[-1][0] += " " * (0 if number else label - terminal.cells(text))
-            if number and moves is not None:      # its mark leads its text
-                moves.append((len(lines) + len(parts) - 1, ("mark", maker, number), text[0],
-                              motion.toggled(text[0], 3, kind, row == at, first)))
-            parts[-1][1].append((first, first + width - 1, number))
-        for number, (line, cells) in enumerate(parts):
-            # the spaces after the last cell past the room go (above), styled as they are: from
-            # its cell too, so it is clicked and blinks (held_cells) where it is drawn
-            line = line.rstrip()
-            for _ in range(terminal.cells(line) - room):
-                line = re.sub(r" ((?:\x1b\[[\d;]*m)*)$", r"\1", line)
-            places[len(lines)] = (row, [(first, min(last, terminal.cells(line)), number)
-                                        for first, last, number in cells])
-            lines.append(terminal.highlight(line, not number, band=False) if row == at else line)
-    places[len(lines)] = (ADD_COMPANY, [])
-    lines.append(terminal.highlight("  + add a company") if at == ADD_COMPANY
-                 else "  + add a company")
-    return lines, places
-
-
-@terminal.clicks_its_own
-def company_list(cfg, title):
-    """`p` on `your runs`, `<title> · models`: your companies (companies_body) over how
-    many models are on (matrix.compared), from how many companies, and how many more have
-    benchmark scores, until Esc, reading the boards as it opens (matrix.refresh).
-    ↑/↓ move between companies, ←/→ between a company's name and
-    its models; Space or a click marks the model pointed at on or off, and on a name all its
-    models on, or off where all are on, each change saved at once (models_listed), the cell
-    pressed blinking where that said nothing (`blink`).  `a`, or
-    ⏎ or a click on `+ add a company`, adds one all on (company_add).  Esc drops each company
-    left with none on from `companies`, and all its releases from `models_off`.  What to say,
-    or "".  It comes up as a page does, its marks moving as `c`'s do (motion.Clock), and the
-    company an add saved, arriving alone, comes up where it lands, by itself; the rest, and the
-    list back from the add page otherwise, drawn as it is."""
-    title, here, column, top, note, acted = f"{title} · models", None, 0, 0, "", False
-    fetch, clock, left = Fetch(lambda: matrix.refresh(cfg)), motion.Clock(page=True), None
-    fetch.join(motion.FRAME)
-    while True:
-        if fetch is not None and not fetch.is_alive():
-            # untouched, the list starts on its first company, as it opens where they were held;
-            # a board that failed says nothing, as its lines would push the header off a short page
-            here, fetch = (here if acted else None), None
-        (makers, yours), room = companies_listed(cfg), terminal.layout_width()
-        off, now = set(cfg.get("models_off") or ()), matrix.compared(cfg)
-        rows = [*(("company", maker) for maker in yours if maker in makers), ADD_COMPANY]
-        # back from an add that held, the company saved, which the add left the highlight on,
-        # comes up by itself where it arrives alone; with any other change since the list was
-        # left, a lineup landing meanwhile, the list lands at once (`alone`)
-        if left and alone(left, rows) == here:
-            clock.touch(("came", here))
-        left = None
-        here = here if here in rows else rows[0]
-        column = min(column, 0 if here == ADD_COMPANY else len(makers[here[1]]))
-        giving = sum(bool(now & models.keys()) for models in makers.values())
-        more = len(makers.keys() - set(yours))
-        said = [f"{len(now)} model{'s' * (len(now) != 1)} on, from {giving} "
-                f"{'company' if giving == 1 else 'companies'}",
-                f"{more} more {'company has' if more == 1 else 'companies have'} "
-                "benchmark scores"]
-        moves, adding = [], here == ADD_COMPANY     # it opens a page: Enter's, not Space's
-        body, places = companies_body(makers, yours, off, None if terminal.away() else here,
-                                      column, moves)
-        moves += [(line, ("came", row), None, motion.fading(body[line]))
-                  for line, (row, _) in places.items()]
-        act, here, clicked, top = matrix_key(
-            title, body, places, rows, here, top, note, terminal.keys(
-                "a add a company", "esc back", space=None if adding else "mark",
-                enter="add" if adding else None),
-            marks=1 + max(map(len, makers.values()), default=0), keyed=column,
-            clock=clock, moves=moves,
-            began=fetch and fetch.began, going=fetch and fetch.is_alive,
-            over=[*("  " + part for part in terminal.wrap(
-                "ak compares only the models that are on. Space marks one on or off, or, on a "
-                "company's name, all of them. A company with none on leaves the list.",
-                room - 2)), ""],
-            under=["", *("  " + terminal.styled(part, "dim")
-                         for part in packed(said, " · ", room - 2))])
-        column = column if clicked is None else clicked
-        if act is None:
-            continue                  # a resize or the pointer: drawn again
-        acted = True
-        note, models = "", [] if here == ADD_COMPANY else list(makers[here[1]])
-        if act == "back":
-            # by the lineup's rows, so releases without a score go too, and a company it lacks stays
-            lineup, found = matrix.listed()
-            had = matrix.companies(cfg, lineup)
-            on = {r["maker"] for r in lineup if r["release"] in found and r["release"] not in off}
-            # a company left with none on goes as its list closes, unfaded: nothing is on screen
-            # to fade (the owner, 2 Dec 2026, "Keep as built")
-            gone = {r["maker"] for r in lineup if r["maker"] in had and r["maker"] not in on}
-            return models_listed(cfg, [m for m in matrix.company_order(cfg, lineup) if m in had - gone],
-                                 off - {row["release"] for row in lineup if row["maker"] in gone}
-                                 ) if gone else ""
-        if act == "a" or act == "enter" and here == ADD_COMPANY:
-            clock.forget()            # another screen: the list back from it is drawn as it is
-            picked = company_add(cfg, title, fetch)
-            if picked is not None:      # "", the maker the boards leave unnamed, is one
-                (added, seen), (makers, yours) = picked, companies_listed(cfg)
-                # all on: the models the add page drew, and those a lineup landing since lists
-                note = models_listed(cfg, [*yours, added], off - seen - set(makers.get(added, ())))
-                here, column, left = ("company", added), 0, None if note else rows
-        elif act in ("left", "right"):
-            column = max(0, min(column + (1 if act == "right" else -1), len(models)))
-        elif act == "space" and models:
-            # a model alone, or on a name all of its company's: all on turn off, else all on
-            slugs = set(models if column == 0 else models[column - 1:column])
-            note = models_listed(cfg, yours, off - slugs if off & slugs else off | slugs)
-            if not note:        # every press changes which are off
-                blink(held_cells(places, here, column))
-
-
-@terminal.clicks_its_own
-def company_add(cfg, title, fetch=None):
-    """`a` on the company list, `<title> · add a company`: each company listed not among
-    `yours`, strongest first, with how many listed models it has and its strongest, until ⏎ or
-    a click picks one, or Esc goes back: that company and its models' slugs, or None.  With none
-    to list it offers only Esc, and while `fetch` reads the boards says so as a wait does; it
-    comes up as a page does once it has one."""
-    title, here, top, clock = f"{title} · add a company", None, 0, None
-    while True:
-        loading = bool(fetch and fetch.is_alive())
-        makers, yours = companies_listed(cfg)
-        rows = [("row", maker) for maker in makers if maker not in yours]
-        if rows and here is None:       # its first companies, as it opens or as a lineup lands
-            clock = motion.Clock(page=True)
-        waits = loading and not rows
-        counts = {m: f"{len(makers[m])} model{'s' * (len(makers[m]) != 1)}" for _, m in rows}
-        here = here if here in rows else rows[0] if rows else None
-        widths = [max(map(terminal.cells, texts), default=0)
-                  for texts in ([maker or UNKNOWN for maker in counts], counts.values())]
-        widths.append(max(1, terminal.layout_width() - 6 - sum(widths)))
-        body = [terminal.table_row([maker or UNKNOWN, counts[maker],
-                                    next(iter(makers[maker].values()))],
-                                   widths, indent="  ") for _, maker in rows]
-        body = [terminal.highlight(line) if row == here and not terminal.away() else line
-                for row, line in zip(rows, body)]
-        act, here, _, top = matrix_key(title, body, {
-            line: (row, []) for line, row in enumerate(rows)}, rows, here, top, "",
-            terminal.keys("esc back", enter="add", move=("company",)) if rows else "esc back",
-            marks=0, clock=clock, began=fetch.began if loading else None,
-            going=fetch.is_alive if loading else None,
-            doing="reading the benchmark scores" if waits else "")
-        if act == "back" or act == "enter" and here:
-            return None if act == "back" else (here[1], set(makers[here[1]]))
 
 
 def config_columns(selected, name):

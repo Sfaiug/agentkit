@@ -34,7 +34,7 @@ class YourRunsLikelyRange(unittest.TestCase):
         term.keys("c")
         term.wait("Your runs")
         term.keys(*["Down"] * 20, "Enter")
-        shown = lines(term.wait(lambda s: "p models" in s and "REVIEWER" in s))
+        shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
 
         def row(name):
             """The words after the mark and `name` on its row's line."""

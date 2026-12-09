@@ -1,5 +1,4 @@
-"""A row that came to a list comes up by itself -- a company
-(tests/test_key_a_company_added_comes_up_by_itself.py), a feature
+"""A row that came to a list comes up by itself -- a feature
 (tests/test_key_a_feature_arriving_alone_comes_up_by_itself.py); a refresh with the same rows, an
 Esc back or a batch -- several rows come or gone at once -- draws it as it is.  The owner, 24 Nov
 2026: a removed row fades out and a new one comes up, on every list; 6 Dec 2026: "a batch lands at
@@ -7,9 +6,8 @@ once".
 
 Black-box: `AK_BIN` in colour on the held `AK_MOTION_CLOCK` of
 tests/test_key_a_machine_just_added_comes_up.py, over tests/test_key_features_screen.py's home and
-features command and tests/test_key_models_company_list.py's boards.  A clock never moved after the
-change tells them apart: a row coming up is in the background's ink on its first draw, and one
-drawn as it is at rest.
+features command.  A clock never moved after the change tells them apart: a row coming up is in
+the background's ink on its first draw, and one drawn as it is at rest.
 """
 
 from pathlib import Path
@@ -18,11 +16,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
-from fixtures.akboards import ENV
 from fixtures.aklooks import plain, settled
 import test_key_a_machine_just_added_comes_up as machines
 import test_key_features_screen as features_screen
-import test_key_models_company_list as company_list
 
 ADDED = {"id": "fast", "name": "Fast mode", "you": False, "everyone": False}
 
@@ -108,35 +104,6 @@ class FeaturesListComesUp(ComesUp, unittest.TestCase):
         self.assertTrue(all(ink != back for ink, back in map(
             machines.inked, gone[machines.row_of(gone, "Dark mode")])), "drawn anew")
         self.leave(self.term, "2 hidden features")
-
-
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class CompanyListComesUp(ComesUp, company_list.Opened):
-    def menu(self, width=100, env=ENV, **settings):
-        self.at(1000.0)
-        coloured = {k: v for k, v in env.items() if k != "NO_COLOR"}
-        coloured.update(COLORTERM="truecolor", AK_MOTION_CLOCK=str(self.home.root / "clock"))
-        return company_list.Opened.menu(self, width, env=coloured, **settings)
-
-    def setUp(self):
-        self.term, _ = self.open()
-        self.at(self.now + machines.PAST)
-        acme = machines.row_of(self.when(lambda rows: any("Acme" in plain(r) for r in rows)), "Acme")
-        self.when(lambda rows: len(rows) > acme and all(
-            ink != back for ink, back in map(machines.inked, rows[acme])))
-        self.before = settled(self.term, "Acme")
-
-    def test_enter_on_a_company_comes_up_and_esc_leaves_the_list_at_rest(self):
-        self.term.keys("a")
-        self.whole(self.term, last=company_list.ADD_KEYS)
-        self.term.keys("Escape")
-        self.assertEqual(settled(self.term, company_list.KEYS)[1:], self.before[1:])
-
-        self.term.keys("a")
-        self.whole(self.term, last=company_list.ADD_KEYS)
-        self.term.keys("Enter")
-        first = settled(self.term, lambda screen: "Dyne" in screen and company_list.KEYS in screen)
-        self.comes_up(first, "Dyne")
 
 
 if __name__ == "__main__":

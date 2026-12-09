@@ -791,9 +791,6 @@ def load():
                                   or any(not isinstance(one, str) for one in named)):
             raise Error(f"{held(key)}: {key} must list {what} ({key} = [{example}]) "
                         f"(got {named!r})")
-        # a maker written twice would be two rows of the company list the keys cannot tell apart
-        if named is not None:
-            cfg[key] = list(dict.fromkeys(named))
     # checked here rather than importing money, which usage probes do not carry; no error here
     # prints the value, since a newline would span lines and a huge int has no repr
     if not isinstance(cfg.get("money", {}), dict):

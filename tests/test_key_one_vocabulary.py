@@ -1,12 +1,10 @@
 """Every list marks what is on, highlights its row and names its keys the same way, the owner's
 ask of 10 Nov 2026 that ak feel like one app (docs/cli-design.md, Words and Keys): on `c` a mark
 that is on is in the accent and one that is off dim, the orchestrator's build mark too, off while
-it builds everything as no model is marked to; and the company list, where any model may be on,
-marks one `■` in the accent and one off `□` dim, Space marking it, its key line read as every
-list's.
+it builds everything as no model is marked to.
 
 Black-box: the program `AK_BIN` names in a terminal of 24-bit colour (tests/fixtures/akterm.py),
-over the boards and harnesses of tests/test_key_models_company_list.py; each cell judged by how
+over the boards and harnesses of tests/test_key_models_on.py; each cell judged by how
 it looks (tests/fixtures/aklooks.py), against the accent and the dim as `c` draws them, so what
 holds is that every screen draws them alike, whatever the theme's colours.  Fails against
 /bin/false.
@@ -17,19 +15,39 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import akconfig, fakeadapter
+from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akboards import ENV
 from fixtures.aklooks import look, plain, settled
-from test_key_models_company_list import ADDING, ENV, Opened
+from fixtures.akterm import SERVER, Terminal
+from test_key_models_on import MODELS, boards
 
 COLOUR = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
           "COLORTERM": "truecolor"}
 
 
-class OneVocabulary(Opened):
-    def walk(self, *steps, **settings):
-        """The menu in colour opened on `c`, the accent, the dim and plain text read off it --
-        its highlight's `›` (terminal.highlight), its column heads and its header's `agentkit` --
-        then each (text, key) of `steps` pressed once the text shows."""
-        term = self.menu(env=COLOUR, **settings)
+@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+class OneVocabulary(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.home = home = Home()
+        cls.addClassCleanup(home.close)
+        fakes = fakeadapter.install(home, claude="pass", codex="pass")
+        fakes["claude"].answer("models", "acme-mid-5\tAcme Mid 5\tlow medium high xhigh max\n")
+        fakes["codex"].answer("models", "bolt-3\tBolt 3\tlow medium high\ncrux-2\tCrux 2\tlow\n"
+                                        "crux-flash-1\tCrux Flash 1\thigh\n")
+        home.write(".agentkit/state/boards.json", boards())
+
+    def walk(self, *steps):
+        """The menu in colour, [defaults] running Acme Mid 5 and Crux Flash 1, opened on `c`, the
+        accent, the dim and plain text read off it -- its highlight's `›` (terminal.highlight),
+        its column heads and its header's `agentkit` -- then each (text, key) of `steps` pressed
+        once the text shows."""
+        akconfig.write(self.home, {name: MODELS[name] for name in ("mid", "bolt", "flash")},
+                       orchestrator="mid", workers=["flash"])
+        term = Terminal(self.home, size=(100, 40), env=COLOUR)
+        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
+                        server=SERVER)
         term.wait("esc leave")
         term.keys("c")
         shown = settled(term, "Your runs")
@@ -57,21 +75,6 @@ class OneVocabulary(Opened):
         row = next(plain(line) for line in shown if "Acme Mid 5" in plain(line))
         self.assertEqual("".join(char for char in row if char in "●○■□"), "●□□", row)
         self.assertEqual(look(shown, "□", on="Acme Mid 5"), self.dim)      # its build mark
-
-    def test_the_company_list_marks_a_model_on_as_any_may_be_and_reads_every_lists_keys(self):
-        term = self.walk(("Your runs", *["Down"] * 20, "Enter"), ("p models", "p"),
-                         ("› Acme", "Down"), ("› Crux", "Down"),
-                         models_off=["acme-max-5"])
-        # the highlight on `+ add a company`, so no company's row is bold
-        shown = settled(term, "› + add a company")
-        self.assertEqual(look(shown, "□", on="Acme Max 5"), self.dim)
-        self.assertEqual(look(shown, "■", on="Acme Mid 5"), self.accent)
-        self.assertEqual([line for line in map(plain, shown) if {"●", "○"} & set(line)], [])
-        self.assertIn(ADDING, [plain(line).rstrip() for line in shown])
-        term.keys("Up", "Up", "Right", "Space", "Down", "Down")      # Space on Acme Max 5
-        shown = settled(term, lambda text: "  Acme  ■ Acme Max 5  ■ Acme Mid 5" in text
-                        and "› + add a company" in text)
-        self.assertEqual(look(shown, "■", on="Acme Max 5"), self.accent)
 
 
 if __name__ == "__main__":
