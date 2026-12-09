@@ -53,7 +53,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, 
 from datetime import datetime
 from pathlib import Path
 
-from . import aside_editor, command_help, config, gitcall, guard, host, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
+from . import aside_editor, command_help, config, gitcall, guard, host, live_sync, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
 from . import record as run_record
 from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, load as harness_plugin, unread
 from .popup_swap import tmux_literal, tmux_word
@@ -2492,6 +2492,7 @@ def start(name, cwd, cmd, orchestrator, started=lambda: None):
         ["set-option", "-t", f"={name}:", "remain-on-exit", "on"]])
     from . import statusbar   # here, not at the top: the bar's module imports this one
     statusbar.dress(name, orchestrator)
+    live_sync.touch_seats_moved()   # a new session, on every screen within a poll
 
 
 def unknown_term():
@@ -3043,6 +3044,7 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
         if on_own_server(session):
             from . import statusbar   # here, not at the top: the bar's module imports this one
             statusbar.dress(name, model)
+        live_sync.touch_seats_moved()   # its pane live again, on every screen within a poll
     else:
         start(name, cwd, cmd, model, started)
 
@@ -3643,6 +3645,7 @@ def forget_seat(name, record, log=lambda _: None):
     notify.forget_card(name, log)     # its questions on Discord closed, not left standing
     seat_plugin(record).forget(record)
     drop_aliases(name)
+    live_sync.touch_seats_moved()   # its row gone from every screen
 
 
 # --- background jobs, on a server of their own -------------------------------
@@ -3803,6 +3806,7 @@ def rename(old, new, log=print, *, auto=False):
                             record[key] = new
             except (config.Error, OSError, ValueError):
                 pass
+        live_sync.touch_seats_moved()   # tmux and its records under the new name: shown so
         moved_seat = find(new)
         if moved_seat is not None and on_own_server(moved_seat):
             try:
@@ -4203,6 +4207,8 @@ def cmd_stop(argv):
                                            socket=seat_socket(session))
                         if rc != 0:
                             raise config.Error(f"could not stop the session {name}: {out}")
+                        # after the kill: a reader the mark above woke may have seen it alive
+                        live_sync.touch_seats_moved()
                         gone_with = config.current_session() == name
                         from . import statusbar   # here, not at the top: its module imports this one
                         statusbar.retell(session)   # no other bar names or counts it any more
@@ -5390,6 +5396,7 @@ def cmd_ended(argv):
     with watch.state_lock():
         if name not in config.session_records():
             return 0        # no seat of ak's: nothing of it to lock
+        live_sync.touch_seats_moved()   # its pane died: exited on every screen, until a reopen
         with notify.session_lock(name) as name:
             record = config.session_records().get(name)
         session = find(name)
