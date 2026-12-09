@@ -2766,10 +2766,13 @@ def seat_env_names():
     own variables; the manifests themselves are cached by mtime.
     """
     names = set()
-    for _, data in manifests():
+    for harness, data in manifests():
         block = data.get("launch")
         if isinstance(block, dict):
-            names.update(n for n in block.get("seat_env") or [] if isinstance(n, str))
+            try:
+                names.update(n for n in block.get("seat_env") or [] if isinstance(n, str))
+            except TypeError:   # a number or a date: no names to read, refused as bad TOML is
+                raise Error(f"adapter {harness}: [launch] seat_env must list variable names") from None
     return names
 
 

@@ -2489,13 +2489,14 @@ def close_seat(name, dry_run, refused=None):
 
 def stop_behind(name, dry_run):
     """Stop the popup's own seat behind it, in a process of its own (`teardown`), so the popup
-    going ends nothing halfway."""
+    going ends nothing halfway.  An adapter manifest its environment (`config.owner_env`) cannot
+    read is the stop's refusal, as a process that cannot start is."""
     try:
         subprocess.Popen(teardown(name, dry_run), cwd=config.REPO,
                          env=owner.unmarked(config.owner_env()),
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError as exc:
+    except (config.Error, OSError) as exc:
         pause(f"stop: {exc}")
 
 
