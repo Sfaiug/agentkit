@@ -68,11 +68,11 @@ class LanderLifecycle(unittest.TestCase):
                                 "run", "--lander", self.turn.name])
         self.assertTrue(unit.startswith("agentkit-lander-acme-"))
         self.assertEqual(kw["target_slice"], orch.run_slice_name())
-        self.assertTrue(kw["nice"])
         self.assertIn("MemoryMax=4000M", kw["properties"])
         self.assertIn("MemorySwapMax=1000M", kw["properties"])
         # Every passed run waits behind this check: it outweighs every run for the CPU.
         self.assertIn(f"CPUWeight={host.CPU_WEIGHT_MAX}", kw["properties"])
+        self.assertFalse(kw.get("nice"))
         self.assertNotIn("CPUWeight=40", kw["properties"])
         self.assertEqual(output, self.turn.with_suffix(".log"))
         self.assertEqual(env["AK_RUN_DEPTH"], "0")
