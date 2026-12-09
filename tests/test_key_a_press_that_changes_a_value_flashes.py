@@ -101,8 +101,16 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
         self.blinks(first, on, range(100))
         self.assertNotEqual(plain(self.past(on)[on]), plain(first[on]))
         self.term.keys("j")
-        self.term.wait("› Model")       # the highlight moves from the moment it is drawn at
-        before = self.settled()
+        # the highlight moves from the moment it is drawn at: on its way while the clock stands,
+        # landed once it moves, On's and Model's ends then swapped.  Each waited for by what it
+        # shows, as a loaded host draws late and tmux is read part way through a draw: its rows,
+        # the keys' line too, show it landed, then its frame writes it on its way over them,
+        # Model then On (motion.Clock.light), so On's end off the background ends the draw.
+        ends = lambda rows: (rows[on][-1], rows[on + 1][-1])
+        landed = ends(first)[::-1]
+        self.shows(lambda rows: "› Model" in plain(rows[on + 1]) and rows[on][-1] != landed[0])
+        self.at(self.now + 10)
+        before = self.shows(lambda rows: ends(rows) == landed)
         self.term.type(f"\x1b[<0;3;{on + 1}M\x1b[<0;3;{on + 1}m")
         self.blinks(before, on, range(100))
         self.assertEqual(plain(self.past(on)[on]), plain(first[on]))
@@ -117,7 +125,11 @@ class APressThatChangesAValueFlashes(unittest.TestCase):
         self.term.keys("Left")
         self.blinks(one, rounds, [plain(one[rounds]).index("◂")])
         self.assertEqual(plain(self.past(rounds)[rounds]), plain(off[rounds]))
-        self.term.keys("Right", "Right")        # the clock standing throughout
+        self.term.keys("Right")                 # the clock standing throughout
+        self.blinks(off, rounds, [plain(off[rounds]).index("▸")])
+        # pressed once the first's save is over: a key sent during a save past motion.WAIT
+        # is let go (menu._saving)
+        self.term.keys("Right")
         self.blinks(one, rounds, [plain(one[rounds]).index("▸")])
 
 

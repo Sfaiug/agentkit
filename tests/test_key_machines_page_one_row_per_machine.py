@@ -24,7 +24,7 @@ LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is dr
 AT = 1789000000 - 60                       # the tick that last read each machine
 ASCII = {"LANG": "C", "LC_ALL": "C", "NO_COLOR": "1"}
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-GLYPH_SGR = re.compile(r"((?:\x1b\[[0-9;]*m)+)([●○])")
+GLYPH_SGR = re.compile(r"((?:\x1b\[[0-9;]*m)+) ?([●○])")
 
 
 def reading(system, cores, memory, free, load):
@@ -36,7 +36,8 @@ def reading(system, cores, memory, free, load):
 
 
 def mark_styles(line):
-    """The ANSI sequences immediately before each `●` or `○` on `line`, keyed by the glyph."""
+    """The ANSI sequences immediately before each `●` or `○` on `line`, or before the blank a
+    page pads its mark with (terminal.toggle), keyed by the glyph."""
     return {glyph: sgr for sgr, glyph in GLYPH_SGR.findall(line)}
 
 

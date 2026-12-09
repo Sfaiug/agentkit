@@ -42,7 +42,8 @@ class TheHomesPageHasATestsMark(unittest.TestCase):
         """Whether `○` and the off row's words are drawn in one colour."""
         row = next((line for line in self.term.screen(colours=True).splitlines()
                     if OFF in line), "")
-        found = [re.search(SGR + re.escape(text), row) for text in ("○", OFF)]
+        # the mark drawn padded, ` ○ ` (terminal.toggle)
+        found = [re.search(SGR + " ?" + re.escape(text), row) for text in ("○", OFF)]
         return None not in found and found[0][1] == found[1][1]
 
     def test_the_home_s_tests_are_switched_off_and_on_again(self):

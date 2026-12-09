@@ -90,7 +90,7 @@ class CPagesComeUp(unittest.TestCase):
         self.opened("config_audit")
         self.term.wait(lambda screen: re.search(r"› On +○ off", screen))
         self.at(self.now + 10)          # the page up
-        shown = r"On +(\x1b\[[\d;]*m)○"        # its ink alone: the page up, no fade over it
+        shown = r"On +(\x1b\[[\d;]*m) ?○"      # its ink alone: the page up, no fade over it
         ink = re.findall(shown, self.written(shown))[-1]
         since = self.raw.stat().st_size
         self.term.keys("Space", "z")    # z, which the page ignores, ends its row's blink at once
