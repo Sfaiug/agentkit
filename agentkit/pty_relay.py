@@ -1,6 +1,7 @@
 """Bounded, nonblocking terminal transport, independent of the program in the PTY."""
 import errno
 import os
+import re
 import select
 import termios
 import time
@@ -13,6 +14,8 @@ ESC_WAIT = 0.05
 _CANCEL_SEQS = (b'\x1b\x1b', b'\x1b[27u', b'\x1b[27;1u', b'\x1b[27;1;27~')
 _PASTE_START, _PASTE_END = b'\x1b[200~', b'\x1b[201~'
 _WATCHED = _CANCEL_SEQS + (_PASTE_START,)
+# What may follow an Esc as one key's sequence: CSI, SS3 (strict, as terminals send it) or OSC.
+_ESC_TAIL = re.compile(rb'\[[0-?]*[ -/]*[@-~]|O[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)')
 
 
 class EscDetector:
@@ -22,12 +25,14 @@ class EscDetector:
         self.esc_wait = esc_wait
         self.cancelled = self._paste = False
         self.deadline = None
-        self._buf = self._tail = b''
+        self._buf = self._tail = self.after = b''    # `after`: input that followed the cancel
+        self._double = False    # a double Esc's second Esc may yet begin a sequence in `after`
 
     def tick(self, now):
-        if self.cancelled or self.deadline is None or now < self.deadline:
+        if self.deadline is None or now < self.deadline:
             return b''
-        buf, self._buf, self.deadline = self._buf, b'', None
+        # After a cancel, the deadline is the one a double Esc's second Esc gave its sequence.
+        buf, self._buf, self.deadline, self._double = self._buf, b'', None, False
         if buf == b'\x1b':
             self.cancelled = True
             return b''
@@ -36,10 +41,11 @@ class EscDetector:
     def feed(self, data, now):
         out = bytearray(self.tick(now))
         if self.cancelled:
-            return bytes(out)
+            self.reconstruct_tail(data)
+            return b''
         if not self._paste and not self._buf and 0x1b not in data:
             return bytes(out) + data
-        for byte in data:
+        for idx, byte in enumerate(data):
             ch = bytes((byte,))
             if self._paste:
                 out.append(byte)
@@ -48,8 +54,11 @@ class EscDetector:
                     self._paste, self._tail = False, b''
                 continue
             seq = self._buf + ch
-            if seq in _CANCEL_SEQS:
-                self._buf, self.deadline, self.cancelled = b'', None, True
+            if seq in _CANCEL_SEQS or self._buf == b'\x1b' and byte in b'\r\n':
+                # Esc then Enter cancels too, and the Enter stays the user's.
+                self._buf, self.cancelled, self._double = b'', True, seq == b'\x1b\x1b'
+                self.deadline = now + self.esc_wait if self._double else None
+                self.reconstruct_tail(data[idx + 1:] if seq in _CANCEL_SEQS else data[idx:])
                 return bytes(out)
             if seq == _PASTE_START:
                 out.extend(seq)
@@ -65,6 +74,19 @@ class EscDetector:
                 out.extend(seq)
                 self._buf, self.deadline = b'', None
         return bytes(out)
+
+    def reconstruct_tail(self, extra=b'', finalize=False):
+        """Add `extra` to `after` and return it. A double Esc's second Esc goes back in front
+        once `after` starts with a whole sequence, and is dropped once no more bytes could make
+        one, at the deadline or at `finalize`: a lone `[` or `O` stays literal."""
+        self.after += extra
+        if self._double and _ESC_TAIL.match(self.after):
+            self.after, self._double, self.deadline = b'\x1b' + self.after, False, None
+        # Every unfinished sequence can end with one of these: a final byte, BEL or ST's `\`.
+        elif self._double and (finalize or self.after and not any(
+                _ESC_TAIL.match(self.after + end) for end in (b'~', b'\x07', b'\\'))):
+            self._double, self.deadline = False, None
+        return self.after
 
 
 class Relay:
@@ -107,6 +129,49 @@ class Relay:
     @property
     def cancelled(self):
         return bool(self.esc and self.esc.cancelled)
+
+    @staticmethod
+    def reads(fd, wait=0):
+        """Each read of what `fd` has ready, after up to `wait` seconds for the first; an empty
+        one ends them when `fd` ended (EOF or EIO)."""
+        while select.select([fd], [], [], wait)[0]:
+            wait = 0
+            try:
+                data = os.read(fd, BUFFER_LIMIT)
+            except BlockingIOError:
+                return
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                data = b''
+            yield data
+            if not data:
+                return
+
+    @classmethod
+    def read_ready(cls, fd):
+        """Every byte `fd` has ready now, and whether it ended (EOF or EIO)."""
+        reads = list(cls.reads(fd))
+        return b''.join(reads), b'' in reads
+
+    def cancel_tail(self):
+        """After an Esc cancel, the input that followed it. Each read is fed when it was made, so
+        only bytes read by the deadline complete a sequence a double Esc's second Esc began.
+        Only such a begun sequence waits, and a wait that brings nothing ends it."""
+        if not self.cancelled:
+            return b''
+        wait = 0
+        while self.input_open:
+            data = b''
+            for data in self.reads(self.stdin, wait):
+                self.input_open = bool(data)
+                self.esc.feed(data, time.monotonic())
+            if wait and not data or not (self.esc._double and self.esc.after):
+                break
+            wait = self.esc.deadline - time.monotonic()
+            if wait <= 0:
+                break
+        return self.esc.reconstruct_tail(finalize=True)
 
     def _cancel(self):
         self.writable = False
