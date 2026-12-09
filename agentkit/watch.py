@@ -67,7 +67,8 @@ INBOX_WARMUP = 10       # seconds a seat just started gets before it is typed in
 # sealed box, load 70 to 87 on 18 processors: a seat on an added subscription restarted on another
 # model drew its first screen 10.3 and 16.0 s after its relaunch was back (2 of 3 runs), and a
 # seat moved to a login with room its input field 10.7 to 19.6 s after (6 of 17), each typed
-# nothing until the next tick, minutes later.  The owner, 19 Nov 2026: "Obvisouly the account
+# nothing until the next tick, minutes later; in the other 11 it was drawn within ten seconds and
+# typed 0.6 to 1.4 s after.  The owner, 19 Nov 2026: "Obvisouly the account
 # should switch if another has usage remaining. This should happen as fast as possible."; of
 # every harness, 26 Nov 2026: "All should work the same way with ak."
 BLANK_WAIT = 60
@@ -855,8 +856,8 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
 
 def _wait_prompt(session, harness, wait):
     """Wait for `session` to read at its prompt with an empty composer for half a second
-    (SENT_POLL), polling at SENT_POLL: up to `wait` seconds after polls that read a pane with
-    something drawn, and up to BLANK_WAIT after polls that read it blank."""
+    (SENT_POLL), polling at SENT_POLL, for up to `wait` seconds besides up to BLANK_WAIT after
+    polls that read its pane blank; a blank read with BLANK_WAIT used up ends the wait."""
     # Go on once the prompt holds empty for half a second rather than sleeping the full
     # INBOX_WARMUP while the harness sits waiting.  Measured on installed ak (2ddb06785),
     # 1 Dec 2026, on the two harnesses whose move types the line: the first read at its prompt
@@ -866,29 +867,34 @@ def _wait_prompt(session, harness, wait):
     # owner, 19 Nov 2026: "Obvisouly the account should switch if another has usage remaining.
     # This should happen as fast as possible."; 26 Nov 2026: "All should work the same way
     # with ak."
-    # The time after each poll counts against the budget of what that poll read.
-    budget, blank, ready_for, last = {False: wait, True: BLANK_WAIT}, False, None, time.monotonic()
+    left, blank_left, blank, ready_for, last = wait, BLANK_WAIT, False, None, time.monotonic()
 
-    def advance(slept=0.0):
-        nonlocal ready_for, last
+    def advance(slept=0.0, after_blank=False):
+        nonlocal left, blank_left, ready_for, last
         now = time.monotonic()
         # Count faked sleeps too so a test stubbing `time.sleep` is not held for real time.
         dt = max(slept, now - last)
-        last, budget[blank] = now, budget[blank] - dt
+        # Time after a blank read comes out of BLANK_WAIT, and past it out of `wait`, so a capture
+        # running over BLANK_WAIT stays within both.
+        given = min(dt, blank_left) if after_blank else 0.0
+        last, left, blank_left = now, left - dt + given, blank_left - given
         if ready_for is not None:
             ready_for += dt
 
-    while budget[blank] > 0:
+    def over():
+        return left <= 0 or blank and blank_left <= 0
+
+    while not over():
         pane = None
         try:
             if harness:
-                pane = (pane_capture(session, timeout=budget[False]) if pane_text is _PANE_TEXT
+                pane = (pane_capture(session, timeout=left) if pane_text is _PANE_TEXT
                         else pane_text(session))
             ready = bool(pane and screen_state(harness, pane)[0] == "at_prompt"
                          and composer_draft(harness, pane) == "")
         except (config.Error, OSError):
             ready = False
-        advance()
+        advance(after_blank=blank and pane is not None)     # a capture not given is `wait`'s
         blank = pane is not None and not pane.strip()
         if ready:
             if ready_for is None:
@@ -897,11 +903,11 @@ def _wait_prompt(session, harness, wait):
                 return
         else:
             ready_for = None
-        if budget[blank] <= 0:
+        if over():
             return
-        step = min(SENT_POLL, budget[blank])
+        step = min(SENT_POLL, blank_left if blank else left)
         time.sleep(step)
-        advance(step)
+        advance(step, after_blank=blank)
 
 
 def prompted_at(name):

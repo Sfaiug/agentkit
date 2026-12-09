@@ -5,7 +5,6 @@ In-process, driving `watch.continue_turns` with a fake tmux and `tests/fixtures/
 
 from pathlib import Path
 import sys, unittest
-from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
@@ -18,7 +17,14 @@ BLANK = "\n  \n\n"
 
 
 class RelaunchedBlank(RelaunchedPromptReady):
+    read = None     # where set, a capture at `read(start, timeout)`: (pane or None, seconds taken)
+
     def tmux(self, *args, timeout=None, **_kw):
+        if args[0] == "capture-pane" and self.read:
+            pane, took = self.read(self.clock.now, timeout)
+            self.calls.append((args, timeout))
+            self.clock.now += took
+            return (124, "") if pane is None else (0, pane)
         if args[0] == "capture-pane":
             self.screens = [self.drawn if self.clock.now >= self.drawn_at else BLANK]
         return super().tmux(*args, timeout=timeout, **_kw)
@@ -37,16 +43,26 @@ class RelaunchedBlank(RelaunchedPromptReady):
         self.assertEqual(self.typed(), [])
 
     def test_loading_screen_throughout_sleeps_no_longer_than_wait(self):
-        waited, wait_prompt = [], watch._wait_prompt
+        self.assertEqual(self.typed(0, LOADING), [])
+        self.assertLessEqual(sum(self.clock.sleeps), watch.INBOX_WARMUP)     # the pass's `wait`
 
-        def measured(session, harness, wait):
-            before = len(self.clock.sleeps)
-            wait_prompt(session, harness, wait)
-            waited.append((sum(self.clock.sleeps[before:]), wait))
-        with patch.object(watch, "_wait_prompt", measured):
-            self.assertEqual(self.typed(0, LOADING), [])
-        [(slept, wait)] = waited
-        self.assertLessEqual(slept, wait)
+    def captured(self, wait, read):
+        """The timeouts of the captures `_wait_prompt` makes, each read by `read`."""
+        self.read = read
+        watch._wait_prompt(self.seat, "codex", wait)
+        return [timeout for args, timeout in self.calls if args[0] == "capture-pane"]
+
+    def test_a_capture_not_given_after_a_blank_read_counts_against_wait(self):
+        self.assertEqual(self.captured(2, lambda _, t: (None, t) if self.calls else (BLANK, 0)), [2, 2])
+
+    def test_no_capture_is_made_with_nothing_left_of_wait(self):
+        reads = iter([(LOADING, 0), (BLANK, 0.375)])
+        self.assertEqual(self.captured(0.75, lambda *_: next(reads)), [0.75, 0.25])
+
+    def test_a_capture_running_over_blank_wait_stays_within_both(self):
+        at, drawn = self.clock.now, self.clock.now + watch.BLANK_WAIT - watch.SENT_POLL
+        self.captured(4, lambda start, _: (LOADING, 2.5 if start == drawn else 0) if start >= drawn else (BLANK, 0))
+        self.assertLessEqual(self.clock.now - at, 4 + watch.BLANK_WAIT + watch.SENT_POLL)
 
 
 def load_tests(loader, tests, pattern):
