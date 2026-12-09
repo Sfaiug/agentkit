@@ -262,12 +262,27 @@ class ModelsOwnTables(unittest.TestCase):
             "BUILDER", "■ Bolt 3 max", "  tasks 44", " went live 52% 38–66",
             "  passed 1st review", "  36%", "  reviews 2.1", "  work 2.9 h", "  wait 2.4 h",
             "  usage -"])
-        # a number wider than the screen is cut, its lines kept under its row's
+        # a number wider than the screen is cut, its lines kept under its row's: 2**200 h of
+        # building and RUN's half hour of review, summed exactly
         with home_of([("now", 20, 20, {"executor_seconds": 2.0 ** 200 * 3600})]) as home:
             shown = self.own(40, home)
-        at, hours = shown.index("  work"), f"{2 ** 200}.0"
+        at, hours = shown.index("  work"), f"{2 ** 200}.5"
         self.assertEqual(shown[at:at + 4], ["  work", f"  {hours[:38]}", f"  {hours[38:]} h",
                                             "  wait 1.2 h  usage -"])
+
+    def test_hours_a_sum_overflowed_are_unknown_and_below_zero_keep_their_minus(self):
+        # a REAL column a sum overflowed holds no number of hours, so neither does any sum of it,
+        # however large its exact parts; -1.6 h of building beside RUN's half hour of review
+        # leaves -1.1 h
+        for fields, said in (
+                ({"executor_seconds": float("inf")}, "- of work and 1.2 h"),
+                ({"slot_wait_seconds": 1e308, "suite_wait_seconds": 1e308,
+                  "merge_wait_seconds": float("inf")}, "1.5 h of work and -"),
+                ({"executor_seconds": -5760}, "-1.1 h of work and 1.2 h")):
+            with home_of([("now", 20, 20, fields)]) as home:
+                shown = self.own(WIDE, home)
+            self.assertEqual(shown[0], f"Your team now: 20 of 20 tasks went live, {said} of wait "
+                                       "per task live")
 
     def test_false_alarms_are_the_share_of_a_reviewer_s_issues_it_took_back(self):
         # crux's 20 tasks each fail once on 2 issues, of the 40 one conceded, one dropped and

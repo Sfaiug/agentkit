@@ -9,7 +9,7 @@ reviewer took back (`conceded` or `dropped`), the hours every run of them spent,
 every run of them took by role (as `runs.usage`, tests/test_key_models_json_run_usage.py), and,
 as `orchestrator`, of the `runs.seats` entry of its orchestrator's name and effort (of no name
 where it has no effort, whatever name it holds) its tasks over those of every team of that entry,
-`unrated` rounded half to even; an entry no team matches is in no team.
+`unrated` exact as `points`; an entry no team matches is in no team.
 A follow-up, a seat's own pull request and a task whose first run ended outside the window, or
 recorded no end, count nowhere, nor do its relaunches.
 
@@ -211,6 +211,18 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         self.assertEqual(json.loads(done.out)["runs"]["teams"], [
             team("low", 1, 0, 1, 2.0, 0, 3, 3, disputed=3, taken_back=2)])
 
+    def test_hours_a_sum_overflowed_are_null_in_every_row_holding_them_and_exact_elsewhere(self):
+        # one crew's two teams, one of whose builds a REAL sum overflowed
+        runs = [run("fix-api", 2, executor_model="bolt-2", executor_seconds=float("inf"),
+                    first_review_lines=10),
+                *(run(f"fix-{n}", 1 + n / 100, executor_model="bolt-1", executor_seconds=180,
+                      first_review_lines=10) for n in range(23))]
+        done = counted(runs, [])
+        self.assertEqual(done.code, 0, done.err)
+        found = json.loads(done.out)["runs"]
+        self.assertEqual([[row["hours"]["build"] for row in found[rows]]
+                          for rows in ("teams", "crews", "sizes")], [[1.15, None], [None], [None]])
+
     def test_a_history_with_no_findings_table_gives_zero_disputes(self):
         runs = [run("fix-api", 3)]
         reviews = [("fix-api", 1, "medium", "FAIL", 2), ("fix-api", 2, "medium", "PASS", 0)]
@@ -300,10 +312,10 @@ class ModelsJsonTeamUsage(WeekMeters):
         self.seat_as(35, 2_002, model="anvil-9", orchestrator="nova", effort="high")
         found = self.teams([run("fix-api", 5), run("fix-docs", 4), run("fix-cache", 3),
                             run("fix-login", 2, executor_effort="low")])
-        # 3/4 and 1/4: 1,501.5 and 500.5 tokens, each rounded half to even
+        # 3/4 and 1/4: 1,501.5 and 500.5 tokens
         self.assertCountEqual(found["teams"], [
-            team("max", 3, 3, 3, 3.0, 3, 3, usage=took({"acme": {"Max": 7.5}}, 1_502)),
-            team("low", 1, 1, 1, 1.0, 1, 1, usage=took({"acme": {"Max": 2.5}}, 500))])
+            team("max", 3, 3, 3, 3.0, 3, 3, usage=took({"acme": {"Max": 7.5}}, 1_501.5)),
+            team("low", 1, 1, 1, 1.0, 1, 1, usage=took({"acme": {"Max": 2.5}}, 500.5))])
 
     def test_teams_of_no_orchestrator_effort_share_the_seats_of_no_name(self):
         # a blank effort is none recorded
