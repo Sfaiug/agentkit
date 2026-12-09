@@ -2067,7 +2067,9 @@ def put_back():
     """The screen up as it was before what runs in this drew over it: its rows and each frame's
     write on them since (`over`) written again, what is where on them read as before (`lit`),
     so what was asked against it still finds it (`menu.blink`).  Not after a resize or a return
-    from ^Z, even one back to the same size, whose next draw lays the screen out anew."""
+    from ^Z, even one back to the same size, whose next draw lays the screen out anew: a press
+    whose save waited then shows its new value with no flash.  The owner, 8 Dec 2026, asked
+    whether it should flash there too: "Leave it"."""
     global _SPOTS, _SHOWN, _PAINTED
     was, laid = (_SPOTS, _SHOWN, _PAINTED, _UP_OF, list(_OVER)), (width(), height(), _RESIZES)
     try:
