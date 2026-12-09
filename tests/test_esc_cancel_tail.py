@@ -27,8 +27,8 @@ class DetectorTail(unittest.TestCase):
         self.assertEqual((det.after, det.feed(b'5A', 1.01), det.after), (b'[1;', b'', b'\x1b[1;5A'))
         for lone in (b'[', b'O'):
             det = EscDetector(0.05)
-            det.feed(b'\x1b\x1b' + lone, 1.0)
-            self.assertEqual((det.after, det.reconstruct_tail(finalize=True)), (lone, lone))
+            det.feed(b'\x1b\x1b' + lone, 1.0)    # what comes at esc_wait is the next key
+            self.assertEqual((det.after, det.feed(b'B', 1.05), det.after), (lone, b'', lone + b'B'))
 
 
 class RelayTail(unittest.TestCase):
@@ -38,23 +38,31 @@ class RelayTail(unittest.TestCase):
         self.addCleanup(lambda: (relay.close(), [os.close(fd) for fd in (master, slave, source, owner, screen, sink)]))
         return relay, owner
 
-    def test_split_arrow_after_double_esc_within_esc_wait(self):
+    def tail(self, first, then=b'', stale=False):
+        """`cancel_tail` after a double Esc and `first`, on a frozen clock: each timed wait gets
+        `then` written, or readiness that reads nothing. The tail, and how many timed waits."""
         relay, owner = self.relay()
-        os.write(owner, b'\x1b\x1b'); relay.poll(0); os.write(owner, b'[')
         real, waits = select.select, []
-        def arrives(r, w, x, timeout):
+        def spy(r, w, x, timeout):
             if timeout:
-                waits.append(timeout); os.write(owner, b'B')
+                waits.append(timeout)
+                if stale:
+                    return r, [], []
+                os.write(owner, then)
             return real(r, w, x, timeout)
-        with patch('agentkit.pty_relay.select.select', side_effect=arrives):
-            self.assertEqual((relay.cancelled, relay.cancel_tail()), (True, b'\x1b[B'))
-        self.assertEqual(len(waits), 1)
+        with patch('agentkit.pty_relay.time.monotonic', return_value=1.0):
+            os.write(owner, b'\x1b\x1b'); relay.poll(0); os.write(owner, first)
+            with patch('agentkit.pty_relay.select.select', side_effect=spy):
+                return relay.cancel_tail(), len(waits)
 
-    def test_nothing_or_a_lone_bracket_or_o_after_double_esc_stays_literal(self):
-        for lone in (b'', b'[', b'O'):
-            relay, owner = self.relay()
-            os.write(owner, b'\x1b\x1b'); relay.poll(0); os.write(owner, lone)
-            self.assertEqual(relay.cancel_tail(), lone)
+    def test_split_arrow_after_double_esc_within_esc_wait(self):
+        self.assertEqual(self.tail(b'[', b'B'), (b'\x1b[B', 1))
+
+    def test_a_lone_bracket_or_o_stays_literal_and_only_a_begun_sequence_waits(self):
+        for lone in (b'[', b'O'):
+            self.assertEqual(self.tail(lone), (lone, 1))
+        self.assertEqual(self.tail(b'', b'[B'), (b'', 0))
+        self.assertEqual(self.tail(b'[', b'B', stale=True), (b'[', 1))
 
     def test_encoded_esc_then_arrow_and_a_long_queue_across_reads(self):
         relay, owner = self.relay()
