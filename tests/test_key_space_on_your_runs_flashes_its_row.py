@@ -129,7 +129,8 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.term.keys("Space")
         self.blinks(before, bolt, range(100))
         unmarked = self.past(bolt, self.reach_space("□ Bolt 3 max"))
-        self.assertTrue(any("Marked together has no task yet" in plain(row) for row in unmarked))
+        self.assertTrue(any("Marked together: 33 of 63 tasks went live" in plain(row)
+                            for row in unmarked))
         bolt_after = self.row_of(unmarked, "□ Bolt 3 max")
         # unmarked builder -> marked again: flashes and restores `Your team now`
         self.term.keys("Space")
@@ -218,7 +219,8 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         bolt_after = self.row_of(after, "□ Bolt 3 max")
         self.assertEqual([plain(row).rstrip() for row in after[bolt_after:bolt_after + 4]],
                          ["□ Bolt 3 max", *FOLDED[15:18]])
-        self.assertTrue(any("Marked together has no task yet" in plain(row) for row in after))
+        self.assertTrue(any("Marked together:" in plain(row) for row in after))
+        self.assertTrue(any("33 of 63 tasks went live," in plain(row) for row in after))
         # on 130 cells layout_width is 120: only columns 1..120 flash, never 121..130
         wide = self.opened(("Down", banded(f"○ {NOVA}")), ("Down", banded("■ Bolt 3 max")),
                            size=(130, 30))
