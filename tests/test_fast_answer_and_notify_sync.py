@@ -143,6 +143,25 @@ class StopNudge(Sandbox):
     def test_a_dry_run_only_looks(self):
         self.assertEqual(self.nudge(True), [("look", SEAT)])
 
+    def test_a_seat_nudged_after_a_rename_is_published_under_its_new_name(self):
+        def renamed_then_nudged(*_):
+            config.session_path(SEAT).write_text(json.dumps({"renamed": "fix-db"}))
+            return True
+        published = []
+        with patch.dict(os.environ, {"TMUX": "/tmp/acme,1,1", "TMUX_PANE": "%1"}), \
+                patch.object(watch.owner, "mark"), \
+                patch.object(orch, "listing", return_value=[{"name": SEAT}]), \
+                patch.object(orch, "tmux_out", return_value=(0, f"/tmp/acme\t{SEAT}")), \
+                patch.object(watch, "seat_model", return_value=("muse", "meta")), \
+                patch.object(watch, "stop_enforced", return_value=True), \
+                patch.object(watch, "pane_text", return_value=""), \
+                patch.object(watch, "dismiss", return_value=set()), \
+                patch.object(watch, "stop_nudge", side_effect=renamed_then_nudged), \
+                patch.object(watch, "announce_state",
+                             side_effect=lambda seat, **_: published.append(seat["name"])):
+            watch.hook_look(SEAT, records=[])
+        self.assertEqual(published, [SEAT, "fix-db"])    # the retired name gets no record back
+
 
 if __name__ == "__main__":
     unittest.main()

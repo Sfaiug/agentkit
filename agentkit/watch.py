@@ -3447,8 +3447,10 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
         if stop_nudge(session, harness, pane_text(session), notify.last(name),
                       menu_mod.run_records() if records is None else records, False,
                       lambda _: None):
-            answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
-                                    looked=True)
+            # under the name it goes by now: the nudge follows a rename made since this look
+            # began, and a record left under the retired name outlives the live one on a rename back
+            answer = announce_state(dict(session, name=config.resolve_session(name)), cfg=cfg,
+                                    look=True, number=number, records=records, looked=True)
     return answer
 
 
