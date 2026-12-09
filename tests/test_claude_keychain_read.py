@@ -122,6 +122,8 @@ class ClaudeKeychainRead(unittest.TestCase):
             self.db.unlink(missing_ok=True); self.curl_log.unlink(missing_ok=True)
             self.put(svc, oauth(f"tok-{name}", refreshToken="r1", refreshTokenExpiresAt=ENDS, subscriptionType="pro"))
             self.assertEqual(self.run_cmd(["bash", str(ADAPTER), "auth"], env, text=True).returncode, 0, name)
+            if name == "default":
+                self.assertEqual(self.run_cmd(["bash", "adapters/claude.sh", "auth"], {**env, "CDPATH": "."}, cwd=REPO, text=True).returncode, 0)
             end = json.loads(self.run_cmd(["bash", str(ADAPTER), "login-end"], env, text=True).stdout)
             self.assertEqual((end["ends"], end["plan"]), (ENDS // 1000, "pro"), name)
             lent = self.root / f"lent-{name}"; lent.mkdir()
@@ -133,6 +135,12 @@ class ClaudeKeychainRead(unittest.TestCase):
             self.assertEqual((p_in.returncode, p_in.stdout.strip()), (0, "claude: already logged in"), name)
             self.put(svc, b"")   # empty Keychain item must not satisfy unguarded login
             self.assertEqual(self.run_cmd(["bash", str(ADAPTER), "login"], env, stdin=subprocess.DEVNULL, text=True).returncode, 1, name)
+            if name == "named":
+                self.put(svc, oauth("live-named")); self.put(svc_for(None), oauth("keep-default"))
+                self.assertEqual((self.run_cmd(["bash", str(ADAPTER), "forget"], env, text=True).returncode,
+                                  self.run_cmd(["bash", str(ADAPTER), "auth"], env, text=True).returncode,
+                                  self.run_cmd(["bash", str(ADAPTER), "login"], env, stdin=subprocess.DEVNULL, text=True).returncode,
+                                  self.run_cmd(["bash", str(ADAPTER), "auth"], {}, text=True).returncode), (0, 1, 1, 0))
             if name != "empty":
                 self.claude_log.unlink(missing_ok=True)
                 self.put(svc, oauth(f"old-{name}", exp=LAPSED, refreshToken="r1"))

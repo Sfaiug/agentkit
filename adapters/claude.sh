@@ -80,7 +80,7 @@ fi
 if ! program security || [ -z "$KEYCHAIN_SVC" ]; then
   security() { return 1; }
 else
-  STAGE_PY=$(cd -P -- "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && [ -f "$PWD/tools/stage_login.py" ] && printf '%s/tools/stage_login.py' "$PWD") ||
+  STAGE_PY=$(CDPATH= cd -P -- "${BASH_SOURCE[0]%/*}/.." >/dev/null 2>&1 && [ -f "$PWD/tools/stage_login.py" ] && printf '%s/tools/stage_login.py' "$PWD") ||
     STAGE_PY=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}" 2>/dev/null) || STAGE_PY=
 fi
 keychain_read() {
@@ -456,7 +456,9 @@ logout)
   claude auth logout ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "claude.sh forget: the usual login is never forgotten" >&2; exit 2; }
-  rm -rf -- "$CLAUDE_CONFIG_DIR" "$TOKEN" ;;
+  rm -rf -- "$CLAUDE_CONFIG_DIR" "$TOKEN" || exit $?
+  for _ in 1 2 3 4; do security delete-generic-password -s "$KEYCHAIN_SVC" </dev/null >/dev/null 2>&1 || break; done
+  ! security find-generic-password -s "$KEYCHAIN_SVC" </dev/null >/dev/null 2>&1 ;;
 login-end)
   # Claude Code renews the hour-long access token itself, but the refresh token it renews it
   # with dies on the day `refreshTokenExpiresAt` names (epoch milliseconds), some thirty days
