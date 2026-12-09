@@ -113,10 +113,13 @@ class ShellWarmRead(Sandbox):
 
         self.addCleanup(stop)
         deadline = time.monotonic() + 30
-        with patch.object(warm, "WAIT", None):
-            while warm.latest(made) != READ:
-                self.assertLess(time.monotonic(), deadline, "warm server never held a read")
-                time.sleep(0.01)
+        while True:
+            left = deadline - time.monotonic()
+            self.assertGreater(left, 0, "warm server never held a read")
+            with patch.object(warm, "WAIT", left):    # a silent server times out by the deadline
+                if warm.latest(made) == READ:
+                    return
+            time.sleep(0.01)
 
     def watch_cold(self):
         """Build a menu as a shell does without starting its watcher thread; return (shown, read)."""
