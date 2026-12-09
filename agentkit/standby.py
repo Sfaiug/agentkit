@@ -408,9 +408,10 @@ def _copy(alias, home, copied):
     # stale WAL and, as the pass exits, checkpoint it into history.db and remove the WAL,
     # overwriting newly copied rows before any retry; a takeover before a later successful pass
     # reads that damaged or mismatched copy.  A later successful pass repairs the copy from the
-    # home, restoring lost rows with both files when the home has a WAL, or with history.db alone
-    # (removing any leftover WAL here) once the home has checkpointed and removed its WAL.
-    # Covering such a transfer too would be a fifth build of this step.
+    # home, restoring lost rows and bringing history.db and its WAL into line with what rsync's
+    # sender sees (including an empty WAL `READ` can recreate after a checkpoint, or deleting a
+    # leftover WAL here when it sees none).  Covering such a transfer too would be a fifth build
+    # of this step.
     held = f".standby-{secrets.token_hex(16)}"
     try:
         return _rsync([*base, "--delay-updates", "--delete-after", "--ignore-times",
