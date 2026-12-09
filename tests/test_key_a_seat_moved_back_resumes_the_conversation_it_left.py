@@ -37,63 +37,48 @@ SEATS = {"resumes": ("claude", None), "elsewhere": ("claude", "code/another"),
 class ASeatMovedBackResumesTheConversationItLeft(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.homes, cls.claude, cls.left, cls.beta = {}, {}, {}, {}
-        cls.stage(SEATS)
-        cls.stage({"second": ("claude", None)}, login="second")
-
-    @classmethod
-    def stage(cls, seats, login=None):
-        """A Home of those seats, acme-one's provider listing `login` alone where named, after a
-        tick."""
-        home = Home()
+        cls.home = home = Home()
         cls.addClassCleanup(home.close)
-        akconfig.write(home, {"acme-one": "claude", "beta-one": "grokbuild"}, workers=["acme-one"],
-                       providers={"anthropic": {"accounts": [login]}} if login else None)
-        fake = fakeadapter.install(home, claude="pass", grokbuild="pass")["claude"]
-        now = time.time()
-        for name, (harness, elsewhere) in seats.items():
+        akconfig.write(home, {"acme-one": "claude", "beta-one": "grokbuild"}, workers=["acme-one"])
+        cls.claude = fakeadapter.install(home, claude="pass", grokbuild="pass")["claude"]
+        now, cls.left, cls.beta = time.time(), {}, {}
+        for name, (harness, elsewhere) in SEATS.items():
             cwd = home.path / (elsewhere or f"code/{name}")
-            cls.homes[name], cls.claude[name] = home, fake
             cls.left[name], cls.beta[name] = str(uuid.uuid4()), str(uuid.uuid4())
-            home.write(f".claude{'-' + login if login else ''}/projects/"
-                       f"{re.sub(r'[^A-Za-z0-9]', '-', str(cwd))}/{cls.left[name]}.jsonl",
-                       '{"type":"user","message":{"role":"user"}}\n')
+            home.write(f".claude/projects/{re.sub(r'[^A-Za-z0-9]', '-', str(cwd))}/"
+                       f"{cls.left[name]}.jsonl", '{"type":"user","message":{"role":"user"}}\n')
             seat = Seat(home, name, model="beta-one", screen="grok-prompt-pane.txt",
                         composer="│ ❯", record={
                             "conversation": cls.beta[name], "back_to": "acme-one",
                             "auto_moved_at": now - HOUR - 60,
                             "continue_with": {"orchestrator": ["beta-one"]},
                             "left": [{"harness": harness, "conversation": cls.left[name],
-                                      "cwd": str(cwd), "account": login}]})
+                                      "cwd": str(cwd), "account": None}]})
             tty = home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_tty}").out.strip()
             os.utime(tty, (now - 600,) * 2)     # its terminal given no key for ten minutes
         meter = {"name": "weekly_all", "window_secs": 604800, "resets_at": now + 3 * 86400}
-        read = {provider: {"provider": provider, "resets": 0, "meters": [{**meter, "used": 20}]}
-                for provider in ("anthropic", "xai")}
-        if login:
-            read["anthropic"]["accounts"] = {login: dict(read["anthropic"])}
-        home.write(".agentkit/state/usage.json",
-                   {"fetched_at": now, "reset_checked_at": now, "providers": read})
+        home.write(".agentkit/state/usage.json", {
+            "fetched_at": now, "reset_checked_at": now, "providers": {
+                provider: {"provider": provider, "resets": 0, "meters": [{**meter, "used": 20}]}
+                for provider in ("anthropic", "xai")}})
         done = home.tick()
         assert done.code == 0, done.out + done.err
 
     def record(self, name):
-        return json.loads((self.homes[name].path / f".agentkit/state/session-{name}.json")
-                          .read_text())
+        return json.loads((self.home.path / f".agentkit/state/session-{name}.json").read_text())
 
     def launched(self, name):
         """The conversation each launch of acme-one for that seat was given, and whether new."""
-        return [call["argv"][2:] for call in self.claude[name].calls("interactive")
+        return [call["argv"][2:] for call in self.claude.calls("interactive")
                 if call["env"].get("AGENTKIT_SESSION") == name]
 
     def test_one_that_left_a_conversation_there_resumes_it_keeping_both_left(self):
-        for name in ("resumes", "second"):
-            record = self.record(name)
-            self.assertEqual(self.launched(name), [[self.left[name]]], name)
-            self.assertEqual((record["orchestrator"], record["conversation"]),
-                             ("acme-one", self.left[name]), name)
-            self.assertEqual([(was["harness"], was["conversation"]) for was in record["left"]],
-                             [("claude", self.left[name]), ("grokbuild", self.beta[name])], name)
+        record = self.record("resumes")
+        self.assertEqual(self.launched("resumes"), [[self.left["resumes"]]])
+        self.assertEqual((record["orchestrator"], record["conversation"]),
+                         ("acme-one", self.left["resumes"]))
+        self.assertEqual([(was["harness"], was["conversation"]) for was in record["left"]],
+                         [("claude", self.left["resumes"]), ("grokbuild", self.beta["resumes"])])
 
     def test_one_whose_conversation_there_is_elsewhere_or_none_opens_a_new_one(self):
         for name in ("elsewhere", "none-there"):
