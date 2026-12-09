@@ -5,7 +5,8 @@ its deadline.  `notify.shaped` publishes a live seat on ak's own server (`watch.
 under the seat's lock, so no rename brings a retired name's record back, and decides any other
 seat, or one whose publish fails, as before.  `watch.stop_nudge` answers a written reply before
 it takes the seat's lock, then `announcing`: answering takes the state lock (`watch.forget`),
-which a rename holds while it waits for the seat's lock.  Clocks are injected.
+which a rename holds while it waits for the seat's lock.  The hook's look publishes what its
+nudge began under the seat's lock, asking under it what the seat kept back.  Clocks are injected.
 """
 
 from contextlib import contextmanager
@@ -143,12 +144,42 @@ class StopNudge(Sandbox):
                                              ("look", SEAT)])
 
     def test_a_seat_renamed_meanwhile_is_left_to_a_look_under_its_new_name(self):
-        # its caller would publish what a nudge began under the retired name
+        # its pane and screen were read under the retired name, and may be another seat's
         self.assertEqual(self.nudge(False, renamed=True), [("answered", SEAT),
                                                            ("announcing", "fix-db")])
 
     def test_a_dry_run_only_looks(self):
         self.assertEqual(self.nudge(True), [("look", SEAT)])
+
+    def test_a_nudged_seat_is_published_under_its_lock_and_still_asks_what_it_kept_back(self):
+        def renamed_then_nudged(*_):
+            # renamed, and the nudge's turn kept a question back
+            config.session_path(SEAT).write_text(json.dumps({"renamed": "fix-db"}))
+            watch.seat_write("fix-db", unasked={"text": "Which schema should acme use?"})
+            return True
+
+        def ask(name, **_):
+            with notify.session_lock(name, wait=False) as free:
+                asked.append((name, free is None))
+        asked = []
+        with patch.dict(os.environ, {"TMUX": "/tmp/acme,1,1", "TMUX_PANE": "%1"}), \
+                patch.object(watch.owner, "mark"), \
+                patch.object(orch, "listing", return_value=[{"name": SEAT}]), \
+                patch.object(orch, "tmux_out", return_value=(0, f"/tmp/acme\t{SEAT}")), \
+                patch.object(watch, "seat_model", return_value=("muse", "meta")), \
+                patch.object(watch, "stop_enforced", return_value=True), \
+                patch.object(watch, "pane_text", return_value=""), \
+                patch.object(watch, "dismiss", return_value=set()), \
+                patch.object(watch, "follow_model"), \
+                patch.object(watch, "live_state", return_value={"state": "at_prompt"}), \
+                patch.object(watch, "stop_nudge", side_effect=renamed_then_nudged), \
+                patch.object(watch.statusbar, "redress"), \
+                patch.object(watch.statusbar, "retell"), \
+                patch.object(notify, "ask_kept", side_effect=ask):
+            watch.hook_look(SEAT, records=[])
+        # held: no rename retires the name between finding it and publishing under it
+        self.assertEqual(asked, [("fix-db", True)])
+
 
 if __name__ == "__main__":
     unittest.main()

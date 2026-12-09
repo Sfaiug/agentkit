@@ -3224,15 +3224,17 @@ def announce_state(session, cfg=None, look=False, **facts):
 
     All of it happens under `announcing`, and `look` has the seat's screen and hooks read
     there too (`look_at`), so the record and the bar always carry the same word, and it is
-    the one the newest facts say.
+    the one the newest facts say.  `held` says the caller holds the seat's lock, under which
+    that look asks a question the seat kept back (`look_at`).
     """
     name = session["name"]
     on_look = facts.pop("on_look", None)
     looked = facts.pop("looked", False)
     dismissed = facts.pop("dismissed", None)
+    held = facts.pop("held", False)
     with announcing(name):
         if look:
-            facts["harness"], facts["live"] = look_at(session, cfg=cfg, **({"saw": on_look} if on_look is not None else {}))
+            facts["harness"], facts["live"] = look_at(session, cfg=cfg, held=held, **({"saw": on_look} if on_look is not None else {}))
             if dismissed:
                 _mark_stood(name, facts["live"], dismissed)
             follow_model(config.load() if cfg is None else cfg, name)
@@ -3447,8 +3449,12 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
         if stop_nudge(session, harness, pane_text(session), notify.last(name),
                       menu_mod.run_records() if records is None else records, False,
                       lambda _: None):
-            answer = announce_state(session, cfg=cfg, look=True, number=number, records=records,
-                                    looked=True)
+            # under the seat's lock and the name it goes by, as a rename publishes: a record
+            # published under a name a rename retired meanwhile outlives the live one on a
+            # rename back, taking the seat's `ak wait` with it
+            with notify.session_lock(name) as held:
+                answer = announce_state(dict(session, name=held), cfg=cfg, look=True,
+                                        number=number, records=records, looked=True, held=True)
     return answer
 
 
@@ -6022,8 +6028,8 @@ def stop_nudge(session, harness, pane, notice, records, dry_run, log):
     notify.answer_written(config.resolve_session(session["name"]))
     with notify.session_lock(session["name"]) as name, announcing(name):
         if name != session["name"]:
-            # renamed since its caller read it, which publishes what a nudge began under the
-            # retired name (`hook_look`): the next look, under the new one, judges the stop
+            # renamed since its caller read it: the pane and screen it was handed may be
+            # another seat's by now, so the next look, under the new name, judges the stop
             return
         return _stop_nudge(dict(session, name=name), harness, pane, notice, records, dry_run, log)
 
