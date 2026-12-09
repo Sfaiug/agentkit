@@ -4687,10 +4687,15 @@ def handover(name, record, old_model, old_harness, owned, cut):
             return ""
         return text
 
+    def one_line(value):        # a checkout or URL holding a line break stays on its entry's line
+        text = str(value)
+        text.encode()
+        return repr(text) if len(f"{text}x".splitlines()) > 1 else text
+
     def run_line(run):          # a run's name, with its checkout and open PR where ak holds them
         state = run_record.read_state(run) or {}
         items = (run.name, state.get("worktree"), state.get("pr") or state.get("review_pr"))
-        return " · ".join(item for item in items if isinstance(item, str) and item)
+        return " · ".join(one_line(item) for item in items if isinstance(item, str) and item)
     # The owner, 8 Dec 2026, of a seat moving to another provider: "Lets make sure how we do
     # this works to the best of the intended ability. That switching cross orch as providers we
     # are able to give the new all the relevant data required."  They approved handing over
@@ -4698,7 +4703,7 @@ def handover(name, record, old_model, old_harness, owned, cut):
     # open PRs", as ak itself reads each: what stood at the move, to tell the new model where
     # to look, while `ak plan` and `ak run status` give the plan and runs as they are now.
     work = "".join((
-        part("Its project", lambda: [plan.project_of(name)]),
+        part("Its project", lambda: [one_line(plan.project_of(name))]),
         part("Open plan lines", lambda: plan.open_lines(name)),
         part("Runs not ended", lambda: [run_line(run) for run in transitions.seat_runs(name)]),
         part("Waiting on", lambda: [wait["on"] for wait in [watch.waiting_on(name)] if wait]),

@@ -54,6 +54,19 @@ class AHandoverHoldsTheSeatSCheckoutsAndPullRequests(unittest.TestCase):
         self.moved("Down", "grok", "│ ❯")
         self.assertEqual(self.ends_on(FIRST), f"{SAID}{STOOD}Runs not ended:\n{RUN}\n\n")
 
+    def test_a_checkout_with_a_line_break_stays_on_one_line(self):
+        Hooks(self.home).prompt(FIRST, self.seat)
+        project = Rig(self.home, "acme\nwidgets").path
+        done = self.home.ak("orch", "project", str(project),
+                            env={"AGENTKIT_SESSION": SEAT}, cwd=self.seat.cwd)
+        self.assertEqual(done.code, 0, done.err)
+        wt = str(self.home.path / ".agentkit/wt" / "acme\nwt")
+        self.run_state(RUN, worktree=wt, pr=PR)
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(self.ends_on(FIRST), f"{SAID}{STOOD}"
+                         f"Its project:\n{repr(str(project))}\n\n"
+                         f"Runs not ended:\n{RUN} · {repr(wt)} · {PR}\n\n")
+
     def test_a_gone_project_or_unencodable_run_field_adds_nothing_and_the_seat_moves(self):
         Hooks(self.home).prompt(FIRST, self.seat)
         self.home.write(f".agentkit/state/session-{SEAT}.json",
