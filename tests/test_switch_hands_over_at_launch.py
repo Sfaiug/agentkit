@@ -14,7 +14,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_seat_move_keeps_conversation import SEAT, SeatMove
+from test_seat_move_keeps_conversation import NOW, SEAT, SeatMove
 from agentkit import config, orch, watch
 from agentkit.harness import Harness
 
@@ -120,6 +120,17 @@ class HandsOver(SeatMove):
         self.assertEqual((self.respawned, config.session_records()["acme-api"]["orchestrator"]),
                          ([], "opus"))
         self.assertFalse(self.handed.exists() or config.seat_file("handover", "acme-api").exists())
+
+    def test_a_move_whose_setup_fails_once_its_harness_runs_keeps_it_moved(self):
+        watch.seat_write(SEAT, usage_wait={"reason": "acme out of usage", "until": NOW + 600})
+        with patch.object(orch, "tmux_lists", return_value=(1, "acme env refused")):
+            self.assertIn("acme env refused", self.move("astra"))
+        self.assertEqual(self.record()["orchestrator"], "astra")
+        # written down as the harness running: answered from now on, waiting on nothing
+        self.assertEqual(self.record()["launched"], NOW)
+        self.assertIsNone(watch.seat_read(SEAT).get("usage_wait"))
+        self.assertIn(str(self.handed), self.rulebook())     # the running harness reads it
+        self.assertIn(f"**opus:** {ANSWERED['text']}", self.handover())
 
     def test_a_harness_that_reads_nothing_back_hands_on_its_transcript(self):
         self.said.pop("claude")
