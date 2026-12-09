@@ -82,11 +82,14 @@ class LandingTimesItsSmokeRunAndContract(unittest.TestCase):
 
     def test_closed_stdout_ends_nothing_early(self):
         cases = (
-            ({}, "true\n", [SMOKE, CONTRACT], 0, [], [CONTRACT, SMOKE]),
-            ({"gate_contract": "raise SystemExit(7)\n"}, "true\n", [SMOKE, CONTRACT],
-             7, [CONTRACT], [CONTRACT, SMOKE]),
-            ({"every_file": "raise SystemExit(7)\n"}, "true\n", [CONTRACT],
-             7, [], [CONTRACT]),
+            ({"every_file": 'print("files done")\n', "gate_contract": 'print("contract done")\n'},
+             "true\n", [SMOKE, CONTRACT], 0, [], [CONTRACT, SMOKE]),
+            ({"every_file": 'print("files done")\n',
+              "gate_contract": 'print("contract failed")\nraise SystemExit(7)\n'},
+             "true\n", [SMOKE, CONTRACT], 7, [CONTRACT], [CONTRACT, SMOKE]),
+            ({"every_file": 'print("files failed")\nraise SystemExit(7)\n',
+              "gate_contract": 'print("contract done")\n'},
+             "true\n", [CONTRACT], 7, [], [CONTRACT]),
         )
         for bodies, smoke, only, code, failed, ran in cases:
             with self.subTest(only=only, code=code):

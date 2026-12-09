@@ -7,7 +7,6 @@ AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever th
 import contextlib
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,18 +73,30 @@ def status(code):
     return 128 - code if code < 0 else code
 
 
-def report_passed(check, code, took):
-    """Print `PASS  <check> (<took>s)` on its own line (`suite_times.PASSED`) when `check` ran as
-    itself and passed, ignoring a closed stdout so it ends nothing early."""
-    if code != 0 or (only is not None and check not in only):
-        return
-    # Leading newline starts PASS on its own line without piping the check.
-    data = f"\nPASS  {check} ({took:.1f}s)\n".encode()
+def write_stdout(data):
+    """Write `data` directly to stdout, ignoring a closed pipe so it ends nothing early and
+    leaves nothing buffered in `sys.stdout` for interpreter shutdown to fail on."""
     try:
         while data and (wrote := os.write(sys.stdout.fileno(), data)):
             data = data[wrote:]
     except OSError:
-        pass
+        return False
+    return True
+
+
+def drain(stream):
+    """Copy whatever `stream` has ready to stdout, stopping on a closed pipe."""
+    while chunk := stream.read(65536):
+        if not write_stdout(chunk):
+            break
+
+
+def report_passed(check, code, took):
+    """Print `PASS  <check> (<took>s)` on its own line (`suite_times.PASSED`) when `check` ran as
+    itself and passed, ignoring a closed stdout so it ends nothing early."""
+    if code == 0 and (only is None or check in only):
+        # Leading newline starts PASS on its own line without piping the check.
+        write_stdout(f"\nPASS  {check} ({took:.1f}s)\n".encode())
 
 
 def run_static(check):
@@ -150,16 +161,14 @@ with tempfile.NamedTemporaryFile() as output, tempfile.NamedTemporaryFile() as c
             # The contract may outlast smoke.sh: the files' progress streams meanwhile.
             if contract.poll() is not None:
                 files.stdin.close()
-            shutil.copyfileobj(buffered, sys.stdout.buffer)
-            sys.stdout.buffer.flush()
+            drain(buffered)
             # Read after observing exit so the final bytes cannot race the last drain.
             if code is not None:
                 break
             time.sleep(0.1)
     with open(checked.name, "rb") as contract_output:
         contract.wait()
-        shutil.copyfileobj(contract_output, sys.stdout.buffer)
-        sys.stdout.buffer.flush()
+        drain(contract_output)
     report_passed(CONTRACT, contract.returncode, contract_took())
     if unnamed is not None:
         raise unnamed
