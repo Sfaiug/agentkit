@@ -733,9 +733,9 @@ def job_parked_pick(kept, state, providers):
     usage, its worktree there: True once the pair it answered is written on its record, False
     where it answered none or anything raised, and None for any other run, which the gate
     decides as ever.  `state` is the gate's read of it, `providers` its usage read."""
-    if not kept or transitions.exhausted_wait(state) != "window":
-        return None     # the gate's read first: a stop holds its run's lock while it cleans up
     try:
+        if not kept or transitions.exhausted_wait(state) != "window":
+            return None     # the gate's read first: a stop holds its run's lock as it cleans up
         with record.record(config.RUNS / kept) as state:
             wt = state.get("worktree")
             if transitions.exhausted_wait(state) != "window" or not wt or not Path(wt).is_dir():
