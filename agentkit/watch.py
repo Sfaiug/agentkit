@@ -984,25 +984,28 @@ def continue_turns(cfg, log, accounts=False, names=None):
             flight, began = _turn_in_flight(harness, found) if harness else (False, None)
             if not (flight and isinstance(began, (int, float)) and began > at):
                 tries = (mark.get("tries") or 0) + 1
-                quiet, replaced = [], []     # screen and superseded mark, read once before typing
+                quiet, replaced = [], False     # screen read once before typing; mark each lock
 
                 def taken(held):
                     return held != mark.get("name") or prompted_since(held, at)
 
                 def stale(held):
-                    if not replaced:
-                        replaced.append(back is not None and time.time() > at + INBOX_WARMUP
-                                        and seat_read(held).get("midturn") != mark)
-                    if not replaced[0] and line.startswith(ASKED_LINE) and not quiet:
+                    nonlocal replaced
+                    if seat_read(held).get("midturn") != mark:
+                        replaced = True
+                        return True
+                    if line.startswith(ASKED_LINE) and not quiet:
                         quiet.append(quiet_prompt(session, held, cfg))
-                    return replaced[0] or quiet == [False] or taken(held)
+                    return quiet == [False] or taken(held)
                 sent = type_into(session, line, log, stale, asked=True)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")
+                elif replaced:
+                    continue
                 elif taken(config.resolve_session(name)):
                     log(f"{name} was prompted or renamed since it came back: no line")
-                elif sent is None or quiet == [False] or replaced == [True]:
+                elif sent is None or quiet == [False]:
                     continue
                 elif tries < MIDTURN_TRIES:
                     replace_midturn(name, mark, updated := {**mark, "tries": tries})
