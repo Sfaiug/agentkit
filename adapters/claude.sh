@@ -206,13 +206,25 @@ status() {
   body=$(ask -D "$df" 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1')
   code=${body##*$'\n'}; body=${body%$'\n'*}
 }
-# The organization this login belongs to, as Claude Code keeps it beside the login.
+# The organization this login belongs to, as Claude Code keeps it beside the login, in lower
+# case: a UUID's case means nothing.
 organization() {
   local org
-  org=$(jq -r '.oauthAccount.organizationUuid // empty' "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" \
-        2>/dev/null) || return 1
+  org=$(jq -r '.oauthAccount.organizationUuid // empty | ascii_downcase' \
+        "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null) || return 1
   case "$org" in ''|*[!0-9a-f-]*) return 1 ;; esac
   printf '%s' "$org"
+}
+# Anthropic's models API asked with token $1 for the page after model id $2 (none: the first),
+# curl given the rest: the catalog's listing, and a turn's check of whose its token is.  The
+# token goes down stdin, in no argument list and no file, and `-q` reads no .curlrc, which
+# could retry the request or trace the token into a file.  $ANTHROPIC_BASE_URL is claude's own,
+# and where the tests' fake API lives.
+models_api() {
+  local at=$1 after=$2; shift 2
+  printf 'Authorization: Bearer %s\n' "$at" | curl -q -s -H @- \
+      -H 'anthropic-beta: oauth-2025-04-20' -H 'anthropic-version: 2023-06-01' "$@" \
+      "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}/v1/models?limit=1000${after:+&after_id=$after}"
 }
 # How the usage endpoint's answer reads, for `usage` and `reset` alike.  A limit that is one
 # model's or one surface's own cap names it in `scope`; its meter keeps that name.  The resets
@@ -255,6 +267,19 @@ run)
   # never reads or refreshes the seat's ~/.claude/.credentials.json.  No file, and the turn
   # falls back to whatever the seat's own login leaves there, exactly as it always did.
   tok=$(cat "$TOKEN" 2>/dev/null) && [ -n "$tok" ] && export CLAUDE_CODE_OAUTH_TOKEN="$tok"
+  # A token can be another account's: a login whose sign-in moved to another account kept the
+  # old one's token, and spent that account on every turn.  Where the sign-in names its
+  # organization, the token stays only when the API's final answer, asked with it, is a 200
+  # naming that organization and no other; anything else, a curl too old to name its headers
+  # too, and the turn runs on its sign-in.  Asked afresh each turn, as the request spends no
+  # usage and a kept answer outlives a move.
+  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && org=$(organization); then
+    said=$(models_api "$CLAUDE_CODE_OAUTH_TOKEN" "" -m 10 -o /dev/null \
+               -w '{"code":"%{http_code}","headers":%{header_json}}') &&
+      jq -e --arg org "$org" '.code == "200" and
+          ([.headers["anthropic-organization-id"][]? | ascii_downcase] | unique) == [$org]' \
+          <<<"$said" >/dev/null 2>&1 || unset CLAUDE_CODE_OAUTH_TOKEN
+  fi
   if [ -n "$sid" ]; then set -- -p --resume "$sid"; else set -- -p; fi
   # a turn nobody keeps, run only to read its login's windows (agentkit/usage_turn.py)
   [ -z "${AGENTKIT_UNKEPT:-}" ] || set -- "$@" --tools "" --no-session-persistence
@@ -710,10 +735,9 @@ models)
   # leading `Claude `, and the effort levels its `capabilities.effort` supports, weakest first,
   # or `none` where it takes no effort.  A dated id the [catalog] table knows undated
   # (`claude-haiku-4-5-20251001`) answers as the table's, so a model added from the table stays
-  # marked as added.  The worker token asks, else the seat's own login, never renewed for this;
-  # $ANTHROPIC_BASE_URL is claude's own, and where the tests' fake API lives.  A listing that
-  # fails or names nothing, or no login to ask with, fails: config.catalog decides what stands
-  # in, and how long it waits.
+  # marked as added.  The worker token asks, else the seat's own login, never renewed for this.
+  # A listing that fails or names nothing, or no login to ask with, fails: config.catalog
+  # decides what stands in, and how long it waits.
   REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
   table=$(python3 "$REPO/tools/catalog.py" claude)
   at=${CLAUDE_CODE_OAUTH_TOKEN:-}
@@ -722,10 +746,7 @@ models)
       cat "$CREDS"; } 2>/dev/null | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
   pages= after=
   while [ -n "$at" ]; do
-    # the header on stdin, from a builtin: the token is in no argument list and no file
-    page=$(printf 'Authorization: Bearer %s\n' "$at" | curl -sf \
-        -H @- -H 'anthropic-beta: oauth-2025-04-20' -H 'anthropic-version: 2023-06-01' \
-        "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}/v1/models?limit=1000${after:+&after_id=$after}") &&
+    page=$(models_api "$at" "$after" -f) &&
       after=$(jq -r 'select(.has_more == true) | .last_id // ""' <<<"$page") || { pages=; break; }
     pages+=$page$'\n'
     [ -n "$after" ] || break
