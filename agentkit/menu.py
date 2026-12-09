@@ -3760,8 +3760,8 @@ def your_runs_screen(cfg, session, selected, held):
     team so marked, the history read once, its first line naming them `Marked together` while
     they are not those it opened with, and the highlight stays on its row, kept though no task
     or use holds it, as the team now's rows are.  Nothing is written: Esc forgets the page's
-    marks.  Enter, or a click on a row (anywhere but its mark) or on `⏎ open`, opens its model's
-    own page (`model_page`); `p` opens the company list; Esc goes back.
+    marks.  Enter, and a click on a row anywhere but its mark (terminal.HOVER), do nothing; `p`
+    opens the company list; Esc goes back.
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
     global _held
@@ -3800,7 +3800,10 @@ def _your_runs(cfg, session, selected, held):
 
     mine = team()
     rows = list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
-    keys = terminal.keys("p models", "esc back", space="mark", enter="open", move=("move",))
+    # One page: no row opens a page of its own, as marking a model in another role shows every
+    # row under it.  The owner, 8 Dec 2026: "not a big fan of this view I have to say. and I also
+    # dont really like that the page is able to go multiple layers deep."
+    keys = terminal.keys("p models", "esc back", space="mark", enter=None, move=("move",))
     here, top, past = rows[0], 0, 0
     while True:
         was = bool(past)
@@ -3827,10 +3830,10 @@ def _your_runs(cfg, session, selected, held):
         act, step = key.char if key.name == "char" else key.name, 0
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
             here, past = spot.what, 0
-            if act == "click":
-                act = "space" if spot.cell == own.MARK else "enter"
+            if act == "click":      # on its mark: read_key drops one on the rest (own.lines)
+                act = "space"
         elif act == "click":
-            act = {"esc": "back", "␣": "space", "⏎": "enter"}.get(spot.cell, spot.cell or "")
+            act = {"esc": "back", "␣": "space"}.get(spot.cell, spot.cell or "")
         elif step := terminal.step(key):
             if past or step < 0 and top > start or step > 0 and top < end:
                 lo, hi = (start - base, 0) if (past or step) < 0 else (0, end - base)
@@ -3845,59 +3848,22 @@ def _your_runs(cfg, session, selected, held):
             clock.forget()
             note = company_list(cfg, title)
             continue
-        # it changes nothing: any row's, whatever of it was drawn
-        if act == "enter":
-            clock.forget()
-            role, row = here[0], mine[here[0]][here[1]]
-            model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
-                       own.by_pair(runs["crews"], role, row), role, cfg, paid)
-            continue
+        clock.settle()
         if not act or step:
-            clock.settle()
             note = ""
             continue
-        # only act on a highlighted row whose first line (mark and name) was in the last frame's body
-        if past or not any(row == here and line == 0 for row, _, line in placed.values()):
+        # any other key, Enter too, leaves the page as it was; Space acts only on a highlighted
+        # row whose first line (mark and name) was in the last frame's body
+        if act != "space" or past or not any(row == here and line == 0
+                                             for row, _, line in placed.values()):
             continue
-        clock.settle()
         note = ""
-        if act == "space":
-            role, row = here[0], mine[here[0]][here[1]]
-            after = own.flip(marked, role, row)
-            if after != marked:
-                blink(held_cells(places, here))
-                marked = after
-                mine = team()
-
-
-@terminal.clicks_its_own
-def model_page(title, pairs, role, cfg, paid):
-    """A row's own page, Enter or a click on it (anywhere but its mark) or on `⏎ open` on
-    `config · your runs`: every
-    pair of models in the two other roles it worked with and where its usage went
-    (`own.pair_lines`), turning with ↑/↓, k/j and the wheel where taller than the pane, its key
-    line naming `↑↓ move` only there; Esc, or a click on `esc back`, goes back."""
-    from . import own     # here, not at the top: own imports menu
-    top, clock = 0, motion.Clock(page=True)
-    while True:
-        lines = own.pair_lines(pairs, role, cfg, terminal.layout_width(), paid)
-        keys = terminal.keys("esc back", enter=None, move=False)
-        room = max(0, page_room((), keys))
-        moved = terminal.keys("esc back", enter=None, move=("move",))
-        if len(lines) > room and page_room((), moved) > 0:
-            keys, room = moved, page_room((), moved)
-        top = max(0, min(top, len(lines) - room))
-        spots = terminal.frame(title, lines[top:top + room], keys,
-                               drawn=lambda: clock.drawn((), None))
-        key = terminal.read_key() if clock.wait() is None else moving(clock, timeout=TICK)
-        if key is None or key.name == "point":
-            continue
-        clock.settle()
-        if (key.name in ("esc", "eof")
-                or key.name == "click" and terminal.under(key, spots).cell == "esc"):
-            return
-        if room and (step := terminal.step(key)):
-            top = max(0, min(len(lines) - room, top + step * room))
+        role, row = here[0], mine[here[0]][here[1]]
+        after = own.flip(marked, role, row)
+        if after != marked:
+            blink(held_cells(places, here))
+            marked = after
+            mine = team()
 
 
 ADD_COMPANY = ("row", "add")      # the company list's `+ add a company`, which a click opens

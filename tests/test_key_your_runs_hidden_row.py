@@ -1,6 +1,6 @@
 """On `config · your runs · new seats` Space acts only where the drawn page holds the highlighted
 row's first line, the one with its mark and name: on 40 by 6 cells, where the page holds no table
-line, and on 40 by 8, where a folded row's last line alone shows, Space on a marked reviewer's row
+line, and on 40 by 7, where a folded row's last line alone shows, Space on a marked reviewer's row
 changes neither the page nor config.toml's bytes; back on 100 by 30 the same Space takes the
 page's mark off it.  Black-box: `AK_BIN` in a terminal in every colour over
 tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read as
@@ -15,7 +15,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import FOLDED, NOVA, TEAMS, home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
-from test_key_your_runs_screen import AT_100, KEYS, KEYS_40, body_lines, last_line
+from test_key_your_runs_screen import AT_100, KEYS, body_lines, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 
@@ -50,16 +50,16 @@ class YourRunsHiddenRow(unittest.TestCase):
     def space_ignored(self, shown, body):
         """Space on `shown`, then the pointer onto `esc back` so Space has been read without
         clearing any note it might have printed: neither the page nor config.toml's bytes change."""
-        written, tail = self.config.read_bytes(), KEYS_40[-1]
+        written, tail = self.config.read_bytes(), KEYS
         self.term.keys("Space")
         self.term.type(f"\x1b[<35;{tail.index('esc back') + 1};{shown.index(tail) + 1}M")
-        settled(self.term, [tail], body, tail=tail)
+        settled(self.term, [tail], body)
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_on_40_by_6_space_does_nothing_and_back_on_100_by_30_it_unmarks(self):
         rested(self.term, AT_100[11:12], AT_100, *["Down"] * 4)
         self.term.resize(40, 6)
-        self.space_ignored(settled(self.term, [], [], tail=KEYS_40[-1]), [])
+        self.space_ignored(settled(self.term, [], []), [])
         self.term.resize(100, 30)
         settled(self.term, AT_100[11:12], AT_100)
         crux = "□" + AT_100[11][1:]
@@ -71,11 +71,11 @@ class YourRunsHiddenRow(unittest.TestCase):
             f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
             *AT_100[8:11], crux, AT_100[12], "", *MARKED_NOTE_100], "Space")
 
-    def test_on_40_by_8_showing_only_a_rows_last_line_space_does_nothing(self):
+    def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
-        self.term.resize(40, 8)
-        settled(self.term, FOLDED[27:28], FOLDED[27:28], tail=KEYS_40[-1])
-        shown = settled(self.term, FOLDED[24:25], FOLDED[24:25], "Up", tail=KEYS_40[-1])
+        self.term.resize(40, 7)
+        settled(self.term, FOLDED[27:28], FOLDED[27:28])
+        shown = settled(self.term, FOLDED[24:25], FOLDED[24:25], "Up")
         self.space_ignored(shown, FOLDED[24:25])
 
 

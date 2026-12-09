@@ -2,13 +2,12 @@
 lines, where the first row opens under its heading with the team line above the pane) ↑ on the
 first row brings the team line with the highlight out and ↓ brings the first row back, lit, and ↓
 on the last row turns on to the note's last line, the highlight out, and ↑ back; while turned off
-the highlighted row a key that changes the row does nothing while Enter still opens the row's own
-page, and on 40 by 11 cells, where the folded first row's first line stays on screen while turned
-up, moving the pointer onto that row still highlights it.  On a pane that holds the whole page ↑
-on the first row and ↓ on the last change nothing, the row staying lit, as the row a key after
-them moves to or marks says.  Black-box: `AK_BIN` in a
-terminal in every colour over a home with no run, with a dead proxy, the highlight read as
-tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
+the highlighted row a key that changes the row does nothing, and on 40 by 10 cells, where the
+folded first row's first line stays on screen while turned up, moving the pointer onto that row
+still highlights it.  On a pane that holds the whole page ↑ on the first row and ↓ on the last
+change nothing, the row staying lit, as the row a key after them moves to or marks says.
+Black-box: `AK_BIN` in a terminal in every colour over a home with no run, with a dead proxy, the
+highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
 from pathlib import Path
@@ -18,9 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import HEADS, NOTE_100, NOVA, home_of
-from test_key_your_runs_a_models_page import BACK, HEAD, settled
-from test_key_your_runs_highlight import COLOURED
-from test_key_your_runs_screen import KEYS, KEYS_40
+from test_key_your_runs_highlight import COLOURED, read
+from test_key_your_runs_screen import HEAD, KEYS, body_lines, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 WHOLE = [
@@ -31,8 +29,18 @@ WHOLE = [
     *NOTE_100,
 ]
 FOLDED_TOP = ["Your team now has no task yet", "", "ORCHESTRATOR", f"● {NOVA} high", "  tasks 0"]
-NOVA_PAGE = f"{HEAD} · {NOVA} high as orchestrator"
-CRUX_PAGE = f"{HEAD} · Crux 2[ medium as reviewer"
+
+
+def settled(term, rows, body, tail, *keys, head=""):
+    """`keys` pressed, `term`'s lines plain once the highlight rests on `rows` over `body` with
+    key line `tail` and header starting with `head`."""
+    if keys:
+        term.keys(*keys)
+    reads = []
+    term.wait(lambda _: reads.append(read(term.screen(colours=True)))
+              or (reads[-1][1], body_lines(reads[-1][0]), last_line(reads[-1][0]))
+              == (rows, body, tail) and reads[-1][0][0].startswith(head))
+    return reads[-1][0]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -66,18 +74,16 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.point_esc(shown, WHOLE[:3])
         settled(self.term, [], WHOLE[:3], KEYS, "Left", head=HEAD)
         self.assertEqual(self.config.read_bytes(), written)
-        settled(self.term, [], ["No task yet"], BACK, "Enter", head=NOVA_PAGE)
-        settled(self.term, [], WHOLE[:3], KEYS, "Escape", head=HEAD)
         settled(self.term, WHOLE[3:4], WHOLE[1:4], KEYS, "Down", head=HEAD)
-        # on 40 by 11 the folded first row's mark stays on screen while turned up; pointing onto
+        # on 40 by 10 the folded first row's mark stays on screen while turned up; pointing onto
         # it still highlights the row
-        self.term.resize(40, 11)
-        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS_40[-1])
-        settled(self.term, [], FOLDED_TOP[:4], KEYS_40[-1], "Up")
-        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS_40[-1], "Down")
-        shown = settled(self.term, [], FOLDED_TOP[:4], KEYS_40[-1], "Up")
+        self.term.resize(40, 10)
+        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS)
+        settled(self.term, [], FOLDED_TOP[:4], KEYS, "Up")
+        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS, "Down")
+        shown = settled(self.term, [], FOLDED_TOP[:4], KEYS, "Up")
         self.term.type(f"\x1b[<35;1;{shown.index(FOLDED_TOP[3]) + 1}M")
-        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS_40[-1])
+        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], KEYS)
         self.term.resize(100, 9)
         settled(self.term, WHOLE[3:4], WHOLE[1:4], KEYS, head=HEAD)
         settled(self.term, WHOLE[6:7], WHOLE[4:7], KEYS, "Down", head=HEAD)
@@ -88,8 +94,6 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         self.point_esc(shown, WHOLE[13:])
         settled(self.term, [], WHOLE[13:], KEYS, "Space", head=HEAD)
         self.assertEqual(self.config.read_bytes(), written)
-        settled(self.term, [], ["No task yet"], BACK, "Enter", head=CRUX_PAGE)
-        settled(self.term, [], WHOLE[13:], KEYS, "Escape", head=HEAD)
         settled(self.term, [], WHOLE[10:13], KEYS, "Up", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Up", head=HEAD)
 
