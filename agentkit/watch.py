@@ -6210,6 +6210,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     wait as "relaunched": its replacement pane can still be drawing when the wait clears.
     Report a prompt sent in place as "continued" so health reads the screen after Enter.
     Report a screen redrawn under the decision as "redrawn" so `settle_account` looks again.
+    Report a wait for a reset that another provider's model may take over as "spent"
+    (`restart_elsewhere`): no login of its provider takes the seat, and nothing a respawn would
+    end or answer stands, as judged below.
     """
     name = session["name"]
     record = config.session_records().get(name)
@@ -6636,7 +6639,11 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if not waiting:
             log(f"{name}: {reason}")
         seat_write(name, usage_wait={**wait, "reason": reason, "until": until})
-        return True
+        # Said here, under every look above, as a restart elsewhere respawns the pane: its own
+        # conversation (a handover reads it), a turn to go on and none the owner began since,
+        # its field empty and no question of its own open (the restart would answer it).
+        return "spent" if (owned and continuing and not own_turn and field_empty(harness, pane)
+                           and not owner_question(notify.last(name))) else True
 
 
 def dismiss(session, harness):
@@ -6766,7 +6773,9 @@ def usage_waits(cfg, state, log):
     seat health settled it on the one before, so a seat this one frees goes on in this tick, not
     the next.  One out of login (an `auth` stall) is left alone, as `health` leaves it; one it
     leaves waiting moves to an orchestrator it continues with that can run, and one waiting for
-    no usage on such an orchestrator back to its main where that has usage (`continue_with`)."""
+    no usage on such an orchestrator back to its main where that has usage (`continue_with`);
+    one that moved nowhere and that it found spent restarts on another provider's model it
+    continues with, or its main (`restart_elsewhere`)."""
     changed, reopened = {}, []
     for session in orch.sessions():
         name = session["name"]
@@ -6778,7 +6787,8 @@ def usage_waits(cfg, state, log):
         else:
             outcome = settle_account(cfg, session, log)
             after = seat_read(name).get("usage_wait")
-            if after and outcome != "deferred" and continue_with(cfg, name, after, log):
+            if (after and outcome != "deferred" and continue_with(cfg, name, after, log)
+                    or outcome == "spent" and restart_elsewhere(cfg, name, log)):
                 continue    # the move ended its wait, told its turn to go on and drew its bar
             if after != waiting:
                 changed[name] = _harness_session(session), not after and outcome != "relaunched"
@@ -6809,21 +6819,10 @@ def continue_with(cfg, name, waiting, log):
 
     The owner, 1 Dec 2026, of the model marks of every role: "I want the following main models,
     but if out of usage, then continue with the following model/s"."""
-    def marks_of(data):     # (where that record moves now, whether to its main), each once
-        held = (data.get("continue_with") or {}).get("orchestrator") or ()
-        # The owner, 3 Dec 2026: "when the main model comes back, then the system should switch
-        # automatically back from the fallback model": only off a model a move off took it to,
-        # first where one of those is spent too, and DRY_FOR after, which `refused` judges again
-        # (a compare, as a stamp may be any int)
-        main, moved = data.get("back_to"), _stamp(data.get("auto_moved_at"))
-        back = [(main, True)] if main and data.get("orchestrator") in held else []
-        if waiting:
-            return back + [(each, False) for each in held if (each, True) not in back]
-        return back if moved is not None and moved <= time.time() - usage.DRY_FOR else []
-
     try:
         record = config.load_session(cfg, name, required=False) or {}
-        left, back_to, marks = record.get("orchestrator"), record.get("back_to"), marks_of(record)
+        left, back_to = record.get("orchestrator"), record.get("back_to")
+        marks = continue_marks(record, waiting)
         # a deferred wait has usage back: only text in its field holds it
         if (not marks or (waiting or {}).get("field_deferred")
                 or (_stamp(record.get("auto_moved_at")) or 0) > time.time() - usage.DRY_FOR):
@@ -6865,7 +6864,7 @@ def continue_with(cfg, name, waiting, log):
                     or holding_own(seat, saved, live.get("midturn"))
                     or (held.get("orchestrator"), held.get("back_to"), held.get("account"))
                     != (left, back_to, record.get("account"))
-                    or (mark, home) not in marks_of(held)
+                    or (mark, home) not in continue_marks(held, waiting)
                     or not runs(saved, mark)
                     or any(config.model(saved, each)[key] != config.model(cfg, each)[key]
                            for each in (left, mark) for key in ("harness", "model", "provider"))):
@@ -6880,6 +6879,65 @@ def continue_with(cfg, name, waiting, log):
             f"moved {name} from {left} to {mark}, " + (
                 "its main, which has usage again" if home
                 else f"which it continues with: {waiting['reason']}"))
+        return not said
+    return False
+
+
+def continue_marks(data, waiting):
+    """(where that seat record moves now, whether to its main), each once: `waiting` out of
+    usage, to its main first where it runs one it continues with, then to those; else back to
+    its main alone, DRY_FOR after the move off it."""
+    held = (data.get("continue_with") or {}).get("orchestrator") or ()
+    # The owner, 3 Dec 2026: "when the main model comes back, then the system should switch
+    # automatically back from the fallback model": only off a model a move off took it to,
+    # first where one of those is spent too, and DRY_FOR after, which `refused` judges again
+    # (a compare, as a stamp may be any int)
+    main, moved = data.get("back_to"), _stamp(data.get("auto_moved_at"))
+    back = [(main, True)] if main and data.get("orchestrator") in held else []
+    if waiting:
+        return back + [(each, False) for each in held if (each, True) not in back]
+    return back if moved is not None and moved <= time.time() - usage.DRY_FOR else []
+
+
+def restart_elsewhere(cfg, name, log):
+    """Restart that seat, waiting where no login of its provider takes it (`seat_account`'s
+    "spent", the one judgement of whether it may), on the first model it moves to now
+    (`continue_marks`) of another provider whose login the move picks has usage, by the owner's
+    move (`orch.switch_orchestrator`): outside the lock, as it ends in `forget`, which takes it.
+    A move that failed is made again by the next tick finding the seat spent, as a failed reopen
+    of another login is (`seat_account`).  Whether it moved."""
+    try:
+        record = config.load_session(cfg, name, required=False) or {}
+        left, providers = record.get("orchestrator"), usage.collect(cfg)
+        provider = config.model(cfg, left)["provider"]
+    except (config.Error, OSError):
+        return False    # a record, model or reading that cannot be read moves nowhere
+    for mark, home in continue_marks(record, waiting=True):
+        try:
+            other = config.model(cfg, mark)["provider"]
+            if other == provider:
+                continue    # its own provider's is moved to in place (`continue_with`)
+            # a note: off, not installed, or no login of its provider signed in
+            note, account = orch._switch_plan(cfg, name, mark, providers)
+            theirs = providers.get(other) or {}
+            if note or spent_on(cfg, mark, other, theirs if account is None
+                                else (theirs.get("accounts") or {}).get(account, {})):
+                continue
+        except (config.Error, OSError):
+            continue    # a model that cannot be read
+        # The owner, 8 Dec 2026, asked whether a session whose provider is out of usage should
+        # continue on a continue-with model of another provider: "Yes, restart both ways": "When
+        # no same-provider ▒ model has usage, a waiting session restarts on the other
+        # provider's ▒ model from a handover file, and restarts back onto its main once the
+        # main has usage."  The owner's move, asking nothing; one onto its main keeps none.
+        try:
+            said = orch.switch_orchestrator(cfg, name, mark, providers,
+                                            main=None if home else record.get("back_to") or left)
+        except (config.Error, OSError) as exc:
+            said = orch._one_line(exc)
+        log(f"WARN {name} moving from {left} to {mark}: {said}" if said else
+            f"moved {name} from {left} to {mark}, " + (
+                "its main, which has usage again" if home else "which it continues with"))
         return not said
     return False
 
