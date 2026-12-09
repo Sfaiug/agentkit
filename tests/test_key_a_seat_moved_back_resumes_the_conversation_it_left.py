@@ -6,8 +6,10 @@ fallback".  Seats on beta-one (grokbuild) between turns, their main acme-one (cl
 it over an hour ago, acme-one with usage on its usual login.  One whose `left` holds a
 conversation of claude's under its own directory and that login, its transcript on disk, is
 launched on acme-one resuming it: its record is on that one, its `left` holding it and the one it
-left on beta-one.  One whose claude conversation was left under another directory, and one whose
-`left` holds none of claude's, open a new conversation, as on main.
+left on beta-one.  So is one whose acme-one runs on the login `second` alone, its conversation
+left under it, whose `projects/` is the usual login's, as Claude's adapter links it (`share`).
+One whose claude conversation was left under another directory, and one whose `left` holds none
+of claude's, open a new conversation, as on main.
 
 Black-box: AK_BIN as `ak watch` ticks, the seats staged as
 tests/test_key_a_seat_on_another_provider_s_model_restarts_back_between_turns.py stages its seats.
@@ -37,13 +39,26 @@ SEATS = {"resumes": ("claude", None), "elsewhere": ("claude", "code/another"),
 class ASeatMovedBackResumesTheConversationItLeft(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.home = home = Home()
+        cls.homes, cls.claude, cls.left, cls.beta = {}, {}, {}, {}
+        cls.stage(SEATS)
+        cls.stage({"second": ("claude", None)}, login="second")
+
+    @classmethod
+    def stage(cls, seats, login=None):
+        """A Home of those seats, acme-one's provider listing `login` alone where named, after a
+        tick."""
+        home = Home()
         cls.addClassCleanup(home.close)
-        akconfig.write(home, {"acme-one": "claude", "beta-one": "grokbuild"}, workers=["acme-one"])
-        cls.claude = fakeadapter.install(home, claude="pass", grokbuild="pass")["claude"]
-        now, cls.left, cls.beta = time.time(), {}, {}
-        for name, (harness, elsewhere) in SEATS.items():
+        akconfig.write(home, {"acme-one": "claude", "beta-one": "grokbuild"}, workers=["acme-one"],
+                       providers={"anthropic": {"accounts": [login]}} if login else None)
+        fake = fakeadapter.install(home, claude="pass", grokbuild="pass")["claude"]
+        if login:
+            (home.path / f".claude-{login}").mkdir()
+            (home.path / f".claude-{login}/projects").symlink_to(home.path / ".claude/projects")
+        now = time.time()
+        for name, (harness, elsewhere) in seats.items():
             cwd = home.path / (elsewhere or f"code/{name}")
+            cls.homes[name], cls.claude[name] = home, fake
             cls.left[name], cls.beta[name] = str(uuid.uuid4()), str(uuid.uuid4())
             home.write(f".claude/projects/{re.sub(r'[^A-Za-z0-9]', '-', str(cwd))}/"
                        f"{cls.left[name]}.jsonl", '{"type":"user","message":{"role":"user"}}\n')
@@ -53,32 +68,36 @@ class ASeatMovedBackResumesTheConversationItLeft(unittest.TestCase):
                             "auto_moved_at": now - HOUR - 60,
                             "continue_with": {"orchestrator": ["beta-one"]},
                             "left": [{"harness": harness, "conversation": cls.left[name],
-                                      "cwd": str(cwd), "account": None}]})
+                                      "cwd": str(cwd), "account": login}]})
             tty = home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_tty}").out.strip()
             os.utime(tty, (now - 600,) * 2)     # its terminal given no key for ten minutes
         meter = {"name": "weekly_all", "window_secs": 604800, "resets_at": now + 3 * 86400}
-        home.write(".agentkit/state/usage.json", {
-            "fetched_at": now, "reset_checked_at": now, "providers": {
-                provider: {"provider": provider, "resets": 0, "meters": [{**meter, "used": 20}]}
-                for provider in ("anthropic", "xai")}})
+        read = {provider: {"provider": provider, "resets": 0, "meters": [{**meter, "used": 20}]}
+                for provider in ("anthropic", "xai")}
+        if login:
+            read["anthropic"]["accounts"] = {login: dict(read["anthropic"])}
+        home.write(".agentkit/state/usage.json",
+                   {"fetched_at": now, "reset_checked_at": now, "providers": read})
         done = home.tick()
         assert done.code == 0, done.out + done.err
 
     def record(self, name):
-        return json.loads((self.home.path / f".agentkit/state/session-{name}.json").read_text())
+        return json.loads((self.homes[name].path / f".agentkit/state/session-{name}.json")
+                          .read_text())
 
     def launched(self, name):
         """The conversation each launch of acme-one for that seat was given, and whether new."""
-        return [call["argv"][2:] for call in self.claude.calls("interactive")
+        return [call["argv"][2:] for call in self.claude[name].calls("interactive")
                 if call["env"].get("AGENTKIT_SESSION") == name]
 
     def test_one_that_left_a_conversation_there_resumes_it_keeping_both_left(self):
-        record = self.record("resumes")
-        self.assertEqual(self.launched("resumes"), [[self.left["resumes"]]])
-        self.assertEqual((record["orchestrator"], record["conversation"]),
-                         ("acme-one", self.left["resumes"]))
-        self.assertEqual([(was["harness"], was["conversation"]) for was in record["left"]],
-                         [("claude", self.left["resumes"]), ("grokbuild", self.beta["resumes"])])
+        for name in ("resumes", "second"):
+            record = self.record(name)
+            self.assertEqual(self.launched(name), [[self.left[name]]], name)
+            self.assertEqual((record["orchestrator"], record["conversation"]),
+                             ("acme-one", self.left[name]), name)
+            self.assertEqual([(was["harness"], was["conversation"]) for was in record["left"]],
+                             [("claude", self.left[name]), ("grokbuild", self.beta[name])], name)
 
     def test_one_whose_conversation_there_is_elsewhere_or_none_opens_a_new_one(self):
         for name in ("elsewhere", "none-there"):
