@@ -6,14 +6,13 @@ Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_
 history, with a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it;
 fails against /bin/false."""
 
+import symtable
 import sys
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import matrix, menu
-from fixtures.akbin import REAL_TMUX
+from fixtures.akbin import REAL_TMUX, REPO
 from fixtures.akboards import lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import home_of
@@ -58,11 +57,15 @@ class YourRunsHasNoPModels(unittest.TestCase):
 
 class TheCompanyListIsGone(unittest.TestCase):
     def test_no_company_list_company_add_models_listed_or_company_order(self):
-        for module, name in ((menu, "company_list"), (menu, "company_add"),
-                             (menu, "models_listed"), (menu, "companies_listed"),
-                             (menu, "companies_body"), (menu, "ADD_COMPANY"),
-                             (menu, "UNKNOWN"), (matrix, "company_order")):
-            self.assertFalse(hasattr(module, name), f"{module.__name__}.{name}")
+        # read, never imported: a key runs ak from outside (tests/test_keys_run_ak_from_outside.py)
+        for filename, gone in (("menu.py", {"company_list", "company_add", "models_listed",
+                                            "companies_listed", "companies_body",
+                                            "ADD_COMPANY", "UNKNOWN"}),
+                               ("matrix.py", {"company_order"})):
+            table = symtable.symtable((REPO / "agentkit" / filename).read_text(), filename, "exec")
+            bound = {each.get_name() for each in table.get_symbols()
+                     if each.is_assigned() or each.is_imported() or not each.is_referenced()}
+            self.assertFalse(bound & gone, f"{filename}: {sorted(bound & gone)}")
 
 
 if __name__ == "__main__":
