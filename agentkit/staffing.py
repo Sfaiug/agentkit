@@ -161,12 +161,12 @@ def takers(cfg, providers, workers=None, role="executor", reviewers=None, writer
 
     A reviewer's pick given `writers`, every model that wrote part of the work, leaves out
     the same way every reviewer sharing a lab with one of them while another that is not
-    off, unready or barred shares none (`pair_tier` 0).  The owner, 18 Nov 2026: "same
+    unready or barred shares none (`pair_tier` 0).  The owner, 18 Nov 2026: "same
     provider or model for both roles should still be allowed if only picked, but if multiple
     picked then from different."  So a subscription of a writer's lab keeps no payg reviewer
     of another out.  An executor's pick given `reviewed_by`, the reviewer marks of its run,
     leaves out the same way every executor with no reviewer of them at `pair_tier` 0 that is
-    not off, unready or barred (and, with `writers`, at `pair_tier` 0 beside each of them too),
+    not unready or barred (and, with `writers`, at `pair_tier` 0 beside each of them too),
     while another has one: the pick is the one a run marking only those executors gets.  Where
     `providers` hold meters, reviewers of them `usage._candidates` keeps (with usage left, payg
     left out while a subscription reviewer is below pace) are tried first when at least one
@@ -195,11 +195,10 @@ def _takers(cfg, providers, workers=None, role="executor", reviewers=None, write
     if (role == "reviewer" and writers) or (role == "executor" and reviewed_by is not None):
         # read here, once: `pick_order` then reads only what the other role leaves of it
         workers = usage.marked(cfg, workers, role, reviewers)
-        off, (lineup, _) = matrix.off(cfg), matrix.listed()
+        lineup, _ = matrix.listed()
 
         def ready(names):
-            return [name for name in names
-                    if name in offered and name not in skip and name not in off]
+            return [name for name in names if name in offered and name not in skip]
 
         if role == "reviewer":
             far = [name for name in ready(workers)
@@ -212,7 +211,7 @@ def _takers(cfg, providers, workers=None, role="executor", reviewers=None, write
             if not providers:
                 live = {}
             elif live_reviewers is None:
-                live = {name: 0 for name in usage._candidates(cfg, providers, reviews, off=off)[0]}
+                live = {name: 0 for name in usage._candidates(cfg, providers, reviews)[0]}
             else:
                 # recovery picks pass `{reviewer: writer_floor}` for the reviewers `best_pair`
                 # weighs, so narrowing matches its `(tier, own)` ranking

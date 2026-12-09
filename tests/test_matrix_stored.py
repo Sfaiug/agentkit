@@ -1,8 +1,8 @@
 """The matrix the models screen reads is the one it or `ak models` last computed and stored in
 `state/matrix.json` (`matrix.refresh`), computed again only once a board answered anew or the
 config's models or the harnesses installed changed; a lineup an earlier build stored still
-matches the board's rows by their name until then.  The model list (`matrix.off`) rates one
-stored lineup once, however often a run picks, and no rating reorders the pick: with no draw,
+matches the board's rows by their name until then.  `matrix.listed` rates one
+stored lineup once, however often a run reads it, and no rating reorders the pick: with no draw,
 as here, it keeps the order marked (`usage.pick_order`).
 
 Offline: the boards answered by bytes, the catalogs and installed harnesses faked
@@ -95,7 +95,7 @@ class AStoredLineup(Sandbox):
         self.assertEqual([row["cost_rule"] for row in found["rated"] if row["release"] ==
                           "claude-opus-5-5-20261101" and row["effort"] == "high"], ["measured"])
 
-    def test_the_model_list_rates_a_stored_lineup_once_however_often_a_run_picks(self):
+    def test_a_stored_lineup_is_rated_once_however_often_a_run_reads_it(self):
         matrix.cache_path().write_text(json.dumps({"matrix": {"lineup": self.lineup}}))
         week = {"name": "weekly_all", "pace": 0, "elapsed": 50, "window_secs": 604800,
                 "resets_at": time.time() + 302400}
@@ -104,6 +104,7 @@ class AStoredLineup(Sandbox):
         with patch.object(quality, "rated", wraps=quality.rated) as rated:
             matrix._listed.cache_clear()
             for _ in range(2):
+                matrix.listed()
                 # Astra rated above Opus, with more of its week left: still after it, as marked
                 self.assertEqual(usage.pick_order(self.cfg, providers, ["opus", "astra"],
                                                   quiet=True), ["opus", "astra"])

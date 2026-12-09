@@ -7,7 +7,7 @@ before `usage.pick_order` reads it, so the pick is the one a run marked with onl
 on other providers gets, so a subscription on the writer's provider keeps no payg reviewer on
 another out.  22 Nov: "Own lab reviews when spent": a pick that comes back empty is made again
 of the reviewers it left out alone, so it never names one on another provider.  A reviewer that
-is off, unready or barred, a list on the writer's provider alone, or a writer the config does
+is unready or barred, a list on the writer's provider alone, or a writer the config does
 not know leaves the pick as it is without writers.  An executor's pick given the run's reviewers
 leaves out the same way every executor no reviewer on another provider can review, and is made
 again the same way.  A handover's picks of both roles read nobody on a provider that refused
@@ -97,14 +97,11 @@ class ReviewersBesideWriters(Sandbox):
         self.assertEqual(self.pick(), ["opus"])
         self.assertEqual(self.pick(writers=["opus"]), ["astra"])
 
-    def test_one_off_unready_or_barred_leaves_the_pick_as_without_writers(self):
+    def test_one_unready_or_barred_leaves_the_pick_as_without_writers(self):
         def unchanged():
             self.assertEqual(self.pick(writers=["opus"]), self.pick())
             self.assertEqual(self.pick(), ["opus"])
 
-        self.cfg["models_off"] = ["astra-1"]
-        unchanged()
-        del self.cfg["models_off"]
         self.cfg["models"]["astra"]["harness"] = "other"
         self.providers.harnesses = {"other": "other is not logged in"}
         unchanged()

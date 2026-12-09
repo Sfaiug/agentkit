@@ -11,7 +11,7 @@ beta-one refusing its review the tick rebinds its reviewers to acme-two, whateve
 builder.  A role continued goes back to the marks it left, before anything else, once one of them
 can run (tests/test_key_a_parked_run_goes_back_to_its_main_marks.py).  A job's run the tick
 leaves to its job (tests/test_key_a_job_s_run_continues_on_continue_with_marks.py); a role whose
-seat has no record or whose own marks a launch is refused on, off or gone, is never rebound.  A
+seat has no record or whose own marks a launch is refused on, removed or gone, is never rebound.  A
 `continue_with` naming a model twice is refused as `workers` naming one twice is.  Black-box,
 spent windows staged as tests/test_key_exhausted_resume.py stages them.
 """
@@ -149,15 +149,14 @@ class Reviewers(unittest.TestCase):
 
 class Staged(unittest.TestCase):
     """Runs of seat fix-api parked as tests/test_key_exhausted_resume.py's OwnPrParked parks its
-    own, read by one dry tick: the acme models with room, beta-one spent, beta-two off, beta-gone
-    of a provider gone.  The seat continues building with beta-one, then acme-one, and reviewing
-    with acme-two; [defaults] continues building with acme-one."""
+    own, read by one dry tick: the acme models with room, beta-one spent, beta-two removed from
+    the config, beta-gone of a provider gone.  The seat continues building with beta-one, then
+    acme-one, and reviewing with acme-two; [defaults] continues building with acme-one."""
 
     @classmethod
     def setUpClass(cls):
         home = staged(cls, {"claude": 10, "codex": 100}, claude="pass", codex="pass")
-        akconfig.write(home, {**MODELS, "beta-two": "codex"}, workers=["acme-one"],
-                       reviewers=["beta-one"], settings={"models_off": ["beta-two"]},
+        akconfig.write(home, MODELS, workers=["acme-one"], reviewers=["beta-one"],
                        extra=TABLE.replace("beta-one", "acme-one") + '[models.beta-gone]\n'
                        'harness = "codex"\nprovider = "gone"\nmodel = "x"\neffort = "high"\n')
         seat(cls, "fix-api", {**SEAT, "reviewers": ["acme-two"], "continue_with": {
@@ -167,14 +166,14 @@ class Staged(unittest.TestCase):
                 "both-continued": {"reviewers": ["beta-one"], "continued": {
                     "workers": ["acme-one"], "reviewers": ["acme-two"]}},
                 "of-a-job": {"job_id": "w"}, "of-a-gone-seat": {"launched_session": "fix-gone"},
-                "beside-an-off-spare": {"workers": ["beta-one", "beta-two"]},
+                "beside-a-removed-spare": {"workers": ["beta-one", "beta-two"]},
                 "beside-a-gone-mark": {"workers": ["beta-two", "beta-gone"], "executor": None},
                 "reviewer-spent": {**built, "reviewers": ["beta-one"]},
-                "built-by-an-off-one": {"step": "reviewer", "executor": "beta-two",
-                                        "workers": ["beta-two"], "reviewers": ["beta-one"],
-                                        "review_pending": {"round": 1}},
-                "reviewer-off": {**built, "reviewers": ["beta-two"],
-                                 "review_pending": {"round": 1}}}
+                "built-by-a-removed-one": {"step": "reviewer", "executor": "beta-two",
+                                           "workers": ["beta-two"], "reviewers": ["beta-one"],
+                                           "review_pending": {"round": 1}},
+                "reviewer-removed": {**built, "reviewers": ["beta-two"],
+                                     "review_pending": {"round": 1}}}
         for name, held in runs.items():
             home.write(f".agentkit/runs/20261201-0000-{name}/run.json", {
                 "run_id": f"20261201-0000-{name}", "state": "exhausted", "quota_dry": True,
@@ -195,17 +194,17 @@ class Staged(unittest.TestCase):
                       "one of them can run again; reviewers go back to acme-two: one of them can "
                       "run again", self.out.splitlines())
 
-    def test_a_spent_builder_continues_beside_an_off_spare(self):
-        self.assertIn("would resume 20261201-0000-beside-an-off-spare: workers continue with "
+    def test_a_spent_builder_continues_beside_a_removed_spare(self):
+        self.assertIn("would resume 20261201-0000-beside-a-removed-spare: workers continue with "
                       "acme-one: none of beta-one, beta-two can run now", self.out.splitlines())
 
-    def test_a_spent_reviewer_continues_beside_a_builder_with_room_or_one_now_off(self):
-        for name in ("reviewer-spent", "built-by-an-off-one"):
+    def test_a_spent_reviewer_continues_beside_a_builder_with_room_or_one_now_removed(self):
+        for name in ("reviewer-spent", "built-by-a-removed-one"):
             self.assertIn(f"would resume 20261201-0000-{name}: reviewers continue with acme-two: "
                           "none of beta-one can run now", self.out.splitlines())
 
     def test_a_job_s_run_a_seat_with_no_record_s_and_one_a_launch_refuses_wait_as_on_main(self):
-        for name in ("of-a-job", "of-a-gone-seat", "reviewer-off", "beside-a-gone-mark"):
+        for name in ("of-a-job", "of-a-gone-seat", "reviewer-removed", "beside-a-gone-mark"):
             self.assertNotIn(f"20261201-0000-{name}", self.out)  # nor a warning of it
 
 

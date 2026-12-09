@@ -306,7 +306,7 @@ class SuiteInRound(unittest.TestCase):
                                   (wt2 / "work.txt").write_text("both\n"),
                                   run.git(wt2, "add", "work.txt"),
                                   run.git(wt2, "-c", "core.editor=true",
-                                          "rebase", "--continue"),
+                                          "rebase", "--continue", env={"GIT_EDITOR": "true"}),
                                   "## Summary\nResolved.")[3]):
                 with patch.object(turns, "call_retrying",
                                   side_effect=submitting((0, "VERDICT: PASS\n## Findings\n- none",

@@ -39,12 +39,16 @@ def row(screen, label):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ContinueWithOnASeat(unittest.TestCase):
-    def opened(self, workers, reviewers, settings=None):
+    def opened(self, workers, reviewers, barred=False):
         """`SEAT`'s own `c`, Fable orchestrating it, the highlight on Fable 5.1's mark."""
         self.home = Home()
         self.addCleanup(self.home.close)
-        fakeadapter.install(self.home, claude="pass", codex="pass")
-        self.config = akconfig.write(self.home, MODELS, settings=settings)
+        fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
+        if barred:      # codex loads the branch's own AGENTS.md: Astra never reviews
+            manifest = fakes["codex"].manifest
+            manifest.write_text(manifest.read_text().replace(
+                "[instructions]\n", '[instructions]\nworkspace = ["AGENTS.md"]\n', 1))
+        self.config = akconfig.write(self.home, MODELS)
         self.given = self.config.read_bytes()
         self.seat = Seat(self.home, SEAT, model="fable",
                          record={"workers": workers, "reviewers": reviewers})
@@ -79,9 +83,8 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.assertEqual(record["orchestrator"], "fable")
 
     def test_w_takes_a_main_builder_off_as_space_does_into_the_list(self):
-        # Astra is off: with Opus not reviewing, no reviewer is left that can run
-        self.opened(["fable", "opus"], ["astra", "opus"],
-                    {"models_off": [akconfig.SHIPPED["astra"]["model"]]})
+        # Astra is barred: with Opus not reviewing, no reviewer is left that may
+        self.opened(["fable", "opus"], ["astra", "opus"], barred=True)
         self.term.keys("Down", "Right", "w")        # Opus 5.5's builds mark, one of two
         self.term.wait(lambda screen: row(screen, "Opus 5.5")[1] == "[▒]")
         record = self.saved(lambda record: record.get("continue_with") == {"workers": ["opus"]})

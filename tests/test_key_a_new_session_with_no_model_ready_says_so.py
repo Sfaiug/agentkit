@@ -6,7 +6,7 @@ of such a model, or `ak orch NAME` where no model's program is installed, `--dry
 prints it, exits as a refusal does and saves and starts nothing.  Automatic inbox and audit
 seats started by `ak watch` refuse the same way without asking the adapter or saving a seat.
 With the program installed the seat starts; the refusals that came first before -- a name held,
-every model off, the model off -- still do.
+a signed-out account -- still do.
 
 A newcomer with no program installed got a seat whose pane said only "The harness ended." (26 Nov
 2026).  Black-box: the program `AK_BIN` names runs from outside (tests/fixtures/akbin.py), its
@@ -166,45 +166,25 @@ class NoModelReady(unittest.TestCase):
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertIn("orch: astra (--model)", done.out)
 
-    def test_every_model_off_is_still_said_first(self):
-        self.uninstall("claude", "codex")
-        akconfig.write(self.home, ["opus", "astra"],
-                       settings={"models_off": ["claude-opus-5-5", "gpt-6-astra"]})
-        for named in ((), ("--model", "astra")):
-            with self.subTest(named=named):
-                done = self.home.ak("orch", "fix-api", *named, "--dry-run")
-                self.assertEqual(done.code, 2, done.out + done.err)
-                self.assertIn("every model is off in the model list", done.err)
-
-    def test_a_model_off_is_still_said_before_its_program_is_missing(self):
-        self.uninstall("codex")
-        akconfig.write(self.home, ["opus", "astra"], settings={"models_off": ["gpt-6-astra"]})
-        done = self.home.ak("orch", "fix-api", "--model", "astra", "--dry-run")
-        self.assertEqual(done.code, 2, done.out + done.err)
-        self.assertIn("astra is off in the model list", done.err)
-
     def test_a_signed_out_account_is_still_refused_first(self):
         for installed in (True, False):
             if not installed:
                 self.uninstall("claude")
-            for off in (False, True):
-                with self.subTest(installed=installed, off=off):
-                    akconfig.write(
-                        self.home, ["opus", "astra"],
-                        providers={"anthropic": {"mode": "subscription", "accounts": ["acme"]}},
-                        settings={"models_off": ["claude-opus-5-5"]} if off else {})
-                    self.fakes["claude"].answer("auth", "signed out", code=1, given=("seat",))
-                    done = self.home.ak("orch", "fix-api", "--model", "opus",
-                                        "--workers", "astra", "--dry-run")
-                    self.assertEqual(done.code, 2, done.out + done.err)
-                    self.assertEqual(done.err,
-                                     "ak orch: anthropic: no account has a working seat login\n")
+            with self.subTest(installed=installed):
+                akconfig.write(
+                    self.home, ["opus", "astra"],
+                    providers={"anthropic": {"mode": "subscription", "accounts": ["acme"]}})
+                self.fakes["claude"].answer("auth", "signed out", code=1, given=("seat",))
+                done = self.home.ak("orch", "fix-api", "--model", "opus",
+                                    "--workers", "astra", "--dry-run")
+                self.assertEqual(done.code, 2, done.out + done.err)
+                self.assertEqual(done.err,
+                                 "ak orch: anthropic: no account has a working seat login\n")
 
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-    def test_the_new_rows_dry_run_refuses_an_off_model_picked_on_tab_models(self):
-        path = akconfig.write(self.home, ["opus", "astra"], workers=[],
-                              settings={"models_off": ["claude-opus-5-5"]})
-        path.write_text(path.read_text().replace("[defaults]\n", "[defaults]\nreviewers = []\n", 1))
+    def test_the_new_rows_dry_run_refuses_a_model_picked_on_tab_models_whose_program_is_missing(
+            self):
+        self.uninstall("claude")
         menu = self.row("attach", "--dry-run")
         menu.keys("Tab")
         menu.wait(PICKER_KEYS)
@@ -212,9 +192,9 @@ class NoModelReady(unittest.TestCase):
         menu.wait(lambda screen: any("Opus 5.5" in line and "[●]" in line
                                      for line in screen.splitlines()))
         menu.keys("Enter")
-        menu.wait(lambda _: "new session: opus is off in the model list"
-                  in " ".join(menu.screen(copied=True).split()))
+        self.refused(menu)
         self.assertEqual(self.seats(), [])
+        self.assertEqual(self.launched(), [])
 
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
     def test_a_name_held_by_tmux_is_still_said_first(self):

@@ -4048,7 +4048,7 @@ def company_list(cfg, title):
             clock=clock, moves=moves,
             began=fetch and fetch.began, going=fetch and fetch.is_alive,
             over=[*("  " + part for part in terminal.wrap(
-                "ak uses only the models that are on. Space marks one on or off, or, on a "
+                "ak compares only the models that are on. Space marks one on or off, or, on a "
                 "company's name, all of them. A company with none on leaves the list.",
                 room - 2)), ""],
             under=["", *("  " + terminal.styled(part, "dim")

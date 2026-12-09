@@ -2999,7 +2999,7 @@ def review_pr_round(cfg, run_dir, url, opts, log):
     elif preset_rev or order:
         reviewer = preset_rev or order[0]
     elif refusal := run_refusal(cfg, providers, None, False, None, reviewers):
-        raise config.Error(refusal)     # off, barred, gone or unready: no refill staffs it
+        raise config.Error(refusal)     # barred, gone or unready: no refill staffs it
     else:
         # only the review is left, whatever step a fixer turn wrote down before it: the run
         # waits for a reviewer, not for its fixer's window (`staffing.resume_needs_executor`)

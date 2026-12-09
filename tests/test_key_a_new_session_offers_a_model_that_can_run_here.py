@@ -1,7 +1,7 @@
 """A new seat is offered a model whose harness's program is installed here: where the default
 orchestrator's is missing and another model's is not, `n` offers that other model, Enter starts
-it, and `ak orch NAME --dry-run` says the default was skipped as not installed, the way it says
-so of a default off in the model list.  With every program installed the default is offered.
+it, and `ak orch NAME --dry-run` says the default was skipped as not installed.  With every
+program installed the default is offered.
 
 A newcomer with one harness installed got a seat on the default's missing one, whose pane said
 only that the harness ended.  Black-box: the program `AK_BIN` names runs from outside
@@ -55,7 +55,6 @@ class OffersWhatRunsHere(unittest.TestCase):
         line = self.picked()
         self.assertTrue(line.startswith("orch: astra ("), line)
         self.assertIn("skipped opus: claude is not installed", line)
-        self.assertNotIn("off in the model list", line)
 
     def test_a_program_it_may_not_reach_or_name_is_not_installed(self):
         hidden = self.home.root / "hidden"
@@ -72,12 +71,6 @@ class OffersWhatRunsHere(unittest.TestCase):
         line = self.picked()
         self.assertTrue(line.startswith("orch: opus ("), line)
         self.assertNotIn("skipped", line)
-
-    def test_a_default_off_in_the_model_list_is_skipped_as_today(self):
-        akconfig.write(self.home, ["opus", "astra"], settings={"models_off": ["claude-opus-5-5"]})
-        line = self.picked()
-        self.assertTrue(line.startswith("orch: astra ("), line)
-        self.assertIn("skipped opus: off in the model list", line)
 
     def menu_row(self):
         """The new seat's row `n` makes on the menu, and the menu."""

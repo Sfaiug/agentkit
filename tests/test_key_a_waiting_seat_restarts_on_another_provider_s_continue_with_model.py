@@ -9,8 +9,8 @@ seat moved mid-turn, its record runs beta-one keeping acme-one to go back to and
 its wait is over and its handover file holds the conversation it left.  One continuing with
 acme-two of its own provider after beta-one moves there in place; one whose first mark's harness
 is not installed, or whose login is signed out, moves on to beta-one, the tick's log saying
-nothing of that mark.  One with beta-one's provider spent, beta-one off, a draft in its field or
-an open question of its own stays and waits, nothing launched.  One whose launch on beta-one
+nothing of that mark.  One with beta-one's provider spent, one holding only the mark not
+installed, a draft in its field or an open question of its own stays and waits, nothing launched.  One whose launch on beta-one
 fails stays as it was, with one WARN line, and moves in place to acme-two once that has usage.
 One on beta-one, its main acme-one with usage, restarts on acme-one keeping no main.
 
@@ -49,16 +49,14 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
         cls.room = cls.staged(two=20, seats={
             "restarts": ["beta-one"], "own-first": ["beta-one", "acme-two"],
             "not-installed": ["gamma-one", "beta-one"], "signed-out": ["delta-one", "beta-one"],
-            "draft": ["beta-one"], "asks": ["beta-one"]})
+            "only-not-installed": ["gamma-one"], "draft": ["beta-one"], "asks": ["beta-one"]})
         cls.room.fakes["antigravity"].answer("auth", "the fake is signed out", 1)
         asked = cls.room.ak("notify", "needs", QUESTION, "--session", "asks")
         assert asked.code == 0, asked.err
         cls.room.seats["draft"].show("claude-draft-pane.txt")
         cls.room.out = cls.tick(cls.room)
-        cls.stay = {}
-        for why, given in (("spent", {"xai": 100}), ("off", {"off": ["beta-one"]})):
-            cls.stay[why] = cls.staged(seats={why: ["beta-one"]}, **given)
-            cls.tick(cls.stay[why])
+        cls.spent = cls.staged(xai=100, seats={"spent": ["beta-one"]})
+        cls.tick(cls.spent)
         cls.fails = cls.staged(seats={"fails": ["beta-one", "acme-two"]})
         cls.fails.grok.answer("interactive", "the fake cannot start", 1)
         cls.fails.first = (cls.tick(cls.fails),
@@ -69,13 +67,13 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
         cls.back.out = cls.tick(cls.back)
 
     @classmethod
-    def staged(cls, *, seats, xai=20, one=100, two=100, off=(), model="acme-one"):
+    def staged(cls, *, seats, xai=20, one=100, two=100, model="acme-one"):
         """A Home whose `seats` on `model` wait with a turn to go on, each holding its list to
         continue with, its readings `%` used: xai's, and acme-one's and acme-two's caps on the
         usual login (the second spent on both)."""
         home = Home()
         cls.addClassCleanup(home.close)
-        akconfig.write(home, MODELS, workers=["acme-one"], settings={"models_off": list(off)},
+        akconfig.write(home, MODELS, workers=["acme-one"],
                        providers={"anthropic": {"accounts": ["default", "second"]}})
         home.fakes = fakeadapter.install(home, claude="pass", grokbuild="pass", antigravity="pass")
         home.grok = home.fakes["grokbuild"]
@@ -151,7 +149,7 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
         self.assertEqual(self.launched(self.room, "own-first"), [])
 
     def test_one_with_no_room_on_beta_one_a_draft_or_a_question_open_waits(self):
-        for home, name in ((self.stay["spent"], "spent"), (self.stay["off"], "off"),
+        for home, name in ((self.spent, "spent"), (self.room, "only-not-installed"),
                            (self.room, "draft"), (self.room, "asks")):
             with self.subTest(name):
                 self.assertEqual(self.state(home, name), ("acme-one", None, False, True))
