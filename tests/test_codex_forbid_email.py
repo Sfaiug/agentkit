@@ -106,6 +106,7 @@ class CodexForbidEmail(unittest.TestCase):
         self.addCleanup(lambda: un.chmod(0o700))
         for bad in (str(loop), f"{self.root}/missing/../saved", f"{un}/../saved", "", f"{self.root}/d/", f"{self.root}/.", f"{self.root}/.."):
             self.assertEqual(self.stage("commit", str(src), bad).returncode, 1, bad)
+        self.assertEqual(self.stage("commit", os.devnull, str(saved)).returncode, 1)   # a device is no staged login
         self.assertEqual(saved.read_text(), "keep")
         real = self.root / "chain-real"; real.write_text("old"); prev = real
         for i in range(40):
