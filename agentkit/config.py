@@ -3022,8 +3022,10 @@ def seat_rulebook(session, new=None):
         # at 128 KiB, and a conversation has no such bound
         body = (f"{body.rstrip()}\n\n# Where this seat's work stands\n\nThis seat moved to you "
                 "from another model under the same name. Its runs go on and report to you (`ak "
-                "run status`), and its plan is `ak plan`. What was said in its conversation so "
-                f"far, oldest first, is in {handed}: read its end before anything else.\n")
+                "run status`), and its plan is `ak plan`. What was said, oldest first, is in "
+                f"{handed}: read its end first; where that end follows a line `## What your owner "
+                "said`, it is all your owner's messages and answers: read it whole, then the rest "
+                "from its end.\n")
     return body
 
 
