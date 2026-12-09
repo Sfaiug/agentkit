@@ -63,8 +63,9 @@ printf '%s\\n%s\\n' "$body" "$code"
 # test wrote `keychain.json` its contents are the credentials, else there are none.
 FAKE_SECURITY = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$FAKE/security-asked"
-[ -f "$FAKE/keychain.json" ] || exit 1
-cat "$FAKE/keychain.json"
+[ -f "$FAKE/keychain.json" ] || exit 44
+printf '    "acct"<blob>="me"\\n'
+printf 'password: "%s"\\n' "$(cat "$FAKE/keychain.json")" >&2
 """
 
 

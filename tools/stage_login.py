@@ -249,12 +249,14 @@ def backup(target, old, mode, temps):
     bak = write_temp(os.path.dirname(target), old, temps, mode)
     return lambda: (temps.remove(bak), os.replace(bak, target))   # a copy that cannot go back stays
 
-def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key, svc=None):
+def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key, svc=None, acct=None):
     def prepare():
+        if acct is not None and (not svc or not acct): raise ValueError("empty Keychain service or account")
         raw_a, target_a = required(read_reg_mode(src_a)[0], req_dotpath), plan_dst(dst_a)
         def swap(undo, temps, target_b, tmp_b, raw_b, mode_b):
             # read under the lock, so what goes back is what was deleted, and its way back must fit first
-            had_kc, kc_acct, kc_val = _kc_read(svc) if svc else (False, None, None)
+            had_kc, kc_acct, kc_val = _kc_read(svc, acct) if svc else (False, None, None)
+            if acct is not None: kc_acct = acct
             if had_kc: _kc_cmd(svc, kc_acct, kc_val)
             tmp_a = write_temp(os.path.dirname(target_a), raw_a, temps)
             back_a = backup(target_a, *read_reg_mode(target_a, False, True), temps)
@@ -313,6 +315,14 @@ def _kc_write(svc, acct, payload):
 
 def _kc_delete(svc, acct=None): _kc_item("delete-generic-password", svc, acct)
 
+def keychain_read(svc, acct=None):
+    if not svc or (acct is not None and not acct): return 1
+    try: found, _, payload = _kc_read(svc, acct)
+    except (OSError, UnicodeDecodeError, ValueError): return 1
+    if not found: return 1
+    sys.stdout.buffer.write(payload)
+    return 0
+
 def commit_keychain(stage_svc, target_svc, account, lock_dir, req_dotpath, src_b, dst_b, merge_key):
     def prepare():
         if stage_svc == target_svc: raise ValueError("stage and target Keychain service are one")
@@ -339,11 +349,13 @@ def main(argv):
     if cmd == "check-entry" and len(a) == 3: return check_file(a[0], a[1], lambda d: entry_email(d, a[2]))
     if cmd == "has-json" and len(a) == 2: return has_json(lambda: read_reg_mode(a[0])[0], a[1])
     if cmd == "has-json-stdin" and len(a) == 1: return has_json(sys.stdin.buffer.read, a[0])
+    if cmd == "keychain-read" and len(a) in (1, 2): return keychain_read(*a)
     if cmd == "commit" and len(a) == 2: return commit(*a)
-    if cmd == "commit-pair" and (len(a) == 6 or len(a) == 8 and a[6] == "--delete-keychain" and a[7]):
-        return commit_pair(*a[:6], *a[7:])
+    if cmd == "commit-pair" and (len(a) == 6 or (len(a) in (8, 10) and a[6] == "--delete-keychain" and a[7]
+            and (len(a) == 8 or (a[8] == "--delete-keychain-acct" and a[9])))):
+        return commit_pair(*a[:6], *a[7::2])
     if cmd == "commit-keychain" and len(a) == 8: return commit_keychain(*a)
-    return fail("stage_login", "usage: check[-jwt|-json|-entry]|has-json[-stdin]|commit[-pair|-keychain] ...") + 1
+    return fail("stage_login", "usage: check[-jwt|-json|-entry]|has-json[-stdin]|keychain-read|commit[-pair|-keychain] ...") + 1
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

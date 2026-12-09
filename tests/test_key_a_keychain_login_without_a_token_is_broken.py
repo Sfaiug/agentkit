@@ -35,22 +35,26 @@ def keychain(*, payload=None, refused=False):
             "exit 36"
         )
     else:
-        on_password = f"printf '%s\\n' {shlex.quote(payload)}\nexit 0"
+        on_password = (
+            'if [ "$password" = -g ]; then printf \'    "acct"<blob>="me"\\n\'; '
+            f"printf 'password: \"%s\"\\n' {shlex.quote(payload)} >&2; "
+            f"else printf '%s\\n' {shlex.quote(payload)}; fi\nexit 0"
+        )
     return (
         "#!/bin/sh\n"
         '[ "${1:-}" = find-generic-password ] || exit 1\n'
         "shift\n"
         "service=\n"
-        "password=0\n"
+        "password=\n"
         "while [ $# -gt 0 ]; do\n"
         '  case "$1" in\n'
         "    -s) [ $# -ge 2 ] || exit 1; service=$2; shift 2 ;;\n"
-        "    -w) password=1; shift ;;\n"
+        "    -w|-g) password=$1; shift ;;\n"
         "    *) shift ;;\n"
         "  esac\n"
         "done\n"
         '[ "$service" = "Claude Code-credentials" ] || exit 44\n'
-        'if [ "$password" -eq 1 ]; then\n'
+        'if [ -n "$password" ]; then\n'
         f"  {on_password}\n"
         "fi\n"
         'echo \'class: "genp"\'\n'
