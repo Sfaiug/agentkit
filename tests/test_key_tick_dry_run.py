@@ -25,6 +25,7 @@ from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from fixtures.sink import Sink
+from test_key_the_bar_pulses_on_news import PULSE
 
 SEATS = ("acme", "beta")
 QUESTION = "Which branch should the fix land on?"
@@ -80,6 +81,11 @@ class DryRunTick(unittest.TestCase):
         event, = outbox.glob("*.json")
         cls.event = {**json.loads(event.read_text()), "next_attempt": time.time() - 60}
         cls.page = home.write(str(event.relative_to(home.path)), cls.event, ago=60)
+        # beta turning `needs you` lit the other bars, which tmux puts back on its own clock:
+        # the tick is measured against the server once that has run, as tmux runs its timers
+        # in turn
+        settled = home.tmux("run-shell", "-d", f"{2 * PULSE:g}")
+        assert settled.code == 0, settled.err
         cls.before = files(home.path)
         cls.tmux_before = cls.tmux_state()
         cls.prs = cls.github.prs()
