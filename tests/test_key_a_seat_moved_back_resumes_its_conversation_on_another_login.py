@@ -1,8 +1,7 @@
 """A seat moved back onto its main resumes what it left there, whatever login the main runs on.
 
-acme-one's provider lists `default` and `second`, `second` spent and `default` with usage; both
-seats left a claude conversation on `second`.  Shared `projects/` resumes that id on `default`;
-`second`'s own unlinked `projects/` opens a new conversation (distinct id) on `default`.
+acme-one lists `default` and `second` (`second` spent, `default` with usage); both seats left
+claude on `second`.  Shared `projects/` resumes that id on `default`; unlinked opens a new one.
 """
 
 import json
@@ -33,39 +32,35 @@ class ASeatMovedBackResumesItsConversationOnAnotherLogin(unittest.TestCase):
             cwd, left[name] = home.path / f"code/{name}", str(uuid.uuid4())
             home.write(f"{directory}/projects/{re.sub(r'[^A-Za-z0-9]', '-', str(cwd))}/"
                        f"{left[name]}.jsonl", '{"type":"user","message":{"role":"user"}}\n')
+            rec = {"conversation": str(uuid.uuid4()), "back_to": "acme-one",
+                   "auto_moved_at": now - 3660, "continue_with": {"orchestrator": ["beta-one"]},
+                   "left": [{"harness": "claude", "conversation": left[name], "cwd": str(cwd),
+                             "account": "second"}]}
             seat = Seat(home, name, model="beta-one", screen="grok-prompt-pane.txt",
-                        composer="│ ❯", record={
-                            "conversation": str(uuid.uuid4()), "back_to": "acme-one",
-                            "auto_moved_at": now - 3660,
-                            "continue_with": {"orchestrator": ["beta-one"]},
-                            "left": [{"harness": "claude", "conversation": left[name],
-                                      "cwd": str(cwd), "account": "second"}]})
+                        composer="│ ❯", record=rec)
             tty = home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_tty}").out.strip()
             os.utime(tty, (now - 600,) * 2)     # its terminal given no key for ten minutes
         meter = {"name": "weekly_all", "window_secs": 604800, "resets_at": now + 3 * 86400}
         read = {u: {"provider": "anthropic", "resets": 0, "meters": [{**meter, "used": u}]}
                 for u in (20, 100)}
         home.write(".agentkit/state/usage.json", {
-            "fetched_at": now, "reset_checked_at": now,
-            "providers": {
-                "anthropic": {**read[20], "accounts": {"default": read[20], "second": read[100]}},
-                "xai": {**read[20], "provider": "xai"}}})
-        done = home.tick()
-        assert done.code == 0, done.out + done.err
+            "fetched_at": now, "reset_checked_at": now, "providers": {
+                "xai": {**read[20], "provider": "xai"},
+                "anthropic": {**read[20], "accounts": {"default": read[20], "second": read[100]}}}})
+        assert (done := home.tick()).code == 0, done.out + done.err
         by = {n: [c for c in claude.calls("interactive") if c["env"].get("AGENTKIT_SESSION") == n]
               for n in left}
-        records = {n: json.loads((home.path / f".agentkit/state/session-{n}.json").read_text())
-                   for n in left}
-        [call], record = by["shared"], records["shared"]
-        self.assertEqual((call["env"].get("AGENTKIT_ACCOUNT"), call["argv"][2:],
-                          record["orchestrator"], record["account"], record["conversation"]),
+        rec = {n: json.loads((home.path / f".agentkit/state/session-{n}.json").read_text())
+               for n in left}
+        [c], r = by["shared"], rec["shared"]
+        self.assertEqual((c["env"].get("AGENTKIT_ACCOUNT"), c["argv"][2:], r["orchestrator"],
+                          r["account"], r["conversation"]),
                          ("", [left["shared"]], "acme-one", "default", left["shared"]))
-        [call], record = by["unlinked"], records["unlinked"]
-        conversation, new = call["argv"][2:]
-        self.assertEqual((call["env"].get("AGENTKIT_ACCOUNT"), new, record["orchestrator"],
-                          record["account"], record["conversation"]),
-                         ("", "new", "acme-one", "default", conversation))
-        self.assertNotEqual(conversation, left["unlinked"])
+        [c], r = by["unlinked"], rec["unlinked"]
+        cid, new = c["argv"][2:]
+        self.assertEqual((c["env"].get("AGENTKIT_ACCOUNT"), new, r["orchestrator"], r["account"],
+                          r["conversation"]), ("", "new", "acme-one", "default", cid))
+        self.assertNotEqual(cid, left["unlinked"])
 
 
 if __name__ == "__main__":

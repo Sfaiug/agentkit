@@ -5060,13 +5060,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     # the way back the main resumes its own original conversation" and "gets only what happened
     # on the fallback".  It stays in `left`, read once (`notify.conversations_of`).  The login is
     # not compared: a seat often returns on another login sharing conversations, so `opened`
-    # decides whether the launch's login holds it; else a fresh id keeps the old one distinct.
+    # decides below; else a fresh id keeps the old one distinct and carries any continuation line.
     was = next((was for was in reversed(record.get("left") or ())
                 if was.get("harness") == new_harness), {}) if resumes else {}
     again = kept or (was.get("conversation") if harness_plugin(new_harness).reopens
-                     and was.get("cwd") and was.get("cwd") == record.get("cwd")
-                     and was.get("conversation")
-                     and opened(new_harness, was["cwd"], was["conversation"], account) else None)
+                     and was.get("cwd") and was.get("cwd") == record.get("cwd") else None)
     if asked and not asked(bool(kept)):
         return None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
@@ -5120,9 +5118,13 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
                                      else {"efforts": config.orchestrating_at(
                                          cfg["models"], record, model, effort)})
-            if again:
+            if kept:
                 (cmd, opens_on), conversation = resume_command(
-                    held, model, again, ran_in, seat=name, account=account, line=line), again
+                    held, model, kept, ran_in, seat=name, account=account, line=line), kept
+            elif again and opened(new_harness, ran_in, again, account):
+                with for_seat(name):
+                    cmd = command(held, model, again, account=account, line=line, cwd=cwd)
+                conversation, opens_on = again, line
             else:
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
                                                   line=line, cwd=cwd)
