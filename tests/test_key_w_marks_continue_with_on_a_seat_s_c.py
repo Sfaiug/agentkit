@@ -8,6 +8,7 @@ moving.  Black-box, the program `AK_BIN` names as the popup over a seat
 (tests/fixtures/akterm.py, tests/fixtures/akseat.py); fails against `/bin/false`.
 """
 
+import fcntl
 import json
 import sys
 from pathlib import Path
@@ -98,8 +99,17 @@ class ContinueWithOnASeat(unittest.TestCase):
     def test_w_on_the_main_orchestrator_changes_nothing(self):
         self.opened(["fable"], ["astra"])
         given = self.record()
-        self.term.keys("w", "Down")         # on Fable 5.1's orchestrator mark, then off it
-        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[0] == "[○]")
+        lock = self.home.path / f".agentkit/state/.session-{SEAT}.lock"
+        lock.touch()
+        with lock.open() as held:
+            # holding the record lock proves `w` on the main orchestrator neither waits on a save
+            # nor lets a key typed right after it go (menu._saving)
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.term.keys("w", "Down")         # on Fable 5.1's orchestrator mark, then off it
+            screen = self.term.wait(lambda screen: (
+                self.assertNotIn(f"saving {SEAT}'s roles", screen),
+                row(screen, "Opus 5.5")[0] == "[○]",
+            )[1])
         self.assertEqual(row(screen, "Fable 5.1")[0], "●")
         shown = lines(screen)
         version = next(at for at, line in enumerate(shown) if line.strip().startswith("Version"))

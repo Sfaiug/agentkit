@@ -7136,6 +7136,9 @@ def continue_mark(cfg, session, selected, model, column, providers):
     a seat needs one, so `w` never moves a seat.  Saved as a mark is, on the seat's record as it
     stands (roles_saved), else [defaults] (defaults_saved).  What to say under the rows, "", or
     None where refused unsaid."""
+    if not column and model == selected["orchestrator"]:
+        # already main as drawn: refuse without locking or waiting on a save (flip_mark)
+        return None
     role = ("orchestrator", "workers", "reviewers")[column]     # the record's, in that order
 
     def change(record, now):
