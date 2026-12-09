@@ -5,7 +5,7 @@ and waiting runs (tests/test_tick_resume_scope.py): a tick resuming one too woul
 once opus's window refilled `ak watch`, dry or real, leaves a job's run as it is and resumes a
 single run beside it; a job's run a later merged run replaced it still stamps `replaced`.
 Black-box, staged as tests/test_key_a_run_continues_with_its_continue_with_marks.py stages its
-runs, refused as tests/test_key_exhausted_resume.py's WindowRefills refuses its run.
+runs, opus's week spent and refilled as tests/test_key_a_refilled_login_is_used_again.py feeds it.
 """
 
 import sys
@@ -17,24 +17,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import taskfile
 from fixtures.akbin import boxable
 from fixtures.fakegh import GitHub
-from test_key_exhausted_resume import SPENT, WAITING, record, staged, tick, wait_for, workspaces
+from test_key_a_refilled_login_is_used_again import feed
+from test_key_exhausted_resume import WAITING, record, staged, tick, wait_for, workspaces
 
 TITLES = ("Add retry file", "Add notes file", "Add todo file")
 
 
 @unittest.skipUnless(boxable(), "no bwrap able to box a tick here")
 class TheTickLeavesAJobsParkedRun(unittest.TestCase):
-    """opus alone builds; a single run's turn is refused until a moment two runs of a job park
-    behind, then a later run of the second's task merges."""
+    """opus alone builds: with its week spent a single run and two of a job park at launch, then
+    with it refilled a later run of the second's task merges."""
 
     @classmethod
     def setUpClass(cls):
-        refused = {"final": SPENT + " Try again at {in 30}.", "exit": 1}
-        home = staged(cls, ["opus"], claude=[refused, "work"], codex="pass")
+        home = staged(cls, ["opus"], claude="work", codex="pass")
+        resets = int(time.time()) + 86400
+        feed(home, cls.fakes["claude"], 100, resets)
         tasks = [str(taskfile.write(home, cls.rig.path, title)) for title in TITLES]
-        home.ak("run", tasks[0], "--no-merge", timeout=300)
-        back = time.time() + 31     # past the moment its refusal names
-        for task in tasks[1:]:
+        for task in tasks:
             home.ak("run", task, "--no-merge", timeout=300)
         cls.single, cls.mine, cls.replaced = runs = sorted(
             taskfile.runs(home), key=lambda run: record(run)["started_at"])
@@ -42,7 +42,7 @@ class TheTickLeavesAJobsParkedRun(unittest.TestCase):
             home.write(f".agentkit/runs/{run.name}/run.json",
                        {**record(run), "job_id": "20261209-0000-job"})
         cls.parked = [record(run) for run in runs]
-        wait_for(lambda: time.time() > back, "reached the moment named", bound=60)
+        feed(home, cls.fakes["claude"], 10, resets)
         GitHub(home).grant(cls.rig.slug, "WRITE")
         cls.later = home.ak("run", tasks[2], timeout=300)
         cls.dry = home.ak("watch", "--dry-run").out
@@ -50,7 +50,7 @@ class TheTickLeavesAJobsParkedRun(unittest.TestCase):
         wait_for(lambda: record(cls.single).get("state") not in WAITING, "ended the resumed run")
         cls.after = [record(run) for run in runs]
 
-    def test_with_opus_refused_each_parks_and_the_later_run_merges(self):
+    def test_with_opus_spent_each_parks_and_the_later_run_merges(self):
         self.assertEqual([state["state"] for state in self.parked], ["exhausted"] * 3)
         self.assertEqual(self.later.code, 0, self.later.out + self.later.err)
 
