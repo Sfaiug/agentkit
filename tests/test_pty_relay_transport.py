@@ -2,7 +2,7 @@
 
 Real PTYs and pipes; no harness, model or seat.
 """
-import os, pty, select, sys, termios, tty, unittest
+import errno, os, pty, select, sys, termios, tty, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -100,22 +100,32 @@ class RelayTransport(unittest.TestCase):
                 self.assertEqual(self.sent(relay, master), queued + eof)
                 self.lines(slave, *([queued] if queued else []), b'')
 
-    def test_an_escape_prefix_at_eof_waits_for_a_paused_or_closed_pty(self):
-        for paused in (True, False):
-            with self.subTest(paused=paused):
+    def test_an_escape_prefix_at_eof_leaves_only_as_the_pty_takes_it(self):
+        # The PTY paused, its slave closed, or its write refused after it took 0, 2 or 5 bytes.
+        for case in ('paused', 'closed', 0, 2, 5):
+            with self.subTest(case=case):
                 relay, fds = self.make(esc_wait=60, keep_input=True)
                 master, slave, _, owner, _, _ = fds; name = os.ttyname(slave)
-                if not paused:
+                if case == 'closed':
                     os.close(slave); fds.remove(slave)
                     for _ in range(100):
                         if relay.master_open: relay.poll(0.05)
                 os.write(owner, b'data\x1b['); os.close(owner); fds.remove(owner)
-                for _ in range(3): relay.poll(0, master=not paused)
-                self.assertEqual((bytes(relay.to_child), relay.input_open), (b'data', False))
-                if not paused:
-                    slave = os.open(name, os.O_RDWR | os.O_NOCTTY); fds.append(slave)
-                    tty.setraw(slave); relay.master_open = True
-                self.assertEqual(self.sent(relay, master), b'data\x1b[\x04')
+                for _ in range(3): relay.poll(0, master=case == 'closed')
+                took = case if isinstance(case, int) else 0
+                if isinstance(case, int):
+                    room, real = [took], os.write
+                    def refuse(fd, chunk):
+                        if not room[0]: raise OSError(errno.EIO, 'slave closed')
+                        count = real(fd, chunk[:room[0]]); room[0] = 0
+                        return count
+                    with patch('agentkit.pty_relay.os.write', side_effect=refuse): relay.poll(0)
+                self.assertEqual((bytes(relay.to_child), relay.input_open, relay.master_open),
+                                 (b'data'[took:], False, case == 'paused'))
+                if case == 'closed':
+                    slave = os.open(name, os.O_RDWR | os.O_NOCTTY); fds.append(slave); tty.setraw(slave)
+                relay.master_open = True
+                self.assertEqual(self.sent(relay, master), b'data\x1b[\x04'[took:])
 
     def test_eof_first_ends_a_canonical_readers_partial_line(self):
         cases = ((False, b'device-code', b'\x04\x04', [b'device-code', b'']),

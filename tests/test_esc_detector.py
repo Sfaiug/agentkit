@@ -111,7 +111,7 @@ class RelayEscTests(unittest.TestCase):
                 if pre: os.write(own, pre)
                 os.close(own); fds.remove(own)
                 with patch('agentkit.pty_relay.os.write', side_effect=BlockingIOError): r.poll(0); r.poll(0)
-                self.assertEqual((r.cancelled, r.input_open, len(r.to_child)), (False, False, BUFFER_LIMIT))
+                self.assertEqual((r.cancelled, r.input_open, bytes(r.to_child)), (False, False, filler))
                 got, want = bytearray(), filler + pre + b'\x04'
                 for _ in range(100):
                     r.poll(0); got.extend(read_nb(sl))
