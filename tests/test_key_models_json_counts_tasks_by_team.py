@@ -80,13 +80,15 @@ REVIEWS = [("fix-api", 1, "medium"), ("fix-api", 2, "high"), ("write-cache", 1, 
 
 
 def history(home, runs, reviews, findings=None):
-    """The Home's history.db holding `runs`, a review per (run_id, round, effort[, verdict,
-    blocking]) of `reviews`, and, where given, a finding per (run_id, outcome) of `findings`."""
+    """The Home's history.db holding `runs`, in RUN's columns and any other a row names, a review
+    per (run_id, round, effort[, verdict, blocking]) of `reviews`, and, where given, a finding per
+    (run_id, outcome) of `findings`."""
+    columns = [*RUN, *sorted({column for row in runs for column in row} - RUN.keys())]
     connection = sqlite3.connect(home.path / ".agentkit/history.db")
     with connection:
-        connection.execute(f"CREATE TABLE runs ({', '.join(RUN)})")
-        connection.executemany(f"INSERT INTO runs VALUES ({', '.join('?' * len(RUN))})",
-                               [tuple(row.values()) for row in runs])
+        connection.execute(f"CREATE TABLE runs ({', '.join(columns)})")
+        connection.executemany(f"INSERT INTO runs VALUES ({', '.join('?' * len(columns))})",
+                               [tuple(map(row.get, columns)) for row in runs])
         connection.execute("CREATE TABLE reviews (run_id, review_id, harness, model, "
                            "blocking, followup, note, round, verdict, effort)")
         rows = []
@@ -112,11 +114,13 @@ def history(home, runs, reviews, findings=None):
 def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, issues=0,
          disputed=0, taken_back=0, reviewer_effort="medium", usage=EMPTY, orchestrator="nova",
          orchestrator_effort="high"):
-    """A team's row; each team here that took any usage had every task live, which so took it
-    all (tests/test_key_models_json_usage_of_live_tasks.py)."""
-    return {"orchestrator": {"name": orchestrator, "effort": orchestrator_effort},
-            "executor": {"name": "bolt", "effort": executor_effort},
-            "reviewer": {"name": "crux", "effort": reviewer_effort},
+    """A team's row, its runs from before ak recorded each role's harness and model; each team
+    here that took any usage had every task live, which so took it all
+    (tests/test_key_models_json_usage_of_live_tasks.py)."""
+    unrecorded = {"harness": None, "model": None}
+    return {"orchestrator": {"name": orchestrator, "effort": orchestrator_effort, **unrecorded},
+            "executor": {"name": "bolt", "effort": executor_effort, **unrecorded},
+            "reviewer": {"name": "crux", "effort": reviewer_effort, **unrecorded},
             "tasks": tasks, "first_run": first_run, "live": live,
             "first_pass": first_pass, "reviews": reviews, "issues": issues,
             "disputed": disputed, "taken_back": taken_back,

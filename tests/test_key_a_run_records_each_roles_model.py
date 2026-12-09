@@ -83,9 +83,12 @@ class ARunRecordsEachRolesModel(unittest.TestCase):
         self.assertEqual(len(teams), 1, teams)
         self.assertEqual((teams[0]["orchestrator"], teams[0]["executor"], teams[0]["reviewer"],
                           teams[0]["tasks"], teams[0]["reviews"]),
-                         ({"name": "lead", "effort": "max"},
-                          {"name": "builder", "effort": "high"},
-                          {"name": "judge", "effort": "low"}, 1, 0))
+                         ({"name": "lead", "effort": "max",
+                           "harness": "claude", "model": "acme-lead-1"},
+                          {"name": "builder", "effort": "high",
+                           "harness": "claude", "model": "acme-build-2"},
+                          {"name": "judge", "effort": "low",
+                           "harness": "codex", "model": "acme-judge-3"}, 1, 0))
 
     def test_a_name_with_no_model_id_records_its_harness_and_none(self):
         with Home() as home:

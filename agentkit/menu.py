@@ -3797,7 +3797,7 @@ def _your_runs(cfg, session, selected, held):
     def team(kept=None):
         """The tables of the page's marks, the team now's rows and `kept`'s, {role: [(name,
         effort)]}, among them, and the rows the highlight moves through."""
-        mine = own.by_role(runs["teams"], now if marked == opened else marked, runs["seats"],
+        mine = own.by_role(runs["crews"], now if marked == opened else marked, runs["seats"],
                            {role: [*now[role], *(kept or {}).get(role, ())] for role in now})
         return mine, list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
 
@@ -3852,7 +3852,7 @@ def _your_runs(cfg, session, selected, held):
             clock.forget()
             role, row = here[0], mine[here[0]][here[1]]
             model_page(f"{title} · {own.named(cfg, row)} as {own.WORDS[role].lower()}",
-                       own.by_pair(runs["teams"], role, row), role, cfg, paid)
+                       own.by_pair(runs["crews"], role, row), role, cfg, paid)
             continue
         if not act or step:
             clock.settle()
