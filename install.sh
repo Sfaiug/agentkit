@@ -227,9 +227,18 @@ done
 echo "installed: $AK (0700) and $BIN/ak -> $REPO/bin/ak"
 # PATH for login and non-login shells.  Debian's ~/.bashrc returns early when the shell is not
 # interactive, so `ssh host ak` only sees a line placed above that return -- hence prepend.
+# Keep the platform's own files and add what $SHELL reads, without creating files for other shells.
 path_line="export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$PATH\""
-case "$OS" in Darwin) rcs=".zshrc .zprofile" ;; *) rcs=".bashrc .profile" ;; esac
-for rc in $rcs; do
+case "$OS" in Darwin) rcs=(.zshrc .zprofile) ;; *) rcs=(.bashrc .profile) ;; esac
+login_shell=${SHELL:-}; login_shell=${login_shell##*/}
+case "$login_shell" in
+  bash) rcs+=(.bashrc)
+        if [ -e "$HOME/.bash_profile" ]; then rcs+=(.bash_profile)
+        elif [ -e "$HOME/.bash_login" ]; then rcs+=(.bash_login)
+        else rcs+=(.profile); fi ;;
+  zsh)  rcs+=(.zshrc .zprofile) ;;
+esac
+for rc in "${rcs[@]}"; do
   rc=$HOME/$rc
   [ -e "$rc" ] || : >"$rc"
   grep -qF 'agentkit PATH' -- "$rc" && continue
@@ -239,6 +248,14 @@ for rc in $rcs; do
   cat -- "$tmp" >"$rc" && rm -f -- "$tmp"
   echo "PATH line prepended to $rc"
 done
+if [ "$login_shell" = fish ]; then
+  fish_rc="$HOME/.config/fish/conf.d/agentkit.fish"
+  if ! grep -qF 'agentkit PATH' -- "$fish_rc" 2>/dev/null; then
+    mkdir -p -- "${fish_rc%/*}"
+    printf '# agentkit PATH\nfish_add_path --prepend --move --path "$HOME/.local/bin" "$HOME/.npm-global/bin"\n' >"$fish_rc"
+    echo "PATH line written to $fish_rc"
+  fi
+fi
 export PATH="$INSTALL_PATH"
 
 # --- (2) packages -----------------------------------------------------------
