@@ -6013,8 +6013,15 @@ def stop_nudge(session, harness, pane, notice, records, dry_run, log):
     A turn the owner stopped (`interrupted`) is no stop at all: no hook runs on an Esc, and the
     seat rests until their next prompt (owner, 14 Oct 2026).
     """
-    with nullcontext() if dry_run else announcing(session["name"]):
+    if dry_run:
         return _stop_nudge(session, harness, pane, notice, records, dry_run, log)
+    # A reply of the owner's answers a question first, the tick's typed-answer pass being later.
+    # Answering takes `state_lock` (`forget`), which `orch.rename` takes before the seat's lock,
+    # so it runs before either is held.  The seat's lock goes before `announcing`, as `orch` takes
+    # both, and the typing below (`type_into`) holds it on under the name it is taken by.
+    notify.answer_written(config.resolve_session(session["name"]))
+    with notify.session_lock(session["name"]) as name, announcing(name):
+        return _stop_nudge(dict(session, name=name), harness, pane, notice, records, dry_run, log)
 
 
 def stop_episode(harness, began, said):
@@ -6050,9 +6057,7 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     if not said or live.get("stop_nudged") == episode:
         return
     # a question left out of the chat goes back, past one standing and with no turn watched to
-    # its end; a reply of the owner's answers it first, the tick's typed-answer pass being later
-    if not dry_run:
-        notify.answer_written(name)
+    # its end
     unseen = questions.unseen(name, harness, live)
     if began is None and not unseen and not owing:
         return          # nothing has watched this seat finish a turn; there is none to judge

@@ -604,6 +604,8 @@ def asked_at(session):
 
 
 PROMPT_WRITTEN = 2     # seconds a prompt's own message is given to reach the seat's conversation
+# seconds between looks for it, the last repeating: it lands within tens of milliseconds as a rule
+WRITTEN_STEPS = (0.02, 0.03, 0.05, 0.08, 0.12, 0.2)
 
 
 def answer_written(name, at=None, wait=0):
@@ -637,14 +639,16 @@ def answer_written(name, at=None, wait=0):
     if seat is None or not seat[3] or not seat[0].reads_messages:
         return None
     deadline = time.monotonic() + wait
+    steps = itertools.chain(WRITTEN_STEPS, itertools.repeat(WRITTEN_STEPS[-1]))
     while since is not None and not kept:
         typed = max((m["at"] for m in owner_messages(name, seat)
                      if "replies" not in m), default=0)
         if typed > since:
             return answered(name, at or time.time(), typed=typed)
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             break
-        time.sleep(0.2)
+        time.sleep(min(next(steps), deadline - now))
         since, kept = asked_at(name), watch.seat_read(name).get("unasked")
     return native_answered
 
@@ -1517,7 +1521,7 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, que
         return 0
     if not name:
         raise config.Error("notify needs a session: use --session NAME")
-    from . import watch
+    from . import orch, watch
     try:
         own = name == config.current_session()      # the seat's own word
         if kind == "needs" and own and event_id is None and watch.keeps_back(name):
@@ -1530,13 +1534,23 @@ def shaped(kind, text, paths=(), session=None, dry_run=False, event_id=None, que
                 # the seat's newer word ends its `ak wait`; a question it kept back waits for
                 # its own turn's end, and is asked beside this one then (`ask_kept`)
                 watch.seat_write(name, wait=None)
-        # A command is the visible start of the episode. Decide from now's facts, waiting for
-        # no earlier key, so the recorder's own question is not left waiting for the
-        # three-minute watcher tick; the owner in the seat, or there within the minute, still
-        # holds it. A repeated watcher event re-records nothing, but the latch is still
-        # evaluated: the first attempt may have recorded without ever queueing the card.
-        stamp = time.time()
-        answer = watch.session_state(name, now=stamp)
+            # A command is the visible start of the episode. Decide from now's facts, waiting
+            # for no earlier key, so the recorder's own question is not left waiting for the
+            # three-minute watcher tick; the owner in the seat, or there within the minute,
+            # still holds it. A repeated watcher event re-records nothing, but the latch is
+            # still evaluated: the first attempt may have recorded without ever queueing the card.
+            # A live seat on ak's own server publishes that word now, its record and bar moving
+            # with the command; under this lock, so no rename between brings a retired name's
+            # record back.  Any other seat, or a publish that failed, waits for the next look.
+            stamp, answer = time.time(), None
+            try:
+                seat = orch.find(name)
+                if (seat and orch.on_own_server(seat)
+                        and not any(seat.get(key) for key in orch.CLOSED)):
+                    answer = watch.announce_state(seat, now=stamp)
+            except (config.Error, OSError, ValueError):
+                pass
+        answer = answer or watch.session_state(name, now=stamp)
         if answer["word"] == "needs you":
             since = answer.get("since")
             if not (isinstance(since, (int, float)) and math.isfinite(since)
