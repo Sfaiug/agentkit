@@ -341,13 +341,12 @@ UNATTENDED
       node_major() { have node && node -v | sed 's/^v\([0-9]*\).*/\1/'; }
       nm=$(node_major || true)
       if [ -z "$nm" ] || [ "$nm" -lt 20 ]; then
-        # Debian 13 ships node 20 in apt, which is new enough; nodesource is only the fallback
-        sudo -E apt-get install -y nodejs npm || true
-        nm=$(node_major || true)
-      fi
-      if [ -z "$nm" ] || [ "$nm" -lt 20 ]; then
-        curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo -E apt-get install -y nodejs ||
-          note "node 20+ did not install; codex needs it"
+        # Debian 13 ships node 20 in apt; `satisfy` installs nothing when apt's newest nodejs is
+        # older (Ubuntu 22.04/24.04, Debian 12), leaving NodeSource to supply node 22.
+        if ! sudo -E apt-get satisfy -y 'nodejs (>= 20), npm'; then
+          curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo -E apt-get install -y nodejs ||
+            note "node 20+ did not install; codex needs it"
+        fi
       fi
     fi
     # Tailscale is how the Mac and the phone reach this box.
