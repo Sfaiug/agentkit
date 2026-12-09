@@ -111,15 +111,17 @@ class Shaped(Sandbox):
 
 
 class StopNudge(Sandbox):
-    def nudge(self, dry_run):
-        """What `stop_nudge` does, in order, for SEAT, renamed to fix-db while a reply in its
-        conversation is answered, in `orch.rename`'s order: the state lock, then the seat's."""
+    def nudge(self, dry_run, renamed=False):
+        """What `stop_nudge` does, in order, for SEAT, renamed to fix-db where `renamed` says
+        while a reply in its conversation is answered, in `orch.rename`'s order: the state lock,
+        then the seat's."""
         done, publishing = [], watch.announcing
 
         def answer(name):
             with watch.state_lock(), notify.session_lock(name, wait=False) as free:
                 self.assertIsNotNone(free)      # else answering's `forget` waits on the rename
-                config.session_path(name).write_text(json.dumps({"renamed": "fix-db"}))
+                if renamed:
+                    config.session_path(name).write_text(json.dumps({"renamed": "fix-db"}))
             done.append(("answered", name))
 
         @contextmanager
@@ -137,35 +139,16 @@ class StopNudge(Sandbox):
         return done
 
     def test_a_reply_is_answered_before_the_seats_lock_then_announcing(self):
-        self.assertEqual(self.nudge(False), [("answered", SEAT), ("announcing", "fix-db"),
-                                             ("look", "fix-db")])
+        self.assertEqual(self.nudge(False), [("answered", SEAT), ("announcing", SEAT),
+                                             ("look", SEAT)])
+
+    def test_a_seat_renamed_meanwhile_is_left_to_a_look_under_its_new_name(self):
+        # its caller would publish what a nudge began under the retired name
+        self.assertEqual(self.nudge(False, renamed=True), [("answered", SEAT),
+                                                           ("announcing", "fix-db")])
 
     def test_a_dry_run_only_looks(self):
         self.assertEqual(self.nudge(True), [("look", SEAT)])
-
-    def test_a_seat_nudged_after_a_rename_is_published_under_its_new_name_and_lock(self):
-        def renamed_then_nudged(*_):
-            config.session_path(SEAT).write_text(json.dumps({"renamed": "fix-db"}))
-            return True
-
-        def publish(seat, **_):
-            with notify.session_lock(seat["name"], wait=False) as free:
-                published.append((seat["name"], free is None))
-        published = []
-        with patch.dict(os.environ, {"TMUX": "/tmp/acme,1,1", "TMUX_PANE": "%1"}), \
-                patch.object(watch.owner, "mark"), \
-                patch.object(orch, "listing", return_value=[{"name": SEAT}]), \
-                patch.object(orch, "tmux_out", return_value=(0, f"/tmp/acme\t{SEAT}")), \
-                patch.object(watch, "seat_model", return_value=("muse", "meta")), \
-                patch.object(watch, "stop_enforced", return_value=True), \
-                patch.object(watch, "pane_text", return_value=""), \
-                patch.object(watch, "dismiss", return_value=set()), \
-                patch.object(watch, "stop_nudge", side_effect=renamed_then_nudged), \
-                patch.object(watch, "announce_state", side_effect=publish):
-            watch.hook_look(SEAT, records=[])
-        # held: no rename can retire the name between finding it and publishing under it
-        self.assertEqual(published, [(SEAT, False), ("fix-db", True)])
-
 
 if __name__ == "__main__":
     unittest.main()
