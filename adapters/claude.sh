@@ -405,11 +405,20 @@ install)
 login)
   program claude || { echo "claude.sh login: claude is not installed" >&2; exit 2; }
   if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
-    if type -P security >/dev/null 2>&1; then
-      echo "claude: guarded login cannot isolate macOS Keychain" >&2; exit 1
-    fi
     stage_py=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}") || exit 1
     cfg_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+    if program security; then
+      # macOS Keychain cannot be staged in a temp dir: run Claude's login and verify the email.
+      if [ "${1:-}" != again ] && { security find-generic-password -s "Claude Code-credentials" -w >/dev/null 2>&1 ||
+         python3 -I "$stage_py" has-json "$CREDS" claudeAiOauth.accessToken; }; then
+        python3 -I "$stage_py" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
+        echo "claude: already logged in"; exit 0
+      fi
+      [ -t 0 ] || { echo "claude: not logged in; run \`claude auth login\` in a terminal" >&2; exit 1; }
+      claude auth login || exit $?
+      python3 -I "$stage_py" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
+      exit 0
+    fi
     if [ "${1:-}" != again ] && python3 -I "$stage_py" has-json "$CREDS" claudeAiOauth.accessToken; then
       python3 -I "$stage_py" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
       echo "claude: already logged in"; exit 0
