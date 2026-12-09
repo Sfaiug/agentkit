@@ -4637,14 +4637,16 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
         peer for peer in group if peer != name]})
 
 
-def handover(name, record, old_model, old_harness, owned, cut):
+def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
     then the summary its harness last compacted it to (`compacted`), then, moved mid-turn (`cut`),
     the tool calls that turn made (`calls`), then where its work stood in ak, then every word its
-    owner said to it, whole, where those read.  None where the seat said nothing since it last
-    moved and holds no summary, call or work in ak, as a new seat moved before its first word.
+    owner said to it, whole, where those read: moving to resume one it had (`resumes`, its
+    harness and id), those said in the ones it had after it alone, as it holds the rest.  None
+    where the seat said nothing since it last moved and holds no summary, call or work in ak, as
+    a new seat moved before its first word.
     """
     plugin = harness_plugin(old_harness) if old_harness else None
     said = plugin.said(record, record.get("cwd"), owned) if plugin and owned else None
@@ -4717,7 +4719,10 @@ def handover(name, record, old_model, old_harness, owned, cut):
     # none where any one cannot be read.
     try:
         with harness.strictly():
-            words = done_check.owner_words(name, notify.conversations_of(name))
+            seats = notify.conversations_of(name)
+            after = next((at + 1 for at, one in enumerate(seats)
+                          if (one[0].name, one[3]) == resumes), 0)
+            words = done_check.owner_words(name, seats[after:])
         owner = "".join(dated(shown, at) for at, _, shown in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
         return given
@@ -5107,11 +5112,14 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         except FileNotFoundError:
             before = None
         try:
-            given = None if kept else handover(name, record, old_model, old_harness, owned,
-                                               bool(line))
+            ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")
+            # read once: whether it resumes the one it left decides its launch and its handover
+            resumed = not kept and again and opened(new_harness, ran_in, again, account)
+            given = None if kept else handover(
+                name, record, old_model, old_harness, owned, bool(line),
+                (new_harness, again) if resumed else None)
             if given:
                 replace_file(handed, (before or b"") + given.encode())
-            ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")
             cwd = ran_in if ran_in.is_dir() else seat_cwd()
             at = time.time()
             held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
@@ -5120,7 +5128,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             if kept:
                 (cmd, opens_on, _), conversation = resume_command(
                     held, model, kept, ran_in, seat=name, account=account, line=line), kept
-            elif again and opened(new_harness, ran_in, again, account):
+            elif resumed:
                 with for_seat(name):
                     cmd = command(held, model, again, account=account, line=line, cwd=cwd)
                 conversation, opens_on = again, line
