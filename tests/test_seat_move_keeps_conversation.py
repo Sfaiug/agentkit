@@ -390,6 +390,12 @@ class SeatMove(Sandbox):
         self.assertEqual(self.bar[-1][0], "opus")
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
 
+    def test_a_question_kept_back_for_its_turns_end_is_asked_on_the_moves_look(self):
+        watch.keep(SEAT, "Should acme keep both schema versions?")
+        self.refused = "tmux refused; the old pane is still running"   # the look, under its lock
+        self.assertIn("tmux refused", self.move("astra"))
+        self.assertEqual(notify.last(SEAT)["text"], "Should acme keep both schema versions?")
+
     def ends_on(self, entry, at):
         """The seat's conversation's last answer: that entry's model, at `at`, as Claude Code
         writes an answer."""

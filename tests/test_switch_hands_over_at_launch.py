@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from test_seat_move_keeps_conversation import NOW, SEAT, SeatMove
-from agentkit import config, orch, watch
+from agentkit import config, notify, orch, watch
 from agentkit.harness import Harness
 
 ASKED = {"who": "user", "text": "Make the endpoint answer 404 for a missing id"}
@@ -131,6 +131,23 @@ class HandsOver(SeatMove):
         self.assertIsNone(watch.seat_read(SEAT).get("usage_wait"))
         self.assertIn(str(self.handed), self.rulebook())     # the running harness reads it
         self.assertIn(f"**opus:** {ANSWERED['text']}", self.handover())
+
+    def test_renamed_away_and_back_before_it_holds_the_seat_it_respawns_that_seat(self):
+        seat, lock = self.seat, notify.session_lock
+
+        def asked(_kept):        # another screen renames the seat away: tmux has none by its name
+            config.rename_session(SEAT, "acme-api")
+            self.seat = None
+            return True
+
+        def back(name, wait=True):      # and back as the move takes its lock
+            if self.seat is None:
+                config.rename_session("acme-api", SEAT)
+                self.seat = seat
+            return lock(name, wait)
+        with patch.object(notify, "session_lock", new=back):
+            note = orch.switch_orchestrator(self.cfg, SEAT, "astra", providers={}, asked=asked)
+        self.assertEqual((note, len(self.respawned)), ("", 1))   # in its pane, not a new session
 
     def test_a_harness_that_reads_nothing_back_hands_on_its_transcript(self):
         self.said.pop("claude")

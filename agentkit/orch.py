@@ -4989,20 +4989,6 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     kept = owned if old_harness == new_harness and resumable(record, cfg=cfg) else None
     if asked and not asked(bool(kept)):
         return None
-    # Its screen and hooks as they are now: a recorded reading can be a prompt or a draft behind.
-    # Read, kept and respawned at one pane, its harness's, whichever window the owner selects.
-    session = find(name)
-    if session:
-        session = dict(session, pane=harness_pane(name, seat_socket(session)))
-        if not session["pane"]:
-            return f"{name} stays on {old_model}: tmux named no pane of it"
-    pane = (watch.pane_capture(session)
-            if session and not any(session.get(key) for key in CLOSED) else "")
-    live = watch.look_at(session, cfg=cfg, pane=pane)[1] if pane and pane.strip() else {}
-    waited = watch.seat_read(name).get("usage_wait")   # a turn its usage cut off goes on
-    going = (watch._turn_in_flight(old_harness or new_harness, live)[0]
-             or (waited or {}).get("continue"))
-    line = (watch.MIDTURN_LINE if kept else watch.MOVED_LINE) if going else None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
         homed = {"home_account": account}
     from . import notify
@@ -5011,13 +4997,33 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     # move found them: a tick's move made while the owner was asked keeps its main (`back_to`)
     chosen = {**picked, "account": account, **homed,
               **({"left": notify.left(record, old_harness, owned)} if owned and not kept else {})}
-    # The handover written, the owner's text lifted, the harness respawned and any line it is
-    # owed marked in one hold of the seat's lock: nothing hands the text back to the harness going
-    # or before that line, and the handover a failed move puts back is one no other move of the
-    # seat wrote to since it was read.
+    # The seat found and its screen read, the handover written, the owner's text lifted, the
+    # harness respawned and any line it is owed marked in one hold of the seat's lock: the move
+    # acts on the seat, its text and its turn as they are, not as they were before a rename away
+    # and back, a keystroke or a turn's end meanwhile; nothing hands the text back to the harness
+    # going or before that line; and the handover a failed move puts back is one no other move
+    # of the seat wrote to since it was read.
     with notify.session_lock(name) as current:
-        if current != name:     # its record, panes and files were read under the name it had
+        if current != name:     # its record was read under the name it had
             return f"{name} stays on {old_model}: it was renamed {current} meanwhile"
+        # Its screen and hooks as they are now: a recorded reading can be a prompt or a draft
+        # behind. Read, kept and respawned at one pane, its harness's, whichever window the owner
+        # selects.
+        session = find(name)
+        if session:
+            session = dict(session, pane=harness_pane(name, seat_socket(session)))
+            if not session["pane"]:
+                return f"{name} stays on {old_model}: tmux named no pane of it"
+        pane = (watch.pane_capture(session)
+                if session and not any(session.get(key) for key in CLOSED) else "")
+        # asking what the seat kept back for its turn's end, as a typer does, before the harness
+        # it restarts can open another turn
+        live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
+                if pane and pane.strip() else {})
+        waited = watch.seat_read(name).get("usage_wait")   # a turn its usage cut off goes on
+        going = (watch._turn_in_flight(old_harness or new_harness, live)[0]
+                 or (waited or {}).get("continue"))
+        line = (watch.MIDTURN_LINE if kept else watch.MOVED_LINE) if going else None
         handed = config.seat_file("handover", name)
         try:
             before = handed.read_bytes()

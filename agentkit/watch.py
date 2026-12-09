@@ -3030,13 +3030,13 @@ def marked_events(harness, mark):
     return tuple(marked)
 
 
-def look_at(session, cfg=None, pane=None, now=None, *, saw=None):
+def look_at(session, cfg=None, pane=None, now=None, *, saw=None, held=False):
     """(harness, what its screen and hooks say) for one seat, recorded as it always was.
 
     The observation `session_state` decides on, kept apart from it: this captures a pane and
     writes the classifier's own record, and the decision itself does neither.  A seat nobody
     is in has no screen to read, and answers (None, {}).  A look that finds the seat's turn
-    ended asks the question it kept back during it (`ask_kept_back`).
+    ended asks the question it kept back during it (`ask_kept_back`, `held` as there).
     """
     if any(session.get(key) for key in orch.CLOSED):
         return None, {}
@@ -3050,7 +3050,7 @@ def look_at(session, cfg=None, pane=None, now=None, *, saw=None):
         found = live_state(session, harness, pane=pane, cfg=cfg, now=now, **({"saw": saw} if saw is not None else {}))
     except (config.Error, OSError):
         return harness, {}
-    ask_kept_back(session["name"], harness, found)
+    ask_kept_back(session["name"], harness, found, held=held)
     return harness, found
 
 
