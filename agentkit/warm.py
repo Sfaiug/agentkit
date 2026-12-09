@@ -439,16 +439,16 @@ def serve(lock):
                 except OSError:
                     os.close(fd)
                     continue
-                try:
+                try:            # before any eviction: one never heard or watched evicts nobody
                     subscriber.setblocking(False)
-                    subscriber.send(b"S")   # first: one that cannot hear it evicts nobody
+                    subscriber.send(b"S")
+                    watched.register(subscriber, selectors.EVENT_READ)
                 except OSError:
                     subscriber.close()
                     continue
                 if len(subscribers) >= MAX_SUBSCRIBERS:
                     drop(subscribers[0])
                 subscribers.append(subscriber)
-                watched.register(subscriber, selectors.EVENT_READ)
         if listener in ready:
             try:
                 conn, _ = listener.accept()

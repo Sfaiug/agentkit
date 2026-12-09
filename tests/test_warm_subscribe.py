@@ -12,6 +12,7 @@ import fcntl
 import os
 from pathlib import Path
 import select
+import selectors
 import socket
 import sys
 import tempfile
@@ -179,6 +180,21 @@ class Subscribe(Sandbox):
         third = self.admit(tx)
         self.assertEqual(third.recv(1), b".")   # a read past third's admission, and any eviction
         self.assertFalse(self.gone(first))
+
+    def test_one_the_server_cannot_watch_evicts_nobody(self):
+        class Full(selectors.DefaultSelector):      # no room past the first subscriber
+            def register(self, fileobj, events, data=None):
+                if len(self.get_map()) > 3:         # the listener, the reader's pipe, the channel
+                    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+                return super().register(fileobj, events, data)
+
+        with patch.object(selectors, "DefaultSelector", Full):
+            tx = self.serve(most=1)
+        first, second = self.admit(tx), self.admit(tx)
+        self.assertEqual(second.recv(1), b"")       # let go
+        self.assertFalse(self.gone(first))
+        first.settimeout(30)
+        self.assertEqual(first.recv(1), b".")       # and the server still wakes the rest
 
     def test_past_the_most_the_oldest_goes_only_for_one_that_heard_its_s(self):
         tx = self.serve(most=2)
