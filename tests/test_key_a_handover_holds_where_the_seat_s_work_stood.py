@@ -4,6 +4,7 @@ asked its owner that is not answered, which its conversation leaves out.  Black-
 popup moves a seat from Claude to Grok as test_key_a_handover_ends_on_what_its_owner_said.py
 moves one, the seat's own `ak` commands run in it and its turn ended as Claude ends one."""
 
+import os
 import unittest
 
 from fixtures.akbin import REAL_TMUX
@@ -13,6 +14,7 @@ import test_key_a_handover_ends_on_what_its_owner_said as owner_said
 from test_key_a_handover_ends_on_what_its_owner_said import FIRST, QUESTION, SEAT
 
 SAID = f"## Its conversation on opus\n\n**user:** {FIRST}\n\n"
+STOOD = "## Where its work stood in ak\n\n"
 WHAT, DATE = "the design review", "2099-01-01"
 
 
@@ -26,12 +28,18 @@ class AHandoverHoldsWhereTheSeatSWorkStood(unittest.TestCase):
         done = self.home.ak(*args, env={"AGENTKIT_SESSION": SEAT}, cwd=self.seat.cwd)
         self.assertEqual(done.code, 0, done.err)
 
-    def test_it_holds_its_plan_line_its_wait_and_its_question_before_its_owner(self):
-        hooks = Hooks(self.home)
-        hooks.prompt(FIRST, self.seat)
+    def planned(self):
+        """The seat filed under a project and given an open line on it there; that line."""
         self.says("orch", "project", str(Rig(self.home).path))
         self.says("plan", "add", "The upload page has a retry button", "--check",
                   "test -f retry.txt")
+        (line,) = (self.home.path / f".agentkit/state/plan-{SEAT}.md").read_text().splitlines()
+        return line
+
+    def test_it_holds_its_plan_line_its_wait_and_its_question_before_its_owner(self):
+        hooks = Hooks(self.home)
+        hooks.prompt(FIRST, self.seat)
+        line = self.planned()
         self.says("notify", "needs", QUESTION)
         self.says("wait", "until", DATE, WHAT)
         # its turn ended: the question it kept back for that end is asked
@@ -39,14 +47,28 @@ class AHandoverHoldsWhereTheSeatSWorkStood(unittest.TestCase):
                                     "transcript_path": transcript(self.home, SEAT, QUESTION)},
                            seat=SEAT, pane=self.seat)
         self.assertEqual(fired.code, 0, fired.err)
-        (line,) = (self.home.path / f".agentkit/state/plan-{SEAT}.md").read_text().splitlines()
         self.moved("Down", "grok", "│ ❯")
-        self.assertEqual(self.ends_on(FIRST), f"{SAID}## Where its work stood in ak\n\n"
+        self.assertEqual(self.ends_on(FIRST), f"{SAID}{STOOD}"
                          f"Open plan lines:\n{line}\n\nWaiting on:\n{WHAT} until {DATE}\n\n"
                          f"Asked its owner, unanswered:\n{QUESTION}\n\n")
 
     def test_with_none_of_those_it_holds_no_such_line(self):
         Hooks(self.home).prompt(FIRST, self.seat)
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(self.ends_on(FIRST), SAID)
+
+    def test_having_said_nothing_it_holds_its_open_plan_line(self):
+        line = self.planned()
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(self.handed.read_text(), "## Its conversation on opus\n\n"
+                         f"{STOOD}Open plan lines:\n{line}\n\n")
+
+    def test_a_question_in_no_utf_8_is_left_out_and_the_seat_moves(self):
+        Hooks(self.home).prompt(FIRST, self.seat)
+        # a file name's byte no UTF-8 holds, as an argument carries it
+        asked = self.home.ak("notify", "needs", "--session", SEAT,
+                             os.fsdecode(b"Which file? retry-\xff.txt"))
+        self.assertEqual(asked.code, 0, asked.err)
         self.moved("Down", "grok", "│ ❯")
         self.assertEqual(self.ends_on(FIRST), SAID)
 

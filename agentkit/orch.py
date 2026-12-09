@@ -4650,7 +4650,7 @@ def handover(name, record, old_model, old_harness, owned, cut):
     then the summary its harness last compacted it to (`compacted`), then, moved mid-turn (`cut`),
     the tool calls that turn made (`calls`), then where its work stood in ak, then every word its
     owner said to it, whole, where those read.  None where the seat said nothing since it last
-    moved and holds no summary or call, as a new seat moved before its first word.
+    moved and holds no summary, call or work in ak, as a new seat moved before its first word.
     """
     plugin = harness_plugin(old_harness) if old_harness else None
     said = plugin.said(record, record.get("cwd"), owned) if plugin and owned else None
@@ -4675,23 +4675,16 @@ def handover(name, record, old_model, old_harness, owned, cut):
         did = f"## What its cut turn did\n\n{did}" if did else ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         did = ""
-    if said is None:
-        where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
-        told = (f"Its harness reads none of it back; its raw transcript is at {where}.\n\n"
-                if where else "It cannot be read here.\n\n")
-    elif not said and not stood and not did:
-        return None
-    else:
-        told = "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
-                       for turn in said)
     from . import done_check, harness, notify, watch
 
     def part(head, read):       # what `read` gives under `head`, a line each, or nothing
         try:
             lines = read()
+            text = "".join(f"{line}\n" for line in (f"{head}:", *lines, "")) if lines else ""
+            text.encode()       # one the file cannot hold (a word in no UTF-8) stops no move
         except Exception:       # whatever its reader raises, the move hands on the rest
             return ""
-        return "".join(f"{line}\n" for line in (f"{head}:", *lines, "")) if lines else ""
+        return text
     # The owner, 8 Dec 2026, of a seat moving to another provider: "Lets make sure how we do
     # this works to the best of the intended ability. That switching cross orch as providers we
     # are able to give the new all the relevant data required."  They approved handing over
@@ -4705,6 +4698,15 @@ def handover(name, record, old_model, old_harness, owned, cut):
         part("Asked its owner, unanswered", lambda: [
             notice["text"] for notice in [notify.last(name)] if watch.owner_question(notice)])))
     work = f"## Where its work stood in ak\n\n{work}" if work else ""
+    if said is None:
+        where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
+        told = (f"Its harness reads none of it back; its raw transcript is at {where}.\n\n"
+                if where else "It cannot be read here.\n\n")
+    elif not said and not stood and not did and not work:
+        return None
+    else:
+        told = "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
+                       for turn in said)
     given = f"## Its conversation on {old_model}\n\n{told}{stood}{did}{work}"
     # Their every word ends a file read in part, as the done check reads them (`strictly`):
     # none where any one cannot be read.
