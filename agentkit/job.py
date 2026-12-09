@@ -729,22 +729,28 @@ def job_wait_parked(job_dir, job, task, log, lock, run_state, where):
 
 
 def job_parked_pick(kept, state, providers):
-    """Whether the tick's pick (`watch.parked_pick`) resumes the kept run `kept` parked out of
-    usage, its worktree there: True once the pair it answered is written on its record, False
-    where it answered none or anything raised, and None for any other run, which the gate
+    """Whether the tick's pick (`watch.parked_pick`) lets a queued task go on: one yet to launch
+    where it answers `state`, the record its run would have, a pair; the kept run `kept` parked
+    out of usage, its worktree there, once the pair it answered is written on its record.  False
+    where it answered none or anything raised, and None for any other kept run, which the gate
     decides as ever.  `state` is the gate's read of it, `providers` its usage read."""
     try:
-        if not kept or transitions.exhausted_wait(state) != "window":
+        if kept and transitions.exhausted_wait(state) != "window":
             return None     # the gate's read first: a stop holds its run's lock as it cleans up
+        cfg, now = config.load(), time.time()
+        # a record holding no list reads [defaults]'s, as the tick does: never this process's
+        # own seat's, the job's
+        workers = config.run_defaults(cfg)["workers"]
+        if not kept:
+            # The owner, 1 Dec 2026: "I want the following main models, but if out of usage,
+            # then continue with the following model/s".  The task is let through: its run
+            # parks at its own pick, and this gate resumes it on the pair answered here.
+            return bool(watch.parked_pick(cfg, providers, workers, state, now))
         with record.record(config.RUNS / kept) as state:
             wt = state.get("worktree")
             if transitions.exhausted_wait(state) != "window" or not wt or not Path(wt).is_dir():
                 return None
-            cfg, now = config.load(), time.time()
-            # a record holding no list reads [defaults]'s, as the tick does: never this
-            # process's own seat's, the job's
-            picked = watch.parked_pick(cfg, providers, config.run_defaults(cfg)["workers"],
-                                       state, now)
+            picked = watch.parked_pick(cfg, providers, workers, state, now)
             if picked:
                 watch.bind_parked(cfg, config.RUNS / kept, state, picked, now)
     except (config.Error, turns.Exhausted, OSError, ValueError, KeyError, TypeError,
@@ -1462,7 +1468,8 @@ def run_job_loop(cfg, job_dir, job):
                 # the task's run decides by its record, and one yet to launch by what it would bind;
                 # a record from before records kept their numbers holds the host's (`policy_of`)
                 state = (record.read_state(config.RUNS / kept) if kept else None) or {
-                    **run.launch_lists(cfg), "policy": run.launch_policy(task["task_file"])}
+                    **run.launch_lists(cfg), "policy": run.launch_policy(task["task_file"]),
+                    "launched_session": config.current_session(), "job_id": job_dir.name}
                 off = record.policy_of(state)["review_rounds"] == 0 or record.review_off(state)
                 want_review = False if off else opts.get("--review")
                 providers = staffing.collect_usage(cfg)
@@ -1471,7 +1478,7 @@ def run_job_loop(cfg, job_dir, job):
                 # 3 Dec 2026: "when the main model comes back, then the system should switch
                 # automatically back from the fallback model".  A kept run on continue-with marks
                 # asks the tick's pick before this one, so it goes back once its main can run;
-                # any other only where this one finds no pair (below).
+                # any other, and a task yet to launch, only where this one finds no pair (below).
                 resumed = (job_parked_pick(kept, state, providers) if state.get("continued")
                            else None)
                 if resumed is None:
