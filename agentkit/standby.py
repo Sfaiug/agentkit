@@ -402,6 +402,10 @@ def _copy(alias, home, copied):
     # replays over it when `_page` or a takeover opens it, corrupting the database.  `--ignore-times`
     # holds metadata-only changes (such as mode) there too rather than applying them in place; the
     # drawn bare name avoids colliding with anything here, and rsync makes it beside each file.
+    # The owner, 8 Dec 2026, "Leave it as it is": a transfer that put one of the two in place and
+    # not the other (a full disk here, a file the home could not read) leaves that pair until
+    # the next pass, as closing it too would be a fifth build of this step for a fault that
+    # must meet a takeover within one pass's wait.
     held = f".standby-{secrets.token_hex(16)}"
     try:
         return _rsync([*base, "--delay-updates", "--delete-after", "--ignore-times",
