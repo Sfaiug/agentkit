@@ -71,7 +71,8 @@ class APassCopiesAksFolder(unittest.TestCase):
     def test_a_file_the_home_deletes_mid_pass_fails_no_pass(self):
         home, here = self.home, self.here
         # rsync's own word for a file gone between its listing and its sending
-        here.fake("rsync", f'#!/bin/sh\n{REAL} "$@" || exit; exit 24\n')
+        here.fake("rsync", f'#!/bin/sh\n{REAL} "$@" || exit\n'
+                  'case "$*" in *"+ /history.db"*) exit 0;; esac; exit 24\n')
         done = here.ak("standby", home.name)
         self.assertEqual(done.code, 0, done.out + done.err)
         self.assertEqual(here.tree().get(STATE), home.tree()[STATE])

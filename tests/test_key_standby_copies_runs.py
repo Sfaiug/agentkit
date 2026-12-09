@@ -120,7 +120,8 @@ class APassCopiesEveryRun(unittest.TestCase):
         home.write(f"{OPEN[0]}run.json", {"run_id": "fix-api", "state": "pass"})
         # rsync's own word for a file gone between its listing and its sending, which it leaves
         # here: as the files the home deletes after each such pass were during it
-        vanishing = here.fake("rsync", f'#!/bin/sh\n{REAL} "$@" || exit; exit 24\n')
+        vanishing = here.fake("rsync", f'#!/bin/sh\n{REAL} "$@" || exit\n'
+                              'case "$*" in *"+ /history.db"*) exit 0;; esac; exit 24\n')
         self.standby()
         for folder in folders:
             (home.path / folder / "notes.md").unlink()
