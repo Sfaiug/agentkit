@@ -283,7 +283,7 @@ def _keep_job(alias):
     return True
 
 
-def _rsync(cmd, given):
+def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
     """Run rsync as `cmd`, with `given` on its input from a file where given, in this pass's own
     process group and on its terminal where it has one.  Read `host.work_ticks` of it once a
     second: a transfer whose reading stays the same for `TIMEOUT` seconds is sent SIGTERM, then
@@ -305,7 +305,7 @@ def _rsync(cmd, given):
         # still there crossed, and what this machine held of the file goes with the next pass.
         # A home at work deletes in its checkouts all the time: on 17 Nov a second and a third
         # go each met more, and the passes failed for it.
-        return None if code in (0, move.VANISHED) else f"rsync exited {code}"
+        return None if code in ok else f"rsync exited {code}"
 
     last, idle = None, 0
     while True:
@@ -403,11 +403,12 @@ def _copy(alias, home, copied):
     # holds metadata-only changes (such as mode) there too rather than applying them in place; the
     # drawn bare name avoids colliding with anything here, and rsync makes it beside each file.
     # A transfer rsync ends itself with an error (such as exit 23 when the home cannot open one of
-    # the two) still puts in place each file it received, leaving the pair mismatched on every later
-    # pass while the fault lasts.  `--backup` with a second drawn bare `--backup-dir` has rsync move
-    # aside whatever it replaces or deletes, so a failed transfer puts each kept file back and
-    # removes one that was absent before.  The owner, 9 Dec 2026, asked whether to close this and
-    # told that a fault stopping one of the two history files stops it at every pass: "Build it".
+    # the two, or exit 24 when one vanishes) still puts in place each file it received, leaving the
+    # pair mismatched on every later pass while the fault lasts.  `--backup` with a second drawn
+    # bare `--backup-dir` has rsync move aside whatever it replaces or deletes, so any non-zero
+    # transfer puts each kept file back and removes one that was absent before.  The owner, 9 Dec
+    # 2026, asked whether to close this and told that a fault stopping one of the two history files
+    # stops it at every pass: "Build it".
     held, aside = (f".standby-{secrets.token_hex(16)}" for _ in range(2))
     absent = {name for name in pair if not os.path.lexists(config.HOME / name)}
     try:
@@ -415,7 +416,7 @@ def _copy(alias, home, copied):
                       "--backup", f"--backup-dir={aside}", f"--partial-dir={held}", *rules,
                       *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
                       "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
-                      f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)
+                      f"{alias}:{config.HOME}/", f"{config.HOME}/"], None, ok=(0,))
         if why:
             for name in pair:
                 with contextlib.suppress(OSError):
