@@ -41,6 +41,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 OS=$(uname -s)
+START_PATH=${PATH-}
 # macOS keeps sysctl in /usr/sbin, which a PATH may leave out.
 [ "$OS" != Darwin ] || PATH=$PATH:/usr/sbin
 . "$REPO/tools/linux-machine.sh"
@@ -1663,4 +1664,11 @@ if [ -f "$REPO/tools/machine.sh" ] && { [ "${MACHINE:-0}" = 1 ] ||
           "  $install_cmd --client NAME"
       fi ;;
   esac
+fi
+# A shell open before this install never read the PATH line written to its rc files; a new one
+# does, picking up both $BIN/ak and any newer python3 pick_python linked beside it.  A Lima guest
+# leaves this line to the Mac that started it, as (j) does above.
+if { [ "$OS" = Darwin ] || [ ! -e "${AK_LIMA_CIDATA:-/mnt/lima-cidata}" ]; } &&
+   ! PATH="$START_PATH" program ak; then
+  echo "This terminal was open before ak was installed and does not find it yet: open a new one."
 fi

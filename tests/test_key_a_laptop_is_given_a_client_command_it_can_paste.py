@@ -16,7 +16,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import LOG, Home
-from test_key_install_says_what_this_machine_is import ANSWER, INSTALL_LINE, README
+from test_key_install_says_what_this_machine_is import ANSWER, INSTALL_LINE, NEW_TERMINAL, README
 
 PROMPT = "then here, with what you type after ssh to reach that machine in place of NAME:"
 
@@ -39,7 +39,7 @@ class LaptopClientCommand(unittest.TestCase):
             done = home.run("bash", "./install.sh", "--server", cwd=checkout)
             self.assertEqual(done.code, 0, done.out + done.err)
 
-            lines = done.out.splitlines()
+            lines = done.out.removesuffix(NEW_TERMINAL).splitlines()
             self.assertGreaterEqual(len(lines), 3, done.out)
             self.assertEqual(lines[-3], f"  {INSTALL_LINE}", done.out)
             self.assertEqual(lines[-2], PROMPT, done.out)

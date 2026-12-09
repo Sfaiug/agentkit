@@ -46,6 +46,7 @@ HOME_LINES = (
     "This machine is ak's home. It has no battery, so ak takes it to stay on.\n"
     "Type ak, press n and say what you want.\n"
 )
+NEW_TERMINAL = "This terminal was open before ak was installed and does not find it yet: open a new one.\n"
 LAPTOP_HEAD = (
     "This machine is a laptop. ak needs one machine that stays on: it works while you\n"
     "sleep, and a laptop does not. ak runs here while this laptop is awake.\n"
@@ -127,8 +128,9 @@ class SaysWhetherThisMachineStaysOn(unittest.TestCase):
 
     def said_last(self, done, expected):
         self.assertEqual(done.code, 0, done.out + done.err)
-        self.assertTrue(done.out.endswith(expected), done.out)
-        self.assertIn("summary: server;", done.out[:-len(expected)])
+        out = done.out.removesuffix(NEW_TERMINAL)
+        self.assertTrue(out.endswith(expected), done.out)
+        self.assertIn("summary: server;", out[:-len(expected)])
 
     def said_neither(self, done, mode=None):
         self.assertEqual(done.code, 0, done.out + done.err)
@@ -190,8 +192,9 @@ class AMac(unittest.TestCase):
                 cidata.mkdir()
                 mac.home.env["AK_LIMA_CIDATA"] = str(cidata)
                 done = mac.install()
-                self.assertTrue(done.out.endswith(expected), done.out)
-                self.assertIn("summary: client of lima-ak;", done.out[:-len(expected)])
+                out = done.out.removesuffix(NEW_TERMINAL)
+                self.assertTrue(out.endswith(expected), done.out)
+                self.assertIn("summary: client of lima-ak;", out[:-len(expected)])
                 self.assertEqual(mac.inside(), [{"args": ["--server"], "tty": False}])
 
     def test_a_mac_client_prints_neither_first_line(self):

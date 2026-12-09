@@ -13,7 +13,7 @@ from fixtures.akbin import Home
 from test_key_an_install_names_a_cron_that_is_not_running import HOST
 from test_key_an_install_whose_cron_is_not_running_starts_it import SERVICE, SUDO
 from test_key_install_lists_only_what_is_missing import listed
-from test_key_install_says_what_this_machine_is import ANSWER, HOME_LINES
+from test_key_install_says_what_this_machine_is import ANSWER, HOME_LINES, NEW_TERMINAL
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
@@ -62,7 +62,7 @@ class CronCannotStart(unittest.TestCase):
                 self.assertEqual(done.code, 0, f"{rerun!r}: {done.out}{done.err}")
                 self.assertFalse((home.path / ".agentkit/state/server").exists())
                 self.assertEqual([i for i in listed(done)[1] if i.startswith("  cron -- ")], [])
-                self.assertTrue(done.out.endswith(HOME_LINES), done.out)
+                self.assertTrue(done.out.removesuffix(NEW_TERMINAL).endswith(HOME_LINES), done.out)
 
     def test_unstartable_cron_fails_when_crontab_is_missing_unreadable_or_refuses(self):
         for problem in ("missing", "unreadable", "refused"):
