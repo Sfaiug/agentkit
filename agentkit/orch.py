@@ -2721,7 +2721,7 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         return 0           # detached: restarting is neither attaching nor reading the seat
     # its own conversation only where the harness has opened it: an id nothing wrote
     # down is handed over as one to open, and the seat comes back with no past
-    return "resumed" if recorded and opened(harness, ran_in, recorded) else "fresh"
+    return "resumed" if recorded and opened(harness, ran_in, recorded, account) else "fresh"
 
 
 def reopen(cfg, name, **kw):
@@ -2751,15 +2751,16 @@ def reopen(cfg, name, **kw):
 # Muse still starts fresh. Cwd and timestamps never establish ownership.
 
 
-def opened(harness, cwd, conversation):
-    """Has that harness opened the conversation the seat was given, where it keeps them?
+def opened(harness, cwd, conversation, account=None):
+    """Has that harness opened the conversation the seat was given, where the login `account`
+    it launches on reads them?
 
     Not a question of which conversation is the seat's -- that was settled by the launcher --
     only of whether the harness has written this one down yet, which is its plugin's to answer
     because only that harness knows where it keeps them.  A store nothing here knows is taken at
     its word: the id came from a launch, so it stands.
     """
-    return harness_plugin(harness).opened(cwd, conversation)
+    return harness_plugin(harness).opened(cwd, conversation, account)
 
 
 def seat_harness(record, cfg=None):
@@ -2825,7 +2826,7 @@ def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=
     launch_cwd = cwd if Path(cwd).is_dir() else seat_cwd()
     with for_seat(seat):
         rulebook = write_rulebook(seat or "")
-        if not opened(harness, cwd, conversation):
+        if not opened(harness, cwd, conversation, account):
             fresh = command(cfg, model, conversation, fresh=True, account=account,
                             rulebook=rulebook, cwd=launch_cwd)
             if fresh:
@@ -4962,7 +4963,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
 
 
 def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None, main=None,
-                        still=None):
+                        still=None, resumes=None):
     """Move the open seat to another orchestrator at once, under the same name: inside its
     running harness where that takes lines for it (`switch_lines`), asking nothing; else by a
     restart.
@@ -4996,7 +4997,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
     (`auto_moved_at`) instead.  Given `still`, a restart's last look at the harness it replaces
     (`launch`'s), the move is made between turns or not at all: it opens on no line, and a
-    refusal ends it as a launch that failed.
+    refusal ends it as a launch that failed.  Given `resumes`, the tick's move back onto the
+    seat's main, a new conversation is instead the one it last left on that harness, where
+    that harness opens it again (`Harness.reopens`) in the seat's directory and login.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5049,6 +5052,15 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         old_harness = None    # its model is gone: its record names no harness or transcript
     owned = seat_conversation(record, old_harness) if old_harness else None
     kept = owned if old_harness == new_harness and resumable(record, cfg=cfg) else None
+    # The owner, 8 Dec 2026, approved for a seat that continued on another provider's model: "on
+    # the way back the main resumes its own original conversation" and "gets only what happened
+    # on the fallback".  It stays in `left`, read once (`notify.conversations_of`).
+    was = next((was for was in reversed(record.get("left") or ())
+                if was.get("harness") == new_harness), {}) if resumes else {}
+    again = kept or (was.get("conversation") if harness_plugin(new_harness).reopens
+                     and was.get("cwd") == record.get("cwd")
+                     and (was.get("account") or config.DEFAULT_ACCOUNT)
+                     == (account or config.DEFAULT_ACCOUNT) else None)
     if asked and not asked(bool(kept)):
         return None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
@@ -5102,9 +5114,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             held = config.at_efforts(cfg, record if effort is None   # at the seat's own efforts
                                      else {"efforts": config.orchestrating_at(
                                          cfg["models"], record, model, effort)})
-            if kept:
+            if again:
                 (cmd, opens_on), conversation = resume_command(
-                    held, model, kept, ran_in, seat=name, account=account, line=line), kept
+                    held, model, again, ran_in, seat=name, account=account, line=line), again
             else:
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
                                                   line=line, cwd=cwd)

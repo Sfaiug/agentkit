@@ -345,8 +345,8 @@ def last_request(record, cwd, conversation):
     return moment(entry.get("ts")) if entry and sent(entry) else None
 
 
-def opened(cwd, conversation):
-    """Has Grok written that conversation down yet, where it keeps them?
+def opened(cwd, conversation, _account=None):
+    """Has Grok written that conversation down yet, where it keeps them for every login?
 
     One directory per workspace under its sessions, named for the url-encoded working
     directory, each conversation a directory of its own inside it.  A directory that

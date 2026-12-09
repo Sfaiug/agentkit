@@ -816,14 +816,14 @@ class Harness:
         if hook:
             hook(record)
 
-    def opened(self, cwd, conversation):
-        """Has the harness written that conversation down yet?
+    def opened(self, cwd, conversation, account=None):
+        """Has the harness written that conversation down yet, where the login `account` reads?
 
         Not a question of whose conversation it is -- the launcher settled that -- only of
         whether there is one to resume.  A store nothing here knows is taken at its word.
         """
         hook = self._hook("opened")
-        return bool(hook(cwd, conversation)) if hook else True
+        return bool(hook(cwd, conversation, account)) if hook else True
 
     def transcript(self, record, cwd, conversation):
         """Where that conversation's transcript is, for a model taking the seat over.
@@ -1057,6 +1057,12 @@ class Harness:
     def keeps_errors(self):
         """Whether `error` reads anything: a transcript alone may hold no error a reader knows."""
         return self._hook("error") is not None
+
+    @property
+    def reopens(self):
+        """Whether a conversation a seat left on it opens again by its id alone, its plugin's
+        `REOPENS`: False by default."""
+        return self._hook("REOPENS") is True
 
     # --- what its own installation and usage call know --------------------
 

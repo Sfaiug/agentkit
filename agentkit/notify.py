@@ -1679,7 +1679,8 @@ def left(record, harness, conversation):
 def conversations_of(name, proof=None):
     """Each conversation that seat had, oldest first, as `conversation_of` gives its current
     one with `proof`, which comes last once its harness names it (one may name none before its
-    first prompt): before it, each one the seat left, as its record keeps them (`left`).  No
+    first prompt): before it, each one the seat left, as its record keeps them (`left`), and
+    each once, where it was last: one resumed since it was left is still there.  No
     conversation where `conversation_of` gives no seat."""
     from . import orch
     seat = conversation_of(name, proof=proof)
@@ -1690,8 +1691,10 @@ def conversations_of(name, proof=None):
     # names the conversation it is on now (a harness may read one through its launch's receipt)
     then = {key: value for key, value in record.items() if key not in harness.LAUNCH_KEYS}
     gone = [{**then, **was} for was in record.get("left", [])]
-    return [*((orch.harness_plugin(was["harness"]), was, was.get("cwd"), was["conversation"])
-              for was in gone), *([seat] if seat[3] else [])]
+    every = [*((orch.harness_plugin(was["harness"]), was, was.get("cwd"), was["conversation"])
+               for was in gone), *([seat] if seat[3] else [])]
+    named = [(plugin.name, conversation) for plugin, _, _, conversation in every]
+    return [one for at, one in enumerate(every) if named[at] not in named[at + 1:]]
 
 
 def owner_said(name, seat=None):
