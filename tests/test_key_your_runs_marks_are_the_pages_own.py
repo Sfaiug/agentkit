@@ -3,7 +3,7 @@ row counts its tasks in every table, the first line then saying `Marked together
 config.toml stays byte for byte as it was; after Esc `c` shows the marks it showed before, and
 opened again the page starts from them (the owner, 8 Dec 2026: "The two should not be
 linked.").  Black-box: `AK_BIN` in a terminal in every colour over
-tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read as
+tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read as
 tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
@@ -14,19 +14,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akboards import lines
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import NOVA, TEAMS, home_of
+from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, rested
-from test_key_your_runs_screen import AT_100, KEYS, last_line
+from test_key_your_runs_screen import AT_100, KEYS, TEAMS, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 # echo marked beside crux: its 30 tasks, none live, join the team's and nova's and bolt's
-ECHO = "■" + AT_100[12][1:]
+ECHO = "■" + AT_100[11][1:]
 MARKED = ["Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
           *AT_100[1:3],
           f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
           *AT_100[4:7],
           f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
-          *AT_100[8:12], ECHO, "", *MARKED_NOTE_100]
+          *AT_100[8:11], ECHO, "", *MARKED_NOTE_100]
 
 
 
@@ -50,7 +50,7 @@ class YourRunsMarksAreThePagesOwn(unittest.TestCase):
         before = marks(term.wait("Your runs"))
         term.keys(*["Down"] * 20, "Enter")
         self.assertEqual(last_line(rested(term, AT_100[3:4], AT_100)), KEYS)
-        rested(term, AT_100[12:13], AT_100, *["Down"] * 5)
+        rested(term, AT_100[11:12], AT_100, *["Down"] * 4)
         rested(term, [ECHO], MARKED, "Space")
         self.assertEqual(config.read_bytes(), written)
         term.keys("Escape")

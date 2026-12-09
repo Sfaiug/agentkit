@@ -14,8 +14,10 @@ orchestrator's row and `team` sum the teams whose builder and reviewer are both 
 whoever orchestrated for `team` (the tasks the orchestrators' rows share out).  A role's table
 lists a row for every model at an effort held when the page opened and every model at an effort
 that did that role in the ledger's teams, whatever is marked (saying `0` tasks alone where no
-team matches), ordered by those drawn in use at opening first, in the order held, then by most
-tasks across the ledger, so marking and unmarking never move or drop a row.  The owner,
+team matches), on `your runs` only those drawn in use at opening and those at an effort ak
+recorded with FEW tasks or more across the ledger, ordered by those drawn in use at opening
+first, in the order held, then by most tasks across the ledger, so marking and unmarking never
+move or drop a row.  The owner,
 24 Nov 2026: "I really like the current combination of models, and I would like to see why, in
 numbers"; 30 Nov 2026: "all spend we do shall flow in the calcualtion"; 1 Dec 2026: "regardless
 of orch numbers should be shown. not all 3 roles have to match, rather onyl the one which matters,
@@ -160,18 +162,18 @@ def by_role(teams, now, seats, opened=None):
     with no model marked on `your runs`); a role's rows {"name", "effort", "in_use", "tasks",
     "live", "first_pass", "reviews", "issues", "disputed", "taken_back", "hours", "usage"} cover
     every model at an effort in `opened` (`now` when omitted) or `now` and every model at an
-    effort that did that role in `teams`, each summing the teams it did that role in whose
-    builder and reviewer, other than its own role, match `now` (each orchestrator row also
-    carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live` from
-    `seats`), in use where drawn so in `now`: those drawn in use in `opened` first, in the order
-    held, then by most tasks across `teams`, name and effort, None last."""
+    effort that did that role in `teams`, where `opened` is given only those drawn in use in it
+    and those at a recorded effort with FEW tasks or more across `teams`, each summing the teams
+    it did that role in whose builder and reviewer, other than its own role, match `now` (each
+    orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and
+    `outcomes_live` from `seats`), in use where drawn so in `now`: those drawn in use in `opened`
+    first, in the order held, then by most tasks across `teams`, name and effort, None last."""
     first = now if opened is None else opened
 
     # On `your runs` (`opened` given), a role with no model marked constrains nothing, and every
-    # model that did a role in `teams` keeps its row in its opening order so unmarking everything
-    # never empties the page.  The owner, 8 Dec 2026: "when I ahve unselected all, I cant seem to
-    # reselct them, THis seems like a proper bug we need fixed. Once in this state I cant
-    # manualyl ever go back."
+    # row the page opened with keeps its opening order so unmarking everything never empties the
+    # page.  The owner, 8 Dec 2026: "when I ahve unselected all, I cant seem to reselct them, THis
+    # seems like a proper bug we need fixed. Once in this state I cant manualyl ever go back."
     def ours(team, role):
         did = team[role]
         if not now[role]:
@@ -206,10 +208,16 @@ def by_role(teams, now, seats, opened=None):
                 did[one].append(team)
         in_use = {held for held, drawn in now[role].items() if drawn}
         lead = [held for held, drawn in first[role].items() if drawn]
+        # On `your runs` a model's row at no effort reads as the same model twice beside its row
+        # at one, and a row of a few tasks says only how many; a row marked at opening stays, to
+        # say what the team now does.  The owner, 8 Dec 2026: "I dont want to dispaly models where
+        # we did not collect needed data which we collect now, such as effort."; "If numbers are
+        # not suffiecint I dont want the model and data to be shown."
         rows = {one: {"name": one[0], "effort": one[1], "in_use": one in in_use,
                       **summed(found, seat_usage, wrote),
                       **(by_seat.get(one, NO_WORK) if role == "orchestrator" else {})}
-                for one, found in did.items()}
+                for one, found in did.items() if opened is None or one in lead
+                or one[1] is not None and total.get(one, 0) >= FEW}
         own[role] = [*(rows.pop(one) for one in lead), *sorted(rows.values(), key=lambda row: (
             -total.get((row["name"], row["effort"]), 0), row["name"],
             row["effort"] is None, row["effort"] or ""))]

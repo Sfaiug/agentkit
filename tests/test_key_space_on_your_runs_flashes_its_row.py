@@ -8,7 +8,7 @@ tests/test_a_press_that_changes_nothing_blinks_nothing.py too).  config.toml sta
 as it was throughout.
 
 Black-box (tests/fixtures/akterm.py): `AK_BIN` in a terminal in every colour on a held
-AK_MOTION_CLOCK over tests/test_key_models_own_tables.py's history, judged with `blinks` and
+AK_MOTION_CLOCK over tests/test_key_your_runs_screen.py's history, judged with `blinks` and
 `past` of tests/test_key_a_press_that_changes_a_value_flashes.py; fails against /bin/false."""
 
 from pathlib import Path
@@ -21,10 +21,10 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import plain
 from fixtures.akterm import SERVER, Terminal
 import test_key_a_press_that_changes_a_value_flashes as value_flashes
-from test_key_models_own_tables import FOLDED, NOVA, TEAMS, home_of
+from test_key_models_own_tables import NOVA, home_of
 from test_key_one_highlight import click
 from test_key_your_runs_highlight import COLOURED
-from test_key_your_runs_screen import AT_100
+from test_key_your_runs_screen import AT_100, AT_40, TEAMS
 
 RUNS = ((("c",), "Your runs"), ((*["Down"] * 20, "Enter"), "p models"))   # `Your runs` on `c`
 
@@ -137,19 +137,6 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.blinks(unmarked, bolt_after, range(100))
         restored = self.past(bolt_after)
         self.assertEqual(restored, before)
-        # unmarked builder no longer in config (gale): flashes and counts beside bolt
-        before_gale = self.move("Down", "□ gale high")
-        gale = self.row_of(before_gale, "□ gale high")
-        self.keys = (*self.keys, ("Down", banded("□ gale high")))
-        self.term.keys("Space")
-        self.blinks(before_gale, gale, range(100))
-        with_gale = self.past(gale, self.reach_space("■ gale high"))
-        self.assertTrue(any("Marked together: 33 of 63 tasks went live" in plain(row)
-                            for row in with_gale))
-        # restore gale before moving to the reviewers so `past` compares cleanly
-        self.term.keys("Space")
-        self.blinks(with_gale, gale, range(100))
-        self.end_blink(gale)
         # marked reviewer (crux) -> unmarked
         before_crux = self.move("Down", "■ Crux 2[ medium")
         crux = self.row_of(before_crux, "■ Crux 2[ medium")
@@ -178,14 +165,14 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         # test_a_press_that_changes_nothing_blinks_nothing.py)
         self.term.keys("Space")
         # move down onto the unmarked orchestrator row: the first row is still marked
-        before_unrec = self.move("Down", f"○ {NOVA}")
-        self.assertTrue(any(plain(row).startswith(f"● {NOVA} high") for row in before_unrec))
-        self.assertTrue(any(AT_100[0] in plain(row) for row in before_unrec))
-        unrec = self.row_of(before_unrec, f"○ {NOVA}")
+        before_low = self.move("Down", f"○ {NOVA} low")
+        self.assertTrue(any(plain(row).startswith(f"● {NOVA} high") for row in before_low))
+        self.assertTrue(any(AT_100[0] in plain(row) for row in before_low))
+        low = self.row_of(before_low, f"○ {NOVA} low")
         self.keys = (("Down", banded(f"○ {NOVA}")),)
         self.term.keys("Space")
-        self.blinks(before_unrec, unrec, range(100))
-        after = self.past(unrec, self.reach_space(f"● {NOVA}  "))
+        self.blinks(before_low, low, range(100))
+        after = self.past(low, self.reach_space(f"● {NOVA} low"))
         self.assertTrue(any("Marked together: 23 of 44 tasks went live" in plain(row)
                             for row in after))
         self.assertTrue(any(plain(row).startswith(f"○ {NOVA} high") for row in after))
@@ -212,13 +199,13 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         before = self.opened(("Down", banded(f"○ {NOVA}")), ("Down", banded("■ Bolt 3 max")),
                              size=(40, 50))
         bolt = self.row_of(before, "■ Bolt 3 max")
-        self.assertEqual([plain(row).rstrip() for row in before[bolt:bolt + 4]], FOLDED[14:18])
+        self.assertEqual([plain(row).rstrip() for row in before[bolt:bolt + 4]], AT_40[14:18])
         self.term.keys("Space")
         self.blinks_rows(before, range(bolt, bolt + 4), range(40))
         after = self.past(bolt, self.reach_space("□ Bolt 3 max"))
         bolt_after = self.row_of(after, "□ Bolt 3 max")
         self.assertEqual([plain(row).rstrip() for row in after[bolt_after:bolt_after + 4]],
-                         ["□ Bolt 3 max", *FOLDED[15:18]])
+                         ["□ Bolt 3 max", *AT_40[15:18]])
         self.assertTrue(any("Marked together:" in plain(row) for row in after))
         self.assertTrue(any("33 of 63 tasks went live," in plain(row) for row in after))
         # on 130 cells layout_width is 120: only columns 1..120 flash, never 121..130

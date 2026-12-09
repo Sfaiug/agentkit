@@ -1,12 +1,11 @@
-"""On `config · your runs · new seats` every model at an effort that did a role in the history
-stays in that role's table in its opening order, whatever is marked, and a role with no model
-marked constrains nothing: unmarking the only builder and the only reviewer leaves every row the
-page opened with still on it, the orchestrator's row counting all its tasks, and Space on the
-builder's and reviewer's rows marks them again and brings back the page as it opened; a row with
-no task under the marks as they stand says `0` tasks and nothing else and can be marked like any
-other.  Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_models_own_tables.py's
-history, with a dead proxy, the highlight read as tests/test_key_your_runs_highlight.py reads it;
-fails against /bin/false."""
+"""On `config · your runs · new seats` every row the page opened with stays in that role's table
+in its opening order, whatever is marked, and a role with no model marked constrains nothing:
+unmarking the only builder and the only reviewer leaves every row the page opened with still on
+it, the orchestrator's row counting all its tasks, and Space on the builder's and reviewer's rows
+marks them again and brings back the page as it opened; a row with no task under the marks as they
+stand says `0` tasks and nothing else and can be marked like any other.  Black-box: `AK_BIN` in a
+terminal in every colour over tests/test_key_your_runs_screen.py's history, with a dead proxy, the
+highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
 from pathlib import Path
@@ -22,83 +21,70 @@ from test_key_your_runs_space_marks import MARKED_NOTE_100, Opened
 class YourRunsRowsStayToBeMarkedAgain(Opened):
     def test_with_builder_and_reviewer_unmarked_every_row_stays_and_can_be_marked_again(self):
         self.open()
-        # unmark the only builder: builder constrains nothing, all six rows stay in opening order
+        # unmark the only builder: builder constrains nothing, all five rows stay in opening order
         rested(self.term, AT_100[7:8], AT_100, "Down", "Down")
         bolt_open = "□" + AT_100[7][1:]
         no_builder = [
             "Marked together: 33 of 63 tasks went live, 5.2 h per task live, 1.9 h of it waiting",
             "", AT_100[2],
             f"● {NOVA} high     43        65%           -           -         -   4.2 h      -",
-            *AT_100[4:7], bolt_open, *AT_100[8:11],
+            *AT_100[4:7], bolt_open, *AT_100[8:10],
             f"■ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
-            AT_100[12], "", *MARKED_NOTE_100]
+            AT_100[11], "", *MARKED_NOTE_100]
         rested(self.term, [bolt_open], no_builder, "Space")
         # unmark the only reviewer too: every opening row stays and nova high counts all 73 tasks
-        rested(self.term, no_builder[11:12], no_builder, "Down", "Down")
+        rested(self.term, no_builder[10:11], no_builder, "Down")
         bolt_all = f"□ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -"
         crux_all = f"□ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -"
         neither = [
             "Marked together: 33 of 93 tasks went live, 7.8 h per task live, 2.8 h of it waiting",
             "", AT_100[2],
             f"● {NOVA} high     73        38%           -           -         -   7.2 h      -",
-            *AT_100[4:7], bolt_all, *AT_100[8:11], crux_all, AT_100[12], "", *MARKED_NOTE_100]
+            *AT_100[4:7], bolt_all, *AT_100[8:10], crux_all, AT_100[11], "", *MARKED_NOTE_100]
         rested(self.term, [crux_all], neither, "Space")
         # Space on the builder marks it again, and Space on the reviewer restores the opening page
-        rested(self.term, [bolt_all], neither, "Up", "Up")
+        rested(self.term, [bolt_all], neither, "Up")
         bolt_marked = "■" + bolt_all[1:]
-        crux_open = "□" + AT_100[11][1:]
+        crux_open = "□" + AT_100[10][1:]
         builder_back = [
             "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
             *AT_100[1:3],
             f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
-            *AT_100[4:7], bolt_marked, *AT_100[8:11], crux_open, AT_100[12], "", *MARKED_NOTE_100]
+            *AT_100[4:7], bolt_marked, *AT_100[8:10], crux_open, AT_100[11], "", *MARKED_NOTE_100]
         rested(self.term, [bolt_marked], builder_back, "Space")
-        rested(self.term, [crux_open], builder_back, "Down", "Down")
-        rested(self.term, AT_100[11:12], AT_100, "Space")
+        rested(self.term, [crux_open], builder_back, "Down")
+        rested(self.term, AT_100[10:11], AT_100, "Space")
 
     def test_a_zero_task_row_stays_in_place_and_can_be_marked(self):
         self.open()
-        # switch reviewer to echo alone: gale (reviewed only by crux) stays with 0 tasks alone
-        rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
-        echo_marked = "■" + AT_100[12][1:]
+        # switch reviewer to echo alone: nova at low (orchestrating only for crux) stays with 0
+        # tasks alone
+        rested(self.term, AT_100[11:12], AT_100, *["Down"] * 4)
+        echo_marked = "■" + AT_100[11][1:]
         with_echo = [
             "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
             *AT_100[1:3],
             f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
             *AT_100[4:7],
             f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
-            *AT_100[8:12], echo_marked, "", *MARKED_NOTE_100]
+            *AT_100[8:11], echo_marked, "", *MARKED_NOTE_100]
         rested(self.term, [echo_marked], with_echo, "Space")
-        rested(self.term, with_echo[11:12], with_echo, "Up")
-        crux_unmarked = "□" + AT_100[11][1:]
-        bolt_echo = f"■ Bolt 3 max{' ' * 16}30         0%                 0%      3.0"
+        rested(self.term, with_echo[10:11], with_echo, "Up")
+        crux_unmarked = "□" + AT_100[10][1:]
         echo_only = [
             "Marked together: 0 of 30 tasks went live", "",
             f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
             f"● {NOVA} high     30         0%           -           -         -",
-            f"○ {NOVA}           0", "",
-            f"BUILDER{' ' * 18}{HEADS['BUILDER']}", bolt_echo,
-            f"□ gale high{' ' * 18}0", "",
-            AT_100[10], crux_unmarked, echo_marked, "", *MARKED_NOTE_100]
+            f"○ {NOVA} low{' ' * 7}0", "",
+            f"BUILDER{' ' * 18}{HEADS['BUILDER']}",
+            f"■ Bolt 3 max{' ' * 16}30         0%                 0%      3.0", "",
+            AT_100[9], crux_unmarked, echo_marked, "", *MARKED_NOTE_100]
         rested(self.term, [crux_unmarked], echo_only, "Space")
-        # mark gale's 0-task row in place, then unmark bolt so only the 0-task pair is marked
-        rested(self.term, echo_only[8:9], echo_only, "Up")
-        gale_marked = f"■ gale high{' ' * 18}0"
-        both = [*echo_only[:8], gale_marked, "", AT_100[10],
-                f"□ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
-                echo_marked, "", *MARKED_NOTE_100]
-        rested(self.term, [gale_marked], both, "Space")
-        rested(self.term, both[7:8], both, "Up")
-        bolt_unmarked = "□" + bolt_echo[1:]
-        rested(self.term, [bolt_unmarked], [
-            "Marked together has no task yet", "",
-            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
-            f"● {NOVA} high      0", f"○ {NOVA}           0", "",
-            both[6], bolt_unmarked, gale_marked, "",
-            f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}",
-            f"□ Crux 2[ medium{' ' * 12}19", f"■ echo medium{' ' * 16}0", "",
-            *MARKED_NOTE_100], "Space")
-
+        # mark nova's 0-task row at low in place: it takes the orchestrator mark, every count kept
+        rested(self.term, echo_only[4:5], echo_only, "Up", "Up")
+        low_marked = "●" + echo_only[4][1:]
+        rested(self.term, [low_marked], [
+            *echo_only[:3], "○" + echo_only[3][1:], low_marked, *echo_only[5:]], "Space")
 
 if __name__ == "__main__":
     unittest.main()

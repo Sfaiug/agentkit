@@ -1,8 +1,9 @@
 """`Your runs` on `c` opens `config · your runs · <seat>` (or `· new seats`): `ak models`'s
-lines for that seat's team now, folded to the screen's width, asking no board, the highlighted
-first row kept on a page too short for them; `p` opens the company list and Esc goes back.
-Black-box: `AK_BIN` in a terminal over tests/test_key_models_own_tables.py's history, with a dead
-proxy; fails against /bin/false."""
+lines for that seat's team now, less those of the rows it lists no more (tests/
+test_key_your_runs_lists_only_what_ak_recorded_enough_of.py), folded to the screen's width, asking
+no board, the highlighted first row kept on a page too short for them; `p` opens the company list
+and Esc goes back.
+Black-box: `AK_BIN` in a terminal over TEAMS, with a dead proxy; fails against /bin/false."""
 
 import sys
 from pathlib import Path
@@ -14,11 +15,19 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akboards import ENV, boards, lines
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, OWN, TEAMS, home_of
+from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, NOVA, OWN, home_of
+from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ mark   p models   esc back"
 HEAD = "agentkit · config · your runs · new seats"
-AT_100 = [*OWN[:-len(NOTE)], *NOTE_100]      # `ak models` on 100 cells, as the screen draws it
+# tests/test_key_models_own_tables.py's history, nova's orchestrating recorded at low; gale's
+# 19 tasks building, too few for a row here
+TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}), *OWN_TEAMS[2:]]
+# `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it
+AT_100 = [*OWN[:4],
+          f"○ {NOVA} low      20        25%           -           -         -  11.0 h      -",
+          *OWN[5:8], *OWN[9:-len(NOTE)], *NOTE_100]
+AT_40 = [*FOLDED[:8], f"○ {NOVA} low", *FOLDED[9:18], *FOLDED[20:]]
 
 
 def body_lines(shown):
@@ -67,7 +76,7 @@ class YourRunsScreen(unittest.TestCase):
         seat_term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
         folded = lines(seat_term.wait(lambda s: "p models" in s and "week on its plan" in s))
         self.assertTrue(folded[0].startswith("agentkit · your runs · acme-fix"), folded[0])
-        self.assertEqual(body_lines(folded), FOLDED)
+        self.assertEqual(body_lines(folded), AT_40)
 
     def test_p_opens_the_company_list_and_esc_comes_back(self):
         fakes = fakeadapter.install(self.home, claude="pass", codex="pass")
