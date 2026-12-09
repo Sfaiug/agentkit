@@ -290,11 +290,11 @@ def refuse_outside_group(cfg, name, group, role):
 
 
 def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, quiet=False,
-                repo=None, workers=None, reviewers=None, draw=None):
+                repo=None, workers=None, reviewers=None, draw=None, skip=()):
     """Pick each role within its launch list; want_review=False switches review off.  Asked for
     no executor by name, with review on, the executor's pick reads the reviewer named -- or the
     reviewer's list when neither is named -- too (`ready_order`'s `reviewed_by`).  `draw` is
-    `usage.pick_order`'s."""
+    `usage.pick_order`'s; `skip` names executors `ready_order` leaves out."""
     workers, reviewers = config.role_groups(cfg, workers, reviewers)
     if reviewers is not None:
         refuse_outside_group(cfg, want_review, reviewers, "reviewer")
@@ -309,7 +309,7 @@ def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, 
             reviewed_by = review_list
     order = ready_order(cfg, providers, exec_list, None if want_exec and want_review else log,
                         quiet=quiet, repo=repo, reviewers=reviewers, reviewed_by=reviewed_by,
-                        draw=draw)
+                        skip=skip, draw=draw)
     session = config.active_session(cfg) if workers is None else None
     allowed = workers if workers is not None else (session["workers"] if session else None)
 
@@ -859,7 +859,7 @@ def resume_models(cfg, providers, state, log=None, *, repo=None, workers=None, s
         group = ([*workers, executor] if workers is not None and state.get("own_pr")
                  and executor == state.get("own_orchestrator") else workers)
         return pick_models(cfg, providers, executor, False, log, resuming=True,
-                           quiet=True, repo=repo, workers=group, draw=draw)
+                           quiet=True, repo=repo, workers=group, draw=draw, skip=skip)
     # a resume that needs no executor keeps it, so the reviewer is picked beside its writers
     needs = resume_needs_executor(state)
     # the pick anew weighs the very reviewers the reviewer's pick reads

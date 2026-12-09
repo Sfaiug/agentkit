@@ -216,7 +216,7 @@ class RefusalTests(unittest.TestCase):
         self.assertIn("usage limit", str(parked.exception))
         self.assertNotIn("refusal_retry", lp.state)
 
-    def receipt(self, name, executor="astra", refusal_model="astra", refusal_at=None):
+    def receipt(self, name, executor="astra", refusal_model="astra", refusal_at=None, **extra):
         run_dir = config.RUNS / name
         run_dir.mkdir(parents=True)
         worktree = self.root / f"wt-{name}"
@@ -228,6 +228,7 @@ class RefusalTests(unittest.TestCase):
             "scratch": True, "no_merge": True, "findings": "", "quota_dry": True,
             "refusal_retry": {"model": refusal_model,
                               "at": self.now + 600 if refusal_at is None else refusal_at},
+            **extra,
         })
         return run_dir
 
@@ -240,6 +241,11 @@ class RefusalTests(unittest.TestCase):
 
     def test_tick_does_not_retry_capacity_park_before_ten_minutes(self):
         run_dir = self.receipt("capacity-wait")
+        launched = self.resume(run_dir, self.providers(openai_used=10), self.now + 599)
+        self.assertEqual(launched, [])
+
+    def test_tick_does_not_retry_the_only_executor_of_a_review_off_run_before_ten_minutes(self):
+        run_dir = self.receipt("capacity-review-off", workers=["astra"], reviewers=[])
         launched = self.resume(run_dir, self.providers(openai_used=10), self.now + 599)
         self.assertEqual(launched, [])
 
