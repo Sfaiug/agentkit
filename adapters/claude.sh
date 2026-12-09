@@ -60,6 +60,7 @@ TOKEN="$HOME/.agentkit/secrets/claude_oauth_token"
 # subscription, or read its meters as this one's.  A seat on an account hands its directory
 # to everything it starts, so a call that names no account drops one for the same reason.
 case ${CLAUDE_CONFIG_DIR:-} in "$HOME"/.claude-*) unset CLAUDE_CONFIG_DIR ;; esac
+unset CLAUDE_SECURESTORAGE_CONFIG_DIR
 ACCOUNT=${AGENTKIT_ACCOUNT:-}
 if [ -n "$ACCOUNT" ]; then
   TOKEN="$TOKEN.$ACCOUNT"
@@ -67,9 +68,25 @@ if [ -n "$ACCOUNT" ]; then
   unset CLAUDE_CODE_OAUTH_TOKEN
 fi
 # The login every verb reads is the one a turn reads: its config directory's, one the user set
-# included.  The Keychain's `Claude Code-credentials` is the usual directory's alone.
+# included.  Keychain services follow Claude Code: unset CLAUDE_CONFIG_DIR uses the plain name,
+# any set value (even empty) appends sha256(NFC(raw))[:8].
 CREDS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
-[ -z "${CLAUDE_CONFIG_DIR:-}" ] || security() { return 1; }
+KEYCHAIN_SVC= STAGE_PY=
+if [ "${CLAUDE_CONFIG_DIR+x}" != x ]; then
+  KEYCHAIN_SVC="Claude Code-credentials"
+elif program security; then
+  KEYCHAIN_SVC=$(python3 -I -c 'import hashlib,os,sys,unicodedata; s=os.fsencode(sys.argv[1]).decode("utf-8"); print("Claude Code-credentials-"+hashlib.sha256(unicodedata.normalize("NFC",s).encode("utf-8")).hexdigest()[:8])' "$CLAUDE_CONFIG_DIR" 2>/dev/null) || KEYCHAIN_SVC=
+fi
+if ! program security || [ -z "$KEYCHAIN_SVC" ]; then
+  security() { return 1; }
+else
+  STAGE_PY=$(cd -P -- "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && [ -f "$PWD/tools/stage_login.py" ] && printf '%s/tools/stage_login.py' "$PWD") ||
+    STAGE_PY=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}" 2>/dev/null) || STAGE_PY=
+fi
+keychain_read() {
+  program security && [ -n "$KEYCHAIN_SVC" ] && [ -n "$STAGE_PY" ] || return 1
+  python3 -I "$STAGE_PY" keychain-read "$KEYCHAIN_SVC" 2>/dev/null
+}
 cmd=${1:-}; shift 2>/dev/null || true
 
 # Who this login is, as Claude Code keeps it beside the login: what `auth` ends with.  Silent
@@ -98,7 +115,7 @@ err() { local m=${1//\\/}; m=${m//\"/\'}
 # replaced (`machine_turn._following`) rather than refused.
 lapsed() {
   local blob exp
-  blob=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
+  blob=$(keychain_read) \
     || blob=$(cat "$CREDS" 2>/dev/null) || return 1
   exp=$(printf '%s' "$blob" | jq -r '.claudeAiOauth | select((.refreshToken // "") != "")
       | .expiresAt // empty' 2>/dev/null)
@@ -150,7 +167,7 @@ share() {
 login() {
   local tok seat_at seat_exp at= ver
   renew
-  tok=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
+  tok=$(keychain_read) \
     || tok=$(cat "$CREDS" 2>/dev/null) || tok=
   # pipe, not a here-string: a here-string would put the credentials in a temp file
   seat_at=$(printf '%s' "${tok:-{\}}" | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
@@ -296,7 +313,7 @@ interactive)
   # background daemon on, `/background` moved a seat's conversation into a daemon process that
   # carried whichever seat had started the daemon, so its hooks and `ak` commands spoke for
   # that other seat and its resume reopened the conversation from before the move.
-  printf 'env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR CLAUDE_CODE_DISABLE_AGENT_VIEW=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 %s ' \
+  printf 'env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR -u CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CODE_DISABLE_AGENT_VIEW=1 CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 %s ' \
       "$OWN_RULES_OFF"
   # Seat preparation runs in the seat's actual cwd before the TUI, on either login: the first-run
   # questions answered, trust in this directory among them.
@@ -426,7 +443,7 @@ login)
     exit $?
   fi
   # the token lives in the macOS Keychain or in ~/.claude/.credentials.json; either means logged in
-  if [ "${1:-}" != again ] && { security find-generic-password -s "Claude Code-credentials" -w >/dev/null 2>&1 ||
+  if [ "${1:-}" != again ] && { { [ -n "$STAGE_PY" ] && keychain_read | python3 -I "$STAGE_PY" has-json-stdin claudeAiOauth.accessToken; } ||
      { [ -r "$CREDS" ] && grep -q '"accessToken"' "$CREDS" 2>/dev/null; }; }; then
     echo "claude: already logged in"; exit 0
   fi
@@ -434,7 +451,7 @@ login)
   claude auth login ;;
 logout)
   rm -f -- "$TOKEN" || exit 1
-  [ -e "$CREDS" ] || security find-generic-password -s "Claude Code-credentials" >/dev/null 2>&1 || exit 0
+  [ -e "$CREDS" ] || security find-generic-password -s "$KEYCHAIN_SVC" </dev/null >/dev/null 2>&1 || exit 0
   unset CLAUDE_CODE_OAUTH_TOKEN   # the sign-out is the login's own, never a token's
   claude auth logout ;;
 forget)
@@ -447,7 +464,7 @@ login-end)
   # Read, never renewed: the answer is the login as it stands.  The plan is the login's own
   # word for it, with the multiple its rate-limit tier ends in: `max 20x`, `pro`.
   command -v jq >/dev/null || { echo "claude.sh login-end: jq is required" >&2; exit 2; }
-  blob=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
+  blob=$(keychain_read) \
     || blob=$(cat "$CREDS" 2>/dev/null) || blob=
   [ -n "$blob" ] || blob='{}'
   email=$(who); email=${email#; logged in as }
@@ -470,7 +487,7 @@ lend)
   [ $# -ge 1 ] || { echo "claude.sh lend needs <home>" >&2; exit 2; }
   command -v jq >/dev/null || { echo "claude.sh lend: jq is required" >&2; exit 2; }
   ahead=0
-  blob=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) && ahead=${AK_UNFOLLOWED_LASTS:-0} \
+  blob=$(keychain_read) && ahead=${AK_UNFOLLOWED_LASTS:-0} \
     || blob=$(cat "$CREDS" 2>/dev/null) || blob=
   lent=$(printf '%s' "$blob" | jq -c --argjson now "$(( $(date +%s) + ahead ))" '.claudeAiOauth
       | (.expiresAt | numbers | if . > 99999999999 then . / 1000 | floor else . end) as $ends
@@ -516,9 +533,9 @@ auth)
   # where neither the Keychain nor the file holds anything: one whose password macOS will not
   # hand over, or that names no access token, is saved and reported as carrying no access token.
   saved=1
-  tok=$(security find-generic-password -s "Claude Code-credentials" -w 2>/dev/null) \
+  tok=$(keychain_read) \
     || tok=$(cat "$CREDS" 2>/dev/null) \
-    || { tok=; security find-generic-password -s "Claude Code-credentials" >/dev/null 2>&1 || saved=0; }
+    || { tok=; security find-generic-password -s "$KEYCHAIN_SVC" </dev/null >/dev/null 2>&1 || saved=0; }
   case "$tok" in *accessToken*) ;; *)
     if [ "$saved" -eq 1 ]; then
       echo "claude: the credentials in $CREDS carry no access token; run /login" >&2
@@ -680,7 +697,7 @@ models)
   table=$(python3 "$REPO/tools/catalog.py" claude)
   at=${CLAUDE_CODE_OAUTH_TOKEN:-}
   [ -n "$at" ] || at=$(cat "$TOKEN" 2>/dev/null) || at=
-  [ -n "$at" ] || at=$( { security find-generic-password -s "Claude Code-credentials" -w ||
+  [ -n "$at" ] || at=$( { keychain_read ||
       cat "$CREDS"; } 2>/dev/null | jq -r '.claudeAiOauth.accessToken // empty' 2>/dev/null)
   pages= after=
   while [ -n "$at" ]; do
