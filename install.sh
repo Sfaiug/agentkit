@@ -39,29 +39,27 @@ abs_path() {
 }
 abs_path self "${BASH_SOURCE[0]}"
 if [ -x "$self" ]; then INSTALL_SELF=("$self"); else INSTALL_SELF=(bash "$self"); fi
-INSTALL_ARGV=("${INSTALL_SELF[@]}") prev=""
-for arg; do
-  if [ "$prev" = --phone-key ]; then [ ! -f "$arg" ] || abs_path arg "$arg"; prev=""; else prev=$arg; fi
-  INSTALL_ARGV+=("$arg")
-done
-INSTALL_SELF_CMD=$(shell_quote "${INSTALL_SELF[@]}") INSTALL_RERUN=$(shell_quote "${INSTALL_ARGV[@]}")
+INSTALL_ARGV=("${INSTALL_SELF[@]}")
 AK="$HOME/.agentkit"
 BIN="$HOME/.local/bin"
 NPM_PREFIX="$HOME/.npm-global"
 SERVER_NAME=agentkit
 ROLE="" ALIAS="" PHONE_KEY=""
 while [ $# -gt 0 ]; do
+  INSTALL_ARGV+=("$1")
   case "$1" in
     --server) ROLE=server ;;
-    --client) ROLE=client; if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then ALIAS=$2; shift; fi ;;
+    --client) ROLE=client; if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then ALIAS=$2; INSTALL_ARGV+=("$2"); shift; fi ;;
     --phone-key) [ $# -gt 1 ] || { echo "install.sh: --phone-key needs a public key or a file" >&2; exit 2; }
-                 PHONE_KEY=$2; shift ;;
+                 PHONE_KEY=$2; [ ! -f "$PHONE_KEY" ] || abs_path PHONE_KEY "$PHONE_KEY"
+                 INSTALL_ARGV+=("$PHONE_KEY"); shift ;;
     --link-doctrine|--vm) ;;
     --prepare) exit 0 ;;
     *) echo "install.sh: unknown option $1 (expected --server, --client [ALIAS], --phone-key KEY|FILE)" >&2; exit 2 ;;
   esac
   shift
 done
+INSTALL_SELF_CMD=$(shell_quote "${INSTALL_SELF[@]}") INSTALL_RERUN=$(shell_quote "${INSTALL_ARGV[@]}")
 OS=$(uname -s)
 START_PATH=${PATH-}
 # macOS keeps sysctl in /usr/sbin, which a PATH may leave out.
