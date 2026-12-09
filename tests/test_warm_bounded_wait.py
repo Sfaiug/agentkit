@@ -94,19 +94,20 @@ class BoundedWait(Sandbox):
                     self.assertEqual(set(conn.timeouts), {limit})
 
     def test_a_limit_not_above_zero_never_connects(self):
-        for name, (_, _, _, refused) in CALLS.items():
-            for most, wait in ((1.0, 0), (1.0, -1.0), (1.0, math.nan), (None, 0), (None, math.nan),
-                               (0, 0.05), (0, None)):
+        # a NaN on either side, whichever `min` would have kept
+        for most, wait in ((1.0, 0), (1.0, -1.0), (1.0, math.nan), (None, 0), (None, math.nan),
+                           (0, 0.05), (0, None), (math.nan, 0.05), (math.nan, None)):
+            for name, (_, _, _, refused) in CALLS.items():
                 with self.subTest(name=name, WAIT=most, wait=wait):
                     got, _, made = self.call(name, most, wait)
                     self.assertEqual(got, refused)
                     self.assertFalse(made)
-        conn = FakeConn(b"")
-        for wait in (0, -1.0, math.nan):
-            with self.subTest(call="_ask", wait=wait), self.assertRaises(TimeoutError):
+            conn = FakeConn(b"")
+            with self.subTest(name="_ask", WAIT=most, wait=wait), \
+                    patch.object(warm, "WAIT", most), self.assertRaises(TimeoutError):
                 warm._ask(conn, b"read", wait=wait)
-        self.assertFalse(conn.connected)
-        self.assertEqual(conn.timeouts, [])
+            self.assertFalse(conn.connected)
+            self.assertEqual(conn.timeouts, [])
 
 
 if __name__ == "__main__":
