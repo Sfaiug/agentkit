@@ -48,7 +48,7 @@ ENV = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
 def inks(out, text):
     """The colour, (r, g, b), each synchronized update in `out` that writes `text` leaves it in:
     its last write's in the update, which a person sees; None for the terminal's own."""
-    fore, found, update = None, [], 0
+    fore, found, written = None, [], []
     for part in re.finditer(rf"\x1b\[([\d;]*)m|({re.escape(UPDATE)})|({re.escape(text)})", out):
         if part[1] is not None:
             codes = [int(code or 0) for code in part[1].split(";")]
@@ -60,9 +60,10 @@ def inks(out, text):
                     size = 4 if codes[:1] == [2] else 2
                     fore, codes = (tuple(codes[1:size]) if code == 38 else fore), codes[size:]
         elif part[2]:
-            update = len(found)     # where the next update's goes
+            found += written        # nothing in an update shows until it ends
+            written = []
         else:
-            found[update:] = [fore]
+            written = [fore]
     return found
 
 
