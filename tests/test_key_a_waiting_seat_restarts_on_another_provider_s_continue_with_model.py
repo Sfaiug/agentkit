@@ -8,10 +8,11 @@ login has usage, is restarted by a tick on beta-one: its adapter opens on the li
 seat moved mid-turn, its record runs beta-one keeping acme-one to go back to and when it moved,
 its wait is over and its handover file holds the conversation it left.  One continuing with
 acme-two of its own provider after beta-one moves there in place; one whose first mark's harness
-is not installed moves on to beta-one.  One with beta-one's provider spent, beta-one off, a draft
-in its field or an open question of its own stays and waits, nothing launched.  One whose launch
-on beta-one fails stays as it was, with one WARN line, and moves in place to acme-two once that
-has usage.  One on beta-one, its main acme-one with usage, restarts on acme-one keeping no main.
+is not installed, or whose login is signed out, moves on to beta-one, the tick's log saying
+nothing of that mark.  One with beta-one's provider spent, beta-one off, a draft in its field or
+an open question of its own stays and waits, nothing launched.  One whose launch on beta-one
+fails stays as it was, with one WARN line, and moves in place to acme-two once that has usage.
+One on beta-one, its main acme-one with usage, restarts on acme-one keeping no main.
 
 Black-box: AK_BIN as `ak watch` ticks, each Home staged as
 tests/test_key_a_spent_seat_continues_on_its_continue_with_orchestrator.py stages its seats.
@@ -36,7 +37,8 @@ REFUSED = {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_li
            "message": {"role": "assistant", "content": [
                {"type": "text", "text": "Back after a little rest"}]}}
 MODELS = {"acme-one": "claude", "acme-two": "claude", "beta-one": "grokbuild",
-          "gamma-one": "opencode"}     # opencode's adapter is never installed: not installed
+          "gamma-one": "opencode",       # opencode's adapter is never installed: not installed
+          "delta-one": "antigravity"}    # its login signed out
 QUESTION = "Which page gets the button first?"
 
 
@@ -46,8 +48,9 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
     def setUpClass(cls):
         cls.room = cls.staged(two=20, seats={
             "restarts": ["beta-one"], "own-first": ["beta-one", "acme-two"],
-            "not-installed": ["gamma-one", "beta-one"], "draft": ["beta-one"],
-            "asks": ["beta-one"]})
+            "not-installed": ["gamma-one", "beta-one"], "signed-out": ["delta-one", "beta-one"],
+            "draft": ["beta-one"], "asks": ["beta-one"]})
+        cls.room.fakes["antigravity"].answer("auth", "the fake is signed out", 1)
         asked = cls.room.ak("notify", "needs", QUESTION, "--session", "asks")
         assert asked.code == 0, asked.err
         cls.room.seats["draft"].show("claude-draft-pane.txt")
@@ -74,7 +77,8 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
         cls.addClassCleanup(home.close)
         akconfig.write(home, MODELS, workers=["acme-one"], settings={"models_off": list(off)},
                        providers={"anthropic": {"accounts": ["default", "second"]}})
-        home.grok = fakeadapter.install(home, claude="pass", grokbuild="pass")["grokbuild"]
+        home.fakes = fakeadapter.install(home, claude="pass", grokbuild="pass", antigravity="pass")
+        home.grok = home.fakes["grokbuild"]
         now, home.seats = time.time(), {}
         on_beta = model == "beta-one"      # on grok's screen, its main acme-one
         grok = {"screen": "grok-prompt-pane.txt", "composer": "│ ❯"} if on_beta else {}
@@ -129,7 +133,8 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
                 if call["env"].get("AGENTKIT_SESSION") == name]
 
     def test_it_restarts_on_beta_one_keeping_its_main_and_handing_over_what_it_said(self):
-        for name in ("restarts", "not-installed"):
+        log = (self.room.path / ".agentkit/tmp/watch.log").read_text()
+        for name in ("restarts", "not-installed", "signed-out"):
             with self.subTest(name):
                 self.assertEqual(self.state(self.room, name), ("beta-one", "acme-one", True, False))
                 self.assertEqual(self.launched(self.room, name), [MOVED_LINE])
@@ -138,6 +143,7 @@ class AWaitingSeatRestartsOnAnotherProvidersContinueWithModel(unittest.TestCase)
                 moved = [line for line in self.room.out.splitlines() if line.endswith(
                     f"moved {name} from acme-one to beta-one, which it continues with")]
                 self.assertEqual(len(moved), 1, self.room.out)
+                self.assertNotIn(f"orch: {name} stays put", log)     # a mark passed over
 
     def test_one_of_its_own_provider_it_continues_with_is_moved_to_in_place_first(self):
         self.assertEqual(self.state(self.room, "own-first"), ("acme-two", "acme-one", True, False))

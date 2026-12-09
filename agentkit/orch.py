@@ -4677,7 +4677,7 @@ def handover(name, record, old_model, old_harness, owned):
     return f"{given}## What your owner said\n\n{owner}" if owner else given
 
 
-def _switch_plan(cfg, name, model, providers, effort=None, in_place=None):
+def _switch_plan(cfg, name, model, providers, effort=None, in_place=None, told=None):
     """(note, account): why the seat cannot move to `model`, or "" and the login to use; given
     `effort`, its own model is judged as another would be, for the move at it.
 
@@ -4690,6 +4690,7 @@ def _switch_plan(cfg, name, model, providers, effort=None, in_place=None):
     ahead on an `auth` verb that said nothing; a no reads `<model>: <subscription> is signed
     out`, as every screen names the model and `c` the subscription, and offers no key: `c`
     offers `log in again` only on a login that ends soon or has ended (subscription_acts).
+    The adapter's own line goes to `told`, given: a plan asked before any move writes nothing.
     """
     def provider_of(current):
         try:
@@ -4734,9 +4735,9 @@ def _switch_plan(cfg, name, model, providers, effort=None, in_place=None):
     else:
         ok, why = harness_plugin(harness).seat_auth(account, new_provider)
     if ok is False:
-        from . import watch   # here, not at the top: watch imports this module
         try:    # the adapter's line, whole, for whoever debugs it; the owner reads plain words
-            watch.note(f"orch: {name} stays put, {model}'s seat login said no: {why}")
+            if told:
+                told(f"orch: {name} stays put, {model}'s seat login said no: {why}")
         except OSError:
             pass
         return (f"{config.model_name(cfg, model)}: "
@@ -4972,7 +4973,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         tried.append(switch_in_place(cfg, name, picked, effort))
         return tried[0]
 
-    note, account = _switch_plan(cfg, name, model, providers, effort, in_place=within_provider)
+    note, account = _switch_plan(cfg, name, model, providers, effort, in_place=within_provider,
+                                 told=watch.note)
     if tried and tried[0] is not None:
         return tried[0]
     if note:
