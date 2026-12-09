@@ -101,19 +101,23 @@ class Recorded(Live):
         first = plan.with_name("first")
         os.link(plan, first)                   # its inode, for the second replace to reuse
         with patch.object(parsed, "FRESH", float("inf")):
+            before = os.stat(plan)
             self.stats.clear()
             was = self.live.recorded()
             self.assertGreater(self.kinds_stated(), 0)
-            inode, mtime = os.stat(plan).st_ino, os.stat(plan).st_mtime_ns
             replace(plan, "second")
             first.write_text("third")
             os.replace(first, plan)
-            os.utime(plan, ns=(mtime + 1, mtime + 1))   # within a tick of the first write
-            self.assertEqual(os.stat(plan).st_ino, inode)
+            # a minute on: past any filesystem's timestamp grain
+            os.utime(plan, ns=(before.st_mtime_ns + 60 * 10**9,) * 2)
+            after = os.stat(plan)
+            self.stats.clear()
             now = self.live.recorded()
             self.assertGreater(self.kinds_stated(), 0)
-        self.assertIn((plan.name, inode, mtime), was)
-        self.assertIn((plan.name, inode, mtime + 1), now)
+        self.assertEqual(after.st_ino, before.st_ino)
+        self.assertNotEqual(after.st_mtime_ns, before.st_mtime_ns)
+        self.assertIn((plan.name, before.st_ino, before.st_mtime_ns), was)
+        self.assertIn((plan.name, after.st_ino, after.st_mtime_ns), now)
 
     def test_a_hooks_word_and_any_other_file_are_no_news(self):
         was = self.live.recorded()
