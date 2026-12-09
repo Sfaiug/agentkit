@@ -44,6 +44,7 @@ SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide loc
 ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which nothing joins
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
 NEEDS_BEFORE = "its failed tests passed run alone: the failure needs the tests that ran before them"
+PASSED_WITH_UNRUN = "its failed and unrun tests passed without the rest"
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
 QUIET_TIMES = 3       # three times that stops it, room for a slower host than those runs had,
 QUIET_FLOOR = 5 * 60  # and never under five minutes, however chatty the suite
@@ -2880,7 +2881,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     at its first failure never reaches them; where that re-run was handed less than those left
     and passes, those failed tests are flaky on record and the command runs once more handed all
     that were left, and that go decides the check (a failing one noting `NEEDS_BEFORE` above its
-    output), as a failure can need the tests that ran before them.  Its `flaky:`
+    output when the re-run ran just the failed tests, or `PASSED_WITH_UNRUN` when it ran unrun
+    ones too), as a failure can need the tests that ran before them.  Its `flaky:`
     record names what the first go lacked, and nothing named as not there and not as run is a
     flaky test: a first go that named no other failure and passed all else its tree holds
     (`passes_what_it_holds`) leaves none, as a follow-up could fix nothing.  A lander's check
@@ -2954,6 +2956,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                 if left <= 0:
                     break
                 # a suite split into pieces leaves a row for each piece (`run_suite`)
+                chosen_go = chosen and [test for test in handed
+                                        if whole is None or test not in again]
                 with log_path.open("ab") as progress, history.check(
                         None if split(cmd) else checked, cmd, asked,
                         narrow=whole is not None) as ended:
@@ -2968,8 +2972,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         run_dir=run_dir, log=log, on_wait=waited, measure=heavy, shard=shard,
                         pieces=None if pieces is None else pieces.setdefault(cmd, {}),
                         only=handed, confirmed=reds, flaky=flakes, named=named,
-                        chosen=chosen and [test for test in handed
-                                           if whole is None or test not in again],
+                        chosen=chosen_go,
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing, used=ended,
@@ -2989,7 +2992,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     continue
                 asked = time.time()
                 if code == 0 and whole is not None:
-                    # passing alone, they failed, then passed, whatever the whole set does next;
+                    # passing narrowed, they failed, then passed, whatever the whole set does next;
                     # write now so a stop or kill during the whole go still keeps the flaky row
                     flaked = record_flake((offset, end), again)
                     if flakes is not None:
@@ -3000,7 +3003,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         if not split(cmd):
                             history.test_reds(checked, {}, fresh, known)
                         del flakes[:]
-                    handed, whole, alone = whole, None, NEEDS_BEFORE
+                    handed, whole, alone = (
+                        whole, None, PASSED_WITH_UNRUN if chosen_go else NEEDS_BEFORE)
                     continue
                 if code == 0 or first_span is not None or split(cmd):
                     break

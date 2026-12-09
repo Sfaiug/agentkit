@@ -77,6 +77,8 @@ class TheLogNamesAQuickSetsGoByWhatItWasHanded(Sandbox):
         text, heads, here = self.run_quick("[ab]", ["a", "b", "c"])
         self.assertEqual(heads, [CHOSEN, f"--- AK_SHARD=1/1, {UNRUN} ---", CHOSEN])
         self.assertEqual([UNRUN in line for line in here], [False, True, False], here)
+        self.assertIn(f"[exit 1]\n{gate.PASSED_WITH_UNRUN}\n{CHOSEN}\n", text)
+        self.assertNotIn(gate.NEEDS_BEFORE, text)
         self.assertNotIn(ALONE, "\n".join(here))
 
 
