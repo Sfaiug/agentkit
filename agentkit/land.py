@@ -364,7 +364,8 @@ def start_line(turn, log=lambda _: None):
                 and math.isfinite(value) and value > 0]
         if ceiling and ceiling > 0:
             caps.append(run.memory_cap_mb(ceiling))
-        # Every passed run waits behind this check: it outweighs every run for the CPU.
+        # Every passed run waits behind this check: it outweighs every run for the CPU, and,
+        # never niced as runs are, does so where no scope weighs it too.
         properties = ("-p", f"CPUWeight={host.CPU_WEIGHT_MAX}")
         if caps:
             _, properties = run.run_scope_limits(cap_mb=math.ceil(max(caps)),
@@ -379,7 +380,7 @@ def start_line(turn, log=lambda _: None):
             [sys.executable, str(versions.installed_ak()), "run", "--lander", turn.name],
             f"agentkit-lander-{turn.stem.removeprefix('.merge-')}-{time.time_ns()}",
             env, turn.with_suffix(".log"), log, target_slice=orch.run_slice_name(),
-            properties=properties, nice=True)
+            properties=properties)
     except (OSError, config.Error) as exc:
         log(f"WARN could not start lander for {turn.name}: {exc}")
         return False
