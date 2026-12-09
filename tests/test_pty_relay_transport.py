@@ -100,6 +100,23 @@ class RelayTransport(unittest.TestCase):
                 self.assertEqual(self.sent(relay, master), queued + eof)
                 self.lines(slave, *([queued] if queued else []), b'')
 
+    def test_an_escape_prefix_at_eof_waits_for_a_paused_or_closed_pty(self):
+        for paused in (True, False):
+            with self.subTest(paused=paused):
+                relay, fds = self.make(esc_wait=60, keep_input=True)
+                master, slave, _, owner, _, _ = fds; name = os.ttyname(slave)
+                if not paused:
+                    os.close(slave); fds.remove(slave)
+                    for _ in range(100):
+                        if relay.master_open: relay.poll(0.05)
+                os.write(owner, b'data\x1b['); os.close(owner); fds.remove(owner)
+                for _ in range(3): relay.poll(0, master=not paused)
+                self.assertEqual((bytes(relay.to_child), relay.input_open), (b'data', False))
+                if not paused:
+                    slave = os.open(name, os.O_RDWR | os.O_NOCTTY); fds.append(slave)
+                    tty.setraw(slave); relay.master_open = True
+                self.assertEqual(self.sent(relay, master), b'data\x1b[\x04')
+
     def test_eof_first_ends_a_canonical_readers_partial_line(self):
         cases = ((False, b'device-code', b'\x04\x04', [b'device-code', b'']),
                  (False, b'line\n', b'\x04', [b'line\n', b'']), (True, b'device-code', b'\x04', []))

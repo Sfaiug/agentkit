@@ -123,7 +123,7 @@ class Relay:
 
     def _flush_eof(self):
         space = BUFFER_LIMIT - len(self.to_child)
-        if self._eof_tail and self.writable and space > 0:
+        if self._eof_tail and space > 0:
             self.to_child.extend(self._eof_tail[:space])
             del self._eof_tail[:space]
 
@@ -162,7 +162,6 @@ class Relay:
         `master=False` leaves the PTY alone, as if its slave were closed.
         """
         moved = self._tick()
-        self._flush_eof()
         reads, writes = [], []
         if master and self.master_open and len(self.to_owner) < BUFFER_LIMIT:
             reads.append(self.master)
@@ -226,7 +225,6 @@ class Relay:
                 else:
                     self._eof_tail.extend(flushed)
                     self._eof_due = True
-                    self._flush_eof()
             moved = True
         # Write new reads in this poll too: leaving a draft only in our queue
         # hides it from terminal unread-input checks until the next poll.
@@ -234,6 +232,8 @@ class Relay:
             if fd == self.master and not (self.writable and master and self.master_open):
                 continue
             while True:
+                if fd == self.master:
+                    self._flush_eof()    # only into a queue the PTY can take now
                 # EOF is encoded at each try, in its reader's mode then: a slave reopened
                 # since stdin ended, or since the PTY refused it, may read in another. It
                 # goes in one write with the input before it, so a reader sees both at once.
@@ -264,7 +264,6 @@ class Relay:
                     self._eof_due = False    # after part of it, the rest is encoded anew
                 if fd == self.master:
                     self._last_child_byte = last
-                    self._flush_eof()
                 moved = True
         return moved
 
