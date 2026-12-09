@@ -16,8 +16,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.aklooks import looks, plain
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
+from test_key_a_press_on_the_model_grid_blinks_its_cell import cell_text, lit
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"     # on a mark
@@ -123,8 +125,17 @@ class ContinueWithOnASeat(unittest.TestCase):
         version = next(at for at, line in enumerate(shown) if line.strip().startswith("Version"))
         self.assertEqual([*filter(None, shown[version + 1:])], [KEYS])     # nothing said
         self.term.keys("Down")              # off it, once `w`'s save check has ended
-        screen = self.term.wait(lambda shown: any(
-            line.startswith("› Opus 5.5") for line in lines(shown)))
+
+        def opus_orch_selected():
+            rows = looks(self.term.screen(colours=True, blank=True))
+            opus = next((r for r in rows if plain(r).startswith("› Opus 5.5")), None)
+            return bool(opus and cell_text(opus).strip() == "○" and col in lit(opus))
+
+        screen = self.term.wait(lambda shown: (
+            any(line.startswith("› Opus 5.5") for line in lines(shown))
+            and row(shown, "Opus 5.5")[:1] == ["○"]
+            and opus_orch_selected()
+        ))
         self.assertEqual(row(screen, "Fable 5.1")[:1], ["●"])
         self.assertEqual(self.record(), given)
         self.assertEqual(self.config.read_bytes(), self.given)
