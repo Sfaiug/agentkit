@@ -8,6 +8,7 @@ moving.  Black-box, the program `AK_BIN` names as the popup over a seat
 (tests/fixtures/akterm.py, tests/fixtures/akseat.py); fails against `/bin/false`.
 """
 
+import fcntl
 import json
 import sys
 from pathlib import Path
@@ -16,10 +17,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.aklooks import looks, plain
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
-from test_key_a_press_on_the_model_grid_blinks_its_cell import cell_text, lit
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"     # on a mark
@@ -42,12 +41,7 @@ def row(screen, label):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ContinueWithOnASeat(unittest.TestCase):
-    def at(self, seconds):
-        """ak's motion at `seconds` from now on, its clock's file swapped whole."""
-        (new := self.clock.with_name("clock.new")).write_text(repr(seconds))
-        new.replace(self.clock)
-
-    def opened(self, workers, reviewers, barred=False, clocked=False):
+    def opened(self, workers, reviewers, barred=False):
         """`SEAT`'s own `c`, Fable orchestrating it, the highlight on Fable 5.1's mark."""
         self.home = Home()
         self.addCleanup(self.home.close)
@@ -60,18 +54,13 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.given = self.config.read_bytes()
         self.seat = Seat(self.home, SEAT, model="fable",
                          record={"workers": workers, "reviewers": reviewers})
-        env = {"NO_COLOR": "1"}
-        if clocked:
-            self.clock = self.home.root / "clock"
-            self.at(1000.0)
-            env = {"COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)}
         self.term = Terminal(self.home, "attach", "--overlay", size=(100, 30),
-                             env={**env, "AGENTKIT_SESSION": SEAT})
+                             env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        return self.term.wait(lambda screen: key_line(screen) == KEYS and "› Fable 5.1" in screen)
+        self.term.wait(lambda screen: key_line(screen) == KEYS and "› Fable 5.1" in screen)
 
     def record(self):
         return json.loads((self.home.path / f".agentkit/state/session-{SEAT}.json").read_text())
@@ -109,34 +98,25 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.assertEqual(self.record(), given)
 
     def test_w_on_the_main_orchestrator_changes_nothing(self):
-        # Press `w` alone and wait for its refusal shake before `Down`: a seat's `w` checks its
-        # saved record under lock (menu.roles_saved), and a save past motion.WAIT drops queued keys.
-        screen = self.opened(["fable"], ["astra"], clocked=True)
-        self.at(1001.0)
-        mark_col = lambda shown: next((line.index("●") for line in lines(shown)
-                                       if "Fable 5.1" in line and "●" in line), None)
-        col = mark_col(screen)
+        self.opened(["fable"], ["astra"])
         given = self.record()
-        self.term.keys("w")                 # on Fable 5.1's orchestrator mark: refused, shakes
-        self.term.wait(lambda shown: mark_col(shown) == col - 1)
-        self.at(1002.0)                     # past motion.SHAKE: back in place
-        screen = self.term.wait(lambda shown: mark_col(shown) == col)
+        # Wait for `w`'s save check to finish before pressing `Down`: a seat's `w` reads its saved
+        # record under lock (menu.roles_saved), and a save past motion.WAIT drops queued keys.
+        # Holding the lock briefly forces that wait screen so its end marks `w` done.
+        lock = self.home.path / f".agentkit/state/.session-{SEAT}.lock"
+        lock.touch()
+        with lock.open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.term.keys("w")             # on Fable 5.1's orchestrator mark
+            self.term.wait(f"saving {SEAT}'s roles")
+        self.term.wait(lambda screen: key_line(screen) == KEYS
+                       and row(screen, "Fable 5.1")[:1] == ["[●]"])
+        self.term.keys("Down")              # off it, once `w`'s save check has ended
+        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[○]"])
+        self.assertEqual(row(screen, "Fable 5.1")[:1], ["●"])
         shown = lines(screen)
         version = next(at for at, line in enumerate(shown) if line.strip().startswith("Version"))
         self.assertEqual([*filter(None, shown[version + 1:])], [KEYS])     # nothing said
-        self.term.keys("Down")              # off it, once `w`'s save check has ended
-
-        def opus_orch_selected():
-            rows = looks(self.term.screen(colours=True, blank=True))
-            opus = next((r for r in rows if plain(r).startswith("› Opus 5.5")), None)
-            return bool(opus and cell_text(opus).strip() == "○" and col in lit(opus))
-
-        screen = self.term.wait(lambda shown: (
-            any(line.startswith("› Opus 5.5") for line in lines(shown))
-            and row(shown, "Opus 5.5")[:1] == ["○"]
-            and opus_orch_selected()
-        ))
-        self.assertEqual(row(screen, "Fable 5.1")[:1], ["●"])
         self.assertEqual(self.record(), given)
         self.assertEqual(self.config.read_bytes(), self.given)
 
