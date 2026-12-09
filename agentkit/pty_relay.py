@@ -56,8 +56,8 @@ class EscDetector:
             seq = self._buf + ch
             if seq in _CANCEL_SEQS or self._buf == b'\x1b' and byte in b'\r\n':
                 # Esc then Enter cancels too, and the Enter stays the user's.
-                self._buf, self.deadline, self.cancelled = b'', now + self.esc_wait, True
-                self._double = seq == b'\x1b\x1b'
+                self._buf, self.cancelled, self._double = b'', True, seq == b'\x1b\x1b'
+                self.deadline = now + self.esc_wait if self._double else None
                 self.reconstruct_tail(data[idx + 1:] if seq in _CANCEL_SEQS else data[idx:])
                 return bytes(out)
             if seq == _PASTE_START:
@@ -75,18 +75,18 @@ class EscDetector:
                 self._buf, self.deadline = b'', None
         return bytes(out)
 
-    def reconstruct_tail(self, extra):
-        """Add `extra` to `after`. A double Esc's second Esc goes back in front of it once it
-        starts with a whole sequence, and is dropped once no more bytes could make one, or at
-        the deadline: a lone `[` or `O` stays literal."""
+    def reconstruct_tail(self, extra=b'', finalize=False):
+        """Add `extra` to `after` and return it. A double Esc's second Esc goes back in front
+        once `after` starts with a whole sequence, and is dropped once no more bytes could make
+        one, at the deadline or at `finalize`: a lone `[` or `O` stays literal."""
         self.after += extra
         if self._double and _ESC_TAIL.match(self.after):
-            self.after = b'\x1b' + self.after
+            self.after, self._double, self.deadline = b'\x1b' + self.after, False, None
         # Every unfinished sequence can end with one of these: a final byte, BEL or ST's `\`.
-        elif self._double and (not self.after or any(
+        elif self._double and (finalize or self.after and not any(
                 _ESC_TAIL.match(self.after + end) for end in (b'~', b'\x07', b'\\'))):
-            return
-        self._double, self.deadline = False, None
+            self._double, self.deadline = False, None
+        return self.after
 
 
 class Relay:
@@ -153,19 +153,22 @@ class Relay:
     def cancel_tail(self):
         """After an Esc cancel, the input that followed it. Only part of a sequence a double
         Esc's second Esc began waits, until the detector's deadline, and a wait that brings
-        nothing ends it: input after that is the user's next keys."""
+        nothing ends it: input after that stays queued for the next reader."""
         if not self.cancelled:
             return b''
-        wait = 0
+        now, wait = time.monotonic(), 0
         while self.input_open:
             data, eof = self.read_ready(self.stdin, wait)
             self.input_open = not eof
-            self.esc.feed(data, time.monotonic())
+            # A wait ends by the deadline, so what it brings came in time, however long it drains.
+            self.esc.feed(data, now)
             if wait and not data or not (self.esc._double and self.esc.after):
                 break
-            wait = max(0.0, self.esc.deadline - time.monotonic())
-        self.esc.tick(float('inf'))
-        return self.esc.after
+            now = time.monotonic()
+            wait = self.esc.deadline - now
+            if wait <= 0:
+                break
+        return self.esc.reconstruct_tail(finalize=True)
 
     def _cancel(self):
         self.writable = False
