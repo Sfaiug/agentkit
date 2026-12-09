@@ -229,6 +229,10 @@ echo "installed: $AK (0700) and $BIN/ak -> $REPO/bin/ak"
 # interactive, so `ssh host ak` only sees a line placed above that return -- hence prepend.
 # Keep the platform's own files and add what $SHELL reads, without creating files for other shells.
 path_line="export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$PATH\""
+# fish_add_path is absent in fish 3.1 (Ubuntu 20.04) and skips dirs that do not exist yet.
+IFS= read -r fish_line <<'FISH'
+set -gx PATH "$HOME/.local/bin" "$HOME/.npm-global/bin" (string match -rv -- '^'(string escape --style=regex -- "$HOME")'/(\.local|\.npm-global)/bin$' $PATH </dev/null)
+FISH
 case "$OS" in Darwin) rcs=(.zshrc .zprofile) ;; *) rcs=(.bashrc .profile) ;; esac
 login_shell=${SHELL:-}; login_shell=${login_shell##*/}
 case "$login_shell" in
@@ -237,25 +241,19 @@ case "$login_shell" in
         elif [ -e "$HOME/.bash_login" ]; then rcs+=(.bash_login)
         else rcs+=(.profile); fi ;;
   zsh)  rcs+=(.zshrc .zprofile) ;;
+  fish) rcs+=(.config/fish/conf.d/agentkit.fish) ;;
 esac
 for rc in "${rcs[@]}"; do
+  line=$path_line; case "$rc" in *.fish) line=$fish_line ;; esac
   rc=$HOME/$rc
-  [ -e "$rc" ] || : >"$rc"
-  grep -qF 'agentkit PATH' -- "$rc" && continue
+  grep -qF 'agentkit PATH' -- "$rc" 2>/dev/null && continue
+  mkdir -p -- "${rc%/*}" && [ -e "$rc" ] || : >"$rc"
   tmp=$(mktemp)
-  { printf '# agentkit PATH (kept above bashrc non-interactive early return)\n%s\n\n' "$path_line"
+  { printf '# agentkit PATH (kept above bashrc non-interactive early return)\n%s\n\n' "$line"
     cat -- "$rc"; } >"$tmp"
   cat -- "$tmp" >"$rc" && rm -f -- "$tmp"
   echo "PATH line prepended to $rc"
 done
-if [ "$login_shell" = fish ]; then
-  fish_rc="$HOME/.config/fish/conf.d/agentkit.fish"
-  if ! grep -qF 'agentkit PATH' -- "$fish_rc" 2>/dev/null; then
-    mkdir -p -- "${fish_rc%/*}"
-    printf '# agentkit PATH\nfish_add_path --prepend --move --path "$HOME/.local/bin" "$HOME/.npm-global/bin"\n' >"$fish_rc"
-    echo "PATH line written to $fish_rc"
-  fi
-fi
 export PATH="$INSTALL_PATH"
 
 # --- (2) packages -----------------------------------------------------------
