@@ -2483,16 +2483,18 @@ def start(name, cwd, cmd, orchestrator, started=lambda: None):
     if rc != 0:
         launch.unlink(missing_ok=True)
         raise config.Error(f"tmux could not start the session {name} in {cwd}: {out}")
-    started()
-    # A server started as a systemd service writes its stdout to the journal, so tmux
-    # itself expands the launched pane rather than handing its id back to this caller.
-    seat_environment(name, server, values, then=[
-        ["set-option", "-t", f"={name}:", MARK, "1"],
-        ["set-option", "-F", "-t", f"={name}:", PANE_OPTION, "#{pane_id}"],
-        ["set-option", "-t", f"={name}:", "remain-on-exit", "on"]])
-    from . import statusbar   # here, not at the top: the bar's module imports this one
-    statusbar.dress(name, orchestrator)
-    live_sync.touch_seats_moved()   # a new session, on every screen within a poll
+    try:
+        started()
+        # A server started as a systemd service writes its stdout to the journal, so tmux
+        # itself expands the launched pane rather than handing its id back to this caller.
+        seat_environment(name, server, values, then=[
+            ["set-option", "-t", f"={name}:", MARK, "1"],
+            ["set-option", "-F", "-t", f"={name}:", PANE_OPTION, "#{pane_id}"],
+            ["set-option", "-t", f"={name}:", "remain-on-exit", "on"]])
+        from . import statusbar   # here, not at the top: the bar's module imports this one
+        statusbar.dress(name, orchestrator)
+    finally:
+        live_sync.touch_seats_moved()   # once dressed, or its dressing failed: the session is there
 
 
 def unknown_term():
@@ -3037,14 +3039,16 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
                 tmux_out(*thaw, socket=server)
             launch.unlink(missing_ok=True)
             raise config.Error(f"cannot resume the session {name}: {out}")
-        started()
-        # A refused respawn leaves the old harness up: its menu keeps that same home too.
-        seat_environment(name, server, values, then=[
-            ["set-option", "-F", "-t", target, PANE_OPTION, "#{pane_id}"]])
-        if on_own_server(session):
-            from . import statusbar   # here, not at the top: the bar's module imports this one
-            statusbar.dress(name, model)
-        live_sync.touch_seats_moved()   # its pane live again, on every screen within a poll
+        try:
+            started()
+            # A refused respawn leaves the old harness up: its menu keeps that same home too.
+            seat_environment(name, server, values, then=[
+                ["set-option", "-F", "-t", target, PANE_OPTION, "#{pane_id}"]])
+            if on_own_server(session):
+                from . import statusbar   # here, not at the top: the bar's module imports this one
+                statusbar.dress(name, model)
+        finally:
+            live_sync.touch_seats_moved()   # once dressed, or its dressing failed: the pane runs
     else:
         start(name, cwd, cmd, model, started)
 
@@ -3640,12 +3644,12 @@ def forget_seat(name, record, log=lambda _: None):
             path.unlink(missing_ok=True)
         except OSError as exc:
             log(f"WARN could not remove {path.name}: {exc}")
+    live_sync.touch_seats_moved()   # its record gone: its row leaves every screen
     if closed.get("closed_by_owner"):
         watch.seat_write(name, stopped_at=closed.get("stopped_at"), closed_by_owner=True)
     notify.forget_card(name, log)     # its questions on Discord closed, not left standing
     seat_plugin(record).forget(record)
     drop_aliases(name)
-    live_sync.touch_seats_moved()   # its row gone from every screen
 
 
 # --- background jobs, on a server of their own -------------------------------
@@ -3771,6 +3775,7 @@ def rename(old, new, log=print, *, auto=False):
         rc, out = tmux_out("rename-session", "-t", f"={old}", new, socket=server)
         if rc != 0:
             raise config.Error(f"tmux could not rename {old} to {new}: {out}")
+        locks.callback(live_sync.touch_seats_moved)   # once all below moved, or failed to
         # New windows get the new name; the running orchestrator follows the alias.
         tmux_out("set-environment", "-t", new, config.SESSION_ENV, new, socket=server)
         config.rename_session(old, new)
@@ -3806,7 +3811,6 @@ def rename(old, new, log=print, *, auto=False):
                             record[key] = new
             except (config.Error, OSError, ValueError):
                 pass
-        live_sync.touch_seats_moved()   # tmux and its records under the new name: shown so
         moved_seat = find(new)
         if moved_seat is not None and on_own_server(moved_seat):
             try:

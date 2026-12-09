@@ -1,8 +1,9 @@
 """Each change to a seat's tmux session marks `live_sync.seats_moved_path()` once it is done, so a
 hub's `ChangeTracker` lists sessions again within a poll: a start, a resume's respawn, a stop's
-`kill-session`, a forget, a rename and a pane's death.  Offline: fake HOME and tmux, no real seat.
-The fake tmux erases the marker as it mutates and polls a tracker there, as a hub reading tmux
-then would: only a mark made after the mutation is news to it.
+`kill-session`, a forget, a rename and a pane's death, and still when a step after it fails.
+Offline: fake HOME and tmux, no real seat.  The fake tmux erases the marker as it mutates and
+polls a tracker there, as a hub reading tmux then would; each mark notes what had changed by
+then -- tmux's sessions, their dressing, the seats' records -- which must be all that did.
 """
 
 import unittest
@@ -25,11 +26,17 @@ class WritersPingLiveHub(Sandbox):
                                               self.seat if name == self.seat["name"] else None))
         self.stack.enter_context(patch.object(orch, "tmux_out", side_effect=self.tmux))
         self.stack.enter_context(patch.object(orch, "user_manager", return_value=False))
-        self.stack.enter_context(patch.object(statusbar, "dress"))
+        self.dress = self.stack.enter_context(patch.object(statusbar, "dress"))
         self.stack.enter_context(patch.object(statusbar, "retell"))
         self.stack.enter_context(patch.object(notify, "forget_card"))
-        self.tracker, self.mutated = live_sync.ChangeTracker(), []
+        touch = live_sync.touch_seats_moved
+        self.stack.enter_context(patch.object(live_sync, "touch_seats_moved", side_effect=lambda: (
+            self.marks.append(self.changed()), touch())))
+        self.tracker, self.mutated, self.marks = live_sync.ChangeTracker(), [], []
         self.erase()
+
+    def changed(self):
+        return list(self.mutated), self.dress.call_count, sorted(config.session_records())
 
     def erase(self):
         """No marker, and a hub that has read everything up to now."""
@@ -48,11 +55,12 @@ class WritersPingLiveHub(Sandbox):
         return 0, ""
 
     def assert_moved(self, *mutated):
-        """The hub's next poll lists sessions again, after each of `mutated` ran; then none ran."""
+        """`mutated` ran, the last mark came once all that changed had, and the hub's next poll
+        lists sessions again; then, none ran."""
         change = self.tracker.poll() or live_sync.empty_change()
-        self.assertEqual((self.mutated, change["tmux"], change["sessions"]),
-                         (list(mutated), True, True))
-        self.mutated = []
+        self.assertEqual((self.mutated, self.marks[-1:], change["tmux"], change["sessions"]),
+                         (list(mutated), [self.changed()], True, True))
+        self.mutated, self.marks = [], []
         self.erase()
 
     def test_a_started_seat(self):
@@ -82,6 +90,18 @@ class WritersPingLiveHub(Sandbox):
         with patch.object(watch, "announce_state"), patch.object(watch, "sync_title"):
             self.assertEqual(orch.rename(SEAT, "fix-api"), "fix-api")
         self.assert_moved("rename-session")
+
+    def test_a_change_a_later_step_fails_after_is_marked_still(self):
+        self.seat["exited"] = True
+        for later, change, mutated in [
+                ((statusbar, "dress"), lambda: orch.start(SEAT, self.root, ["true"], "opus"),
+                 ["new-session"]),
+                ((orch, "seat_environment"), lambda: orch.reopen(self.cfg, SEAT), ["respawn-pane"]),
+                ((watch, "_write_state"), lambda: orch.rename(SEAT, "fix-api"), ["rename-session"]),
+                ((orch, "drop_aliases"), lambda: orch.forget_seat("fix-api", {}), [])]:  # renamed
+            with self.subTest(later[1]), patch.object(*later, side_effect=config.Error("refused")):
+                self.assertRaises(config.Error, change)
+                self.assert_moved(*mutated)
 
     def test_a_dead_pane_left_exited_or_reopened(self):
         self.seat["exited"] = True
