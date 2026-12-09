@@ -11,11 +11,13 @@ draws the last read at once and reads again behind it, as a menu back from a sea
 (`menu.Live.back`), where the popup's environment is the reader's in what a seat's is made of
 (`orch.seat_env`).  A menu started from a shell asks the server for that last read over the same
 socket (`latest`), under the same checkout and environment rule and only for its own code, drawing
-it at once and reading again behind it too.  The menu leads a session of its own, which takes the
-terminal once the client lets it go (`_take_terminal`): what the menu runs, a login, opens
-/dev/tty and hears the terminal's signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its
-own; the client forwards to the menu's process group whatever signal still reaches it.  Beside
-the reader it forks a looker, which looks at a seat as the seat's hook hears an event (`looker`).
+it at once and reading again behind it too.  An open screen subscribes over that socket as well
+(`subscribe`), under the same rule, and hears a byte at each new read, to ask `latest` for it rather
+than poll.  The menu leads a session of its own, which takes the terminal once the client lets it
+go (`_take_terminal`): what the menu runs, a login, opens /dev/tty and hears the terminal's
+signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its own; the client forwards to the
+menu's process group whatever signal still reaches it.  Beside the reader it forks a looker,
+which looks at a seat as the seat's hook hears an event (`looker`).
 
 Anything amiss goes cold: with no server, or one silent for WAIT, the client runs `bin/ak` as
 the popup always did, and starts a server where an install is stamped -- only there can one
@@ -41,6 +43,7 @@ FULL_EVERY = 1.0   # ... and how often every file's: a change within a stamp's g
 LIST_EVERY = 5.0   # ... and the longest between reads: tmux's sessions move no file of ak's
 DUTY = 0.25     # the reader's share of one core at most: a read's CPU / DUTY before the next
 NICE = 10       # ... and it gives way to the rest of the host meanwhile
+MAX_SUBSCRIBERS = 64   # the most screens a server wakes (`subscribe`): the oldest goes for another
 # What the terminal signals the process in its session, the client, and the menu has to hear.
 FORWARDED = ("SIGWINCH", "SIGHUP", "SIGTERM", "SIGINT", "SIGQUIT", "SIGTSTP", "SIGCONT")
 _PRIMED = None  # in a forked menu: the reader's last read, for its first frame
@@ -349,7 +352,7 @@ def handed(code):
 
 def serve(lock):
     """The warm server, holding `lock`, its checkout's, until it leaves (see above)."""
-    import select
+    import selectors
     import signal
     import socket
     # the menu, and what `menu.main` and its fork (`_menu`) import on the way to its first frame
@@ -388,17 +391,32 @@ def serve(lock):
         os.close(reads)
         _read(written, server)
     os.close(written)
+    # made after the looker's and reader's forks, so neither holds them: a menu's fork hands this
+    # server each subscriber it lets in (`_menu`)
+    sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    subscribers = []                   # oldest first
+    watched = selectors.DefaultSelector()   # no FD_SETSIZE cap on its descriptors, as select has
+    for each in (listener, reads, sub_rx):
+        watched.register(each, selectors.EVENT_READ)
+
+    def drop(subscriber):
+        subscribers.remove(subscriber)
+        watched.unregister(subscriber)
+        subscriber.close()
+
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each menu's fork reaped as it ends
     latest, heard, moved = None, b"", False
     while True:
         _resident()
-        ready = select.select([listener, reads], [], [], menu.STIR)[0]
+        ready = {key.fileobj for key, _ in watched.select(menu.STIR)}
         try:
             moved = update.outdated()
             if moved or os.stat(sock).st_ino != ino or not os.path.exists(__file__):
                 break
         except OSError:
             break
+        for subscriber in [each for each in subscribers if each in ready]:
+            drop(subscriber)           # gone, or saying what nothing here reads
         if reads in ready:
             chunk = os.read(reads, 1 << 16)
             if not chunk:
@@ -407,16 +425,37 @@ def serve(lock):
             while len(heard) >= 4 and len(heard) >= 4 + int.from_bytes(heard[:4], "big"):
                 end = 4 + int.from_bytes(heard[:4], "big")
                 latest, heard = heard[4:end], heard[end:]
+                for subscriber in subscribers[:]:
+                    try:
+                        subscriber.send(b".")
+                    except BlockingIOError:
+                        pass           # a wake it has yet to read says as much
+                    except OSError:
+                        drop(subscriber)
+        if sub_rx in ready:
+            for fd in socket.recv_fds(sub_rx, 1, 1)[1]:
+                subscriber = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=fd)
+                try:
+                    subscriber.setblocking(False)
+                    subscriber.send(b"S")   # first: one that cannot hear it evicts nobody
+                except OSError:
+                    subscriber.close()
+                    continue
+                if len(subscribers) >= MAX_SUBSCRIBERS:
+                    drop(subscribers[0])
+                subscribers.append(subscriber)
+                watched.register(subscriber, selectors.EVENT_READ)
         if listener in ready:
             try:
                 conn, _ = listener.accept()
             except OSError:
                 continue
             if os.fork() == 0:
-                listener.close()
+                for each in (listener, sub_rx, *subscribers):
+                    each.close()       # each subscriber's end the server's alone, to close
                 os.close(lock)
                 os.close(reads)
-                _menu(conn, latest, names, own)
+                _menu(conn, latest, names, own, sub_tx)
             conn.close()
     try:
         if os.stat(sock).st_ino == ino:
@@ -424,6 +463,8 @@ def serve(lock):
     except OSError:
         pass
     listener.close()
+    for subscriber in subscribers:
+        subscriber.close()             # each screen hears at once that no wake will come
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # the reader waited on: gone before the lock
     try:
         os.kill(reader, signal.SIGTERM)
@@ -520,9 +561,10 @@ def _same_env(environ, names, own):
             for name in names] == own
 
 
-def _menu(conn, latest, names, own):
+def _menu(conn, latest, names, own, subs=None):
     """In a fork of the server: answer a shell menu's `read` with `latest` where this checkout
-    and its compared environment (`names`, `own`) match; else run the popup's menu in a fork of
+    and its compared environment (`names`, `own`) match; hand a screen's `subscribe` to the server
+    on `subs` where they do and its code is this one's; else run the popup's menu in a fork of
     this one, on the client's terminal, its first frame `latest` under the same rule, while this
     one waits and tells the client its code.  Never returns."""
     import pickle
@@ -543,6 +585,11 @@ def _menu(conn, latest, names, own):
             if latest and _same_uid(conn) and _same_env(_environ(fields[2:]), names, own):
                 frame = os.fsencode(menu_mod.CODE) + b"\0" + latest
                 conn.sendall(len(frame).to_bytes(4, "big") + frame)
+            os._exit(0)
+        if not fds and fields[1] == b"subscribe":
+            if (_same_uid(conn) and len(fields) >= 3 and os.fsdecode(fields[2]) == menu_mod.CODE
+                    and _same_env(_environ(fields[3:]), names, own)):
+                socket.send_fds(subs, [b"S"], [conn.fileno()])
             os._exit(0)
         count = int(fields[1])
         if len(fds) != 4:
@@ -701,6 +748,42 @@ def latest(code):
     except Exception:     # no server, silent, other checkout/env/user, or bytes that are no read
         return None
     return read if isinstance(read, list) and len(read) == 2 else None
+
+
+def subscribe(code):
+    """A non-blocking socket the warm server sends b"." on at each new read, for `latest`, where
+    this checkout, its compared environment, this user and `code` match and the server answers
+    within WAIT; else None.  The server lets it go, and it reads EOF, once the server leaves or
+    MAX_SUBSCRIBERS newer ones came."""
+    import socket
+    from . import config
+    if (not isinstance(code, str) or "\0" in code or os.environ.get(COLD)
+            or (WAIT is not None and WAIT <= 0)):
+        return None
+    repo = str(config.REPO)
+    state, name = place(repo)
+    deadline = None if WAIT is None else time.monotonic() + WAIT
+    conn, keep = None, False
+    try:
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(WAIT)
+        _at(conn.connect, state, name + ".sock")
+        if not _same_uid(conn):
+            return None
+        # NUL is in no variable, as in `client`, nor in `code`
+        data = b"\0".join([os.fsencode(repo), b"subscribe", os.fsencode(code),
+                           *(key + b"=" + value for key, value in os.environb.items())])
+        conn.sendall(len(data).to_bytes(4, "big") + data)
+        if _exactly(conn, 1, deadline) != b"S":
+            return None
+        conn.setblocking(False)
+        keep = True
+        return conn
+    except OSError:       # no server, silent, other checkout/env/user/code, or no descriptor left
+        return None
+    finally:
+        if conn and not keep:
+            conn.close()
 
 
 if __name__ == "__main__":
