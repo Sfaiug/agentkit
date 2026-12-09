@@ -58,8 +58,8 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
         self.plans = {provider: plan for provider, (_, plan) in PLANS.items()}
 
     def run_usage(self, *, orchestrator="anvil", workers=("anvil",), reviewers=None, seats=None,
-                  env=WIDE):
-        akconfig.write(self.home, MODELS, orchestrator=orchestrator, workers=list(workers),
+                  models=MODELS, env=WIDE):
+        akconfig.write(self.home, models, orchestrator=orchestrator, workers=list(workers),
                        reviewers=list(reviewers) if reviewers is not None else None,
                        providers={name: {"mode": "subscription"} for name in PLANS})
         self.home.write(".agentkit/state/logins.json", {
@@ -87,9 +87,11 @@ class UsageSaysAPlanNoRoleMarks(unittest.TestCase):
                           "xai": (8, False, "$8 · no role marks its models")})
 
     def test_a_seat_or_defaults_reviewer_marks_its_provider(self):
-        # bolt only as a seat's orchestrator, dart only as a seat's reviewer; crux by nothing.
+        # bolt only as a seat's orchestrator, dart only as a seat's reviewer; crux removed from
+        # [models.*] stays unmarked even when named by a seat.
         found, text = self.run_usage(
-            seats={"fix-api": {"orchestrator": "bolt", "reviewers": ["dart"]}})
+            models={name: harness for name, harness in MODELS.items() if name != "crux"},
+            seats={"fix-api": {"orchestrator": "bolt", "workers": ["crux"], "reviewers": ["dart"]}})
         self.assertEqual({name: (found[name]["marked"], meters.cell(text, label, "a month"))
                           for name, (label, _) in PLANS.items()},
                          {"anthropic": (True, "$200"),

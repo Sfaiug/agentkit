@@ -82,6 +82,7 @@ class ModelsOn(unittest.TestCase):
         answer = json.loads(self.ak("usage", "--json").out)
         self.assertEqual(sorted(answer["pick_order"]), ["flash", "mid"])
         self.assertEqual(answer["review"]["reviewer"], "flash")
+        self.assertIn(answer["review"]["executor"], ("mid", "flash"))
 
     def retire_bolt(self):
         """Store the boards each day of `RETIRING`, read anew: `ak models` stores them."""
