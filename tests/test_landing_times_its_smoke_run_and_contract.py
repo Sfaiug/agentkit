@@ -103,6 +103,13 @@ class LandingTimesItsSmokeRunAndContract(unittest.TestCase):
                 self.assertEqual((proc.returncode, read("f"), read("r")),
                                  (code, failed, ran), proc.stderr)
 
+    def test_full_stdout_fails_instead_of_dropping_output(self):
+        for bodies in ({"every_file": 'print("files done")\n'},
+                       {"gate_contract": 'print("contract done")\n'}):
+            with self.subTest(bodies=list(bodies)), open("/dev/full", "wb") as full:
+                proc, _ = self.landing(bodies, shard="2/2", stdout=full)
+                self.assertNotEqual(proc.returncode, 0, proc.stderr)
+
 
 class QuickSetPicksTimedSmokeAndContract(Sandbox):
     def test_round_tests_chosen_hands_edited_smoke_sh_from_landing_output(self):

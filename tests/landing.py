@@ -5,6 +5,7 @@ AK_FAILED names; with AK_ONLY set only the tests its file lists run, whatever th
 `tests/smoke.sh#<check>`."""
 
 import contextlib
+import errno
 import os
 from pathlib import Path
 import subprocess
@@ -74,12 +75,17 @@ def status(code):
 
 
 def write_stdout(data):
-    """Write `data` directly to stdout, ignoring a closed pipe so it ends nothing early and
-    leaves nothing buffered in `sys.stdout` for interpreter shutdown to fail on."""
+    """Write `data` directly to stdout, ignoring a closed stdout (`None`, `EPIPE`, `EBADF`) so it
+    ends nothing early and leaves nothing buffered in `sys.stdout` for shutdown; other write errors
+    such as a full device still fail the run."""
+    if sys.stdout is None:
+        return False
     try:
         while data and (wrote := os.write(sys.stdout.fileno(), data)):
             data = data[wrote:]
-    except OSError:
+    except OSError as exc:
+        if exc.errno not in (errno.EPIPE, errno.EBADF):
+            raise
         return False
     return True
 
