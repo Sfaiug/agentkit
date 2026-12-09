@@ -64,25 +64,25 @@ class YourRunsIsOnePage(unittest.TestCase):
         written = self.config.read_bytes()
         term = self.open()
         shown = settled(term, AT_100[3:4])
-        bolt, echo, crux = (shown.index(AT_100[at]) + 1 for at in (7, 11, 10))
+        bolt, gale, crux = (shown.index(AT_100[at]) + 1 for at in (7, 8, 11))
         settled(term, AT_100[4:5], "Enter", "Down")
         # on Bolt's name, the keys' highlight on the orchestrator above it: ↓ still moves from there
         term.type(click(4, bolt))
         settled(term, AT_100[7:8], "Down")
         term.type(click(4, bolt) + click(100, bolt))
-        settled(term, AT_100[10:11], "Enter", "Down")
+        settled(term, AT_100[8:9], "Enter", "Down")
         settled(term, AT_100[7:8], "Up")
-        # on echo's name, Bolt lit: the pointer then moving within it lights echo
-        term.type(click(4, echo) + point(5, echo))
+        # on gale's name, Bolt lit: the pointer then moving within it lights gale
+        term.type(click(4, gale) + point(5, gale))
+        settled(term, AT_100[8:9])
+        term.type(click(1, crux))
+        term.wait(lambda _: read(term.screen(colours=True))[1] == ["□" + AT_100[11][1:]])
+        term.type(click(1, crux))
         settled(term, AT_100[11:12])
-        term.type(click(1, crux))
-        term.wait(lambda _: read(term.screen(colours=True))[1] == ["□" + AT_100[10][1:]])
-        term.type(click(1, crux))
-        settled(term, AT_100[10:11])
         self.assertEqual(self.config.read_bytes(), written)
         term.keys("p")
         term.wait(lambda screen: titled(lines(screen), f"{HEAD} · models"))
-        settled(term, AT_100[10:11], "Escape")
+        settled(term, AT_100[11:12], "Escape")
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
         # 40 by 36 cells: 30 folded lines, Bolt lit at the top and echo, the last row, at the foot;
@@ -91,9 +91,9 @@ class YourRunsIsOnePage(unittest.TestCase):
         term, title = self.open((40, 36)), "agentkit · your runs · new seats"
         settled(term, AT_40[4:8], body=AT_40[:30], title=title)
         shown = settled(term, AT_40[14:18], "Down", "Down", body=AT_40[:30], title=title)
-        bolt, echo = (shown.index(AT_40[at]) + 1 for at in (14, 23))
+        bolt, echo = (shown.index(AT_40[at]) + 1 for at in (14, 27))
         term.type(point(4, echo) + click(1, bolt))
-        settled(term, AT_40[23:26], body=AT_40[11:], title=title)
+        settled(term, AT_40[27:30], body=AT_40[15:], title=title)
 
     def test_enter_and_a_click_off_a_rows_mark_keep_the_model_lists_note(self):
         self.home.write(".agentkit/state/boards.json", boards())

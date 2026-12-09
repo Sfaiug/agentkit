@@ -5,9 +5,10 @@ config.toml no longer holds too, and the page then counts for the team so marked
 model marked constraining nothing, its first line saying `Marked together`, every row staying in
 its opening place under the highlight; config.toml stays byte for byte as it was.  A model
 config.toml holds at no effort opens unmarked, as `ak models` draws it, its rows at an effort
-recorded staying for Space to mark them, and an unmarked role constrains nothing from opening;
-with no row to list, the page holds its tables' headings, ↓ and Space changing nothing.  The key
-line reads `↑↓ move   ␣ mark   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
+recorded staying for Space to mark them, and an unmarked role constrains nothing from opening,
+returning to `Your team now` once the marks match those the page opened with; with no row to
+list, the page holds its tables' headings, ↓ and Space changing nothing.  The key line reads
+`↑↓ move   ␣ mark   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
 colour over tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read
 as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -75,16 +76,28 @@ class YourRunsSpaceMarks(Opened):
     def test_the_only_builder_unmarked_constrains_no_other_table(self):
         self.open()
         rested(self.term, AT_100[7:8], AT_100, "Down", "Down")
-        # no builder marked constrains nothing: nova and crux count gale's 19 tasks beside bolt's,
-        # though too few for gale's own row
+        # no builder marked constrains nothing: nova and crux count gale's 20 tasks beside bolt's
         bolt = "□" + AT_100[7][1:]
         rested(self.term, [bolt], [
-            "Marked together: 33 of 63 tasks went live, 5.2 h per task live, 1.9 h of it waiting",
+            "Marked together: 33 of 64 tasks went live, 5.3 h per task live, 1.9 h of it waiting",
             "", AT_100[2],
-            f"● {NOVA} high     43        65%           -           -         -   4.2 h      -",
-            *AT_100[4:7], bolt, *AT_100[8:10],
-            f"■ Crux 2[ medium{' ' * 12}63        52%     2.2            0%  5.2 h      -",
-            AT_100[11], "", *MARKED_NOTE_100], "Space")
+            f"● {NOVA} high     44        64%           -           -         -   4.3 h      -",
+            *AT_100[4:7], bolt, *AT_100[8:11],
+            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  5.3 h      -",
+            AT_100[12], "", *MARKED_NOTE_100], "Space")
+
+    def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
+        self.open()
+        rested(self.term, AT_100[8:9], AT_100, *["Down"] * 3)
+        # gale's 20 tasks at high, 10 live, join the team's beside bolt's
+        gale = "■" + AT_100[8][1:]
+        rested(self.term, [gale], [
+            "Marked together: 33 of 64 tasks went live, 5.3 h per task live, 1.9 h of it waiting",
+            "", AT_100[2],
+            f"● {NOVA} high     44        64%           -           -         -   4.3 h      -",
+            *AT_100[4:8], gale, "", AT_100[10],
+            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  5.3 h      -",
+            AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_another_orchestrators_row_takes_the_mark(self):
         self.open()
@@ -112,54 +125,71 @@ class YourRunsSpaceMarks(Opened):
             "Marked together", ["○" + HIGH, "●" + LOW]), "Space")
 
 
-class ModelNoLongerConfigured(Opened):
-    def history(self):
-        # bolt's 20 tasks, all live, and gale's 20 at high, 10 live, each reviewed by crux
-        return home_of([("now", 20, 20, {}),
-                        ("gale", 20, 10, {"executor": "gale", "executor_effort": "high"})])
-
-    def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
-        def body(team, nova, gale, crux, note):
-            """The page: its first line `team`, nova's, gale's and crux's rows, then `note`."""
-            return [team, "", f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in"
-                    "  left out   time  usage", nova, "", AT_100[6],
-                    f"■ Bolt 3 max{' ' * 16}20       100%                75%      1.2  2.8 h      -",
-                    gale, "", AT_100[9], crux, "", *note]
-        gale = f" gale high{' ' * 17}20        50%                35%      2.1  5.5 h      -"
-        opened = body(
-            "Your team now: 20 of 20 tasks went live, 2.8 h per task live, 1.0 h of it waiting",
-            f"● {NOVA} high     20       100%           -           -         -  2.8 h      -",
-            "□" + gale,
-            f"■ Crux 2[ medium{' ' * 12}20       100%     0.5            0%  2.8 h      -",
-            NOTE_100)
-        self.open(opened)
-        rested(self.term, opened[7:8], opened, "Down", "Down")
-        # gale's 20 tasks at high, 10 live, join the team's beside bolt's
-        rested(self.term, ["■" + gale], body(
-            "Marked together: 30 of 40 tasks went live, 3.7 h per task live, 1.3 h of it waiting",
-            f"● {NOVA} high     40        75%           -           -         -  3.7 h      -",
-            "■" + gale,
-            f"■ Crux 2[ medium{' ' * 12}40        75%     1.4            0%  3.7 h      -",
-            MARKED_NOTE_100), "Space")
+def held_at_no_effort(home):
+    """`home`'s config.toml holding nova, bolt and crux, the team now, at a blank effort."""
+    akconfig.write(home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""},
+                          "bolt": {**MODELS["bolt"], "exec_effort": ""},
+                          "crux": {**MODELS["crux"], "review_effort": ""}},
+                   orchestrator="nova", workers=["bolt"], reviewers=["crux"])
 
 
 class ModelsHeldAtNoEffort(Opened):
     def history(self):
-        # a task built by bolt and one by gale at high, each orchestrated by nova, no effort
-        # recorded but gale's, each passing crux's one review at none
-        return home_of([("bolt", 1, 1, {"orchestrator_effort": None, "executor_effort": None}),
-                        ("gale", 1, 1, {"orchestrator_effort": None, "executor": "gale",
-                                        "executor_effort": "high"})],
-                       lambda run_id, *_: [(run_id, 1, None)])
+        # bolt's 20 tasks and gale's 20 at high, each orchestrated by nova at high, live and
+        # passing crux's one review at medium in 2.8 h
+        return home_of([("bolt", 20, 20, {}),
+                        ("gale", 20, 20, {"executor": "gale", "executor_effort": "high"})],
+                       lambda run_id, *_: [(run_id, 1, "medium")])
+
+    def test_after_a_mark_only_the_marked_count_and_every_row_stays(self):
+        # nova, bolt and crux at a blank effort open unmarked, so no role constrains another at
+        # opening either, and marking and clearing bolt returns to that opening page
+        held_at_no_effort(self.home)
+        # each row all live, passing its one review, in 2.8 h a task: its time 5 cells wide
+        said = {"ORCHESTRATOR": "       100%           -           -         -  2.8 h      -",
+                "BUILDER": "       100%               100%      1.0  2.8 h      -",
+                "REVIEWER": "       100%     0.0             -  2.8 h      -"}
+
+        def body(team, nova, builders, crux):
+            """The page, its first line `team` over `crux`'s tasks, its rows (mark, name, tasks),
+            each saying what `said` does after its tasks."""
+            return [f"{team}: {crux[2]} of {crux[2]} tasks went live, 2.8 h per task live, "
+                    "1.0 h of it waiting", "", *[line for heading, rows in (
+                        ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
+                        for line in [f"{heading:<25}{HEADS[heading].replace('  time', '   time')}",
+                                     *(f"{mark} {name:<21}{tasks:>7}{said[heading]}"
+                                       for mark, name, tasks in rows), ""]],
+                    *MARKED_NOTE_100]
+        nova, bolt, gale, crux = f"{NOVA} high", "Bolt 3 max", "gale high", "Crux 2[ medium"
+        opened = body("Your team now", ("○", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
+                      ("□", crux, 40))
+        self.open(opened)
+        # bolt marked alone narrows to bolt's 20 tasks, and clearing it restores the opening 40
+        marked = body("Marked together", ("○", nova, 20), [("■", bolt, 20), ("□", gale, 20)],
+                      ("□", crux, 20))
+        rested(self.term, marked[6:7], marked, "Down", "Space")
+        rested(self.term, opened[6:7], opened, "Space")
+        # nova alone counts both builders' tasks; bolt then narrows it back to its 20, then crux
+        marked = body("Marked together", ("●", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
+                      ("□", crux, 40))
+        rested(self.term, marked[3:4], marked, "Up", "Space")
+        marked = body("Marked together", ("●", nova, 20), [("■", bolt, 20), ("□", gale, 20)],
+                      ("□", crux, 20))
+        rested(self.term, marked[6:7], marked, "Down", "Space")
+        marked = body("Marked together", ("●", nova, 20), [("■", bolt, 20), ("□", gale, 20)],
+                      ("■", crux, 20))
+        rested(self.term, marked[10:11], marked, "Down", "Down", "Space")
+
+
+class NoRowToList(Opened):
+    def history(self):
+        return home_of([])
 
     def test_with_no_row_to_list_the_page_holds_its_headings_and_keys_change_nothing(self):
-        # nova, bolt and crux at a blank effort open unmarked, and no model did a role at an
-        # effort recorded in 20 tasks: no row, none highlighted, and ↓ and Space change nothing
-        akconfig.write(self.home, {**MODELS, "nova": {**MODELS["nova"], "effort": ""},
-                                   "bolt": {**MODELS["bolt"], "exec_effort": ""},
-                                   "crux": {**MODELS["crux"], "review_effort": ""}},
-                       orchestrator="nova", workers=["bolt"], reviewers=["crux"])
-        opened = ["Your team now: 2 tasks", "",
+        # the team now held at no effort, and no run: no row, none highlighted, and ↓ and Space
+        # change nothing
+        held_at_no_effort(self.home)
+        opened = ["Your team now has no task yet", "",
                   *[line for heading in ("ORCHESTRATOR", "BUILDER", "REVIEWER")
                     for line in (f"{heading:<14}{HEADS[heading]}", "")], *MARKED_NOTE_100]
         self.open(opened, lit=[])

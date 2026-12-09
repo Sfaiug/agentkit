@@ -57,26 +57,26 @@ class YourRunsHiddenRow(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_on_40_by_6_space_does_nothing_and_back_on_100_by_30_it_unmarks(self):
-        rested(self.term, AT_100[10:11], AT_100, *["Down"] * 3)
+        rested(self.term, AT_100[11:12], AT_100, *["Down"] * 4)
         self.term.resize(40, 6)
         self.space_ignored(settled(self.term, [], []), [])
         self.term.resize(100, 30)
-        settled(self.term, AT_100[10:11], AT_100)
-        crux = "□" + AT_100[10][1:]
+        settled(self.term, AT_100[11:12], AT_100)
+        crux = "□" + AT_100[11][1:]
         rested(self.term, [crux], [
             "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
             *AT_100[1:3],
             f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
             *AT_100[4:7],
             f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
-            *AT_100[8:10], crux, AT_100[11], "", *MARKED_NOTE_100], "Space")
+            *AT_100[8:11], crux, AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
-        rested(self.term, AT_100[11:12], AT_100, *["Down"] * 4)
+        rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
         self.term.resize(40, 7)
-        settled(self.term, AT_40[25:26], AT_40[25:26])
-        shown = settled(self.term, AT_40[22:23], AT_40[22:23], "Up")
-        self.space_ignored(shown, AT_40[22:23])
+        settled(self.term, AT_40[29:30], AT_40[29:30])
+        shown = settled(self.term, AT_40[26:27], AT_40[26:27], "Up")
+        self.space_ignored(shown, AT_40[26:27])
 
 
 if __name__ == "__main__":

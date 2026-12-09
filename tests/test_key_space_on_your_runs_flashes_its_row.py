@@ -129,7 +129,7 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.term.keys("Space")
         self.blinks(before, bolt, range(100))
         unmarked = self.past(bolt, self.reach_space("□ Bolt 3 max"))
-        self.assertTrue(any("Marked together: 33 of 63 tasks went live" in plain(row)
+        self.assertTrue(any("Marked together: 33 of 64 tasks went live" in plain(row)
                             for row in unmarked))
         bolt_after = self.row_of(unmarked, "□ Bolt 3 max")
         # unmarked builder -> marked again: flashes and restores `Your team now`
@@ -137,6 +137,19 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.blinks(unmarked, bolt_after, range(100))
         restored = self.past(bolt_after)
         self.assertEqual(restored, before)
+        # unmarked builder no longer in config (gale): flashes and counts beside bolt
+        before_gale = self.move("Down", "□ gale high")
+        gale = self.row_of(before_gale, "□ gale high")
+        self.keys = (*self.keys, ("Down", banded("□ gale high")))
+        self.term.keys("Space")
+        self.blinks(before_gale, gale, range(100))
+        with_gale = self.past(gale, self.reach_space("■ gale high"))
+        self.assertTrue(any("Marked together: 33 of 64 tasks went live" in plain(row)
+                            for row in with_gale))
+        # restore gale before moving to the reviewers so `past` compares cleanly
+        self.term.keys("Space")
+        self.blinks(with_gale, gale, range(100))
+        self.end_blink(gale)
         # marked reviewer (crux) -> unmarked
         before_crux = self.move("Down", "■ Crux 2[ medium")
         crux = self.row_of(before_crux, "■ Crux 2[ medium")
@@ -207,7 +220,7 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.assertEqual([plain(row).rstrip() for row in after[bolt_after:bolt_after + 4]],
                          ["□ Bolt 3 max", *AT_40[15:18]])
         self.assertTrue(any("Marked together:" in plain(row) for row in after))
-        self.assertTrue(any("33 of 63 tasks went live," in plain(row) for row in after))
+        self.assertTrue(any("33 of 64 tasks went live," in plain(row) for row in after))
         # on 130 cells layout_width is 120: only columns 1..120 flash, never 121..130
         wide = self.opened(("Down", banded(f"○ {NOVA}")), ("Down", banded("■ Bolt 3 max")),
                            size=(130, 30))
