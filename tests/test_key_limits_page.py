@@ -43,20 +43,6 @@ def row(name, value, on=False):
     return f"{'›' if on else ' '} {name:<{WIDE}}  {value}"
 
 
-def shown_value(screen, name):
-    """The value on `name`'s lit row once drawn whole, or None while waiting or mid-draw."""
-    if "←→ value" not in screen:
-        return None
-    prefix = f"› {name:<{WIDE}}  "
-    line = next((line for line in lines(screen) if line.startswith(prefix)), "")
-    rest = line[len(prefix):]
-    if " ▸" in rest:
-        return rest.split(" ▸", 1)[0].removeprefix("◂ ")
-    if rest.startswith("◂ no limit default "):
-        return "no limit"
-    return None
-
-
 # Settings on the settings screen are each shown with ak's default and the board
 # numbers it moves [30 Oct 2026]; since 5 Nov 2026, the numbers a limit moves show as its
 # chart under it.
@@ -98,22 +84,19 @@ class LimitsPage(unittest.TestCase):
         return term.wait("←→ value")
 
     def point(self, term, name):
-        """Move onto `name` and return the screen once its lit row is drawn whole."""
+        """Move onto `name` and wait until its row is lit."""
         if step := NAMES.index(name):
             term.keys(*["j"] * step)
-        return term.wait(lambda screen: shown_value(screen, name) is not None)
+        term.wait(f"› {name}")
 
-    def moved(self, term, name, arrows, expected):
-        """`name` pointed and stepped one key at a time (a save past motion.WAIT draws a wait
-        and drops queued keys), once its lit row reads `expected`."""
-        screen = self.point(term, name)
-        for arrow in arrows:
-            before = shown_value(screen, name)
+    def moved(self, term, name, arrow, values):
+        """`name` pointed and stepped through `values` one key at a time: a save past
+        motion.WAIT draws a wait and drops queued keys."""
+        self.point(term, name)
+        for value in values:
             term.keys(arrow)
-            screen = term.wait(lambda screen, was=before:
-                               (now := shown_value(screen, name)) is not None and now != was)
-        target = row(name, expected, on=True)
-        term.wait(lambda screen: target in lines(screen))
+            target = row(name, value, on=True)
+            term.wait(lambda screen, target=target: target in lines(screen))
 
     def test_extra_rounds_says_what_it_means_and_shows_no_chart(self):
         term = self.c({"extra_rounds": 1})
@@ -156,7 +139,7 @@ class LimitsPage(unittest.TestCase):
     def test_moving_to_1000_lines_per_executor_task_saves_it(self):
         term = self.c({"executor_lines": 900, "max_runs": 7, "custom_flag": True})
         self.limits(term)
-        self.moved(term, NAMES[1], ("Right",), "◂ 1000 ▸ default 300")
+        self.moved(term, NAMES[1], "Right", ("◂ 1000 ▸ default 300",))
         saved = akconfig.read(self.home)
         self.assertEqual((saved["executor_lines"], saved["max_runs"], saved["custom_flag"]),
                          (1000, 7, True))
@@ -166,14 +149,15 @@ class LimitsPage(unittest.TestCase):
     def test_moving_off_lines_per_orchestrator_task_saves_zero(self):
         term = self.c()
         self.limits(term)
-        self.moved(term, NAMES[2], ("Left",) * 2, "off ▸ default 50")
+        self.moved(term, NAMES[2], "Left", ("◂ 25 ▸ default 50", "off ▸ default 50"))
         self.assertEqual(akconfig.read(self.home)["orchestrator_lines"], 0)
         term.wait(stands("orchestrator_lines", 0, runs=False))
 
     def test_moving_executors_off_saves_zero_and_explains_who_builds(self):
         term = self.c()
         self.limits(term)
-        self.moved(term, NAMES[1], ("Left",) * 3, "off ▸ default 300")
+        self.moved(term, NAMES[1], "Left",
+                   ("◂ 200 ▸ default 300", "◂ 100 ▸ default 300", "off ▸ default 300"))
         self.assertEqual(akconfig.read(self.home)["executor_lines"], 0)
         term.wait(stands("executor_lines", 0, runs=False))
         term.keys("Escape")
@@ -181,34 +165,39 @@ class LimitsPage(unittest.TestCase):
 
     def test_the_second_builder_cannot_be_switched_off(self):
         # the other on its lowest step over 0, so the one ← that would take it to 0 is refused
-        for off, target, (key, low) in (("executor_lines", NAMES[2], ("orchestrator_lines", 25)),
-                                        ("orchestrator_lines", NAMES[1], ("executor_lines", 100))):
+        for off, target, (key, low, default) in (
+                ("executor_lines", NAMES[2], ("orchestrator_lines", 25, 50)),
+                ("orchestrator_lines", NAMES[1], ("executor_lines", 100, 300))):
             with self.subTest(off=off):
                 term = self.c({off: 0, key: low})
                 given = (self.home.path / ".agentkit/config.toml").read_bytes()
                 self.limits(term)
                 self.point(term, target)
                 term.keys("Left")
-                term.wait(lambda screen: "cannot both be 0" in screen
-                          and shown_value(screen, target) == str(low))
+                want = row(target, f"◂ {low} ▸ default {default}", on=True)
+                term.wait(lambda screen, want=want:
+                          "cannot both be 0" in screen and want in lines(screen))
                 self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
 
     def test_moving_review_off_saves_zero_and_explains_checks_only(self):
         term = self.c()
         self.limits(term)
-        self.moved(term, NAMES[0], ("Left",) * 3, "off ▸ default 3")
+        self.moved(term, NAMES[0], "Left", ("◂ 2 ▸ default 3", "◂ 1 ▸ default 3", "off ▸ default 3"))
         self.assertEqual(akconfig.read(self.home)["review_rounds"], 0)
         term.wait(stands("review_rounds", 0, runs=False))
         term.keys("Escape")
         term.wait("review off")
 
     def test_both_line_limits_end_with_no_limit_and_save_it(self):
-        for key, name, steps, default in (("executor_lines", NAMES[1], 8, "300"),
-                                          ("orchestrator_lines", NAMES[2], 7, "50")):
+        for key, name, steps, default in (
+                ("executor_lines", NAMES[1], range(400, 1001, 100), 300),
+                ("orchestrator_lines", NAMES[2], range(75, 201, 25), 50)):
             with self.subTest(key=key):
                 term = self.c()
                 self.limits(term)
-                self.moved(term, name, ("Right",) * steps, f"◂ no limit default {default}")
+                self.moved(term, name, "Right",
+                           (*(f"◂ {step} ▸ default {default}" for step in steps),
+                            f"◂ no limit default {default}"))
                 self.assertEqual(akconfig.read(self.home)[key], "no limit")
                 term.keys("Right", "Escape")   # → at the top moves nothing before Esc leaves
                 term.wait(("executor" if key == "executor_lines" else "orchestrator") + " no limit")
