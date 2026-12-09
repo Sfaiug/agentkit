@@ -728,13 +728,13 @@ def job_wait_parked(job_dir, job, task, log, lock, run_state, where):
     return True
 
 
-def job_parked_pick(kept, providers):
+def job_parked_pick(kept, state, providers):
     """Whether the tick's pick (`watch.parked_pick`) resumes the kept run `kept` parked out of
     usage, its worktree there: True once the pair it answered is written on its record, False
     where it answered none or anything raised, and None for any other run, which the gate
-    decides as ever.  `providers` is the gate's usage read."""
-    if not kept:
-        return None
+    decides as ever.  `state` is the gate's read of it, `providers` its usage read."""
+    if not kept or transitions.exhausted_wait(state) != "window":
+        return None     # the gate's read first: a stop holds its run's lock while it cleans up
     try:
         with record.record(config.RUNS / kept) as state:
             wt = state.get("worktree")
@@ -1472,7 +1472,8 @@ def run_job_loop(cfg, job_dir, job):
                 # automatically back from the fallback model".  A kept run on continue-with marks
                 # asks the tick's pick before this one, so it goes back once its main can run;
                 # any other only where this one finds no pair (below).
-                resumed = job_parked_pick(kept, providers) if state.get("continued") else None
+                resumed = (job_parked_pick(kept, state, providers) if state.get("continued")
+                           else None)
                 if resumed is None:
                     staffing.pick_models(cfg, providers, opts.get("--exec"), want_review,
                                          lambda _: None)
@@ -1481,7 +1482,7 @@ def run_job_loop(cfg, job_dir, job):
                 # a pair no budget can make is not waited for: the task's run refuses it at launch
                 waits = not (staffing.pair_refusal(cfg, providers, None, opts.get("--exec"),
                                                    want_review)
-                             or job_parked_pick(kept, providers))
+                             or job_parked_pick(kept, state, providers))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 waits = True
             except config.Error as exc:
