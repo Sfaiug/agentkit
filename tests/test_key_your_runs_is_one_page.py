@@ -5,7 +5,7 @@ as it was, its title, highlight, the model list's note and key line
 (`↑↓ move   ␣ mark   p models   esc back`) included, so ↓ moves on from the row the highlight
 was on and the pointer onto a row clicked lights it; a click on a mark flips the page's own mark,
 config.toml as it was, and `p` still opens the model list, Esc coming back to the page.
-Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_models_own_tables.py's
+Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_screen.py's
 history, with a dead proxy, clicks typed as tests/test_key_one_highlight.py types them and the
 highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
@@ -19,10 +19,10 @@ from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akboards import boards, lines
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import FOLDED, MODELS, TEAMS, home_of
+from test_key_models_own_tables import MODELS, home_of
 from test_key_one_highlight import click, point
 from test_key_your_runs_highlight import COLOURED, read
-from test_key_your_runs_screen import AT_100, HEAD, KEYS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, AT_40, HEAD, KEYS, TEAMS, body_lines, last_line
 
 
 def titled(shown, title=HEAD):
@@ -89,11 +89,11 @@ class YourRunsIsOnePage(unittest.TestCase):
         # the pointer onto echo turns the page on to the note's last line, so a click read with it
         # at Bolt's mark is answered on echo's last line, outside its mark
         term, title = self.open((40, 36)), "agentkit · your runs · new seats"
-        settled(term, FOLDED[4:8], body=FOLDED[:30], title=title)
-        shown = settled(term, FOLDED[14:18], "Down", "Down", body=FOLDED[:30], title=title)
-        bolt, echo = (shown.index(FOLDED[at]) + 1 for at in (14, 25))
+        settled(term, AT_40[4:8], body=AT_40[:30], title=title)
+        shown = settled(term, AT_40[14:18], "Down", "Down", body=AT_40[:30], title=title)
+        bolt, echo = (shown.index(AT_40[at]) + 1 for at in (14, 27))
         term.type(point(4, echo) + click(1, bolt))
-        settled(term, FOLDED[25:28], body=FOLDED[13:], title=title)
+        settled(term, AT_40[27:30], body=AT_40[15:], title=title)
 
     def test_enter_and_a_click_off_a_rows_mark_keep_the_model_lists_note(self):
         self.home.write(".agentkit/state/boards.json", boards())

@@ -4,7 +4,7 @@ in their order, the key line naming `↑↓ move`.  On a page too short for the 
 highlighted row stays on it, the first row's page showing the team line and the last's the
 note's last line, or where the two pass the page ↓ there turning on to it, the highlight out,
 and ↑ back.  Black-box: `AK_BIN` in a terminal in every colour over
-tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read as the
+tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read as the
 lines on the theme's selection; fails against /bin/false."""
 
 import re
@@ -17,8 +17,8 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akboards import ENV
 from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
-from test_key_models_own_tables import FOLDED, TEAMS, home_of
-from test_key_your_runs_screen import AT_100, KEYS, body_lines, last_line
+from test_key_models_own_tables import home_of
+from test_key_your_runs_screen import AT_100, AT_40, KEYS, TEAMS, body_lines, last_line
 
 SELECTION = tuple(bytes.fromhex(BLACK[2]))      # the highlight at rest, (r, g, b)
 COLOURED = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
@@ -100,9 +100,9 @@ class YourRunsHighlight(unittest.TestCase):
             self.page(rows[:1], body)
 
     def test_on_40_cells_every_line_of_the_highlighted_row_is_lit(self):
-        self.open((40, 50))
-        self.page(FOLDED[4:8], FOLDED)
-        self.page(FOLDED[14:18], FOLDED, "Down", "Down")      # past nova unrecorded, to Bolt 3 max
+        self.open((40, 52))
+        self.page(AT_40[4:8], AT_40)
+        self.page(AT_40[14:18], AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ row's first line, the one with its mark and name: on 40 by 6 cells, where the pa
 line, and on 40 by 7, where a folded row's last line alone shows, Space on a marked reviewer's row
 changes neither the page nor config.toml's bytes; back on 100 by 30 the same Space takes the
 page's mark off it.  Black-box: `AK_BIN` in a terminal in every colour over
-tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read as
+tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read as
 tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
@@ -13,9 +13,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import FOLDED, NOVA, TEAMS, home_of
+from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
-from test_key_your_runs_screen import AT_100, KEYS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, AT_40, KEYS, TEAMS, body_lines, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 
@@ -74,9 +74,9 @@ class YourRunsHiddenRow(unittest.TestCase):
     def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
         self.term.resize(40, 7)
-        settled(self.term, FOLDED[27:28], FOLDED[27:28])
-        shown = settled(self.term, FOLDED[24:25], FOLDED[24:25], "Up")
-        self.space_ignored(shown, FOLDED[24:25])
+        settled(self.term, AT_40[29:30], AT_40[29:30])
+        shown = settled(self.term, AT_40[26:27], AT_40[26:27], "Up")
+        self.space_ignored(shown, AT_40[26:27])
 
 
 if __name__ == "__main__":

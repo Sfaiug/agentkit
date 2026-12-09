@@ -34,7 +34,8 @@ TEAMS = [
                           "final_state": "blocked", "verdict": None, "changed_lines": None}),
 ]
 # First line sums all 45 (28 live, 123.25 h total, 45 h waiting): Bolt sums all 45, Crux medium
-# sums the 44 reviewed (Crux unrecorded holds the 1 unreviewed), Nova sums its 24 and Sage its 21.
+# sums the 44 reviewed (the 1 unreviewed at no effort recorded, which has no row), Nova sums its 24
+# and Sage its 21.
 AT_100 = [
     "Your team now: 28 of 45 tasks went live, 4.4 h per task live, 1.6 h of it waiting", "",
     f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   time  usage",
@@ -46,7 +47,6 @@ AT_100 = [
     "",
     f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   time  usage",
     f"■ Crux 2[ medium{' ' * 12}44        64%     1.8            0%  4.3 h      -",
-    f"□ Crux 2[{' ' * 20}1",
     "", *NOTE_100,
 ]
 
@@ -92,9 +92,9 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
     def test_unreviewed_assigned_effort_and_seatless_task_stay_accounted_for(self):
         # One reviewed task under nova, one blocked before review under sage with assigned
         # reviewer_effort="medium" (matching marked crux medium), and one seatless task
-        # (orchestrator None): Your team now matches the orchestrators' rows (2), Bolt counts all
-        # 3, Crux medium counts only the 2 reviewed tasks (not the blocked one), and Crux
-        # unrecorded holds the 1 blocked task.
+        # (orchestrator None): Your team now matches the orchestrators' tasks (2), Bolt counts all
+        # 3, Crux medium counts only the 2 reviewed tasks (not the blocked one), and neither
+        # sage's 1 task nor crux's at no effort recorded has a row.
         teams = [
             ("nova", 1, 1, {}),
             ("unreviewed", 1, 0, {"orchestrator": "sage", "reviewer_effort": "medium",
@@ -111,10 +111,8 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
                     for line in body if line.startswith(("●", "○", "■", "□"))}
             self.assertEqual(rows, {
                 f"● {NOVA} high": 1,
-                f"○ {SAGE} high": 1,
                 "■ Bolt 3 max": 3,
                 "■ Crux 2[ medium": 2,
-                "□ Crux 2[": 1,
             })
 
 

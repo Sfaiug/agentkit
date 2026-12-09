@@ -3746,7 +3746,8 @@ def packed(parts, gap, room):
 def your_runs_screen(cfg, session, selected, held):
     """`Your runs` on `c`, `config · your runs · <seat>` or `· new seats`: the lines
     `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
-    `c` draws, `held` over `selected` (held_over), read as `config · limits` reads history
+    `c` draws, `held` over `selected` (held_over), but the rows own.by_role keeps off a page
+    (`opened`), read as `config · limits` reads history
     (matrix.counted) and asking no board.
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
     pointer onto one, the pointer off them putting it out; the page follows it no
@@ -3801,7 +3802,9 @@ def _your_runs(cfg, session, selected, held):
         return own.by_role(own_crews, marked, runs["seats"], now)
 
     mine = team()
-    rows = list(dict.fromkeys(row for row, _ in page(mine, None)[1].values()))
+    # none where every model is held at no effort and none did enough tasks (own.by_role): the
+    # highlight then on no row, which Space and the arrows leave there
+    rows = list(dict.fromkeys(row for row, _ in page(mine, None)[1].values())) or [None]
     # One page: no row opens a page of its own, as marking a model in another role shows every
     # row under it.  The owner, 8 Dec 2026: "not a big fan of this view I have to say. and I also
     # dont really like that the page is able to go multiple layers deep."

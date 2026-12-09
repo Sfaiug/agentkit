@@ -1,8 +1,9 @@
 """`Your runs` on `c` opens `config · your runs · <seat>` (or `· new seats`): `ak models`'s
-lines for that seat's team now, folded to the screen's width, asking no board, the highlighted
-first row kept on a page too short for them; `p` opens the company list and Esc goes back.
-Black-box: `AK_BIN` in a terminal over tests/test_key_models_own_tables.py's history, with a dead
-proxy; fails against /bin/false."""
+lines for that seat's team now, less those of the rows it lists no more (tests/
+test_key_your_runs_lists_only_what_ak_recorded_enough_of.py), folded to the screen's width, asking
+no board, the highlighted first row kept on a page too short for them; `p` opens the company list
+and Esc goes back.
+Black-box: `AK_BIN` in a terminal over TEAMS, with a dead proxy; fails against /bin/false."""
 
 import sys
 from pathlib import Path
@@ -14,11 +15,23 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akboards import ENV, boards, lines
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, OWN, TEAMS, home_of
+from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, NOVA, OWN, home_of
+from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ mark   p models   esc back"
 HEAD = "agentkit · config · your runs · new seats"
-AT_100 = [*OWN[:-len(NOTE)], *NOTE_100]      # `ak models` on 100 cells, as the screen draws it
+# tests/test_key_models_own_tables.py's history but nova's orchestrating recorded at low and
+# gale building 20 tasks, 10 live: each enough for a row here
+TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
+         ("gale", 20, 10, OWN_TEAMS[2][3]), OWN_TEAMS[3]]
+# `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it
+AT_100 = [*OWN[:4],
+          f"○ {NOVA} low      20        25%           -           -         -  11.0 h      -",
+          *OWN[5:8],
+          f"□ gale high{' ' * 17}20        50%                35%      2.1  5.5 h      -",
+          *OWN[9:-len(NOTE)], *NOTE_100]
+AT_40 = [*FOLDED[:8], f"○ {NOVA} low", *FOLDED[9:19], "  tasks 20  went live 50%",
+         "  passed 1st review 35%  reviews 2.1", "  time 5.5 h  usage -", *FOLDED[20:]]
 
 
 def body_lines(shown):
@@ -62,12 +75,12 @@ class YourRunsScreen(unittest.TestCase):
         # Over a seat, a click on `Your runs` opens that seat's page and folds at 40 cells
         Seat(self.home, "acme-fix", model="nova",
              record={"orchestrator": "nova", "workers": ["bolt"], "reviewers": ["crux"]})
-        seat_term, c_shown = self.open_c(size=(40, 50), seat="acme-fix")
+        seat_term, c_shown = self.open_c(size=(40, 52), seat="acme-fix")
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         seat_term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
         folded = lines(seat_term.wait(lambda s: "p models" in s and "week on its plan" in s))
         self.assertTrue(folded[0].startswith("agentkit · your runs · acme-fix"), folded[0])
-        self.assertEqual(body_lines(folded), FOLDED)
+        self.assertEqual(body_lines(folded), AT_40)
 
     def test_p_opens_the_company_list_and_esc_comes_back(self):
         fakes = fakeadapter.install(self.home, claude="pass", codex="pass")

@@ -3,7 +3,7 @@ row counts its tasks in every table, the first line then saying `Marked together
 config.toml stays byte for byte as it was; after Esc `c` shows the marks it showed before, and
 opened again the page starts from them (the owner, 8 Dec 2026: "The two should not be
 linked.").  Black-box: `AK_BIN` in a terminal in every colour over
-tests/test_key_models_own_tables.py's history, with a dead proxy, the highlight read as
+tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read as
 tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
@@ -14,9 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.akboards import lines
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import NOVA, TEAMS, home_of
+from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, rested
-from test_key_your_runs_screen import AT_100, KEYS, last_line
+from test_key_your_runs_screen import AT_100, KEYS, TEAMS, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 # echo marked beside crux: its 30 tasks, none live, join the team's and nova's and bolt's
