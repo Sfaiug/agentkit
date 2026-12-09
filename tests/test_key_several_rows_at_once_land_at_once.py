@@ -41,6 +41,7 @@ class LandsAtOnce:
         self.at(1000.0)
         term = Terminal(home, *args, size=size, **kw, env={
             "COLORTERM": "truecolor", "AK_MOTION_CLOCK": str(self.clock)})
+        self.raw.touch()        # before pipe-pane's shell opens it, which a read may come before
         piped = home.tmux("pipe-pane", "-O", "-t", term.pane, f"cat >>{self.raw}", server=SERVER)
         self.assertEqual(piped.code, 0, piped.err)
         read = term.screen
