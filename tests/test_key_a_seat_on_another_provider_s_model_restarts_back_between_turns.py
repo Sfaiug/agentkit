@@ -7,7 +7,8 @@ their main acme-one (claude), moved off it over an hour ago: while acme-one is o
 tick restarts none.  Once it has usage, a tick restarts the one at its prompt between turns on
 acme-one, opening on no line, its record running acme-one and keeping no main; the one in a
 turn stays, until a tick finds that turn ended and moves it the same way; one moved a minute
-ago stays, nothing launched.
+ago stays, nothing launched.  One whose main beta-two is of beta-one's provider, on opencode,
+restarts on it the same way.
 
 Black-box: AK_BIN as `ak watch` ticks, the Home staged as
 tests/test_key_a_waiting_seat_restarts_on_another_provider_s_continue_with_model.py stages its
@@ -41,20 +42,24 @@ class ASeatOnAnotherProvidersModelRestartsBackBetweenTurns(unittest.TestCase):
     def setUpClass(cls):
         cls.home = home = Home()
         cls.addClassCleanup(home.close)
-        akconfig.write(home, {"acme-one": "claude", "beta-one": "grokbuild"},
+        akconfig.write(home, {"acme-one": "claude", "beta-one": "grokbuild",
+                              "beta-two": {"harness": "opencode", "provider": "xai"}},
                        workers=["acme-one"])
-        cls.claude = fakeadapter.install(home, claude="pass", grokbuild="pass")["claude"]
+        cls.fakes = fakeadapter.install(home, claude="pass", grokbuild="pass", opencode="pass")
         now = time.time()
         cls.seats = {name: Seat(home, name, model="beta-one", screen=screen, composer="│ ❯",
-                                record={"conversation": str(uuid.uuid4()), "back_to": "acme-one",
+                                record={"conversation": str(uuid.uuid4()), "back_to": main,
                                         "auto_moved_at": now - ago,
                                         "continue_with": {"orchestrator": ["beta-one"]}})
-                     for name, (screen, ago) in SEATS.items()}
+                     for name, (screen, ago, main) in {
+                         **{name: (*held, "acme-one") for name, held in SEATS.items()},
+                         "same-provider": ("grok-prompt-pane.txt", HOUR + 60, "beta-two")}.items()}
         for seat in cls.seats.values():
             cls.untouched(seat)
         cls.read(100)
         cls.tick()
         cls.spent = {name: (cls.state(name), cls.launched(name)) for name in SEATS}
+        cls.same = cls.state("same-provider"), cls.launched("same-provider", "opencode")
         cls.read(20)
         cls.out = cls.tick()
         cls.moved = {name: (cls.state(name), cls.launched(name)) for name in SEATS}
@@ -65,7 +70,7 @@ class ASeatOnAnotherProvidersModelRestartsBackBetweenTurns(unittest.TestCase):
 
     @classmethod
     def read(cls, used):
-        """acme-one's provider `used`% into its week, beta-one's with usage."""
+        """acme-one's provider `used`% into its week, beta-one's and beta-two's with usage."""
         now, meter = time.time(), {"name": "weekly_all", "window_secs": 604800}
         cls.home.write(".agentkit/state/usage.json", {
             "fetched_at": now, "reset_checked_at": now, "providers": {
@@ -92,10 +97,10 @@ class ASeatOnAnotherProvidersModelRestartsBackBetweenTurns(unittest.TestCase):
         return record["orchestrator"], record.get("back_to")
 
     @classmethod
-    def launched(cls, name):
-        """The first prompt of each launch of acme-one's harness for that seat."""
+    def launched(cls, name, harness="claude"):
+        """The first prompt of each launch of that harness, acme-one's, for that seat."""
         return [call["env"].get("AGENTKIT_FIRST_PROMPT")
-                for call in cls.claude.calls("interactive")
+                for call in cls.fakes[harness].calls("interactive")
                 if call["env"].get("AGENTKIT_SESSION") == name]
 
     def test_none_moves_while_its_main_is_out_of_usage(self):
@@ -117,6 +122,9 @@ class ASeatOnAnotherProvidersModelRestartsBackBetweenTurns(unittest.TestCase):
         self.assertEqual(self.moved["just-moved"], (("beta-one", "acme-one"), []))
         self.assertEqual(self.state("just-moved"), ("beta-one", "acme-one"))
         self.assertEqual(self.launched("just-moved"), [])
+
+    def test_one_whose_main_is_of_its_own_provider_on_another_harness_restarts_on_it(self):
+        self.assertEqual(self.same, (("beta-two", None), [""]))
 
 
 if __name__ == "__main__":

@@ -6951,8 +6951,10 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     for mark, home in continue_marks(record, waiting):
         try:
             other = config.model(cfg, mark)["provider"]
-            if other == provider:
-                continue    # its own provider's is moved to in place (`continue_with`)
+            if waiting and other == provider:
+                # its own provider's is moved to in place (`continue_with`), but the main a
+                # return comes for, on another harness, which `continue_with` sends here
+                continue
             # a note: off, not installed, or no login of its provider signed in
             note, account = orch._switch_plan(cfg, name, mark, providers)
             theirs = providers.get(other) or {}
