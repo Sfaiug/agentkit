@@ -25,7 +25,7 @@ class LoginAgain(unittest.TestCase):
                 (home / "bin" / name).write_text(text)
                 (home / "bin" / name).chmod(0o755)
             (home / saved).parent.mkdir(parents=True)
-            (home / saved).write_text('{"accessToken": "a", "tokens": {"access_token": "a"}}')
+            (home / saved).write_text('{"accessToken": "a", "claudeAiOauth": {"accessToken": "a"}, "tokens": {"access_token": "a"}}')
             primary, secondary = pty.openpty()
             try:
                 proc = subprocess.run(["bash", str(REPO / "adapters" / adapter), "login", *args],
