@@ -315,9 +315,9 @@ def _kc_write(svc, acct, payload):
 
 def _kc_delete(svc, acct=None): _kc_item("delete-generic-password", svc, acct)
 
-def keychain_read(svc):
-    if not svc: return 1
-    try: found, _, payload = _kc_read(svc)
+def keychain_read(svc, acct=None):
+    if not svc or (acct is not None and not acct): return 1
+    try: found, _, payload = _kc_read(svc, acct)
     except (OSError, UnicodeDecodeError, ValueError): return 1
     if not found: return 1
     sys.stdout.buffer.write(payload)
@@ -349,7 +349,7 @@ def main(argv):
     if cmd == "check-entry" and len(a) == 3: return check_file(a[0], a[1], lambda d: entry_email(d, a[2]))
     if cmd == "has-json" and len(a) == 2: return has_json(lambda: read_reg_mode(a[0])[0], a[1])
     if cmd == "has-json-stdin" and len(a) == 1: return has_json(sys.stdin.buffer.read, a[0])
-    if cmd == "keychain-read" and len(a) == 1: return keychain_read(a[0])
+    if cmd == "keychain-read" and len(a) in (1, 2): return keychain_read(*a)
     if cmd == "commit" and len(a) == 2: return commit(*a)
     if cmd == "commit-pair" and (len(a) == 6 or (len(a) in (8, 10) and a[6] == "--delete-keychain" and a[7]
             and (len(a) == 8 or (a[8] == "--delete-keychain-acct" and a[9])))):

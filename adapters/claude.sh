@@ -71,7 +71,7 @@ fi
 # included.  Keychain services follow Claude Code: unset CLAUDE_CONFIG_DIR uses the plain name,
 # any set value (even empty) appends sha256(NFC(raw))[:8].
 CREDS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json"
-KEYCHAIN_SVC= STAGE_PY=
+KEYCHAIN_SVC= KEYCHAIN_ACCT= STAGE_PY=
 if [ "${CLAUDE_CONFIG_DIR+x}" != x ]; then
   KEYCHAIN_SVC="Claude Code-credentials"
 elif program security; then
@@ -80,11 +80,14 @@ fi
 if ! program security || [ -z "$KEYCHAIN_SVC" ]; then
   security() { return 1; }
 else
-  STAGE_PY=$(python3 -I -c 'import os,sys; print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}" 2>/dev/null) || STAGE_PY=
+  _kc=$(python3 -I -c 'import os,pwd,sys; print(pwd.getpwuid(os.getuid()).pw_name); print(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))),"tools","stage_login.py"))' "${BASH_SOURCE[0]}" 2>/dev/null) && {
+    KEYCHAIN_ACCT=${_kc%%$'\n'*}; STAGE_PY=${_kc#*$'\n'}
+  }
+  [ -n "$KEYCHAIN_ACCT" ] || security() { return 1; }
 fi
 keychain_read() {
-  program security && [ -n "$KEYCHAIN_SVC" ] && [ -n "$STAGE_PY" ] || return 1
-  python3 -I "$STAGE_PY" keychain-read "$KEYCHAIN_SVC" 2>/dev/null
+  program security && [ -n "$KEYCHAIN_SVC" ] && [ -n "$KEYCHAIN_ACCT" ] && [ -n "$STAGE_PY" ] || return 1
+  python3 -I "$STAGE_PY" keychain-read "$KEYCHAIN_SVC" "$KEYCHAIN_ACCT" 2>/dev/null
 }
 cmd=${1:-}; shift 2>/dev/null || true
 
@@ -450,16 +453,22 @@ login)
   claude auth login ;;
 logout)
   rm -f -- "$TOKEN" || exit 1
-  [ -e "$CREDS" ] || security find-generic-password -s "$KEYCHAIN_SVC" </dev/null >/dev/null 2>&1 || exit 0
+  [ -e "$CREDS" ] || security find-generic-password -s "$KEYCHAIN_SVC" -a "$KEYCHAIN_ACCT" </dev/null >/dev/null 2>&1 || exit 0
   unset CLAUDE_CODE_OAUTH_TOKEN   # the sign-out is the login's own, never a token's
   claude auth logout ;;
 forget)
   [ -n "$ACCOUNT" ] || { echo "claude.sh forget: the usual login is never forgotten" >&2; exit 2; }
   rm -rf -- "$CLAUDE_CONFIG_DIR" "$TOKEN" || exit $?
   if program security; then
-    [ -n "$KEYCHAIN_SVC" ] && acct=$(id -un 2>/dev/null || python3 -I -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_name)' 2>/dev/null) && [ -n "$acct" ] || exit 1
-    err=$(security delete-generic-password -s "$KEYCHAIN_SVC" -a "$acct" </dev/null 2>&1 >/dev/null); rc=$?
-    [ "$rc" -eq 0 ] || [ "$rc" -eq 44 ] || { case "$err" in *[Cc]"ould not be found"*) ;; *) exit 1 ;; esac; }
+    [ -n "$KEYCHAIN_SVC" ] && [ -n "$KEYCHAIN_ACCT" ] || exit 1
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+      err=$(security delete-generic-password -s "$KEYCHAIN_SVC" -a "$KEYCHAIN_ACCT" </dev/null 2>&1 >/dev/null); rc=$?
+      [ "$rc" -eq 0 ] && continue
+      [ "$rc" -eq 44 ] && break
+      case "$err" in *[Cc]"ould not be found"*) break ;; *) exit 1 ;; esac
+    done
+    err=$(security find-generic-password -s "$KEYCHAIN_SVC" -a "$KEYCHAIN_ACCT" </dev/null 2>&1 >/dev/null); rc=$?
+    [ "$rc" -eq 44 ] || { case "$err" in *[Cc]"ould not be found"*) ;; *) exit 1 ;; esac; }
   fi ;;
 login-end)
   # Claude Code renews the hour-long access token itself, but the refresh token it renews it
@@ -539,7 +548,7 @@ auth)
   saved=1
   tok=$(keychain_read) \
     || tok=$(cat "$CREDS" 2>/dev/null) \
-    || { tok=; security find-generic-password -s "$KEYCHAIN_SVC" </dev/null >/dev/null 2>&1 || saved=0; }
+    || { tok=; security find-generic-password -s "$KEYCHAIN_SVC" -a "$KEYCHAIN_ACCT" </dev/null >/dev/null 2>&1 || saved=0; }
   case "$tok" in *accessToken*) ;; *)
     if [ "$saved" -eq 1 ]; then
       echo "claude: the credentials in $CREDS carry no access token; run /login" >&2

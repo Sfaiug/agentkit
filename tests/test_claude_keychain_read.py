@@ -5,13 +5,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER, STAGE = REPO / "adapters/claude.sh", REPO / "tools/stage_login.py"
-FRESH, LAPSED, ENDS = 4_102_444_800_000, 1_000_000_000_000, 1_893_456_000_000
+FRESH, LAPSED, ENDS, OWNER = 4_102_444_800_000, 1_000_000_000_000, 1_893_456_000_000, pwd.getpwuid(os.getuid()).pw_name
 
 FAKE_SECURITY = f'''#!{sys.executable}
 import base64, json, os, shlex, sys
 from pathlib import Path
 db, fault = Path(os.environ["KC_DB"]), json.loads(os.environ.get("KC_FAULT", "{{}}"))
-rows = json.loads(db.read_text()) if db.exists() else {{}}
+rows = json.loads(db.read_text()) if db.exists() else []
 def shown(b):
     t = "".join(chr(c) if 31 < c < 127 and c != 92 else "\\%03o" % c for c in b)
     return (f'"{{t}}"' if b else "") if t == b.decode("latin-1") else f'0x{{b.hex().upper()}}  "{{t}}"'
@@ -22,16 +22,17 @@ def act(verb, args):
         if a in ("-s", "-a", "-w", "-X"): o[a] = next(it)
         elif a in ("-g", "-U"): o[a] = True
     if verb == "add-generic-password":
-        raw = o["-w"].encode() if "-w" in o else bytes.fromhex(o["-X"])
-        rows[o["-s"] + "\\x00" + o["-a"]] = base64.b64encode(raw).decode(); db.write_text(json.dumps(rows)); return 0
-    k = next((k for k in rows if k.split("\\x00")[0] == o.get("-s") and o.get("-a", k.split("\\x00")[1]) == k.split("\\x00")[1]), None)
-    if k is None: sys.stderr.write("security: could not be found\\n"); return 44
+        raw = base64.b64encode(o["-w"].encode() if "-w" in o else bytes.fromhex(o["-X"])).decode()
+        rows[:] = [r for r in rows if (r[0], r[1]) != (o["-s"], o["-a"])] + [[o["-s"], o["-a"], raw]]
+        db.write_text(json.dumps(rows)); return 0
+    i = next((i for i, r in enumerate(rows) if r[0] == o.get("-s") and o.get("-a", r[1]) == r[1]), None)
+    if i is None: sys.stderr.write("security: could not be found\\n"); return 44
     if verb == "delete-generic-password":
-        del rows[k]; db.write_text(json.dumps(rows))
+        rows.pop(i); db.write_text(json.dumps(rows))
         return (sys.stderr.write(fault[verb][1]), fault[verb][0])[1] if verb in fault else 0
     if "-g" in o:
-        sys.stdout.write('    "acct"<blob>=' + (shown(k.split("\\x00")[1].encode()) or "<NULL>") + "\\n")
-        sys.stderr.write("password: " + shown(base64.b64decode(rows[k])) + "\\n")
+        sys.stdout.write('    "acct"<blob>=' + (shown(rows[i][1].encode()) or "<NULL>") + "\\n")
+        sys.stderr.write("password: " + shown(base64.b64decode(rows[i][2])) + "\\n")
     else: sys.stdout.write('class: "genp"\\n')
     return 0
 lines = [shlex.split(l) for l in sys.stdin.read().splitlines() if l.strip()] if sys.argv[1:2] == ["-i"] else [sys.argv[1:]]
@@ -39,16 +40,17 @@ sys.exit(next((rc for p in lines if (rc := act(p[0], p[1:]))), 0))
 '''
 
 FAKE_CLAUDE = f'''#!{sys.executable}
-import base64, hashlib, json, os, sys, unicodedata
+import base64, hashlib, json, os, pwd, sys, unicodedata
 from pathlib import Path
 env = os.environ
 with open(env["CLAUDE_LOG"], "a") as fh:
     fh.write(json.dumps({{"dir": env.get("CLAUDE_CONFIG_DIR"), "secure": env.get("CLAUDE_SECURESTORAGE_CONFIG_DIR")}}) + "\\n")
 if "--model" in sys.argv and "haiku" in sys.argv:
-    db = Path(env["KC_DB"]); rows = json.loads(db.read_text()) if db.exists() else {{}}; cdir = env.get("CLAUDE_CONFIG_DIR")
+    db = Path(env["KC_DB"]); rows = json.loads(db.read_text()) if db.exists() else []; cdir = env.get("CLAUDE_CONFIG_DIR")
     svc = "Claude Code-credentials" if cdir is None else "Claude Code-credentials-" + hashlib.sha256(unicodedata.normalize("NFC", cdir).encode()).hexdigest()[:8]
-    raw = json.dumps({{"claudeAiOauth": {{"accessToken": "renewed", "refreshToken": "r2", "expiresAt": {FRESH}}}}}, indent=2).encode()
-    rows[svc + "\\x00me"] = base64.b64encode(raw).decode(); db.write_text(json.dumps(rows))
+    acct = pwd.getpwuid(os.getuid()).pw_name
+    raw = base64.b64encode(json.dumps({{"claudeAiOauth": {{"accessToken": "renewed", "refreshToken": "r2", "expiresAt": {FRESH}}}}}, indent=2).encode()).decode()
+    rows[:] = [r for r in rows if (r[0], r[1]) != (svc, acct)] + [[svc, acct, raw]]; db.write_text(json.dumps(rows))
 elif "-p" in sys.argv: print('{{"type":"result","result":"ok","session_id":"s1"}}')
 '''
 
@@ -74,9 +76,10 @@ class ClaudeKeychainRead(unittest.TestCase):
         self.env.update(HOME=str(self.home), PATH=f"{self.bin}{os.pathsep}{self.env.get('PATH', '')}",
                         KC_DB=str(self.db), CLAUDE_LOG=str(self.claude_log), CURL_LOG=str(self.curl_log))
 
-    def put(self, svc, raw, acct="me"):
-        rows = json.loads(self.db.read_text()) if self.db.exists() else {}
-        rows[f"{svc}\x00{acct}"] = base64.b64encode(raw).decode(); self.db.write_text(json.dumps(rows))
+    def put(self, svc, raw, acct=OWNER, dup=False):
+        rows = json.loads(self.db.read_text()) if self.db.exists() else []
+        if not dup: rows = [r for r in rows if (r[0], r[1]) != (svc, acct)]
+        rows.append([svc, acct, base64.b64encode(raw).decode()]); self.db.write_text(json.dumps(rows))
 
     def run_cmd(self, argv, extra=None, **kw):
         return subprocess.run(argv, env={**self.env, **(extra or {})}, capture_output=True, timeout=30, **kw)
@@ -95,13 +98,13 @@ class ClaudeKeychainRead(unittest.TestCase):
             str(sa), str(da), "k", str(sb), str(db), "m", "--delete-keychain", "shared", "--delete-keychain-acct", "alice"], extra)
         for fault in ({"delete-generic-password": [51, "denied\n", True]}, {"find-generic-password": [51, "denied\n", False]}):
             self.assertEqual(pair({"KC_FAULT": json.dumps(fault)}).returncode, 1, fault)
-            self.assertEqual((da.read_text(), db.read_text(), set(json.loads(self.db.read_text()))),
-                             ('{"k":"old"}', '{"keep":1}', {"shared\x00alice", "shared\x00bob"}), fault)
-        self.assertEqual((pair().returncode, set(json.loads(self.db.read_text()))), (0, {"shared\x00bob"}))
-        self.assertEqual(self.run_cmd([sys.executable, "-I", str(STAGE), "keychain-read", "shared"]).stdout, b"theirs")
+            self.assertEqual((da.read_text(), db.read_text(), {(r[0], r[1]) for r in json.loads(self.db.read_text())}),
+                             ('{"k":"old"}', '{"keep":1}', {("shared", "alice"), ("shared", "bob")}), fault)
+        self.assertEqual((pair().returncode, [(r[0], r[1]) for r in json.loads(self.db.read_text())]), (0, [("shared", "bob")]))
+        self.assertEqual(self.run_cmd([sys.executable, "-I", str(STAGE), "keychain-read", "shared", "bob"]).stdout, b"theirs")
 
     def test_claude_profiles_verbs_renewal_and_securestorage(self):
-        custom, owner = f"{self.root}/./cafe\u0301/", pwd.getpwuid(os.getuid()).pw_name
+        custom = f"{self.root}/./cafe\u0301/"
         profiles = [("default", None, {}), ("empty", "", {"CLAUDE_CONFIG_DIR": ""}),
                     ("named", str(self.home / ".claude-two"), {"AGENTKIT_ACCOUNT": "two"}), ("custom", custom, {"CLAUDE_CONFIG_DIR": custom})]
         for name, raw_dir, env in profiles:
@@ -124,15 +127,14 @@ class ClaudeKeychainRead(unittest.TestCase):
             self.put(svc, b"")   # empty Keychain item must not satisfy unguarded login
             self.assertEqual(self.run_cmd(["bash", str(ADAPTER), "login"], env, stdin=subprocess.DEVNULL, text=True).returncode, 1, name)
             if name == "named":
-                self.db.unlink(missing_ok=True)
-                self.put(svc, oauth("live-named"), owner); self.put(svc, oauth("keep-other"), "other"); self.put(svc_for(None), oauth("keep-default"), owner)
+                self.db.unlink(missing_ok=True); self.put(svc, oauth("own")); self.put(svc, oauth("second"), dup=True)
+                self.put(svc, oauth("other"), "other"); self.put(svc_for(None), oauth("keep"))
                 self.assertEqual(self.run_cmd(["bash", str(ADAPTER), "forget"], {**env, "KC_FAULT": json.dumps({"delete-generic-password": [36, "denied\n", False]})}, text=True).returncode, 1)
-                self.assertEqual((self.run_cmd(["bash", str(ADAPTER), "forget"], env, text=True).returncode, set(json.loads(self.db.read_text()))),
-                                 (0, {f"{svc}\x00other", f"{svc_for(None)}\x00{owner}"}))
-                self.db.unlink(); self.put(svc, oauth("live-named"), owner)
                 self.assertEqual((self.run_cmd(["bash", str(ADAPTER), "forget"], env, text=True).returncode,
-                                  self.run_cmd(["bash", str(ADAPTER), "auth"], env, text=True).returncode,
-                                  self.run_cmd(["bash", str(ADAPTER), "login"], env, stdin=subprocess.DEVNULL, text=True).returncode), (0, 1, 1))
+                    [(r[0], r[1]) for r in json.loads(self.db.read_text())], self.run_cmd(["bash", str(ADAPTER), "auth"], env, text=True).returncode,
+                    self.run_cmd(["bash", str(ADAPTER), "login"], env, stdin=subprocess.DEVNULL, text=True).returncode,
+                    self.run_cmd(["bash", str(ADAPTER), "lend", str(self.root / "lent-gone")], env, text=True).returncode),
+                    (0, [(svc, "other"), (svc_for(None), OWNER)], 1, 1, 1))
             if name != "empty":
                 self.claude_log.unlink(missing_ok=True); self.put(svc, oauth(f"old-{name}", exp=LAPSED, refreshToken="r1"))
                 p_ren = self.run_cmd(["bash", str(ADAPTER), "auth"], {**env, "CLAUDE_SECURESTORAGE_CONFIG_DIR": "/bad"}, text=True)
