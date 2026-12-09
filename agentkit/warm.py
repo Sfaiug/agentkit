@@ -545,9 +545,10 @@ def _read(out, server=None, stamped=False):
         if dirty and now >= due:
             began = sum(os.times()[:4])    # its CPU, its ended children's with it
             try:
+                # when the read begins: a stamp never later than what it sees
+                stamp = struct.pack("!d", time.monotonic()) if stamped else b""
                 found, _, groups = menu.rows(config.load(), kept=kept)
-                # `now`, before the read: a stamp never later than what the read saw
-                frame = (struct.pack("!d", now) if stamped else b"") + pickle.dumps([found, groups])
+                frame = stamp + pickle.dumps([found, groups])
             except (config.Error, OSError, ValueError, TypeError, KeyError):
                 pass    # as a menu's read: what cannot be read now stays dirty, for later
             else:

@@ -65,8 +65,8 @@ class Peer:
 
 class Reader(unittest.TestCase):
     def frames(self, stamp):
-        """`_read`'s frames, `stamp`ed or not, each read taking 0.3 of a clock its sleeps move
-        too, until its server goes at 12; and when each read began."""
+        """`_read`'s frames, `stamp`ed or not, each read taking 0.3 of a clock its sleeps and CPU
+        readings move too, until its server goes at 12; and when each read began."""
         clock = SimpleNamespace(now=1.0, began=[])
 
         def rows(_cfg, kept):
@@ -74,11 +74,15 @@ class Reader(unittest.TestCase):
             clock.now += 0.3                       # the read takes its time: the stamp is before
             return READ[0], [], READ[1]
 
+        def times():
+            clock.now += 0.2                       # reading its CPU takes time too, before the read
+            return (0.0,) * 5
+
         fake = SimpleNamespace(monotonic=lambda: clock.now,
                                sleep=lambda seconds: setattr(clock, "now", clock.now + seconds))
         tracker = SimpleNamespace(poll=lambda **_: None)
         reads, written = os.pipe()
-        with patch.object(warm, "time", fake), patch.object(warm.os, "times", lambda: (0.0,) * 5), \
+        with patch.object(warm, "time", fake), patch.object(warm.os, "times", times), \
                 patch.object(warm.os, "getppid", lambda: 4242 if clock.now < 12.0 else 1), \
                 patch.object(warm.os, "nice"), patch.object(config, "load", return_value={}), \
                 patch.object(live_sync, "ChangeTracker", lambda: tracker), \
