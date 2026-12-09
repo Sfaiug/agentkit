@@ -6659,7 +6659,10 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                                                   asked=True):
                     return True
             except (config.Error, OSError) as exc:
-                if kept and restored:
+                if kept:
+                    # Its last look kept the pane, so nothing moved: the refusal goes back as found,
+                    # a later look deciding afresh, as for a draft its first look saw.
+                    seat_write(name, usage_refusal=live.get("usage_refusal"))
                     return True
                 reason = f"{provider} account reopen failed: {exc}"
                 if not waiting or waiting["reason"] != reason:
