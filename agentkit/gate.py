@@ -1989,12 +1989,15 @@ def shares(reds, others):
     return red, min(turns.OUT_CAP, (turns.PIECES_CAP - reds * red) // max(others, 1))
 
 
-def go_label(shard, only, chosen=False):
+def go_label(shard, only, chosen=()):
     """How the log names a go of the piece `shard` by what it was handed: the piece, or with
-    `only` just those of its tests, a quick set's (`chosen`) or those a go before named failed."""
+    `only` just those of its tests: a quick set's own (`chosen`), those a go before named failed,
+    or those and the `chosen` it never ran."""
     if only is None:
         return shard
-    return f"{shard}, {'its chosen tests' if chosen else 'its failed tests alone'}"
+    words = ("its failed tests alone" if not chosen else
+             "its chosen tests" if len(chosen) == len(only) else "its failed and unrun tests")
+    return f"{shard}, {words}"
 
 
 def unnamed(code, only, ran, output):
@@ -2051,7 +2054,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
-              known=(), chosen=False, **kwargs):
+              known=(), chosen=(), **kwargs):
     """One command, or all its opted-in pieces, with failed pieces retried alone.
 
     Callers keep one command and one outcome. Each piece has its own silence window;
@@ -2061,8 +2064,9 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
     With `shard` (`k/N`) one piece runs alone with that share set, as the lander probes the
     target's tip: on one turn, never split again, measuring nothing, its cost the suite's;
     with `only` too, just those of its tests, as one share, green only where the runner names
-    each one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0; with
-    `chosen` too, they are a quick set's, as the log names them (`go_label`).
+    each one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0; `chosen`,
+    those of them a quick set hands as its own, not as named failed before, names the go in the
+    log (`go_label`).
     `pieces`, a dict, gets each piece's exit as the runner saw it, by share -- None for one
     killed at the limit, `OUT_OF_MEMORY` for one the kernel killed for memory -- so a caller
     decides from codes, never from what a piece printed.
@@ -2963,8 +2967,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                         run_dir=run_dir, log=log, on_wait=waited, measure=heavy, shard=shard,
                         pieces=None if pieces is None else pieces.setdefault(cmd, {}),
-                        only=handed, chosen=chosen and whole is None, confirmed=reds,
-                        flaky=flakes, named=named,
+                        only=handed, confirmed=reds, flaky=flakes, named=named,
+                        chosen=chosen and [test for test in handed
+                                           if whole is None or test not in again],
                         # Whole commands retry here; their named outcomes must wait for that.
                         checked=checked if split(cmd) else None, asked=asked, raw=raw,
                         absent=held, lacked=lacked, seen=seen, missing=missing, used=ended,
