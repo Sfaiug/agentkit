@@ -9,7 +9,8 @@ seat continues with [defaults.continue_with]'s, and a run whose reviewers follow
 keeps them, so it waits for acme-one.  With acme-one's window open a run builds on it, and with
 beta-one refusing its review the tick rebinds its reviewers to acme-two, whatever became of its
 builder.  A role continued goes back to the marks it left, before anything else, once one of them
-can run (tests/test_key_a_parked_run_goes_back_to_its_main_marks.py); a job's run, or a role whose
+can run (tests/test_key_a_parked_run_goes_back_to_its_main_marks.py).  A job's run the tick
+leaves to its job (tests/test_key_a_job_s_run_continues_on_continue_with_marks.py); a role whose
 seat has no record or whose own marks a launch is refused on, off or gone, is never rebound.  A
 `continue_with` naming a model twice is refused as `workers` naming one twice is.  Black-box,
 spent windows staged as tests/test_key_exhausted_resume.py stages them.

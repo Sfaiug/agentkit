@@ -728,6 +728,35 @@ def job_wait_parked(job_dir, job, task, log, lock, run_state, where):
     return True
 
 
+def job_parked_pick(kept, state, providers):
+    """Whether the tick's pick (`watch.parked_pick`) resumes the kept run `kept` parked out of
+    usage, its worktree there: True once the pair it answered is written on its record, False
+    where it answered none or raised, and None for any other run, or one no longer parked, which
+    the gate decides as ever.  `state` is the gate's read, `providers` its usage read."""
+    def parked(held):
+        wt = held.get("worktree")
+        return transitions.exhausted_wait(held) == "window" and wt and Path(wt).is_dir()
+
+    if not kept or not parked(state):
+        return None
+    try:
+        cfg = config.load()
+        with record.record(config.RUNS / kept) as held:
+            if not parked(held):
+                return None
+            now = time.time()
+            # a record holding no list reads [defaults]'s, as the tick does: never this
+            # process's own seat's, the job's
+            picked = watch.parked_pick(cfg, providers, config.run_defaults(cfg)["workers"], held,
+                                       now)
+            if picked:
+                watch.bind_parked(cfg, config.RUNS / kept, held, picked, now)
+    except (config.Error, turns.Exhausted, OSError, ValueError, KeyError, TypeError,
+            AttributeError):
+        return False
+    return bool(picked)
+
+
 class RefusedTask(config.Error):
     """A task no fresh run may start as written: one from a receipt before `after:` went, which
     would lack what it waited for, or one whose file now asks for what a launch refuses."""
@@ -1431,6 +1460,7 @@ def run_job_loop(cfg, job_dir, job):
                 continue  # paced waits (budget, grace) retry at most once a minute
             if task.get("budget_wait") and now - last_picker[0] < JOB_PICKER_INTERVAL:
                 continue
+            waits = False
             try:
                 kept = task.get("run_id")
                 # the task's run decides by its record, and one yet to launch by what it would bind;
@@ -1440,27 +1470,36 @@ def run_job_loop(cfg, job_dir, job):
                 off = record.policy_of(state)["review_rounds"] == 0 or record.review_off(state)
                 want_review = False if off else opts.get("--review")
                 providers = staffing.collect_usage(cfg)
-                staffing.pick_models(cfg, providers, opts.get("--exec"), want_review, lambda _: None)
+                # The owner, 1 Dec 2026, of the model marks of every role: "I want the following
+                # main models, but if out of usage, then continue with the following model/s";
+                # 3 Dec 2026: "when the main model comes back, then the system should switch
+                # automatically back from the fallback model".  A kept run on continue-with marks
+                # asks the tick's pick before this one, so it goes back once its main can run;
+                # any other only where this one finds no pair (below).
+                resumed = (job_parked_pick(kept, state, providers) if state.get("continued")
+                           else None)
+                if resumed is None:
+                    staffing.pick_models(cfg, providers, opts.get("--exec"), want_review,
+                                         lambda _: None)
+                waits = resumed is False
             except turns.Exhausted:
                 # a pair no budget can make is not waited for: the task's run refuses it at launch
-                if not staffing.pair_refusal(cfg, providers, None, opts.get("--exec"),
-                                    want_review):
-                    task["budget_wait"] = True
-                    task["retry_after"] = now + JOB_PICKER_INTERVAL
-                    last_picker[0] = now
-                    save()
-                    continue
+                waits = not (staffing.pair_refusal(cfg, providers, None, opts.get("--exec"),
+                                                   want_review)
+                             or job_parked_pick(kept, state, providers))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                task["budget_wait"] = True
-                task["retry_after"] = now + JOB_PICKER_INTERVAL
-                last_picker[0] = now
-                save()
-                continue
+                waits = True
             except config.Error as exc:
                 task.update(state="failed", finished_at=time.time(),
                             verdict_line=f"{task['name']}: FAIL: needs you ({exc})")
                 save()
                 log(task["verdict_line"])
+                continue
+            if waits:
+                task["budget_wait"] = True
+                task["retry_after"] = now + JOB_PICKER_INTERVAL
+                last_picker[0] = now
+                save()
                 continue
             task.pop("budget_wait", None)
             kept_dir = config.RUNS / kept if kept else None
