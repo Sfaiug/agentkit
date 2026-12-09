@@ -44,6 +44,8 @@ def parked(home, harness, now, continuing=True):
                    '{"type":"user","message":{"role":"user","content":"fix the api"}}\n')
     elif harness == "grokbuild":
         home.write(f".grok/sessions/{quote(str(cwd), safe='')}/{sid}/chat_history.jsonl", "")
+    elif harness == "antigravity":
+        home.write(f".gemini/antigravity-cli/conversations/{sid}.db", "")
     usage_wait(home, seat, harness, now, continuing)
     return seat
 

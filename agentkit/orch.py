@@ -2695,12 +2695,12 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     held = config.at_efforts(cfg, record)      # at the seat's own efforts
     with scratch(dry_run):
         if recorded:
-            cmd, line = resume_command(held, orchestrator, recorded, ran_in, seat=name,
-                                       account=account, line=line)
+            cmd, line, resumed = resume_command(held, orchestrator, recorded, ran_in,
+                                                seat=name, account=account, line=line)
             conversation = recorded
         else:
             cmd, conversation = fresh_command(held, orchestrator, seat=name, account=account, cwd=cwd)
-            line = None
+            line = resumed = None
     where = "in the same window" if session else f"in {cwd}"
     log(f"orch: resuming {name} on {orchestrator} {where}"
         + (f" (conversation {recorded})" if recorded
@@ -2712,9 +2712,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     config.update_session(name, account=account, **homed)
     if hand_over:
         return 0           # detached: restarting is neither attaching nor reading the seat
-    # its own conversation only where the harness has opened it: an id nothing wrote
-    # down is handed over as one to open, and the seat comes back with no past
-    return "resumed" if recorded and opened(harness, ran_in, recorded, account) else "fresh"
+    # an id handed over as one to open (`resume_command`) comes back with no past
+    return "resumed" if resumed else "fresh"
 
 
 def reopen(cfg, name, **kw):
@@ -2808,12 +2807,12 @@ def seat_conversation(record, harness=None):
 
 
 def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=None):
-    """(command, line): the TUI command for a seat coming back on the conversation it owns, and
-    the line it opens on, `line`.
+    """(command, line, resumed): the TUI command for a seat coming back on the conversation it
+    owns, the line it opens on, `line`, and whether it resumes that conversation.
 
     Its harness may never have opened one under that id, and then the id is handed over as one
-    to open instead of one to resume, with no line: it has no turn to go on with.  The seat
-    keeps what it owns either way.
+    to open instead of one to resume, with no line: it has no turn to go on with, unless its
+    harness cannot be told one to open.  The seat keeps what it owns either way.
     """
     harness = config.model(cfg, model)["harness"]
     launch_cwd = cwd if Path(cwd).is_dir() else seat_cwd()
@@ -2823,9 +2822,9 @@ def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=
             fresh = command(cfg, model, conversation, fresh=True, account=account,
                             rulebook=rulebook, cwd=launch_cwd)
             if fresh:
-                return fresh, None
+                return fresh, None, False
         return command(cfg, model, conversation, account=account, rulebook=rulebook, line=line,
-                       cwd=launch_cwd), line
+                       cwd=launch_cwd), line, True
 
 
 def name_receipts(name):
@@ -5119,7 +5118,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                                      else {"efforts": config.orchestrating_at(
                                          cfg["models"], record, model, effort)})
             if kept:
-                (cmd, opens_on), conversation = resume_command(
+                (cmd, opens_on, _), conversation = resume_command(
                     held, model, kept, ran_in, seat=name, account=account, line=line), kept
             elif again and opened(new_harness, ran_in, again, account):
                 with for_seat(name):
