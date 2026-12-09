@@ -11,7 +11,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akbin import AK, Home, rerun_boxed
+from fixtures.akbin import AK, Home, _strays, rerun_boxed
 from fixtures.akinstall import Install
 from fixtures.akline import Line, READINGS
 
@@ -113,9 +113,9 @@ class TheLanderRunsTheInstalledAk(unittest.TestCase):
                 done = home.run(install.ak, *entry, timeout=300,
                                 env={"AK_HOST_READINGS": READINGS, "AK_RUN_CODE": str(old)})
                 self.assertEqual(done.code, 0, done.out + done.err)
-                deadline = time.monotonic() + 120
-                while (not ("land" in line.verdict(1) and starts(home)[seen:])
-                       and time.monotonic() < deadline):
+                # The lander a tick starts goes on after it, niced, which a loaded host starves
+                # far past any fixed wait: its end, and that of all it woke, says it is done.
+                while _strays(home.root, home.tmux_dir):
                     time.sleep(0.1)
                 self.assertIn("land", line.verdict(1), done.out + done.err)
                 self.assertEqual(set(starts(home)[seen:]), {install.head()}, entry)
