@@ -19,20 +19,18 @@ AFTER = [*BEFORE, ("fix-cli",), ("add-tests",)]
 UNREADABLE = f"""#!{sys.executable} -I
 import os, subprocess, sys
 target = os.path.join(os.environ["HOME"], %r)
-mode = os.stat(target).st_mode
-os.chmod(target, 0)
-try:
-    sys.exit(subprocess.call([{REAL!r}, *sys.argv[1:]]))
-finally:
-    os.chmod(target, mode)
+mode = os.stat(target).st_mode; os.chmod(target, 0)
+try: sys.exit(subprocess.call([{REAL!r}, *sys.argv[1:]]))
+finally: os.chmod(target, mode)
 """
 # On the history transfer (`-I` / `--ignore-times`), move the WAL aside once rsync is partway
 # through streaming the padded database (after listing both files) so real rsync exits 24.
 VANISH = f"""#!{sys.executable} -I
-import os, select, subprocess, sys
+import os, pathlib, select, subprocess, sys
 if not any(a.startswith("-") and "I" in a for a in sys.argv[1:]):
     sys.exit(subprocess.call([{REAL!r}, *sys.argv[1:]]))
-target, aside = os.path.join(os.environ["HOME"], %r), "/tmp/wal.gone"
+home = os.environ["HOME"]
+target, aside = os.path.join(home, %r), os.path.join(home, "wal.gone")
 proc = subprocess.Popen([{REAL!r}, *sys.argv[1:]], stdout=subprocess.PIPE)
 sent, moved = 0, False
 try:
@@ -47,7 +45,8 @@ try:
     rc = proc.wait()
 finally:
     if moved: os.rename(aside, target)
-sys.exit(rc if rc == 24 else 0)
+pathlib.Path(home, "vanish.rc").write_text(str(rc))
+sys.exit(rc)
 """
 
 
@@ -65,11 +64,6 @@ class AFailedHistoryStepLeavesTheLastWholeHistory(unittest.TestCase):
             "CREATE TABLE said (name TEXT);"
             "INSERT INTO said VALUES ('fix-api'); PRAGMA wal_checkpoint(TRUNCATE);"
             "INSERT INTO said VALUES ('add-docs');")
-
-    def advance_home(self):
-        self.db.executescript(
-            "INSERT INTO said VALUES ('fix-cli'); PRAGMA wal_checkpoint(TRUNCATE);"
-            "INSERT INTO said VALUES ('add-tests');")
 
     def pass_ok(self):
         done = self.here.ak("standby", self.home.name)
@@ -90,16 +84,16 @@ class AFailedHistoryStepLeavesTheLastWholeHistory(unittest.TestCase):
         self.assertIsNotNone(before_db)
         self.assertEqual(before_wal is not None, expect_wal)
         before_dirs = {p.name for p in ak.iterdir() if p.is_dir()}
-        self.advance_home()
+        self.db.executescript(
+            "INSERT INTO said VALUES ('fix-cli'); PRAGMA wal_checkpoint(TRUNCATE);"
+            "INSERT INTO said VALUES ('add-tests');")
         self.home.fake("rsync", fake)
         self.assertNotEqual(self.here.ak("standby", self.home.name).code, 0)
         self.assertEqual(self.snapshot(db_file), before_db)
         self.assertEqual(self.snapshot(wal_file), before_wal)
         self.assertEqual({p.name for p in ak.iterdir() if p.is_dir()}, before_dirs)
         self.check_db(BEFORE)
-        (self.home.bin / "rsync").unlink()
-        self.pass_ok()
-        self.check_db(AFTER)
+        (self.home.bin / "rsync").unlink(); self.pass_ok(); self.check_db(AFTER)
 
     def test_unreadable_wal_leaves_prior_database_and_wal_intact(self):
         self.pass_ok()
@@ -117,6 +111,7 @@ class AFailedHistoryStepLeavesTheLastWholeHistory(unittest.TestCase):
         self.db.execute("CREATE TABLE pad (data BLOB)")
         self.db.executemany("INSERT INTO pad VALUES (randomblob(8192))", [()] * 128)
         self.fail_and_recover(VANISH % WAL)
+        self.assertEqual((self.home.path / "vanish.rc").read_text(), "24")
 
 
 if __name__ == "__main__":
