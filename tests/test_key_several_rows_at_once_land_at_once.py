@@ -59,7 +59,8 @@ class LandsAtOnce:
         """Each of `texts` written since byte `since` in its colour at rest from its first write,
         the screen's background never: still so after a key and the whole screen drawn again."""
         deadline = time.monotonic() + 30
-        while not (found := re.search(rb"\x1b\[48;2;(\d+);(\d+);(\d+)", self.raw.read_bytes())):
+        while not (found := re.search(rb"\x1b\[48;2;(\d+);(\d+);(\d+)(?:;[\d;]*)?m",
+                                      self.raw.read_bytes())):
             assert time.monotonic() < deadline, "screen background never written"
             time.sleep(0.05)
         background = tuple(map(int, found.groups()))
