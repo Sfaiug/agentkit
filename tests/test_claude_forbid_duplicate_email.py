@@ -154,7 +154,7 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         fifo.parent.mkdir()
         os.mkfifo(fifo)
         self.assertEqual((pair(alias, db), pair(da, sub), pair(lock, db), pair(da, lock),
-                          stage_login["has_json"](str(fifo), "a"), pair(fifo.parent / "a", fifo.parent / "b")),
+                          stage_login["main"](["", "has-json", str(fifo), "a"]), pair(fifo.parent / "a", fifo.parent / "b")),
                          (1, 1, 1, 1, 1, 1))
 
 if __name__ == "__main__":
