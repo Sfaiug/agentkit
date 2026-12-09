@@ -5003,7 +5003,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     (`launch`'s), the move is made between turns or not at all: it opens on no line, and a
     refusal ends it as a launch that failed.  Given `resumes`, the tick's move back onto the
     seat's main, a new conversation is instead the one it last left on that harness, where
-    that harness opens it again (`Harness.reopens`) in the seat's directory and login.
+    that harness opens it again (`Harness.reopens`) in the seat's directory and `opened` finds it.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5058,13 +5058,13 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     kept = owned if old_harness == new_harness and resumable(record, cfg=cfg) else None
     # The owner, 8 Dec 2026, approved for a seat that continued on another provider's model: "on
     # the way back the main resumes its own original conversation" and "gets only what happened
-    # on the fallback".  It stays in `left`, read once (`notify.conversations_of`).
+    # on the fallback".  It stays in `left`, read once (`notify.conversations_of`).  The login is
+    # not compared: a seat often returns on another login sharing conversations, and
+    # `resume_command` asks `opened` whether the launch's login holds it, as for `kept`.
     was = next((was for was in reversed(record.get("left") or ())
                 if was.get("harness") == new_harness), {}) if resumes else {}
     again = kept or (was.get("conversation") if harness_plugin(new_harness).reopens
-                     and was.get("cwd") == record.get("cwd")
-                     and (was.get("account") or config.DEFAULT_ACCOUNT)
-                     == (account or config.DEFAULT_ACCOUNT) else None)
+                     and was.get("cwd") == record.get("cwd") else None)
     if asked and not asked(bool(kept)):
         return None
     if not config.lists(cfg, config.model(cfg, model)["provider"], record.get("account")):
