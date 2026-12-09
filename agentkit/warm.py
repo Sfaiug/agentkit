@@ -394,7 +394,7 @@ def serve(lock):
     # made after the looker's and reader's forks, so neither holds them: a menu's fork hands this
     # server each subscriber it lets in (`_menu`)
     sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-    subscribers = []                   # oldest first
+    subscribers = []                   # their descriptors, oldest first
     watched = selectors.DefaultSelector()   # no FD_SETSIZE cap on its descriptors, as select has
     for each in (listener, reads, sub_rx):
         watched.register(each, selectors.EVENT_READ)
@@ -402,7 +402,7 @@ def serve(lock):
     def drop(subscriber):
         subscribers.remove(subscriber)
         watched.unregister(subscriber)
-        subscriber.close()
+        os.close(subscriber)
 
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each menu's fork reaped as it ends
     latest, heard, moved = None, b"", False
@@ -427,34 +427,33 @@ def serve(lock):
                 latest, heard = heard[4:end], heard[end:]
                 for subscriber in subscribers[:]:
                     try:
-                        subscriber.send(b".")
+                        os.write(subscriber, b".")
                     except BlockingIOError:
                         pass           # a wake it has yet to read says as much
                     except OSError:
                         drop(subscriber)
         if sub_rx in ready:
             for fd in socket.recv_fds(sub_rx, 1, 1)[1]:
-                subscriber = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=fd)
-                try:
-                    subscriber.setblocking(False)
-                    subscriber.send(b"S")   # first: one that cannot hear it evicts nobody
+                try:            # whatever the descriptor is: one that fails here evicts nobody
+                    os.set_blocking(fd, False)
+                    os.write(fd, b"S")
+                    watched.register(fd, selectors.EVENT_READ)
                 except OSError:
-                    subscriber.close()
+                    os.close(fd)
                     continue
                 if len(subscribers) >= MAX_SUBSCRIBERS:
                     drop(subscribers[0])
-                subscribers.append(subscriber)
-                watched.register(subscriber, selectors.EVENT_READ)
+                subscribers.append(fd)
         if listener in ready:
             try:
                 conn, _ = listener.accept()
             except OSError:
                 continue
             if os.fork() == 0:
-                for each in (listener, sub_rx, *subscribers):
-                    each.close()       # each subscriber's end the server's alone, to close
-                os.close(lock)
-                os.close(reads)
+                listener.close()
+                sub_rx.close()
+                for fd in (lock, reads, *subscribers):
+                    os.close(fd)       # each subscriber the server's alone to let go
                 _menu(conn, latest, names, own, sub_tx)
             conn.close()
     try:
@@ -464,7 +463,7 @@ def serve(lock):
         pass
     listener.close()
     for subscriber in subscribers:
-        subscriber.close()             # each screen hears at once that no wake will come
+        os.close(subscriber)           # each screen hears at once that no wake will come
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)   # the reader waited on: gone before the lock
     try:
         os.kill(reader, signal.SIGTERM)
@@ -712,34 +711,40 @@ def _same_uid(conn):
     return False
 
 
+def _ask(conn, *words):
+    """`conn` connected to this checkout's warm server, and `words` sent it with this environment
+    once the server runs as this user, within WAIT: the deadline for its answer (None with no
+    WAIT); else OSError."""
+    from . import config
+    deadline = None if WAIT is None else time.monotonic() + WAIT
+    repo = str(config.REPO)
+    state, name = place(repo)
+    conn.settimeout(WAIT)
+    _at(conn.connect, state, name + ".sock")
+    if not _same_uid(conn):
+        raise PermissionError("not this user's")
+    # NUL is in no variable, as in `client`
+    data = b"\0".join([os.fsencode(repo), *words,
+                       *(key + b"=" + value for key, value in os.environb.items())])
+    if deadline is not None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        conn.settimeout(left)
+    conn.sendall(len(data).to_bytes(4, "big") + data)
+    return deadline
+
+
 def latest(code):
     """The warm server's last read, where this checkout, its compared environment, this user and
     `code` match and the server answers within WAIT; else None."""
     import pickle
     import socket
-    from . import config
     if os.environ.pop(COLD, None) or (WAIT is not None and WAIT <= 0):
         return None
-    repo = str(config.REPO)
-    state, name = place(repo)
-    sock = name + ".sock"
-    deadline = None if WAIT is None else time.monotonic() + WAIT
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            if deadline is not None:
-                conn.settimeout(WAIT)
-            _at(conn.connect, state, sock)
-            if not _same_uid(conn):
-                return None
-            # NUL is in no variable, as in `client`
-            data = b"\0".join([os.fsencode(repo), b"read",
-                               *(key + b"=" + value for key, value in os.environb.items())])
-            if deadline is not None:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    return None
-                conn.settimeout(left)
-            conn.sendall(len(data).to_bytes(4, "big") + data)
+            deadline = _ask(conn, b"read")
             size = int.from_bytes(_exactly(conn, 4, deadline), "big")
             made, sep, body = _exactly(conn, size, deadline).partition(b"\0")
             if not sep or made != os.fsencode(code):
@@ -756,30 +761,20 @@ def subscribe(code):
     within WAIT; else None.  The server lets it go, and it reads EOF, once the server leaves or
     MAX_SUBSCRIBERS newer ones came."""
     import socket
-    from . import config
+    # NUL would end the code the server compares and start the environment
     if (not isinstance(code, str) or "\0" in code or os.environ.get(COLD)
             or (WAIT is not None and WAIT <= 0)):
         return None
-    repo = str(config.REPO)
-    state, name = place(repo)
-    deadline = None if WAIT is None else time.monotonic() + WAIT
     conn, keep = None, False
     try:
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        conn.settimeout(WAIT)
-        _at(conn.connect, state, name + ".sock")
-        if not _same_uid(conn):
-            return None
-        # NUL is in no variable, as in `client`, nor in `code`
-        data = b"\0".join([os.fsencode(repo), b"subscribe", os.fsencode(code),
-                           *(key + b"=" + value for key, value in os.environb.items())])
-        conn.sendall(len(data).to_bytes(4, "big") + data)
-        if _exactly(conn, 1, deadline) != b"S":
+        if _exactly(conn, 1, _ask(conn, b"subscribe", os.fsencode(code))) != b"S":
             return None
         conn.setblocking(False)
         keep = True
         return conn
-    except OSError:       # no server, silent, other checkout/env/user/code, or no descriptor left
+    # no server, silent, other checkout/env/user/code, no descriptor left, or a code no bytes spell
+    except (OSError, ValueError):
         return None
     finally:
         if conn and not keep:

@@ -4,7 +4,7 @@ user, this checkout's compared environment and its own code (`menu.CODE`) subscr
 gone is let go; past MAX_SUBSCRIBERS the oldest goes, and only for one that heard its b"S".  Each
 server here reads again every POLL and shares with the test the channel its menus' forks hand it
 subscribers on (`_menu`), so the test hands it what no client could on cue: an end already
-closed, or one that cannot take a byte more.
+closed, one that cannot take a byte more, or no socket at all.
 """
 
 import errno
@@ -15,6 +15,7 @@ import select
 import socket
 import sys
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -27,6 +28,11 @@ READ = [[{"name": "fix-api"}], [("acme", [menu.Task(1, "moving", "acme-run")])]]
 
 
 class Subscribe(Sandbox):
+    def setUp(self):
+        super().setUp()
+        # each wait on a server bounded: a silent one fails a test rather than hang it
+        self.stack.enter_context(patch.object(warm, "WAIT", 30))
+
     def serve(self, most=warm.MAX_SUBSCRIBERS):
         """A warm server in this HOME waking at most `most` subscribers: the sending end of the
         channel it takes them on."""
@@ -64,10 +70,9 @@ class Subscribe(Sandbox):
 
         self.addCleanup(stop)
         deadline = time.monotonic() + 30
-        with patch.object(warm, "WAIT", None):
-            while warm.latest(menu.CODE) != READ:
-                self.assertLess(time.monotonic(), deadline, "warm server never held a read")
-                time.sleep(0.01)
+        while warm.latest(menu.CODE) != READ:
+            self.assertLess(time.monotonic(), deadline, "warm server never held a read")
+            time.sleep(0.01)
         return tx
 
     def admit(self, tx):
@@ -93,8 +98,7 @@ class Subscribe(Sandbox):
 
     def test_a_subscriber_wakes_at_each_new_read(self):
         self.serve()
-        with patch.object(warm, "WAIT", None):
-            conn = warm.subscribe(menu.CODE)
+        conn = warm.subscribe(menu.CODE)
         self.assertIsNotNone(conn)
         self.addCleanup(conn.close)
         self.assertFalse(conn.getblocking())
@@ -104,21 +108,18 @@ class Subscribe(Sandbox):
 
     def test_other_code_or_compared_environment_subscribes_nothing(self):
         self.serve()
-        with patch.object(warm, "WAIT", None):
-            # NUL would end the code the server compares and start the environment
-            for code in ("other-code", menu.CODE + "\0x", os.fsencode(menu.CODE)):
-                with self.subTest(code=code):
-                    self.assertIsNone(warm.subscribe(code))
-            with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "other-codex")}):
-                self.assertIsNone(warm.subscribe(menu.CODE))
-            conn = warm.subscribe(menu.CODE)     # the same server takes its own
+        for code in ("other-code", menu.CODE + "\0x", "\ud800", os.fsencode(menu.CODE)):
+            with self.subTest(code=code):
+                self.assertIsNone(warm.subscribe(code))
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "other-codex")}):
+            self.assertIsNone(warm.subscribe(menu.CODE))
+        conn = warm.subscribe(menu.CODE)     # the same server takes its own
         self.assertIsNotNone(conn)
         conn.close()
 
     def test_a_foreign_peer_is_refused_by_both_ends(self):
         self.serve()
-        with patch.object(warm, "WAIT", None), \
-                patch.object(warm.os, "geteuid", return_value=os.geteuid() + 1):
+        with patch.object(warm.os, "geteuid", return_value=os.geteuid() + 1):
             self.assertIsNone(warm.subscribe(menu.CODE))
         # a menu's fork as the server runs it, for a foreign peer, then for this user's
         rx, tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -130,8 +131,7 @@ class Subscribe(Sandbox):
             self.addCleanup(ours.close)
             self.addCleanup(theirs.close)
             ours.sendall(len(data).to_bytes(4, "big") + data)
-            with patch.object(warm, "WAIT", None), \
-                    patch.object(warm.os, "geteuid", return_value=uid), \
+            with patch.object(warm.os, "geteuid", return_value=uid), \
                     patch.object(warm.os, "_exit", side_effect=sys.exit), \
                     self.assertRaises(SystemExit):
                 warm._menu(theirs, None, [], [], tx)
@@ -146,6 +146,30 @@ class Subscribe(Sandbox):
         emfile = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
         with patch.object(socket, "socket", side_effect=emfile):
             self.assertIsNone(warm.subscribe(menu.CODE))
+
+    def test_a_slow_server_holds_a_screen_no_longer_than_wait(self):
+        clock, timeouts = SimpleNamespace(now=0.0), []
+
+        class Slow:             # most of WAIT to connect, then never reads the request
+            def settimeout(self, seconds):
+                timeouts.append(seconds)
+
+            def connect(self, _address):
+                clock.now += 0.75
+
+            def sendall(self, _data):
+                raise TimeoutError("timed out")
+
+            def close(self):
+                pass
+
+        with patch.object(warm, "WAIT", 1.0), \
+                patch.object(warm, "time", SimpleNamespace(monotonic=lambda: clock.now)), \
+                patch.object(warm, "_at", lambda act, *_: act(None)), \
+                patch.object(warm, "_same_uid", return_value=True), \
+                patch.object(socket, "socket", return_value=Slow()):
+            self.assertIsNone(warm.subscribe(menu.CODE))
+        self.assertEqual(timeouts, [1.0, 0.25])     # the request sent in what WAIT left
 
     def test_a_subscriber_gone_is_let_go_and_evicts_nobody(self):
         tx = self.serve(most=2)
@@ -168,12 +192,14 @@ class Subscribe(Sandbox):
                     full.send(b"x" * size)
             except BlockingIOError:
                 pass
-        for candidate in (closed, full):
-            socket.send_fds(tx, [b"S"], [candidate.fileno()])
-            candidate.close()
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        for candidate in (closed.detach(), reader, full.detach()):
+            socket.send_fds(tx, [b"S"], [candidate])
+            os.close(candidate)
         hung_up = select.poll()     # read nothing: a byte read would let the full one hear
         hung_up.register(filled, select.POLLHUP)
-        self.assertTrue(hung_up.poll(30_000))   # it let the full one go, and the closed one before
+        self.assertTrue(hung_up.poll(30_000))   # it let the full one go, and those before
         filled.close()
         self.assertFalse(self.gone(first))
         self.assertFalse(self.gone(second))
