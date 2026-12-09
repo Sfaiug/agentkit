@@ -101,15 +101,19 @@ class Recorded(Live):
         first = plan.with_name("first")
         os.link(plan, first)                   # its inode, for the second replace to reuse
         with patch.object(parsed, "FRESH", float("inf")):
-            replace(plan, "second")
-            ticked = os.stat(plan).st_mtime_ns
             self.stats.clear()
             was = self.live.recorded()
             self.assertGreater(self.kinds_stated(), 0)
+            inode, mtime = os.stat(plan).st_ino, os.stat(plan).st_mtime_ns
+            replace(plan, "second")
+            first.write_text("third")
             os.replace(first, plan)
-            os.utime(plan, ns=(ticked, ticked))      # in the same tick as the first
-            self.assertNotEqual(self.live.recorded(), was)
+            os.utime(plan, ns=(mtime + 1, mtime + 1))   # within a tick of the first write
+            self.assertEqual(os.stat(plan).st_ino, inode)
+            now = self.live.recorded()
             self.assertGreater(self.kinds_stated(), 0)
+        self.assertIn((plan.name, inode, mtime), was)
+        self.assertIn((plan.name, inode, mtime + 1), now)
 
     def test_a_hooks_word_and_any_other_file_are_no_news(self):
         was = self.live.recorded()
@@ -151,9 +155,9 @@ class Back(Live):
         self.stack.enter_context(patch.object(menu, "rows", return_value=([], [], OLD[1])))
         self.handed = self.stack.enter_context(patch.object(menu, "switches_handed"))
 
-    def back(self, read_at):
+    def back(self, read_at, frame=READ):
         self.live.away()
-        with patch.object(warm, "latest_stamped", return_value=(READ, read_at)) as asked:
+        with patch.object(warm, "latest_stamped", return_value=(frame, read_at)) as asked:
             self.live.back()
         asked.assert_called_once_with(menu.CODE, wait=menu._hub_wait())
         self.assertTrue(self.live.watching.is_set())
@@ -176,6 +180,18 @@ class Back(Live):
                 self.back(read_at)
                 self.assertEqual(self.live.last, OLD)
         self.handed.assert_not_called()
+
+    def test_a_frame_in_hand_at_the_start_is_not_rolled_back(self):
+        self.live.watcher = object()           # no thread: the frame stays as primed
+        shown = [[], None]
+        with patch.object(warm, "primed", return_value=READ):
+            began = time.monotonic()
+            self.live.watch(shown)
+        self.assertEqual(shown, READ)
+        self.back(began, OLD)
+        self.assertEqual(shown, READ)
+        self.back(time.monotonic() + 1, OLD)
+        self.assertEqual(shown, OLD)
 
     def test_a_menu_with_no_read_asks_no_server(self):
         self.live.last = None

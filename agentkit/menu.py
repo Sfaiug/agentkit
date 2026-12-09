@@ -337,7 +337,8 @@ class Live:
         self.met = set()                 # the listed seats a pass of this menu's has looked at
         self.asked, self.looking = threading.Event(), False   # a read asked for, and a look
         self.last = None                 # where each read leaves the seats and their groups
-        self.fresh_at = 0.0              # on time.monotonic: no read begun by then is newer
+        self.fresh_at = 0.0              # on time.monotonic: no warm read begun by then is
+                                         # drawn over `last` (`back`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
         self.said = []                   # warnings no notice has shown yet (`loop`, `tidy`)
@@ -547,8 +548,10 @@ class Live:
         self.last, primed = last, warm.primed() or warm.handed(CODE) or warm.latest(CODE)
         if primed:
             # a read in hand, read again at the watcher's first look: a read beside the first
-            # frame would hold it back, the two on one interpreter
+            # frame would hold it back, the two on one interpreter.  Made by now, when is not
+            # known: no warm read begun before is drawn over it
             last[:], self.seen, self.looking = primed, None, True
+            self.fresh_at = time.monotonic()
             switches_handed(primed[1])
         else:
             began, now = CLOCK(), self.recorded()
