@@ -6645,13 +6645,14 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too
                     def still(at):
-                        nonlocal kept
+                        nonlocal kept, draft
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
                         ok = ((not bound or at == bound)
                               and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
                                                               prompt=restored[1], end=True))
-                                   if restored else field_empty(harness, pane_text(target_seat))))
+                                   if restored else (draft := composer_draft(
+                                       harness, pane_text(target_seat))) == ""))
                         kept = not ok
                         return ok
                     _resume_on(cfg, name, log, target, continuing, still)
@@ -6659,9 +6660,11 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                                                   asked=True):
                     return True
             except (config.Error, OSError) as exc:
-                if kept:
-                    # Its last look kept the pane, so nothing moved: the refusal goes back as found,
-                    # a later look deciding afresh, as for a draft its first look saw.
+                if kept and restored:
+                    return True
+                if kept and draft:
+                    # A draft in the field its last look read moved nothing: the refusal goes back
+                    # as found, as for a draft its first look saw.
                     seat_write(name, usage_refusal=live.get("usage_refusal"))
                     return True
                 reason = f"{provider} account reopen failed: {exc}"
