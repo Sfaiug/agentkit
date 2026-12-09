@@ -2766,13 +2766,10 @@ def seat_env_names():
     own variables; the manifests themselves are cached by mtime.
     """
     names = set()
-    for harness, data in manifests():
+    for _, data in manifests():
         block = data.get("launch")
         if isinstance(block, dict):
-            listed = block.get("seat_env") or []
-            if not isinstance(listed, list):
-                raise Error(f"adapter {harness}: [launch] seat_env must be a list of names")
-            names.update(n for n in listed if isinstance(n, str))
+            names.update(n for n in block.get("seat_env") or [] if isinstance(n, str))
     return names
 
 
