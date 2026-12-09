@@ -819,8 +819,9 @@ def latest_stamped(code, wait=None):
 
 
 def _last(code, wait, word):
-    """The warm server's answer to `word`, `read` or `read_stamped`, as (read, read_at), read_at
-    None for `read`, under `latest`'s rule; else None."""
+    """The warm server's answer to `word`, `read` for `latest` or `read_stamped` for
+    `latest_stamped`, as (read, read_at), read_at None for `read`, under `latest`'s rule; else
+    None."""
     import math
     import pickle
     import socket
