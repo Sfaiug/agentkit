@@ -219,7 +219,7 @@ class V5aa(unittest.TestCase):
         def fixer(lp2, role, text, name):
             (wt / "shared").write_text("both intents\n")
             run.git(wt, "add", "shared")
-            run.git(wt, "-c", "core.editor=true", "rebase", "--continue")
+            run.git(wt, "rebase", "--continue", env={"GIT_EDITOR": "true"})
             # another lane pulls origin forward in the shared .git after the fixer's
             # rebase finished: HEAD carries the pinned tip, never the moving name.
             move_owner(owner, "second.txt", "second move\n")

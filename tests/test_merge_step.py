@@ -88,7 +88,7 @@ def resolve(wt):
     """What a conflict fixer does: keep both sides' intent and finish the rebase."""
     (wt / "shared").write_text("both intents\n")
     run.git(wt, "add", "shared")
-    run.git(wt, "-c", "core.editor=true", "rebase", "--continue")
+    run.git(wt, "rebase", "--continue", env={"GIT_EDITOR": "true"})
     return "## Summary\nResolved both sides."
 
 

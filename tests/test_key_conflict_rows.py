@@ -43,7 +43,7 @@ class ConflictRows(unittest.TestCase):
             **({"sh": "git add app.py && git commit -qm 'update app'"} if cls.split else {})}
         review = {**fakeadapter.PASS, "sh": f"touch {shlex.quote(str(ready))}; "
                   f"while test ! -f {shlex.quote(str(release))}; do sleep 0.1; done"}
-        finish = ("git -c core.editor=true rebase --continue" if cls.how == "rebase"
+        finish = ("GIT_EDITOR=true git rebase --continue" if cls.how == "rebase"
                   else "git commit -qm 'resolve conflicts'")
         contents = {cls.notes: "shared notes\nbranch note\ntarget note\n", "app.py": "value = 3\n"}
         resolve = ("import subprocess; from pathlib import Path\n"

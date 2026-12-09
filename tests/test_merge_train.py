@@ -599,7 +599,7 @@ class MergeTrain(LanderFixture, unittest.TestCase):
             self.assertNotEqual(code, 0)
             (self.repo / "base.txt").write_text("target\n")
             run.git(self.repo, "add", "base.txt")
-            run.git(self.repo, "-c", "core.editor=true", "rebase", "--continue")
+            run.git(self.repo, "rebase", "--continue", env={"GIT_EDITOR": "true"})
         with record.record(oldest) as current:
             current["review"].update(run.commit_identity(self.repo))
             current["waiting_on"] = {"line": self.turn.name, "joined": 1}

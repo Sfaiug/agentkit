@@ -193,7 +193,7 @@ class OwnPrLandingFixer(line.OwnPrLineFixture, unittest.TestCase):
             self.assertNotEqual(run.git_out(self.repo, "rebase", "origin/main")[0], 0)
             run.git(self.repo, "checkout", "--theirs", "second.txt")
             run.git(self.repo, "add", "second.txt")
-            run.git(self.repo, "-c", "core.editor=true", "rebase", "--continue")
+            run.git(self.repo, "rebase", "--continue", env={"GIT_EDITOR": "true"})
             run.git(self.repo, "push", "--force", "origin", pr["branch"])
             pr["head"] = run.git(self.repo, "rev-parse", "HEAD")
             state["delivery_sha"] = pr["head"]     # as fix_own_pr records its push

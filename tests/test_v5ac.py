@@ -23,9 +23,10 @@ URL = "https://github.com/fixture/repo/pull/1"
 
 SUPPORT = '''import json, os, pathlib, subprocess
 root = pathlib.Path(os.environ["V5AC_FIXTURE"])
-def git(cwd, *args):
+def git(cwd, *args, env=None):
     return subprocess.check_output(["git", "-C", str(cwd), *args], text=True,
-                                   stderr=subprocess.STDOUT).strip()
+                                   stderr=subprocess.STDOUT,
+                                   env=None if env is None else {**os.environ, **env}).strip()
 def record(kind, cwd, **extra):
     row = dict(kind=kind, head_sha=git(cwd, "rev-parse", "HEAD"),
                tree_sha=git(cwd, "rev-parse", "HEAD^{tree}"), **extra)
@@ -56,7 +57,7 @@ elif "## Resolve the " in prompt:
     (cwd / "shared").write_text("both intents\\n")
     git(cwd, "add", "shared")
     if "## Resolve the merge conflict" in prompt: git(cwd, "commit", "--no-edit")
-    else: git(cwd, "-c", "core.editor=true", "rebase", "--continue")
+    else: git(cwd, "rebase", "--continue", env={"GIT_EDITOR": "true"})
     record("conflict-fixer", cwd)
     text, code = "## Summary\\nResolved both sides.", 0
 elif "## The done-when commands failed." in prompt:
