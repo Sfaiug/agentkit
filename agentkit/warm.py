@@ -13,7 +13,8 @@ draws the last read at once and reads again behind it, as a menu back from a sea
 socket (`latest`), under the same checkout and environment rule and only for its own code, drawing
 it at once and reading again behind it too.  An open screen subscribes over that socket as well
 (`subscribe`), under the same rule, and hears a byte at each new read, to ask `latest` for it rather
-than poll.  The menu leads a session of its own, which takes the terminal once the client lets it
+than poll.  `stop_seat` stops a seat through that socket, under the same rule, in a fork with the
+imports done.  The menu leads a session of its own, which takes the terminal once the client lets it
 go (`_take_terminal`): what the menu runs, a login, opens /dev/tty and hears the terminal's
 signals, a resize, a hang-up, a Ctrl-C, as on a terminal of its own; the client forwards to the
 menu's process group whatever signal still reaches it.  Beside the reader it forks a looker,
@@ -568,7 +569,8 @@ def _same_env(environ, names, own):
 def _menu(conn, latest, names, own, subs=None):
     """In a fork of the server: answer a shell menu's `read` with `latest` where this checkout
     and its compared environment (`names`, `own`) match; hand a screen's `subscribe` to the server
-    on `subs` where they do and its code is this one's; else run the popup's menu in a fork of
+    on `subs` where they do and its code is this one's; stop a seat for `stop` where they do,
+    once its client says go (`_stop`); else run the popup's menu in a fork of
     this one, on the client's terminal, its first frame `latest` under the same rule, while this
     one waits and tells the client its code.  Never returns."""
     import pickle
@@ -594,6 +596,18 @@ def _menu(conn, latest, names, own, subs=None):
             if (_same_uid(conn) and len(fields) >= 3 and os.fsdecode(fields[2]) == menu_mod.CODE
                     and _same_env(_environ(fields[3:]), names, own)):
                 socket.send_fds(subs, [b"S"], [conn.fileno()])
+            os._exit(0)
+        if not fds and fields[1] == b"stop":
+            # a dry run prints what it would stop, which nobody behind the popup reads
+            if (_same_uid(conn) and len(fields) >= 4 and fields[2] and fields[3] == b"0"
+                    and _same_env(_environ(fields[4:]), names, own)):
+                # where a cold stop runs (`menu.stop_behind`), a PATH's relative entries with it:
+                # gone, the client goes cold before any go
+                os.chdir(config.REPO)
+                conn.sendall(b"R")
+                conn.settimeout(None)   # its go or its end: one given up on as it said go is lost
+                if _exactly(conn, 1) == b"G":
+                    _stop(conn, os.fsdecode(fields[2]), _environ(fields[4:]))
             os._exit(0)
         count = int(fields[1])
         if len(fds) != 4:
@@ -665,6 +679,27 @@ def _menu(conn, latest, names, own, subs=None):
     os._exit(code)         # Python's teardown would go over all the server holds, for nothing
 
 
+def _stop(conn, name, environ):
+    """In a fork of the server, once `conn`'s client said go: seat `name` stopped as
+    `menu.teardown`'s process stops it, under the client's `environ`, in a session of its own.
+    Never returns."""
+    from . import config, menu, orch, owner
+    conn.close()
+    os.setsid()
+    # the popup's own seat, named, would make the stop of any other a seat's, refused
+    # (`config.owner_env`)
+    for key in (*_STRIP, config.SESSION_ENV):
+        environ.pop(os.fsencode(key), None)
+    os.environb.clear()
+    os.environb.update(environ)
+    owner.mark("seat stop")
+    try:
+        menu.close_seat(name, False, refused=orch.leave_notice)
+    except BaseException:
+        sys.excepthook(*sys.exc_info())     # into the server's log, as a cold stop's to nowhere
+    os._exit(0)            # Python's teardown would go over all the server holds, for nothing
+
+
 def _at(act, state, sock):
     """`act`, a socket's `connect` or `bind`, on `state`/`sock`, whatever `state`'s path length,
     without moving cwd or requiring read permission on cwd."""
@@ -716,10 +751,10 @@ def _same_uid(conn):
     return False
 
 
-def _ask(conn, *words):
-    """`conn` connected to this checkout's warm server, and `words` sent it with this environment
-    once the server runs as this user, within WAIT: the deadline for its answer (None with no
-    WAIT); else OSError."""
+def _ask(conn, *words, environ=os.environb):
+    """`conn` connected to this checkout's warm server, and `words` sent it with `environ`, this
+    process's unless given, once the server runs as this user, within WAIT: the deadline for its
+    answer (None with no WAIT); else OSError."""
     from . import config
     deadline = None if WAIT is None else time.monotonic() + WAIT
     repo = str(config.REPO)
@@ -729,8 +764,8 @@ def _ask(conn, *words):
     if not _same_uid(conn):
         raise PermissionError("not this user's")
     # NUL is in no variable, as in `client`
-    data = b"\0".join([os.fsencode(repo), *words,
-                       *(key + b"=" + value for key, value in os.environb.items())])
+    data = b"\0".join([os.fsencode(repo), *words, *(os.fsencode(key) + b"=" + os.fsencode(value)
+                                                    for key, value in environ.items())])
     if deadline is not None:
         left = deadline - time.monotonic()
         if left <= 0:
@@ -784,6 +819,35 @@ def subscribe(code):
     finally:
         if conn and not keep:
             conn.close()
+
+
+def stop_seat(name, dry_run=False):
+    """Seat `name` stopped by a fork of the warm server, its imports done, as `menu.teardown`'s
+    process stops it, where this checkout, its compared environment and this user match and the
+    server is ready within WAIT: True once that fork is told to go; else False, nothing stopped
+    there, for the caller to stop it cold."""
+    import socket
+    from . import config, owner
+    # a dry run prints what it would stop, which nobody behind the popup reads; NUL would end the
+    # name the server stops and start the environment
+    if (dry_run or not isinstance(name, str) or not name or "\0" in name or os.environ.get(COLD)
+            or (WAIT is not None and WAIT <= 0)):
+        return False
+    went = False
+    try:
+        # as `menu.stop_behind` starts its process, before any connection: a manifest that fails
+        # it is left to the cold stop, never met after go
+        environ = owner.unmarked(config.owner_env())
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            deadline = _ask(conn, b"stop", os.fsencode(name), b"0", environ=environ)
+            if _exactly(conn, 1, deadline) == b"R":
+                conn.sendall(b"G")
+                went = True     # the stop is the fork's from here: nothing goes cold after
+    # a manifest of any shape, no server, silent, other checkout/env/user, a name no bytes spell,
+    # or a close failing once the fork has its go
+    except Exception:
+        pass
+    return went
 
 
 if __name__ == "__main__":
