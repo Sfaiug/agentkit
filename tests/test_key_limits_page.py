@@ -54,18 +54,24 @@ class LimitsPage(unittest.TestCase):
         cls.addClassCleanup(cls.home.close)
         fakeadapter.install(cls.home, claude="pass", codex="pass")
 
+    def _close(self):
+        if pane := getattr(self, "_pane", None):
+            self._pane = None
+            self.home.tmux("respawn-pane", "-k", "-t", pane, "sleep 86400", server=SERVER)
+
     def c(self, settings=None, size=(100, 40)):
         """`c` in a window of its own, over a config.toml setting `settings`."""
+        self._close()
         akconfig.write(self.home, MODELS, settings=settings)
         return self.opened(size)
 
     def opened(self, size):
         term = Terminal(self.home, size=size, env={"NO_COLOR": "1"})
-        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
-                        server=SERVER)
+        self._pane = term.pane
+        self.addCleanup(self._close)
         term.wait("esc leave")
         term.keys("c")
-        term.wait("Your runs")
+        term.wait(lambda screen: "Your runs" in screen and "esc back" in screen)
         return term
 
     def limits(self, term):
@@ -77,28 +83,34 @@ class LimitsPage(unittest.TestCase):
         # over `c`'s rows while the page reads what it shows
         return term.wait("←→ value")
 
-    def moved(self, term, name, arrows, value):
-        """`name` pointed, `arrows` pressed there, once its value reads `value`."""
-        term.keys(*["j"] * NAMES.index(name))
+    def point(self, term, name):
+        """Move onto `name` and wait until its row is lit."""
+        if step := NAMES.index(name):
+            term.keys(*["j"] * step)
         term.wait(f"› {name}")
-        term.keys(*arrows)
-        return lines(term.wait(lambda screen: any(
-            line.startswith(f"› {name:<{WIDE}}  ") and f" {value} " in f"{line} "
-            for line in lines(screen))))
+
+    def moved(self, term, name, arrow, values):
+        """`name` pointed and stepped through `values` one key at a time: a save past
+        motion.WAIT draws a wait and drops queued keys."""
+        self.point(term, name)
+        for value in values:
+            term.keys(arrow)
+            target = row(name, value, on=True)
+            term.wait(lambda screen, target=target: target in lines(screen))
 
     def test_extra_rounds_says_what_it_means_and_shows_no_chart(self):
         term = self.c({"extra_rounds": 1})
         self.limits(term)
         term.keys(*["j"] * NAMES.index(NAMES[3]))
-        shown = flat(term.wait(lambda screen: EXTRA in flat(screen)))
         # the rescoping row under it (tests/test_key_limits_sets_rescope_findings.py)
-        self.assertIn(f"› {NAMES[3]} ◂ 1 ▸ default 2 Findings that end a run for rescoping 6 "
-                      f"{EXTRA} ↑↓ limit", shown)
+        want = (f"› {NAMES[3]} ◂ 1 ▸ default 2 Findings that end a run for rescoping 6 "
+                f"{EXTRA} ↑↓ limit")
+        term.wait(lambda screen: want in flat(screen))
 
     def test_c_shows_one_limits_row_with_the_four_values(self):
-        shown = lines(self.c().wait("Limits"))
-        self.assertIn("  Limits      review 3 rounds · executor 300 lines · orchestrator 50 "
-                      "lines · extra 2 rounds", shown)
+        want = ("  Limits      review 3 rounds · executor 300 lines · orchestrator 50 "
+                "lines · extra 2 rounds")
+        shown = lines(self.c().wait(lambda screen: want in lines(screen)))
         for gone in ("review_rounds", "executor_lines", "orchestrator_lines", "extra_rounds"):
             self.assertFalse([line for line in shown if line.split()[:1] == [gone]], shown)
 
@@ -127,8 +139,7 @@ class LimitsPage(unittest.TestCase):
     def test_moving_to_1000_lines_per_executor_task_saves_it(self):
         term = self.c({"executor_lines": 900, "max_runs": 7, "custom_flag": True})
         self.limits(term)
-        shown = self.moved(term, NAMES[1], ("Right",), "1000")
-        self.assertIn(row(NAMES[1], "◂ 1000 ▸ default 300", on=True), shown)
+        self.moved(term, NAMES[1], "Right", ("◂ 1000 ▸ default 300",))
         saved = akconfig.read(self.home)
         self.assertEqual((saved["executor_lines"], saved["max_runs"], saved["custom_flag"]),
                          (1000, 7, True))
@@ -138,16 +149,15 @@ class LimitsPage(unittest.TestCase):
     def test_moving_off_lines_per_orchestrator_task_saves_zero(self):
         term = self.c()
         self.limits(term)
-        shown = self.moved(term, NAMES[2], ("Left",) * 2, "off")
-        self.assertIn(row(NAMES[2], "off ▸ default 50", on=True), shown)
+        self.moved(term, NAMES[2], "Left", ("◂ 25 ▸ default 50", "off ▸ default 50"))
         self.assertEqual(akconfig.read(self.home)["orchestrator_lines"], 0)
         term.wait(stands("orchestrator_lines", 0, runs=False))
 
     def test_moving_executors_off_saves_zero_and_explains_who_builds(self):
         term = self.c()
         self.limits(term)
-        shown = self.moved(term, NAMES[1], ("Left",) * 3, "off")
-        self.assertIn(row(NAMES[1], "off ▸ default 300", on=True), shown)
+        self.moved(term, NAMES[1], "Left",
+                   ("◂ 200 ▸ default 300", "◂ 100 ▸ default 300", "off ▸ default 300"))
         self.assertEqual(akconfig.read(self.home)["executor_lines"], 0)
         term.wait(stands("executor_lines", 0, runs=False))
         term.keys("Escape")
@@ -155,37 +165,43 @@ class LimitsPage(unittest.TestCase):
 
     def test_the_second_builder_cannot_be_switched_off(self):
         # the other on its lowest step over 0, so the one ← that would take it to 0 is refused
-        for off, target, (key, low) in (("executor_lines", NAMES[2], ("orchestrator_lines", 25)),
-                                        ("orchestrator_lines", NAMES[1], ("executor_lines", 100))):
+        for off, target, (key, low, default) in (
+                ("executor_lines", NAMES[2], ("orchestrator_lines", 25, 50)),
+                ("orchestrator_lines", NAMES[1], ("executor_lines", 100, 300))):
             with self.subTest(off=off):
                 term = self.c({off: 0, key: low})
                 given = (self.home.path / ".agentkit/config.toml").read_bytes()
                 self.limits(term)
-                self.moved(term, target, ("Left",), str(low))
-                term.wait("cannot both be 0")
+                self.point(term, target)
+                term.keys("Left")
+                want = row(target, f"◂ {low} ▸ default {default}", on=True)
+                term.wait(lambda screen, want=want:
+                          "cannot both be 0" in screen and want in lines(screen))
                 self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
 
     def test_moving_review_off_saves_zero_and_explains_checks_only(self):
         term = self.c()
         self.limits(term)
-        shown = self.moved(term, NAMES[0], ("Left",) * 3, "off")
-        self.assertIn(row(NAMES[0], "off ▸ default 3", on=True), shown)
+        self.moved(term, NAMES[0], "Left", ("◂ 2 ▸ default 3", "◂ 1 ▸ default 3", "off ▸ default 3"))
         self.assertEqual(akconfig.read(self.home)["review_rounds"], 0)
         term.wait(stands("review_rounds", 0, runs=False))
         term.keys("Escape")
         term.wait("review off")
 
     def test_both_line_limits_end_with_no_limit_and_save_it(self):
-        for key, name in zip(("executor_lines", "orchestrator_lines"), NAMES[1:]):
+        for key, name, steps, default in (
+                ("executor_lines", NAMES[1], range(400, 1001, 100), 300),
+                ("orchestrator_lines", NAMES[2], range(75, 201, 25), 50)):
             with self.subTest(key=key):
                 term = self.c()
                 self.limits(term)
-                shown = self.moved(term, name, ("Right",) * 20, "no limit")
-                self.assertIn(row(name, "◂ no limit default " + ("300" if key == "executor_lines" else "50"),
-                                  on=True), shown)
+                self.moved(term, name, "Right",
+                           (*(f"◂ {step} ▸ default {default}" for step in steps),
+                            f"◂ no limit default {default}"))
                 self.assertEqual(akconfig.read(self.home)[key], "no limit")
-                term.keys("Escape")
+                term.keys("Right", "Escape")   # → at the top moves nothing before Esc leaves
                 term.wait(("executor" if key == "executor_lines" else "orchestrator") + " no limit")
+                self.assertEqual(akconfig.read(self.home)[key], "no limit")
 
     def test_a_pick_that_cannot_be_saved_changes_nothing_and_says_why(self):
         term = self.c()
@@ -195,8 +211,8 @@ class LimitsPage(unittest.TestCase):
         self.addCleanup(blocked.rmdir)
         self.limits(term)
         term.keys("Right")
-        shown = lines(term.wait("Is a directory"))
-        self.assertIn(row(NAMES[0], "◂ 3 ▸", on=True), shown)
+        term.wait(lambda screen: "Is a directory" in screen
+                  and row(NAMES[0], "◂ 3 ▸", on=True) in lines(screen))
         self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
 
 

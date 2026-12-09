@@ -67,7 +67,7 @@ def inks(out, text):
         elif part[2]:
             inside, seen = True, []
         elif part[3]:
-            found.extend(seen)
+            found.extend(seen)      # nothing in an update shows until it ends
             inside, seen = False, []
         elif inside:
             seen = [fore]
