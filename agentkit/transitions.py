@@ -1224,7 +1224,7 @@ def going(state, now=None):
     waiting_login -- which resume themselves or are already running, plus an
     error the tick will retry. Errors and waits on a target ref need current admission:
     an old stamp cannot keep a seat working after its retry stopped being allowed,
-    and an exhausted run keeps one working only while the tick can resume it
+    and an exhausted run keeps one working only while the tick, or its job, can resume it
     (`exhausted_wait`): one that waits on nobody is his, not going. Line members
     stay going until the lander ends them.
     """
