@@ -51,13 +51,14 @@ class PkgDetectAndMap(unittest.TestCase):
         self.assertEqual(self.cli(self.make_bin({"apt-get": "#!/bin/sh\n", "dnf": "#!/bin/sh\n"}), "detect").stdout, "apt\n")
         for b in (self.make_bin({"apt-get": ("#!/bin/sh\n", 0o644)}), self.make_bin({})):
             self.assertEqual((self.cli(b, "detect").returncode, self.src(b, "pkg_manager").returncode), (1, 1))
-        # Stale hash, executable FIFO, set +h, and newline in PATH entry.
+        # Stale hash, executable FIFO, set +h, newline in PATH entry, and empty PATH searching cwd.
         early, late = self.make_bin({"apt-get": "#!/bin/sh\n"}), self.make_bin({"apt-get": "#!/bin/sh\n", "dnf": "#!/bin/sh\n"})
         both = f"{early}:{late}"
         self.assertEqual(((r := self.src(both, 'hash apt-get; /bin/rm "$1"; pkg_manager', "acme", str(early / "apt-get"))).returncode, r.stdout), (0, "apt\n"), r.stderr)
         os.mkfifo(early / "apt-get"); (early / "apt-get").chmod(0o755)
         for r in (self.cli(both, "detect"), self.src(late, "set +h; pkg_manager"),
-                  self.cli(self.make_bin({"apt-get": "#!/bin/sh\n"}, sub="acme\npath"), "detect")):
+                  self.cli(self.make_bin({"apt-get": "#!/bin/sh\n"}, sub="acme\npath"), "detect"),
+                  self.cli("", "detect", cwd=late)):
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "apt\n", ""))
 
     def test_map_passthrough_invalid_and_nocasematch(self):

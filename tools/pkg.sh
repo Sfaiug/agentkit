@@ -4,10 +4,9 @@
 
 pkg_manager() (
   set +h
-  [ -n "${PATH:-}" ] || return 1
   local cmd dir p; local -a dirs
   # Split PATH on `:` (not newline) and check each dir via type -P to skip stale hashes/FIFOs.
-  IFS=: read -r -d '' -a dirs < <(printf '%s:\0' "$PATH")
+  IFS=: read -r -d '' -a dirs < <(printf '%s:\0' "${PATH:-}")
   for cmd in apt-get dnf pacman zypper; do
     for dir in "${dirs[@]}"; do
       if p=$(PATH="${dir:-.}" type -P "$cmd" 2>/dev/null) && [ -f "$p" ] && [ -x "$p" ]; then printf '%s\n' "${cmd%-get}"; return 0; fi
