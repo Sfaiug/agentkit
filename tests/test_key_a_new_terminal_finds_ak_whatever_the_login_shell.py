@@ -1,9 +1,7 @@
 """A new terminal finds ak whatever the login shell $SHELL names, and a second install changes no file."""
 
 from pathlib import Path
-import shutil
-import sys
-import unittest
+import shutil, sys, unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
@@ -19,9 +17,8 @@ class LoginShellPath(unittest.TestCase):
         for rel, text in files:
             home.write(rel, text)
         if link:
-            dst = home.path / link[0]
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.symlink_to(home.path / link[1])
+            (home.path / link[0]).parent.mkdir(parents=True, exist_ok=True)
+            (home.path / link[0]).symlink_to(home.path / link[1])
         home.env["SHELL"] = shell
         first = installer.run(home)
         self.assertEqual(first.code, 0, first.out + first.err)
@@ -72,8 +69,11 @@ class LoginShellPath(unittest.TestCase):
             self.assertEqual(found.out, f"{home.path / '.local/bin/ak'}\n", found.err)
             nested = home.run(fish, "-c", '"$FISH" -c \'printf "%s\\n" $PATH\'', env=env)
             self.assertEqual(nested.code, 0, nested.err)
-            entries, wanted = nested.out.splitlines(), [str(home.path / ".local/bin"), str(home.path / ".npm-global/bin")]
-            self.assertEqual((entries[:2], [entries.count(d) for d in wanted]), (wanted, [1, 1]), entries)
+            entries, ak_bin = nested.out.splitlines(), str(home.path / ".local/bin")
+            self.assertEqual((entries[0], entries.count(ak_bin)), (ak_bin, 1), entries)
+        if fish:
+            self.assertEqual((entries[1], entries.count(str(home.path / ".npm-global/bin"))),
+                             (str(home.path / ".npm-global/bin"), 1), entries)
         self.assert_absent(home, *([".zshrc"] if sys.platform.startswith("linux") else []))
         rel = ".config/fish/conf.d/agentkit.fish"
         for symlink in (False, True):
