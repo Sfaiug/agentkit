@@ -50,9 +50,9 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
             home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(orchestrators(wide), [
-            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   time"
+            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait"
             "  usage",
-            f"● {NOVA} high     30        67%         80%           -         -  4.1 h      -"])
+            f"● {NOVA} high     30        67%         80%           -         -  2.2 h  1.9 h      -"])
         self.assertIn("  in the end 80%  answers in -", folded)
         self.assertEqual(as_json.code, 0, as_json.err)
         self.assertEqual([(row["name"], row["outcomes"], row["outcomes_live"])
@@ -63,7 +63,7 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
         with with_lines(20, 20, lambda n: f"Line {n}" if n < 5 else None) as home:
             self.assertEqual(orchestrators(shown(home))[1],
                              f"● {NOVA} high     20       100%           -           -         -"
-                             "  2.8 h      -")
+                             "  1.5 h  1.2 h      -")
 
     def test_the_note_names_in_the_end(self):
         with with_lines(20, 20, lambda n: None) as home:

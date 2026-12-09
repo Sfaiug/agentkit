@@ -25,12 +25,12 @@ from test_key_your_runs_space_marks import MARKED_NOTE_100
 # (name, tasks, of them live, the team), each orchestrated by nova at high and reviewed by crux
 TEAMS = [("max", 30, 20, {}), ("none", 30, 10, {"executor_effort": None}),
          ("gale", 5, 5, {"executor": "gale", "executor_effort": "high"})]
-BOLT = f"Bolt 3 max{' ' * 16}30        67%                50%      1.8  4.1 h      -"
+BOLT = f"Bolt 3 max{' ' * 16}30        67%                50%      1.8  2.2 h  1.9 h      -"
 # bolt's 60 tasks, 30 live, and with gale's 65, 35 live
-BOLTS = {60: ("30 of 60 tasks went live, 5.5 h per task live, 2.0 h of it waiting",
-              "60        50%", "5.5 h", "60        50%     2.3            0%  5.5 h"),
-         65: ("35 of 65 tasks went live, 5.1 h per task live, 1.9 h of it waiting",
-              "65        54%", "5.1 h", "65        54%     2.2            0%  5.1 h")}
+BOLTS = {60: ("30 of 60 tasks went live, 3.0 h of work and 2.5 h of wait per task live",
+              "60        50%", "3.0 h  2.5 h", "60        50%     2.3            0%  3.0 h  2.5 h"),
+         65: ("35 of 65 tasks went live, 2.8 h of work and 2.3 h of wait per task live",
+              "65        54%", "2.8 h  2.3 h", "65        54%     2.2            0%  2.8 h  2.3 h")}
 
 
 def page(team, tasks, builders, note=NOTE_100):
@@ -38,12 +38,12 @@ def page(team, tasks, builders, note=NOTE_100):
     crux marked, `builders` the builders' rows, then `note`."""
     said, nova, hours, crux = BOLTS[tasks]
     return [f"{team}: {said}", "",
-            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   time"
+            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait"
             "  usage",
             f"● {NOVA} high     {nova}           -           -         -  {hours}      -", "",
-            f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   time  usage",
+            f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
             *builders, "",
-            f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   time  usage",
+            f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",
             f"■ Crux 2[ medium{' ' * 12}{crux}      -", "", *note]
 
 

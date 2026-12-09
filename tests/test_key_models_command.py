@@ -18,11 +18,11 @@ from fixtures.akboards import ENV, boards
 
 # On 100 cells the three tables fit as columns
 OWN = ["Your team now has no task yet", "",
-       "ORCHESTRATOR      tasks  went live  in the end  answers in  left out  time  usage",
+       "ORCHESTRATOR      tasks  went live  in the end  answers in  left out  work  wait  usage",
        "● Acme Mid 5 low      0", "",
-       "BUILDER           tasks  went live  passed 1st review  reviews  time  usage",
+       "BUILDER           tasks  went live  passed 1st review  reviews  work  wait  usage",
        "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "",
-       "REVIEWER          tasks  went live  issues  false alarms  time  usage",
+       "REVIEWER          tasks  went live  issues  false alarms  work  wait  usage",
        "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "",
        "tasks: builders with the reviewers you use now, reviewers with the builders, "
        "orchestrators with", "both, at no other effort",
@@ -30,7 +30,8 @@ OWN = ["Your team now has no task yet", "",
        "answers in: half its turns take no longer",
        "left out: what you asked for that a finished job lacked, per check · "
        "reviews and issues: per task",
-       "time and usage: per task that went live, "
+       "work: building and reviewing, wait: the task's own checks and waiting",
+       "work, wait and usage: per task that went live, "
        "usage also as a share of one login's week on its plan"]
 
 

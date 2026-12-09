@@ -212,13 +212,13 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         before = self.opened(("Down", banded(f"○ {NOVA}")), ("Down", banded("■ Bolt 3 max")),
                              size=(40, 50))
         bolt = self.row_of(before, "■ Bolt 3 max")
-        self.assertEqual([plain(row).rstrip() for row in before[bolt:bolt + 4]], AT_40[14:18])
+        self.assertEqual([plain(row).rstrip() for row in before[bolt:bolt + 4]], AT_40[15:19])
         self.term.keys("Space")
         self.blinks_rows(before, range(bolt, bolt + 4), range(40))
         after = self.past(bolt, self.reach_space("□ Bolt 3 max"))
         bolt_after = self.row_of(after, "□ Bolt 3 max")
         self.assertEqual([plain(row).rstrip() for row in after[bolt_after:bolt_after + 4]],
-                         ["□ Bolt 3 max", *AT_40[15:18]])
+                         ["□ Bolt 3 max", *AT_40[16:19]])
         self.assertTrue(any("Marked together:" in plain(row) for row in after))
         self.assertTrue(any("33 of 64 tasks went live," in plain(row) for row in after))
         # on 130 cells layout_width is 120: only columns 1..120 flash, never 121..130

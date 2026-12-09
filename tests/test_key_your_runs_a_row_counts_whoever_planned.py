@@ -33,20 +33,20 @@ TEAMS = [
                           "rounds_used": 0, "reviewer_seconds": 0,
                           "final_state": "blocked", "verdict": None, "changed_lines": None}),
 ]
-# First line sums all 45 (28 live, 123.25 h total, 45 h waiting): Bolt sums all 45, Crux medium
+# First line sums all 45 (28 live, 67 h work, 56.25 h wait): Bolt sums all 45, Crux medium
 # sums the 44 reviewed (the 1 unreviewed at no effort recorded, which has no row), Nova sums its 24
 # and Sage its 21.
 AT_100 = [
-    "Your team now: 28 of 45 tasks went live, 4.4 h per task live, 1.6 h of it waiting", "",
-    f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   time  usage",
-    f"● {NOVA} high     24        75%           -           -         -  3.7 h      -",
-    f"○ {SAGE} high          21        48%           -           -         -  5.7 h      -",
+    "Your team now: 28 of 45 tasks went live, 2.4 h of work and 2.0 h of wait per task live", "",
+    f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait  usage",
+    f"● {NOVA} high     24        75%           -           -         -  2.0 h  1.7 h      -",
+    f"○ {SAGE} high          21        48%           -           -         -  3.1 h  2.6 h      -",
     "",
-    f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   time  usage",
-    f"■ Bolt 3 max{' ' * 16}45        62%                44%      1.9  4.4 h      -",
+    f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
+    f"■ Bolt 3 max{' ' * 16}45        62%                44%      1.9  2.4 h  2.0 h      -",
     "",
-    f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   time  usage",
-    f"■ Crux 2[ medium{' ' * 12}44        64%     1.8            0%  4.3 h      -",
+    f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",
+    f"■ Crux 2[ medium{' ' * 12}44        64%     1.8            0%  2.4 h  2.0 h      -",
     "", *NOTE_100,
 ]
 

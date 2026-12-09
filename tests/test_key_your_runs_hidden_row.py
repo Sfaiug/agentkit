@@ -64,19 +64,19 @@ class YourRunsHiddenRow(unittest.TestCase):
         settled(self.term, AT_100[11:12], AT_100)
         crux = "□" + AT_100[11][1:]
         rested(self.term, [crux], [
-            "Marked together: 23 of 74 tasks went live, 8.8 h per task live, 3.2 h of it waiting",
+            "Marked together: 23 of 74 tasks went live, 4.8 h of work and 4.0 h of wait per task live",
             *AT_100[1:3],
-            f"● {NOVA} high     54        33%           -           -         -   8.2 h      -",
+            f"● {NOVA} high     54        33%           -           -         -  4.5 h  3.8 h      -",
             *AT_100[4:7],
-            f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  8.8 h      -",
+            f"■ Bolt 3 max{' ' * 16}74        31%                22%      2.5  4.8 h  4.0 h      -",
             *AT_100[8:11], crux, AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
         self.term.resize(40, 7)
-        settled(self.term, AT_40[29:30], AT_40[29:30])
-        shown = settled(self.term, AT_40[26:27], AT_40[26:27], "Up")
-        self.space_ignored(shown, AT_40[26:27])
+        settled(self.term, AT_40[31:32], AT_40[31:32])
+        shown = settled(self.term, AT_40[28:29], AT_40[28:29], "Up")
+        self.space_ignored(shown, AT_40[28:29])
 
 
 if __name__ == "__main__":

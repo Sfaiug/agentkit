@@ -79,11 +79,11 @@ class YourRunsSpaceMarks(Opened):
         # no builder marked constrains nothing: nova and crux count gale's 20 tasks beside bolt's
         bolt = "□" + AT_100[7][1:]
         rested(self.term, [bolt], [
-            "Marked together: 33 of 64 tasks went live, 5.3 h per task live, 1.9 h of it waiting",
+            "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
             "", AT_100[2],
-            f"● {NOVA} high     44        64%           -           -         -   4.3 h      -",
+            f"● {NOVA} high     44        64%           -           -         -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt, *AT_100[8:11],
-            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  5.3 h      -",
+            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
@@ -92,11 +92,11 @@ class YourRunsSpaceMarks(Opened):
         # gale's 20 tasks at high, 10 live, join the team's beside bolt's
         gale = "■" + AT_100[8][1:]
         rested(self.term, [gale], [
-            "Marked together: 33 of 64 tasks went live, 5.3 h per task live, 1.9 h of it waiting",
+            "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
             "", AT_100[2],
-            f"● {NOVA} high     44        64%           -           -         -   4.3 h      -",
+            f"● {NOVA} high     44        64%           -           -         -  2.4 h  2.0 h      -",
             *AT_100[4:8], gale, "", AT_100[10],
-            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  5.3 h      -",
+            f"■ Crux 2[ medium{' ' * 12}64        52%     2.2            0%  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_another_orchestrators_row_takes_the_mark(self):
@@ -145,18 +145,19 @@ class ModelsHeldAtNoEffort(Opened):
         # nova, bolt and crux at a blank effort open unmarked, so no role constrains another at
         # opening either, and marking and clearing bolt returns to that opening page
         held_at_no_effort(self.home)
-        # each row all live, passing its one review, in 2.8 h a task: its time 5 cells wide
-        said = {"ORCHESTRATOR": "       100%           -           -         -  2.8 h      -",
-                "BUILDER": "       100%               100%      1.0  2.8 h      -",
-                "REVIEWER": "       100%     0.0             -  2.8 h      -"}
+        # each row all live, passing its one review, in 1.5 h work and 1.2 h wait: 5 cells each
+        said = {"ORCHESTRATOR": "       100%           -           -         -  1.5 h  1.2 h      -",
+                "BUILDER": "       100%               100%      1.0  1.5 h  1.2 h      -",
+                "REVIEWER": "       100%     0.0             -  1.5 h  1.2 h      -"}
 
         def body(team, nova, builders, crux):
             """The page, its first line `team` over `crux`'s tasks, its rows (mark, name, tasks),
             each saying what `said` does after its tasks."""
-            return [f"{team}: {crux[2]} of {crux[2]} tasks went live, 2.8 h per task live, "
-                    "1.0 h of it waiting", "", *[line for heading, rows in (
+            return [f"{team}: {crux[2]} of {crux[2]} tasks went live, 1.5 h of work and 1.2 h "
+                    "of wait per task live", "", *[line for heading, rows in (
                         ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
-                        for line in [f"{heading:<25}{HEADS[heading].replace('  time', '   time')}",
+                        for line in [f"{heading:<25}"
+                                     f"{HEADS[heading].replace('  work  wait', '   work   wait')}",
                                      *(f"{mark} {name:<21}{tasks:>7}{said[heading]}"
                                        for mark, name, tasks in rows), ""]],
                     *MARKED_NOTE_100]
