@@ -229,9 +229,9 @@ echo "installed: $AK (0700) and $BIN/ak -> $REPO/bin/ak"
 # interactive, so `ssh host ak` only sees a line placed above that return -- hence prepend.
 # Keep the platform's own files and add what $SHELL reads, without creating files for other shells.
 path_line="export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$PATH\""
-# fish_add_path is absent in fish 3.1 and skips missing dirs; list ops preserve newlines in $PATH.
+# fish_add_path is absent in fish 3.1 and skips missing dirs; building a local list preserves newlines and updates PATH once.
 IFS= read -r fish_line <<'FISH'
-set -l _ak "$HOME/.local/bin" "$HOME/.npm-global/bin"; for _p in $_ak; while set -l _i (contains -i -- $_p $PATH); set -e PATH[$_i]; end; end; set -gx PATH $_ak $PATH
+set -l _ak "$HOME/.local/bin" "$HOME/.npm-global/bin"; set -l _p $_ak; for _d in $PATH; contains -- "$_d" $_ak; or set -a _p "$_d"; end; set -gx PATH $_p
 FISH
 case "$OS" in Darwin) rcs=(.zshrc .zprofile) ;; *) rcs=(.bashrc .profile) ;; esac
 login_shell=${SHELL:-}; login_shell=${login_shell##*/}
