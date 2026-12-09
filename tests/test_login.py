@@ -1120,10 +1120,14 @@ class Login(unittest.TestCase):
         (fakebin / "claude").write_text(
             f'#!/usr/bin/env bash\necho "$*" >>{ran}\necho sk-ant-oat01-minted\n')
         (fakebin / "claude").chmod(0o755)
+        fakerepo = self.root / "install-repo"
+        (fakerepo / "adapters").mkdir(parents=True)
+        (fakerepo / "adapters" / "claude.sh").write_text('#!/usr/bin/env bash\n[ "$*" = "auth seat" ] && exit 0\nexit 2\n')
+        (fakerepo / "adapters" / "claude.sh").chmod(0o755)
         # the installer's own section, on a script of its own, so the answer it reads comes
         # from stdin the way a terminal gives it and not out of the script it is running
         script = self.root / "install-slice.sh"
-        script.write_text(f'set -euo pipefail\nAK={home}/.agentkit\nROLE=server SANDBOX=0 TTY=1\n'
+        script.write_text(f'set -euo pipefail\nAK={home}/.agentkit\nREPO={fakerepo}\nROLE=server SANDBOX=0 TTY=1\n'
                           'have() { command -v "$1" >/dev/null 2>&1; }\n'
                           'note() { echo "note: $*" >&2; }\n' + function + "\nclaude_worker_token\n")
         env = {**os.environ, "PATH": f"{fakebin}:{os.environ['PATH']}"}
