@@ -121,12 +121,6 @@ class Relay:
             return True
         return False
 
-    def _flush_eof(self):
-        space = BUFFER_LIMIT - len(self.to_child)
-        if self._eof_tail and self.writable and space > 0:
-            self.to_child.extend(self._eof_tail[:space])
-            del self._eof_tail[:space]
-
     def _eof_bytes(self, before):
         """What ends input after `before`: canonical VEOF is EOF only at a line start, and
         after a partial line only hands that line over, so a second follows."""
@@ -162,7 +156,6 @@ class Relay:
         `master=False` leaves the PTY alone, as if its slave were closed.
         """
         moved = self._tick()
-        self._flush_eof()
         reads, writes = [], []
         if master and self.master_open and len(self.to_owner) < BUFFER_LIMIT:
             reads.append(self.master)
@@ -226,7 +219,6 @@ class Relay:
                 else:
                     self._eof_tail.extend(flushed)
                     self._eof_due = True
-                    self._flush_eof()
             moved = True
         # Write new reads in this poll too: leaving a draft only in our queue
         # hides it from terminal unread-input checks until the next poll.
@@ -236,9 +228,11 @@ class Relay:
             while True:
                 # EOF is encoded at each try, in its reader's mode then: a slave reopened
                 # since stdin ended, or since the PTY refused it, may read in another. It
-                # goes in one write with the input before it, so a reader sees both at once.
-                eof = fd == self.master and self._eof_due and not self._eof_tail
-                data = pending + self._eof_bytes(pending) if eof else pending
+                # goes in one write with the input and Esc prefix before it, so a reader sees
+                # all at once, and the prefix stays ours until the PTY takes it.
+                eof = fd == self.master and self._eof_due
+                before = pending + self._eof_tail if eof else pending
+                data = before + self._eof_bytes(before) if eof else before
                 if not data:
                     break
                 try:
@@ -258,13 +252,14 @@ class Relay:
                 if not count:
                     raise OSError(errno.EIO, 'zero-byte terminal write')
                 # Any VEOF taken ended a partial line, whatever VEOF the reader has next.
-                last = None if eof and count > len(pending) else data[count - 1]
+                last = None if eof and count > len(before) else data[count - 1]
+                if eof:
+                    del self._eof_tail[:max(0, count - len(pending))]
                 del pending[:count]
                 if eof and count == len(data):
                     self._eof_due = False    # after part of it, the rest is encoded anew
                 if fd == self.master:
                     self._last_child_byte = last
-                    self._flush_eof()
                 moved = True
         return moved
 
