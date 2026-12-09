@@ -271,8 +271,33 @@ class OwnLineGetsItsEnter(Sandbox):
                                for at in range(0, len(watch.ACCOUNT_LINE), 10)), "opencode")
         self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg),
                          "line")
+        # Shown whole in the capture, exact reads it whole; cropped above its top, it does not.
+        self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg,
+                                             exact=True), "line")
+        beside = self.pane.replace("ctrl+p commands", "ctrl+p commands  /…/code/acme-api", 1)
+        self.assertEqual(watch.composer_holds(
+            SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg, exact=True, pane=beside), "line")
+        self.pane = watch.pane_tail(self.pane)
+        self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg),
+                         "line")
         self.assertEqual(watch.composer_holds(SEAT, self.seat, watch.ACCOUNT_LINE, self.cfg,
                                              exact=True), "other")
+
+    def test_scrolled_claude_and_earlier_rows_above_tail_fields_stay_unchanged(self):
+        claude = (REPO / "tests/fixtures/claude-scrolled-draft-pane.txt").read_text()
+        self.assertIsNone(watch._composer_rows("claude", claude, exact=True))
+        grok = ("  ❯ Earlier transcript\n" + "  Earlier output\n" * 16
+                + (REPO / "tests/fixtures/grok-draft-pane.txt").read_text())
+        self.assertEqual(watch._composer_rows("grokbuild", grok, exact=True), ["hello draft text"])
+        self.compose("Current draft", "opencode")
+        cur = self.pane[self.pane.index("             ┃\n             ┃  Current draft"):]
+        old = "\n".join(cur.replace("Current draft", "Earlier draft").splitlines()[:5])
+        pane = "New session\n" + old + "\n" + "  Earlier output\n" * 8 + cur
+        self.assertEqual(watch._composer_rows("opencode", pane, exact=True), ["Current draft"])
+        tall = (REPO / "tests/fixtures/muse-tall-line-pane.txt").read_text()
+        with patch.object(watch, "_joined", return_value=["first", "second"]):
+            self.assertEqual(watch.composer_holds(
+                SEAT, self.seat, "first", self.cfg, harness="muse", pane=tall), "other")
 
     def test_an_old_opencode_prompt_above_its_empty_composer_is_not_a_draft(self):
         captured = (REPO / "tests/fixtures/opencode-working-pane.txt").read_text()

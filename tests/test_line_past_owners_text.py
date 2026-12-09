@@ -205,7 +205,8 @@ class LinePastOwnersText(EditorSeat):
 
     def test_a_muse_draft_that_may_hold_a_paste_holds_the_line_back(self):
         self.on_muse()
-        tall = (FIXTURES / "muse-tall-line-pane.txt").read_text()   # its top above the rows read
+        # its top above the capture itself
+        tall = watch.pane_tail((FIXTURES / "muse-tall-line-pane.txt").read_text())
 
         def held(composer):
             """The composer holding that, or drawn as the tall draft, takes no key."""

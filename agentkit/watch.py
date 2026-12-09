@@ -4784,7 +4784,7 @@ def composer_draft(harness, pane):
     return None if rows is None else re.sub(r"\s+", "", "".join(rows))
 
 
-def _composer_rows(harness, pane, *, exact=False):
+def _composer_rows(harness, pane, *, exact=False, _whole=True):
     """The rows of text in the composer, [] when empty, None where none is found.
 
     Read on any turn, from its prompt row down to the chrome under it: a wrap or a newline
@@ -4794,7 +4794,25 @@ def _composer_rows(harness, pane, *, exact=False):
     """
     chrome = screen(harness)
     pane = _boxed(pane) if chrome["boxed"] else pane
-    raws, rows = _screen_rows(pane_tail(pane))
+    found, cropped = _read_composer_rows(chrome, pane, exact=exact, full=False)
+    if found is not None or not (exact and _whole and cropped and not chrome["scrolls"]):
+        return found
+    # Exact reads whose field's top sits above `PANE_LINES` fall back to every row of the capture:
+    # a refused prompt a `restores_prompt` harness puts back into its field can grow past
+    # `PANE_LINES`, and cropping there read it as `None` and held the seat on its spent login
+    # although the pane showed all of it.  Measured 8 Dec 2026 on installed ak 12f219020 with a
+    # real 2.4.6 harness in a sealed box, two logins, the first refusing for its free limit, 13
+    # runs: prompts up to 8 rows moved the seat every time (login parked 3.0 to 6.6 s after
+    # refusal, relaunched at 6.6 to 13.2 s); a 13-row prompt shown whole in a 50-row pane never
+    # did (no relaunch, login unparked, later tick unchanged); the field grew to 16 text rows in
+    # 50 rows and 13 in 40.  The owner, 19 Nov 2026: "Obvisouly the account should switch if
+    # another has usage remaining. This should happen as fast as possible."; 7 Dec 2026: "Build
+    # the switch".  A harness that scrolls its box without a mark (`scrolls`) stays on the tail.
+    return _read_composer_rows(chrome, pane, exact=exact, full=True)[0]
+
+
+def _read_composer_rows(chrome, pane, *, exact=False, full=False):
+    raws, rows = _screen_rows(pane if full else pane_tail(pane))
     if chrome["draft"]:
         # A composer no prompt mark finds: its manifest finds the framed block it holds,
         # and finding none reads as empty -- where the composer itself is on the
@@ -4807,14 +4825,22 @@ def _composer_rows(harness, pane, *, exact=False):
         raw_all = pane.splitlines()
         drawn = [strip_sgr(row).rstrip() for row in raw_all]
         top = [at for at, row in enumerate(drawn) if row.strip()][-PANE_LINES:]
-        start = top[0] if top else len(drawn)
+        tail_start = top[0] if top else len(drawn)
+        start = 0 if full else tail_start
         source = "\n".join(drawn[start:])
         found = list(chrome["draft"].finditer(source))
+        if full:
+            tail_at = len("\n".join(drawn[:tail_start])) if tail_start else 0
+            below = chrome["footer"] and re.compile(chrome["footer"].pattern.removesuffix("$"), re.I)
+            found = [match for match in found if match.start() < tail_at < match.end()
+                     and all(not (chrome["composer"] and chrome["composer"].fullmatch(row))
+                             and (FOOTER.fullmatch(row) or below and below.search(row))
+                             for row in (r.strip() for r in source[match.end():].split("\n")[1:]) if row)][-1:]
         if exact and not found:
-            return None
+            return None, True
         if not found and not (chrome["composer"]
                               and any(chrome["composer"].fullmatch(row) for row in rows)):
-            return None
+            return None, False
         bright = "\n".join(row[:len(plain)] for row, plain in zip(
             _bright_drawn(raw_all, chrome["faint"])[start:], drawn[start:]))
         parts = []
@@ -4832,10 +4858,10 @@ def _composer_rows(harness, pane, *, exact=False):
                           or edge and (
                               before and before[-1].startswith(edge)
                               or not before and len(_content_rows(pane)) > PANE_LINES)):
-                return None
+                return None, True
             text = bright[match.start("text"):match.end("text")]
             parts.extend(row[len(edge):].strip() for row in text.splitlines())
-        return _unscrolled(chrome, parts, exact=exact)
+        return _unscrolled(chrome, parts, exact=exact), False
 
     def end(at):
         return next((row for row in range(at + 1, len(rows)) if chrome_line(chrome, rows[row])),
@@ -4863,12 +4889,12 @@ def _composer_rows(harness, pane, *, exact=False):
     # A box opened on its scrolled top rule shows only its last rows: never read whole, nor
     # read empty, however blank those rows.
     scrolled = at is not None and _scrolled_top(chrome, raws[at])
-    if at is None or exact and (stop is None or scrolled
+    if at is None or exact and (stop is None or full and stop < len(rows) - PANE_LINES or scrolled
                                or any(dim_rows(raws, chrome["faint"])[at:stop])
                                or chrome["composer"] and chrome["composer"].fullmatch(rows[at])):
-        return None
+        return None, at is None
     parts = _unscrolled(chrome, _composer_parts(chrome, raws, rows, at, stop), exact=exact)
-    return None if scrolled and not parts else parts
+    return (None if scrolled and not parts else parts), False
 
 
 def _unscrolled(chrome, rows, *, exact=False):
@@ -4925,7 +4951,7 @@ def composer_holds(name, session, line, cfg=None, *, exact=False, harness=None, 
     folded = (chrome["folded"] is not None and chrome["folds_over"] is not None
               and len(line) > chrome["folds_over"])
     # lines drawn joined and owner-receipt checks read a composer whole: owner text can sit above a crop
-    read = held if exact else re.sub(r"\s+", "", "".join(_composer_rows(harness, pane, exact=True) or ()))
+    read = held if exact else re.sub(r"\s+", "", "".join(_composer_rows(harness, pane, exact=True, _whole=False) or ()))
     if not owner and read and _joined(name, read, owner=False) is None:
         return "other"
     if held and (held == whole or not exact and (
