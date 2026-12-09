@@ -5,6 +5,7 @@ what is done already, which its conversation as its harness reads it back leaves
 test_key_a_handover_ends_on_what_its_owner_said.py moves one, its conversation written as Claude
 Code writes one."""
 
+from datetime import datetime, timedelta, timezone
 import itertools
 import json
 import unittest
@@ -12,7 +13,7 @@ import unittest
 from fixtures.akbin import REAL_TMUX
 from fixtures.hookdrive import Hooks, conversation
 import test_key_a_handover_ends_on_what_its_owner_said as owner_said
-from test_key_a_handover_ends_on_what_its_owner_said import FIRST, SECOND, line
+from test_key_a_handover_ends_on_what_its_owner_said import FIRST, SECOND, THIRD, line
 from test_key_seat_switches_in_place import SEAT
 
 LISTED = {"command": "ls templates", "description": "List the templates"}
@@ -78,6 +79,21 @@ class AHandoverHoldsWhatACutTurnWasDoing(unittest.TestCase):
         self.said_on_claude()
         self.moved("Down", "grok", "│ ❯")
         self.assertEqual(self.ends_on(FIRST, SECOND), SAID)
+
+    def test_a_prompt_queued_mid_turn_keeps_the_calls_made_once_it_was_typed(self):
+        self.said_on_claude()
+        typed = datetime.now(timezone.utc) - timedelta(milliseconds=1)   # as its command began
+        self.ran(("Bash", RUN))
+        with conversation(self.home, self.seat).open("a") as kept:   # where the model takes it in
+            kept.write(json.dumps({"type": "attachment", "timestamp": typed.isoformat(
+                timespec="milliseconds").replace("+00:00", "Z"), "attachment": {
+                "type": "queued_command", "prompt": THIRD, "commandMode": "prompt",
+                "origin": {"kind": "human"}}}) + "\n")
+        self.ran(("Edit", EDIT))
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(self.ends_on(FIRST, SECOND, THIRD), f"{SAID}**user:** {THIRD}\n\n"
+                         f"## What its cut turn did\n\nBash\n{json.dumps(RUN)}\n\n"
+                         f"Edit\n{json.dumps(EDIT)}\n\n")
 
 
 if __name__ == "__main__":

@@ -309,14 +309,17 @@ def compacted(record, cwd, conversation):
 
 def calls(record, cwd, conversation):
     """Each tool_use part of the model's lines since the last prompt, as (name, input)."""
-    from . import entries
+    from . import entries, moment
     made = []
     for entry in entries(read_by(record, cwd, conversation)):
+        at = moment(entry.get("timestamp"))
         if prompt(entry) is not None:
-            made = []
-        made += [(part.get("name"), part.get("input")) for part in _parts(entry) or ()
+            # since by time, not place: a prompt queued while a turn runs is written where the
+            # model takes it in, after calls made once it was typed; one of no time ends them all
+            made = [call for call in made if at is not None and call[0] > at]
+        made += [(at or 0, part.get("name"), part.get("input")) for part in _parts(entry) or ()
                  if isinstance(part, dict) and part.get("type") == "tool_use"]
-    return made
+    return [call[1:] for call in made]
 
 
 def user_messages(record, cwd, conversation):
