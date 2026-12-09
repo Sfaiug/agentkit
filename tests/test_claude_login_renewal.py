@@ -67,8 +67,8 @@ class LoginRenewal(unittest.TestCase):
         for d in (self.fake, bin, self.root / ".agentkit" / "secrets"):
             d.mkdir(parents=True)
         for name, text in (("claude", FAKE_CLAUDE), ("curl", FAKE_CURL),
-                           # no Keychain on any host this runs on: the login is the file
-                           ("security", "#!/usr/bin/env bash\nexit 1\n")):
+                           # a Keychain without the login (44, not found): the login is the file
+                           ("security", "#!/usr/bin/env bash\nexit 44\n")):
             (bin / name).write_text(text)
             (bin / name).chmod(0o755)
         for account in ("", "second"):
@@ -200,6 +200,12 @@ class LoginRenewal(unittest.TestCase):
             self.assertEqual([path.exists() for path in (
                 second, secrets / "claude_oauth_token.second", usual,
                 secrets / "claude_oauth_token")], [False, False, True, True])
+
+    def test_logout_leaves_a_keychain_that_will_not_answer_to_claude_code(self):
+        # 36, interaction not allowed, may hide the login: Claude Code's own sign-out runs, and
+        # fails here, as the file it removes was never there
+        (self.root / "bin" / "security").write_text("#!/usr/bin/env bash\nexit 36\n")
+        self.assertEqual(self.ask("second", "logout")[0], 1)
 
     def test_a_failed_renewal_still_says_run_login(self):
         (self.fake / "fail").touch()
