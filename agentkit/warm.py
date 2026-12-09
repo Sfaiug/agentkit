@@ -601,6 +601,9 @@ def _menu(conn, latest, names, own, subs=None):
             # a dry run prints what it would stop, which nobody behind the popup reads
             if (_same_uid(conn) and len(fields) >= 4 and fields[2] and fields[3] == b"0"
                     and _same_env(_environ(fields[4:]), names, own)):
+                # where a cold stop runs (`menu.stop_behind`), a PATH's relative entries with it:
+                # gone, the client goes cold before any go
+                os.chdir(config.REPO)
                 conn.sendall(b"R")
                 conn.settimeout(None)   # its go or its end: one given up on as it said go is lost
                 if _exactly(conn, 1) == b"G":
@@ -830,20 +833,21 @@ def stop_seat(name, dry_run=False):
     if (dry_run or not isinstance(name, str) or not name or "\0" in name or os.environ.get(COLD)
             or (WAIT is not None and WAIT <= 0)):
         return False
+    went = False
     try:
-        environ = owner.unmarked(config.owner_env())   # as `menu.stop_behind` starts its process
-    except (config.Error, OSError):
-        return False      # a manifest unread: left to the cold stop, never met after go
-    try:
+        # as `menu.stop_behind` starts its process, before any connection: a manifest that fails
+        # it is left to the cold stop, never met after go
+        environ = owner.unmarked(config.owner_env())
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             deadline = _ask(conn, b"stop", os.fsencode(name), b"0", environ=environ)
-            if _exactly(conn, 1, deadline) != b"R":
-                return False
-            conn.sendall(b"G")   # the stop is the fork's from here: nothing goes cold after
-            return True
-    # no server, silent, other checkout/env/user, or a name no bytes spell
-    except (OSError, ValueError):
-        return False
+            if _exactly(conn, 1, deadline) == b"R":
+                conn.sendall(b"G")
+                went = True     # the stop is the fork's from here: nothing goes cold after
+    # a manifest of any shape, no server, silent, other checkout/env/user, a name no bytes spell,
+    # or a close failing once the fork has its go
+    except Exception:
+        pass
+    return went
 
 
 if __name__ == "__main__":

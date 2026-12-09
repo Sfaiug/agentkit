@@ -45,6 +45,7 @@ class StopSeat(Sandbox):
                 file.write(json.dumps({"name": name, "dry_run": dry_run,
                                        "refused": refused is orch.leave_notice,
                                        "leads": os.getsid(0) == os.getpid(),
+                                       "cwd": os.getcwd(),
                                        "env": dict(os.environ)}) + "\n")
 
         lock = os.open(Path(self.state) / f"{self.sock.stem}.lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -101,7 +102,7 @@ class StopSeat(Sandbox):
         self.assertTrue(mark.endswith(" seat stop"), mark)
         self.assertNotIn(config.SESSION_ENV, environ)
         self.assertEqual(stop, {"name": "fix-api", "dry_run": False, "refused": True,
-                                "leads": True, "env": environ})
+                                "leads": True, "cwd": str(config.REPO), "env": environ})
 
     def test_what_is_refused_or_never_told_to_go_stops_nothing(self):
         self.serve()
@@ -109,13 +110,15 @@ class StopSeat(Sandbox):
                               ("\ud800", False), (None, False), (b"acme-run", False)):
             with self.subTest(name=name, dry_run=dry_run):
                 self.assertFalse(warm.stop_seat(name, dry_run))
-        adapters = self.root / "adapters"
-        adapters.mkdir()
-        (adapters / "acme.toml").write_text("not = toml =\n")
-        with patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}), \
-                patch.object(socket, "socket") as connected:
-            self.assertFalse(warm.stop_seat("acme-run"))     # a manifest unread
-        connected.assert_not_called()
+        for number, manifest in enumerate(("not = toml =\n", "[launch]\nseat_env = 1\n")):
+            adapters = self.root / f"adapters-{number}"
+            adapters.mkdir()
+            (adapters / "acme.toml").write_text(manifest)
+            with self.subTest(manifest=manifest), \
+                    patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(adapters)}), \
+                    patch.object(socket, "socket") as connected:
+                self.assertFalse(warm.stop_seat("acme-run"))
+                connected.assert_not_called()
         with patch.dict(os.environ, {"CODEX_HOME": str(self.root / "other-codex")}):
             self.assertFalse(warm.stop_seat("acme-run"))
         with patch.object(warm.os, "geteuid", return_value=os.geteuid() + 1):
@@ -168,6 +171,22 @@ class StopSeat(Sandbox):
                 warm._menu(theirs, None, [], [])
             theirs.close()
             self.assertEqual(ours.recv(1), ready)
+
+    def test_go_said_is_true_whatever_the_close(self):
+        class Failing(socket.socket):
+            def close(self):
+                super().close()
+                raise OSError("closing")
+
+        ours, fork = socket.socketpair()
+        self.addCleanup(fork.close)
+        fork.sendall(b"R")
+        conn = Failing(socket.AF_UNIX, socket.SOCK_STREAM, fileno=ours.detach())
+        with patch.object(socket, "socket", return_value=conn), \
+                patch.object(warm, "_ask", return_value=None):
+            self.assertTrue(warm.stop_seat("fix-api"))
+        fork.settimeout(30)
+        self.assertEqual(fork.recv(1), b"G")
 
     def test_no_server_or_a_silent_one_stops_nothing(self):
         self.assertFalse(warm.stop_seat("fix-api"))
