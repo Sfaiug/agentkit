@@ -3343,12 +3343,8 @@ def hook_look(launched, answered_at=None, said="", prompt=False, card=None, reco
     if not here or not pane:
         return None
     name = config.resolve_session(launched)
-    number, session = next(((number, session) for number, session
-                            in enumerate(orch.listing(reconcile=False), 1)
-                            if session["name"] == name), (None, None))
-    if session is None or orch.tmux_out(
-            "display-message", "-p", "-t", pane, "#{socket_path}\t#{session_name}",
-            socket=orch.seat_socket(session)) != (0, f"{here}\t{name}"):
+    number, session = orch.live_seat(name, here, pane)
+    if session is None:
         return None
     if answered_at is not None and card is not None:
         notify.answered(name, answered_at, replies=card)
