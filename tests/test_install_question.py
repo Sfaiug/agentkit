@@ -1,10 +1,11 @@
 """install.sh asks one question, and one provider finishes the install.
 
 On a machine with none of the harnesses installed, a terminal run asks once which
-subscription the person has -- one whose program's adapter is present, or all -- and
-only those programs go in.  With no terminal there is nobody to ask, so nothing is
-installed and each adapter only says whether it is logged in and the command that logs
-it in.  A run on a machine that has one keeps what it has and adds none unasked.
+subscriptions the person has -- those whose program's adapter is present, or all --
+and only those programs go in.  With some harnesses already installed and others
+missing, it asks about the missing ones with [none], keeping the installed ones and
+adding any chosen after them; with every offered program installed, or with no
+terminal, it asks nothing.
 
 Offline: section (3) of the real install.sh, run against fixture adapters and a
 fixture PATH, with the answer on stdin.  The runs that look at the question
@@ -260,17 +261,19 @@ class InstallQuestion(unittest.TestCase):
             self.assertEqual(self.calls(), [])
             self.assertIn(f"'{answer.lower()}' is not one of", proc.stderr)
 
-    def test_installed_harness_skips_the_question(self):
-        # The question is for a machine with none of the harnesses; with one on PATH
-        # a re-run keeps what is installed -- those are checked and logged in -- and
-        # adds none unasked.  Over a pty, so the missing prompt is a real absence
-        # rather than a pipe hiding it.
+    def test_installed_harnesses_ask_about_missing_ones(self):
+        # With some harnesses on PATH, a terminal run asks about the missing ones
+        # with [none]; Enter keeps what is installed -- those are checked and logged
+        # in -- and adds none unasked.
         self.all_adapters()
         self.binary("claude")
         self.binary("grok")
-        rc, out = self.run_harnesses_pty(None)
+        rc, out = self.run_harnesses_pty("\n")
         self.assertEqual(rc, 0, out)
-        self.assertNotIn("Which subscription", out)
+        self.assertIn(
+            "Which other subscriptions do you have (ChatGPT, Muse, Gemini, MiMo, or all)? [none] ",
+            out,
+        )
         self.assertEqual(self.calls(), ["claude install", "claude login",
                                         "grokbuild install", "grokbuild login"])
         # With no terminal it only says how the installed ones are logged in.
@@ -278,6 +281,87 @@ class InstallQuestion(unittest.TestCase):
         proc = self.run_harnesses(tty=0, answer="")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.calls(), ["claude login", "grokbuild login"])
+
+    def test_an_install_with_one_program_in_asks_about_the_others(self):
+        self.all_adapters()
+        self.binary("claude")
+        prompt = ("Which other subscriptions do you have "
+                  "(ChatGPT, Muse, Grok, Gemini, MiMo, or all)? [none] ")
+        question_order = ["claude", "codex", "muse", "grokbuild", "antigravity", "opencode"]
+        cases = (
+            ("\n", ["claude"], None),
+            ("ChatGPT, grok\n", ["claude", "codex", "grokbuild"], None),
+            ("all\n", question_order, None),
+            ("none\n", ["claude"], False),
+            ("\x04", ["claude"], None),
+            ("grok\x04\x04", ["claude"], None),
+            ("claude\n", ["claude"], True),
+            ("ChatGPT, vim\n", ["claude"], True),
+        )
+        for answer, stems, expect_bad in cases:
+            with self.subTest(answer=answer):
+                self.log.unlink(missing_ok=True)
+                rc, out = self.run_harnesses_pty(answer)
+                self.assertEqual(rc, 0, out)
+                self.assertIn(prompt, out)
+                self.assertEqual(
+                    self.calls(),
+                    [f"{s} {v}" for s in stems for v in ("install", "login")],
+                )
+                if expect_bad is False:
+                    self.assertNotIn("is not one of", out)
+                elif expect_bad is True:
+                    self.assertIn("is not one of", out)
+
+    def test_all_installed_skips_the_question(self):
+        self.all_adapters()
+        for bin_name, _ in ADAPTERS:
+            self.binary(bin_name)
+        rc, out = self.run_harnesses_pty(None)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("subscriptions do you have", out)
+        self.assertEqual(
+            self.calls(),
+            [f"{s} {v}" for s in ("claude", "codex", "muse", "grokbuild", "antigravity", "opencode")
+             for v in ("install", "login")],
+        )
+
+    def test_rerun_after_failed_install_offers_the_missing_program(self):
+        # A first run answers `all` where grokbuild's install fails and leaves no `grok`.
+        # The rerun lists Grok in its question so answering `grok` installs and logs it in.
+        chmod_bin = shutil.which("chmod")
+        self.assertIsNotNone(chmod_bin, "no chmod on this box")
+        chmod = shlex.quote(chmod_bin)
+        for bin_name, stem in ADAPTERS:
+            path = self.adapters / f"{stem}.sh"
+            if stem == "grokbuild":
+                install_cmd = 'echo "grokbuild: install failed" >&2; exit 1'
+            else:
+                target = shlex.quote(str(self.bindir / bin_name))
+                install_cmd = f"printf '#!/bin/sh\\nexit 0\\n' >{target} && {chmod} +x {target}"
+            path.write_text(
+                "#!/bin/sh\n"
+                f'echo "{stem} $1" >>"$FAKE_ADAPTER_LOG"\n'
+                "case $1 in\n"
+                f"  install) {install_cmd} ;;\n"
+                f'  login) echo "{stem}: not logged in"; exit 1 ;;\n'
+                "esac\n"
+            )
+            path.chmod(0o755)
+        rc, out = self.run_harnesses_pty("all\n")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse((self.bindir / "grok").exists())
+        self.assertTrue((self.bindir / "claude").exists())
+        self.adapter("grokbuild")
+        self.log.unlink()
+        rc, out = self.run_harnesses_pty("grok\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Which other subscriptions do you have (Grok, or all)? [none] ", out)
+        self.assertEqual(
+            self.calls(),
+            [f"{s} {v}" for s in ("claude", "codex", "muse", "antigravity", "opencode", "grokbuild")
+             for v in ("install", "login")],
+        )
 
     def test_a_file_it_cannot_run_is_no_harness(self):
         # The adapter runs the harness's file, so one of its name that cannot run is none.

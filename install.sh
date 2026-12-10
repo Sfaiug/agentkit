@@ -435,47 +435,54 @@ if [ "$MACHINE" = 1 ]; then
 fi
 
 # --- (3) the harnesses: each adapter installs and logs its own in ------------
-# One provider is enough to finish: on a machine with none of the harnesses installed,
-# a terminal run asks once which subscription the person has, and only the program that runs
-# its models goes in.  With no terminal there is nobody to ask, so nothing is installed and
-# each adapter only says whether it is logged in and the command that logs it in.  A run on a
-# machine that has one keeps what it has: only the harnesses installed are checked and logged
-# in, and none is added unasked.  A subscription is offered where its program's adapter is
+# One provider is enough to finish: a terminal run asks which missing subscriptions the person
+# has, and only the programs that run their models go in.  With none installed the default is
+# [all]; with some already in it asks about the missing ones with [none] so a user who already
+# had one program (or is retrying a failed install) can add others without adding any unasked,
+# and a machine with every offered program asks nothing.  Installed harnesses are checked and
+# signed in first, then any added ones in the question's order.  With no terminal there is
+# nobody to ask, so nothing is installed and each adapter only says whether it is logged in
+# and the command that logs it in.  A subscription is offered where its program's adapter is
 # present, under the name every screen gives it (config.NAMES, which
-# tests/test_install_question.py holds these to), and is answered by that
-# name in any case or by its program's: grokbuild's binary is grok and antigravity's is agy.
-# One answer may name several, parted by commas: a person may have more than one subscription,
-# and a rerun asks nothing once one program is in.
+# tests/test_install_question.py holds these to), and is answered by that name in any case, by
+# its program's (grokbuild's binary is grok and antigravity's is agy), or by several parted by
+# commas.
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
-  offered="" names="" installed=""
+  installed="" offered="" names=""
   # a subscription, the program that runs its models, and that program's adapter
   for each in Claude:claude:claude ChatGPT:codex:codex Muse:muse:muse Grok:grok:grokbuild \
               Gemini:agy:antigravity MiMo:opencode:opencode; do
     IFS=: read -r name bin h <<<"$each"
     [ -f "$REPO/adapters/$h.sh" ] || continue
-    offered="$offered${offered:+ }$each" names="$names${names:+, }$name"
-    if program "$bin"; then installed="$installed${installed:+ }$each"; fi
+    if program "$bin"; then installed="$installed${installed:+ }$each"
+    else offered="$offered${offered:+ }$each" names="$names${names:+, }$name"; fi
   done
   chosen=${installed:-$offered}
-  if [ "$TTY" = 1 ] && [ -z "$installed" ] && [ -n "$offered" ]; then
-    # Ending input (Ctrl-D) chooses nothing, even after a name typed, where Enter takes [all]:
-    # an empty answer keeps the choice as it is, here emptied.  The newline ends the prompt's
-    # line, which EOF leaves open; both go to stdout, the terminal TTY vouches for, since a
-    # stderr that has gone away would end the install with SIGPIPE.
-    read -r -p "Which subscriptions do you have ($names, or all)? [all] " answer ||
+  if [ "$TTY" = 1 ] && [ -n "$offered" ]; then
+    if [ -n "$installed" ]; then
+      prompt="Which other subscriptions do you have ($names, or all)? [none] " added=""
+    else
+      prompt="Which subscriptions do you have ($names, or all)? [all] " added=$offered
+    fi
+    # Ending input (Ctrl-D) chooses nothing, even after a name typed, where Enter takes the
+    # default: an empty answer keeps `added` as it is, here emptied.  The newline ends the
+    # prompt's line, which EOF leaves open; both go to stdout, the terminal TTY vouches for,
+    # since a stderr that has gone away would end the install with SIGPIPE.
+    read -r -p "$prompt" answer ||
       { echo; note "no answer; installing nothing -- run $INSTALL_RERUN again to choose" 2>&1
-        answer="" chosen=""; }
+        answer="" added=""; }
     # `read` trims the answer, and case folds as ASCII: a Turkish locale folds I to no i.  A
-    # subscription's name is matched as typed; a program's, and `all`, with every ASCII space
-    # removed, as they always were.
+    # subscription's name is matched as typed; a program's, `all` and `none`, with every ASCII
+    # space removed, as they always were.
     answer=$(printf '%s' "$answer" | LC_ALL=C tr '[:upper:]' '[:lower:]')
     program=$(printf '%s' "$answer" | LC_ALL=C tr -d '[:space:]')
-    case "$program" in
-      ""|all) ;;
-      *) wanted="" bad="" chosen=""
+    case "${installed:+other:}$program" in
+      ""|other:|other:none) ;;
+      all|other:all) added=$offered ;;
+      *) wanted="" bad="" added=""
          IFS=, read -ra parts <<<"$answer"
          # Each part is read as a whole answer is: trimmed, then matched.  Only an empty answer
-         # takes [all]; a blank part names nothing, and read adds none after a closing comma.
+         # takes the default; a blank part names nothing, and read adds none after a closing comma.
          for part in "${parts[@]}"; do
            read -r part <<<"$part"; one=$(printf '%s' "$part" | LC_ALL=C tr -d '[:space:]') found=""
            for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
@@ -485,11 +492,12 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
            [ -n "$found" ] || bad=${bad:-"'$part'"}
          done
          for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
-           case "$wanted " in *" $each "*) chosen="$chosen${chosen:+ }$each" ;; esac    # once, in order
+           case "$wanted " in *" $each "*) added="$added${added:+ }$each" ;; esac    # once, in order
          done
-         [ -z "$bad" ] || { chosen=""
+         [ -z "$bad" ] || { added=""
            note "$bad is not one of: $names, or all; installing nothing -- run $INSTALL_RERUN again to choose"; } ;;
     esac
+    chosen="$installed${added:+${installed:+ }$added}"
   fi
   for each in $chosen; do
     IFS=: read -r _ bin h <<<"$each"
