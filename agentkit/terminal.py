@@ -951,7 +951,7 @@ _KEYED = b""       # what a keyboard sent past the key it was read for, or while
 _PRESSED = False   # the left button went down and has not been read coming up
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
 _RESIZES = 0       # ... how many were read so far: one between two draws is told (`put_back`)
-_STALE = False     # one was read, or the terminal taken, since the last draw (`as_drawn`)
+_STALE = False     # one read, the terminal taken or a draw held back since the last (`as_drawn`)
 _POINTER = None    # where the pointer is, a `point` or a click; None until it moves, after a key
 _AWAY = False      # ... on no row of a screen that has rows: the keys' highlight not drawn
 _KEEP = False      # the screen up keeps a row lit when the pointer leaves its rows (`keep_lit`)
@@ -1030,8 +1030,10 @@ def asked_again():
 
 def as_drawn():
     """Whether the terminal still shows the last draw (`written`): no resize or return from ^Z
-    read since (`read_key`, `resized`), even one back to the size it was, and not taken since
-    (`Keyboard.take`), onto a blank screen.  A wake still unread in the pipe is `resized`'s."""
+    read since (`read_key`, `resized`), even one back to the size it was, not taken since
+    (`Keyboard.take`), onto a blank screen, and no draw held back since (`show`), whose lines
+    `on_screen` reads though they were never written.  A wake still unread in the pipe is
+    `resized`'s."""
     return not _STALE
 
 
@@ -2077,8 +2079,10 @@ def written(lines, frame="", rising=False, screen=None):
 def show(lines, spots, drawn=None, screen=None):
     """`lines` of `screen` written (`written`), the cell under the pointer lit (`lit`), with
     `drawn()`, a clock's frame over them and whether they come up in it (`motion.Clock.drawn`)."""
+    global _STALE
     held, lines = _HELD, lit(lines, spots)
     if _HELD is not held:   # its row's highlight is stale: drawn again once the move is answered
+        _STALE = True
         return
     written(lines, *(drawn() if drawn else ()), screen=screen)
 

@@ -6161,14 +6161,15 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
         return True
 
 
-def _resume_on(cfg, name, log, account, continuing, still=None):
-    """Resume that seat's conversation on `account`, told what the move cut (`cut_off`), as its
-    first prompt where its harness takes one (`orch.takes_line`), else typed after."""
+def _resume_on(cfg, name, log, account, continuing, still=None, model=None):
+    """Resume that seat's conversation on `account` (and `model`, where moving to one it
+    continues with), told what the move cut (`cut_off`), as its first prompt where its harness
+    takes one (`orch.takes_line`), else typed after."""
     at, line = time.time(), cut_off(cfg, name, bool(continuing))[1]
     harness = seat_model(cfg, name)[0]
     takes = orch.takes_line(harness)
-    resumed = orch.resume(cfg, name, log=log, hand_over=False, account=account, still=still,
-                          line=line if takes else None)
+    resumed = orch.resume(cfg, name, log=log, hand_over=False, account=account, model=model,
+                          still=still, line=line if takes else None)
     if line and resumed == "resumed":
         relaunched(name, harness, line, at, account=True, launched=takes)
 
@@ -6261,8 +6262,9 @@ def _resend_refused_prompt(session, name, harness, cfg, log):
 
 
 def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=None):
-    """Keep a seat on its model's usable subscriptions, preserving its live conversation, on the
-    run `records` its caller read, else its own read.
+    """Keep a seat on its model's usable subscriptions, else on those of a model of its provider
+    and harness it continues with, preserving its live conversation, on the run `records` its
+    caller read, else its own read.
 
     A seat's home is the account it opened on (the usual login for a record that names
     none), and an idle one comes home once it has room again. Without a proven conversation
@@ -6522,6 +6524,42 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                    key=lambda a: (not window(a), a != current))
     target = next((a for a in order if a == current
                    or orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
+    moving = None   # the model it reopens on instead of its own
+    parks = refusal and not waiting and not spent(current)
+    # Expired deadlines and bare 429s stay local without parking (`if parks:` below).
+    books = parks and not (until is not None and until <= now
+                           or until is None and outcome == LIMITED)
+    if target is None and owned and (not parks or books):
+        # No login takes its model: it reopens on the first it continues with (`continue_marks`),
+        # of its provider and harness, that a login has room for, on the first such login in that
+        # model's order whose seat login passes -- unless `continue_with` would move it in place
+        # on the login it is on, restarting nothing.  Where this pass is about to park `current`,
+        # judge `current` on the reading `mark_exhausted` will write (`usage.with_refusal`), so a
+        # refusal that parks every model on `current` never reopens there nor stops a move to a
+        # spare login.  The owner, 1 Dec 2026, of the model marks of every role: "I want the following
+        # main models, but if out of usage, then continue with the following model/s"; 19 Nov
+        # 2026: "Obvisouly the account should switch if another has usage remaining. This should
+        # happen as fast as possible."
+        def ours(mark):
+            try:
+                entry = config.model(cfg, mark)
+            except config.Error:
+                return False    # an entry offered that names no model to run
+            return (mark != model and mark in config.offered(cfg)
+                    and (entry["provider"], entry["harness"]) == (provider, harness))
+
+        planned = ({**readings, current: usage.with_refusal(
+            cfg, provider, readings.get(current, {}), until=until, model=model, words=line,
+            now=now)} if books else readings)
+        marks = [mark for mark, _ in continue_marks(record, True) if ours(mark)]
+        if not any(_continue_in_place(cfg, name, model, provider, current,
+                                      planned.get(current, {}), mark) for mark in marks):
+            target, moving = next((
+                (a, mark) for mark in marks
+                for a in orch.account_order(cfg, mark, planned, home)
+                if not spent_on(cfg, mark, provider, planned.get(a, {}))
+                and orch.harness_plugin(harness).seat_auth(a, provider)[0] is True),
+                (None, None))
 
     def said(text):
         # The words and whose they are: a harness may keep redrawing a box's shading, while a
@@ -6564,12 +6602,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if own_turn and target is not None:
             # Ending a wait types nothing: a pane redrawn meanwhile, as a working harness's
             # spinner is every second, never keeps it, but a refusal of that turn since does.
-            if target == current and failure(pane_text(current_seat))[1] not in (SPENT, LIMITED):
+            if (target == current and not moving
+                    and failure(pane_text(current_seat))[1] not in (SPENT, LIMITED)):
                 seat_write(name, usage_wait=None, usage_refusal=observed or None)
             return True       # a move to another account waits for that turn's end
         if said(pane_text(current_seat)) != said(pane):
             return "redrawn"  # nor typing
-        parks = refusal and not waiting and not spent(current)
         if parks:
             # The host may have slept through the deadline. Never replace that old
             # refusal with a new shared-cache park; retry it once in the existing pane.
@@ -6614,11 +6652,11 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         restored = None
         if (target is not None and (owned or continuing)
                 and (draft := composer_draft(harness, pane)) != ""
-                and not (restores_prompt(harness) and target != current and owned and refusal
-                         and (until is None or until > now)
+                and not (restores_prompt(harness) and (target != current or moving) and owned
+                         and refusal and (until is None or until > now)
                          and (restored := _holds_refused_prompt(current_seat, name, harness, cfg,
                                                                 pane=pane, end=True)))):
-            if (waiting and target == current and continuing and draft
+            if (waiting and target == current and not moving and continuing and draft
                     and restores_prompt(harness)
                     and _resend_refused_prompt(current_seat, name, harness, cfg, log)):
                 if refusal:
@@ -6644,7 +6682,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                     log(f"{name}: usage is back; waiting for an empty input field before resuming")
                 if waiting != deferred:
                     seat_write(name, usage_wait=deferred)
-            return True
+                return True
+            if not moving:
+                return True
+            # No login takes the seat's own model: fall through to book the refusal and record
+            # its wait, holding the fallback until the field is empty.
+            target = moving = None
         marked = None
         if parks:
             marked = usage.mark_exhausted(cfg, provider, until=until,
@@ -6670,7 +6713,7 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                                        harness, pane_text(target_seat))) == ""))
                         kept = not ok
                         return ok
-                    _resume_on(cfg, name, log, target, continuing, still)
+                    _resume_on(cfg, name, log, target, continuing, still, moving)
                 elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
@@ -6876,6 +6919,23 @@ def usage_waits(cfg, state, log):
             _announce_health(session, cfg, state, records, look=look)
 
 
+def _continue_in_place(cfg, name, left, provider, account, reading, mark):
+    """Whether `continue_with` moves seat `name` (on `left` of `provider`, whose login `account`
+    reads `reading`) to `mark` in place: `account` still listed (`config.lists`), `mark` offered,
+    of that provider, not `left`, with room on `reading`, and with lines `orch.switch_in_place`
+    can type (`orch.switch_lines`, which also refuses another harness or a default or unswitchable
+    model)."""
+    if not config.lists(cfg, provider, account):
+        return False
+    try:
+        return (mark != left and mark in config.offered(cfg)
+                and config.model(cfg, mark)["provider"] == provider
+                and not spent_on(cfg, mark, provider, reading)
+                and bool(orch.switch_lines(cfg, name, mark)))
+    except config.Error:
+        return False    # an entry offered that names no model to run
+
+
 def continue_with(cfg, name, waiting, log):
     """Move that seat in place (`orch.switch_in_place`), `waiting` out of usage, to the first
     orchestrator its record continues with, off one of those to the model a move off left
@@ -6916,15 +6976,8 @@ def continue_with(cfg, name, waiting, log):
     if not (waiting or reading.get("meters")):
         return False    # a move back gives up a model that runs: only on a reading of its main
 
-    def runs(conf, mark):     # one to move to, on the config `conf`
-        try:
-            return (mark != left and mark in config.offered(conf)
-                    and config.model(conf, mark)["provider"] == provider
-                    and not spent_on(conf, mark, provider, reading))
-        except config.Error:
-            return False    # an entry offered that names no model to run
-
-    for mark, home in (each for each in marks if runs(cfg, each[0])):
+    for mark, home in (each for each in marks
+                       if _continue_in_place(cfg, name, left, provider, account, reading, each[0])):
         chosen = {"orchestrator": mark, "auto_moved_at": None,
                   **({"back_to": back_to or left} if waiting else {})}
 
@@ -6940,7 +6993,7 @@ def continue_with(cfg, name, waiting, log):
                     or (held.get("orchestrator"), held.get("back_to"), held.get("account"))
                     != (left, back_to, record.get("account"))
                     or (mark, home) not in continue_marks(held, waiting)
-                    or not runs(saved, mark)
+                    or not _continue_in_place(saved, name, left, provider, account, reading, mark)
                     or any(config.model(saved, each)[key] != config.model(cfg, each)[key]
                            for each in (left, mark) for key in ("harness", "model", "provider"))):
                 return f"its wait, its seat, its record or {mark} changed meanwhile"

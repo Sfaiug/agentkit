@@ -280,6 +280,50 @@ def _hub_wait():
     return None if warm.WAIT is None else min(warm.WAIT, HUB_WAIT)
 
 
+class _HubWake:
+    """The warm server's word of each new read (`warm.subscribe`) for the main screen's wait: `fd`,
+    its non-blocking socket, or None where no server answered, select refused it, or it ended."""
+    fd = None
+
+    def __enter__(self):
+        self.connect()
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def connect(self):
+        """Subscribed, where not yet, within HUB_WAIT (`_hub_wait`): whether it is."""
+        if self.fd is None and (sub := warm.subscribe(CODE, wait=_hub_wait())) is not None:
+            self.fd = sub
+            try:
+                select.select([sub], [], [], 0)
+            except (OSError, ValueError):    # past FD_SETSIZE, or gone: no wait could select on it
+                self.close()
+        return self.fd is not None
+
+    def drain(self):
+        """Every word sent taken: whether one came.  An end or error closes it, never spun on."""
+        woke = False
+        while self.fd is not None:
+            try:
+                got = self.fd.recv(4096)
+            except BlockingIOError:
+                break
+            except OSError:
+                got = b""
+            if not got:
+                self.close()
+            woke = woke or bool(got)
+        return woke
+
+    def close(self):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            with suppress(OSError):
+                fd.close()
+
+
 def _recorded_extra(state):
     """(name, inode, mtime) of every seat's session, plan and notify file in `state`, in name
     order: what `Live.recorded` keeps while `state` is unchanged (`parsed`), as each is written
@@ -338,7 +382,12 @@ class Live:
         self.asked, self.looking = threading.Event(), False   # a read asked for, and a look
         self.last = None                 # where each read leaves the seats and their groups
         self.fresh_at = 0.0              # on time.monotonic: no warm read begun by then is
-                                         # drawn over `last` (`back`)
+                                         # drawn over `last` (`back`, `apply_hub`), nor its own
+        self._drawn_cfg = cfg            # the config `last`'s own read was made on (`read`)
+        self.hub = _HubWake()            # the warm server's word of its reads (`connect_hub`)
+        self._tried_hub = False          # subscribed, or tried, since the menu was last back
+        self._cold = False               # a popup fallen back from the server (`watch`)
+        self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
         self.said = []                   # warnings no notice has shown yet (`loop`, `tidy`)
@@ -361,6 +410,7 @@ class Live:
         self.done.set()
         self.asked.set()                 # the watcher out of its waits, to see it is done
         self.watching.set()
+        self.hub.close()
         with self.lock:
             for fd in (self.reader, self.writer):
                 if fd is not None:
@@ -472,14 +522,17 @@ class Live:
         # timed as the wait is (`stuck`), from the ask it answers or its round's start if that
         # came first: its records' stats and all
         began = min(stamp for stamp in (self.owed, began, CLOCK()) if stamp is not None)
-        found, records, groups = rows(self.cfg, self.kept)
+        read_started, cfg = time.monotonic(), self.cfg
+        found, records, groups = rows(cfg, self.kept)
         with self.reading:
             if self.leaves != leaves:
                 return
             self.read_from = found, records
             self.meet(look)
-            self.last[:] = found, groups
-            self.fresh_at = max(self.fresh_at, time.monotonic())   # once all `rows` saw was there
+            # begun before a warm read drawn since, it is not drawn over it but on a reloaded config
+            if read_started >= self.fresh_at or cfg is not self._drawn_cfg:
+                self.last[:], self._drawn_cfg, self._primed_hub = (found, groups), cfg, False
+                self.fresh_at = max(self.fresh_at, read_started)
             now = CLOCK()
             self.slowest = max(now - began, self.slowest * 0.5 ** ((now - self.landed) / SLOW_HALF))
             self.landed, self.owed = now, None
@@ -545,13 +598,16 @@ class Live:
         only when a seat is listed that it has not met (`read`), once, and writes nothing else,
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
-        self.last, primed = last, warm.primed() or warm.handed(CODE) or warm.latest(CODE)
+        self._cold = bool(os.environ.get(warm.COLD))     # before `latest` takes it
+        self.last, primed = last, warm.primed()
+        handed = not primed and warm.handed(CODE)
+        primed = primed or handed or warm.latest(CODE)
         if primed:
             # a read in hand, read again at the watcher's first look: a read beside the first
             # frame would hold it back, the two on one interpreter.  Made by now, when is not
-            # known: no warm read begun before is drawn over it
+            # known: no warm read begun before is drawn over it but the server's own (`connect_hub`)
             last[:], self.seen, self.looking = primed, None, True
-            self.fresh_at = time.monotonic()
+            self.fresh_at, self._primed_hub = time.monotonic(), not handed
             switches_handed(primed[1])
         else:
             began, now = CLOCK(), self.recorded()
@@ -571,6 +627,7 @@ class Live:
         with self.reading:
             self.leaves += 1
             self.watching.clear()
+        self.hub.close()
 
     def back(self):
         """The owner is back: the menu draws at once what the last read left, or the warm server's
@@ -581,11 +638,44 @@ class Live:
             fresh, read_at = got
             with self.reading:
                 if read_at > self.fresh_at:     # never an older read over a newer one
-                    self.last[:], self.fresh_at = fresh, read_at
+                    self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
                     switches_handed(fresh[1])
         self.watching.set()
+        self._tried_hub = False
         self.owed = None                 # none was owed while away: its wait starts here
         self.ask(look=True)
+
+    def connect_hub(self):
+        """Subscribed to the warm server's reads, tried once each time back but in a popup gone
+        cold, and the read it made before this one heard drawn at once: its words are of later."""
+        if self._cold or self._tried_hub or self.done.is_set():
+            return
+        self._tried_hub = True
+        if self.hub.connect() and self.apply_hub(catch_up=True):
+            self._wake()
+
+    def wake_fds(self):
+        """What the main screen's wait wakes on: the probe pipe, and the hub where subscribed."""
+        return self.reader if self.hub.fd is None else (self.reader, self.hub.fd)
+
+    def drain_hub(self):
+        """Whether the warm server said it read again since the last wait (`_HubWake.drain`)."""
+        return self.hub.drain()
+
+    def apply_hub(self, catch_up=False):
+        """The warm server's last read drawn, while the owner is here, where it began after the
+        read drawn or, `catch_up`, that is the server's own, its stamp unknown: whether it was."""
+        got = warm.latest_stamped(CODE, wait=_hub_wait())
+        if got is None:
+            return False
+        fresh, read_at = got
+        with self.reading:
+            if not (self.watching.is_set() and self.last is not None
+                    and (read_at > self.fresh_at or catch_up and self._primed_hub)):
+                return False             # never an older read over a newer one
+            self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
+            switches_handed(fresh[1])
+        return True
 
     def recorded(self):
         """usage.json, the runs' and tmux's moved marks, watch.json, the background a menu kept
@@ -849,6 +939,15 @@ def fade_out(clock, rows):
     finally:
         if terminal.taken():
             terminal.drop_keys()
+
+
+def fade_placed(clock, placed, what):
+    """Fade the screen rows the last draw placed `what` on (`fade_out`) while that draw, `clock`'s,
+    is up at the terminal's size: whether it was."""
+    if not clock.up or clock.size != (terminal.width(), terminal.height()):
+        return False
+    fade_out(clock, sorted(at for at, (row, *_) in placed.items() if row == what))
+    return True
 
 
 def blink(cells):
@@ -5718,9 +5817,10 @@ def config_page(name, page, move=True, ask=None):
     after the row a press flipped it on, or the arrow one stepped a value through, or the row
     whose act's word Enter did, saying and drawing nothing, blinks (blink); one gone back to
     from a list or a field is drawn as it is, blinking the field's row once drawn again where it
-    returned `New`; a row arriving alone comes up where it lands, by itself (`alone`,
-    `motion.fading`), any other row change landing at once.  A page whose rows are all gone closes,
-    returning what was last said under them.
+    returned `New`; a row gone alone fades out where it stood (`fade_placed`) and one arriving
+    alone comes up where it lands, by itself (`alone`, `motion.fading`), any other row change
+    landing at once.  A page whose rows are all gone closes, returning what was last said under
+    them.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
     flipping it; a step, ("step", near, take), ← and → calling `take(near(-1))` and
@@ -5748,7 +5848,7 @@ def config_page(name, page, move=True, ask=None):
     `card()` read again reads as the card answered, else asks it again as it reads now."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
     flash = None                      # row identity (`who`) whose field just saved a new value
-    rows, listed = [], []              # the page and open list's choices, as last asked
+    rows, listed, placed = [], [], {}  # the page and open list's choices, and the last draw's spots
     sized = None                       # the key line the page's room is sized by (matrix_key)
     clock = motion.Clock(page=True)   # it comes up as `c` does, and its marks move as `c`'s
 
@@ -5783,6 +5883,10 @@ def config_page(name, page, move=True, ask=None):
         keys = [label[1] if isinstance(label, tuple) else label for label, *_ in rows]
         return [(key, keys[:number].count(key)) for number, key in enumerate(keys)]
 
+    def seen(rows):                   # each row as drawn, minus its act: a changed survivor lands
+        return [(identity, shown(label), value, *rest)
+                for identity, (label, value, _, *rest) in zip(who(rows), rows)]
+
     def around(card, keys):           # the card's lines over the page, then its note
         rows, note = page()
         body, places = page_body([(("row", number), shown(label), value)
@@ -5792,7 +5896,7 @@ def config_page(name, page, move=True, ask=None):
             room = min(line for line, (row, _) in places.items() if row == places[fit][0])
         return framed(clock, title, [*card, *body[:room], *under], 0, card, keys)
     while True:
-        prev = who(rows)
+        prev, was_seen = who(rows), seen(rows)
         was = prev[here[1]] if rows else None
         rows, note = page()
         if not rows:                  # every row gone, as a stand-in's page's may go
@@ -5805,8 +5909,10 @@ def config_page(name, page, move=True, ask=None):
         if not opened:                # a pick removed the last row: the highlight on the new last
             here = ("row", next((number for number, row in enumerate(now) if row == was),
                                  min(here[1], len(rows) - 1)))
-        if prev and now != prev:      # a row arriving alone comes up by itself; any other change
-            clock.forget()            # lands at once, what was still moving at rest
+        if prev and now != prev:      # a row gone alone fades out, one arriving alone comes up;
+            if gone := alone(seen(rows), was_seen):
+                fade_placed(clock, placed, ("row", was_seen.index(gone)))
+            clock.forget()            # any other change lands at once, what moved at rest
             if came := alone(prev, now):
                 clock.touch(("came", came))
         drawn = [(("row", number), shown(label),
@@ -5852,9 +5958,11 @@ def config_page(name, page, move=True, ask=None):
         below = note_lines("\n".join(filter(None, (said, note))))
         flashing, flash = (here if flash is not None and not opened and now[here[1]] == flash
                            else None), None
+        if opened:                    # a list is over the page: never fade rows under it
+            placed.clear()
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below, room_keys=sized,
-                                        flash=flashing)
+                                        flash=flashing, placed=None if opened else placed)
         # a row arriving off the page is not kept to come up late on a later draw (a resize)
         if clock.up is not None:
             clock.touched = {key: since for key, since in clock.touched.items()
@@ -5871,6 +5979,7 @@ def config_page(name, page, move=True, ask=None):
             here, opened = ("row", opened[0]), None
         elif act == "enter" and not enter and ask and ask[0]():     # the page's own question
             card = ask[1]()           # what changed while it was up is never answered unread
+            placed.clear()            # the card is over the page: never fade rows under it
             while asking(clock, around)(*card):
                 card, was = ask[1](), card
                 if card == was:
@@ -7407,10 +7516,7 @@ def show_features(checkout, dry_run=False):
             elif drawn is not None and [state[0] for state in states] != [
                     state[0] for state in drawn]:
                 gone = alone(states, drawn)
-                if (gone and not setting and clock.up
-                        and clock.size == (terminal.width(), terminal.height())):
-                    fade_out(clock, sorted(at for at, (what, *_) in placed.items()
-                                           if what == ("feature", gone[0])))
+                if gone and not setting and fade_placed(clock, placed, ("feature", gone[0])):
                     began = fetched()
                 # drawn as it now is: what was still moving, page and highlight, at rest, but for
                 # one feature arriving alone, which comes up where it lands
@@ -7873,18 +7979,23 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 update_first(live, updates=updates)    # detached, after the first frame
                 start_update, updated = False, None    # None until it says how it went
             live.probe()                  # after the draw, never before it: the cache is enough
+            live.connect_hub()            # so is the warm server's last read, till it is heard
             if tidy is not None:
                 live.tidy(tidy)           # maintenance too: the first draw is as recorded
                 tidy = None
             if ahead is not None:
                 (key, shown), ahead = ahead, None
             else:
-                key, shown = moving(clock, live.reader, timeout=0 if updates and newborn is None
-                                    else TICK), drawn
+                key, shown = moving(clock, live.wake_fds(),
+                                    timeout=0 if updates and newborn is None else TICK), drawn
             framed = key is None
             if key is None:
                 # the wait ended on the clock, which looks again, or on news already written down
-                look = not live.drain()
+                news = live.drain()
+                if live.drain_hub():
+                    live.apply_hub()
+                    news = True
+                look = not news
                 continue
             look = True
             if newborn is not None and isinstance(key, terminal.Key):
