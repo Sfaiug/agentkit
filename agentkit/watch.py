@@ -96,6 +96,9 @@ KEY_GAP = 0.5           # text and Enter go separately: a return in the same rea
                         # 0.153.4 and Muse 1.2.1, 0.10 s still lost it and 0.15 s did not
 SENT_WAIT = 5.0         # how long a typed line gets to show whole in its composer, and to leave it
 SENT_POLL = 0.5         # ... polling the pane this often for its absence
+UNSEEN_FOR = 300        # a ceiling: an owed line given no Enter of its teller's and no yes, its
+                        # composer read empty this long after it went in, is typed again; a
+                        # harness drawing a line it read later than this has it twice
 DISMISS_WAIT = 5.0      # how long a screen a rule's `answer` went to has to leave (`dismiss`): past
                         # it, the screen stands
 MOVE_STANDS = 3 * SENT_WAIT     # a move's lines unchanged this long are the tick's: a harness
@@ -4152,12 +4155,13 @@ def wake_line(over):
     return f"{' '.join(str(over).split())}; your wait is over. Decide the next step."
 
 
-def wait_clock():
-    """The time a wait's date is read against.  An answer key names its clock in `AK_WAIT_CLOCK`,
-    a file of Unix seconds read anew each time, so it reaches whatever program the key runs and
-    moves between commands; unset, the real clock."""
-    clock = os.environ.get("AK_WAIT_CLOCK")
-    return float(Path(clock).read_text()) if clock else time.time()
+def clock(variable):
+    """Unix seconds now, as a wait's date (`AK_WAIT_CLOCK`) or an owed line's typing
+    (`AK_OWED_CLOCK`) is read against.  An answer key names its clock in `variable`, a file of
+    Unix seconds read anew each time, so it reaches whatever program the key runs and moves
+    between commands; unset, the real clock."""
+    path = os.environ.get(variable)
+    return float(Path(path).read_text()) if path else time.time()
 
 
 def wait_fact(wait):
@@ -4171,7 +4175,7 @@ def wait_fact(wait):
     on = wait.get("on")
     if wait.get("kind") == "until":
         # a record no date is read from ends at once: no seat stands on it for good
-        if wait_clock() < (due(wait.get("until")) or 0):
+        if clock("AK_WAIT_CLOCK") < (due(wait.get("until")) or 0):
             return False, "", None
         return True, date_came(on, wait.get("until")), None
     if wait.get("kind") == "job":
@@ -4699,7 +4703,8 @@ def kept_asked_first(session, harness=None, held=True):
 
 
 def type_checked(session, text, log, harness=None, guard=nullcontext,
-                 veto=lambda name: False, typed=lambda: None, pending=False, *, source="ak"):
+                 veto=lambda name: False, typed=lambda: None, pending=False, *, source="ak",
+                 entered=lambda: None):
     """Type one line with a gap before Enter, and confirm it left the composer's line.
 
     Delivery is at least once: no mark, receipt or transcript read closes every crash window
@@ -4714,7 +4719,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     `guard` covers text, gap and first Enter, with `veto` read once before typing, so
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
-    told the moment the text is in the composer; `pending` sends only its locked Enter.
+    told the moment the text is in the composer, `entered` each time tmux takes its Enter;
+    `pending` sends only its locked Enter.
     The owner can type in the seat: each Enter goes only while `composer_holds`, under the
     guard right after the gap, reads the composer as the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
@@ -4759,6 +4765,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
         if (not _wait_alone(alone, held if held is not None else name, text, log)
                 or not _send_enter(seat, log)):
             return False
+        entered()
     if _wait_sent(seat, harness, text):
         return True
     with guard() as held:
@@ -4767,6 +4774,7 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
             return False
         if not _send_enter(seat, log):
             return False
+        entered()
     if _wait_sent(seat, harness, text):
         return True
     log(f"WARN {name}: typed text sits unsent in its composer: {_shown(text)}")
@@ -5569,7 +5577,8 @@ def _asks(session, name, text, log, cfg, answered):
 
 
 def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark: None, *,
-                   source="ak", stale=lambda held: False, answered=None, switch=False):
+                   source="ak", stale=lambda held: False, answered=None, switch=False,
+                   entered=lambda: None, unseen=None):
     """One line into a seat, and only while its harness sits at its own prompt -- a move's line
     (`switch`) in a turn too, where its harness takes one there (`takes_line`).
 
@@ -5584,7 +5593,12 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
     ending's own record to keep until its delivery is recorded; given that mark back as `typed`,
     this only presses Enter, and only while the composer still holds the line alone, as it has
     for SENT_WAIT -- read under the send lock, past any dialog -- and once that composer, read
-    whole, is empty and the terminal reports no unread input, the seat has it.  A composer holding anything else, or
+    whole, is empty and the terminal reports no unread input, the seat has it.  `entered` is told
+    each time tmux takes an Enter a pass sent the line read alone, the first pass's too; given
+    `unseen`, the time the line went in where no such Enter of its caller's nor yes (`answered`)
+    is kept for the mark, that empty composer says nothing, as a harness that has read the line
+    can draw it late, until UNSEEN_FOR after it: by then an Enter not the caller's took it, or
+    it was lost, and it is typed again, as a first pass types it.  A composer holding anything else, or
     one that cannot be read, says nothing yet: a line wrapped past the bottom rows still sits
     there.  Given `answered`, a `switch` line (`orch.switch_lines`) its harness asks about in
     the composer's place, however it went in, is first answered yes off that capture (`_asks`),
@@ -5633,12 +5647,21 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
             if stale(held) or answered and _asks(session, held, text, log, cfg, answered):
                 return False    # the screen is somebody else's, or asks first: next pass
             holds = composer_holds(held, session, text, cfg)
-            if holds == "empty":
-                return not pane_unread(session)
             if holds == "line":
                 kept_asked_first(dict(session, name=held))
-                _send_enter(session, log)
-        return False            # the next pass reads whether that Enter sent it
+                if _send_enter(session, log):
+                    entered()
+            if holds != "empty" or pane_unread(session):
+                return False    # the next pass reads whether that Enter sent it
+            # measured on 9 Dec 2026 at a prompt after a refused turn: the harness read a line's
+            # keys within 5-70 ms yet drew its composer empty for 100-240 ms at 100x30, past
+            # 0.5-1 s on narrower or busy panes, and once over 8 s: before its Enter, an empty
+            # composer can still draw the line
+            if unseen is None:
+                return True
+            if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
+                return False
+        # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
     refusal = too_long(text)
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
         log(f"WARN {text[:60]}… not typed into {session['name']}: {refusal}")
@@ -5666,7 +5689,7 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
 
     return (type_checked(session, text, log, None,
                          guard=lambda: notify.session_lock(session["name"]), veto=veto,
-                         typed=lambda: receipt(mark), source=source)
+                         typed=lambda: receipt(mark), source=source, entered=entered)
             and composer_holds(session["name"], session, text, cfg) == "empty"
             and not pane_unread(session))
 
@@ -5926,29 +5949,37 @@ def tell_owed(name, log, cfg=None):
     the send lock, so a teller another one overtook types nothing more.  A line goes to the pane
     it names, a move's to its harness's, and a move's begins no turn: the next goes in at the
     same prompt, its harness's answers counted from the moment it went in (`switched`); what
-    its harness asks before it takes it is answered once for each mark (`answered`)."""
+    its harness asks before it takes it is answered once for each mark (`answered`).  The line
+    keeps when it went in (`typed_at`), and for its mark the Enter a pass gave it (`entered`)
+    and that yes: with neither, its composer read empty tells nothing (`unseen`).  A mark kept
+    before ak kept that time is judged as one given its Enter."""
     owed = (seat_read(name).get("owed_lines") or [None])[0]
     seat = orch.find(name) if owed else None
     if not seat:
         return
     seat = dict(seat, pane=owed.get("pane"))
-    line, read = owed["line"], [owed]
+    line, read, typed = owed["line"], [owed], owed.get("typed")
 
     def kept(mark):
-        was, read[0] = read[0], {**owed, "typed": mark}
+        # a typing starts the line again, an earlier one's Enter and yes gone with it: a mark
+        # can come back, a pane's process unread for a pass, and would take them as its own
+        rest = {key: value for key, value in owed.items() if key not in ("entered", "answered")}
+        was, read[0] = read[0], {**rest, "typed": mark, "typed_at": clock("AK_OWED_CLOCK")}
         owe_line(name, was, read[0])
 
-    def answered():
-        was, read[0] = read[0], {**read[0], "answered": read[0]["typed"]}
+    def keep(field):
+        was, read[0] = read[0], {**read[0], field: read[0]["typed"]}
         owe_line(name, was, read[0])
 
     def overtaken(held):
         return (seat_read(held).get("owed_lines") or [None])[0] != read[0]
 
-    asks = owed.get("switch") and owed.get("answered") != owed.get("typed")
-    if type_at_prompt(seat, line, log, cfg=cfg, typed=owed.get("typed"), receipt=kept,
-                      stale=overtaken, answered=answered if asks else None,
-                      switch=bool(owed.get("switch"))):
+    asks = owed.get("switch") and owed.get("answered") != typed
+    seen = typed in (owed.get("entered"), owed.get("answered"))
+    if type_at_prompt(seat, line, log, cfg=cfg, typed=typed, receipt=kept, stale=overtaken,
+                      answered=(lambda: keep("answered")) if asks else None,
+                      switch=bool(owed.get("switch")), entered=lambda: keep("entered"),
+                      unseen=None if seen else owed.get("typed_at")):
         if owed.get("switch"):
             seat_write(name, switched=time.time())     # written before its line is no longer owed
         owe_line(name, read[0])
