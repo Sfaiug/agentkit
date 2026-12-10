@@ -6682,7 +6682,12 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                     log(f"{name}: usage is back; waiting for an empty input field before resuming")
                 if waiting != deferred:
                     seat_write(name, usage_wait=deferred)
-            return True
+                return True
+            if not moving:
+                return True
+            # No login takes the seat's own model: fall through to book the refusal and record
+            # its wait, holding the fallback until the field is empty.
+            target = moving = None
         marked = None
         if parks:
             marked = usage.mark_exhausted(cfg, provider, until=until,
