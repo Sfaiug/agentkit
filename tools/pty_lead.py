@@ -4,7 +4,6 @@ import fcntl, os, signal, sys, termios
 def _safe(call, *args):
     try: return call(*args)
     except (OSError, termios.error): return None
-
 def _retried(call, *args):
     while True:
         try: return call(*args)
@@ -18,7 +17,6 @@ def encode_env(env):
         if not kb or b"=" in kb: raise ValueError("invalid environment key")
         out.append(kb + b"=" + vb + b"\0")
     return b"".join(out)
-
 def decode_env(raw):
     parts = raw.split(b"\0")
     if parts and not parts[-1]: parts.pop()
