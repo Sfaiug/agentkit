@@ -2294,7 +2294,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     if local:
                         local.give(turn)
                     cancel.set()
-                    return worker.TIMEOUT, piece, True, []
+                    return worker.TIMEOUT, piece, True, [], []
                 if log is not None:
                     reason = home_reasons.get(shard) or why or (home_reason if first else
                         "command is not sent to the suite helper (piece retry)")
@@ -2345,7 +2345,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     asked_at[shard] = time.time()
                     if local:
                         local.give(turn)
-                return code, piece, killed, tests
+                return code, piece, killed, tests, ran
 
             def attempts(which):
                 """Run the whole pieces at `which` on this host's turns as its first pieces ran
@@ -2588,7 +2588,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     shard = f"{index + 1}/{count}"
                     while True:
                         results[index] = attempt(shard, named[index][1])
-                        code, _, killed, tests = results[index]
+                        code, _, killed, tests, _ = results[index]
                         if code != SUITE_BUSY or killed or cancel.is_set():
                             break
                         wait_busy()
@@ -2618,7 +2618,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
             def goes(index):
                 """Piece `index`'s goes after its first, as `go_again` runs them: it yields what
                 each runs, its named tests or None for the whole piece, and is sent its end."""
-                code, piece, killed, tests = results[index]
+                code, piece, killed, tests, ran = results[index]
                 shard = f"{index + 1}/{count}"
                 failed = only = alone = passed = hung = None
                 how = "failed"
@@ -2626,9 +2626,9 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                     # stopped at its suite's pace: once more alone, with the rest of the limit
                     piece.seek(0)
                     failed, how = piece.read(), f"was stopped after {silence / 60:g} min of silence"
-                    code, piece, killed, tests = yield None
+                    code, piece, killed, tests, ran = yield None
                 elif shard in starved and not cancel.is_set():
-                    code, piece, killed, tests = yield None
+                    code, piece, killed, tests, ran = yield None
                 if index in named:    # its tests the helper named, run alone here
                     there, only = named[index]
                     there.seek(0)
@@ -2654,19 +2654,24 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         if hung:
                             # what hung needs what ran before it, and the piece's own goes,
                             # hanging, decided it already
-                            code, piece, killed, tests = hung
+                            code, piece, killed, tests, ran = hung
                             break
-                        # passing alone, they failed, then passed, whatever the piece does next
-                        piece.seek(0)
-                        flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
-                                                   piece.read(), activity, run_dir, log, how))
-                        if flaky is not None:
-                            flaky.extend(only)
-                        passed, only = only, None
+                        # Only tests named in `AK_RAN` actually passed alone: a runner may skip
+                        # an unknown or unloadable name and exit 0 (`unnamed`).
+                        ran_alone = [test for test in only if _in_tests(test, ran)]
+                        if ran_alone:
+                            # passing alone, they failed, then passed, whatever the piece does next
+                            piece.seek(0)
+                            flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
+                                                       piece.read(), activity, run_dir, log, how))
+                            if flaky is not None:
+                                flaky.extend(ran_alone)
+                            passed = ran_alone
+                        only = None
                     elif killed:
                         if not tests:
                             break   # it names no test it had not ended
-                        hung, only = (code, piece, killed, tests), tests
+                        hung, only = (code, piece, killed, tests, ran), tests
                     elif not code:
                         break
                     elif failed is None:
@@ -2674,15 +2679,17 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         failed = piece.read()
                         only = tests or None
                     else:
-                        if passed:
-                            alone = _after_passed_alone(passed, tests if code > 0 else ())
                         break
-                    code, piece, killed, tests = yield only
-                if failed is not None and code == 0 and passed is None:
+                    code, piece, killed, tests, ran = yield only
+                if failed is not None and code == 0 and not passed:
                     piece.seek(0)
                     flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
                                                piece.read(), activity, run_dir, log, how))
-                results[index] = code, piece, killed, tests
+                if alone is None and passed and code:
+                    alone = _after_passed_alone(
+                        passed,
+                        tests if code > 0 and code != SUITE_BUSY and shard not in starved else ())
+                results[index] = code, piece, killed, tests, ran
                 alones[shard] = alone
 
             def go_again(which):
@@ -2757,10 +2764,10 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
             for index in last:
                 go_again([index])
             # The shares rest on how many ended red, known only now, reruns included.
-            reds = sum(1 for code, _, _, _ in results if code)
+            reds = sum(1 for code, *_ in results if code)
             red_share, share = shares(reds, count - reds + len(flakes))
             flakes = [flaky_text(record, share) for record in flakes]
-            for index, (code, piece, killed, _) in enumerate(results, 1):
+            for index, (code, piece, killed, _, _) in enumerate(results, 1):
                 shard = f"{index}/{count}"
                 text = turns.cut_file(piece, 0, run_dir or activity.parent,
                                       f"{activity.stem}-AK_SHARD-{shard.replace('/', '-of-')}",
@@ -2772,18 +2779,18 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 # Existing failure diagnostics read the last output; leave a red piece last.
                 (red if code else chunks).append(f"--- AK_SHARD={shard} ---\n"
                     f"[{ended}]\n{text}".rstrip())
-            if not any(where) and not any(killed for _, _, killed, _ in results):
+            if not any(where) and not any(killed for _, _, killed, _, _ in results):
                 measure.paced(path, count)
             measure.overflowed(path, mem)
             text = "\n\n".join(chunks + red + flakes)
             output.write(("\n" + text + "\n").encode())
             output.flush()
             if pieces is not None:
-                for index, (code, _, killed, _) in enumerate(results, 1):
+                for index, (code, _, killed, _, _) in enumerate(results, 1):
                     share = f"{index}/{count}"
                     pieces[share] = None if killed else OUT_OF_MEMORY if share in starved else code
-            return next((code for code, _, _, _ in results if code), 0), text, any(
-                killed for _, _, killed, _ in results)
+            return next((code for code, *_ in results if code), 0), text, any(
+                killed for _, _, killed, _, _ in results)
 
 
 def _running_commands(pid):
