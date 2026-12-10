@@ -6648,7 +6648,8 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         marked = None
         if parks:
             marked = usage.mark_exhausted(cfg, provider, until=until,
-                                          account=current if accounts else None, model=model)
+                                          account=current if accounts else None, model=model,
+                                          words=line)
         if refusal:
             observed = {"line": line, "at": now, "handled": True}
             seat_write(name, usage_refusal=observed)
