@@ -15,6 +15,7 @@ with only a fake codex and its login on disk; and a Home with codex alone (plus 
 `claude`), then with Claude's program added, across missing, expiring and expired worker tokens.
 """
 
+import json
 from pathlib import Path
 import re
 import sys
@@ -23,12 +24,13 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import Home
+from test_key_an_opencode_provider_says_how_it_signs_in import OPENCODE
 from test_key_install_says_what_this_machine_is import shell_quote
 
 # each program, its adapter and how its login line says the login goes
 PROGRAMS = {"claude": ("claude", "(open the URL, paste the code)"), "codex": ("codex", "(device code)"),
             "muse": ("muse", "(device code)"), "grok": ("grokbuild", "(device code)"),
-            "opencode": ("opencode", "(paste the provider key)"),
+            "opencode": ("opencode", "(sign in or paste the provider key)"),
             "agy": ("antigravity", "(open the URL, paste the code)")}
 NONE = (f"  no model program is installed -- re-run {shell_quote(str(installer.INSTALL))} "
         "--server in a terminal; it asks which to install")
@@ -140,6 +142,25 @@ class ListsOnlyWhatIsMissing(unittest.TestCase):
                     items = self.items(installer.run(home, "--server"))
                     matches = [item for item in items if re.fullmatch(pattern, item)]
                     self.assertEqual(len(matches), 1, items)
+
+    def test_opencode_oauth_provider_hint_does_not_ask_for_key_only(self):
+        with Home() as home:
+            installer.prepare(home)
+            installer.own_home(home)
+            home.env["AGENTKIT_PROVIDER"] = "acme"
+            calls = home.root / "opencode-calls"
+            integrations = {"data": [{"id": "acme", "name": "Acme",
+                                      "methods": [{"id": "acme-account", "type": "oauth"}]}]}
+            home.fake("opencode", OPENCODE % (calls, json.dumps(integrations)))
+            items = self.items(installer.run(home, "--server"))
+            login = home.run(str(installer.CHECKOUT / "adapters" / "opencode.sh"),
+                             "login", tty=True)
+            self.assertEqual(login.code, 0, login.out + login.err)
+            self.assertIn("auth login --method acme-account acme", calls.read_text().splitlines())
+            [row] = [item for item in items if item.startswith("  opencode login ")]
+            self.assertTrue(row.endswith(
+                "/adapters/opencode.sh login` in a terminal (sign in or paste the provider key)"),
+                row)
 
 
 if __name__ == "__main__":
