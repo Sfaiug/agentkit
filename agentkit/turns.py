@@ -827,7 +827,8 @@ def failures(chunk, terminal, terminal_only=False, handed_in=False):
     worker's answer and never a refusal.  With ``terminal_only`` (the zero-exit path), only a
     terminal record's explicit failure or unanswered text is kept, so an earlier stream warning
     cannot discard an answer. Handed-in records establish an answer without a text-shape test;
-    explicit terminal errors still speak. A line that is not a JSON record says nothing here.
+    explicit terminal errors still speak. A line that is not a JSON record, or one nested past
+    what Python can decode or walk, says nothing here, and the records after it still do.
     """
     records = []
     for line in chunk.splitlines():
@@ -836,21 +837,20 @@ def failures(chunk, terminal, terminal_only=False, handed_in=False):
             continue
         try:
             record = without_output(json.loads(line))
-        except ValueError:
+            if not isinstance(record, dict):
+                continue
+            if terminal_only:
+                failure = (is_terminal(record, terminal)
+                           and (is_failure(record)
+                                or (not handed_in and not answered(record_text(record)))))
+            else:
+                failure = (is_failure(record)
+                           or (is_terminal(record, terminal)
+                               and not handed_in and not answered(record_text(record))))
+            if failure:
+                records.append(json.dumps(one_line(record), ensure_ascii=False))
+        except (ValueError, RecursionError):
             continue
-        if not isinstance(record, dict):
-            continue
-        if terminal_only:
-            terminal_record = is_terminal(record, terminal)
-            failure = (terminal_record
-                       and (is_failure(record)
-                            or (not handed_in and not answered(record_text(record)))))
-        else:
-            failure = (is_failure(record)
-                       or (is_terminal(record, terminal)
-                           and not handed_in and not answered(record_text(record))))
-        if failure:
-            records.append(json.dumps(one_line(record), ensure_ascii=False))
     return records
 
 
