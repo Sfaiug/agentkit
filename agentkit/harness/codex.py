@@ -738,12 +738,16 @@ def _left_thread(records, cwd, thread):
 
 
 def opened(cwd, thread, account=None):
-    """Has Codex that thread to resume: one a seat holds now, or one a seat's `left` names in a
-    live seat store's `sessions/` (`_left_thread`)?  The login is not asked."""
-    records = config.session_records().values()
-    return bool(isinstance(thread, str) and thread and (
-        any(isinstance(r, dict) and r.get("codex_launch") and conversation(r) == thread
-            for r in records) or _left_thread(records, cwd, thread)))
+    """Has Codex that thread to resume: one a seat's `left` names in a live seat store's
+    `sessions/` (`_left_thread`), or one this seat holds now (`resume_command`)?  The login is
+    not asked."""
+    records = config.session_records()
+    if _left_thread(records.values(), cwd, thread):
+        return True
+    seat = config.current_session()
+    record = records.get(seat) if seat and isinstance(thread, str) and thread else None
+    return bool(isinstance(record, dict) and record.get("codex_launch")
+                and record.get("conversation") in (None, thread) and conversation(record) == thread)
 
 
 def prepare(name, cwd, owned):
