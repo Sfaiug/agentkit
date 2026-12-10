@@ -4473,17 +4473,40 @@ def _nearest(effort, levels):
                if word in EFFORT_RANK else len(EFFORT_RANK))
 
 
-def _offered(harness, *screen, provider=None, cfg=None):
-    """Every model that harness's catalog lists for `provider`, its logins `cfg`'s
-    subscriptions' there, asked while `screen` waits on it (`waited`), each with the efforts
-    it is offered at (config.efforts), read off that listing without asking the catalog a
-    second time.  A `<provider>/<model>` id is that provider's, the way OpenCode names every
-    provider's models, and any other id is every provider's the harness runs."""
+def _newest_models(listed, provider=None, keep=(), extras=None):
+    """The newest release of each line (`releases.newest`) across `listed`, narrowed to
+    `provider` where given (`<provider>/<model>` and any bare id), keeping any id in `keep` or
+    `extras` (`{id: label}`) marked `older=True` where `releases.newest` would not offer it."""
+    known = extras or {}
+    kept = set(keep) | known.keys()
+    listed_ids = {model["id"] for model in listed}
+    unlisted = [{"id": model, "label": label}
+                for model, label in known.items() if model not in listed_ids]
+    newest = {model["id"] for model in releases.newest(listed, extras=unlisted)}
+    return [dict(model, **({} if model["id"] in newest else {"older": True}))
+            for model in listed
+            if (provider is None or model["id"].partition("/")[0] in (provider, model["id"]))
+            and (model["id"] in newest or model["id"] in kept)] + [
+        dict(model, **({} if model["id"] in newest else {"older": True}))
+        for model in unlisted]
+
+
+def _offered(harness, *screen, provider=None, cfg=None, keep=(), extras=None, seen=None):
+    """The newest release of each line (`_newest_models`) that harness's catalog lists for
+    `provider`, its logins `cfg`'s subscriptions' there, asked while `screen` waits on it
+    (`waited`), each with the efforts it is offered at (config.efforts), read off that listing
+    without asking the catalog a second time.  A `<provider>/<model>` id is that provider's,
+    the way OpenCode names every provider's models, and any other id is every provider's the
+    harness runs.  Where `seen` is a list, the raw catalog entries read are appended to it so
+    callers can tell an empty catalog from one whose models were all filtered out."""
     listed = waited(lambda: config.catalog(harness, cfg), *screen,
                     doing=f"reading the models {harness} offers")
+    if seen is not None:
+        seen.extend(listed)
+    listed_ids = {model["id"] for model in listed}
     return [dict(model, efforts=config.efforts(harness, model["id"], lambda _harness: listed))
-            for model in listed
-            if provider is None or model["id"].partition("/")[0] in (provider, model["id"])]
+            if model["id"] in listed_ids else model
+            for model in _newest_models(listed, provider=provider, keep=keep, extras=extras)]
 
 
 def config_meters(cfg, at=None, rows=None, moves=None):
@@ -4921,16 +4944,19 @@ def _logs_in(takes):
     return {"sign-in": "sign in", "key": "API key"}.get(takes, "log in")
 
 
-def _through_choices(cfg, harness, listed, screen, offered=None):
+def _through_choices(cfg, harness, listed, screen, seen=None):
     """`add a subscription`'s first list for `harness`, as OpenCode's own `/models` lists them:
-    every model its catalog lists (_offered, or `offered` where read already) of a provider in
-    `listed` with a mode, which it runs now, beside that provider's name; then each provider it
-    lists with none, to log in to, by what it takes (_logs_in).  Each is ((harness, provider),
-    the model, or None for a login) and the columns it shows, so typing a model's name after `/`
-    finds it before a provider that shares it."""
+    every model its catalog offers (_offered), plus any older release `cfg` already runs, of a
+    provider in `listed` with a mode, which it runs now, beside that provider's name; then each
+    provider it lists with none, to log in to, by what it takes (_logs_in).  Each is
+    ((harness, provider), the model, or None for a login) and the columns it shows, so typing a
+    model's name after `/` finds it before a provider that shares it."""
     ready = {provider: name for provider, name, mode, _ in listed if mode}
+    running = {model for name in config.offered(cfg)
+               if (entry := cfg["models"][name])["harness"] == harness
+               and isinstance(model := entry.get("model"), str)}
     choices = []
-    for model in (_offered(harness, *screen, cfg=cfg) if offered is None else offered):
+    for model in _offered(harness, *screen, cfg=cfg, keep=running, seen=seen):
         provider = model["id"].partition("/")[0]
         if provider in ready:
             choices.append((((harness, provider), model),
@@ -5002,12 +5028,13 @@ def config_add(cfg, keyboard, through):
     listed = pending = None           # `through`'s providers, as (id, name, mode); one logged in
     while True:
         values = [*picked[0][0]] if picked else []    # (harness, provider), then the model
+        seen = []
         try:
             if listed is None:
                 listed = waited(lambda: config.listed_providers(through), *screen,
                                 doing=f"asking {config.provider_hosts().get(through, through)} "
                                       "which providers it has")
-            choices = (_through_choices(cfg, through, listed, screen) if not picked else [
+            choices = (_through_choices(cfg, through, listed, screen, seen=seen) if not picked else [
                 (effort, [effort, _marked(_runs(cfg, through, values[1]["id"], effort))])
                 for effort in values[1]["efforts"]])
         except config.Error as exc:
@@ -5020,13 +5047,15 @@ def config_add(cfg, keyboard, through):
             continue
         if pending and not picked:    # just logged in to: its first model, once it has a mode
             found = [number for number, (((_, provider), model), _) in enumerate(choices)
-                     if provider == pending[0] and model]
+                     if provider == pending[0] and model and not model.get("older")]
             if found:
                 ats[-1], finding = found[0], None
             else:
                 ready = any(row[0] == pending[0] and row[2] for row in listed)
-                note = (f"{pending[1]} {'lists no model' if ready else 'is not logged in'};"
-                        " nothing added")
+                had = any(model["id"].partition("/")[0] == pending[0] for model in seen)
+                why = (("has no model to offer" if had else "lists no model")
+                       if ready else "is not logged in")
+                note = f"{pending[1]} {why}; nothing added"
             pending = None
         if finding:
             choices = [choice for choice in choices
@@ -5034,10 +5063,13 @@ def config_add(cfg, keyboard, through):
         if not choices and not note:
             note = (f"nothing here holds {finding}" if finding
                     else f"the {through} catalog names no model" if picked
+                    else f"{through} has no model to offer" if seen or listed
                     else f"{through} lists no model or provider")
         adding = len(picked) == len(ADD_STEPS) - 1
         at = min(ats[-1], max(0, len(choices) - 1))
-        keys = terminal.keys("esc back", enter=None if not choices else "add" if adding
+        older = not picked and bool(choices and choices[at][0][1]
+                                    and choices[at][0][1].get("older"))
+        keys = terminal.keys("esc back", enter=None if not choices or older else "add" if adding
                              else "log in" if choices[at][0][1] is None else "open")
         body, places = add_body(picked, choices, None if terminal.away() else at,
                                 finding=finding)
@@ -5086,6 +5118,8 @@ def config_add(cfg, keyboard, through):
             ats[-1] = min(max(at + terminal.step(key), 0), max(0, len(choices) - 1))
         elif act == "enter" and choices:
             ats[-1] = at
+            if not picked and choices[at][0][1] and choices[at][0][1].get("older"):
+                continue
             if not picked and choices[at][0][1] is None:     # a provider to log in to
                 row = next(row for row in listed if row[0] == choices[at][0][0][1])
                 clock.forget()        # the login's screen: the list back from it is as it is
@@ -5268,7 +5302,7 @@ def config_add_provider(cfg, keyboard):
     nowhere to be found, then logged in: each its adapter's own verb, run as install.sh runs
     them, with the terminal given back for it and taken again after.  Then its shipped
     [providers.*] table goes in, listing that one account,
-    with the first model its harness's catalog lists (_offered),
+    with the first model its harness's catalog offers (_offered),
     under the name and at the effort the shipped default gives that provider's first model --
     `spark`, and the effort or the nearest one it takes -- so a `usage_model` in that table
     names it.  It holds no seat's role until it is marked there.  Where a model of that name
@@ -5338,14 +5372,16 @@ def config_add_provider(cfg, keyboard):
     failed = _adapter_verbs(keyboard, harness, (*verbs, "login"), picked, fresh, name, new=True)
     if failed:
         return failed
-    table = {**shipped["providers"][name], "accounts": [fresh]}
+    table, seen = {**shipped["providers"][name], "accounts": [fresh]}, []
     try:              # its models are the ones its new login lists
         models = _offered(harness, "config · add a subscription", provider=name,
-                          cfg={**cfg, "providers": {**cfg["providers"], name: table}})
+                          cfg={**cfg, "providers": {**cfg["providers"], name: table}},
+                          seen=seen)
     except Back:
         return ""                     # Esc while its catalog was asked: nothing added
     if not models:
-        return f"the {harness} catalog names no model; {picked} is not added"
+        return (f"no model to offer for {picked}; {picked} is not added" if seen
+                else f"the {harness} catalog names no model; {picked} is not added")
     model, before = models[0], copy.deepcopy(cfg)
     cfg["providers"][name] = table
     cfg["models"][first] = config.model_entry(
@@ -6121,9 +6157,9 @@ DONE_CHECK_NOTE = "A model reads what you asked a seat and names what its work d
 def models_page(cfg, keyboard):
     """`Models`: a row per harness the config's providers run on (config.provider_harnesses),
     opening `■` each model the config runs there and `□` only the newest release of each line its
-    catalog offers (_offered, releases.newest), or for a harness that logs in to providers
+    catalog offers (_offered), or for a harness that logs in to providers
     (config.provider_hosts) each newest it runs now, then each of the config's providers it lists
-    with no login (_through_choices).  Space
+    with no login.  Space
     takes one out (remove_model), the last model kept, or in: one taken out here as it was, its
     provider's table as the page read it; any other named from its label (config.short_name), at
     its harness's first model's effort, else `high`, as near as it goes (_nearest), under that
@@ -6167,7 +6203,10 @@ def models_page(cfg, keyboard):
             return "the config needs one model"
         if names:
             gone[key] = [(name, cfg["models"][name]) for name in names]
-            ran[harness][model["id"]] = model["label"]
+            if model.get("older"):
+                ran[harness].pop(model["id"], None)
+            else:
+                ran[harness][model["id"]] = model["label"]
             for name in names:
                 config.remove_model(cfg, name)
             return _saved(cfg, cfg, before)
@@ -6187,36 +6226,36 @@ def models_page(cfg, keyboard):
         return _saved(cfg, cfg, before)
 
     def listing(harness):     # what a harness's row opens onto: (model, the provider it is
-        said, catalog = "", []  # listed under) each, (None, one to log in), offered ids, and note
+        said, catalog = "", []  # listed under) each, (None, one to log in), catalog flag, note
+        ran.setdefault(harness, {}).update((cfg["models"][name]["model"],
+                                            config.model_name(cfg, name)) for name in on(harness))
         try:
             if harness not in config.provider_hosts():
-                catalog = _offered(harness, "config · models", cfg=cfg)
-                rows = [(model, None) for model in catalog]
+                rows = [(model, None) for model in _offered(
+                    harness, "config · models", cfg=cfg, extras=ran[harness], seen=catalog)]
             else:
                 listed = waited(lambda: config.listed_providers(harness), "config · models",
                                 doing=f"asking {config.provider_hosts()[harness]} "
                                       "which providers it has")
-                catalog = _offered(harness, "config · models", cfg=cfg)
                 by = {row[0]: row for row in listed}
-                rows = [(model, by[provider]) for (((_, provider), model), _)
-                        in _through_choices(cfg, harness, listed, ("config · models",),
-                                            offered=catalog)
-                        if model or provider in cfg["providers"]]
+                ready = {provider: name for provider, name, mode, _ in listed if mode}
+                rows = [(model, by[provider] if "/" in model["id"]
+                         and (provider := model["id"].partition("/")[0]) in ready else None)
+                        for model in _offered(harness, "config · models", cfg=cfg,
+                                              extras=ran[harness], seen=catalog)
+                        if model["id"] in ran[harness]
+                        or ("/" in model["id"] and model["id"].partition("/")[0] in ready)]
+                rows += [(None, by[provider]) for provider, _, mode, _ in listed
+                         if not mode and provider in cfg["providers"]]
         except config.Error as exc:     # what the config runs there comes out with no listing
             rows, said = [], f"config: {exc}"
         except Back:
             rows, said = [], "not read: esc and open it again"
-        ran.setdefault(harness, {}).update((cfg["models"][name]["model"],
-                                            config.model_name(cfg, name)) for name in on(harness))
         ids = {model["id"] for model, _ in rows if model}
-        rows += [({"id": model, "label": label}, None)
-                 for model, label in ran[harness].items() if model not in ids]
-        # catalog models compete only among what the harness lists; unlisted history rows are
-        # offered `□` only for lines the catalog does not list, so they never hide a listed release
-        catalog_ids = {model["id"] for model in catalog}
-        extras = [model for model, _ in rows if model and model["id"] not in catalog_ids]
-        offered = {model["id"] for model in releases.newest(catalog, extras=extras)}
-        return rows, offered, bool(catalog), said
+        if any(model not in ids for model in ran[harness]):
+            rows += [(model, None) for model in _newest_models([], extras={
+                model: label for model, label in ran[harness].items() if model not in ids})]
+        return rows, bool(catalog), said
 
     def ticks(harness):       # the list a harness's row opens
         got = []
@@ -6231,9 +6270,9 @@ def models_page(cfg, keyboard):
         def choices():
             if not got:
                 got.append(listing(harness))
-            rows, offered, has_catalog, said = got[0]
+            rows, has_catalog, said = got[0]
             shown = [(model, row) for model, row in rows
-                     if not model or on(harness, model["id"]) or model["id"] in offered]
+                     if not model or on(harness, model["id"]) or not model.get("older")]
             note = said or ("" if shown else
                             "no model to offer" if has_catalog else "its catalog lists no model")
             return [([(full, "accent") if on(harness, model["id"]) else (empty, "dim"),
