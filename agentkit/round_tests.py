@@ -8,7 +8,7 @@ names as git does; a test file the change adds has no time yet: the task's own c
 and landing runs it.  Then those landing checks of the last WINDOW were red on, flakes aside
 (`history.test_audit`), each as the name the record times it by: its own, else its file's, for a
 runner that reports a file's seconds and names the test that failed (`tests/a.py::test_b`).  A
-name stands once, by the most runs one red of it stopped, the most first, then quickest by
+name stands once, by the distinct runs its reds stopped, the most first, then quickest by
 recorded time, then by name, as many as their recorded times fit in one piece of the suite: the
 median piece of the latest landing check that ran it whole, or its slowest entry's time for a
 suite that runs uncut or no landing ran whole in pieces yet.  A test taken by its own name whose
@@ -99,10 +99,10 @@ def chosen(lp):
     for test, red in reds.items():
         name = test if test in times else test.partition("::")[0]
         if red["landings"] and name in times:
-            runs[name] = max(runs.get(name, 0), red["landings"])
+            runs.setdefault(name, set()).update(red["landings"])
     # Skip `moved` too: a compatibility symlink can leave a renamed file's old path on disk.
     spent, taken = Decimal(0), []
-    for name, _ in sorted(runs.items(), key=lambda item: (-item[1], times[item[0]], item[0])):
+    for name, _ in sorted(runs.items(), key=lambda item: (-len(item[1]), times[item[0]], item[0])):
         file = name.partition("::")[0]
         cost = Decimal(str(times[name]))
         if (spent + cost <= budget and name not in held and renamed.get(file) not in held

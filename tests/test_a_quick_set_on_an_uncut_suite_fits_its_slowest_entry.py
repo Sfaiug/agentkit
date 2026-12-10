@@ -17,7 +17,8 @@ sys.path.insert(0, str(REPO))
 from agentkit import deliver, gitcall, history, land, round_tests, suite_times
 
 TIMES = {"t/a.sh": 10, "t/b.sh": 40, "t/c.sh": 30}
-REDS = {"t/a.sh": {"landings": 3}, "t/b.sh": {"landings": 2}, "t/c.sh": {"landings": 1}}
+REDS = {"t/a.sh": {"landings": {"r1", "r2", "r3"}}, "t/b.sh": {"landings": {"r1", "r2"}},
+        "t/c.sh": {"landings": {"r1"}}}
 UNCUT = "sh suite.sh"
 CUT = ': "$AK_SHARD"; sh suite.sh'
 

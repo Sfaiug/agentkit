@@ -27,7 +27,8 @@ sed 's/.*/PASS  & (3.0s)/' "$AK_RAN"
 # In a piece of 3 s, by landings: parts::gone and slow fit, then next does not; slow timed at 3 s,
 # next would.
 TIMES = "PASS  parts::gone (1.0s)\nPASS  slow (1.0s)\nPASS  next (2.0s)\n"
-REDS = {"parts::gone": {"landings": 3}, "slow": {"landings": 2}, "next": {"landings": 1}}
+REDS = {"parts::gone": {"landings": {"r1", "r2", "r3"}}, "slow": {"landings": {"r1", "r2"}},
+        "next": {"landings": {"r1"}}}
 
 
 class ARound(Sandbox):
