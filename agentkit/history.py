@@ -526,6 +526,9 @@ def start_run(run_id, *, repo=None, executor=None, reviewer=None, rounds_used=0,
         _write(forget, log)
         return
     started_at = time.time() if started_at is None else started_at
+    # A repository is known by its folder name, the same on every machine that keeps this history, so two
+    # different repositories of one name share their rows: a hook-up asked for early, a quick set's extra test.
+    # Owner, 10 Dec 2026, asked whether ak should refuse the second one: "Leave it", as none of theirs share one.
     repo = Path(repo).name if repo else None
     values = (run_id, repo, executor, reviewer, rounds_used, "running", None, started_at,
               None, 0.0, 0.0, 0.0, 0.0, None, None, None, None, session,
