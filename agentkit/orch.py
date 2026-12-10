@@ -4672,10 +4672,9 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     def dated(text, at):        # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
 
-    def turns(lines):           # turns as the conversation section writes them; replace lone
-        # surrogates from JSON escapes so the strict UTF-8 handover write never blocks a move
+    def turns(lines):           # turns as the conversation section writes them
         return "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
-                       for turn in lines).encode("utf-8", "replace").decode("utf-8")
+                       for turn in lines)
     # The owner, 8 Dec 2026, approved handing over "the old program's own latest compaction
     # summary plus everything said since": the account of where the work stood that its model
     # last worked from, which `said` leaves out, dated to be read against the owner's words.
@@ -4758,8 +4757,12 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
             words = done_check.owner_words(name, seats[after:])
         owner = "".join(dated(shown, at) for at, _, shown in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
-        return given
-    return f"{given}## What your owner said\n\n{owner}" if owner else given
+        owner = ""
+    if owner:
+        given = f"{given}## What your owner said\n\n{owner}"
+    # Replace lone surrogates from JSON escapes or non-UTF-8 paths once across every section so
+    # the strict UTF-8 handover write never blocks a move.
+    return given.encode("utf-8", "replace").decode("utf-8")
 
 
 def _switch_plan(cfg, name, model, providers, effort=None, in_place=None, told=None):

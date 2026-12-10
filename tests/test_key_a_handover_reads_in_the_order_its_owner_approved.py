@@ -5,14 +5,15 @@ Black-box: `AK_BIN`'s popup moves a seat mid-turn from Claude to Grok as
 test_key_a_handover_holds_where_the_conversation_stood.py moves one."""
 
 import json
+from urllib.parse import quote
 import unittest
 
 from fixtures.akbin import REAL_TMUX
-from fixtures.hookdrive import Hooks
+from fixtures.hookdrive import Hooks, conversation
 import test_key_a_handover_ends_on_what_its_owner_said as owner_said
 from test_key_a_handover_ends_on_what_its_owner_said import FIRST, SECOND, THIRD
 import test_key_a_handover_holds_what_a_cut_turn_was_doing as cut_turn
-from test_key_a_handover_holds_what_a_cut_turn_was_doing import ANSWER, EDIT
+from test_key_a_handover_holds_what_a_cut_turn_was_doing import ANSWER, EDIT, stamp
 import test_key_a_handover_holds_where_the_conversation_stood as compacted
 from test_key_a_handover_holds_where_the_conversation_stood import LATER, SUMMARY
 import test_key_a_handover_holds_where_the_seat_s_work_stood as work_stood
@@ -81,6 +82,31 @@ class AHandoverReadsInTheOrderItsOwnerApproved(unittest.TestCase):
             f"## Its conversation on opus\n\n**opus:** {RECEIPT}?\n\n"
             f"## Where it stood when last compacted\n\n### {at}\n{SUMMARY}\n\n"
             f"### Said since\n\n**opus:** {RECEIPT}?\n\n")
+
+    def test_lone_surrogates_in_compaction_calls_and_earlier_owner_words_still_move(self):
+        conversation(self.home, self.seat).parent.mkdir(parents=True, exist_ok=True)
+        self.write({"type": "user", "timestamp": stamp(),
+                    "message": {"role": "user", "content": f"{FIRST}\ud800"}})
+        at = self.compacts(f"{SUMMARY}\ud800")
+        Hooks(self.home).prompt(SECOND, self.seat)
+        self.model({"type": "text", "text": f"{RECEIPT}\ud800"})
+        self.ran(("Edit\ud800", EDIT))
+        self.moved("Down", "grok", "│ ❯")
+        since = f"**user:** {SECOND}\n\n**opus:** {RECEIPT}?\n\n"
+        self.assertEqual(
+            self.ends_on(f"{FIRST}?", SECOND),
+            f"## Its conversation on opus\n\n**user:** {FIRST}?\n\n{since}"
+            f"## What its cut turn did\n\nEdit?\n{json.dumps(EDIT)}\n\n"
+            f"## Where it stood when last compacted\n\n### {at}\n{SUMMARY}?\n\n"
+            f"### Said since\n\n{since}")
+        cwd, grok = self.record()["cwd"], self.record()["conversation"]
+        self.home.write(f".grok/sessions/{quote(cwd, safe='')}/{grok}/updates.jsonl",
+                        owner_said.line(method="session/update", params={
+                            "sessionId": grok, "update": {
+                                "sessionUpdate": "user_message_chunk", "_meta": {"promptIndex": 0},
+                                "content": {"type": "text", "text": THIRD}}}))
+        self.moved("Up", "opus")
+        self.ends_on(f"{FIRST}?", SECOND, THIRD)
 
 
 if __name__ == "__main__":
