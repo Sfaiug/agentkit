@@ -2,8 +2,7 @@
 import configparser, html.parser, json, pathlib, re, shutil, subprocess, unittest
 
 SITE = pathlib.Path(__file__).resolve().parents[1] / "site"
-TABS = (("macOS & Linux", "curl -fsSL https://agorsy.com/install | sh"),
-        ("Windows", "irm https://agorsy.com/install.ps1 | iex"),
+TABS = (("macOS & Linux", "curl -fsSL https://agorsy.com/install | sh"), ("Windows", "irm https://agorsy.com/install.ps1 | iex"),
         ("Client", "curl -fsSL https://agorsy.com/install | sh -s -- --client NAME"))
 DRIVER = """
 const assert = require('assert'), fs = require('fs'), vm = require('vm');
@@ -12,23 +11,24 @@ const mk = (prompt = '', cmd = '') => ({ _t: '', get textContent() { return this
   dataset: { prompt, cmd }, fn: {}, setAttribute() {}, addEventListener(e, f) { this.fn[e] = f; }, click() { this.fn.click(); } });
 const tabs = [...html.matchAll(/role="tab"[^>]*data-prompt="([^"]*)"[^>]*data-cmd="([^"]*)"/g)].map((m) => mk(m[1], m[2]));
 const els = { prompt: mk('$'), cmd: mk(), copy: mk() }, nav = { clipboard: {} }, tick = () => new Promise((r) => setImmediate(r));
-els.cmd._t = html.match(/id="cmd">([^<]*)</)[1]; els.copy._t = 'Copy';
+let clip = ''; els.cmd._t = html.match(/id="cmd">([^<]*)</)[1]; els.copy._t = 'Copy';
 vm.runInNewContext(html.match(/<script>([\\s\\S]*?)<\\/script>/)[1], { navigator: nav, setTimeout: () => 1, clearTimeout() {},
   document: { querySelectorAll: () => tabs, getElementById: (id) => els[id] } });
 (async () => {
   assert.strictEqual(els.cmd.textContent, expected[0]);
   for (const i of [1, 2, 0]) { tabs[i].click(); assert.strictEqual(els.cmd.textContent, expected[i]); }
   nav.clipboard.writeText = () => Promise.reject(new Error('no')); seen.length = 0; els.copy.click(); await tick(); assert.deepStrictEqual(seen, ['Failed']);
-  let got = ''; nav.clipboard.writeText = (t) => { got = t; return Promise.resolve(); }; seen.length = 0; els.copy.click(); await tick();
-  assert.deepStrictEqual([got, ...seen], [expected[0], 'Copy', 'Copied']);
-  nav.clipboard.writeText = (t) => new Promise((res, rej) => q.push({ t, res, rej }));
-  els.copy.click(); tabs[1].click(); q.shift().res(); await tick(); assert.strictEqual(els.copy.textContent, 'Copy');
-  els.copy.click(); tabs[2].click(); q.shift().rej(new Error('no')); await tick(); assert.strictEqual(els.copy.textContent, 'Copy');
-  els.copy.click(); els.copy.click(); q[1].rej(new Error('no')); await tick(); q[0].res(); await tick(); assert.strictEqual(els.copy.textContent, 'Failed');
+  nav.clipboard.writeText = (t) => { clip = t; return Promise.resolve(); }; seen.length = 0; els.copy.click(); await tick(); assert.deepStrictEqual([clip, ...seen], [expected[0], 'Copy', 'Copied']);
+  nav.clipboard.writeText = (t) => new Promise((res, rej) => q.push({ ok: () => { clip = t; res(); }, no: () => rej(new Error('no')) }));
+  els.copy.click(); tabs[1].click(); q.shift().ok(); await tick(); assert.strictEqual(els.copy.textContent, 'Copy');
+  els.copy.click(); tabs[2].click(); q.shift().no(); await tick(); assert.strictEqual(els.copy.textContent, 'Copy');
+  tabs[0].click(); els.copy.click(); tabs[1].click(); els.copy.click();
+  if (q.length === 2) { q.pop().ok(); await tick(); q.shift().ok(); await tick(); } else { while (q.length) { q.shift().ok(); await tick(); } } assert.deepStrictEqual([clip, els.copy.textContent], [expected[1], 'Copied']);
+  els.copy.click(); els.copy.click();
+  if (q.length === 2) { q.pop().no(); await tick(); q.shift().ok(); await tick(); } else { q.shift().ok(); await tick(); q.shift().no(); await tick(); } assert.strictEqual(els.copy.textContent, 'Failed');
   delete nav.clipboard; seen.length = 0; els.copy.click(); assert.deepStrictEqual(seen, ['Failed']);
 })().catch((e) => { console.error(e); process.exit(1); });
 """
-
 
 class Parser(html.parser.HTMLParser):
     def __init__(self): super().__init__(); self.items, self.ext, self.cur = [], [], None
@@ -41,9 +41,7 @@ class Parser(html.parser.HTMLParser):
     def handle_data(self, data):
         if self.cur: self.cur[2].append(data)
     def handle_endtag(self, tag):
-        if self.cur and tag in {"button", "code"}:
-            self.items.append((self.cur[0], "".join(self.cur[2]), self.cur[1])); self.cur = None
-
+        if self.cur and tag in {"button", "code"}: self.items.append((self.cur[0], "".join(self.cur[2]), self.cur[1])); self.cur = None
 
 class AgorsySiteStatic(unittest.TestCase):
     def test_landing_page_commands_no_cdn_and_clipboard_rejection(self):
@@ -52,8 +50,7 @@ class AgorsySiteStatic(unittest.TestCase):
         self.assertEqual((p.items, p.ext), ([("tab", k, v) for k, v in TABS] + [("cmd", TABS[0][1], None)], []))
         self.assertEqual(set(re.findall(r"[a-z][a-z0-9+.-]*://[^\s\"'<>]+", html, re.I)), {"https://agorsy.com/install", "https://agorsy.com/install.ps1"})
         self.assertIsNone(re.search(r"@import|url\s*\(|github\.com|[\"'`(]\s*//", html, re.I))
-        node = shutil.which("node")
-        self.assertIsNotNone(node, "node is required")
+        self.assertIsNotNone(node := shutil.which("node"), "node is required")
         res = subprocess.run([node, "-e", DRIVER, str(SITE / "index.html"), json.dumps([c for _, c in TABS])], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr or res.stdout)
 
