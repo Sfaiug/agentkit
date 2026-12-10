@@ -24,7 +24,7 @@ REMOVED = ("resumable", "starts fresh", "draft unsent", "needs a look", "press r
            "".join(chr(c) for c in (83, 102, 97, 105, 117, 103)))
 # The one place that name belongs: the README's install line, a clone a stranger can run as is.
 CLONE = (f"git clone https://github.com/{REMOVED[-1]}/agentkit ~/agentkit"
-         " && git -C ~/agentkit reset -q --hard origin/live && ~/agentkit/install.sh\n")
+         " && git -C ~/agentkit reset -q --hard origin/live && ~/agentkit/install.sh'\n")
 
 
 class Docs(unittest.TestCase):
