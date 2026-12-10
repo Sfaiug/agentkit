@@ -5924,6 +5924,7 @@ def owe_line(name, was, *owed, **fields):
     and gone where none is given; nothing where `was` is owed no more.  Each added takes an id,
     so a teller late to retire the line it told never retires a later one with the same text.
     `fields` go into the seat's record in that same write, so both land or neither does.
+    True where it wrote, False where `was` was owed no more.
     Under the seat's send lock, which a rename takes too: written where the seat's record is."""
     with notify.session_lock(name) as held, seat_lock(held):
         data = seat_read(held)
@@ -5937,7 +5938,10 @@ def owe_line(name, was, *owed, **fields):
         elif was in lines:
             at = lines.index(was)
             lines[at:at + 1] = owed
+        else:
+            return False
         _seat_put(held, data, {**fields, "owed_lines": lines or None})
+        return True
 
 
 def tell_owed(name, log, cfg=None):
@@ -5980,12 +5984,11 @@ def tell_owed(name, log, cfg=None):
                       answered=(lambda: keep("answered")) if asks else None,
                       switch=bool(owed.get("switch")), entered=lambda: keep("entered"),
                       unseen=None if seen else owed.get("typed_at")):
-        if owed.get("switch"):
-            seat_write(name, switched=time.time())     # written before its line is no longer owed
-        owe_line(name, read[0])
-        log(f"told {name}: {line}")
-        if owed.get("switch"):
-            tell_owed(name, log, cfg)
+        fields = {"switched": time.time()} if owed.get("switch") else {}
+        if owe_line(name, read[0], **fields):
+            log(f"told {name}: {line}")
+            if owed.get("switch"):
+                tell_owed(name, log, cfg)
 
 
 def tell_moves(name, log, cfg=None):
