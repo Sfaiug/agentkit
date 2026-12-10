@@ -1,14 +1,19 @@
 """A move its last look holds for a draft leaves the seat's record as the tick found it.
 
-A seat on a spent login, at an empty field under its refusal, moves to a login with room; a draft
-typed as ak freezes the pane keeps the old harness, and the seat waits for an empty field as one
-whose draft the first look saw.  test_seat_account's offline seat: fake tmux, meters and pane.
+A seat on a spent login, at an empty field under its refusal or with the refused prompt its harness
+put back there, moves to a login with room; a draft typed as ak freezes the pane keeps the old
+harness, and the seat waits as one whose draft the first look saw.  test_seat_account's offline
+seat: fake tmux, meters and pane.
 """
 
 import unittest
+from unittest.mock import patch
 
 import test_seat_account as seats
 from agentkit import config, orch, watch
+from test_key_a_seat_whose_input_field_holds_its_refused_prompt_is_resumed import (
+    PROMPT, ROWS, opencode_draft_screen)
+from test_key_opencode_free_limit_waits import SESSION
 
 NAME = seats.NAME
 # its refusal above the input field Claude Code draws between two rules
@@ -17,14 +22,14 @@ DRAFT = EMPTY.replace("❯", "❯ the owner is typing")
 
 
 class HeldAtItsLastLook(unittest.TestCase):
-    setUp, meters, type_into, tick = (
+    setUp, meters, type_into, tick, cached = (
         seats.SeatAccount.setUp, seats.SeatAccount.meters, seats.SeatAccount.type_into,
-        seats.SeatAccount.tick)
-    drafted = False     # whether the owner types from the move's last look on
+        seats.SeatAccount.tick, seats.SeatAccount.cached)
+    drafted = None      # the screen the owner types from the move's last look on
 
     def tmux(self, *args, **kwargs):
         if self.drafted and args[:2] == ("set-option", "-p") and orch.FROZEN_OPTION in args:
-            self.pane = DRAFT       # typed as ak froze the pane, drawn before its last look
+            self.pane = self.drafted    # typed as ak froze the pane, drawn before its last look
         return seats.SeatAccount.tmux(self, *args, **kwargs)
 
     def record(self):
@@ -33,7 +38,7 @@ class HeldAtItsLastLook(unittest.TestCase):
                 seat.get("usage_wait"))
 
     def test_the_seat_waits_with_its_record_as_found_and_moves_once_its_field_is_empty(self):
-        self.pane, self.drafted = EMPTY, True
+        self.pane, self.drafted = EMPTY, DRAFT
         watch.seat_write(NAME, usage_refusal={"line": "Usage limit reached", "at": self.now - 60})
         found = self.record()
         for _ in range(2):      # the move's last look, then a first look, see the draft
@@ -41,9 +46,33 @@ class HeldAtItsLastLook(unittest.TestCase):
             self.assertEqual((self.record(), self.typed, self.commands), (found, [], []))
             self.assertEqual(self.pane, DRAFT)
         self.assertFalse([line for line in self.logs if "reopen failed" in line])
-        self.pane, self.drafted = EMPTY, False
+        self.pane, self.drafted = EMPTY, None
         self.tick()
         self.assertEqual((self.record()[0], len(self.commands)), ("second", 1))
+
+    def test_a_word_added_to_the_refused_prompt_put_back_leaves_the_record_as_found(self):
+        refusal = "provider.free-limit: free usage limit reached"
+        self.cfg["models"]["alpha"] = dict(harness="opencode", provider="acme",
+                                           model="acme/alpha", effort="high")
+        self.cfg["providers"]["acme"] = {"mode": "subscription", "accounts": ["default", "second"]}
+        config.save(self.cfg)
+        config.save_session(self.cfg, NAME, "alpha", ["alpha"], {
+            "cwd": str(self.root), "conversation": SESSION, "account": "default"})
+        self.cached(lambda p: p.update(acme={"accounts": {
+            "default": {"provider": "acme", "meters": [], "exhausted_until": self.now + 3600},
+            "second": {"provider": "acme", "meters": []}}}))
+        self.pane = opencode_draft_screen(ROWS)
+        self.drafted = opencode_draft_screen((*ROWS[:-1], f"{ROWS[-1]} please"))
+        watch.seat_write(NAME, usage_refusal={"line": refusal, "at": self.now - 60})
+        found = self.record()
+        with (patch.object(orch, "command", return_value=["true"]),
+              patch.object(watch, "recorded_error", return_value=refusal),
+              patch.object(watch, "_last_user_prompt", return_value=PROMPT),
+              patch.object(watch, "pane_unread", return_value=False)):
+            self.tick()
+        self.assertEqual((self.record(), self.typed, self.commands), (found, [], []))
+        self.assertEqual(self.pane, self.drafted)
+        self.assertFalse([line for line in self.logs if "reopen failed" in line])
 
 
 if __name__ == "__main__":
