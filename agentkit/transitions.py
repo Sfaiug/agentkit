@@ -234,6 +234,12 @@ def changed_files(state):
     return [found for found in out.split("\0") if found]
 
 
+# Git's default diff, past its cost limit on a long file, prints scattered deletions as lines
+# deleted and added back; histogram prints them as the deletions they are, so a change that
+# only deletes adds nothing, as the owner's rule says deletions never count.
+SIZE_DIFF = ("--histogram",)
+
+
 def diff_lines(repo, base, head="HEAD", added_only=False):
     """Added plus deleted text lines, excluding files Git marks linguist-generated; with
     `added_only`, the added lines alone, what a reviewer reads: nothing deleted counts.
@@ -245,7 +251,7 @@ def diff_lines(repo, base, head="HEAD", added_only=False):
     """
     total = 0
     for selector in ("d", *(() if added_only else ("D",))):
-        parts = iter(gitcall.git(repo, "diff", "--numstat", "-z", "--find-renames",
+        parts = iter(gitcall.git(repo, "diff", *SIZE_DIFF, "--numstat", "-z", "--find-renames",
                          f"--diff-filter={selector}", f"{base}...{head}").split("\0"))
         changes = []
         for entry in parts:
@@ -343,7 +349,7 @@ def reviewed_lines(repo, base, head="HEAD"):
     files aside, as `diff_lines` counts them, less the carried ones, so what two pull requests
     share and each one's size are read off the same lines."""
     # a submodule reads as its commit line: diff_lines never counts its insides
-    diff = gitcall.git(repo, *gitcall.patch_args("diff", f"{base}...{head}"), check=False)
+    diff = gitcall.git(repo, *gitcall.patch_args("diff", *SIZE_DIFF, f"{base}...{head}"), check=False)
     added, deleted = {}, {}
     for old, new, lines in gitcall.patch_files(diff):
         if new:
