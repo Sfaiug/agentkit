@@ -140,7 +140,7 @@ class ExecutorsOptional(Sandbox):
         self.assertEqual(orch.role_refusal(self.cfg, self.selected(), {}), "")
         with patch.object(usage, "unready", return_value="not logged in"):
             self.assertEqual(orch.role_refusal(self.cfg, self.selected(), {}),
-                             "no allowed executor/reviewer pair")
+                             "6 Astra cannot review: not logged in")
         directory = config.RUNS / "review"
         directory.mkdir()
         state = {"run_id": "review", "launched_session": "fix-api", "repo": str(self.root),

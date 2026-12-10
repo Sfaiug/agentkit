@@ -9,6 +9,7 @@ import io
 from pathlib import Path
 import re
 import sys
+import tomllib
 import unittest
 from unittest.mock import Mock, patch
 from contextlib import redirect_stdout
@@ -18,7 +19,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 import test_close_and_info
 from test_close_and_info import ENTER, ESC, Menu
-from agentkit import menu, orch, terminal
+from agentkit import config, menu, orch, terminal
 
 MADE = """
 config.harness_present = lambda *_, **_kw: True
@@ -114,13 +115,15 @@ class Keys(unittest.TestCase):
         shown.leave()
 
     def test_a_crew_with_no_pair_that_can_run_starts_nothing(self):
+        cfg = tomllib.loads((REPO / "config.default.toml").read_text())
+        harness = config.harness_name(cfg["models"][cfg["defaults"]["workers"][0]]["harness"])
         child = CHILD.replace("sys.exit(menu.loop(", LOGGED_OUT + "sys.exit(menu.loop(")
         with patch.object(test_close_and_info, "CHILD", child):
             shown = Menu(self, {"alpha": "working"})
         shown.frame()
         shown.send(b"nfix-api")
-        shown.frame(lambda lines: any("no allowed executor/reviewer pair" in line
-                                      for line in lines), keys="esc back")
+        expected = f"no marked models can build or review: {harness} is not logged in and 1 more"
+        shown.frame(lambda lines: any(expected in line for line in lines), keys="esc back")
         mark = shown.mark()
         shown.send(ENTER + ESC)
         shown.frame(after=mark)

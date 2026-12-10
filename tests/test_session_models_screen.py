@@ -112,8 +112,9 @@ class SessionModels(Sandbox):
         down.harnesses = {"claude": "claude is not logged in",
                           "codex": "codex is not logged in"}
         saved = config.session_path("tight").read_bytes()
+        harness = config.harness_name(self.cfg["models"]["opus"]["harness"])
         self.assertEqual(menu.session_mark(self.cfg, "tight", selected, "fable", 2, down),
-                         "no allowed executor/reviewer pair")
+                         f"no marked models can build or review: {harness} is not logged in")
         self.assertEqual(config.session_path("tight").read_bytes(), saved)
         self.assertEqual(selected["reviewers"], ["opus"])
         selected = self.selected("fix-api")
