@@ -26,9 +26,9 @@ from fixtures.akbin import Home
 from test_key_install_says_what_this_machine_is import shell_quote
 
 # each program, its adapter and how its login line says the login goes
-PROGRAMS = {"claude": ("claude", "(device code)"), "codex": ("codex", "(device code)"),
+PROGRAMS = {"claude": ("claude", "(open the URL, paste the code)"), "codex": ("codex", "(device code)"),
             "muse": ("muse", "(device code)"), "grok": ("grokbuild", "(device code)"),
-            "opencode": ("opencode", "paste the provider key"),
+            "opencode": ("opencode", "(paste the provider key)"),
             "agy": ("antigravity", "(open the URL, paste the code)")}
 NONE = (f"  no model program is installed -- re-run {shell_quote(str(installer.INSTALL))} "
         "--server in a terminal; it asks which to install")
