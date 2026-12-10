@@ -30,13 +30,16 @@ ROOT_REFUSED = ("install.sh: ak installs as a user with sudo, not as root;"
                 "then, as it, paste ak's install line:\n"
                 f"  {INSTALL_LINE}\n")
 # own_home's account has no name: its `id -un` prints none (tests/fixtures/installer.py).
-SUDO_REFUSED = (lambda p, s, os=__import__("os"): (
+SUDO_REFUSED = (lambda p, s, os=__import__("os"), esc={
+    7: r"\a", 8: r"\b", 9: r"\t", 10: r"\n", 11: r"\v", 12: r"\f", 13: r"\r",
+    27: r"\E", 39: r"\'", 92: r"\\",
+}: (
     "install.sh: ak needs sudo to install packages; get it with root's password:\n"
     "  su -l -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo '\\'''\\'''\n"
     "then log out and in again, and run this again:\n  "
     + ("bash " if p.exists() and not os.access(p, os.X_OK) else "")
-    + (__import__("subprocess").check_output(["bash", "-c", 'LC_ALL=C; printf "%q" "$1"', "_", s], text=True)
-       if "\n" in s
+    + ("$'" + "".join(esc[b] if b in esc else chr(b) if 32 <= b <= 126 else f"\\{b:03o}"
+                      for b in s.encode("utf-8", "surrogateescape")) + "'" if "\n" in s
        else s if s and all(c.isascii() and (c.isalnum() or c in "_@:,./-") for c in s)
        else "'" + s.replace("'", "'\\''") + "'") + " --server\n"
 ))(installer.INSTALL, str(installer.INSTALL))
