@@ -5899,22 +5899,22 @@ def config_page(name, page, move=True, ask=None):
         prev, was_seen = who(rows), seen(rows)
         was = prev[here[1]] if rows else None
         rows, note = page()
+        now, now_seen = who(rows), seen(rows)
+        if prev and now != prev:      # a row gone alone fades out, one arriving alone comes up;
+            if gone := alone(now_seen, was_seen):
+                fade_placed(clock, placed, ("row", was_seen.index(gone)))
+            clock.forget()            # any other change lands at once, what moved at rest
+            if came := alone(was_seen, now_seen):
+                clock.touch(("came", came[0]))
         if not rows:                  # every row gone, as a stand-in's page's may go
             return said
         # The owner, 1 Dec 2026: "right now the option exist ont he limits page to not have any of
         # the limits selcted, thent he page is just empty. I want always one to be selected."
         # The lines under the rows are the lit row's, so a page whose rows carry any keeps one lit.
         terminal.keep_lit(any(len(row) > 4 and row[4] for row in rows))
-        now = who(rows)
         if not opened:                # a pick removed the last row: the highlight on the new last
             here = ("row", next((number for number, row in enumerate(now) if row == was),
                                  min(here[1], len(rows) - 1)))
-        if prev and now != prev:      # a row gone alone fades out, one arriving alone comes up;
-            if gone := alone(seen(rows), was_seen):
-                fade_placed(clock, placed, ("row", was_seen.index(gone)))
-            clock.forget()            # any other change lands at once, what moved at rest
-            if came := alone(prev, now):
-                clock.touch(("came", came))
         drawn = [(("row", number), shown(label),
                   stepping(value, act[1]) if kind(act) == "step" and here == ("row", number)
                   and not terminal.away() else value)
