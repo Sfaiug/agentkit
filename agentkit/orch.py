@@ -4659,24 +4659,33 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
-    then the summary its harness last compacted it to (`compacted`), then, moved mid-turn (`cut`),
-    the tool calls that turn made (`calls`), then where its work stood in ak, then every word its
-    owner said to it, whole, where those read: moving to resume one it had (`resumes`, its
-    harness and id), those said in the ones it had after it alone, as it holds the rest.  None
-    where the seat said nothing since it last moved and holds no summary, call or work in ak, as
-    a new seat moved before its first word.
+    then, moved mid-turn (`cut`), the tool calls that turn made (`calls`), then where its work
+    stood in ak, then the summary its harness last compacted it to with what was said since
+    (`compacted`), then every word its owner said to it, whole, where those read: moving to
+    resume one it had (`resumes`, its harness and id), those said in the ones it had after it
+    alone, as it holds the rest.  None where the seat said nothing since it last moved and holds
+    no summary, call or work in ak, as a new seat moved before its first word.
     """
     plugin = harness_plugin(old_harness) if old_harness else None
     said = plugin.said(record, record.get("cwd"), owned) if plugin and owned else None
 
     def dated(text, at):        # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
+
+    def turns(lines):           # turns as the conversation section writes them
+        return "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
+                       for turn in lines)
     # The owner, 8 Dec 2026, approved handing over "the old program's own latest compaction
     # summary plus everything said since": the account of where the work stood that its model
     # last worked from, which `said` leaves out, dated to be read against the owner's words.
     try:
         summary = plugin.compacted(record, record.get("cwd"), owned) if plugin and owned else None
-        stood = f"## Where it stood when last compacted\n\n{dated(*summary)}" if summary else ""
+        if summary:
+            text, at, since = summary
+            after = f"### Said since\n\n{turns(since)}" if since else ""
+            stood = f"## Where it stood when last compacted\n\n{dated(text, at)}{after}"
+        else:
+            stood = ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         stood = ""
     # The owner, 8 Dec 2026, wanting the new model given "all the relevant data required",
@@ -4730,9 +4739,14 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     elif not said and not stood and not did and not work:
         return None
     else:
-        told = "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
-                       for turn in said)
-    given = f"## Its conversation on {old_model}\n\n{told}{stood}{did}{work}"
+        told = turns(said)
+    # The owner, 8 Dec 2026, approved handing a moved seat, "in reading order: (1) your messages
+    # and answers, word for word, complete; (2) the old program's own latest compaction summary
+    # plus everything said since, which is exactly what the old model had in mind; (3) the state
+    # ak holds at that moment ...; (4) for a cut turn, its commands and edits ...; the full
+    # conversation stays attached for lookup."  The rulebook reads the file from its end, so this
+    # block is stacked in reverse: conversation, calls, ak state, compaction, then owner's words.
+    given = f"## Its conversation on {old_model}\n\n{told}{did}{work}{stood}"
     # Their every word ends a file read in part, as the done check reads them (`strictly`):
     # none where any one cannot be read.
     try:

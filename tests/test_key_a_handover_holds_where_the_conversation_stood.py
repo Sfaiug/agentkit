@@ -59,7 +59,7 @@ class AHandoverHoldsWhereTheConversationStood(unittest.TestCase):
     def test_compacted_it_holds_the_summary_after_the_conversation_and_before_its_owner(self):
         handed, (at,) = self.said_on_claude(SUMMARY)
         self.assertEqual(handed, f"{SAID}## Where it stood when last compacted\n\n"
-                                 f"### {at}\n{SUMMARY}\n\n")
+                                 f"### {at}\n{SUMMARY}\n\n### Said since\n\n**user:** {THIRD}\n\n")
 
     def test_never_compacted_it_holds_what_it_held(self):
         self.assertEqual(self.said_on_claude(), (SAID, []))
@@ -67,7 +67,7 @@ class AHandoverHoldsWhereTheConversationStood(unittest.TestCase):
     def test_compacted_twice_it_holds_the_second_summary_alone(self):
         handed, (_, at) = self.said_on_claude(SUMMARY, LATER)
         self.assertEqual(handed, f"{SAID}## Where it stood when last compacted\n\n"
-                                 f"### {at}\n{LATER}\n\n")
+                                 f"### {at}\n{LATER}\n\n### Said since\n\n**user:** {THIRD}\n\n")
 
     def test_a_last_summary_holding_no_text_hands_on_no_older_one(self):
         self.assertEqual(self.said_on_claude(SUMMARY, "")[0], SAID)

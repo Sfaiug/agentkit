@@ -287,20 +287,22 @@ def objects(path):
                 yield entry
 
 
+def turn(entry, prompt, answer):
+    """One JSON-lines entry as `said` gives a turn (`{who, text}`), or None if neither reads it."""
+    for who, read in (("user", prompt), ("model", answer)):
+        text = read(entry)
+        if text:
+            return {"who": who, "text": text}
+    return None
+
+
 def turns(path, prompt, answer):
     """That JSON-lines record's messages as `said` gives them, oldest first: a line `prompt`
     reads is the user side's, one `answer` reads the model's, by its first name there
     (`_opened`).  None where no record is there."""
     if not path or not any(Path(name).is_file() for name in _names(path)):
         return None
-    said = []
-    for entry in entries(path):
-        for who, read in (("user", prompt), ("model", answer)):
-            text = read(entry)
-            if text:
-                said.append({"who": who, "text": text})
-                break
-    return said
+    return [one for entry in entries(path) if (one := turn(entry, prompt, answer))]
 
 
 def rows(path, query, *args):
@@ -852,8 +854,9 @@ class Harness:
 
     def compacted(self, record, cwd, conversation):
         """The summary of that conversation's last compaction, read where `said` reads it, as
-        (text, when its line was written in seconds since the epoch), or None: none there, or
-        the last holding no text, for which an older one never stands."""
+        (text, when its line was written in seconds since the epoch, the turns after it as `said`
+        gives them, read in the same pass), or None: none there, or the last holding no text, for
+        which an older one never stands."""
         hook = self._hook("compacted")
         return hook(record, cwd, conversation) if hook else None
 
