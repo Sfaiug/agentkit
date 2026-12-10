@@ -3950,8 +3950,8 @@ def _your_runs(cfg, session, selected, held):
     now, opened = runs_team(cfg, session, selected, held)
     marked = opened
     # back=False: a read left running would go on reading cfg while c changes it
-    runs, _, paid, own_crews = waited(lambda: matrix.counted(cfg, with_own=True), title,
-                                      doing=RUNS_DID, back=False)
+    _, _, paid, own_teams, worked = waited(lambda: matrix.counted(cfg, with_own=True), title,
+                                           doing=RUNS_DID, back=False)
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
@@ -3960,7 +3960,7 @@ def _your_runs(cfg, session, selected, held):
 
     def team():
         """The tables of the page's visible marks, the page's opening rows and order kept."""
-        return own.by_role(own_crews, marked, runs["seats"], now)
+        return own.by_role(own_teams, marked, worked, cfg, now)
 
     mine = team()
     # none where every model is held at no effort and none did enough tasks (own.by_role): the
@@ -6909,9 +6909,9 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
     # owner: "Build it".
     team = runs_team(fresh, session, selected, efforts)
     # back=False: a read left running would go on reading cfg while c changes it
-    runs, _, paid, crews = waited(lambda: matrix.counted(fresh, with_own=True), "config · limits",
-                                  doing=RUNS_DID, back=False)
-    tasks = ledger.summed(own.teamed(crews, team[1], team[0]) if team else [])
+    runs, _, paid, teams, _ = waited(lambda: matrix.counted(fresh, with_own=True),
+                                     "config · limits", doing=RUNS_DID, back=False)
+    tasks = ledger.summed(own.teamed(teams, team[1], fresh, team[0]) if team else [])
     # each number's table at `held`; one no run records how it did has none
     tables = {"review_rounds": lambda held: size_table.rounds(
                   tasks["rounds"], held, terminal.layout_width(), paid),

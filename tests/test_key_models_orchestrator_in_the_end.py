@@ -55,7 +55,7 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
             f"● {NOVA} high     30  67% 49–81         80%           -         -  2.2 h  1.9 h      -"])
         self.assertIn("  in the end 80%  answers in -", folded)
         self.assertEqual(as_json.code, 0, as_json.err)
-        self.assertEqual([(row["name"], row["outcomes"], row["outcomes_live"])
+        self.assertEqual([(row["model"], row["outcomes"], row["outcomes_live"])
                           for row in json.loads(as_json.out)["own"]["orchestrator"]],
                          [("nova", 25, 20)])
 

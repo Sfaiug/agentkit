@@ -79,7 +79,7 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         self.assertIn("  in the end -  answers in 69 s", folded)
         self.assertIn("  left out 3.3  work 1.5 h  wait 1.2 h", folded)
         # `--json` carries the four numbers on each orchestrator row
-        orch = {row["name"]: {key: row[key] for key in ("turns", "turn_seconds", "checks", "gaps")}
+        orch = {row["model"]: {key: row[key] for key in ("turns", "turn_seconds", "checks", "gaps")}
                 for row in json.loads(as_json.out)["own"]["orchestrator"]}
         self.assertEqual(orch, {
             "nova": {"turns": 30, "turn_seconds": 69, "checks": 20, "gaps": 66},

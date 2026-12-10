@@ -564,12 +564,14 @@ def refresh(cfg, *, refresh=False, now=None):
 
 
 def team_now(cfg, record):
-    """{role (ledger.ROLES): {(name, effort): whether drawn in use}}: the models seat `record`,
-    or [defaults], holds for each role in the order held, each at the effort a run launched now
-    records (`config.run_marks`), None for none (`config.launched_effort`), drawn in use
-    (own.by_role) where it records one; off no board."""
+    """{role (ledger.ROLES): {(harness, model, effort): whether drawn in use}}: the models seat
+    `record`, or [defaults], holds for each role in the order held, each the model its name runs
+    (`own.model_of`) at the effort a run launched now records (`config.run_marks`), None for none
+    (`config.launched_effort`), drawn in use (own.by_role) where it records one; off no board."""
+    from . import own       # here, not at the top: the boards and the screen need no database
     marks = config.run_marks(cfg, record)
-    return {role: {(name, effort): effort is not None for name in names
+    return {role: {(*own.model_of({"name": name}, cfg), effort): effort is not None
+                   for name in names
                    for effort in [config.launched_effort(marks, name, role)]}
             for role, names in (("orchestrator", [record["orchestrator"]]),
                                 ("executor", record["workers"]),
@@ -639,10 +641,11 @@ def plans(cfg, until=None):
 
 
 def counted(cfg, until=None, *, with_own=False):
-    """`(runs, plans, paid)` (plus `own_crews` when `with_own`) over the ledger's window ending at
-    `until` (now): the shared week meters read once, models' rates fitted from them, runs' and
-    seats' usage valued at those rates, the ledger counted with both (`ledger.counted`), the plans
-    summed (`by_plan`), and each plan's monthly price (`money.month`)."""
+    """`(runs, plans, paid)` (plus `own_teams` and the seats' `worked` when `with_own`) over the
+    ledger's window ending at `until` (now): the shared week meters read once, models' rates
+    fitted from them, runs' and seats' usage valued at those rates, the ledger counted with both
+    (`ledger.counted`), the plans summed (`by_plan`), and each plan's monthly price
+    (`money.month`)."""
     # here, not at the top: the boards and the screen need no database
     from . import ledger, money, week_meters
     until = time.time() if until is None else until
@@ -655,7 +658,7 @@ def counted(cfg, until=None, *, with_own=False):
     seats = week_meters.seat_usage(cfg, since, until, fits, meters=meters)
     got = ledger.counted(by_run, seats, until=until, with_own=with_own)
     paid = money.month(cfg, plans)
-    return (got[0], plans, paid, got[1]) if with_own else (got, plans, paid)
+    return (got[0], plans, paid, *got[1:]) if with_own else (got, plans, paid)
 
 
 def main(argv):
@@ -672,8 +675,8 @@ def main(argv):
         _, rows = refresh(cfg, refresh="--refresh" in flags)
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
     from . import own       # here, not at the top: the boards and the screen need no database
-    runs, plans, paid, own_crews = counted(cfg, with_own=True)
-    mine = own.by_role(own_crews, team_now(cfg, seat), runs["seats"])
+    runs, plans, paid, own_teams, worked = counted(cfg, with_own=True)
+    mine = own.by_role(own_teams, team_now(cfg, seat), worked, cfg)
     if "--json" not in flags:
         # your own tables alone, off no board: the owner, 24 Nov 2026, "I actually dont want
         # that we assess our decision on benchmark data at all"

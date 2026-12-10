@@ -186,15 +186,24 @@ def sum_usage(by_run):
     return out
 
 
+def own_work(seconds=(), gaps=(), tried=0, lived=0):
+    """{"turns", "turn_seconds", "checks", "gaps", "outcomes", "outcomes_live"} of the own turns
+    taking `seconds`, the done checks finding `gaps` and the outcomes `tried`, `lived` of them
+    live: the turns, the median of their seconds (None with none), the checks, their whole gaps
+    summed, and the outcomes and those live."""
+    return {"turns": len(seconds), "turn_seconds": median(seconds) if seconds else None,
+            "checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap)),
+            "outcomes": tried, "outcomes_live": lived}
+
+
 def sum_seats(by_seat, work, outcomes=None):
     """([{"name", "effort", "points", "unrated", "turns", "turn_seconds", "checks", "gaps",
     "outcomes", "outcomes_live"}], {"points", "unrated"}) from `by_seat`,
     `week_meters.seat_usage`'s, `work`, {(orchestrator, effort): ([each own turn's seconds],
     [each done check's gaps])}, and `outcomes`, {(orchestrator, effort): (outcomes,
     outcomes_live)}: one entry per key of any of them, those of usage most points first (all
-    plans summed), then name and effort, null last, its turns, the median of their seconds (None
-    with none), its done checks and their whole gaps summed, and its outcomes and those of them
-    that went live; and the usage's exact sum."""
+    plans summed), then name and effort, null last, with its `own_work`; and the usage's exact
+    sum."""
     outcomes = outcomes or {}
     total = {"points": {}, "unrated": 0}
     rows = []
@@ -204,12 +213,9 @@ def sum_seats(by_seat, work, outcomes=None):
                              -sum(by_seat.get(key, ({}, 0))[0].values(), Fraction(0)),
                              key[0] is None, key[0] or "", key[1] is None, key[1] or "")):
         used = by_seat.get((name, effort), ({}, 0))
-        seconds, gaps = work.get((name, effort), ((), ()))
-        tried, lived = outcomes.get((name, effort), (0, 0))
         row = {"name": name, "effort": effort, "points": {}, "unrated": 0,
-               "turns": len(seconds), "turn_seconds": median(seconds) if seconds else None,
-               "checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap)),
-               "outcomes": tried, "outcomes_live": lived}
+               **own_work(*work.get((name, effort), ((), ())),
+                          *outcomes.get((name, effort), (0, 0)))}
         _add_usage(row, used)
         _add_usage(total, used)
         rows.append(row)
@@ -233,7 +239,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     "usage", "seats"}: the window; per team, most tasks first, each role's {"name", "effort",
     "harness", "model"} as its first run's row names them (the reviewer's effort its first
     review's, else the row's where the run never reached a review), and per crew the same of each
-    role's {"name", "effort"} alone, as the screens count a model, each with its tasks, those
+    role's {"name", "effort"} alone, each with its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first run's first review (first written of its lowest round) was round 1 with verdict
     `PASS` (`first_pass`), the `reviews` rows with a round above zero over every run of them
@@ -266,8 +272,9 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     for row in history.changes_since(since):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
     reviewed, first_efforts, disputes = history._reviews_read()
-    # own_crews: as `crews` but with the first review's effort alone (None where never reviewed)
-    teams, crews, own_crews, own_sizes, by_line = {}, {}, {}, {}, {}
+    # own_teams: as `teams` but with the first review's effort alone (None where never reviewed),
+    # and the `outcomes` its tasks own, [outcomes, outcomes_live], as a seat's are counted
+    teams, crews, own_teams, own_sizes, by_line = {}, {}, {}, {}, {}
     for change, runs in changes.items():
         # the run a change is named for began it, whatever start a relaunch ties with; a change
         # comes whole, so a task or own change whose first run ended outside the window, or
@@ -297,12 +304,11 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         # a task whose first run never reached a review has no reviewer effort in `own`, even
         # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
         # the reviewer it was assigned without counting as a review at an effort never run
-        own_named = {**named, "reviewer": {"name": first.get("reviewer"),
-                                           "effort": reviewed_effort}}
-        # a task counts in its team and in its crew, the screens' team of names and efforts alone
+        own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": reviewed_effort}}
+        # a task counts in its team, in its crew of names and efforts alone, and in its own team
         both = [teams.setdefault(repr(roles), _team(roles)),
                 crews.setdefault(repr(named), _team(named)),
-                own_crews.setdefault(repr(own_named), _team(own_named))]
+                own_teams.setdefault(repr(own_roles), {**_team(own_roles), "outcomes": [0, 0]})]
         first_merged = history.merged(task[0])
         live = first_merged or any(map(history.merged, task[1:]))
         size = _size(task)
@@ -345,10 +351,10 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                   else first["finished_at"], first["finished_at"], first["run_id"])
             seat = _seat(**named["orchestrator"])
             if (outcome := by_line.get((session, line))) is None:
-                by_line[session, line] = [at, seat, live]
+                by_line[session, line] = [at, seat, live, both[2]]
             else:
                 if at < outcome[0]:
-                    outcome[0], outcome[1] = at, seat
+                    outcome[0], outcome[1], outcome[3] = at, seat, both[2]
                 outcome[2] = outcome[2] or live
     by_seat, turns, checks = seats or ({}, (), ())
     # a seat's turn belongs to no task, so an orchestrator's divides evenly over the tasks it
@@ -357,17 +363,17 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     for crew in crews.values():
         seat = _seat(**crew["orchestrator"])
         wrote[seat] = wrote.get(seat, 0) + crew["tasks"]
-    for team in (*teams.values(), *crews.values(), *own_crews.values()):
+    for team in (*teams.values(), *crews.values(), *own_teams.values()):
         _orchestrated(team, by_seat, wrote)
     work = {}       # {seat: ([each own turn's seconds], [each done check's gaps])}
     for at, found in enumerate((turns, checks)):
         for name, effort, value in found:
             work.setdefault(_seat(name, effort), ([], []))[at].append(value)
     outcomes = {}   # {seat: [outcomes, outcomes_live]}
-    for _, seat, lived in by_line.values():
-        tried = outcomes.setdefault(seat, [0, 0])
-        tried[0] += 1
-        tried[1] += lived
+    for _, seat, lived, own in by_line.values():
+        for tried in (outcomes.setdefault(seat, [0, 0]), own["outcomes"]):
+            tried[0] += 1
+            tried[1] += lived
     seat_rows, orch_usage = sum_seats(by_seat, work, outcomes)
     team_rows = sorted(teams.values(), key=lambda team: -team["tasks"])
     result = {"since": since, "until": until,
@@ -377,6 +383,6 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
               "own_sizes": [{"upto": upto, **count} for upto, count in sorted(own_sizes.items())],
               "usage": {**sum_usage(usage), "orchestrator": orch_usage},
               "seats": seat_rows}
-    if with_own:
-        return result, sorted(own_crews.values(), key=lambda crew: -crew["tasks"])
+    if with_own:    # and the `work` the seats' rows are made of
+        return result, sorted(own_teams.values(), key=lambda team: -team["tasks"]), work
     return result
