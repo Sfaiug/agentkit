@@ -4474,19 +4474,19 @@ def _nearest(effort, levels):
 
 
 def _newest_models(listed, provider=None, keep=(), extras=None):
-    """The newest release of each line (`releases.newest`) among `listed` for `provider` (None
-    for every model, else `<provider>/<model>` and any bare id), keeping any id in `keep` or
+    """The newest release of each line (`releases.newest`) across `listed`, narrowed to
+    `provider` where given (`<provider>/<model>` and any bare id), keeping any id in `keep` or
     `extras` (`{id: label}`) marked `older=True` where `releases.newest` would not offer it."""
-    matched = [model for model in listed
-               if provider is None or model["id"].partition("/")[0] in (provider, model["id"])]
     known = extras or {}
     kept = set(keep) | known.keys()
-    listed_ids = {model["id"] for model in matched}
+    listed_ids = {model["id"] for model in listed}
     unlisted = [{"id": model, "label": label}
                 for model, label in known.items() if model not in listed_ids]
-    newest = {model["id"] for model in releases.newest(matched, extras=unlisted)}
+    newest = {model["id"] for model in releases.newest(listed, extras=unlisted)}
     return [dict(model, **({} if model["id"] in newest else {"older": True}))
-            for model in matched if model["id"] in newest or model["id"] in kept] + [
+            for model in listed
+            if (provider is None or model["id"].partition("/")[0] in (provider, model["id"]))
+            and (model["id"] in newest or model["id"] in kept)] + [
         dict(model, **({} if model["id"] in newest else {"older": True}))
         for model in unlisted]
 
@@ -4949,8 +4949,9 @@ def _through_choices(cfg, harness, listed, screen):
     ((harness, provider), the model, or None for a login) and the columns it shows, so typing a
     model's name after `/` finds it before a provider that shares it."""
     ready = {provider: name for provider, name, mode, _ in listed if mode}
-    running = {entry["model"] for entry in config.model_entries(cfg).values()
-               if entry.get("harness") == harness and entry.get("model")}
+    running = {model for name in config.offered(cfg)
+               if (entry := cfg["models"][name])["harness"] == harness
+               and isinstance(model := entry.get("model"), str)}
     choices = []
     for model in _offered(harness, *screen, cfg=cfg, keep=running):
         provider = model["id"].partition("/")[0]
@@ -5042,7 +5043,7 @@ def config_add(cfg, keyboard, through):
             continue
         if pending and not picked:    # just logged in to: its first model, once it has a mode
             found = [number for number, (((_, provider), model), _) in enumerate(choices)
-                     if provider == pending[0] and model]
+                     if provider == pending[0] and model and not model.get("older")]
             if found:
                 ats[-1], finding = found[0], None
             else:
@@ -5059,7 +5060,9 @@ def config_add(cfg, keyboard, through):
                     else f"{through} lists no model or provider")
         adding = len(picked) == len(ADD_STEPS) - 1
         at = min(ats[-1], max(0, len(choices) - 1))
-        keys = terminal.keys("esc back", enter=None if not choices else "add" if adding
+        older = not picked and bool(choices and choices[at][0][1]
+                                    and choices[at][0][1].get("older"))
+        keys = terminal.keys("esc back", enter=None if not choices or older else "add" if adding
                              else "log in" if choices[at][0][1] is None else "open")
         body, places = add_body(picked, choices, None if terminal.away() else at,
                                 finding=finding)
@@ -5108,6 +5111,8 @@ def config_add(cfg, keyboard, through):
             ats[-1] = min(max(at + terminal.step(key), 0), max(0, len(choices) - 1))
         elif act == "enter" and choices:
             ats[-1] = at
+            if not picked and choices[at][0][1] and choices[at][0][1].get("older"):
+                continue
             if not picked and choices[at][0][1] is None:     # a provider to log in to
                 row = next(row for row in listed if row[0] == choices[at][0][0][1])
                 clock.forget()        # the login's screen: the list back from it is as it is
@@ -6188,10 +6193,10 @@ def models_page(cfg, keyboard):
         if names and len(names) == len(config.offered(cfg)):
             return "the config needs one model"
         if names:
+            gone[key] = [(name, cfg["models"][name]) for name in names]
             if model.get("older"):
                 ran[harness].pop(model["id"], None)
             else:
-                gone[key] = [(name, cfg["models"][name]) for name in names]
                 ran[harness][model["id"]] = model["label"]
             for name in names:
                 config.remove_model(cfg, name)
