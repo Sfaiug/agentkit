@@ -6,8 +6,9 @@ else the mode OpenCode's prices say, under the name OpenCode gives it, but its o
 which is OpenCode -- so nothing is typed into ak but what `/` finds in a list.  `+ add` offers a
 second subscription of a provider on OpenCode and signs it in under its own account.
 
-Each test runs `menu.show_config` with a real `terminal.Keyboard` in a child process on a pty of
-its own, through tests/test_config_matrix.py's Screen, in a temporary HOME.  OpenCode's adapter
+The pty tests run `menu.show_config` with a real `terminal.Keyboard` in a child process on a pty of
+its own, through tests/test_config_matrix.py's Screen, in a temporary HOME; the failed-refresh
+regression test drives `menu.config_add` directly with patched terminal and config hooks.  OpenCode's adapter
 is a fake there: it logs each verb with the provider it was named, `install` puts an empty
 program in a bin dir of the HOME's own, `login` on the terminal marks that provider logged in,
 and `providers` lists `opencode` (OpenCode's own, which it calls OpenCode Console, free),
@@ -17,11 +18,12 @@ too.  Nothing reads or writes the owner's ~/.agentkit or OpenCode's own home.
 
 import re
 import unittest
+from unittest.mock import patch
 
 from test_config_matrix import DOWN, ENTER, ESC, Screen, highlighted
 from test_provider_screen import (ADD, GIVE, ONE, PAGE, SHIPPED, TAKE, back, open_providers, pick,
                                   providers, subscriptions, title)
-from agentkit import usage
+from agentkit import config, menu, terminal, usage
 
 FAKE = r"""#!/usr/bin/env bash
 echo "opencode $1 ${AGENTKIT_PROVIDER-}${AGENTKIT_ACCOUNT:+ $AGENTKIT_ACCOUNT}" >> "$HOME/verbs.log"
@@ -285,6 +287,52 @@ class AddOpenCodeProvider(unittest.TestCase):
         self.assertEqual(screen.saved()["models"]["rocket"]["model"], "opencode/rocket-1")
         screen.press(ESC, lambda lines: "> Subscriptions" in lines)
         screen.leave()
+
+    def test_failed_refresh_after_login_keeps_its_error(self):
+        cfg = {"models": {"plain": {"harness": "claude", "model": "claude-plain",
+                                    "provider": "anthropic", "effort": "high"}},
+               "providers": {"anthropic": {"mode": "subscription"}}}
+        unlogged = [("acme", "Acme", "", "key")]
+        logged = [("acme", "Acme", "payg", "key")]
+
+        def run(providers_side_effect, catalog_side_effect, keys):
+            frames = []
+            def draw(title, body, keys, *, places, **kwargs):
+                frames.append(body)
+                return places
+            with (patch.object(config, "catalog", side_effect=catalog_side_effect),
+                  patch.object(config, "forget_catalog"),
+                  patch.object(config, "listed_providers", side_effect=providers_side_effect),
+                  patch.object(menu, "waited", side_effect=lambda work, *a, **kw: work()),
+                  patch.object(menu, "_adapter_verbs", return_value=""),
+                  patch.object(menu.motion.Clock, "wait", return_value=None),
+                  patch.object(terminal, "layout_width", return_value=100),
+                  patch.object(terminal, "height", return_value=40),
+                  patch.object(terminal, "styled", side_effect=lambda text, *a, **kw: text),
+                  patch.object(terminal, "frame", side_effect=draw),
+                  patch.object(terminal, "read_key", side_effect=keys)):
+                menu.config_add(cfg, None, "opencode")
+            return " ".join(frames[-1])
+
+        # failed provider refresh keeps its error even across a redraw (None)
+        shown = run([unlogged, config.Error("provider refresh timed out")],
+                    lambda *a, **kw: [],
+                    [terminal.Key("enter"), None, terminal.Key("eof")])
+        self.assertIn("config: provider refresh timed out", shown)
+        self.assertNotIn("is not logged in", shown)
+
+        # failed catalog refresh after login keeps its error instead of "lists no model"
+        shown = run([unlogged, logged],
+                    [[], config.Error("catalog refresh timed out")],
+                    [terminal.Key("enter"), terminal.Key("eof")])
+        self.assertIn("config: catalog refresh timed out", shown)
+        self.assertNotIn("lists no model", shown)
+
+        # successful refresh still reporting no mode keeps the "is not logged in" note
+        shown = run([unlogged, unlogged],
+                    lambda *a, **kw: [],
+                    [terminal.Key("enter"), terminal.Key("eof")])
+        self.assertIn("Acme is not logged in; nothing added", shown)
 
 
 if __name__ == "__main__":

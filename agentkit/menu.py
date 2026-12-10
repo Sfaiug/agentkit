@@ -5052,7 +5052,8 @@ def config_add(cfg, keyboard, through):
                 (effort, [effort, _marked(_runs(cfg, through, values[1]["id"], effort))])
                 for effort in values[1]["efforts"]])
         except config.Error as exc:
-            choices, note, listed = [], f"config: {exc}", listed or []
+            # drop pending so a failed refresh is not misread as a failed login
+            choices, note, listed, pending = [], f"config: {exc}", listed or [], None
         except Back:                  # Esc while a list was asked: back one list
             if not picked:
                 raise
