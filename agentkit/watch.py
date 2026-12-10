@@ -5653,13 +5653,15 @@ def type_at_prompt(session, text, log, cfg=None, typed=None, receipt=lambda mark
                     entered()
             if holds != "empty" or pane_unread(session):
                 return False    # the next pass reads whether that Enter sent it
-            # Claude Code 2.1.337, after a refused turn, read a line's keys within 5-70 ms yet drew
-            # its composer empty for 100-240 ms at 100x30, past 0.5-1 s on narrower or busy panes,
-            # over 8 s on 9 Dec 2026: before its Enter, an empty composer can still draw the line
+            # measured on 9 Dec 2026 at a prompt after a refused turn: the harness read a line's
+            # keys within 5-70 ms yet drew its composer empty for 100-240 ms at 100x30, past
+            # 0.5-1 s on narrower or busy panes, and once over 8 s: before its Enter, an empty
+            # composer can still draw the line
             if unseen is None:
                 return True
             if clock("AK_OWED_CLOCK") - unseen < UNSEEN_FOR:
                 return False
+        # an Enter not the caller's took it, or it was lost: typed again, as a first pass types it
     refusal = too_long(text)
     if refusal:     # its builder's fault: a folded line reads as the owner's paste
         log(f"WARN {text[:60]}… not typed into {session['name']}: {refusal}")
@@ -5949,7 +5951,8 @@ def tell_owed(name, log, cfg=None):
     same prompt, its harness's answers counted from the moment it went in (`switched`); what
     its harness asks before it takes it is answered once for each mark (`answered`).  The line
     keeps when it went in (`typed_at`), and for its mark the Enter a pass gave it (`entered`)
-    and that yes: with neither, its composer read empty is no line told (`unseen`)."""
+    and that yes: with neither, its composer read empty tells nothing (`unseen`).  A mark kept
+    before ak kept that time is judged as one given its Enter."""
     owed = (seat_read(name).get("owed_lines") or [None])[0]
     seat = orch.find(name) if owed else None
     if not seat:
