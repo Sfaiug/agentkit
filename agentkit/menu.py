@@ -977,7 +977,7 @@ def spinner_lines(doing, began, above, keys):
 
 
 def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", back=True,
-           after=motion.FRAME):
+           after=None):
     """What `work()` answers, asked off the drawing thread while the screen it is asked on waits
     on it: `title` over the lines `body()` lays out at the terminal's width and `keys`, as
     terminal.frame draws it, then, where the screen has room, what it waits on in words,
@@ -996,7 +996,7 @@ def waited(work, title, body=list, keys="esc back", keyboard=None, doing="", bac
     """
     with _uninterruptible() if not back else nullcontext():
         fetch = work if isinstance(work, Fetch) else Fetch(work)
-        fetch.join(after)
+        fetch.join(motion.FRAME if after is None else after)
         given = (fetch.is_alive() and not terminal.taken() and keyboard is not None
                  and keyboard.take())
         keys = keys if back else ""
@@ -4208,7 +4208,7 @@ def _held_steps(cfg, held):
     return [(model, key, now) for (model, key), (_, now) in held.items() if model in cfg["models"]]
 
 
-def _wait_job(work, job, doing, after=motion.FRAME):
+def _wait_job(work, job, doing, after=None):
     """Run `work` under `waited` with no key leaving it, the screen's name (terminal.named) and
     `job` in the header and `doing` beside the spinner."""
     return waited(work, " · ".join(filter(None, (terminal.named(), job))),
