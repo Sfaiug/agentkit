@@ -154,11 +154,17 @@ class MovesBeforeEmpty(unittest.TestCase):
             with self.subTest(way.__name__):
                 base.SeatAccount.setUp(self)
                 way()
+                facts = config.hook_facts_path(NAME)
+                # a launch killed past moving its facts aside: no turn of the seat's now
+                stale = facts.with_name(f"{facts.name}.last")
+                stale.write_text(json.dumps({"event": "UserPromptSubmit", "at": self.now - 30,
+                                             "text": "Finish the endpoint"}))
                 with patch.object(watch, "_resume_on", side_effect=closed) as moved, \
                         patch.object(orch, "start") as start:
                     self.tick()
                 self.assertTrue(moved.called)
                 self.assertEqual((self.account(), start.called), ("default", False))
+                self.assertFalse(facts.exists())
                 self.assertFalse([line for line in self.logs if "reopen failed" in line])
 
     def test_a_turn_begun_as_the_move_is_readied_keeps_it(self):

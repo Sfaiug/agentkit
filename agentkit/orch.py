@@ -2858,7 +2858,11 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     where its harness takes it as its first prompt (`takes_line`), as a line ak types does
     (`watch._send_line`): the owner's messages leave it out.  A launch that then fails leaves
     the receipt, which can only ever match that line of ak's.
+    `still`, `_start_harness`'s, keeps a seat gone as it is, touching nothing: no harness is
+    left in it to replace.
     """
+    if still and not session:
+        raise Kept(f"{name} closed as its harness was to be replaced; kept closed")
     repository = git_dirs(cwd)
     plugin = seat_plugin({"orchestrator": model})
     from . import notify, watch
@@ -3005,8 +3009,7 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
 
     `still`, for a live harness replaced unasked, is asked of the pane once the respawn is
     ready, with that pane taking no keys until the new harness runs: what it saw is all the old
-    one holds.  False leaves that harness as it is, and raises Kept, as a seat gone does: its
-    harness ended with it, and nothing replaces what is no longer there."""
+    one holds.  False leaves that harness as it is, and raises Kept."""
     if session:
         server = seat_socket(session)
         target = session.get("pane") or harness_pane(name, server)
@@ -3057,8 +3060,6 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
         if on_own_server(session):
             from . import statusbar   # here, not at the top: the bar's module imports this one
             statusbar.dress(name, model)
-    elif still:
-        raise Kept(f"{name} closed as its harness was to be replaced; kept closed")
     else:
         start(name, cwd, cmd, model, started)
 
