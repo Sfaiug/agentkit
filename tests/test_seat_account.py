@@ -1398,6 +1398,7 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
     def test_a_fresh_refusal_books_before_reopening_on_a_continue_with_model(self):
         self.meters(20, 100)
         self.cfg["models"]["acme-any"] = {**self.cfg["models"]["opus"], "model": config.DEFAULT_MODEL}
+        self.cfg["models"]["acme-two"] = {**self.cfg["models"]["opus"], "model": "acme-two"}
         config.save(self.cfg)
         config.update_session(NAME, continue_with={"orchestrator": ["acme-any"]})
         self.pane = "❯"
@@ -1411,6 +1412,23 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
         self.assertEqual((outcome, record["orchestrator"], record["account"], self.commands),
                          ("spent", "opus", "default", []))
         self.assertTrue(watch.spent_on(self.cfg, "acme-any", "anthropic", reading))
+        # Where another login has room for the fallback, a fresh refusal reopens there at once.
+        self.meters(20, 20)
+        self.cached(lambda p: [
+            p["anthropic"]["accounts"][login]["meters"].append(
+                dict(p["anthropic"]["accounts"][login]["meters"][0],
+                     name="weekly_scoped", scope=scope, used=100))
+            for login, scope in (("default", "Two"), ("second", "Opus"))])
+        watch.seat_write(NAME, usage_wait=None, usage_refusal=None)
+        config.update_session(NAME, continue_with={"orchestrator": ["acme-two"]})
+        with patch.object(watch, "recorded_error", return_value=refusal), \
+                patch.object(orch, "resume_command", return_value=(["true"], None, True)):
+            outcome = watch.seat_account(self.cfg, self.seat, "claude", "anthropic", self.pane,
+                                         False, self.logs.append, records=[])
+        record = config.session_records()[NAME]
+        self.assertEqual((outcome, record["orchestrator"], record["account"],
+                          record.get("back_to"), len(self.commands)),
+                         ("relaunched", "acme-two", "second", "opus", 1))
 
 
 if __name__ == "__main__":

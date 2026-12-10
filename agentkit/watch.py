@@ -6526,16 +6526,19 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                    or orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
     moving = None   # the model it reopens on instead of its own
     parks = refusal and not waiting and not spent(current)
-    if target is None and owned and not parks:
-        # No login takes its model, and this pass is not booking a fresh refusal on `current`
-        # (whose reading has not recorded that park yet, so neither in-place nor fallback can
-        # judge `current` until `mark_exhausted` books it): it reopens on the first it
-        # continues with (`continue_marks`), of its provider and harness, that a login has room
-        # for, on the first such login in that model's order whose seat login passes -- unless
-        # `continue_with` would move it in place on the login it is on, restarting nothing.
-        # The owner, 1 Dec 2026, of the model marks of every role: "I want the following main
-        # models, but if out of usage, then continue with the following model/s"; 19 Nov 2026:
-        # "Obvisouly the account should switch if another has usage remaining. This should
+    # Expired deadlines and bare 429s stay local without parking (`if parks:` below).
+    books = parks and not (until is not None and until <= now
+                           or until is None and outcome == LIMITED)
+    if target is None and owned and (not parks or books):
+        # No login takes its model: it reopens on the first it continues with (`continue_marks`),
+        # of its provider and harness, that a login has room for, on the first such login in that
+        # model's order whose seat login passes -- unless `continue_with` would move it in place
+        # on the login it is on, restarting nothing.  Where this pass is about to park `current`,
+        # judge `current` on the reading `mark_exhausted` will write (`usage.with_refusal`), so a
+        # refusal that parks every model on `current` never reopens there nor stops a move to a
+        # spare login.  The owner, 1 Dec 2026, of the model marks of every role: "I want the following
+        # main models, but if out of usage, then continue with the following model/s"; 19 Nov
+        # 2026: "Obvisouly the account should switch if another has usage remaining. This should
         # happen as fast as possible."
         def ours(mark):
             try:
@@ -6545,13 +6548,16 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             return (mark != model and mark in config.offered(cfg)
                     and (entry["provider"], entry["harness"]) == (provider, harness))
 
+        planned = ({**readings, current: usage.with_refusal(
+            cfg, provider, readings.get(current, {}), until=until, model=model, words=line,
+            now=now)} if books else readings)
         marks = [mark for mark, _ in continue_marks(record, True) if ours(mark)]
         if not any(_continue_in_place(cfg, name, model, provider, current,
-                                      readings.get(current, {}), mark) for mark in marks):
+                                      planned.get(current, {}), mark) for mark in marks):
             target, moving = next((
                 (a, mark) for mark in marks
-                for a in orch.account_order(cfg, mark, readings, home)
-                if not spent_on(cfg, mark, provider, readings.get(a, {}))
+                for a in orch.account_order(cfg, mark, planned, home)
+                if not spent_on(cfg, mark, provider, planned.get(a, {}))
                 and orch.harness_plugin(harness).seat_auth(a, provider)[0] is True),
                 (None, None))
 
