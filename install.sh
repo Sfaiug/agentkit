@@ -152,9 +152,11 @@ fi
 # packages below are in.  A sandbox HOME touches no machine.  ak makes that machine only on
 # Apple silicon and sets a server's packages up only with apt-get, so any other system is
 # refused here, before anything is written, rather than half installed.  So is a first install
-# as root, or without sudo: a fresh root box may have no sudo for apt-get, a seat's model
-# program may refuse to skip its permission prompts as root, and without sudo the package steps
-# cannot run.  An update runs this file again, so a box that has $AK already goes on.
+# as root, without sudo, or from a terminal where sudo refuses the account: a fresh root box may
+# have no sudo for apt-get, a seat's model program may refuse to skip its permission prompts as
+# root, and without sudo access the package steps cannot run.  Asking sudo itself (`sudo -n true`,
+# then `sudo -v` once) checks sudoers directly and caches the credential for the package steps.
+# An update runs this file again, so a box that has $AK already goes on.
 # The owner, 30 Nov 2026: Debian, Ubuntu and Apple silicon stay the systems this installer
 # serves; what it cannot serve it refuses in one sentence, never half
 # installs ("Keep these two, fix dead ends").
@@ -193,6 +195,20 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     printf '%s\n' "install.sh: ak needs sudo to install packages; get it with root's password:" \
       "  su -l -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo $(id -un)'" \
       "then log out and in again, and run this again:" "  $INSTALL_RERUN" >&2
+    exit 1
+  elif [ "$TTY" = 1 ] && [ ! -e "$AK" ] &&
+       ! PATH="$INSTALL_PATH" command sudo -n true >/dev/null 2>&1 &&
+       ! PATH="$INSTALL_PATH" command sudo -v; then
+    acct=$(id -un 2>/dev/null || true)
+    add_sudo=$(shell_quote usermod -aG sudo "$acct")
+    printf '%s\n' \
+      "install.sh: ak needs sudo to install packages, and sudo did not let $acct in." \
+      "If the password was right, add $acct to the sudo group with root's password:" \
+      "  su -l -c $(shell_quote "$add_sudo")" \
+      "or from an account that has sudo:" \
+      "  sudo $add_sudo" \
+      "then log out and in again, and run this again:" \
+      "  $INSTALL_RERUN" >&2
     exit 1
   fi
 fi

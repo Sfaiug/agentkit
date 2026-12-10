@@ -34,7 +34,7 @@ class CtrlCAtASignIn(InstallPty):
     def setUp(self):
         super().setUp()
         self._fake("gh", "#!/bin/sh\nexit 0\n")
-        self._fake("sudo", '#!/bin/sh\n[ "$*" = "tailscale up" ] && exec "$@"\nexit 1\n')
+        self._fake("sudo", '#!/bin/sh\n[ "$*" = "-n true" ] && exit 0\n[ "$*" = "tailscale up" ] && exec "$@"\nexit 1\n')
         # codex 0.163 exits 0 when its device-code sign-in is cut short with Ctrl-C
         for name, signin, other, trap in (("codex", "login --device-auth", 0, "trap 'exit 0' INT\n"),
                                           ("tailscale", "up", 1, ""),

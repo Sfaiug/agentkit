@@ -113,7 +113,7 @@ class InstallPty(unittest.TestCase):
         # run offline, touch nothing outside HOME and finish quickly.
         self._fake("gh", FAKE_GH)
         self._fake("apt-get", "#!/bin/sh\nexit 0\n")
-        self._fake("sudo", "#!/bin/sh\nexit 1\n")
+        self._fake("sudo", '#!/bin/sh\n[ "$*" = "-n true" ] && exit 0\nexit 1\n')
         self._fake("dpkg", "#!/bin/sh\nexit 1\n")
         self._fake("node", "#!/bin/sh\necho v22.0.0\n")
         self._fake("tailscale", "#!/bin/sh\nexit 0\n")
