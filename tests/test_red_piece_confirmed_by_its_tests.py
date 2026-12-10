@@ -75,8 +75,15 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                       "its failed tests failed again, run alone\nnamed tests", text)
 
     def test_named_tests_passing_alone_leave_the_whole_piece_to_decide(self):
-        for second in (0, 1):
-            with self.subTest(second=second):
+        cases = [
+            (0, [], None),
+            (1, NAMED[:1], gate.NEEDS_BEFORE),
+            (1, [NAMED[1], NAMED[0]], gate.NEEDS_BEFORE),
+            (1, NAMED[1:], gate.PASSED_ALONE),
+            (1, [], gate.PASSED_ALONE),
+        ]
+        for second, last_failed, note in cases:
+            with self.subTest(second=second, last_failed=last_failed):
                 whole = Counter()
 
                 def piece(shard, only, failed):
@@ -86,6 +93,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     if whole[shard] == 1:
                         failed.append(NAMED[0])
                         return 1
+                    failed.extend(last_failed)
                     return second
 
                 flaky = []
@@ -93,8 +101,10 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual((code, killed), (second, False))
                 self.assertEqual(retries, [("1/1", NAMED[:1]), ("1/2", None)])
                 self.assertEqual(flaky, NAMED[:1])   # failed, then passed alone, whatever after
-                self.assertEqual("its failed tests passed run alone: the failure needs the "
-                                 "tests that ran before them" in text, bool(second))
+                if note is not None:
+                    self.assertIn(f"--- AK_SHARD=1/2 ---\n[exit 1]\n{note}\npiece 1/2", text)
+                self.assertEqual(gate.NEEDS_BEFORE in text, note == gate.NEEDS_BEFORE)
+                self.assertEqual(gate.PASSED_ALONE in text, note == gate.PASSED_ALONE)
                 self.assertIn("flaky: ", text)     # its failing output kept either way
 
     def test_a_piece_naming_no_tests_retries_whole(self):

@@ -44,6 +44,7 @@ SUITE_BUSY = 75       # sysexits' EX_TEMPFAIL: a heavy suite's own host-wide loc
 ASKING = "ak-asks-the-suite-helper"    # a suite's late question to it, which nothing joins
 OUT_OF_MEMORY = "ran out of memory"   # `run_suite(pieces=)`: no exit tells it (`_SuiteMeasure.starved`)
 NEEDS_BEFORE = "its failed tests passed run alone: the failure needs the tests that ran before them"
+PASSED_ALONE = "an earlier go's failed tests passed run alone"
 PASSED_WITH_UNRUN = "its failed and unrun tests passed without the rest"
 QUIET_RUNS = 20       # a suite's pace: the longest any of its last runs went without output;
 QUIET_TIMES = 3       # three times that stops it, room for a slower host than those runs had,
@@ -2001,6 +2002,17 @@ def go_label(shard, only, chosen=()):
     return f"{shard}, {words}"
 
 
+def _in_tests(test, tests):
+    """Whether `test` is one of `tests` or a part of one (`<test>::...` or `<test>#...`)."""
+    return any(test == item or test.startswith((f"{item}::", f"{item}#")) for item in tests)
+
+
+def _after_passed_alone(passed, failed):
+    """The note above a red last go after `passed` passed run alone: `NEEDS_BEFORE` only when
+    this go failed one of those tests again, else `PASSED_ALONE`."""
+    return NEEDS_BEFORE if any(_in_tests(test, passed) for test in failed) else PASSED_ALONE
+
+
 def unnamed(code, only, ran, output):
     """`code`, or 1 for a run of just the tests `only` lists that exited 0 without naming each
     one as run (`AK_RAN`): a runner may skip a name it does not know and exit 0."""
@@ -2608,7 +2620,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 each runs, its named tests or None for the whole piece, and is sent its end."""
                 code, piece, killed, tests = results[index]
                 shard = f"{index + 1}/{count}"
-                failed = only = alone = hung = None
+                failed = only = alone = passed = hung = None
                 how = "failed"
                 if shard in silenced and not cancel.is_set():
                     # stopped at its suite's pace: once more alone, with the rest of the limit
@@ -2634,9 +2646,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         # passing, the whole piece decides, as a failure can need the tests
                         # that ran before it, and a runner that stops at its first failure names
                         # none of those it never reached.
-                        alone = ("its failed tests failed again, run alone" if code else
-                                 NEEDS_BEFORE)
                         if code:
+                            alone = "its failed tests failed again, run alone"
                             if confirmed is not None:
                                 confirmed[shard] = tests
                             break
@@ -2651,7 +2662,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                                                    piece.read(), activity, run_dir, log, how))
                         if flaky is not None:
                             flaky.extend(only)
-                        only = None
+                        passed, only = only, None
                     elif killed:
                         if not tests:
                             break   # it names no test it had not ended
@@ -2663,9 +2674,11 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         failed = piece.read()
                         only = tests or None
                     else:
+                        if passed:
+                            alone = _after_passed_alone(passed, tests if code > 0 else ())
                         break
                     code, piece, killed, tests = yield only
-                if failed is not None and code == 0 and alone is None:
+                if failed is not None and code == 0 and passed is None:
                     piece.seek(0)
                     flakes.append(flaky_record(f"{command} (AK_SHARD={shard})", failed,
                                                piece.read(), activity, run_dir, log, how))
@@ -2881,8 +2894,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
     at its first failure never reaches them; where that re-run was handed less than those left
     and passes, those failed tests are flaky on record and the command runs once more handed all
     that were left, and that go decides the check (a failing one noting `NEEDS_BEFORE` above its
-    output when the re-run ran just the failed tests, or `PASSED_WITH_UNRUN` when it ran unrun
-    ones too), as a failure can need the tests that ran before them.  Its `flaky:`
+    output when the re-run ran just the failed tests and this go failed one of them again,
+    `PASSED_ALONE` when it did not, or `PASSED_WITH_UNRUN` when the re-run ran unrun ones too), as
+    a failure can need the tests that ran before them.  Its `flaky:`
     record names what the first go lacked, and nothing named as not there and not as run is a
     flaky test: a first go that named no other failure and passed all else its tree holds
     (`passes_what_it_holds`) leaves none, as a follow-up could fix nothing.  A lander's check
@@ -2989,6 +3003,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                             "each poll, its heavy suite turn given back meanwhile")
                     busy = True
                     deadline += busy_turn(run_dir, log_path, log)
+                    del named[:]
                     continue
                 asked = time.time()
                 if code == 0 and whole is not None:
@@ -3004,7 +3019,8 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                             history.test_reds(checked, {}, fresh, known)
                         del flakes[:]
                     handed, whole, alone = (
-                        whole, None, PASSED_WITH_UNRUN if chosen_go else NEEDS_BEFORE)
+                        whole, None, PASSED_WITH_UNRUN if chosen_go else PASSED_ALONE)
+                    del named[:]
                     continue
                 if code == 0 or first_span is not None or split(cmd):
                     break
@@ -3025,9 +3041,7 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     # red by what no change fixes, where it named no other failure and passed
                     # all else: a file handed whole names a failure as one of its parts
                     flake = bool(first) or not held
-                again = chosen and not killed and [test for test in first if any(
-                    test == item or test.startswith((f"{item}::", f"{item}#"))
-                    for item in handed)]
+                again = chosen and not killed and [test for test in first if _in_tests(test, handed)]
                 if again:
                     # a test it named as run and not as failed passed: not so one it never reached
                     narrow = again + [item for item in handed
@@ -3062,7 +3076,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                     out = turns.cut_file(progress, offset, run_dir or log_path.parent,
                                          log_path.stem)
                 if code and not killed and alone:
-                    out = f"{alone}\n{out}"
+                    note = (_after_passed_alone(again, [test for test in named if test not in missing])
+                            if alone == PASSED_ALONE else alone)
+                    out = f"{note}\n{out}"
             chunks.append(f"$ {cmd}\n[{'killed at the limit' if killed else f'exit {code}'}]\n"
                           f"{out}".rstrip())
             if flaked is None and first_span is not None and code == 0 and flake:
