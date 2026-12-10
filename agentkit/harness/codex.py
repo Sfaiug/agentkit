@@ -31,6 +31,10 @@ from .. import config
 RECEIPT_ENV = "AGENTKIT_CODEX_RECEIPT"
 CAPTURE_ENV = "AGENTKIT_CODEX_CAPTURE"
 SOURCE = "codex-session-start"
+# The owner, 8 Dec 2026, approved that "on the way back the main resumes its own original
+# conversation" (`orch.switch_orchestrator`), and on 10 Dec 2026 chose "Build Codex resume".
+# A thread a seat left in its own store opens again by id when its launch shares that store.
+REOPENS = True
 # The lifecycle hooks Codex 0.153.4 defines that name a state; adapters/codex.toml maps them,
 # and the script they run writes down what arrived.
 SEAT_EVENTS = ("UserPromptSubmit", "Stop", "Interrupt", "PermissionRequest")
@@ -702,10 +706,52 @@ def session_title(record):
                               (record.get("title_sync") or {}).get("name")) else ""
 
 
+def _left_thread(records, cwd, thread):
+    """(remote, transcript, cwd) for a Codex thread named in `records`' `left` whose file still
+    stands in a live seat store's `sessions/` as the owner's thread in `cwd`, or None."""
+    if not cwd or not isinstance(thread, str) or not thread or thread.startswith("-"):
+        return None
+    try:
+        here = Path(cwd)
+        where = str(here.resolve()) if here.parts and here.is_dir() else None
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    for record in records if where else ():
+        left = record.get("left") if isinstance(record, dict) else None
+        for was in reversed(left) if isinstance(left, list) else ():
+            saved = was.get("transcript") if isinstance(was, dict) else None
+            if (not isinstance(was, dict) or was.get("harness") != "codex"
+                    or was.get("conversation") != thread or not isinstance(saved, str)
+                    or not saved or "\x00" in saved or not Path(saved).is_absolute()):
+                continue
+            remote = _remote_of(saved)
+            if not remote or remote_home(remote).with_suffix(".forgotten").exists():
+                continue
+            try:
+                path = Path(saved).resolve()
+                sessions = (seat_conversations(remote) / "sessions").resolve()
+                if path.is_relative_to(sessions) and path.is_file() and proven(thread, path, where):
+                    return remote, str(path), where
+            except (OSError, RuntimeError, ValueError):
+                continue
+    return None
+
+
+def opened(cwd, thread, account=None):
+    """Has Codex that thread to resume: one a seat holds now, or one a seat's `left` names in a
+    live seat store's `sessions/` (`_left_thread`)?  The login is not asked."""
+    records = config.session_records().values()
+    return bool(isinstance(thread, str) and thread and (
+        any(isinstance(r, dict) and r.get("codex_launch") and conversation(r) == thread
+            for r in records) or _left_thread(records, cwd, thread)))
+
+
 def prepare(name, cwd, owned):
     """Save a unique launch receipt before starting the TUI. Preserve previous evidence."""
     record = config.session_records().get(name, {})
-    if owned and conversation(record) != owned:
+    held = bool(owned) and conversation(record) == owned
+    reopened = _left_thread([record], cwd, owned) if owned and not held else None
+    if owned and not (held or reopened):
         raise config.Error("Codex ownership changed before launch; reopen the seat to start fresh")
     previous = read(record)
     history = list(record.get("codex_history", []))
@@ -715,21 +761,23 @@ def prepare(name, cwd, owned):
                        | {"receipt": previous})
     token = uuid.uuid4().hex
     path = path_for({"codex_launch": token})
-    # A resumed thread retains its original transcript cwd even if its checkout was removed.
-    receipt = {"launch": token, "cwd": previous.get("cwd", str(Path(cwd).resolve()))
-               if owned else str(Path(cwd).resolve()), "expected": owned}
-    receipt["remote"] = previous.get("remote") or uuid.uuid4().hex
-    if owned:
-        receipt["event"] = previous["event"]
-        if previous.get("home"):
-            receipt["home"] = previous["home"]
+    if reopened:
+        remote, saved, where = reopened
+        receipt = {"launch": token, "cwd": where, "expected": owned, "remote": remote}
+    else:
+        # A resumed thread retains its original transcript cwd even if its checkout was removed.
+        receipt = {"launch": token, "cwd": previous.get("cwd", str(Path(cwd).resolve()))
+                   if held else str(Path(cwd).resolve()), "expected": owned,
+                   "remote": previous.get("remote") or uuid.uuid4().hex}
+        if held:
+            receipt.update({k: previous[k] for k in ("event", "home") if previous.get(k)})
+        saved = transcript(record, cwd, owned) if held else None
     with path.open("x", encoding="utf-8") as fh:
         os.chmod(path, 0o600)
         json.dump(receipt, fh)
     config.update_session(name, codex_launch=token, codex_history=history or None,
                           conversation=owned, id_source=SOURCE if owned else None,
-                          transcript=transcript(record, cwd, owned) if owned else None,
-                          resumable=bool(owned))
+                          transcript=saved, resumable=bool(owned))
     return path
 
 
