@@ -103,6 +103,37 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
         self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
                          (20, 0, 20, 20))
 
+    def test_a_plan_started_with_an_unmarked_builder_and_finished_by_the_marked_team_counts(self):
+        # an unmarked builder failed first, then the marked builder finished each plan: all 20
+        # counted tasks completed distinct plans, so nova counts all 20 outcomes live
+        teams = [(f"first-{n}", 1, 0, {"executor": "gale", "started_at": 1,
+                                       "session": "acme", "plan_line": f"p-{n}"})
+                 for n in range(20)]
+        teams.extend((f"finish-{n}", 1, 1, {"started_at": 2,
+                                            "session": "acme", "plan_line": f"p-{n}"})
+                     for n in range(20))
+        with home_of(teams) as home:
+            home.write(".agentkit/state/boards.json", boards())
+            as_json = home.ak("models", "--json", env=ENV)
+        self.assertEqual(as_json.code, 0, as_json.err)
+        row, = json.loads(as_json.out)["own"]["orchestrator"]
+        self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
+                         (20, 20, 20, 20))
+
+    def test_a_plan_shared_by_two_orchestrators_belongs_to_the_earliest_counted_task(self):
+        # sage failed first on the marked team, nova finished it: sage owns the outcome once
+        teams = [("sage-first", 1, 0, {"orchestrator": "sage", "started_at": 1,
+                                       "session": "acme", "plan_line": "p-0"}),
+                 ("nova-finish", 1, 1, {"started_at": 2,
+                                        "session": "acme", "plan_line": "p-0"})]
+        with home_of(teams) as home:
+            home.write(".agentkit/state/boards.json", boards())
+            as_json = home.ak("models", "--json", env=ENV)
+        self.assertEqual(as_json.code, 0, as_json.err)
+        rows = {row["model"]: (row["tasks"], row["live"], row["outcomes"], row["outcomes_live"])
+                for row in json.loads(as_json.out)["own"]["orchestrator"]}
+        self.assertEqual(rows, {"nova": (1, 1, 0, 0), "sage": (1, 0, 1, 1)})
+
     def test_the_note_names_in_the_end(self):
         with with_lines(20, 20, lambda n: None) as home:
             note = "\n".join(shown(home)[-4:])

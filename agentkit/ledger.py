@@ -273,7 +273,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
     reviewed, first_efforts, disputes = history._reviews_read()
     # own_teams: as `teams` but with the first review's effort alone (None where never reviewed),
-    # and the `outcomes` its tasks own, [outcomes, outcomes_live], as a seat's are counted
+    # and the `outcomes` its tasks touched, {(session, line): (earliest at, lived by any task)}
     teams, crews, own_teams, own_sizes, by_line = {}, {}, {}, {}, {}
     for change, runs in changes.items():
         # the run a change is named for began it, whatever start a relaunch ties with; a change
@@ -305,10 +305,11 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
         # the reviewer it was assigned without counting as a review at an effort never run
         own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": reviewed_effort}}
+        own_key = repr(own_roles)
         # a task counts in its team, in its crew of names and efforts alone, and in its own team
         both = [teams.setdefault(repr(roles), _team(roles)),
                 crews.setdefault(repr(named), _team(named)),
-                own_teams.setdefault(repr(own_roles), {**_team(own_roles), "outcomes": [0, 0]})]
+                own_teams.setdefault(own_key, {**_team(own_roles), "outcomes": {}})]
         first_merged = history.merged(task[0])
         live = first_merged or any(map(history.merged, task[1:]))
         size = _size(task)
@@ -351,11 +352,13 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                   else first["finished_at"], first["finished_at"], first["run_id"])
             seat = _seat(**named["orchestrator"])
             if (outcome := by_line.get((session, line))) is None:
-                by_line[session, line] = [at, seat, live, both[2]]
+                by_line[session, line] = [at, seat, live, {own_key: at}]
             else:
                 if at < outcome[0]:
-                    outcome[0], outcome[1], outcome[3] = at, seat, both[2]
+                    outcome[0], outcome[1] = at, seat
                 outcome[2] = outcome[2] or live
+                if own_key not in outcome[3] or at < outcome[3][own_key]:
+                    outcome[3][own_key] = at
     by_seat, turns, checks = seats or ({}, (), ())
     # a seat's turn belongs to no task, so an orchestrator's divides evenly over the tasks it
     # wrote, and a team's over its sizes, first-review issue counts and rounds
@@ -370,10 +373,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         for name, effort, value in found:
             work.setdefault(_seat(name, effort), ([], []))[at].append(value)
     outcomes = {}   # {seat: [outcomes, outcomes_live]}
-    for _, seat, lived, own in by_line.values():
-        for tried in (outcomes.setdefault(seat, [0, 0]), own["outcomes"]):
-            tried[0] += 1
-            tried[1] += lived
+    for key, (_, seat, lived, seen) in by_line.items():
+        tried = outcomes.setdefault(seat, [0, 0])
+        tried[0] += 1
+        tried[1] += lived
+        for own_key, at in seen.items():
+            own_teams[own_key]["outcomes"][key] = (at, lived)
     seat_rows, orch_usage = sum_seats(by_seat, work, outcomes)
     team_rows = sorted(teams.values(), key=lambda team: -team["tasks"])
     result = {"since": since, "until": until,
