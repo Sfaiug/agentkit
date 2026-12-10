@@ -10,7 +10,7 @@ import json
 import time
 from pathlib import Path
 
-from . import config, matrix, record, transitions, turns, update
+from . import config, record, transitions, turns, update
 
 
 def collect_usage(cfg):
@@ -114,8 +114,8 @@ def replace_reviewer(state, reviewer, cfg=None):
 
 def _writer_floors(cfg, reviewers, writers):
     """{reviewer: worst `pair_tier` beside `writers`} for the reviewers `best_pair` will weigh."""
-    earlier, (lineup, _) = known(cfg, writers), matrix.listed()
-    return {name: max((pair_tier(cfg, writer, name, lineup) for writer in earlier), default=0)
+    earlier = known(cfg, writers)
+    return {name: max((pair_tier(cfg, writer, name) for writer in earlier), default=0)
             for name in reviewers}
 
 
@@ -195,19 +195,18 @@ def _takers(cfg, providers, workers=None, role="executor", reviewers=None, write
     if (role == "reviewer" and writers) or (role == "executor" and reviewed_by is not None):
         # read here, once: `pick_order` then reads only what the other role leaves of it
         workers = usage.marked(cfg, workers, role, reviewers)
-        lineup, _ = matrix.listed()
 
         def ready(names):
             return [name for name in names if name in offered and name not in skip]
 
         if role == "reviewer":
             far = [name for name in ready(workers)
-                   if all(pair_tier(cfg, writer, name, lineup) == 0 for writer in writers)]
+                   if all(pair_tier(cfg, writer, name) == 0 for writer in writers)]
             why = f"a reviewer of another lab than {', '.join(writers)} is marked: {', '.join(far)}"
         else:
             reviews = [name for name in ready(reviewed_by)
                        if not barred_reviewer(cfg, name)
-                       and all(pair_tier(cfg, writer, name, lineup) == 0 for writer in writers)]
+                       and all(pair_tier(cfg, writer, name) == 0 for writer in writers)]
             if not providers:
                 live = {}
             elif live_reviewers is None:
@@ -222,15 +221,15 @@ def _takers(cfg, providers, workers=None, role="executor", reviewers=None, write
                              if live else [])
             best = min(((max(own, floor), own)
                         for name in live_builders for reviewer, floor in live.items()
-                        if (own := pair_tier(cfg, name, reviewer, lineup)) is not None),
+                        if (own := pair_tier(cfg, name, reviewer)) is not None),
                        default=None)
             if best is not None and best[1] == 0:
                 far = [name for name in builders
-                       if any(pair_tier(cfg, name, reviewer, lineup) == 0 and floor <= best[0]
+                       if any(pair_tier(cfg, name, reviewer) == 0 and floor <= best[0]
                               for reviewer, floor in live.items())]
             else:
                 far = [name for name in builders
-                       if any(pair_tier(cfg, name, reviewer, lineup) == 0 for reviewer in reviews)]
+                       if any(pair_tier(cfg, name, reviewer) == 0 for reviewer in reviews)]
             why = f"a marked reviewer of another lab can review {', '.join(far)}"
         if far:
             by_lab = [name for name in ready(workers) if name not in far]
@@ -461,8 +460,8 @@ def reviewer_order(cfg, writers, order):
     orchestrator and the fixer its fix was handed to.  A model tends to miss the mistakes it
     makes, so its own review is the last choice -- but only a choice, never a refusal: one
     worker reviews itself."""
-    names, (lineup, _) = known(cfg, writers), matrix.listed()
-    tiered = [(max((pair_tier(cfg, each, name, lineup) for each in names), default=0), name)
+    names = known(cfg, writers)
+    tiered = [(max((pair_tier(cfg, each, name) for each in names), default=0), name)
               for name in known(cfg, order)]
     return [name for _, name in sorted(tiered, key=lambda each: each[0])]
 
@@ -509,50 +508,31 @@ def review_writers(state):
     return [] if state.get("review_pr") and not state.get("own_pr") else head_writers(state)
 
 
-def _lineup_row(entry, rows):
-    mine = {"harness": entry["harness"], "model": entry["model"]}
-    return next((row for row in rows if mine in row["yours"]), None)
-
-
-def lab(cfg, name, lineup=None):
-    """Who makes the configured model `name`: the maker of the row of `lineup`, else of the
-    lineup last stored (`matrix.listed`), whose `yours` holds its harness and model, as the
-    provider `config.company` names for it.  Where no row holds it, the family word its id opens
-    with after any `provider/` prefix (`config.family`, `config.model_id`): the maker of the
-    first row holding a model whose id opens with the same word among rows whose `maker` is
-    non-empty text, else the maker the manifest declaring that family names
-    (`config.family_maker`), as `config.company` names it, else the word itself; with no family
-    word, its provider.  A provider running several makers' models is then as many labs, and one
-    maker's models under two providers one lab."""
+def lab(cfg, name):
+    """Who makes the configured model `name`, from the manifests alone (the owner, 24 Nov 2026:
+    "I actually dont want that we assess our decision on benchmark data at all"): the family
+    word its id opens with after any `provider/` prefix (`config.family`, `config.model_id`)
+    gives the maker the manifest declaring that family names (`config.family_maker`), as
+    `config.company` names it, else the word itself; with no family word, its provider.  A
+    provider running several makers' models is then as many labs, and one maker's models under
+    two providers one lab."""
     entry = config.model(cfg, name)
-    rows = matrix.listed()[0] if lineup is None else lineup
-    row = _lineup_row(entry, rows)
-    if row is not None:
-        return config.company(cfg, row.get("maker")) or entry["provider"]
     model = config.model_id(entry)
-    words = config.families() if model else ()
-    word = config.family(model.rsplit("/", 1)[-1], words) if model else None
+    word = config.family(model.rsplit("/", 1)[-1]) if model else None
     if word:
-        maker = next((row["maker"] for row in rows
-                      if isinstance(row.get("maker"), str) and row["maker"]
-                      and any((held := config.model_id(one))
-                              and config.family(held.rsplit("/", 1)[-1], words) == word
-                              for one in row["yours"])), None) or config.family_maker(word)
-        return config.company(cfg, maker) or word
+        return config.company(cfg, config.family_maker(word)) or word
     return entry["provider"]
 
 
-def pair_tier(cfg, executor, reviewer, lineup=None):
+def pair_tier(cfg, executor, reviewer):
     """This pair's tier, in the owner's order of 21 Oct and 18 Nov
     (tests/test_key_reviewer_other_provider_first.py, tests/test_key_a_lab_is_a_models_maker.py):
     0 a model of another lab (`lab`), 1 another model of the executor's lab, 2 the executor's
     own model.  Own is `same_model`'s: one model id under two providers is two models.  Where
     the two entries are not `same_model` and differ in `lab`, they are tier 1 when they share
     `harness` and `provider` and at least one names no model id of its own (`config.model_id`
-    is None) and no row of the lineup holds it: what the harness's default runs is unknown, so
-    it is not counted as another lab than its sibling
-    (tests/test_key_a_default_model_is_no_other_lab_than_its_sibling.py).  `lineup` is `lab`'s: a
-    pick weighing several pairs reads it once.
+    is None): what the harness's default runs is unknown, so it is not counted as another lab
+    than its sibling (tests/test_key_a_default_model_is_no_other_lab_than_its_sibling.py).
 
     On two providers `lab` alone decides, a default's too: the owner, 1 Dec 2026, asked whether
     to leave that, "Leave it": only an unnamed default on a second provider meets it, and
@@ -564,13 +544,11 @@ def pair_tier(cfg, executor, reviewer, lineup=None):
         return 2
     try:
         one, two = config.model(cfg, executor), config.model(cfg, reviewer)
-        rows = matrix.listed()[0] if lineup is None else lineup
-        same = lab(cfg, executor, rows) == lab(cfg, reviewer, rows)
+        same = lab(cfg, executor) == lab(cfg, reviewer)
     except config.Error:
         return None
     if same or (one["harness"] == two["harness"] and one["provider"] == two["provider"]
-                and any(config.model_id(entry) is None and _lineup_row(entry, rows) is None
-                        for entry in (one, two))):
+                and any(config.model_id(entry) is None for entry in (one, two))):
         return 1
     return 0
 
@@ -593,20 +571,20 @@ def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None)
     With `than`, a pair, the best pair only where its own `pair_tier` is lower than `than`'s,
     else None: a resume trades the pair it kept only for a better one (`run.loop`).
     """
-    best, key, (lineup, _) = None, None, matrix.listed()
+    best, key = None, None
     earlier = known(cfg, writers)
     for ei, executor in enumerate(executors or []):
         for ri, reviewer in enumerate(reviewers or []):
-            own = pair_tier(cfg, executor, reviewer, lineup)
+            own = pair_tier(cfg, executor, reviewer)
             if own is None:
                 continue
-            tier = max([own, *(pair_tier(cfg, one, reviewer, lineup) for one in earlier)])
+            tier = max([own, *(pair_tier(cfg, one, reviewer) for one in earlier)])
             if tier == 2 and not allow_self:
                 continue
             found = (tier, own, ei, ri)
             if key is None or found < key:
                 key, best = found, (executor, reviewer)
-    if than is not None and (key is None or (bar := pair_tier(cfg, *than, lineup)) is None
+    if than is not None and (key is None or (bar := pair_tier(cfg, *than)) is None
                              or key[1] >= bar):
         return None
     return best

@@ -11,7 +11,6 @@ import contextlib
 import decimal
 import fcntl
 import fractions
-import functools
 import json
 import math
 import re
@@ -456,22 +455,6 @@ def _reading(lineup):
     rows = [{**row, "maker": row["maker"] or ""} for row in lineup]
     return rows, {row["release"]: row["maker"] for role in quality.ROLES
                   for row in quality.rated(rows, role)}
-
-
-@functools.lru_cache(maxsize=1)
-def _listed(text):
-    held = json.loads(text).get("matrix") or {}
-    return _reading(held.get("lineup") or [])
-
-
-def listed():
-    """The lineup last stored and its listed releases, {slug: maker}: each a role rates a row of
-    (`answer`'s `rated`), rated once per stored lineup, so a release without scores is never
-    listed; ([], {}) where nobody stored one."""
-    try:
-        return _listed(cache_path().read_text())
-    except (OSError, ValueError):
-        return [], {}
 
 
 # the run's column holding the effort the role ran it at (None where it was not recorded); a

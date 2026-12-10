@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import (config, gitcall, hand_in, host, matrix, notify, prompts, record,
+from agentkit import (config, gitcall, hand_in, host, notify, prompts, record,
                       roundloop, run, staffing, status, turns, usage, watch, worker)
 from fixtures.hand_in import submitting
 
@@ -596,8 +596,7 @@ class WorkerList(unittest.TestCase):
             return 0, "", sid, False, False
 
         record.save_state(lp.run_dir, lp.state)
-        with patch.object(matrix, "listed", return_value=([], {})), \
-                patch.object(staffing, "collect_usage", return_value=self.providers()), \
+        with patch.object(staffing, "collect_usage", return_value=self.providers()), \
                 patch.object(worker, "turn", side_effect=fake_turn):
             self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
             (lp.wt / "api.py").write_text("value = 2\n")
@@ -636,8 +635,7 @@ class WorkerList(unittest.TestCase):
                 hand_in.main(["done"])
             return 0, "", sid, False, False
 
-        with patch.object(matrix, "listed", return_value=([], {})), \
-                patch.object(staffing, "collect_usage", return_value=self.providers()), \
+        with patch.object(staffing, "collect_usage", return_value=self.providers()), \
                 patch.object(worker, "turn", side_effect=fake_turn):
             with patch.object(prompts, "weigh_review", side_effect=HostCut), \
                     self.assertRaises(HostCut):
@@ -670,8 +668,7 @@ class WorkerList(unittest.TestCase):
             return 0, "", sid, False, False
 
         record.save_state(lp.run_dir, lp.state)
-        with patch.object(matrix, "listed", return_value=([], {})), \
-                patch.object(staffing, "collect_usage", return_value=self.providers()), \
+        with patch.object(staffing, "collect_usage", return_value=self.providers()), \
                 patch.object(worker, "turn", side_effect=fake_turn):
             self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
             (lp.wt / "api.py").write_text("value = 2\n")
@@ -750,8 +747,7 @@ class WorkerList(unittest.TestCase):
             return True, ""
 
         record.save_state(lp.run_dir, lp.state)
-        with patch.object(matrix, "listed", return_value=([], {})), \
-                patch.object(staffing, "collect_usage", return_value=self.providers()), \
+        with patch.object(staffing, "collect_usage", return_value=self.providers()), \
                 patch.object(worker, "turn", side_effect=fake_turn), \
                 patch.object(roundloop, "released_gate_turn", nullcontext), \
                 patch.object(roundloop, "verify_work", side_effect=verified), \
@@ -845,8 +841,7 @@ class WorkerList(unittest.TestCase):
                     return True, ""
 
                 record.save_state(lp.run_dir, lp.state)
-                with patch.object(matrix, "listed", return_value=([], {})), \
-                        patch.object(staffing, "collect_usage", return_value=self.providers()), \
+                with patch.object(staffing, "collect_usage", return_value=self.providers()), \
                         patch.object(worker, "turn", side_effect=fake_turn), \
                         patch.object(roundloop, "released_gate_turn", nullcontext), \
                         patch.object(roundloop, "verify_work", side_effect=verified), \
@@ -897,8 +892,7 @@ class WorkerList(unittest.TestCase):
             return 0, "", sid, False, False
 
         record.save_state(lp.run_dir, lp.state)
-        with patch.object(matrix, "listed", return_value=([], {})), \
-                patch.object(staffing, "collect_usage", return_value=self.providers()), \
+        with patch.object(staffing, "collect_usage", return_value=self.providers()), \
                 patch.object(worker, "turn", side_effect=fake_turn):
             self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
             (lp.wt / "api.py").write_text("value = 2\n")
@@ -938,8 +932,7 @@ class WorkerList(unittest.TestCase):
             return 0, "", sid, False, False
 
         record.save_state(lp.run_dir, lp.state)
-        with patch.object(matrix, "listed", return_value=([], {})), \
-                patch.object(worker, "turn", side_effect=fake_turn):
+        with patch.object(worker, "turn", side_effect=fake_turn):
             with patch.object(staffing, "collect_usage", return_value=self.providers(b=100)):
                 self.assertEqual(roundloop.review(lp, "Build.", True, ""), "PASS")
             # An unfinished/refused reviewer-beta directory left over from the earlier review.

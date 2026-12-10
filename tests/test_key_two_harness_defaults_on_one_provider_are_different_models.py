@@ -1,10 +1,10 @@
-"""Two harness defaults on one provider are not the same model: the reviewer is of another lab
-than the writer's where one is marked (the owner, 18, 22 and 27 Nov 2026).
+"""Two harness defaults on one provider are not the same model: another model of the writer's
+lab reviews ahead of the writer's own model (the owner, 18, 22 and 27 Nov 2026).
 
-nova builds on claude through provider `dune` running `default`, and echo runs `older-1` on
-claude through `dune`; the stored lineup places both under maker Acme.  mist runs `default` on
-codex through `dune`, unlisted, so its lab is `dune`.  With every window holding usage left and
-mist and echo marked to review:
+nova builds on claude through provider `dune` running `default`, and echo runs `default` on
+claude through `dune` at another effort (the same model, tier 2).  mist runs `default` on codex
+through `dune` (not the same model, tier 1).  With every window holding usage left and mist and
+echo marked to review:
 
 - mist reviews and no reviewer turn runs on claude, in a draw that puts mist first and in one
   that puts echo first;
@@ -13,8 +13,8 @@ mist and echo marked to review:
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on the
 fixtures of tests/test_key_a_default_model_is_no_other_lab_than_its_sibling.py.
 
-Two harnesses running one explicit model id on one provider stay one model, whatever makers a
-lineup written by hand names for it (the owner, 28 Nov 2026: "Leave it"; `staffing.same_model`).
+Two harnesses running one explicit model id on one provider stay one model (the owner, 28 Nov
+2026: "Leave it"; `staffing.same_model`).
 """
 
 import json
@@ -31,11 +31,7 @@ from test_key_writer_reviews_only_without_room import OFFLINE, launched, record,
 
 MODELS = {"nova": {"harness": "claude", "provider": "dune", "model": "default"},
           "mist": {"harness": "codex", "provider": "dune", "model": "default"},
-          "echo": {"harness": "claude", "provider": "dune", "model": "older-1"}}
-LINEUP = {"matrix": {"lineup": [
-    {"release": release, "name": release, "board_name": release, "maker": "Acme",
-     "effort": "high", "values": {}, "yours": [{"harness": "claude", "model": model}]}
-    for release, model in (("current-1", "default"), ("older-1", "older-1"))]}}
+          "echo": {"harness": "claude", "provider": "dune", "model": "default", "effort": "low"}}
 # Draws that put mist first and echo first in the reviewer draw (`usage.pick_order`).
 DRAWS = ("20261127-0900", "20261127-0901")
 
@@ -48,7 +44,6 @@ class TwoHarnessDefaultsOnOneProvider(unittest.TestCase):
         home.env.update(OFFLINE)
         rig = Rig(home, "widgets")
         akconfig.write(home, MODELS, workers=["nova"], reviewers=["mist", "echo"])
-        home.write(".agentkit/state/matrix.json", LINEUP)
         cls.fakes = fakeadapter.install(home, claude="work", codex="pass")
         cls.fakes["claude"].answer("usage", json.dumps(meters(60, "weekly")))
         cls.fakes["codex"].answer("usage", json.dumps(meters(40, "weekly")))
