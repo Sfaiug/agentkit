@@ -754,8 +754,10 @@ def main_checkout(repo):
     itself: a turn's key is not worth stopping the run over.
     """
     from . import update, versions
-    code, out, _ = tool_run(["git", "-C", str(repo), "rev-parse", "--git-common-dir"])
-    common = (Path(repo) / out.strip()).resolve() if code == 0 and out.strip() else None
+    try:
+        common = common_dir(repo).resolve()
+    except config.Error:
+        common = None
     if common == versions.repository().resolve():
         return update.agentkit_dir()     # ak's own: each version of ~/agentkit is a worktree of it
     return common.parent if common else Path(repo)
@@ -768,7 +770,7 @@ def repository_id(repo):
     code, told, _ = tool_run(["git", "-C", str(repo), "config", "--local", "--get", "ak.repository"])
     if code == 0 and re.fullmatch("[0-9a-f]{12}", told.strip()):     # a checkout's config: only a name
         return told.strip()
-    return hashlib.sha256(str(main_checkout(repo)).encode()).hexdigest()[:12]
+    return hashlib.sha256(os.fsencode(main_checkout(repo))).hexdigest()[:12]
 
 
 def clone_borrowing(source, target, *how):
@@ -1082,7 +1084,7 @@ def repository_lock(repo, *, exclusive=False, blocking=True):
     # Lock the shared git directory itself: preparation waits for gc, and gc skips a
     # preparation in progress. No lock file or checkout-specific identity can drift apart.
     env = project_env(repo)
-    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", env=env)
+    common = common_dir(repo, env)
     directory = os.open(common, os.O_RDONLY | os.O_DIRECTORY)
     try:
         if exclusive:
@@ -1094,7 +1096,7 @@ def repository_lock(repo, *, exclusive=False, blocking=True):
                 fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RepositoryBusy(common) from None
-        yield env, Path(common)
+        yield env, common
     finally:
         os.close(directory)
 
@@ -1151,8 +1153,7 @@ def make_worktree(repo, run_id, slug, base):
     # One run names a branch at a time, the repository's `refs` locked from the look to the
     # branch made: two runs of one title started together would both find a name free, and the
     # second fail to make it.  Its checkout comes after, so a slow one holds no other run.
-    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    refs = os.open(Path(common, "refs"), os.O_RDONLY | os.O_DIRECTORY)
+    refs = os.open(common_dir(repo) / "refs", os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(refs, fcntl.LOCK_EX)
         # A name a run's record holds stays that run's once its branch is gone: an ending takes
@@ -1310,18 +1311,29 @@ def logger(run_dir):
     return log
 
 
-def git_bytes(repo, *args):
+def git_bytes(repo, *args, env=None):
     """git's output with every byte kept (surrogateescape), names included: a carriage return or
-    a byte that is not UTF-8 stays itself, and handed back to git names the same file."""
+    a byte that is not UTF-8 stays itself, and handed back to git names the same file.  `env`
+    changes git's environment as in `tool_run`."""
     try:
         proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                              stdin=subprocess.DEVNULL, timeout=local_cap(), env=tool_env())
+                              stdin=subprocess.DEVNULL, timeout=local_cap(),
+                              env={name: value for name, value in {**tool_env(), **(env or {})}.items()
+                                   if value is not None})
     except subprocess.TimeoutExpired as exc:
         raise Stopped(f"git {' '.join(args[:2])} ran past {exc.timeout:g}s in {repo}")
     if proc.returncode:
         raise config.Error(f"git {' '.join(args[:2])} failed in {repo}: "
                            f"{proc.stderr.decode(errors='replace').strip()}")
     return proc.stdout.decode("utf-8", "surrogateescape")
+
+
+def common_dir(repo, env=None):
+    """The absolute git directory the checkout at `repo` shares with its linked worktrees, its
+    bytes named as the filesystem names them: a text read turns a carriage return into a newline,
+    and UTF-8 is not every filesystem encoding."""
+    named = git_bytes(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", env=env)
+    return Path(os.fsdecode(named.removesuffix("\n").encode("utf-8", "surrogateescape")))
 
 
 def patch_args(command, *args):

@@ -1,0 +1,76 @@
+"""A repository is found where its path's bytes say, whatever they are: a linked worktree names
+its main checkout and the same repository, a run's checkout is made and the repository locks,
+each through the shared git directory read byte for byte and named as the filesystem names it --
+under an ASCII filesystem encoding too."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agentkit import config, gitcall
+
+# a carriage return, which text folds into a newline; a byte that is not UTF-8; and UTF-8, which
+# an ASCII filesystem encoding spells otherwise
+NAMES = (b"acme\rwidgets", b"acme\xffwidgets", "acme-é-widgets".encode())
+
+
+class RepositoryPathBytes(unittest.TestCase):
+    def setUp(self):
+        # resolved, as git names a directory: TMPDIR may reach it through a link
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(config, "HOME", self.root / ".agentkit"))
+
+    def repository(self, name):
+        """(main checkout, linked worktree) of a new repository named `name`."""
+        repo, linked = self.root / os.fsdecode(name), self.root / os.fsdecode(name + b"-linked")
+        repo.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        for args in (("init", "-q"),
+                     ("-c", "user.name=Acme", "-c", "user.email=acme@example.test", "commit", "-q",
+                      "--allow-empty", "-m", "initial"),
+                     ("worktree", "add", "-q", "--detach", str(linked), "HEAD")):
+            subprocess.run(["git", "-C", str(repo), *args], env=env, check=True,
+                           capture_output=True)
+        return repo, linked
+
+    def test_a_linked_worktree_names_its_main_checkout_and_its_repository(self):
+        for name in NAMES:
+            with self.subTest(name=name):
+                repo, linked = self.repository(name)
+                self.assertEqual(gitcall.main_checkout(linked), repo)
+                self.assertEqual(gitcall.repository_id(linked), gitcall.repository_id(repo))
+
+    def test_a_run_s_checkout_is_made(self):
+        for number, name in enumerate(NAMES):
+            with self.subTest(name=name):
+                repo, _ = self.repository(name)
+                wt, _ = gitcall.make_worktree(repo, f"20261209-100{number}-fix-api", "fix-api", "HEAD")
+                self.assertTrue(wt.is_dir())
+
+    def test_the_repository_locks_its_own_git_directory(self):
+        for name in NAMES:
+            with self.subTest(name=name):
+                repo, _ = self.repository(name)
+                with gitcall.repository_lock(repo) as (_, common):
+                    self.assertEqual(common, repo / ".git")
+
+
+class UnderAnAsciiFilesystemEncoding(unittest.TestCase):
+    def test_each_name_is_found_alike(self):
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0"}
+        encoding = subprocess.run([sys.executable, "-c", "import sys; print(sys.getfilesystemencoding())"],
+                                  env=env, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(encoding.strip(), "ascii")
+        child = subprocess.run([sys.executable, "-B", __file__, "RepositoryPathBytes"], env=env,
+                               capture_output=True, text=True)
+        self.assertEqual(child.returncode, 0, child.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
