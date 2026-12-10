@@ -39,6 +39,7 @@ MODELS = {"fable": {"harness": "claude", "effort": "xhigh", "x_custom": 1},
 CATALOG = "m1\tModel One\tlow medium high\nclaude-fable-5-1\tFable 5.1\tlow medium high xhigh max"
 HEADER = "# agentkit's config, written by the menu's `c` screen."
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # on a mark
+ORCH_KEYS = "  ↑↓←→ move   esc back"   # on the orchestrator in use
 PAGE_KEYS = "  ↑↓←→ move   ⏎ open   esc back"   # a page under it
 
 def rows(screen):
@@ -86,7 +87,7 @@ class ConfigScreenEdits(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait(lambda screen: f"› 1  {SEAT}" in screen and "esc leave" in screen)
         self.term.keys("c")
-        self.term.wait(lambda screen: key_line(screen) == KEYS and "› Fable 5.1" in screen)
+        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Fable 5.1" in screen)
 
     def test_space_on_a_build_effort_steps_it_up_in_the_seat_s_record(self):
         self.term.keys("j", "Right", "Right")
@@ -141,7 +142,7 @@ class ConfigScreenEdits(unittest.TestCase):
         self.term.wait(lambda screen: "› 6 Astra    [●] ━━━───  high     ■  ━━━───  high     ■  ━━━───  high"
                        in rows(screen)
                        and "  Fable 5.1   ○                   □                   □" in rows(screen)
-                       and key_line(screen) == KEYS)
+                       and key_line(screen) == ORCH_KEYS)
         now = json.loads(self.record.read_text())
         self.assertEqual((now["orchestrator"], now["workers"]), ("astra", ["astra"]))
         # the seat's pane runs what Codex's adapter says opens astra, in place of Fable's harness

@@ -8,7 +8,6 @@ moving.  Black-box, the program `AK_BIN` names as the popup over a seat
 (tests/fixtures/akterm.py, tests/fixtures/akseat.py); fails against `/bin/false`.
 """
 
-import fcntl
 import json
 import sys
 from pathlib import Path
@@ -22,6 +21,7 @@ from fixtures.akterm import SERVER, Terminal
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"     # on a mark
+ORCH_KEYS = "  ↑↓←→ move   esc back"     # on the orchestrator in use
 MODELS = {"fable": "claude", "opus": "claude", "astra": "codex"}
 
 
@@ -60,7 +60,7 @@ class ContinueWithOnASeat(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait(lambda screen: key_line(screen) == KEYS and "› Fable 5.1" in screen)
+        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Fable 5.1" in screen)
 
     def record(self):
         return json.loads((self.home.path / f".agentkit/state/session-{SEAT}.json").read_text())
@@ -100,18 +100,7 @@ class ContinueWithOnASeat(unittest.TestCase):
     def test_w_on_the_main_orchestrator_changes_nothing(self):
         self.opened(["fable"], ["astra"])
         given = self.record()
-        # Wait for `w`'s save check to finish before pressing `Down`: a seat's `w` reads its saved
-        # record under lock (menu.roles_saved), and a save past motion.WAIT drops queued keys.
-        # Holding the lock briefly forces that wait screen so its end marks `w` done.
-        lock = self.home.path / f".agentkit/state/.session-{SEAT}.lock"
-        lock.touch()
-        with lock.open() as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            self.term.keys("w")             # on Fable 5.1's orchestrator mark
-            self.term.wait(f"saving {SEAT}'s roles")
-        self.term.wait(lambda screen: key_line(screen) == KEYS
-                       and row(screen, "Fable 5.1")[:1] == ["[●]"])
-        self.term.keys("Down")              # off it, once `w`'s save check has ended
+        self.term.keys("w", "Down")         # on Fable 5.1's orchestrator mark, then off it
         screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[○]"])
         self.assertEqual(row(screen, "Fable 5.1")[:1], ["●"])
         shown = lines(screen)

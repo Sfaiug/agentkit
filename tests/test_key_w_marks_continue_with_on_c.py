@@ -20,6 +20,7 @@ from fixtures.akterm import SERVER, Terminal
 
 TAIL = "w ▒ continue with   a apply to all sessions   esc back"
 KEYS = f"  ↑↓←→ move   ␣ main   {TAIL}"         # on a mark
+ORCH_KEYS = "  ↑↓←→ move   a apply to all sessions   esc back"   # on the orchestrator in use
 STEP_KEYS = f"  ↑↓←→ move   ␣ step   {TAIL}"    # on an effort
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude", "astra": "codex"}
 
@@ -54,7 +55,7 @@ class ContinueWith(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait("c config")
         self.term.keys("c")
-        self.term.wait(lambda screen: key_line(screen) == KEYS)
+        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS)
 
     def defaults(self):
         return akconfig.read(self.home)["defaults"]

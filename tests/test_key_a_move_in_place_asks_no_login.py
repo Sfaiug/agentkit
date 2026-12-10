@@ -18,7 +18,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
 SEAT = "acme-fix"
-KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"
+KEYS = "  ↑↓←→ move   esc back"
 NO_LOGIN = "token expired; run login"
 METER = '{"meters": [{"name": "weekly_all", "used": 10}]}'
 DEEPSEEK, ACME_GLM = "opencode/deepseek-v4.1-flash-free", "acme/glm-5.3-flash"

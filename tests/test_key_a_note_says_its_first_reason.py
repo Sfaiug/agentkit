@@ -21,8 +21,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
-KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to all sessions"
-        "   esc back")
+KEYS = "  ↑↓←→ move   a apply to all sessions   esc back"
 NO_LOGIN = "token expired; run claude, type /login and sign in again to open a seat here"
 SIX = [f"acme-fix-{number}" for number in range(1, 7)]
 LONG = [f"acme-fix-{'the-long-errand-' * 4}{number}" for number in range(1, 7)]

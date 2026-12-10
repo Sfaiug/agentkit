@@ -64,7 +64,7 @@ class SwitchInPlace(unittest.TestCase):
         term = self.terminal("attach", "--overlay", AGENTKIT_SESSION="acme-fix")
         term.wait("esc leave")
         term.keys("c")
-        term.wait(lambda screen: "› Opus 5.5" in screen and "␣ main" in key_line(screen))
+        term.wait(lambda screen: "› Opus 5.5" in screen and "esc back" in key_line(screen))
         term.keys("Right", "Space", "Escape")   # its effort up from xhigh, applied as it closes
         self.assertEqual(seat.wait_lines(1), ["/effort max"])
         screen = term.wait("esc leave")

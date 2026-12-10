@@ -88,7 +88,7 @@ class Opened(unittest.TestCase):
         menu.wait("tab models")
         menu.type("fix-api")
         menu.keys("Tab")
-        menu.wait("␣ mark")
+        menu.wait("⏎ start")
         # past orch's mark and effort and the builds column's to its reviews mark: unmarked
         menu.keys("Right", "Right", "Right", "Right", "Space")
         menu.wait("[□]")

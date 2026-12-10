@@ -703,7 +703,7 @@ with closing("""
 
     def test_the_orchestrator_made_main_is_refused_unsaid(self):
         self.assertEqual(self.pressed(0, {"orchestrator": "fable"})[-3:],
-                         ["Version 2816 · 2026-09-29", "", KEYS.strip()])
+                         ["Version 2816 · 2026-09-29", "", "↑↓←→ move   esc back"])
 
     def test_a_builder_made_main_taking_off_leaves_no_pair_so_refused(self):
         self.assertIn("no allowed executor/reviewer pair",

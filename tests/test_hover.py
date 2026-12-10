@@ -264,6 +264,10 @@ class Screens(Sandbox):
         rows = {text: at(first, text) for text in (*names, *menu.CONFIG_ROWS)}
         for name in names:
             mark = first_mark(first, name)
+            line = texts(first)[mark[1] - 1]
+            if line[mark[0] - 1] == "●":     # the orchestrator in use takes no press: its builds mark
+                mark = (next(n for n, char in enumerate(line[mark[0]:], mark[0] + 1)
+                             if char in "■□"), mark[1])
             for keys in (move(*mark) + ESC, move(*mark) + RIGHT + ESC):
                 last = self.matrix(keys)[-1]
                 self.assertOneHighlight(last, name)

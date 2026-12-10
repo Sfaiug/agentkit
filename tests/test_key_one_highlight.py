@@ -165,13 +165,16 @@ class OneHighlight(unittest.TestCase):
         self.assertGreater(len(keyed[fable]), len(" ● "))      # its column, not the mark
         # one not set in its column is lit over as many cells
         self.term.keys("Down")
+        on_astra = self.calm(lambda shown: starts(shown, "› 6 Astra", astra))
+        self.assertEqual(lit_rows(on_astra), {astra: keyed[fable]})
+        # back on Fable, the pointer on Astra's mark draws it as the keys did, Fable's as at rest
+        self.term.keys("Up")
+        self.calm(lambda shown: starts(shown, "› Fable 5.1", fable))
+        self.term.type(point(orch, astra))
         shown = self.calm(lambda shown: starts(shown, "› 6 Astra", astra))
         self.assertEqual(lit_rows(shown), {astra: keyed[fable]})
-        # the pointer on Fable's mark draws it as the keys did, and Astra's as at rest
-        self.term.type(point(orch, fable))
-        shown = self.calm(lambda shown: starts(shown, "› Fable 5.1", fable))
-        self.assertEqual(lit_rows(shown), keyed)
-        self.assertEqual((shown[fable - 1], shown[astra - 1]), (first[fable - 1], first[astra - 1]))
+        self.assertEqual((shown[astra - 1], shown[fable - 1]),
+                         (on_astra[astra - 1], on_astra[fable - 1]))
 
     def test_on_c_a_click_on_a_lit_marks_first_or_last_cell_sets_that_mark(self):
         first = self.config()
