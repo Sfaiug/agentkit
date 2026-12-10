@@ -4672,9 +4672,10 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     def dated(text, at):        # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
 
-    def turns(lines):           # turns as the conversation section writes them
+    def turns(lines):           # turns as the conversation section writes them; replace lone
+        # surrogates from JSON escapes so the strict UTF-8 handover write never blocks a move
         return "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
-                       for turn in lines)
+                       for turn in lines).encode("utf-8", "replace").decode("utf-8")
     # The owner, 8 Dec 2026, approved handing over "the old program's own latest compaction
     # summary plus everything said since": the account of where the work stood that its model
     # last worked from, which `said` leaves out, dated to be read against the owner's words.
@@ -4682,8 +4683,8 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
         summary = plugin.compacted(record, record.get("cwd"), owned) if plugin and owned else None
         if summary:
             text, at, since = summary
-            after = f"### Said since\n\n{turns(since)}" if since else ""
-            stood = f"## Where it stood when last compacted\n\n{dated(text, at)}{after}"
+            stood = (f"## Where it stood when last compacted\n\n{dated(text, at)}"
+                     f"### Said since\n\n{turns(since)}")
         else:
             stood = ""
     except Exception:       # whatever its reader raises, the move hands on the rest

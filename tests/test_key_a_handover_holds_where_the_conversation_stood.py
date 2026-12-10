@@ -76,7 +76,7 @@ class AHandoverHoldsWhereTheConversationStood(unittest.TestCase):
         at = self.compacts(SUMMARY)
         self.moved("Down", "grok", "│ ❯")
         self.assertEqual(self.handed.read_text(), "## Its conversation on opus\n\n## Where it "
-                         f"stood when last compacted\n\n### {at}\n{SUMMARY}\n\n")
+                         f"stood when last compacted\n\n### {at}\n{SUMMARY}\n\n### Said since\n\n")
 
 
 if __name__ == "__main__":

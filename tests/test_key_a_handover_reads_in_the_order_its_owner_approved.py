@@ -72,6 +72,16 @@ class AHandoverReadsInTheOrderItsOwnerApproved(unittest.TestCase):
             f"## Where it stood when last compacted\n\n### {at}\n{LATER}\n\n"
             f"### Said since\n\n**user:** {THIRD}\n\n")
 
+    def test_a_lone_surrogate_after_compaction_still_moves_the_seat(self):
+        at = self.compacts(SUMMARY)
+        self.model({"type": "text", "text": f"{RECEIPT}\ud800"})
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(
+            self.handed.read_text(),
+            f"## Its conversation on opus\n\n**opus:** {RECEIPT}?\n\n"
+            f"## Where it stood when last compacted\n\n### {at}\n{SUMMARY}\n\n"
+            f"### Said since\n\n**opus:** {RECEIPT}?\n\n")
+
 
 if __name__ == "__main__":
     unittest.main()
