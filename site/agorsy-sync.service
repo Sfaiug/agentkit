@@ -1,0 +1,7 @@
+[Unit]
+Description=Sync agorsy.com static site and bare mirror
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/opt/agentkit/site/sync.sh /opt/agentkit /var/www/agorsy
