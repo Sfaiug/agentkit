@@ -84,7 +84,7 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
         self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
                          (20, 0, 0, 0))
         self.assertEqual(orchestrators(wide)[1],
-                         f"● {NOVA} high     20      0% 0–16           -           -         -")
+                         f"● {NOVA} high     20      0% 0–16  •━━────────           -           -         -")
 
     def test_a_marked_team_s_plan_finished_by_an_unmarked_builder_still_counts_live(self):
         # each plan's earliest task ran with the marked builder and reviewer (failed first),
