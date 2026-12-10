@@ -1,14 +1,14 @@
 """A first server install on a terminal asks sudo once and tells a refused account how to get it.
 
 On a first server install (`! -e $AK`, non-root, not sandbox) from a terminal, install.sh runs
-`sudo -n true` and, if that fails, `sudo -v` once before writing anything: when `-v` fails it
-exits 1 with HOME untouched and says how to add the account to the sudo group; when `-v` or
-`-n true` succeeds, with no terminal, or on an update, it goes on.
+`sudo -n true` then `sudo -v` once before writing anything; if `-v` fails it exits 1 leaving HOME
+empty and says how to add the account to sudo; otherwise, with no terminal, or on update, it goes on.
 """
 
 import os
 from pathlib import Path
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -19,18 +19,20 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import LOG, Home
-from test_key_install_says_what_this_machine_is import shell_quote
 
 ID = '#!/bin/sh\ncase "$1" in -un) printf "%s\\n" {acct} ;; -u) echo 1000 ;; *) exec /usr/bin/id "$@" ;; esac\n'
-REFUSED = (
+REFUSED = (lambda p, s, os=__import__("os"): (
     "install.sh: ak needs sudo to install packages, and sudo did not let acme in.\n"
     "If the password was right, add acme to the sudo group with root's password:\n"
     "  su -l -c 'usermod -aG sudo acme'\n"
     "or from an account that has sudo:\n"
     "  sudo usermod -aG sudo acme\n"
-    "then log out and in again, and run this again:\n"
-    f"  {shell_quote(str(installer.INSTALL))} --server\n"
-)
+    "then log out and in again, and run this again:\n  "
+    + ("bash " if p.exists() and not os.access(p, os.X_OK) else "")
+    + (__import__("subprocess").check_output(["bash", "-c", 'printf "%q" "$1"', "_", s], text=True) if "\n" in s
+       else s if s and all(c.isascii() and (c.isalnum() or c in "_@:,./-") for c in s)
+       else "'" + s.replace("'", "'\\''") + "'") + " --server\n"
+))(installer.INSTALL, str(installer.INSTALL))
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
@@ -40,7 +42,7 @@ class SudoRefused(unittest.TestCase):
         self.addCleanup(home.close)
         installer.prepare(home)
         installer.own_home(home, 1000)
-        home.fake("id", ID.format(acct=shell_quote(acct)))
+        home.fake("id", ID.format(acct=shlex.quote(acct)))
         home.refuse("sudo", LOG + sudo_body)
         shutil.rmtree(home.path)
         (home.path / ".agentkit" if update else home.path).mkdir(parents=True)
@@ -65,10 +67,8 @@ class SudoRefused(unittest.TestCase):
                     except OSError:
                         chunk = b""
                     fds[fd].extend(chunk) if chunk else fds.pop(fd, None)
-                if stop_on and stop_on.encode() in out:
-                    stopped = True
-                    break
-                if proc.poll() is not None and not ready:
+                stopped = bool(stop_on and stop_on.encode() in out)
+                if stopped or (proc.poll() is not None and not ready):
                     break
             self.assertFalse(not stopped and fds and time.monotonic() >= deadline,
                              f"install.sh timed out:\n{out.decode('utf-8', 'replace')}")
