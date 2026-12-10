@@ -686,12 +686,14 @@ def cut_off(cfg, name, moved=None):
     needs`.  Else in the middle of a turn: the ladder's own test -- a hook's prompt with no
     `Stop` after it, or a screen positively `working`, as it is once a question the turn asked
     was answered.  A move to another account knows what it cut instead: `moved` says whether
-    that was a turn, which goes on with ACCOUNT_LINE.  Either owes `turn`.  Background work its
+    that was a turn, which goes on with ACCOUNT_LINE.  Where neither gives a line, an earlier
+    relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
     process held goes after that line or alone, named, to be resumed or started again, and
     alone owes `work` unless it is only a watch (`WATCH`).  (None, None) for a seat that was
     idle or done and held nothing.
     """
-    cut = _cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
+    cut = (_cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
+           ) or marked_line(name)
     work = holding(cfg, name, hook_facts(name))
     line = " ".join(filter(None, (cut, work and HELD_LINE.format(", ".join(work))))) or None
     # The owner decided on 27 Oct 2026 that a seat holding background work is reopened and told
@@ -699,6 +701,18 @@ def cut_off(cfg, name, moved=None):
     # harnesses say nothing of it themselves.  A watch is not work.
     owed = "turn" if cut else "work" if any(kind != WATCH for kind in work) else None
     return owed, (line if owed or moved is not None else None)
+
+
+def marked_line(name):
+    """The line a relaunch marked for that seat (`relaunched`) for the tick to type, untyped and
+    no prompt gone in since, else None.  A relaunch made before it is typed cuts that turn again,
+    though the harness it replaces shows none: drawn blank, or at an empty prompt.  A line its
+    harness took as its first prompt (`launched`) went in, stamped or not."""
+    mark = seat_read(name).get("midturn")
+    if (isinstance(mark, dict) and not mark.get("launched")
+            and not prompted_since(name, _stamp(mark.get("at")) or 0)):
+        return mark.get("line") or MIDTURN_LINE
+    return None
 
 
 def _cut_line(cfg, name):

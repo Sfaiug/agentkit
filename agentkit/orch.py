@@ -5004,10 +5004,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
     (`auto_moved_at`) instead.  Given `still`, a restart's last look at the harness it replaces
-    (`launch`'s), the move is made between turns or not at all: it opens on no line, and a
-    refusal ends it as a launch that failed.  Given `resumes`, the tick's move back onto the
-    seat's main, a new conversation is instead the one it last left on that harness, where
-    that harness opens it again (`Harness.reopens`) in the seat's directory and `opened` finds it.
+    (`launch`'s), the move is made between turns or not at all: it opens on no line but one an
+    earlier relaunch left owed (`watch.marked_line`), and a refusal ends it as a launch that
+    failed.  Given `resumes`, the tick's move back onto the seat's main, a new conversation is
+    instead the one it last left on that harness, where that harness opens it again
+    (`Harness.reopens`) in the seat's directory and `opened` finds it.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5103,8 +5104,10 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
         waited = watch.seat_read(name).get("usage_wait")   # a turn its usage cut off goes on
-        going = not still and (watch._turn_in_flight(old_harness or new_harness, live)[0]
-                               or (waited or {}).get("continue"))
+        # as does one an earlier relaunch cut, its line untyped, however this move is made
+        going = watch.marked_line(name) or not still and (
+            watch._turn_in_flight(old_harness or new_harness, live)[0]
+            or (waited or {}).get("continue"))
         line = (watch.MIDTURN_LINE if kept else watch.MOVED_LINE) if going else None
         handed = config.seat_file("handover", name)
         try:
