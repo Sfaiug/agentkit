@@ -6446,20 +6446,25 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if target is None:
             return False
 
+        kept = False
+
         def still(pane=None):
             # The last look, the old harness taking no keys from it on (the owner's choice
             # of 21 Oct 2026: a prompt from the phone in that instant may be lost), and
             # still holding no background work a turn ended on since the first.
-            return (between_turns(name, harness, record, live.get("opened_at"), pane)
-                    and not holding(cfg, name, hook_facts(name))
-                    and moved_failed(seat_read(name).get("midturn")))
+            nonlocal kept
+            kept = not (between_turns(name, harness, record, live.get("opened_at"), pane)
+                        and not holding(cfg, name, hook_facts(name))
+                        and moved_failed(seat_read(name).get("midturn")))
+            return not kept
         with state_lock():
             if not still():
                 return True
             try:
                 _resume_on(cfg, name, log, target, limit_ended(harness, name), still)
             except (config.Error, OSError) as exc:
-                log(f"WARN {name}: {provider} account reopen failed: {exc}")
+                if not kept:    # a seat its last look kept, as its first would have, failed nothing
+                    log(f"WARN {name}: {provider} account reopen failed: {exc}")
             return True
 
     if not waiting and not config.lists(cfg, provider, current):

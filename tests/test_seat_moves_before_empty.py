@@ -128,7 +128,10 @@ class MovesBeforeEmpty(unittest.TestCase):
                     self.tick()
                     self.assertEqual((self.account(), self.commands), ("default", []))
                     self.assertFalse(self.keys_off)
-                    self.assertTrue(any("kept" in line for line in self.logs))
+                    # held at its last look, the pane frozen, and kept as a first look keeps it
+                    self.assertTrue(any(["select-pane", "-d", "-t", "%7"] in commands(args)
+                                        for args in self.calls))
+                    self.assertFalse([line for line in self.logs if "reopen failed" in line])
                     self.assertEqual(watch.seat_closed_by_owner(NAME), change is closed)
 
     def test_a_turn_begun_as_the_move_is_readied_keeps_it(self):
