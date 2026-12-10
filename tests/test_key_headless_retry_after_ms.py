@@ -1,6 +1,5 @@
 """Headless NDJSON refusal events naming `retryAfterMs` park until their real reset moment."""
 
-from contextlib import ExitStack
 from datetime import datetime, timezone
 import json, os, sys, tempfile, time, unittest
 from pathlib import Path
@@ -26,13 +25,10 @@ sys.exit(row.get("code", 1))
 
 class HeadlessRetryAfterMs(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-retry-ms-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = root = Path(tmp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
+        self.root = root = Path(self.enterContext(
+            tempfile.TemporaryDirectory(prefix=".ak-test-retry-ms-", dir=REPO)))
         for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            self.stack.enter_context(patch.object(config, key, root / key.lower()))
+            self.enterContext(patch.object(config, key, root / key.lower()))
         self.adapters = root / "adapters"
         self.adapters.mkdir()
         (self.adapters / "acme.toml").write_text(
@@ -46,10 +42,9 @@ class HeadlessRetryAfterMs(unittest.TestCase):
         env = {**{k: v for k, v in os.environ.items() if k not in drop}, "HOME": str(root),
                "AGENTKIT_ADAPTER_DIR": str(self.adapters), "AK_RUN_DEPTH": "0",
                "AK_MAX_RUNS": "0", "AGENTKIT_DISCORD_WEBHOOK": "off", "PYTHONDONTWRITEBYTECODE": "1"}
-        self.stack.enter_context(patch.dict(os.environ, env, clear=True))
+        self.enterContext(patch.dict(os.environ, env, clear=True))
         config.ensure_dirs()
-        self.cfg = {"defaults": {"orchestrator": "alpha", "workers": ["alpha"]},
-                    "models": {"alpha": {"harness": "acme", "provider": "acme",
+        self.cfg = {"models": {"alpha": {"harness": "acme", "provider": "acme",
                                          "model": "acme/alpha", "effort": "high"}},
                     "providers": {"acme": {"mode": "subscription"}}}
         self.work = root / "workspace"
@@ -57,7 +52,7 @@ class HeadlessRetryAfterMs(unittest.TestCase):
         clock = Clock(MagicMock(side_effect=AssertionError("waited")))
         clock.time = lambda: NOW
         for module in (turns, contract, usage):
-            self.stack.enter_context(patch.object(module, "time", clock))
+            self.enterContext(patch.object(module, "time", clock))
 
     def test_epoch_ms_anchors_and_relative_fallback(self):
         for payload, want in (
@@ -75,7 +70,8 @@ class HeadlessRetryAfterMs(unittest.TestCase):
         js = json.dumps({"timestamp": 1_800_000_000_000, "retryAfterMs": 7_200_000})
         self.assertEqual(turns.try_again_at("\n".join([js, rel, named, iso])), iso_at)
         self.assertEqual(turns.try_again_at("\n".join([js, rel, named])), named_at)
-        self.assertEqual(turns.try_again_at("\n".join([js, rel])), NOW + 300.0)
+        for text in (f"{js}\n{rel}", f"\x1b[32m{rel}\x1b[0m\n{js}", f"Resets in 0s.\n{rel}\n{js}"):
+            self.assertEqual(turns.try_again_at(text), NOW + 300.0)
         for bad in ("Try again at 2027-02-31T10:00:00Z", "Try again at Feb 31st, 2027 11:39 PM"):
             self.assertEqual(turns.try_again_at(f"{bad}\n{js}"), 1_800_007_200.0)
 

@@ -919,26 +919,24 @@ def ran_dry(code, said, harness, refusal=False):
 
 
 def _try_again_in(said):
-    match = TRY_AGAIN_IN.search(said)
-    if not match:
-        return None
-    try:
-        hours, minutes, seconds = (int(part.lstrip("0") or "0") if part else 0
-                                   for part in match.groups())
-        span = hours * 3600 + minutes * 60 + seconds
-        if not span:
-            return None
-        until = time.time() + span
-        datetime.fromtimestamp(until)
-        return until
-    except (OverflowError, ValueError, OSError):
-        return None
+    # Strip SGR styling (\x1b[...m); cursor motion (\x1b[1C) stays so separated cells do not merge.
+    for match in TRY_AGAIN_IN.finditer(re.sub(r"\x1b\[[0-9;:]*m", "", said)):
+        try:
+            hours, minutes, seconds = (int(part.lstrip("0") or "0") if part else 0
+                                       for part in match.groups())
+            if span := hours * 3600 + minutes * 60 + seconds:
+                until = time.time() + span
+                datetime.fromtimestamp(until)
+                return until
+        except (OverflowError, ValueError, OSError):
+            pass
+    return None
 
 
-def _finite_number(value):
+def _positive_ms(value, floor=0):
     try:
         return (value if not isinstance(value, bool) and isinstance(value, (int, float))
-                and math.isfinite(value) else None)
+                and math.isfinite(value) and value > floor else None)
     except OverflowError:
         return None
 
@@ -960,15 +958,14 @@ def _try_again_ms(clean, harness=None):
         if not isinstance(record, dict):
             continue
         error, stamp = record.get("error"), record.get("time")
-        retry_ms = _finite_number(record.get("retryAfterMs"))
-        if (retry_ms is None or retry_ms <= 0) and isinstance(error, dict):
-            retry_ms = _finite_number(error.get("retryAfterMs"))
-        if retry_ms is None or retry_ms <= 0:
+        retry_ms = _positive_ms(record.get("retryAfterMs"))
+        if retry_ms is None and isinstance(error, dict):
+            retry_ms = _positive_ms(error.get("retryAfterMs"))
+        if retry_ms is None:
             continue
-        base_ms = _finite_number(record.get("timestamp"))
-        if (base_ms is None or base_ms <= 1e11) and isinstance(stamp, dict):
-            base_ms = _finite_number(stamp.get("created"))
-        base_ms = base_ms if base_ms is not None and base_ms > 1e11 else None
+        base_ms = _positive_ms(record.get("timestamp"), 1e11)
+        if base_ms is None and isinstance(stamp, dict):
+            base_ms = _positive_ms(stamp.get("created"), 1e11)
         try:
             until = ((base_ms + retry_ms) / 1000.0 if base_ms is not None
                      else now + retry_ms / 1000.0)
