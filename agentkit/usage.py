@@ -1290,19 +1290,26 @@ def _next_window(prov, now):
 
 def _scoped_meters(meters, words):
     """The meters of `meters` whose scope `words` names as `<scope> limit` (ignoring case),
-    where `words` names exactly one such scope; empty otherwise."""
+    where `words` names exactly one such scope; empty otherwise.  A shorter scope inside a
+    longer scope's match (`Fable` inside `Team Fable limit`) is that longer mention, not a
+    second one."""
     if not isinstance(words, str) or not words:
         return []
     scopes = {scope for meter in meters
               if (scope := _text(meter.get("scope"))) and scope.strip()}
-    matched = []
+    hits = []
     for scope in scopes:
         name = r"\s+".join(map(re.escape, scope.split()))
-        if re.search(rf"(?<![\w-]){name}\s+limit(?!\w)", words, re.IGNORECASE):
-            matched.append(scope)
+        for match in re.finditer(rf"(?<![\w-]){name}\s+limit(?!\w)", words, re.IGNORECASE):
+            hits.append((match.start(), match.end(), scope))
+    matched = {scope for start, end, scope in hits
+               if not any(other_start <= start and end <= other_end
+                          and (other_start, other_end) != (start, end)
+                          for other_start, other_end, _ in hits)}
     if len(matched) != 1:
         return []
-    return [meter for meter in meters if meter.get("scope") == matched[0]]
+    scope = next(iter(matched))
+    return [meter for meter in meters if meter.get("scope") == scope]
 
 
 def mark_exhausted(cfg, provider, until=None, account=None, model=None, words=None):

@@ -396,6 +396,26 @@ class RefusalsJoin(unittest.TestCase):
             week("weekly_scoped", 10, scope="Fable", resets_at=NOW + WEEK)], now=self.now)
         self.assertEqual(self.parked(), ([], False))
 
+    def test_shorter_scope_inside_longer_scope_is_one_mention(self):
+        self.cfg["models"]["team-fable"] = {
+            **self.cfg["models"]["fable"], "model": "acme-team-fable-1"}
+        config.save(self.cfg)
+        meters = (week("weekly_all", 60), week("weekly_scoped", 90, scope="Fable"),
+                  week("weekly_team_fable", 90, scope="Team Fable"))
+        self.read(*meters)
+        usage.mark_exhausted(self.cfg, "acme", NOW + 7200, model="opus",
+                             words="You've hit your Team Fable limit.")
+        self.assertEqual(usage.collect(self.cfg)["acme"]["exhausted_meters"],
+                         [["weekly_team_fable", "Team Fable"]])
+        self.assertEqual(self.parked(), (["team-fable"], False))
+        # Mentioning both separately still counts as two scopes and falls back to model.
+        self.read(*meters)
+        usage.mark_exhausted(self.cfg, "acme", NOW + 7200, model="opus",
+                             words="You've hit your Team Fable limit and your Fable limit.")
+        self.assertEqual(usage.collect(self.cfg)["acme"]["exhausted_meters"],
+                         [["weekly_all", None]])
+        self.assertEqual(self.parked(), (["fable", "nova", "opus", "team-fable"], True))
+
 
 if __name__ == "__main__":
     unittest.main()
