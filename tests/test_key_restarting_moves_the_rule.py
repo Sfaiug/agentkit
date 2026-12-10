@@ -51,7 +51,7 @@ class RestartingMovesTheRule(unittest.TestCase):
                         server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait(lambda screen: "› Opus 5.5" in screen and "␣ main" in screen)
+        self.term.wait(lambda screen: "› Opus 5.5" in screen and "esc back" in screen)
 
     def at(self, seconds):
         """Hold ak's motion clock at `seconds` via an atomic swap."""
@@ -125,7 +125,7 @@ class RestartingMovesTheRule(unittest.TestCase):
             self.assertIn(f"restarting {SEAT} on 6 Astra", still_waiting)
             self.assertNotIn("esc back", still_waiting)
 
-        after = self.term.wait(lambda screen: "␣ main" in lines(screen)[-1]
+        after = self.term.wait(lambda screen: "esc back" in lines(screen)[-1]
                                and not lines(screen)[0].startswith("agentkit · config · restarting"))
         self.assertRegex(lines(after)[0], r"^agentkit · config +\d\d:\d\d$")
         self.assertTrue(any(line.startswith("› 6 Astra") for line in lines(after)), after)

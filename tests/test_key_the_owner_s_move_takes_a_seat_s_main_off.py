@@ -28,6 +28,7 @@ from test_key_a_job_keeps_a_run_changed_while_it_adopts_it import waited_on
 
 SEAT = "acme-fix"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"
+ORCH_KEYS = "  ↑↓←→ move   esc back"
 OFFLINE = {name: "http://127.0.0.1:9"
            for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}
 
@@ -60,7 +61,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
                         server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait(lambda screen: key_line(screen) == KEYS and "› Acme Three" in screen)
+        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Acme Three" in screen)
 
     def state(self):
         """(the model its record runs, the main it keeps to go back to)"""
@@ -69,7 +70,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
 
     def restart(self, meanwhile=lambda: None):
         """Grok's orchestrator mark and yes to the restart it asks for, `meanwhile` done as the
-        move waits on the seat's record; back once the restart is over."""
+        move waits on the seat's record."""
         self.term.keys("Down", "Down", "Down", "Space")
         self.term.wait(lambda screen: "  × Restart" in rows(screen) and any(
             row.startswith(f"  Restart {SEAT} on ") for row in rows(screen)))
@@ -81,7 +82,6 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
             self.term.keys("Enter")
             self.term.wait(lambda screen: waited_on(lock) and restarting(screen))
             meanwhile()
-        self.term.wait(lambda screen: key_line(screen) == KEYS and not restarting(screen))
 
     def test_a_move_in_place_takes_its_pick_as_its_main(self):
         self.term.keys("Down", "Space")     # Acme Two's orchestrator mark
@@ -90,6 +90,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
 
     def test_a_restart_takes_its_pick_as_its_main(self):
         self.restart()
+        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and not restarting(screen))
         self.assertEqual(self.state(), ("grok", None))
 
     def test_a_restart_that_fails_keeps_its_main(self):
@@ -98,6 +99,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
                          self.home.tmux("kill-pane", "-t", self.seat.pane)):
                 self.assertEqual(done.code, 0, done.err)
         self.restart(lost)
+        self.term.wait(lambda screen: key_line(screen) == KEYS and not restarting(screen))
         self.assertEqual(self.state(), ("acme-three", "acme-one"))
 
 

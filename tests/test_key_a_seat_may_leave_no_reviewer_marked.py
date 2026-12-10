@@ -66,7 +66,7 @@ class ASeatMayLeaveNoReviewerMarked(unittest.TestCase):
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        term.wait(lambda screen: "␣ main" in screen and cells(screen, "6 Astra")[:3] == [
+        term.wait(lambda screen: "esc back" in screen and cells(screen, "6 Astra")[:3] == [
             "○", "□", "■"])
         term.keys("Down", "Right", "Right")          # Astra's review mark
         term.wait(lambda screen: cells(screen, "6 Astra")[:3] == ["○", "□", "[■]"])
@@ -85,7 +85,7 @@ class ASeatMayLeaveNoReviewerMarked(unittest.TestCase):
         term.wait("tab models")
         term.type("fix-api")
         term.keys("Tab")
-        term.wait(lambda screen: "␣ mark" in screen and cells(screen, "6 Astra")[:1] == ["○"])
+        term.wait(lambda screen: "⏎ start" in screen and cells(screen, "6 Astra")[:1] == ["○"])
         term.keys("Down", "Right", "Space")          # Astra's build mark off
         term.wait(lambda screen: cells(screen, "6 Astra")[:2] == ["○", "[□]"])
         term.keys("Right", "Space")                  # and its review mark, the last

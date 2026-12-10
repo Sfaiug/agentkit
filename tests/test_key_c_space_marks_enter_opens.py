@@ -23,6 +23,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
 TAIL = "a apply to all sessions   esc back"
+ORCH_KEYS = f"  ↑↓←→ move   {TAIL}"
 MARK_KEYS = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {TAIL}"
 STEP_KEYS = f"  ↑↓←→ move   ␣ step   w ▒ continue with   {TAIL}"
 OPEN_KEYS = f"  ↑↓←→ move   ⏎ open   {TAIL}"
@@ -79,7 +80,7 @@ class ConfigKeys(unittest.TestCase):
         self.term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait(shows("› Fable 5.1", MARK_KEYS))
+        self.term.wait(shows("› Fable 5.1", ORCH_KEYS))
 
     def test_space_flips_a_builds_mark_and_enter_leaves_it(self):
         self.term.keys("Right", "Right")

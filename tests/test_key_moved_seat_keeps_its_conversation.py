@@ -37,6 +37,7 @@ GAP = {"sh": f"{shlex.quote(AK)} hand-in finding \"$(grep -rlF -- {shlex.quote(S
 CLEARED = [{"harness": "claude", "conversation": "e0c4a1b7-6d2f-4b8e-9a35-7f1c2d8e4b60",
             "account": "work"}]
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"
+ORCH_KEYS = "  ↑↓←→ move   esc back"
 OFFLINE = {name: "http://127.0.0.1:9"
            for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}
 
@@ -79,7 +80,7 @@ class MovedSeatKeepsItsConversation(unittest.TestCase):
                         server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait(lambda screen: key_line(screen) == KEYS and "› Opus 5.5" in screen)
+        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Opus 5.5" in screen)
 
     def record(self):
         return json.loads(self.path.read_text())

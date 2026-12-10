@@ -264,6 +264,10 @@ class Screens(Sandbox):
         rows = {text: at(first, text) for text in (*names, *menu.CONFIG_ROWS)}
         for name in names:
             mark = first_mark(first, name)
+            line = texts(first)[mark[1] - 1]
+            if line[mark[0] - 1] == "●":     # the orchestrator in use takes no press: its builds mark
+                mark = (next(n for n, char in enumerate(line[mark[0]:], mark[0] + 1)
+                             if char in "■□"), mark[1])
             for keys in (move(*mark) + ESC, move(*mark) + RIGHT + ESC):
                 last = self.matrix(keys)[-1]
                 self.assertOneHighlight(last, name)
@@ -327,6 +331,28 @@ class Screens(Sandbox):
         self.assertEqual(details[2], "")
         self.assertEqual(marked(screens[2], "lit"), {})
         self.assertEqual(details[3], details[1])
+
+    def test_clicking_another_orchestrator_on_folded_c_keeps_it_above_the_restart_card(self):
+        self.selected["orchestrator"] = "fable"
+        framed, backing = menu.framed, []
+        def switch(cfg, name, model, providers=None, ask=None):
+            self.assertEqual(model, "opus")
+            menu.restart_asked(cfg, name, model, ask)(False)
+        def draw(clock, title, lines, at, card, keys, places=None):
+            backing.append([terminal.plain(line, False) for line in lines[:at]])
+            return framed(clock, title, lines, at, card, keys, places)
+        with patch.object(terminal, "height", return_value=18), \
+                patch.object(menu, "config_meters", return_value=([], {})), \
+                patch.object(menu, "switch_waited", side_effect=switch), \
+                patch.object(menu, "framed", side_effect=draw):
+            screen = lambda: menu.config_matrix(self.cfg, None, "abc1234", "fix-api",
+                                                self.selected, {})
+            shown = texts(run(screen, ESC, cols=30, rows=18, depth=0)[1][0])
+            target = shown.index("  Opus 5.5") + 1
+            col, row = shown[target].index("○") + 1, target + 1
+            click = f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m".encode()
+            run(screen, click, ESC, ESC, cols=30, rows=18, depth=0)
+        self.assertTrue(any(line.split() == ["orch", "○"] for line in backing[0]), backing[0])
 
     def test_clicking_your_runs_replays_no_role_change_on_return(self):
         self.stack.enter_context(patch.object(terminal, "height", return_value=40))

@@ -86,7 +86,8 @@ class SwitchLeavesTextItCannotLift(unittest.TestCase):
 
     def test_a_field_read_empty_moves_it(self):
         ran = self.process()
-        self.move(lambda screen: key_line(screen) == KEYS and self.orchestrator() == "opus")
+        self.move(lambda screen: key_line(screen) == "  ↑↓←→ move   esc back"
+                  and self.orchestrator() == "opus")
         self.assertNotEqual(self.process(), ran)
 
 

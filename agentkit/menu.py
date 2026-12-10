@@ -4062,7 +4062,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     or `("row", one of CONFIG_ROWS)`, so a model that
     happens to be called `Discord` is still a model; `at` is the highlighted one and `column`
     the cell on it the keys act on.  `cells` are a model row's (first, last, column), for a
-    click, counted from 1 as the terminal counts: its marks and efforts, never its label, which
+    click, counted from 1 as the terminal counts: its marks (other than the orchestrator drawn in
+    use, same_orchestrator) and efforts, never its label, which
     a click acts on nothing of. Where the bars and fixed columns do not fit beside every whole
     name the bars give way, then the fixed columns, then the label, and where one cell of label
     still leaves the roles too little room each role folds onto a line of its own under the
@@ -4157,9 +4158,10 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                     moves.append((len(lines) + len(parts), ("mark", name, number), text,
                                   motion.toggled(text, width[number], kind,
                                                  at == ("model", name), first)))
-                # a mark is its whole column; an effort is its own text, cells and all
-                cells.append((first, first - 1 + (width[number] if number < 3
-                                                  else terminal.cells(text)), number))
+                # a mark is its whole column, unless no press acts on it; an effort is its own text
+                if not same_orchestrator(selected, selected, name, number):
+                    cells.append((first, first - 1 + (width[number] if number < 3
+                                                      else terminal.cells(text)), number))
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
                                   efforts[name, number],
@@ -4777,15 +4779,16 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         columns = config_columns(selected, here[1]) if here[0] == "model" else ()
         if here[0] == "model" and column not in columns:      # no effort here: onto its mark
             column = column - 3 if column - 3 in columns else columns[0]
+        as_drawn = held_over(cfg, selected, held)
         on_model = here[0] == "model"
+        fixed = on_model and same_orchestrator(as_drawn, selected, here[1], column)
         opens = lambda row: row[0] != "model" and (row != YOUR_RUNS or marks)   # else changed in place
-        continues = marks and on_model      # Space marks a record's main, `w` its continue with
+        continues = marks and on_model and not fixed   # Space marks a record's main, `w` its continue with
         keys = terminal.keys(*[CONTINUE_KEY.format(ROLE_MARKS[not terminal.utf8()][4])] * continues,
                              *([APPLY_KEY] if fresh else []), "esc back",
-                             space=None if not on_model else "step" if column >= 3 else
+                             space=None if not on_model or fixed else "step" if column >= 3 else
                              "main" if continues else "mark",
                              enter="open" if opens(here) else "start" if born else None)
-        as_drawn = held_over(cfg, selected, held)
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, scope, under)
         # agentkit's build, read under the page so every page shows it, and what was said under it
@@ -4797,7 +4800,8 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                                             told, keys, marks=3,
                                             timeout=None if born else STIR,
                                             clock=clock, moves=moves, over=over,
-                                            over_places=meters, keyed=column, wake=hub.fd)
+                                            over_places=meters, keyed=3 if fixed else column,
+                                            wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
             hub.drain()               # the warm server's word, if one woke it, taken
@@ -4808,7 +4812,9 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
             over, meters, body, places, _ = meters_led(config_meters(cfg), *config_body(
                 cfg, None if terminal.away() else here, column, as_drawn, providers, scope=scope,
                 rows=under), card, keys)
-            first, room = matrix_page(body, places, here, top, card, keys, over, keyed=column)
+            first, room = matrix_page(body, places, here, top, card, keys, over,
+                                      keyed=3 if here[0] == "model" and same_orchestrator(
+                                          as_drawn, as_drawn, here[1], column) else column)
             shown = [*over, *body[first:first + room]]
             return framed(clock, title, [*shown, *card], len(shown), card, keys,
                           {**meters, **page_places(places, first, room, len(over))})
@@ -7083,9 +7089,9 @@ class Unchanged(str):
 
 
 def same_orchestrator(drawn, selected, model, column):
-    """Whether `model`'s mark `column` is already the orchestrator as drawn or in use now, so a
-    press on it does nothing (flip_mark)."""
-    return not column and model in (drawn["orchestrator"], selected["orchestrator"])
+    """Whether `model`'s mark `column` is already the orchestrator as drawn or in use now, so no
+    press acts on it (config_body, _config_matrix, flip_mark)."""
+    return not column and any(has and has.get("orchestrator") == model for has in (drawn, selected))
 
 
 def flip_mark(cfg, session, selected, held, model, column, providers, ask, born=False):

@@ -22,6 +22,7 @@ from fixtures.akterm import Terminal
 
 ROW_KEYS = "  ⏎ start   tab models   esc back"
 KEYS = "  ↑↓←→ move   ␣ mark   ⏎ start   esc back"
+ORCH_KEYS = "  ↑↓←→ move   ⏎ start   esc back"
 EFFORTS = {"effort": "low", "exec_effort": "high", "review_effort": "medium"}
 
 
@@ -48,7 +49,7 @@ class NewSessionEfforts(unittest.TestCase):
         self.menu.wait(ROW_KEYS)
         self.menu.type("fix-api")
         self.menu.keys("Tab")
-        self.screen = self.menu.wait(lambda screen: key_line(screen) == KEYS
+        self.screen = self.menu.wait(lambda screen: key_line(screen) == ORCH_KEYS
                                      and "Opus 5.5" in screen)
 
     def started(self):

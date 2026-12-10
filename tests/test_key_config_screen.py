@@ -41,6 +41,7 @@ ROWS = ["Claude Code",
         "  Your runs",
         ""]
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # a seat's, on a mark
+ORCH_KEYS = "  ↑↓←→ move   esc back"   # on the orchestrator in use
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
 
 
@@ -80,7 +81,7 @@ class ConfigScreen(unittest.TestCase):
         self.term.keys("c")
         # the subscriptions are read before the matrix is drawn
         self.opened = self.term.wait(lambda screen: HEADS in lines(screen)
-                                     and key_line(screen) == KEYS)
+                                     and key_line(screen) == ORCH_KEYS)
 
     def leave(self):
         """Esc back to the main screen, and Esc again leaves the menu."""

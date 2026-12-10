@@ -19,6 +19,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
 ROW_KEYS = "  ⏎ start   tab models   esc back"
+ORCH_KEYS = "  ↑↓←→ move   ⏎ start   esc back"
 PICKER_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ start   esc back"
 
 
@@ -39,7 +40,7 @@ class EnterStarts(unittest.TestCase):
         self.menu.wait(ROW_KEYS)
         self.menu.type("fix-api")
         self.menu.keys("Tab")
-        self.screen = self.menu.wait(PICKER_KEYS)
+        self.screen = self.menu.wait(ORCH_KEYS)
 
     def started(self):
         """The record of the seat fix-api, once Enter on the models screen has made it."""
@@ -52,7 +53,10 @@ class EnterStarts(unittest.TestCase):
         return json.loads(path.read_text())
 
     def test_the_key_line_names_space_and_enter(self):
-        self.assertEqual(self.screen.rstrip("\n").split("\n")[-1].rstrip(), PICKER_KEYS)
+        self.assertEqual(self.screen.rstrip("\n").split("\n")[-1].rstrip(), ORCH_KEYS)
+        self.menu.keys("Down")
+        screen = self.menu.wait(PICKER_KEYS)
+        self.assertEqual(screen.rstrip("\n").split("\n")[-1].rstrip(), PICKER_KEYS)
 
     def test_space_marks_and_enter_starts_with_that_mark(self):
         self.menu.keys("Down", "Right", "Space")    # astra no longer builds

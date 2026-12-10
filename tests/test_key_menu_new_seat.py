@@ -25,7 +25,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
 ROW_KEYS = "  ⏎ start   tab models   esc back"
-PICKER_KEYS = "  ↑↓←→ move   ␣ mark   ⏎ start   esc back"
+PICKER_KEYS = "  ↑↓←→ move   ⏎ start   esc back"
 # The born row before a key: the pointer, its number, the caret, the name Enter alone gives it.
 BORN = re.compile(r"› 2  ▏[a-z0-9-]+ +Fable 5.1 xhigh  new")
 
