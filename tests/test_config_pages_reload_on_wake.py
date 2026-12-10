@@ -1,0 +1,134 @@
+"""Models, Done check, Limits and Money, the pages `c` opens, and Subscriptions show config.toml
+as another process saved it while they were open, on the draw the warm server's word wakes
+(`menu._HubWake`); `c` back holds it too, so its next save keeps it.  A list open across that
+draw keeps it under its pick, and a save read after a draw over a file changed since is still
+refused (`menu.Changed`).  A config handed to a page that no screen holds is drawn as handed
+and left so.
+
+Offline: a throwaway HOME, every screen's key read (`menu.matrix_key`) a script, the other
+process's save made in one of them.
+"""
+
+from contextlib import redirect_stdout
+import copy
+import io
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.sandbox import Sandbox  # noqa: E402
+from agentkit import config, menu, terminal, update, usage  # noqa: E402
+
+# the model another process adds, as watch.follow_model adds one a seat picked
+ADDED = {"harness": "claude", "model": "claude-acme-1", "effort": "high", "provider": "anthropic"}
+
+
+def saved(change):
+    """Another process's save: config.toml read, `change`d and saved."""
+    cfg = config.load()
+    change(cfg)
+    config.save(cfg)
+
+
+def key(act, here=None, first=lambda: None):
+    """A read of a key: `first` done, then `act` on `here`, else where the highlight is."""
+    return lambda at: (first(), (act, here or at))[1]
+
+
+class Keyboard:
+    def take(self):
+        return True
+
+
+class ReloadOnWake(Sandbox):
+    def setUp(self):
+        super().setUp()
+        config.save(self.cfg)
+        for target, name, value in ((update, "agentkit_version", lambda: "abc1234"),
+                                    (usage, "collect", lambda *_a, **_kw: usage.Readings({}))):
+            self.stack.enter_context(patch.object(target, name, side_effect=value))
+        self.first = menu.config_models(self.cfg)[0]
+
+    def keyed(self, *reads, opens=None):
+        """`c` opened over no seat, or what `opens` opens, each of `reads` answering a read of a
+        key in turn; each read's (title, its lines and note as plain text, its rows)."""
+        drawn, reads = [], iter(reads)
+
+        def matrix_key(title, body, _places, rows, here, top, note, *_a, **_kw):
+            drawn.append((title, terminal.plain("\n".join([*body, str(note)])), rows))
+            act, moved = next(reads)(here)
+            return act, moved, None, top
+        with patch.object(menu, "matrix_key", matrix_key), redirect_stdout(io.StringIO()):
+            (opens or (lambda: menu.show_config(False, Keyboard(), None)))()
+        return drawn
+
+    def woken(self, row, change):
+        """Enter on `c`'s `row`; on the page, the other save and the word; then Esc, and Space on
+        `c`'s first model's orchestrator mark.  The page's draw after the word."""
+        config.save(self.cfg, self.cfg["defaults"])       # [defaults] too: save keeps the file's
+        self.assertNotEqual(config.load()["defaults"]["orchestrator"], self.first)  # Space moves it
+        drawn = self.keyed(key("enter", ("row", row)), key(None, first=change), key("back"),
+                           key("space", ("model", self.first)), key("back"))
+        self.assertEqual(config.load()["defaults"]["orchestrator"], self.first)    # taken
+        return drawn[2]
+
+    def test_each_page_draws_the_file_saved_while_it_was_open_and_c_back_keeps_it(self):
+        dropped = list(self.cfg["providers"])[-1]
+        for row, change, shown, kept in (
+                ("Models", lambda: config.add_model(config.load(), dict(ADDED), "Acme 1"),
+                 lambda text, _: "Acme 1" in text,
+                 lambda cfg: any(entry["model"] == ADDED["model"]
+                                 for entry in cfg["models"].values())),
+                ("Done check", lambda: saved(lambda cfg: cfg.update(
+                    done_check={"model": self.first})),
+                 lambda text, _: config.model_name(self.cfg, self.first) in text,
+                 lambda cfg: cfg["done_check"] == {"model": self.first}),
+                ("Limits", lambda: saved(lambda cfg: cfg.update(review_rounds=5)),
+                 lambda text, _: f"default {config.POLICY['review_rounds'][0]}" in text,
+                 lambda cfg: cfg["review_rounds"] == 5),
+                ("Money", lambda: saved(lambda cfg: cfg.update(money={"currency": "EUR"})),
+                 lambda text, _: menu.CURRENCY_NAMES["EUR"] in text,
+                 lambda cfg: cfg["money"] == {"currency": "EUR"}),
+                ("Subscriptions", lambda: saved(lambda cfg: config.remove_provider(cfg, dropped)),
+                 lambda _, rows: len(rows) - 1 == len(menu.usage_rows(config.load())),
+                 lambda cfg: dropped not in cfg["providers"])):
+            with self.subTest(row):
+                title, text, rows = self.woken(row, change)
+                self.assertEqual(title, f"config · {row.lower()}")
+                self.assertTrue(shown(text, rows), text)
+                self.assertTrue(kept(config.load()))             # `c`'s save kept the edit
+
+    def test_a_pick_on_a_list_open_across_the_draw_keeps_what_it_read(self):
+        self.keyed(key("enter", ("row", "Done check")), key("enter", ("row", 1)),
+                   key(None, first=lambda: saved(lambda cfg: cfg.update(
+                       done_check={"on": False}))),
+                   # on the choice of the first model: the seat's reviewer comes first
+                   lambda here: ("space", (*here[:2], 1 + config.offered(self.cfg).index(
+                       self.first))),
+                   key("back"), key("back"), key("back"))
+        self.assertEqual(config.load()["done_check"], {"on": False, "model": self.first})
+
+    def test_a_save_over_a_file_changed_since_the_draw_is_still_refused(self):
+        drawn = self.keyed(key("enter", ("row", "Done check")),
+                           key("space", ("row", 0), first=lambda: saved(lambda cfg: cfg.update(
+                               money={"currency": "EUR"}))),
+                           key("back"))
+        self.assertIn(menu.CHANGED, drawn[-1][1])        # the page closed, `c` says why
+        cfg = config.load()
+        self.assertEqual((cfg["money"], cfg.get("done_check")), ({"currency": "EUR"}, None))
+
+    def test_a_config_held_by_no_screen_is_drawn_as_handed_and_left_so(self):
+        handed = copy.deepcopy(self.cfg)
+        handed["money"] = {"currency": "EUR"}     # in memory only: the file says dollars
+        was = copy.deepcopy(handed)
+        drawn = self.keyed(key(None, first=lambda: saved(lambda cfg: cfg.update(
+                               review_rounds=5))), key("back"),
+                           opens=lambda: menu.config_money(handed))
+        self.assertIn(menu.CURRENCY_NAMES["EUR"], drawn[1][1])
+        self.assertEqual(handed, was)
+
+
+if __name__ == "__main__":
+    unittest.main()

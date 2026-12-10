@@ -274,6 +274,19 @@ def holding(cfg):
     return now
 
 
+def _reread(cfg):
+    """`cfg` read again where config.toml changed since (holding), for a page `c` or
+    Subscriptions opened on the config held to draw: in place, since `c` back and the acts an
+    earlier draw made -- an open list's picks, a field's save -- hold this one, and one no
+    longer held would be saved over the file unlooked at (_saved).  A config a caller handed
+    in, held by none, is left as it is."""
+    global _held
+    if _held[0] is cfg and (now := holding(cfg)) is not cfg:
+        cfg.clear()
+        cfg.update(now)
+        _held = cfg, _held[1]
+
+
 def _hub_wait():
     """How long a key waits on the warm server: HUB_WAIT, or its own WAIT where shorter; None
     where that has no limit."""
@@ -5500,6 +5513,7 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     opened, on, top, said, seen = None, None, 0, "", None
     clock = motion.Clock(page=True)
     while True:
+        _reread(cfg)
         subs, width = usage_rows(cfg), terminal.layout_width()
         ids = [*(("sub", number) for number in range(1, len(subs) + 1)), ("row", "add")]
         here = here if here in ids else ids[-1]      # its row removed: onto the last
@@ -6209,6 +6223,7 @@ def models_page(cfg, keyboard):
         return choices, True
 
     def page():
+        _reread(cfg)
         return [(config.harness_name(harness), ", ".join(config.model_name(cfg, name)
                                                    for name in on(harness)) or "none",
                  ticks(harness)) for harness in harnesses], TICKS_NOTE
@@ -6277,18 +6292,21 @@ def setting(cfg, page, table, read):
     one left once each key `read` cannot take on its own is dropped, so the first change mends a
     table nothing reads, and one that is not a table keeps nothing; why `read` takes none, or "";
     and `write(key, value)`, which sets `key` to `value`, or takes it out for None, beside the
-    keys kept and saves it, `cfg` with it (_saved), once `read` takes it, else writes nothing and
-    returns why, else ""."""
-    held, kept = cfg.get(table), {}
-    for key, value in held.items() if isinstance(held, dict) else ():
-        try:
-            read({**cfg, table: {key: value}})
-        except config.Error:
-            continue
-        kept[key] = value
+    keys kept as the table stands then -- a list or field open across a draw that read
+    config.toml again (_reread) keeps what that read brought -- and saves it, `cfg` with it
+    (_saved), once `read` takes it, else writes nothing and returns why, else ""."""
+    def kept():
+        held, taken = cfg.get(table), {}
+        for key, value in held.items() if isinstance(held, dict) else ():
+            try:
+                read({**cfg, table: {key: value}})
+            except config.Error:
+                continue
+            taken[key] = value
+        return taken
 
     def write(key, value):
-        changed = {**kept, key: value}
+        changed = {**kept(), key: value}
         if value is None:
             del changed[key]
         try:
@@ -6304,7 +6322,7 @@ def setting(cfg, page, table, read):
     try:
         return read(cfg), "", write
     except config.Error as exc:
-        return read({**cfg, table: kept}), str(exc), write
+        return read({**cfg, table: kept()}), str(exc), write
 
 
 def on_row(held, write):
@@ -6341,6 +6359,7 @@ def config_audit(cfg):
         return choices, not one
 
     def page():
+        _reread(cfg)
         held, why, write = shown()
         return [on_row(held, write),
                 ("Orchestrator", config.model_name(cfg, held["orchestrator"]),
@@ -6385,6 +6404,7 @@ def config_done_check(cfg):
                 for name in (None, *config.offered(cfg))]
 
     def page():
+        _reread(cfg)
         held, why, write = shown()
         return [on_row(held, write),
                 ("Model", checker_name(cfg, held["model"]), (choices, False))], \
@@ -6449,6 +6469,7 @@ def config_money(cfg):
         return field
 
     def page():
+        _reread(cfg)
         held, _, write = setting(cfg, "money", "money", money.currency)
         codes = list(money.TABLES)
         return [("Currency", money_value(cfg), ("mark", lambda: write(
@@ -6970,6 +6991,7 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
         return _saved(cfg, cfg, before)
 
     def page():
+        _reread(cfg)
         numbers = config.host_policy(cfg)
         return [(LIMIT_NAMES[key][0],
                  [(limit_shown(numbers[key]), None),
