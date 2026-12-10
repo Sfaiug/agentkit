@@ -231,16 +231,18 @@ def by_role(teams, now, work, cfg, opened=None):
             has[0] += seconds
             has[1] += gaps
     chosen = teamed(teams, now, cfg, opened)
-    # Each plan line a counted team worked on belongs to the orchestrator row of its earliest
-    # counted task, and is live where any task written for it went live.
-    claimed = {}    # {(session, line): (earliest at, orchestrator row, lived)}
+    # Each plan line belongs to the orchestrator row of its earliest task overall (never moved to
+    # another orchestrator by builder or reviewer marks), counted once where that row has a task
+    # in `chosen` for it, and live where any task written for it went live.
+    claimed = {}    # {(session, line): (orchestrator row, lived)}
     for team in chosen:
         row = (*model_of(team["orchestrator"], cfg), recorded(team["orchestrator"]["effort"]))
-        for key, (at, lived) in team["outcomes"].items():
-            if key not in claimed or at < claimed[key][0]:
-                claimed[key] = (at, row, lived)
+        for key, (owner, lived) in team["outcomes"].items():
+            if owner["name"] is not None and (
+                    *model_of(owner, cfg), recorded(owner["effort"])) == row:
+                claimed[key] = (row, lived)
     by_outcomes = {}    # {orchestrator row: [outcomes, outcomes_live]}
-    for _, row, lived in claimed.values():
+    for row, lived in claimed.values():
         tried = by_outcomes.setdefault(row, [0, 0])
         tried[0] += 1
         tried[1] += lived

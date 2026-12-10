@@ -273,7 +273,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
     reviewed, first_efforts, disputes = history._reviews_read()
     # own_teams: as `teams` but with the first review's effort alone (None where never reviewed),
-    # and the `outcomes` its tasks touched, {(session, line): (earliest at, lived by any task)}
+    # and the `outcomes` its tasks touched, {(session, line): (earliest task's orchestrator,
+    # lived by any task)}
     teams, crews, own_teams, own_sizes, by_line = {}, {}, {}, {}, {}
     for change, runs in changes.items():
         # the run a change is named for began it, whatever start a relaunch ties with; a change
@@ -352,13 +353,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                   else first["finished_at"], first["finished_at"], first["run_id"])
             seat = _seat(**named["orchestrator"])
             if (outcome := by_line.get((session, line))) is None:
-                by_line[session, line] = [at, seat, live, {own_key: at}]
+                by_line[session, line] = [at, seat, live, roles["orchestrator"], {own_key}]
             else:
                 if at < outcome[0]:
-                    outcome[0], outcome[1] = at, seat
+                    outcome[0], outcome[1], outcome[3] = at, seat, roles["orchestrator"]
                 outcome[2] = outcome[2] or live
-                if own_key not in outcome[3] or at < outcome[3][own_key]:
-                    outcome[3][own_key] = at
+                outcome[4].add(own_key)
     by_seat, turns, checks = seats or ({}, (), ())
     # a seat's turn belongs to no task, so an orchestrator's divides evenly over the tasks it
     # wrote, and a team's over its sizes, first-review issue counts and rounds
@@ -373,12 +373,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         for name, effort, value in found:
             work.setdefault(_seat(name, effort), ([], []))[at].append(value)
     outcomes = {}   # {seat: [outcomes, outcomes_live]}
-    for key, (_, seat, lived, seen) in by_line.items():
+    for key, (_, seat, lived, owner, seen) in by_line.items():
         tried = outcomes.setdefault(seat, [0, 0])
         tried[0] += 1
         tried[1] += lived
-        for own_key, at in seen.items():
-            own_teams[own_key]["outcomes"][key] = (at, lived)
+        for own_key in seen:
+            own_teams[own_key]["outcomes"][key] = (owner, lived)
     seat_rows, orch_usage = sum_seats(by_seat, work, outcomes)
     team_rows = sorted(teams.values(), key=lambda team: -team["tasks"])
     result = {"since": since, "until": until,

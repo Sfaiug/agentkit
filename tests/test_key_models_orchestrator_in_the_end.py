@@ -120,19 +120,25 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
         self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
                          (20, 20, 20, 20))
 
-    def test_a_plan_shared_by_two_orchestrators_belongs_to_the_earliest_counted_task(self):
-        # sage failed first on the marked team, nova finished it: sage owns the outcome once
-        teams = [("sage-first", 1, 0, {"orchestrator": "sage", "started_at": 1,
-                                       "session": "acme", "plan_line": "p-0"}),
-                 ("nova-finish", 1, 1, {"started_at": 2,
-                                        "session": "acme", "plan_line": "p-0"})]
+    def test_a_plan_shared_by_two_orchestrators_belongs_to_the_earliest_task(self):
+        # sage started each plan with an unmarked builder, nova retried with the marked builder
+        # and failed, and sage finished it with the marked builder: filtering out sage's first
+        # builder never transfers the plans to nova; sage still owns all 20 live outcomes
+        teams = [(f"{step}-{n}", 1, live, {"orchestrator": orch, "executor": builder,
+                                           "started_at": at, "session": "acme",
+                                           "plan_line": f"p-{n}"})
+                 for n in range(20)
+                 for step, orch, builder, at, live in (
+                     ("first", "sage", "gale", 1, 0),
+                     ("retry", "nova", "bolt", 2, 0),
+                     ("finish", "sage", "bolt", 3, 1))]
         with home_of(teams) as home:
             home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(as_json.code, 0, as_json.err)
         rows = {row["model"]: (row["tasks"], row["live"], row["outcomes"], row["outcomes_live"])
                 for row in json.loads(as_json.out)["own"]["orchestrator"]}
-        self.assertEqual(rows, {"nova": (1, 1, 0, 0), "sage": (1, 0, 1, 1)})
+        self.assertEqual(rows, {"nova": (20, 0, 0, 0), "sage": (20, 20, 20, 20)})
 
     def test_the_note_names_in_the_end(self):
         with with_lines(20, 20, lambda n: None) as home:
