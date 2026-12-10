@@ -295,18 +295,21 @@ def said(record, cwd, conversation):
 
 
 def compacted(record, cwd, conversation):
-    """(text, when) of the summary that conversation's last compaction left, the line Claude Code
-    writes in place of the turns it compacted; None where it has none, or that line no text."""
-    from . import entries, moment
-    last = {}
+    """(text, when, since) of the summary that conversation's last compaction left, the line
+    Claude Code writes in place of the turns it compacted, and the turns `said` reads after it,
+    read in the same pass; None where it has none, or that line no text."""
+    from . import entries, moment, turn
+    last, since = {}, []
     for entry in entries(read_by(record, cwd, conversation)):
         if entry.get("isCompactSummary"):
-            last = entry
+            last, since = entry, []
+        elif last and (one := turn(entry, prompt, answer)):
+            since.append(one)
     message = last.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     text = _text(content) if isinstance(content, list) else content
     at = moment(last.get("timestamp"))
-    return (text, at) if isinstance(text, str) and text.strip() and at is not None else None
+    return (text, at, since) if isinstance(text, str) and text.strip() and at is not None else None
 
 
 def calls(record, cwd, conversation):
