@@ -35,6 +35,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -1312,13 +1313,42 @@ def _scoped_meters(meters, words):
     return [meter for meter in meters if meter.get("scope") == scope]
 
 
+def _dated_reset(meters, words, now):
+    """The latest future `resets_at` among `meters` whose value, rounded to the nearest minute
+    and read in the zone `words` names, falls on that yearless reset's month, day, hour and
+    minute; None when `words` names none, the host cannot read that zone, or no meter matches."""
+    named = turns.dated_reset(words)
+    if named is None:
+        return None
+    target, tz = named[:4], named[4]
+    matched = []
+    for meter in meters:
+        end = _number(meter.get("resets_at"))
+        if end is None or end <= now:
+            continue
+        try:
+            # A reading on 10 Dec 2026 held a Fable week resetting at 11:59:59 UTC beside a
+            # shared week resetting at 12:00:00, so match to the nearest minute while keeping
+            # the meter's own epoch as the deadline.
+            at = datetime.fromtimestamp(round(end / 60) * 60, tz)
+        except (OverflowError, OSError, ValueError):
+            continue
+        if (at.month, at.day, at.hour, at.minute) == target:
+            matched.append(end)
+    return max(matched, default=None)
+
+
 def _refusal_mark(cfg, provider, prov, until, model, words, now):
     """The refusal mark `mark_exhausted` books on reading `prov` for a failed turn of `model`."""
-    said = _number(until) is not None and until > now
-    if not said:
-        until = _next_window(prov, now) or now + DRY_FOR
     meters = [meter for meter in prov.get("meters") or []
               if isinstance(meter, dict) and isinstance(meter.get("name"), str)]
+    said = _number(until) is not None and until > now
+    if not said:
+        matched = _dated_reset(meters, words, now)
+        if matched is not None:
+            until, said = matched, True
+        else:
+            until = _next_window(prov, now) or now + DRY_FOR
     scoped = _scoped_meters(meters, words)
     gating = (scoped if scoped
               else _gating_meters(cfg, model, {provider: {"meters": meters}})[0] if model
@@ -1368,9 +1398,13 @@ def mark_exhausted(cfg, provider, until=None, account=None, model=None, words=No
     """Park a provider -- or that account of it -- that has just refused a turn of `model`,
     until it says it has capacity again.
 
-    `until` is the harness's own "try again at", when its refusal named one; otherwise the
-    soonest of the provider's own windows still to roll over, which is its other way of saying
-    the same thing -- but `DRY_FOR` at most where no meter shows the refusal: a window with
+    `until` is the harness's own "try again at", when its refusal named one; failing a future
+    `until`, a yearless `resets <month> <day>, <hour>[:<minute>]am|pm (<zone>)` in `words`
+    (`turns.dated_reset`) is matched to the latest future meter whose `resets_at`, rounded to
+    the nearest minute in that zone, falls on that moment, and booked as a time the refusal
+    said; otherwise the soonest of the provider's own windows still to roll over, which is its
+    other way of saying the same thing -- but `DRY_FOR` at most where no meter shows the
+    refusal: a window with
     room did not refuse, so its reset is no deadline, and a week's there withheld a
     subscription with room for days.  A refusal beside meters that name no time at all is
     still a refusal, so it parks the provider for `DRY_FOR` rather than for nothing: a

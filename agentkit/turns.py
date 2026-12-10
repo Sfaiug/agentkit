@@ -21,6 +21,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from . import (box, config, gitcall, hand_in, history, host, login_refusals, orch,
                record as run_record, terminal, update, worker)
@@ -541,8 +542,12 @@ KILLED = {-15: "SIGTERM", -9: "SIGKILL"}   # worker exits by signal, as `subproc
 # machine's own timezone, a 429 body carries an ISO timestamp (after `try again at`, `try again
 # on` or `resets at`), and agy names how long (`Resets in 51m38s.`, 7 Oct 2026; `Resets in
 # 8m16s.`, 2 Nov 2026), read only as `resets in <length>.` before whitespace or end when neither
-# moment form is found.  A clock time with no date is not read: on its own it could be minutes
-# ago or a week off, and the meters answer that better than a guess would.
+# moment form is found.  A yearless date with a zone (`resets Dec 10, 7pm (Europe/Berlin)`) is
+# not read by `try_again_at` (which would have to guess a year and DST fold); `dated_reset`
+# reads it as `(month, day, hour, minute, ZoneInfo)` for `usage` to match against a meter's own
+# future `resets_at` rounded to the nearest minute.  A clock time with no date is not read: on
+# its own it could be minutes ago or a week off, and the meters answer that better than a guess
+# would.
 TRY_AGAIN_LEAD = r"(?:try again (?:at|on)|\bresets at)\s+"
 TRY_AGAIN_ISO = re.compile(TRY_AGAIN_LEAD +
                            r"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?"
@@ -556,6 +561,11 @@ TRY_AGAIN_NAMED = re.compile(TRY_AGAIN_LEAD + r"([A-Za-z]{3,9})\.?\s+(\d{1,2})"
 
 TRY_AGAIN_IN = re.compile(
     r"(?ai:resets in (?=[0-9])(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?\.)(?=\s|$)")
+
+
+TRY_AGAIN_DATED = re.compile(
+    r"\bresets\s+([A-Za-z]{3,9})\.?\s+([0-9]{1,2}),\s+([0-9]{1,2})(?::([0-9]{2}))?"
+    r"\s*([AaPp])m\s*\(([^()]+)\)", re.I)
 
 
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
@@ -1006,6 +1016,29 @@ def try_again_at(said, harness=None):
             pass
     until = _try_again_in(said)
     return until if until is not None else _try_again_ms(clean, harness)
+
+
+def dated_reset(said):
+    """`(month, day, hour, minute, ZoneInfo)` from a yearless `resets <month> <day>,
+    <hour>[:<minute>]am|pm (<zone>)` mention in `said`, or None."""
+    if not isinstance(said, str) or not said:
+        return None
+    clean = terminal.ANSI.sub("", said)
+    for match in TRY_AGAIN_DATED.finditer(clean):
+        month, day, hour, minute, half, zone = match.groups()
+        head = month[:3].lower()
+        if head not in MONTHS:
+            continue
+        day, hour, minute = int(day), int(hour), int(minute or 0)
+        if not (1 <= day <= 31 and 1 <= hour <= 12 and 0 <= minute <= 59):
+            continue
+        hour = hour % 12 + (12 if half.lower() == "p" else 0)
+        try:
+            tz = ZoneInfo(zone.strip())
+        except Exception:  # missing, invalid or corrupt tzdata raises struct.error, AssertionError, etc.
+            continue
+        return (MONTHS.index(head) + 1, day, hour, minute, tz)
+    return None
 
 
 def resume_failed(out_dir, killed, text, harness, asked=True, failures_only=False):
