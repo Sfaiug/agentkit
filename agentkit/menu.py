@@ -4473,41 +4473,37 @@ def _nearest(effort, levels):
                if word in EFFORT_RANK else len(EFFORT_RANK))
 
 
-def _for_provider(model_id, provider):
-    """Whether `model_id` belongs to `provider`: None matches every id; a single provider name
-    matches `<provider>/<model>` and any bare id (as single-provider harnesses name theirs); a
-    collection of provider names matches `<provider>/<model>` for any of them."""
-    if provider is None:
-        return True
-    head, sep, _ = model_id.partition("/")
-    if isinstance(provider, str):
-        return not sep or head == provider
-    return bool(sep) and head in provider
-
-
-def _offered(harness, *screen, provider=None, cfg=None, extras=None):
-    """The newest release of each line (`releases.newest`) that harness's catalog lists for
-    `provider`, its logins `cfg`'s subscriptions' there, asked while `screen` waits on it
-    (`waited`), each with the efforts it is offered at (config.efforts), read off that listing
-    without asking the catalog a second time.  A `<provider>/<model>` id is that provider's,
-    the way OpenCode names every provider's models, and any other id is every provider's the
-    harness runs.  Where `extras` (`{id: label}`) names models already seen on `Models`, any
-    older listed release or unlisted extra among them is returned too, marked `older=True` where
-    `releases.newest` would not offer it, so `Models` keeps configured rows and stops offering
-    older ones once taken out."""
-    listed = waited(lambda: config.catalog(harness, cfg), *screen,
-                    doing=f"reading the models {harness} offers")
-    matched = [model for model in listed if _for_provider(model["id"], provider)]
+def _newest_models(listed, provider=None, keep=(), extras=None):
+    """The newest release of each line (`releases.newest`) among `listed` for `provider` (None
+    for every model, else `<provider>/<model>` and any bare id), keeping any id in `keep` or
+    `extras` (`{id: label}`) marked `older=True` where `releases.newest` would not offer it."""
+    matched = [model for model in listed
+               if provider is None or model["id"].partition("/")[0] in (provider, model["id"])]
     known = extras or {}
+    kept = set(keep) | known.keys()
     listed_ids = {model["id"] for model in matched}
     unlisted = [{"id": model, "label": label}
                 for model, label in known.items() if model not in listed_ids]
     newest = {model["id"] for model in releases.newest(matched, extras=unlisted)}
-    return [dict(model, efforts=config.efforts(harness, model["id"], lambda _harness: listed),
-                 **({} if model["id"] in newest else {"older": True}))
-            for model in matched if model["id"] in newest or model["id"] in known] + [
+    return [dict(model, **({} if model["id"] in newest else {"older": True}))
+            for model in matched if model["id"] in newest or model["id"] in kept] + [
         dict(model, **({} if model["id"] in newest else {"older": True}))
         for model in unlisted]
+
+
+def _offered(harness, *screen, provider=None, cfg=None, keep=(), extras=None):
+    """The newest release of each line (`_newest_models`) that harness's catalog lists for
+    `provider`, its logins `cfg`'s subscriptions' there, asked while `screen` waits on it
+    (`waited`), each with the efforts it is offered at (config.efforts), read off that listing
+    without asking the catalog a second time.  A `<provider>/<model>` id is that provider's,
+    the way OpenCode names every provider's models, and any other id is every provider's the
+    harness runs."""
+    listed = waited(lambda: config.catalog(harness, cfg), *screen,
+                    doing=f"reading the models {harness} offers")
+    listed_ids = {model["id"] for model in listed}
+    return [dict(model, efforts=config.efforts(harness, model["id"], lambda _harness: listed))
+            if model["id"] in listed_ids else model
+            for model in _newest_models(listed, provider=provider, keep=keep, extras=extras)]
 
 
 def config_meters(cfg, at=None, rows=None, moves=None):
@@ -4947,14 +4943,16 @@ def _logs_in(takes):
 
 def _through_choices(cfg, harness, listed, screen):
     """`add a subscription`'s first list for `harness`, as OpenCode's own `/models` lists them:
-    every model its catalog offers (_offered) of a provider in
-    `listed` with a mode, which it runs now, beside that provider's name; then each provider it
-    lists with none, to log in to, by what it takes (_logs_in).  Each is ((harness, provider),
-    the model, or None for a login) and the columns it shows, so typing a model's name after `/`
-    finds it before a provider that shares it."""
+    every model its catalog offers (_offered), plus any older release `cfg` already runs, of a
+    provider in `listed` with a mode, which it runs now, beside that provider's name; then each
+    provider it lists with none, to log in to, by what it takes (_logs_in).  Each is
+    ((harness, provider), the model, or None for a login) and the columns it shows, so typing a
+    model's name after `/` finds it before a provider that shares it."""
     ready = {provider: name for provider, name, mode, _ in listed if mode}
+    running = {entry["model"] for entry in config.model_entries(cfg).values()
+               if entry.get("harness") == harness and entry.get("model")}
     choices = []
-    for model in _offered(harness, *screen, provider=ready, cfg=cfg):
+    for model in _offered(harness, *screen, cfg=cfg, keep=running):
         provider = model["id"].partition("/")[0]
         if provider in ready:
             choices.append((((harness, provider), model),
@@ -6190,8 +6188,11 @@ def models_page(cfg, keyboard):
         if names and len(names) == len(config.offered(cfg)):
             return "the config needs one model"
         if names:
-            gone[key] = [(name, cfg["models"][name]) for name in names]
-            ran[harness][model["id"]] = model["label"]
+            if model.get("older"):
+                ran[harness].pop(model["id"], None)
+            else:
+                gone[key] = [(name, cfg["models"][name]) for name in names]
+                ran[harness][model["id"]] = model["label"]
             for name in names:
                 config.remove_model(cfg, name)
             return _saved(cfg, cfg, before)
@@ -6226,8 +6227,10 @@ def models_page(cfg, keyboard):
                 ready = {provider: name for provider, name, mode, _ in listed if mode}
                 rows = [(model, by[provider] if "/" in model["id"]
                          and (provider := model["id"].partition("/")[0]) in ready else None)
-                        for model in _offered(harness, "config · models", provider=ready,
-                                              cfg=cfg, extras=ran[harness])]
+                        for model in _offered(harness, "config · models", cfg=cfg,
+                                              extras=ran[harness])
+                        if model["id"] in ran[harness]
+                        or ("/" in model["id"] and model["id"].partition("/")[0] in ready)]
                 rows += [(None, by[provider]) for provider, _, mode, _ in listed
                          if not mode and provider in cfg["providers"]]
         except config.Error as exc:     # what the config runs there comes out with no listing
@@ -6235,8 +6238,9 @@ def models_page(cfg, keyboard):
         except Back:
             rows, said = [], "not read: esc and open it again"
         ids = {model["id"] for model, _ in rows if model}
-        rows += [({"id": model, "label": label}, None)
-                 for model, label in ran[harness].items() if model not in ids]
+        if any(model not in ids for model in ran[harness]):
+            rows += [(model, None) for model in _newest_models([], extras={
+                model: label for model, label in ran[harness].items() if model not in ids})]
         return rows, said
 
     def ticks(harness):       # the list a harness's row opens
