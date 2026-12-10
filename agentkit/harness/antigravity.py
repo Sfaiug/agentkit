@@ -43,6 +43,9 @@ TOKEN_KINDS = ("input_tokens", "cache_read_tokens", "output_tokens")
 SOURCE = "antigravity-hook"   # `id_source`: a conversation the seat's own agy took a prompt in
 VARINT = 0                    # the wire type of a protocol buffer's number, as `field` reads it
 PROC = Path("/proc")
+# a conversation a seat left here opens again by its id alone: `--conversation <id>` opens one
+# that exists (`Harness.reopens`), and `opened` says whether it does
+REOPENS = True
 
 
 def launched(name, cwd, conversation):
@@ -125,6 +128,16 @@ def follow(launched, payload, pid):
 def resumable(record, cwd, conversation):
     """A conversation the seat owns is one `--conversation` reopens it on."""
     return bool(conversation)
+
+
+def opened(cwd, conversation, account=None):
+    """Has agy written that conversation down, as `<id>.db` in the conversations/ the login
+    `account` reads?  The usual store, linked there where it has none (adapters/antigravity.sh)."""
+    found, named = store(conversation), config.account_env(account)[config.ACCOUNT_ENV]
+    own = Path.home() / f".gemini/antigravity-cli-{named}/conversations"
+    if found and named and os.path.lexists(own):    # a link leading nowhere too: agy reads it
+        found = own / found.name
+    return bool(found and found.is_file())
 
 
 def reconcile(record):

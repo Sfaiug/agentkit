@@ -54,6 +54,7 @@ class AntigravityHoldsBackgroundWork(unittest.TestCase):
 
     def seat(self, screen, planned=False):
         """A seat on the first account showing `screen`, reopened as itself."""
+        self.home.write(f".gemini/antigravity-cli/conversations/{CONVERSATION}.db", "")
         seat = Seat(self.home, "acme", model="gemini", screen=screen, planned=planned,
                     record={"conversation": CONVERSATION, "account": "default"})
         self.fake.answer("interactive", shlex.join(

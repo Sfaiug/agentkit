@@ -85,6 +85,7 @@ class AntigravitySurvey(unittest.TestCase):
             agy = fakeadapter.install(home, antigravity="pass")["antigravity"]
             seat = Seat(home, model="gemini", planned=True, alive=False, composer=">",
                         screen=HISTORY + SURVEY)
+            home.write(".gemini/antigravity-cli/conversations/conv-acme.db", "")
             prompt = home.write("prompt", HISTORY + TIP + "\n" + COMPOSER)
             # This pane accepts Skip as one key and then redraws the empty composer.
             seat.program = home.write("survey.py", f"""
