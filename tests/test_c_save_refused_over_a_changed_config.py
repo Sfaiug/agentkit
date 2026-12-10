@@ -71,7 +71,7 @@ class SaveRefusedOverAChangedConfig(Sandbox):
 
     def test_no_space_writes_over_a_changed_config_that_will_not_load(self):
         path = config.HOME / config.CONFIG_NAME
-        broken = "companies = 3\n" + path.read_text()      # a hand edit load refuses
+        broken = "money = 3\n" + path.read_text()          # a hand edit load refuses
 
         def edited():               # after `c` drew
             new = path.with_name("config.toml.new")

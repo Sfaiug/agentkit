@@ -4,7 +4,7 @@ that is on is in the accent and one that is off dim, the orchestrator's build ma
 it builds everything as no model is marked to.
 
 Black-box: the program `AK_BIN` names in a terminal of 24-bit colour (tests/fixtures/akterm.py),
-over the boards and harnesses of tests/test_key_models_on.py; each cell judged by how
+over the boards of tests/fixtures/akboards.py; each cell judged by how
 it looks (tests/fixtures/aklooks.py), against the accent and the dim as `c` draws them, so what
 holds is that every screen draws them alike, whatever the theme's colours.  Fails against
 /bin/false.
@@ -17,10 +17,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akboards import ENV
+from fixtures.akboards import ENV, MODELS, boards_by_maker as boards
 from fixtures.aklooks import look, plain, settled
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_on import MODELS, boards
 
 COLOUR = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
           "COLORTERM": "truecolor"}

@@ -1,6 +1,6 @@
 """`ak models --json` compares and answers off a single lineup even when another refresh replaces
-`state/matrix.json` between reads, never mixing one lineup's rows with another's compared releases
-into an empty front.
+`state/matrix.json` between reads, never mixing one lineup's rows with another's into an empty
+front.
 
 Black-box: the program `AK_BIN` names, run from outside (tests/fixtures/akbin.py) on boards from
 tests/test_key_models_answer.py, with `state/matrix.json` starting as a FIFO whose writer
@@ -32,8 +32,7 @@ class ModelsJsonSingleLineup(unittest.TestCase):
         home = Home()
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass", codex="pass")
-        akconfig.write(home, {"mid": {"harness": "claude", "model": "acme-mid-5", "effort": "low"}},
-                       settings={"companies": ["Acme"]})
+        akconfig.write(home, {"mid": {"harness": "claude", "model": "acme-mid-5", "effort": "low"}})
         held = boards()
         matrix_path = home.path / ".agentkit/state/matrix.json"
 

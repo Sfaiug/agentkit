@@ -783,14 +783,7 @@ def load():
 
     def held(key):      # a top-level setting's error sends the owner to the file that holds it
         return HOME / CONFIG_NAME if key in (home or ()) else path
-    # the model list (matrix.compared): the makers you have, and the releases of theirs turned off
-    for key, what, example in (("companies", "makers as the boards name them", '"Acme", "Bolt"'),
-                               ("models_off", "release slugs", '"acme-pro-5"')):
-        named = cfg.get(key)
-        if named is not None and (not isinstance(named, list)
-                                  or any(not isinstance(one, str) for one in named)):
-            raise Error(f"{held(key)}: {key} must list {what} ({key} = [{example}]) "
-                        f"(got {named!r})")
+    # 9 Dec 2026: [models.*] (via c -> Models) is the single model switch; leftover companies/models_off keys are ignored.
     # checked here rather than importing money, which usage probes do not carry; no error here
     # prints the value, since a newline would span lines and a huge int has no repr
     if not isinstance(cfg.get("money", {}), dict):
