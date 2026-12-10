@@ -81,9 +81,18 @@ def share_settings(usual, directory):
         os.close(lock)
 
 
-def session_dir(cwd, conversation):
-    home = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
-    return home / "sessions" / quote(str(cwd), safe="") / str(conversation)
+def session_dir(cwd, conversation, account=None):
+    """Where the login `account` keeps `conversation` for `cwd`: a named login reads its own
+    sessions/ where one exists, else the usual one its launch links there (`share`), dropping
+    an inherited named-account GROK_HOME (`$HOME/.grok-*`) as `adapters/grokbuild.sh` does."""
+    home, env = Path.home(), os.environ.get("GROK_HOME")
+    # match adapters/grokbuild.sh's raw `"$HOME"/.grok-*` check for `$USUAL`
+    usual = (home / ".grok" if env and env.startswith(f"{os.environ.get('HOME', '')}/.grok-")
+             else Path(env or home / ".grok"))
+    named = config.account_env(account)[config.ACCOUNT_ENV]
+    own = home / f".grok-{named}/sessions" if isinstance(named, str) and named else None
+    root = own if own and os.path.lexists(own) else usual / "sessions"
+    return root / quote(str(cwd), safe="") / str(conversation)
 
 
 def follow(launched, payload, pid):
@@ -98,9 +107,12 @@ def follow(launched, payload, pid):
         # A session's first prompt names none in 1.0.46, its updates.jsonl not yet written:
         # the session's file in the directory it was typed in is the one it is about to write.
         if transcript is None and isinstance(session, str) and isinstance(payload.get("cwd"), str):
-            transcript = str(session_dir(payload["cwd"], session) / "updates.jsonl")
+            own_home = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
+            transcript = str(own_home / "sessions" / quote(payload["cwd"], safe="") / session
+                             / "updates.jsonl")
         claim(launched, "grokbuild", session, transcript,
-              lambda record, session: session_dir(record["cwd"], session) / "updates.jsonl",
+              lambda record, session: (session_dir(record["cwd"], session, record.get("account"))
+                                       / "updates.jsonl"),
               pid, lambda words: orch.program(words) == "grok", id_source=SOURCE)
 
 
@@ -124,7 +136,7 @@ def transcript(record, cwd, conversation):
     where = cwd or record.get("cwd")
     if not conversation or not where:
         return None
-    path = session_dir(where, conversation) / "chat_history.jsonl"
+    path = session_dir(where, conversation, record.get("account")) / "chat_history.jsonl"
     return str(path) if path.exists() else None
 
 
@@ -135,7 +147,8 @@ def running(record, cwd, conversation):
     if not conversation or not where:
         return None
     try:
-        with (session_dir(where, conversation) / "summary.json").open(encoding="utf-8") as handle:
+        with (session_dir(where, conversation, record.get("account")) / "summary.json").open(
+                encoding="utf-8") as handle:
             data = json.load(handle)
             model = data.get("current_model_id")
             return ((model, data.get("reasoning_effort"), os.fstat(handle.fileno()).st_mtime)
@@ -147,7 +160,8 @@ def running(record, cwd, conversation):
 def read_by(record, cwd, conversation):
     """The durable UI record its messages and answers are read from, None where it has none."""
     where = cwd or record.get("cwd")
-    return session_dir(where, conversation) / "updates.jsonl" if conversation and where else None
+    return (session_dir(where, conversation, record.get("account")) / "updates.jsonl"
+            if conversation and where else None)
 
 
 def messages(record, cwd, conversation):
@@ -256,7 +270,8 @@ def said(record, cwd, conversation):
     """Read from the UI record, not chat_history.jsonl: that is the model's context, which a
     compaction rewrites and which wraps every prompt in tags of its own."""
     where = cwd or record.get("cwd")
-    if not conversation or not where or not session_dir(where, conversation).is_dir():
+    if (not conversation or not where
+            or not session_dir(where, conversation, record.get("account")).is_dir()):
         return None
     return [{"who": who, "text": message["text"]}
             for who, message in messages(record, cwd, conversation)]
@@ -340,9 +355,10 @@ def last_request(record, cwd, conversation):
         return entry.get("type") == "phase_changed" and entry.get("phase") == "waiting_for_model"
 
     try:
-        entry = last_entry(session_dir(where, conversation) / "events.jsonl",
-                           lambda entry: sent(entry) or entry.get("type") == "turn_started",
-                           skip=(ValueError, RecursionError))
+        entry = last_entry(
+            session_dir(where, conversation, record.get("account")) / "events.jsonl",
+            lambda entry: sent(entry) or entry.get("type") == "turn_started",
+            skip=(ValueError, RecursionError))
     except OSError:
         return None
     return moment(entry.get("ts")) if entry and sent(entry) else None
@@ -360,16 +376,7 @@ def opened(cwd, conversation, account=None):
     if (not cwd or not isinstance(conversation, str) or conversation in ("", ".", "..")
             or "/" in conversation):
         return False
-    named = config.account_env(account)[config.ACCOUNT_ENV]
-    if named:
-        home, env = Path.home(), os.environ.get("GROK_HOME")
-        own = home / f".grok-{named}/sessions"
-        # match adapters/grokbuild.sh's raw `"$HOME"/.grok-*` check for `$USUAL`
-        usual = (home / ".grok" if env and env.startswith(f"{os.environ.get('HOME', '')}/.grok-")
-                 else Path(env or home / ".grok"))
-        root = own if os.path.lexists(own) else usual / "sessions"
-        return (root / quote(str(cwd), safe="") / conversation).is_dir()
-    return session_dir(cwd, conversation).is_dir()
+    return session_dir(cwd, conversation, account).is_dir()
 
 
 def title_command(name):
@@ -388,8 +395,9 @@ def session_title(record):
     if not cwd or not resumable(record, cwd, conversation):
         return None
     try:
-        data = json.loads((session_dir(cwd, conversation) / "summary.json").read_text(
-            encoding="utf-8"))
+        data = json.loads(
+            (session_dir(cwd, conversation, record.get("account")) / "summary.json").read_text(
+                encoding="utf-8"))
         if data.get("info") != {"id": conversation, "cwd": str(cwd)}:
             return None
         if data.get("title_is_manual") is not True:
