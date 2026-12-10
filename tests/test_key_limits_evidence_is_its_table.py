@@ -19,10 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
+from test_key_limits_size_table import MODELS
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 
-MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
-          "astra": {"harness": "codex", "effort": "high"}}
 # Three tasks and an orchestrator's own change of the last days, each in every table that
 # counts its kind, and each task's reviews with the blocking issues they found: fix-cache
 # merged in its fourth round

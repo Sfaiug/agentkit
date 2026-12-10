@@ -27,8 +27,10 @@ from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_json_run_usage import TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
 
-MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
-          "astra": {"harness": "codex", "effort": "high"}}
+# the builder and reviewer of every task here, marked (RUN's, reviewed at medium): the tables
+# count the tasks of the marked alone (tests/test_key_limits_tables_count_the_team_in_use.py)
+MODELS = {"bolt": {"harness": "claude", "effort": "max"},
+          "crux": {"harness": "codex", "effort": "medium"}}
 
 # (first review's lines, tasks live, tasks) filling three sizes: each task spends 1 h build,
 # 0.5 h review, 0.25 h checks and 2 h waiting (360 + 720 + 1080 + 5040 = 7200 s)
