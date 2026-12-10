@@ -6,13 +6,14 @@ test_key_models_json_counts_tasks_by_team.py) has a role of the team now's where
 (recorded, else config.toml's entry for its name, else the name) is one held for that role, at
 the effort held or at none recorded, a blank being none.  A role's
 rows: every model held (at its effort now, in use) and every model at an effort that did that
-role in the last 30 days, each carrying its `harness` and `model` and summing the teams it did
-that role in whose builder and reviewer,
+role in the last 30 days, each carrying its `harness`, `model` and `name` (the name standing in
+for a model, none for a model's id) and summing the teams it did that role in whose builder and
+reviewer,
 other than its own role, are the team now's — whoever orchestrated for builders and reviewers
 (zeros and empty usage where none do, their `usage` role by role and plan by plan, exact), each
-orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and
-`outcomes_live` from `runs.seats`; those in use first in the order held, then most tasks across
-the ledger, model, harness (none last) and effort (none last).
+orchestrator row also carrying the `turns`, `turn_seconds`, `checks` and `gaps` of the
+`runs.seats` its tasks were orchestrated as and the `outcomes` and `outcomes_live` they own; those in use first in the order held, then most tasks across
+the ledger, model, harness, name and effort (none last).
 `team` sums the teams whose builder and reviewer are both the team now's, whoever orchestrated.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, the
@@ -70,7 +71,9 @@ def summed(tasks, live, first_pass=None, reviews=None, issues=0, disputed=0, tak
 
 def row(harness, model, effort, in_use, tasks, live, first_pass=None, reviews=None, issues=0,
         **extra):
-    return {"harness": harness, "model": model, "effort": effort, "in_use": in_use,
+    # a row of no harness is here a name config.toml holds no entry of, standing in for a model
+    return {"harness": harness, "model": model, "name": None if harness else model,
+            "effort": effort, "in_use": in_use,
             **summed(tasks, live, first_pass, reviews, issues, **extra)}
 
 

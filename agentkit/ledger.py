@@ -272,7 +272,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     for row in history.changes_since(since):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
     reviewed, first_efforts, disputes = history._reviews_read()
-    # own_teams: as `teams` but with the first review's effort alone (None where never reviewed)
+    # own_teams: as `teams` but with the first review's effort alone (None where never reviewed),
+    # and the `outcomes` its tasks own, [outcomes, outcomes_live], as a seat's are counted
     teams, crews, own_teams, own_sizes, by_line = {}, {}, {}, {}, {}
     for change, runs in changes.items():
         # the run a change is named for began it, whatever start a relaunch ties with; a change
@@ -307,7 +308,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         # a task counts in its team, in its crew of names and efforts alone, and in its own team
         both = [teams.setdefault(repr(roles), _team(roles)),
                 crews.setdefault(repr(named), _team(named)),
-                own_teams.setdefault(repr(own_roles), _team(own_roles))]
+                own_teams.setdefault(repr(own_roles), {**_team(own_roles), "outcomes": [0, 0]})]
         first_merged = history.merged(task[0])
         live = first_merged or any(map(history.merged, task[1:]))
         size = _size(task)
@@ -350,10 +351,10 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                   else first["finished_at"], first["finished_at"], first["run_id"])
             seat = _seat(**named["orchestrator"])
             if (outcome := by_line.get((session, line))) is None:
-                by_line[session, line] = [at, seat, live]
+                by_line[session, line] = [at, seat, live, both[2]]
             else:
                 if at < outcome[0]:
-                    outcome[0], outcome[1] = at, seat
+                    outcome[0], outcome[1], outcome[3] = at, seat, both[2]
                 outcome[2] = outcome[2] or live
     by_seat, turns, checks = seats or ({}, (), ())
     # a seat's turn belongs to no task, so an orchestrator's divides evenly over the tasks it
@@ -369,10 +370,10 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         for name, effort, value in found:
             work.setdefault(_seat(name, effort), ([], []))[at].append(value)
     outcomes = {}   # {seat: [outcomes, outcomes_live]}
-    for _, seat, lived in by_line.values():
-        tried = outcomes.setdefault(seat, [0, 0])
-        tried[0] += 1
-        tried[1] += lived
+    for _, seat, lived, own in by_line.values():
+        for tried in (outcomes.setdefault(seat, [0, 0]), own["outcomes"]):
+            tried[0] += 1
+            tried[1] += lived
     seat_rows, orch_usage = sum_seats(by_seat, work, outcomes)
     team_rows = sorted(teams.values(), key=lambda team: -team["tasks"])
     result = {"since": since, "until": until,
@@ -382,7 +383,6 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
               "own_sizes": [{"upto": upto, **count} for upto, count in sorted(own_sizes.items())],
               "usage": {**sum_usage(usage), "orchestrator": orch_usage},
               "seats": seat_rows}
-    if with_own:    # and the `work` and `outcomes` the seats' rows are made of
-        return (result, sorted(own_teams.values(), key=lambda team: -team["tasks"]),
-                (work, outcomes))
+    if with_own:    # and the `work` the seats' rows are made of
+        return result, sorted(own_teams.values(), key=lambda team: -team["tasks"]), work
     return result
