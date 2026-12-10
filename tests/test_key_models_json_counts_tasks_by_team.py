@@ -128,6 +128,13 @@ def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, iss
             "usage": usage, "usage_live": usage}
 
 
+def without_rows(teams):
+    """`teams` without each team's per-size, per-first-issues and per-rounds breakdowns
+    (tests/test_key_models_json_a_team_carries_its_rows.py)."""
+    return [{key: value for key, value in row.items()
+             if key not in ("sizes", "first_issues", "rounds")} for row in teams]
+
+
 def counted(runs, reviews, findings=None, *, readonly=False):
     with Home() as home:
         fakeadapter.install(home, claude="pass")
@@ -147,7 +154,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         runs = json.loads(done.out)["runs"]
         self.assertEqual(runs["until"] - runs["since"], 30 * DAY)
         self.assertTrue(NOW <= runs["until"] <= time.time())
-        self.assertCountEqual(runs["teams"], [
+        self.assertCountEqual(without_rows(runs["teams"]), [
             team("max", 3, 1, 2, 4.0, 3, 4), team("low", 1, 0, 0, 3.0, 1, 1)])
 
     def test_each_team_s_first_pass_reviews_and_issues(self):
@@ -172,7 +179,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         ]
         done = counted(runs, reviews)
         self.assertEqual(done.code, 0, done.err)
-        self.assertCountEqual(json.loads(done.out)["runs"]["teams"], [
+        self.assertCountEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
             team("max", 2, 2, 2, 2.0, 1, 3, 2),
             team("max", 1, 1, 1, 1.0, 1, 1, 0, reviewer_effort=None),
             team("low", 1, 0, 1, 2.0, 0, 3, 4)])
@@ -187,7 +194,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         ]
         done = counted(runs, reviews, findings)
         self.assertEqual(done.code, 0, done.err)
-        self.assertEqual(json.loads(done.out)["runs"]["teams"], [
+        self.assertEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
             team("max", 1, 1, 1, 1.0, 0, 2, 4, disputed=3, taken_back=2)])
 
     def test_a_relaunch_s_disputes_join_its_task_s_team_and_a_follow_up_s_are_in_no_team(self):
@@ -208,7 +215,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         ]
         done = counted(runs, reviews, findings)
         self.assertEqual(done.code, 0, done.err)
-        self.assertEqual(json.loads(done.out)["runs"]["teams"], [
+        self.assertEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
             team("low", 1, 0, 1, 2.0, 0, 3, 3, disputed=3, taken_back=2)])
 
     def test_hours_a_sum_overflowed_are_null_in_every_row_holding_them_and_exact_elsewhere(self):
@@ -228,7 +235,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         reviews = [("fix-api", 1, "medium", "FAIL", 2), ("fix-api", 2, "medium", "PASS", 0)]
         done = counted(runs, reviews, readonly=True)
         self.assertEqual(done.code, 0, done.err)
-        self.assertEqual(json.loads(done.out)["runs"]["teams"], [
+        self.assertEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
             team("max", 1, 1, 1, 1.0, 0, 2, 2, disputed=0, taken_back=0)])
 
 
@@ -291,7 +298,7 @@ class ModelsJsonTeamUsage(WeekMeters):
         self.turn(35, (20_000, 0, 0, 0), run_id="fix-old-again", role="executor")
         history(self.home, runs, reviews)
         found = self.answer(METER_TABLES)["runs"]
-        self.assertCountEqual(found["teams"], [
+        self.assertCountEqual(without_rows(found["teams"]), [
             team("max", 2, 2, 2, 2.0, 2, 2, usage={**EMPTY,
                 "executor": {"points": {"acme": {"Max": 10}}, "unrated": 2_000},
                 "reviewer": {"points": {"brine": {"Plus": 10.0033}}, "unrated": 0}}),
@@ -313,7 +320,7 @@ class ModelsJsonTeamUsage(WeekMeters):
         found = self.teams([run("fix-api", 5), run("fix-docs", 4), run("fix-cache", 3),
                             run("fix-login", 2, executor_effort="low")])
         # 3/4 and 1/4: 1,501.5 and 500.5 tokens
-        self.assertCountEqual(found["teams"], [
+        self.assertCountEqual(without_rows(found["teams"]), [
             team("max", 3, 3, 3, 3.0, 3, 3, usage=took({"acme": {"Max": 7.5}}, 1_501.5)),
             team("low", 1, 1, 1, 1.0, 1, 1, usage=took({"acme": {"Max": 2.5}}, 500.5))])
 
@@ -326,7 +333,7 @@ class ModelsJsonTeamUsage(WeekMeters):
         found = self.teams([run("fix-api", 5, orchestrator_effort=None),
                             run("fix-docs", 4, orchestrator="vega", orchestrator_effort=" "),
                             run("fix-cache", 3, orchestrator="vega", orchestrator_effort=" ")])
-        self.assertCountEqual(found["teams"], [
+        self.assertCountEqual(without_rows(found["teams"]), [
             team("max", 1, 1, 1, 1.0, 1, 1, orchestrator_effort=None,
                  usage=took({"acme": {"Max": 3.33333}})),
             team("max", 2, 2, 2, 2.0, 2, 2, orchestrator="vega", orchestrator_effort=" ",
@@ -337,7 +344,8 @@ class ModelsJsonTeamUsage(WeekMeters):
         self.seat_as(45, 100_000, orchestrator="nova", effort="low")
         self.read(40, 20)
         found = self.teams([run("fix-api", 5)])                 # nova at high
-        self.assertEqual(found["teams"], [team("max", 1, 1, 1, 1.0, 1, 1, usage=took())])
+        self.assertEqual(without_rows(found["teams"]), [
+            team("max", 1, 1, 1, 1.0, 1, 1, usage=took())])
         self.assertEqual(found["seats"], [
             {"name": "nova", "effort": "low", "points": {"acme": {"Max": 10}}, "unrated": 0,
              **IDLE}])
