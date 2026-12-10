@@ -4813,7 +4813,8 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 cfg, None if terminal.away() else here, column, as_drawn, providers, scope=scope,
                 rows=under), card, keys)
             first, room = matrix_page(body, places, here, top, card, keys, over,
-                                      keyed=3 if fixed else column)
+                                      keyed=3 if here[0] == "model" and same_orchestrator(
+                                          as_drawn, as_drawn, here[1], column) else column)
             shown = [*over, *body[first:first + room]]
             return framed(clock, title, [*shown, *card], len(shown), card, keys,
                           {**meters, **page_places(places, first, room, len(over))})

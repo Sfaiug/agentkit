@@ -27,7 +27,8 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_a_job_keeps_a_run_changed_while_it_adopts_it import waited_on
 
 SEAT = "acme-fix"
-KEYS = "  ↑↓←→ move   esc back"
+KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"
+ORCH_KEYS = "  ↑↓←→ move   esc back"
 OFFLINE = {name: "http://127.0.0.1:9"
            for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")}
 
@@ -60,14 +61,14 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
                         server=SERVER)
         self.term.wait("esc leave")
         self.term.keys("c")
-        self.term.wait(lambda screen: key_line(screen) == KEYS and "› Acme Three" in screen)
+        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and "› Acme Three" in screen)
 
     def state(self):
         """(the model its record runs, the main it keeps to go back to)"""
         record = json.loads(self.path.read_text())
         return record["orchestrator"], record.get("back_to")
 
-    def restart(self, meanwhile=lambda: None):
+    def restart(self, meanwhile=lambda: None, after=ORCH_KEYS):
         """Grok's orchestrator mark and yes to the restart it asks for, `meanwhile` done as the
         move waits on the seat's record; back once the restart is over."""
         self.term.keys("Down", "Down", "Down", "Space")
@@ -81,7 +82,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
             self.term.keys("Enter")
             self.term.wait(lambda screen: waited_on(lock) and restarting(screen))
             meanwhile()
-        self.term.wait(lambda screen: "esc back" in key_line(screen) and not restarting(screen))
+        self.term.wait(lambda screen: key_line(screen) == after and not restarting(screen))
 
     def test_a_move_in_place_takes_its_pick_as_its_main(self):
         self.term.keys("Down", "Space")     # Acme Two's orchestrator mark
@@ -97,7 +98,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
             for done in (self.home.tmux("split-window", "-d", "-t", self.seat.pane, "sleep 600"),
                          self.home.tmux("kill-pane", "-t", self.seat.pane)):
                 self.assertEqual(done.code, 0, done.err)
-        self.restart(lost)
+        self.restart(lost, after=KEYS)
         self.assertEqual(self.state(), ("acme-three", "acme-one"))
 
 
