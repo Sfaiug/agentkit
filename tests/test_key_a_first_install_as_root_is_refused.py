@@ -2,10 +2,10 @@
 
 A fresh rented box logs one in as root, often with no sudo for apt-get, and as root Claude Code
 refuses the --dangerously-skip-permissions a seat starts with.  So a server install where `id -u`
-says 0 and HOME holds no .agentkit says on stderr that ak installs as a user with sudo, how to
-make one, and exits 1, HOME as empty as it was.  A root HOME holding .agentkit is an update and
-goes on past that line, as any other account's install does.  Black-box: install.sh of the
-checkout `AK_BIN` names runs from outside in an empty HOME that is the account's own
+says 0 and HOME holds no .agentkit says on stderr that ak installs as a user with sudo, what to
+paste to make one, and exits 1, HOME as empty as it was.  A root HOME holding .agentkit is an
+update and goes on past that line, as any other account's install does.  Black-box: install.sh
+of the checkout `AK_BIN` names runs from outside in an empty HOME that is the account's own
 (tests/fixtures/installer.py), on Linux with an apt-get, with a fake `id`.
 """
 
@@ -17,9 +17,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import Home
+from test_key_a_refused_first_install_says_what_to_paste import INSTALL_LINE
 
-REFUSED = ("install.sh: ak installs as a user with sudo, not as root; make one"
-           " (adduser NAME && usermod -aG sudo NAME), log in as it and run this again\n")
+REFUSED = ("install.sh: ak installs as a user with sudo, not as root; make one and become it:\n"
+           "  useradd -m -s /bin/bash -G sudo ak && passwd ak && su - ak\n"
+           "then, as it, paste ak's install line:\n"
+           f"  {INSTALL_LINE}\n")
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")

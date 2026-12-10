@@ -10,6 +10,7 @@ or installed.  A fresh root install with no `sudo` still gets the root refusal f
 """
 
 import os
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -18,15 +19,22 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import Home
+from test_key_a_refused_first_install_says_what_to_paste import INSTALL_LINE
 
 PYTHONS = ("python3", "python3.11", "python3.12", "python3.13", "python3.14")
 FALLBACK_DIRS = ("/usr/local/bin", "/opt/homebrew/bin")
 OLD_PYTHON = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'Python 3.10.12'; exit 0; }\nexit 1\n"
-ROOT_REFUSED = ("install.sh: ak installs as a user with sudo, not as root; make one"
-                " (adduser NAME && usermod -aG sudo NAME), log in as it and run this again\n")
-SUDO_REFUSED = ("install.sh: ak needs sudo to install packages; install it as root"
-                " (apt-get update && apt-get install -y sudo), add this account to the sudo group,"
-                " log in again and run this again\n")
+ROOT_REFUSED = ("install.sh: ak installs as a user with sudo, not as root;"
+                " make one and become it:\n"
+                "  apt-get update && apt-get install -y sudo && useradd -m -s /bin/bash -G sudo ak"
+                " && passwd ak && su - ak\n"
+                "then, as it, paste ak's install line:\n"
+                f"  {INSTALL_LINE}\n")
+# own_home's account has no name: its `id -un` prints none (tests/fixtures/installer.py).
+SUDO_REFUSED = ("install.sh: ak needs sudo to install packages; get it with root's password:\n"
+                "  su -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo '\n"
+                "then log out and in again, and run this again:\n"
+                f"  {shlex.join([str(installer.INSTALL), '--server'])}\n")
 
 
 def usable_python(home, path):
