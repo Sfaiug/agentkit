@@ -2910,12 +2910,12 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                     last.unlink(missing_ok=True)    # a launch killed past its move left one
                 return True
 
-            if not (still and session):
+            if not still:
                 aside()
             # a live harness replaced unasked is last looked at with its own facts in place
             _start_harness(name, model, cwd, cmd, session,
                            lambda: up.append(True) or started(),
-                           still and session and (lambda pane: still(pane) and aside()))
+                           still and (lambda pane: still(pane) and aside()))
         except BaseException as exc:
             if up:      # only its setup failed: raised once the harness running is written down
                 failed = exc
@@ -3005,7 +3005,8 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
 
     `still`, for a live harness replaced unasked, is asked of the pane once the respawn is
     ready, with that pane taking no keys until the new harness runs: what it saw is all the old
-    one holds.  False leaves that harness as it is, and raises Kept."""
+    one holds.  False leaves that harness as it is, and raises Kept, as a seat gone does: its
+    harness ended with it, and nothing replaces what is no longer there."""
     if session:
         server = seat_socket(session)
         target = session.get("pane") or harness_pane(name, server)
@@ -3056,6 +3057,8 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
         if on_own_server(session):
             from . import statusbar   # here, not at the top: the bar's module imports this one
             statusbar.dress(name, model)
+    elif still:
+        raise Kept(f"{name} closed as its harness was to be replaced; kept closed")
     else:
         start(name, cwd, cmd, model, started)
 
