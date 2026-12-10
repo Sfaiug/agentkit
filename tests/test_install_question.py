@@ -227,7 +227,8 @@ class InstallQuestion(unittest.TestCase):
 
     def test_one_part_naming_nothing_installs_nothing_and_is_named(self):
         self.all_adapters()
-        for answer, named in (("Claude, vim\n", "vim"), (",\n", ",")):
+        for answer, named in (("Claude, vim\n", "vim"), (",\n", ""), (",Claude, Grok\n", ""),
+                              ("Claude,,Grok\n", ""), ("Claude,  , Grok\n", "")):
             proc = self.run_harnesses(tty=1, answer=answer)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(self.calls(), [])

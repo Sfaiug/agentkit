@@ -457,21 +457,21 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
       ""|all) ;;
       *) wanted="" bad="" chosen=""
          IFS=, read -ra parts <<<"$answer"
-         for part in "${parts[@]}"; do     # each read as a whole answer is: trimmed, then matched
+         # Each part is read as a whole answer is: trimmed, then matched.  Only an empty answer
+         # takes [all]; a blank part names nothing, and read adds none after a closing comma.
+         for part in "${parts[@]}"; do
            read -r part <<<"$part"; one=$(printf '%s' "$part" | LC_ALL=C tr -d '[:space:]') found=""
-           [ -n "$one" ] || continue
            for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
              IFS=: read -r name bin _ <<<"$each"
              if [ "$part" = "$name" ] || [ "$one" = "$bin" ] || [ "$one" = all ]; then wanted="$wanted $each" found=1; fi
            done
-           [ -n "$found" ] || bad=${bad:-$part}
+           [ -n "$found" ] || bad=${bad:-"'$part'"}
          done
          for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
            case "$wanted " in *" $each "*) chosen="$chosen${chosen:+ }$each" ;; esac    # once, in order
          done
-         [ -n "$chosen" ] || bad=${bad:-$answer}
          [ -z "$bad" ] || { chosen=""
-           note "'$bad' is not one of: $names, or all; installing nothing -- run $INSTALL_RERUN again to choose"; } ;;
+           note "$bad is not one of: $names, or all; installing nothing -- run $INSTALL_RERUN again to choose"; } ;;
     esac
   fi
   for each in $chosen; do
