@@ -6446,25 +6446,22 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if target is None:
             return False
 
-        kept = False
-
         def still(pane=None):
             # The last look, the old harness taking no keys from it on (the owner's choice
             # of 21 Oct 2026: a prompt from the phone in that instant may be lost), and
             # still holding no background work a turn ended on since the first.
-            nonlocal kept
-            kept = not (between_turns(name, harness, record, live.get("opened_at"), pane)
-                        and not holding(cfg, name, hook_facts(name))
-                        and moved_failed(seat_read(name).get("midturn")))
-            return not kept
+            return (between_turns(name, harness, record, live.get("opened_at"), pane)
+                    and not holding(cfg, name, hook_facts(name))
+                    and moved_failed(seat_read(name).get("midturn")))
         with state_lock():
             if not still():
                 return True
             try:
                 _resume_on(cfg, name, log, target, limit_ended(harness, name), still)
+            except orch.Kept:
+                pass    # kept at its last look, as at its first: nothing failed
             except (config.Error, OSError) as exc:
-                if not kept:    # a seat its last look kept, as its first would have, failed nothing
-                    log(f"WARN {name}: {provider} account reopen failed: {exc}")
+                log(f"WARN {name}: {provider} account reopen failed: {exc}")
             return True
 
     if not waiting and not config.lists(cfg, provider, current):
@@ -6734,27 +6731,24 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             seat_write(name, usage_refusal=observed)
         wait = {"since": waiting["since"] if waiting else now, "continue": continuing}
         if target is not None:
-            kept = False
             try:
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too
                     def still(at):
-                        nonlocal kept, draft
+                        nonlocal draft
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
-                        ok = ((not bound or at == bound)
-                              and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
-                                                              prompt=restored[1], end=True))
-                                   if restored else (draft := composer_draft(
-                                       harness, pane_text(target_seat))) == ""))
-                        kept = not ok
-                        return ok
+                        return ((not bound or at == bound)
+                                and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
+                                                                prompt=restored[1], end=True))
+                                     if restored else (draft := composer_draft(
+                                         harness, pane_text(target_seat))) == ""))
                     _resume_on(cfg, name, log, target, continuing, still, moving)
                 elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
             except (config.Error, OSError) as exc:
-                if kept and (restored or draft):
+                if isinstance(exc, orch.Kept) and (restored or draft):
                     # A move its last look held over a draft, the refused prompt it carried or one
                     # that look read, moved nothing: the refusal goes back as found, as for a draft
                     # its first look saw.

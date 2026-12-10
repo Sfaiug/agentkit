@@ -7,6 +7,7 @@ ak's last look until the new harness runs, and a prompt from the phone in that i
 lost.  test_seat_account's offline seat, with a 5h window beside the week.
 """
 
+import errno
 import json
 import os
 import sys
@@ -133,6 +134,21 @@ class MovesBeforeEmpty(unittest.TestCase):
                                         for args in self.calls))
                     self.assertFalse([line for line in self.logs if "reopen failed" in line])
                     self.assertEqual(watch.seat_closed_by_owner(NAME), change is closed)
+
+    def test_an_error_putting_back_what_its_last_look_kept_is_reported(self):
+        self.meters(97, 10)
+        self.at_look = lambda: setattr(self, "pane", DRAFT)
+        launched, unlink = config.seat_file("launch", NAME), Path.unlink
+
+        def unlink_launch(path, *args, **kwargs):
+            if path.with_suffix(launched.suffix) == launched:
+                raise OSError(errno.EIO, "disk gone")
+            return unlink(path, *args, **kwargs)
+        with patch.object(Path, "unlink", unlink_launch):
+            self.tick()
+        self.assertEqual((self.account(), self.commands), ("default", []))
+        self.assertTrue([line for line in self.logs
+                         if "account reopen failed" in line and "disk gone" in line])
 
     def test_a_turn_begun_as_the_move_is_readied_keeps_it(self):
         self.meters(97, 10)
