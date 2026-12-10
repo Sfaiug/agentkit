@@ -59,6 +59,7 @@ class CtrlCAtASignIn(InstallPty):
             return f"{name} is waiting", action
 
         rc, out = self._run_pty([
+            ("Which other subscriptions do you have", b"\n"),
             interrupt("codex"), interrupt("tailscale"), interrupt("claude"),
             ("Paste the token it printed", b"\n"),
             ("Discord webhook URL for notifications", b"\n"),

@@ -255,7 +255,8 @@ class InstallQuestion(unittest.TestCase):
         # A space inside a subscription's name makes it no name, and one that is not
         # ASCII any name.
         self.all_adapters()
-        for answer in ("vim", "Chat GPT", "Co\u2003dex", "a\u2009ll"):
+        for answer in ("vim", "Chat GPT", "Co\u2003dex", "a\u2009ll",
+                       "none", "other:", "other:none", "other:all", "1:", "1:none", "1:all"):
             proc = self.run_harnesses(tty=1, answer=f"{answer}\n")
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(self.calls(), [])

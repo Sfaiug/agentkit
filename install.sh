@@ -476,9 +476,9 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     # space removed, as they always were.
     answer=$(printf '%s' "$answer" | LC_ALL=C tr '[:upper:]' '[:lower:]')
     program=$(printf '%s' "$answer" | LC_ALL=C tr -d '[:space:]')
-    case "${installed:+other:}$program" in
-      ""|other:|other:none) ;;
-      all|other:all) added=$offered ;;
+    case "${installed:+1}:$program" in
+      :|1:|1:none) ;;
+      :all|1:all) added=$offered ;;
       *) wanted="" bad="" added=""
          IFS=, read -ra parts <<<"$answer"
          # Each part is read as a whole answer is: trimmed, then matched.  Only an empty answer
