@@ -38,11 +38,13 @@ from agentkit import menu, orch, terminal
 
 # The child: the real loop, screens, fields and key reader; fakes for the seats and what acts.
 CHILD = r"""
-import os, sys
+import os, sys, time
 from contextlib import closing
 sys.path.insert(0, os.environ["ESC_REPO"])
 from agentkit import config, menu, motion, orch, terminal, usage
 motion.FADE = 0     # each page as drawn from its first frame: test_page_comes_up.py's
+counted = menu.matrix.counted     # as on a busy host, the history read outlasts a frame: waited
+menu.matrix.counted = lambda *args, **kw: time.sleep(10 * motion.FRAME) or counted(*args, **kw)
 
 cfg = config.load()
 config.save_session(cfg, "alpha", "opus", ["opus", "astra"], {"cwd": "/", "created": 0})
@@ -114,9 +116,10 @@ INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", 
 
 
 def title(name):
-    """A screen whose top line is `agentkit · <name>` and the clock, and nothing between."""
-    return lambda lines: bool(lines) and re.fullmatch(rf"agentkit · {re.escape(name)} +\d\d:\d\d",
-                                                       lines[0])
+    """A screen whose top line is `agentkit · <name>` and the clock, and nothing between, and
+    whose last is its key line: a wait no key leaves draws none (menu.waited)."""
+    return lambda lines: bool(lines) and lines[-1] != "" and re.fullmatch(
+        rf"agentkit · {re.escape(name)} +\d\d:\d\d", lines[0])
 
 
 class Menu:
