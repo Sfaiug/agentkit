@@ -158,42 +158,52 @@ def summed(found):
             "usage": usage_of(found)}
 
 
+def ours(team, role, now, opened=None):
+    """Whether the ledger's crew `team` has `role` of the team or marks `now` (by_role's): its
+    model one `now` holds for that role, at the effort held or at none recorded; where `now`
+    holds none, where no model did it when `opened` is omitted (a team configured without that
+    role) and always when `opened` is given (a role with no model marked on `your runs`)."""
+    # On `your runs` a role with no model marked constrains nothing, so unmarking everything
+    # never empties the page.  The owner, 8 Dec 2026: "when I ahve unselected all, I cant seem
+    # to reselct them, THis seems like a proper bug we need fixed. Once in this state I cant
+    # manualyl ever go back."
+    did = team[role]
+    if not now[role]:
+        return opened is not None or did["name"] is None
+    return any(did["name"] == name and recorded(did["effort"]) in (None, effort)
+               for name, effort in now[role])
+
+
+def teamed(teams, now, opened=None):
+    """The ledger's crews of `teams` that by_role's `team` sums, the tasks the first line of
+    `your runs` counts and `config · limits` draws (size_table): those with an orchestrator
+    whose builder and reviewer are `now`'s (`ours`), whoever orchestrated.  A run launched from
+    no seat (orchestrator None) gets no orchestrator row to share its tasks out, so it is in
+    none."""
+    return [team for team in teams if team["orchestrator"]["name"] is not None
+            and all(ours(team, role, now, opened) for role in PAIR)]
+
+
 def by_role(teams, now, seats, opened=None):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's crews `teams`, the team
     or marks `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
     (matrix.team_now), and `seats`, `ledger.counted`'s per-seat counts.  `team` sums the teams
-    with an orchestrator whose builder and reviewer match `now`, whoever orchestrated (the tasks
-    the orchestrators' rows share out), an empty role matching none when `opened` is omitted (a
-    team configured without that role) and constraining nothing when `opened` is given (a role
-    with no model marked on `your runs`); a role's rows {"name", "effort", "in_use", "tasks",
-    "live", "first_pass", "reviews", "issues", "disputed", "taken_back", "hours", "usage"} cover
-    every model at an effort in `opened` (`now` when omitted) or `now` and every model at an
-    effort that did that role in `teams`, where `opened` is given only those drawn in use in it
-    and those at a recorded effort with FEW tasks or more across `teams`, each summing the teams
-    it did that role in whose builder and reviewer, other than its own role, match `now` (each
-    orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and
-    `outcomes_live` from `seats`), in use where drawn so in `now`: those drawn in use in `opened`
-    first, in the order held, then by most tasks across `teams`, name and effort, None last."""
+    `teamed` keeps (the tasks the orchestrators' rows share out); a role's rows {"name",
+    "effort", "in_use", "tasks", "live", "first_pass", "reviews", "issues", "disputed",
+    "taken_back", "hours", "usage"} cover every model at an effort in `opened` (`now` when
+    omitted) or `now` and every model at an effort that did that role in `teams`, where `opened`
+    is given only those drawn in use in it and those at a recorded effort with FEW tasks or more
+    across `teams`, each summing the teams it did that role in whose builder and reviewer, other
+    than its own role, are `now`'s (`ours`; each orchestrator row also carrying its `turns`,
+    `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live` from `seats`), in use where
+    drawn so in `now`: those drawn in use in `opened` first, in the order held, then by most
+    tasks across `teams`, name and effort, None last."""
+    # every row `your runs` opened with keeps its opening order, so unmarking everything never
+    # empties the page
     first = now if opened is None else opened
-
-    # On `your runs` (`opened` given), a role with no model marked constrains nothing, and every
-    # row the page opened with keeps its opening order so unmarking everything never empties the
-    # page.  The owner, 8 Dec 2026: "when I ahve unselected all, I cant seem to reselct them, THis
-    # seems like a proper bug we need fixed. Once in this state I cant manualyl ever go back."
-    def ours(team, role):
-        did = team[role]
-        if not now[role]:
-            return opened is not None or did["name"] is None
-        return any(did["name"] == name and recorded(did["effort"]) in (None, effort)
-                   for name, effort in now[role])
-
     by_seat = {(seat["name"], seat["effort"]): {key: seat[key] for key in NO_WORK}
                for seat in seats}
-    # `team` is the tasks the orchestrators' rows share out, so a run launched from no seat
-    # (orchestrator None, which gets no orchestrator row) is excluded from `team` too
-    own = {"team": summed([team for team in teams
-                           if team["orchestrator"]["name"] is not None
-                           and all(ours(team, role) for role in PAIR)])}
+    own = {"team": summed(teamed(teams, now, opened))}
     for role in ROLES:
         # {(name, effort): the teams it did role in under the other marked roles of PAIR}, and its
         # total tasks across `teams` so marking and unmarking never move a row
@@ -205,7 +215,7 @@ def by_role(teams, now, seats, opened=None):
             one = (team[role]["name"], recorded(team[role]["effort"]))
             total[one] = total.get(one, 0) + team["tasks"]
             did.setdefault(one, [])
-            if all(ours(team, other) for other in PAIR if other != role):
+            if all(ours(team, other, now, opened) for other in PAIR if other != role):
                 did[one].append(team)
         in_use = {held for held, drawn in now[role].items() if drawn}
         lead = [held for held, drawn in first[role].items() if drawn]

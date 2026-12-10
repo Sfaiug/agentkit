@@ -22,6 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import REAL_TMUX, Home
+from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
 from test_key_limits_first_issues_table import paid_home
@@ -114,8 +115,12 @@ class ARunThatMergedInItsFourthRound(unittest.TestCase):
         fakeadapter.install(cls.home, claude=[WORK, DISPUTE, DISPUTE, FIX],
                             codex=[ONE, ONE, ONE, "pass"])
         task = taskfile.write(cls.home, rig.path, "Add retry file")
-        # the Home's notify sink marks every run a test suite's, which ak never records
-        cls.done = cls.home.ak("run", str(task), env={"AK_NOTIFY_SINK": None}, timeout=600)
+        # launched from a seat, as a task the tables count is (own.teamed); the Home's notify
+        # sink marks every run a test suite's, which ak never records
+        Seat(cls.home, "acme", cwd=rig.path, alive=False, record={"reviewers": ["astra"]},
+             planned=True)
+        cls.done = cls.home.ak("run", str(task), timeout=600,
+                               env={"AK_NOTIFY_SINK": None, "AGENTKIT_SESSION": "acme"})
 
     def test_its_task_shows_over_the_rounds_held(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)

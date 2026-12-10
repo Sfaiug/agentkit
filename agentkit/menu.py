@@ -139,7 +139,7 @@ import unicodedata
 from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import command_help, config, gitcall, handback, history, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
+from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import carried, done_check, live_sync, logins, look, machines, money, open_runs, parsed
 from . import popup_swap, record, releases, size_table, standby, takers, warm
 from .harness import load as harness_plugin
@@ -3821,23 +3821,37 @@ def your_runs_screen(cfg, session, selected, held):
         _held = outer
 
 
+def runs_team(cfg, session=None, selected=None, held=None):
+    """The team `your runs` and `config · limits` open on over `cfg`, for whom `c`'s marks are
+    for: seat `session`'s record, `selected` as `c` holds it, else new seats' [defaults], read
+    again as `c` reads them before a draw (marks_read) so one saved since is in, `held` over it
+    (held_over), as matrix.team_now has it; and the marks `your runs` opens with, its models
+    drawn in use: a role with none marked constrains nothing (own.ours), so what is marked on
+    screen always matches what is counted.  None for a seat `c` holds no marks of, its record
+    not read (`selected` None), which has no team.  Called before the history read, so the
+    record is read with `cfg`: one saved during it may name a model `cfg` lacks."""
+    if session and selected is None:
+        return None
+    selected = dict(selected or {})       # `c`'s own left as it holds it
+    marks_read(cfg, session, selected)
+    now = matrix.team_now(cfg, held_over(cfg, selected, held or {}))
+    return now, {role: {one: True for one, drawn in team.items() if drawn}
+                 for role, team in now.items()}
+
+
 def _your_runs(cfg, session, selected, held):
     """your_runs_screen's page over `cfg`, read until Esc."""
     from . import own     # here, not at the top: own imports menu
-    marks_read(cfg, session, selected)      # as `c` reads them before a draw: one saved since in
     title, clock = f"config · your runs · {session or NEW_SEATS}", motion.Clock(page=True)
-    # back=False: a read left running would go on reading cfg while c changes it
-    runs, _, paid, own_crews = waited(lambda: matrix.counted(cfg, with_own=True), title,
-                                      doing=RUNS_DID, back=False)
     # The page's own marks, never written, so a look at how another model did changes no run.
     # The owner, 8 Dec 2026: "I notice right now when I select models in the "your runs" page
     # then the models in the config page change as well [...] dont let this be the case. The two
     # should not be linked."
-    now = matrix.team_now(cfg, held_over(cfg, selected, held))
-    # the page's marks are the rows drawn in use: a role with none marked constrains nothing from
-    # opening, so what is marked on screen always matches what the page counts
-    opened = marked = {role: {one: True for one, drawn in team.items() if drawn}
-                       for role, team in now.items()}
+    now, opened = runs_team(cfg, session, selected, held)
+    marked = opened
+    # back=False: a read left running would go on reading cfg while c changes it
+    runs, _, paid, own_crews = waited(lambda: matrix.counted(cfg, with_own=True), title,
+                                      doing=RUNS_DID, back=False)
 
     def page(mine, at):
         """`mine`'s lines with row `at` highlighted, and where each row is."""
@@ -4696,7 +4710,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
                     elif here == MACHINES:
                         config_machines(cfg)
                     elif here == LIMITS:
-                        config_limits(cfg)
+                        config_limits(cfg, session, selected, held)
                     elif here == MONEY:
                         config_money(cfg)
                     elif here == YOUR_RUNS:
@@ -6763,29 +6777,40 @@ def limit_step(key, held, step):
                  if (rank(held) < rank(value) if step > 0 else rank(value) < rank(held))), None)
 
 
-def config_limits(cfg):
+def config_limits(cfg, session=None, selected=None, efforts=None):
     """`Limits`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
     its value and `default N` where that is not ak's default, then under each what it means,
-    at 0 what off does (config.POLICY), and, where it has one, how its runs did (size_table),
-    read as the page opens and drawn again as the value moves: each explanation before its
-    evidence.  ← and → move the pointed one a step (limit_step), saved to config.toml at once
-    where config.host_policy takes it.  The owner's design of 5 Nov 2026."""
+    at 0 what off does (config.POLICY), and, where it has one, how its runs did (size_table):
+    the tasks `your runs`' first line counts for whom `c`'s marks are for, `efforts` held over
+    them (runs_team), and every own change, which has no builder and no reviewer; read as the
+    page opens and drawn again as the value moves: each explanation before its evidence.  ←
+    and → move the pointed one a step (limit_step), saved to config.toml at once where
+    config.host_policy takes it.  The owner's design of 5 Nov 2026."""
+    from . import own     # here, not at the top: own imports menu
     # That design also said, after each table, what your runs would have done at its value,
     # counting finished runs where the tables count tasks (matrix.counted): one page showed two
     # counts that did not agree, the table already holding the evidence at every value.  Asked
     # on 1 Dec 2026 whether those sentences stay, the owner: "Remove them".
+    # what the tables count is read off config.toml as it stands, as `your runs` reads it
+    # (holding): one saved since `c` drew is in
+    fresh = configured(cfg, NOT_READ)[0]
+    # Counted over every task, a table mixed reviewers whose tasks went live 84% and 50% of the
+    # time.  Asked on 8 Dec 2026 whether the tables count the tasks `your runs` counts, the
+    # owner: "Build it".
+    team = runs_team(fresh, session, selected, efforts)
     # back=False: a read left running would go on reading cfg while c changes it
-    runs, _, paid = waited(lambda: matrix.counted(cfg), "config · limits", doing=RUNS_DID,
-                           back=False)
+    runs, _, paid, crews = waited(lambda: matrix.counted(fresh, with_own=True), "config · limits",
+                                  doing=RUNS_DID, back=False)
+    tasks = ledger.summed(own.teamed(crews, team[1], team[0]) if team else [])
     # each number's table at `held`; one no run records how it did has none
     tables = {"review_rounds": lambda held: size_table.rounds(
-                  runs["rounds"], held, terminal.layout_width(), paid),
+                  tasks["rounds"], held, terminal.layout_width(), paid),
               "executor_lines": lambda held: size_table.lines(
-                  runs["sizes"], held, terminal.layout_width(), paid),
+                  tasks["sizes"], held, terminal.layout_width(), paid),
               "orchestrator_lines": lambda held: size_table.own_lines(
                   runs["own_sizes"], held, terminal.layout_width(), paid),
               "rescope_findings": lambda held: size_table.issues(
-                  runs["first_issues"], held, terminal.layout_width(), paid)}
+                  tasks["first_issues"], held, terminal.layout_width(), paid)}
 
     def under(key, held):      # what the row means, at 0 what off does, then its table
         _, _, meaning, off = config.POLICY[key]
