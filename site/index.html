@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>agorsy &mdash; You talk. It ships.</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:2rem 1.25rem;background:rgb(10,11,13);color:rgb(232,236,241);font:15px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+main{width:100%;max-width:44rem}.brand{font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;color:rgb(134,141,151);margin-bottom:1.2rem}
+h1{font:600 clamp(2rem,5vw,3.1rem)/1.12 system-ui,-apple-system,sans-serif;letter-spacing:-.03em;margin-bottom:.85rem}.lead{color:rgb(165,173,184);font:400 1.05rem/1.6 system-ui,-apple-system,sans-serif;max-width:36rem;margin-bottom:1.9rem}
+.lead code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;background:rgba(255,255,255,.08);padding:.1rem .38rem;border-radius:4px;color:rgb(232,236,241)}
+.box{background:rgb(16,18,22);border:1px solid rgba(255,255,255,.11);border-radius:10px;overflow:hidden}.tabs{display:flex;flex-wrap:wrap;gap:.25rem;padding:.45rem .6rem;border-bottom:1px solid rgba(255,255,255,.08);background:rgb(13,15,18)}
+.tabs button{background:0;border:0;color:rgb(134,141,151);font:inherit;font-size:.8rem;padding:.35rem .7rem;border-radius:6px;cursor:pointer}.tabs button[aria-selected="true"]{color:rgb(238,242,246);background:rgba(255,255,255,.08)}
+.bar{display:flex;align-items:center;gap:.75rem;padding:1rem 1.1rem}#prompt{color:rgb(108,116,128);user-select:none}#cmd{flex:1;min-width:0;font:inherit;font-size:.88rem;color:rgb(232,236,241);overflow-x:auto;white-space:nowrap}
+#copy{flex-shrink:0;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:rgb(226,232,239);font:inherit;font-size:.78rem;padding:.38rem .75rem;border-radius:6px;cursor:pointer;min-width:4.6rem}
+#copy:hover{background:rgba(255,255,255,.13)}#copy[data-state="copied"]{color:rgb(51,182,95);border-color:rgba(51,182,95,.45)}#copy[data-state="failed"]{color:rgb(254,117,111);border-color:rgba(254,117,111,.45)}
+</style></head><body><main>
+  <div class="brand">agorsy / agentkit</div><h1>You talk. It ships.</h1>
+  <p class="lead">Type <code>ak</code>, press <code>n</code>, and say what you want. One model builds, another reviews until the work passes and goes live.</p>
+  <section class="box" aria-label="Install"><div class="tabs" role="tablist">
+    <button type="button" role="tab" aria-selected="true" data-prompt="$" data-cmd="curl -fsSL https://agorsy.com/install | sh">macOS &amp; Linux</button>
+    <button type="button" role="tab" aria-selected="false" data-prompt="&gt;" data-cmd="irm https://agorsy.com/install.ps1 | iex">Windows</button>
+    <button type="button" role="tab" aria-selected="false" data-prompt="$" data-cmd="curl -fsSL https://agorsy.com/install | sh -s -- --client NAME">Client</button>
+  </div><div class="bar"><span id="prompt" aria-hidden="true">$</span><code id="cmd">curl -fsSL https://agorsy.com/install | sh</code><button type="button" id="copy">Copy</button></div></section>
+</main><script>
+(() => {
+  const tabs = document.querySelectorAll('[role="tab"]'), cmd = document.getElementById('cmd'), prompt = document.getElementById('prompt'), copy = document.getElementById('copy');
+  let timer, seq = 0, busy = false, queued = null;
+  const show = (label, state) => {
+    clearTimeout(timer); copy.textContent = label;
+    if (state) { const s = seq; copy.dataset.state = state; timer = setTimeout(() => s === seq && show('Copy', ''), 1800); } else delete copy.dataset.state;
+  };
+  const done = (id, label, state) => { busy = false; if (queued) { const [q, t] = queued; queued = null; run(q, t); } else if (id === seq) show(label, state); };
+  const run = (id, text) => {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) throw 0;
+      if (copy.textContent !== 'Copy') show('Copy', '');
+      busy = true; navigator.clipboard.writeText(text).then(() => done(id, 'Copied', 'copied')).catch(() => done(id, 'Failed', 'failed'));
+    } catch (_) { done(id, 'Failed', 'failed'); }
+  };
+  tabs.forEach((tab) => tab.addEventListener('click', () => {
+    ++seq; tabs.forEach((t) => t.setAttribute('aria-selected', String(t === tab))); prompt.textContent = tab.dataset.prompt; cmd.textContent = tab.dataset.cmd; show('Copy', '');
+  }));
+  copy.addEventListener('click', () => {
+    const id = ++seq; clearTimeout(timer); if (busy) { if (copy.textContent !== 'Copy') show('Copy', ''); queued = [id, cmd.textContent]; } else run(id, cmd.textContent);
+  });
+})();
+</script></body></html>

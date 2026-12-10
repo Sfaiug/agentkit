@@ -1,0 +1,8 @@
+[Unit]
+Description=Run agorsy-sync (site/sync.sh) every 2 minutes
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+Unit=agorsy-sync.service
+[Install]
+WantedBy=timers.target
