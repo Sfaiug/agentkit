@@ -242,6 +242,69 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertEqual(handed, [["a", "b"], ["b"], ["a", "b"]])
         self.assertEqual(seen_on_go3, [("b", 1)])
 
+    def test_red_last_go_after_unrun_retry_does_not_claim_failed_tests_passed_alone(self):
+        # Go 1 stops at `b`, never running `c`; go 2 passes handed `b` and `c`; go 3 fails whole.
+        body = (
+            'if grep -qx c "$AK_ONLY" && ! grep -qx a "$AK_ONLY"; then\n'
+            '  cp "$AK_ONLY" "$AK_RAN"; echo "PASS: b and c"; exit 0\n'
+            'fi\n'
+            'grep -vx c "$AK_ONLY" >"$AK_RAN"; echo b >"$AK_FAILED"; echo "FAIL: b"; exit 1\n')
+        ok, text, flaky, handed = self.run_quick(body, only=("a", "b", "c"))
+        self.assertFalse(ok, text)
+        self.assertEqual(handed, [["a", "b", "c"], ["b", "c"], ["a", "b", "c"]])
+        self.assertEqual(flaky, ["b"])
+        self.assertIn(f"$ exec bash suite.sh\n[exit 1]\n{gate.PASSED_WITH_UNRUN}\n", text)
+        self.assertNotIn("its failed tests passed run alone", text)
+        self.assertEqual(self.check_rows(), [(1, 0), (0, 1), (1, 0)])
+        self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
+        self.assertEqual(self.red_rows(), [("b", 1), ("b", 0)])
+
+    def test_green_last_go_after_unrun_retry_prints_neither_reason(self):
+        q = shlex.quote
+        seen = self.root / "seen"
+        body = (
+            f'if test ! -f {q(str(seen))} && grep -qx a "$AK_ONLY"; then\n'
+            f'  touch {q(str(seen))}; grep -vx c "$AK_ONLY" >"$AK_RAN"\n'
+            '  echo b >"$AK_FAILED"; echo "FAIL: b"; exit 1\n'
+            'fi\ncp "$AK_ONLY" "$AK_RAN"; echo "PASS"\n')
+        ok, text, flaky, handed = self.run_quick(body, only=("a", "b", "c"))
+        self.assertTrue(ok, text)
+        self.assertEqual(handed, [["a", "b", "c"], ["b", "c"], ["a", "b", "c"]])
+        self.assertEqual(flaky, ["b"])
+        self.assertNotIn(gate.NEEDS_BEFORE, text)
+        self.assertNotIn(gate.PASSED_WITH_UNRUN, text)
+
+    def test_ceiling_spent_after_unrun_retry_ends_red_and_not_passed(self):
+        body = (
+            'if grep -qx c "$AK_ONLY" && ! grep -qx a "$AK_ONLY"; then\n'
+            '  cp "$AK_ONLY" "$AK_RAN"; exit 0\n'
+            'fi\n'
+            'grep -vx c "$AK_ONLY" >"$AK_RAN"; echo b >"$AK_FAILED"; exit 1\n')
+        now, real_time, real_run_suite = [0.0], gate.time, gate.run_suite
+
+        class Clock:
+            def monotonic(self):
+                return now[0]
+
+            def __getattr__(self, name):
+                return getattr(real_time, name)
+
+        def advancing(*args, **kwargs):
+            result = real_run_suite(*args, **kwargs)
+            now[0] += 20.0
+            return result
+
+        with patch.object(gate, "time", Clock()), \
+                patch.object(gate, "run_suite", side_effect=advancing):
+            ok, text, flaky, handed = self.run_quick(body, only=("a", "b", "c"), limit=30)
+        self.assertFalse(ok, text)
+        self.assertEqual(handed, [["a", "b", "c"], ["b", "c"]])
+        self.assertEqual(flaky, ["b"])
+        self.assertIn("[not run: the done-when limit was already spent]", text)
+        self.assertNotIn(gate.NEEDS_BEFORE, text)
+        self.assertNotIn(gate.PASSED_WITH_UNRUN, text)
+        self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
+
 
 if __name__ == "__main__":
     unittest.main()
