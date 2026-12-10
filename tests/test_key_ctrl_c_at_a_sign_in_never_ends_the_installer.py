@@ -71,7 +71,7 @@ class CtrlCAtASignIn(InstallPty):
         rerun = f"{shell_quote(str(REPO / 'install.sh'))} --server"
         for line in (
             f"note: codex login did not finish; run {rerun} again to retry",
-            f"  codex login -- run `{REPO}/adapters/codex.sh login` in a terminal (device code)",
+            f"  codex login -- run `{shell_quote(str(REPO / 'adapters/codex.sh'))} login` in a terminal (device code)",
             "note: tailscale up did not finish",
             "  tailscale -- `sudo tailscale up` (or the app), so the client can reach the server",
             "note: claude setup-token did not finish",

@@ -18,6 +18,7 @@ with only a fake codex and its login on disk; and a Home with codex alone (plus 
 import json
 from pathlib import Path
 import re
+import shlex
 import sys
 import unittest
 
@@ -91,12 +92,32 @@ class ListsOnlyWhatIsMissing(unittest.TestCase):
         items = self.items(self.logged_out)
         logins = naming_a_program(items)
         for name, (adapter, how) in PROGRAMS.items():
-            self.assertEqual(len([item for item in logins
-                                  if item.startswith(f"  {name} login -- run `") and
-                                  item.endswith(f"/adapters/{adapter}.sh login` in a terminal "
-                                                f"{how}")]), 1, logins)
+            cmd = shell_quote(str(installer.CHECKOUT / "adapters" / f"{adapter}.sh"))
+            self.assertEqual(logins.count(f"  {name} login -- run `{cmd} login` in a terminal "
+                                          f"{how}"), 1, logins)
         self.assertEqual(len(logins), len(PROGRAMS), logins)
         self.assertEqual([item for item in items if item not in logins], self.items(self.chosen))
+
+    def test_login_commands_quote_a_checkout_path_with_spaces(self):
+        with Home() as home:
+            installer.prepare(home)
+            installer.own_home(home)
+            checkout = home.root / "acme's kit"
+            checkout.symlink_to(installer.CHECKOUT, target_is_directory=True)
+            items = self.items(home.run("bash", str(checkout / "install.sh"), "--server"))
+            logins = {item.split()[0]: item for item in items if " login -- run " in item}
+            self.assertEqual(logins.keys(), PROGRAMS.keys(), items)
+            for name, (adapter, how) in PROGRAMS.items():
+                expected = checkout / "adapters" / f"{adapter}.sh"
+                self.assertEqual(
+                    logins[name],
+                    f"  {name} login -- run `{shell_quote(str(expected))} login` in a terminal {how}",
+                )
+                command = logins[name].split("`")[1]
+                self.assertEqual(shlex.split(command), [str(expected), "login"])
+                parsed = home.run("bash", "-c", f"printf '%s\\0' {command}")
+                self.assertEqual(parsed.code, 0, parsed.err)
+                self.assertEqual(parsed.out.split("\0")[:-1], [str(expected), "login"])
 
     def test_claude_worker_token_is_listed_only_where_claude_is_installed(self):
         with Home() as home:

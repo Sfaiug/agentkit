@@ -1616,7 +1616,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     if ! "$REPO/adapters/$h.sh" login </dev/null >/dev/null 2>&1; then
       # </dev/null on purpose: the adapter only reports when there is no terminal to log in from
       case $h in claude|antigravity) how="(open the URL, paste the code)";; opencode) how="(sign in or paste the provider key)";; *) how="(device code)";; esac
-      add_pending "$bin login -- run \`$REPO/adapters/$h.sh login\` in a terminal $how"
+      add_pending "$bin login -- run \`$(shell_quote "$REPO/adapters/$h.sh" login)\` in a terminal $how"
     fi
   done
   [ -n "$found" ] ||
