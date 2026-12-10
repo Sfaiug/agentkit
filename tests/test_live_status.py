@@ -133,8 +133,15 @@ class LiveStatus(unittest.TestCase):
 
     def tmux(self, *args, **kwargs):
         if args[0] == "display-message":
-            return ((0, f"/fake/agentkit-test\t{self.seat['name']}")
-                    if args[args.index("-t") + 1] == "%7" else (1, "no such pane"))
+            if args[args.index("-t") + 1] != "%7":
+                return 1, "no such pane"
+            seat, owner = self.seat, f"/fake/agentkit-test\t{self.seat['name']}"
+            if not args[-1].startswith("#{socket_path}\t#{session_name}\t"):
+                return 0, owner
+            # the seat's own facts asked with its owner (`orch.live_seat`): an exited seat's
+            # pane is dead
+            return 0, (f"{owner}\t{seat['path']}\t{int(seat['created'])}\t"
+                       f"{int(seat['attached'])}\t{int(seat['exited'])}")
         for command in commands(args):
             if command[0] == "set-option" and "-u" not in command:
                 self.options[command[command.index("-t") + 2]] = command[-1]
