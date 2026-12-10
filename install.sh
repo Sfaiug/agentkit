@@ -72,6 +72,11 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # runs apt-get's file, and an adapter its model program's.
 program() { [ -x "$(type -P "$1")" ]; }
 note() { printf 'note: %s\n' "$*" >&2; }
+# Every sign-in runs under this trap: Ctrl-C ends the program, not the installer, and fails the
+# sign-in even where the program catches it and exits 0; one that lands before the program starts
+# empties its command, so none starts.  A non-empty trap keeps SIG_DFL across exec (`trap '' INT`
+# would hand the program SIG_IGN), and whatever INT trap was set before is put back.
+sign_in() { local rc=0 prev; prev=$(trap -p INT); trap 'rc=130; set --' INT; "$@" || rc=$?; eval "${prev:-trap - INT}"; return "$rc"; }
 # gh's bare login asks host, protocol, git and browser-or-token before its one-time code;
 # these answer all four (`--web` takes github.com, and setup-git follows the login)
 GH_LOGIN="gh auth login -p https -w"
@@ -461,22 +466,13 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     IFS=: read -r _ bin h <<<"$each"
     if [ "$TTY" = 1 ]; then
       "$REPO/adapters/$h.sh" install || note "$bin did not install; see above"
-      "$REPO/adapters/$h.sh" login || note "$bin login did not finish; run $INSTALL_RERUN again to retry"
+      sign_in "$REPO/adapters/$h.sh" login || note "$bin login did not finish; run $INSTALL_RERUN again to retry"
     else
       "$REPO/adapters/$h.sh" login </dev/null || true    # says whether it is logged in, and how to
     fi
   done
   if have gh && ! gh auth status >/dev/null 2>&1; then
-    if [ "$TTY" = 1 ]; then
-      # Ctrl-C ends gh, not the installer: a non-empty trap keeps SIG_DFL across exec
-      # (`trap '' INT` would hand SIG_IGN to gh) and keeps bash running after gh exits.
-      trap ':' INT
-      if $GH_LOGIN; then
-        trap - INT
-      else
-        trap - INT
-        note "$GH_LOGIN did not finish"
-      fi
+    if [ "$TTY" = 1 ]; then sign_in $GH_LOGIN || note "$GH_LOGIN did not finish"
     else
       note "gh is not logged in; run \`$GH_LOGIN\` so runs can push, open and merge PRs"
     fi
@@ -510,7 +506,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
 fi
 if [ "$SANDBOX" = 0 ]; then
   if have tailscale && ! tailscale status >/dev/null 2>&1; then
-    if [ "$TTY" = 1 ] && [ "$OS" != Darwin ]; then sudo tailscale up || note "tailscale up did not finish"
+    if [ "$TTY" = 1 ] && [ "$OS" != Darwin ]; then sign_in sudo tailscale up || note "tailscale up did not finish"
     else note "tailscale is not up; \`sudo tailscale up\` (or the app) joins the tailnet"; fi
   fi
 fi
@@ -779,7 +775,7 @@ claude_worker_token() {
   [ ! -s "$file" ] || return 0            # already minted: setup-token is never run again
   [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ] && [ "$TTY" = 1 ] && have claude && "$REPO/adapters/claude.sh" auth seat </dev/null >/dev/null 2>&1 || return 0
   echo "claude: minting a worker token so headless turns never share the seat's OAuth pair"
-  claude setup-token || note "claude setup-token did not finish"
+  sign_in claude setup-token || note "claude setup-token did not finish"
   read -r -p "Paste the token it printed (Enter to skip): " answer || answer=""
   [ -n "$answer" ] || return 0
   (umask 077; printf '%s\n' "$answer" >"$file") || return 0

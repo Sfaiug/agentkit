@@ -13,7 +13,8 @@ class WorkerTokenGuard(unittest.TestCase):
             root = Path(td)
             body = installer.INSTALL.read_text()
             start = body.index("claude_worker_token() {")
-            fn = body[start:body.index("\n}\n", start) + 3]
+            fn = next(line for line in body.splitlines() if line.startswith("sign_in() ")) + "\n"
+            fn += body[start:body.index("\n}\n", start) + 3]
             home, token = root / "home", root / "home/.agentkit/secrets/claude_oauth_token"
             token.parent.mkdir(parents=True)
             claude_log, auth_log, leftover, auth_rc = (root / n for n in ("c.log", "a.log", "left", "rc"))

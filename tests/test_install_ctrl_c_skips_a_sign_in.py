@@ -79,7 +79,9 @@ def _alive(pid):
         return False
 
 
-class InstallCtrlCSkipsGithubSignIn(unittest.TestCase):
+class InstallPty(unittest.TestCase):
+    """The real install.sh --server on a pty of its own, offline; tests drive it with _run_pty."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="ak-test-install-ctrl-c-")
         self.addCleanup(tmp.cleanup)
@@ -222,6 +224,8 @@ class InstallCtrlCSkipsGithubSignIn(unittest.TestCase):
             os.close(master)
         return rc, out.decode("utf-8", "replace")
 
+
+class InstallCtrlCSkipsGithubSignIn(InstallPty):
     def test_ctrl_c_at_github_sign_in_ends_gh_and_install_finishes(self):
         seen_pid = []
 
