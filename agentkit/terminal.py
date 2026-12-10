@@ -870,6 +870,16 @@ def readline(prompt=""):
     return _REPORT.sub("", line.decode("utf-8", "replace"))
 
 
+def _wakes(wake):
+    """The descriptors a wait's `wake` names: none, one, or each of a tuple or list of them, so
+    one wait can come round for a menu's probe and a hub's at once."""
+    if wake is None:
+        return ()
+    if isinstance(wake, (tuple, list)):
+        return [end for end in wake if end is not None]
+    return [wake]
+
+
 def wait_line(timeout, wake=None):
     """Wait up to `timeout` seconds for a whole line to be there, on a stdin that is no terminal.
 
@@ -887,7 +897,7 @@ def wait_line(timeout, wake=None):
     global _HALF_TYPED
     keyboard = _own_stdin()
     deadline = time.monotonic() + timeout
-    watching = [keyboard] + ([wake] if wake is not None else [])
+    watching = [keyboard, *_wakes(wake)]
     while b"\n" not in _HALF_TYPED:
         left = deadline - time.monotonic()
         if left <= 0 or keyboard not in select.select(watching, [], [], left)[0]:
@@ -1394,8 +1404,9 @@ def _byte(fd, wait=None):
 
 
 def read_key(timeout=None, wake=None):
-    """The next key off a taken keyboard, or None when `timeout` seconds pass, when `wake` has
-    something to read, or when the screen wants drawing again (a resize, a return from ^Z).
+    """The next key off a taken keyboard, or None when `timeout` seconds pass, when a `wake`
+    (`_wakes`) has something to read, or when the screen wants drawing again (a resize, a return
+    from ^Z).
 
     A key is read a byte at a time and made of as few bytes as it takes, so it leaves nothing
     behind for a screen that reads a line after it.  An Esc alone is told from the start of a
@@ -1432,7 +1443,7 @@ def read_key(timeout=None, wake=None):
             if _HELD is not None:  # nothing more is sent: answered once its frame is due
                 due = max(0, _MOVED + motion.FRAME - time.monotonic())
                 left = due if left is None else min(left, due)
-            ready = select.select([fd] + [end for end in (wake, again) if end is not None],
+            ready = select.select([fd, *_wakes(wake), *([again] if again is not None else [])],
                                   [], [], left)[0]
             if fd not in ready:
                 if _HELD is not None and time.monotonic() >= _MOVED + motion.FRAME:

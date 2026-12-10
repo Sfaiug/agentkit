@@ -709,8 +709,7 @@ def wait_key(prompt, timeout=None, wake=None):
     sys.stdout.flush()
     try:
         if terminal_input:
-            ready, _, _ = select.select([keyboard] + ([wake] if wake is not None else []),
-                                        [], [], timeout)
+            ready, _, _ = select.select([keyboard, *terminal._wakes(wake)], [], [], timeout)
             waiting = keyboard in ready
         else:
             waiting = terminal.wait_line(timeout, wake)
