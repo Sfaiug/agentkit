@@ -248,7 +248,8 @@ def configured(cfg, mark):
 
 
 # The config `c` or Subscriptions holds and config.toml's mark as it last read or saved it
-# (holding): that config is written only over that file (_saved)
+# (holding): that config is written only over that file, and no other while it is held
+# (_saved); None while no screen holds one, each putting back what it found as it closes
 _held = None, None
 # The mark of a config whose read is the caller's, maybe long gone: unlike any file's, a missing
 # one's None too, so the first pass reads config.toml again (configured)
@@ -272,6 +273,12 @@ def holding(cfg):
     if now is not cfg:
         _held = now, mark
     return now
+
+
+def _reread(cfg):
+    """`cfg` read again as `holding` reads it, for a page `c` or Subscriptions opened on the
+    config held to draw; one a caller handed in, held by none, as it is."""
+    return holding(cfg) if _held[0] is cfg else cfg
 
 
 def _hub_wait():
@@ -4219,23 +4226,25 @@ def _effort_moves(levels, effort, kind, bright, word, cells):
 def _saved(cfg, table, before, defaults=None):
     """config.save, `defaults` with it; "" when it held.  One that fails puts `table` back as
     `before`, so the screen, and the menu after it, go on with what the file holds, and says
-    why.  The config `c` holds (_held) is written only over the file `c` last read or saved,
+    why.  The config a screen holds (_held) is written only over the file it last read or saved,
     under the config lock so no write lands between: over one another process changed since,
     whose change a whole write would take out, nothing is written, `table` goes back as it
-    does for a save that fails, and Changed is raised.  It is waited on as `saving config`
+    does for a save that fails, and Changed is raised.  While one is held no other is written
+    either: one read before it (_reread), which an act an older draw made holds, is refused
+    the same way.  It is waited on as `saving config`
     (_saving), save on a thread holding that lock already, which saves in place: the lock is
     each thread's (config._locking), and a save off it would wait on its own process."""
-    mine = _held[0] is cfg
+    held = _held[0]
 
     def save():
         global _held
         with config._config_lock():
-            if mine and config_mark() != _held[1]:
+            if held is not None and (held is not cfg or config_mark() != _held[1]):
                 table.clear()
                 table.update(before)
                 raise Changed
             config.save(cfg, defaults)
-            if mine:
+            if held is not None:
                 _held = cfg, config_mark()
     try:
         if getattr(config._locking, "held", False):
@@ -4722,9 +4731,16 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     lines of its own under it, whatever the height, until the next key; `note` is said so
     before the first.  The worker token's date stands under the rows from TOKEN_WARN_DAYS out.
     """
-    with nullcontext(_HubWake()) if born else _HubWake() as hub:
-        return _config_matrix(cfg, keyboard, version, session, selected, providers, note, fresh,
-                              born, hub)
+    global _held
+    outer = _held
+    if not born:
+        _held = cfg, NOT_READ
+    try:
+        with nullcontext(_HubWake()) if born else _HubWake() as hub:
+            return _config_matrix(cfg, keyboard, version, session, selected, providers, note,
+                                  fresh, born, hub)
+    finally:
+        _held = outer
 
 
 def _config_matrix(cfg, keyboard, version, session, selected, providers, note, fresh, born, hub):
@@ -4738,14 +4754,13 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
     here, column, top, clock = None, 0, 0, motion.Clock(page=True)
     refused = {}      # what the last `a` said (apply_defaults), fitted under the rows each draw
     subs = []         # the subscriptions the meters were last drawn from
-    global _held
-    if not born:
-        _held = cfg, NOT_READ
     while True:
         if not born and terminal.follow(ask=True):   # its terminal's new shades, as the ak screen
             clock.forget()
-        if not born:        # a file that will not load is tried each pass (holding)
-            cfg = holding(cfg)
+        # a file that will not load is tried each pass (holding); the config held, as a page
+        # opened here may have read it again (_reread)
+        if not born:
+            cfg = holding(_held[0])
         if not born and selected is not None:
             marks_read(cfg, session, selected)
         drawn, subs = subs, usage_rows(cfg)
@@ -5500,6 +5515,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     opened, on, top, said, seen = None, None, 0, "", None
     clock = motion.Clock(page=True)
     while True:
+        was, cfg = cfg, _reread(cfg)
+        if cfg is not was and here[0] == "sub":     # read again: the highlight stays on its login
+            here = ("sub", (followed(here, usage_rows(was), usage_rows(cfg)) or here)[1])
         subs, width = usage_rows(cfg), terminal.layout_width()
         ids = [*(("sub", number) for number in range(1, len(subs) + 1)), ("row", "add")]
         here = here if here in ids else ids[-1]      # its row removed: onto the last
@@ -5860,7 +5878,8 @@ def config_page(name, page, move=True, ask=None):
     Enter closing it, first picking the highlighted choice unless `several`, the choice's line
     blinking after a pick that said and drew nothing, unless it was the one marked in a list of
     a single pick; or an act's word,
-    Enter or a click calling `pick()`, "" doing nothing.  Esc closes the list.  What a call
+    Enter or a click calling `pick()`, "" doing nothing.  Esc closes the list, as does a draw
+    whose `page()` read config.toml again (_reread).  What a call
     returns is said under the rows, over the note, until the next key.  A row with no label is
     drawn indented under the one above (page_body).
     With `ask`, (word, card) -- `word()` Enter's word, None where Enter asks nothing, and
@@ -5912,6 +5931,9 @@ def _config_page(name, page, move, ask, hub):
         keys = [label[1] if isinstance(label, tuple) else label for label, *_ in rows]
         return [(key, keys[:number].count(key)) for number, key in enumerate(keys)]
 
+    def found(now, row, number):      # `row` (who) on rows `now`, else the one at `number` or last
+        return next((at for at, each in enumerate(now) if each == row), min(number, len(now) - 1))
+
     def seen(rows):                   # each row as drawn, minus its act: a changed survivor lands
         return [(identity, shown(label), value, *rest)
                 for identity, (label, value, _, *rest) in zip(who(rows), rows)]
@@ -5927,7 +5949,10 @@ def _config_page(name, page, move, ask, hub):
     while True:
         prev, was_seen = who(rows), seen(rows)
         was = prev[here[1]] if rows else None
+        reading = _held[0]
         rows, note = page()
+        if _held[0] is not reading:   # config.toml read again (_reread): a list of the read before
+            opened = None             # closes, its marks and picks with it
         now, now_seen = who(rows), seen(rows)
         if prev and now != prev:      # a row gone alone fades out, one arriving alone comes up;
             if gone := alone(now_seen, was_seen):
@@ -5942,8 +5967,7 @@ def _config_page(name, page, move, ask, hub):
         # The lines under the rows are the lit row's, so a page whose rows carry any keeps one lit.
         terminal.keep_lit(any(len(row) > 4 and row[4] for row in rows))
         if not opened:                # a pick removed the last row: the highlight on the new last
-            here = ("row", next((number for number, row in enumerate(now) if row == was),
-                                 min(here[1], len(rows) - 1)))
+            here = ("row", found(now, was, here[1]))
         drawn = [(("row", number), shown(label),
                   stepping(value, act[1]) if kind(act) == "step" and here == ("row", number)
                   and not terminal.away() else value)
@@ -6060,13 +6084,12 @@ def _config_page(name, page, move, ask, hub):
 
             def draw(lines):          # the page of matrix_key's height that holds the lines
                 nonlocal rows, here   # rows drawn behind the field are already up at rest
-                rows, note = page()
-                at = who(rows).index(field_row)
-                here = ("row", at)
+                rows, note = page()     # read again (_reread), its row found as the highlight
+                here = ("row", found(who(rows), field_row, here[1]))
                 body, places = page_body([(("row", number), shown(label), value)
                                           for number, (label, value, *_) in enumerate(rows)])
                 # under the row's last line, a value that wrapped included
-                end = 1 + max(line for line, (row, _) in places.items() if row == ("row", at))
+                end = 1 + max(line for line, (row, _) in places.items() if row == here)
                 body[end:end], said = lines, note_lines(note)
                 first, room = matrix_page(body, {end: ("lines", [])}, "lines", top, said, keys)
                 terminal.frame(title, [*body[first:first + room], *said], keys)
@@ -6096,24 +6119,37 @@ def models_page(cfg, keyboard):
     (config.provider_hosts) each newest it runs now, then each of the config's providers it lists
     with no login (_through_choices).  Space
     takes one out (remove_model), the last model kept, or in: one taken out here as it was, its
-    provider's table as the page opened; any other named from its label (config.short_name), at
+    provider's table as the page read it; any other named from its label (config.short_name), at
     its harness's first model's effort, else `high`, as near as it goes (_nearest), under that
     model's provider, else one shipped to run there, or the one it is listed under, taken in
     as `add a subscription` takes it (config.take_in).  Enter on a provider logs in to it on
     `keyboard`'s terminal, and its models are listed.  Saved at once."""
     full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
-    tables = copy.deepcopy(cfg["providers"])
-    gone = {}                 # (harness, model id): [(name, entry)] each taken out here
-    harnesses = list(dict.fromkeys(harness for provider in cfg["providers"]
-                                   for harness in config.provider_harnesses(cfg, provider)))
-    runs = {}                 # harness: what a model coming in where none is left takes
-    shipped = config.shipped().get("models")
-    for entry in shipped.values() if isinstance(shipped, dict) else ():
-        if isinstance(entry, dict) and entry.get("provider") in cfg["providers"]:
-            runs.setdefault(entry.get("harness"), entry["provider"])
-    for provider in cfg["providers"]:     # a harness the shipped default runs on none of them
-        for harness in config.provider_harnesses(cfg, provider):
-            runs.setdefault(harness, provider)
+    tables = gone = ran = harnesses = runs = None
+
+    def keep(read):
+        """What the page keeps of `read`, the config it holds, while it holds it, so a model
+        taken out here keeps its row and comes back as it was: read again (_reread), the new
+        read's, what it took out of the old forgotten."""
+        nonlocal cfg, tables, gone, ran, harnesses, runs
+        cfg, tables = read, copy.deepcopy(read["providers"])
+        gone = {}             # (harness, model id): [(name, entry)] each taken out here
+        # harness: {id: name} each model it ran as its list was read here, or taken out here:
+        # one its catalog does not list keeps a row of its own while the page is open, taken out
+        # here or not, and one taken in or out here that a login leaves out of the listing read
+        # again
+        ran = {}
+        harnesses = list(dict.fromkeys(harness for provider in read["providers"]
+                                       for harness in config.provider_harnesses(read, provider)))
+        runs = {}             # harness: what a model coming in where none is left takes
+        shipped = config.shipped().get("models")
+        for entry in shipped.values() if isinstance(shipped, dict) else ():
+            if isinstance(entry, dict) and entry.get("provider") in read["providers"]:
+                runs.setdefault(entry.get("harness"), entry["provider"])
+        for provider in read["providers"]:    # a harness the shipped default runs on none of them
+            for harness in config.provider_harnesses(read, provider):
+                runs.setdefault(harness, provider)
+    keep(cfg)
 
     def on(harness, model=None):      # the names the config runs on that harness, `model`'s
         return [name for name in config.offered(cfg) if cfg["models"][name]["harness"] == harness
@@ -6143,11 +6179,6 @@ def models_page(cfg, keyboard):
             cfg["models"][name] = entry
             cfg["providers"].setdefault(entry["provider"], copy.deepcopy(tables[entry["provider"]]))
         return _saved(cfg, cfg, before)
-
-    # harness: {id: name} each model it ran as its list was read here, or taken out here: one
-    # its catalog does not list keeps a row of its own while the page is open, taken out here or
-    # not, and one taken in or out here that a login leaves out of the listing read again
-    ran = {}
 
     def listing(harness):     # what a harness's row opens onto: (model, the provider it is
         said, catalog = "", []  # listed under) each, (None, one to log in), offered ids, and note
@@ -6209,6 +6240,8 @@ def models_page(cfg, keyboard):
         return choices, True
 
     def page():
+        if (read := _reread(cfg)) is not cfg:
+            keep(read)
         return [(config.harness_name(harness), ", ".join(config.model_name(cfg, name)
                                                    for name in on(harness)) or "none",
                  ticks(harness)) for harness in harnesses], TICKS_NOTE
@@ -6341,6 +6374,8 @@ def config_audit(cfg):
         return choices, not one
 
     def page():
+        nonlocal cfg
+        cfg = _reread(cfg)
         held, why, write = shown()
         return [on_row(held, write),
                 ("Orchestrator", config.model_name(cfg, held["orchestrator"]),
@@ -6385,6 +6420,8 @@ def config_done_check(cfg):
                 for name in (None, *config.offered(cfg))]
 
     def page():
+        nonlocal cfg
+        cfg = _reread(cfg)
         held, why, write = shown()
         return [on_row(held, write),
                 ("Model", checker_name(cfg, held["model"]), (choices, False))], \
@@ -6449,6 +6486,8 @@ def config_money(cfg):
         return field
 
     def page():
+        nonlocal cfg
+        cfg = _reread(cfg)
         held, _, write = setting(cfg, "money", "money", money.currency)
         codes = list(money.TABLES)
         return [("Currency", money_value(cfg), ("mark", lambda: write(
@@ -6520,9 +6559,11 @@ def plan_rows(cfg, counts, write):
                 else f"{usage.amount(code, price)} a month")
         parts = [said, *(["your price"] if yours is not None else []),
                  *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
-        rows.append((company_name(cfg, provider)
-                     + ("" if on is None else f" · {plan_name(cfg, provider, on)}"),
-                     " · ".join(parts), None if on is None else take(provider, on)))
+        named = company_name(cfg, provider) + ("" if on is None
+                                               else f" · {plan_name(cfg, provider, on)}")
+        # the row is its provider's and plan's, whatever config.toml read again names them (who)
+        rows.append(((named, (provider, on)), " · ".join(parts),
+                     None if on is None else take(provider, on)))
     if rows:
         rows.append(("In all", f"{usage.amount(code, total)} a month" + (
             f" · {missed} login{'s' if missed > 1 else ''} not counted" if missed else ""), None))
@@ -6970,6 +7011,8 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
         return _saved(cfg, cfg, before)
 
     def page():
+        nonlocal cfg
+        cfg = _reread(cfg)
         numbers = config.host_policy(cfg)
         return [(LIMIT_NAMES[key][0],
                  [(limit_shown(numbers[key]), None),
