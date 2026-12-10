@@ -5515,7 +5515,9 @@ def _subscriptions(cfg, keyboard, whose, hub=None):
     opened, on, top, said, seen = None, None, 0, "", None
     clock = motion.Clock(page=True)
     while True:
-        cfg = _reread(cfg)
+        was, cfg = cfg, _reread(cfg)
+        if cfg is not was and here[0] == "sub":     # read again: the highlight stays on its login
+            here = ("sub", (followed(here, usage_rows(was), usage_rows(cfg)) or here)[1])
         subs, width = usage_rows(cfg), terminal.layout_width()
         ids = [*(("sub", number) for number in range(1, len(subs) + 1)), ("row", "add")]
         here = here if here in ids else ids[-1]      # its row removed: onto the last
@@ -5929,6 +5931,9 @@ def _config_page(name, page, move, ask, hub):
         keys = [label[1] if isinstance(label, tuple) else label for label, *_ in rows]
         return [(key, keys[:number].count(key)) for number, key in enumerate(keys)]
 
+    def found(now, row, number):      # `row` (who) on rows `now`, else the one at `number` or last
+        return next((at for at, each in enumerate(now) if each == row), min(number, len(now) - 1))
+
     def seen(rows):                   # each row as drawn, minus its act: a changed survivor lands
         return [(identity, shown(label), value, *rest)
                 for identity, (label, value, _, *rest) in zip(who(rows), rows)]
@@ -5962,8 +5967,7 @@ def _config_page(name, page, move, ask, hub):
         # The lines under the rows are the lit row's, so a page whose rows carry any keeps one lit.
         terminal.keep_lit(any(len(row) > 4 and row[4] for row in rows))
         if not opened:                # a pick removed the last row: the highlight on the new last
-            here = ("row", next((number for number, row in enumerate(now) if row == was),
-                                 min(here[1], len(rows) - 1)))
+            here = ("row", found(now, was, here[1]))
         drawn = [(("row", number), shown(label),
                   stepping(value, act[1]) if kind(act) == "step" and here == ("row", number)
                   and not terminal.away() else value)
@@ -6080,13 +6084,12 @@ def _config_page(name, page, move, ask, hub):
 
             def draw(lines):          # the page of matrix_key's height that holds the lines
                 nonlocal rows, here   # rows drawn behind the field are already up at rest
-                rows, note = page()
-                at = who(rows).index(field_row)
-                here = ("row", at)
+                rows, note = page()     # read again (_reread), its row found as the highlight
+                here = ("row", found(who(rows), field_row, here[1]))
                 body, places = page_body([(("row", number), shown(label), value)
                                           for number, (label, value, *_) in enumerate(rows)])
                 # under the row's last line, a value that wrapped included
-                end = 1 + max(line for line, (row, _) in places.items() if row == ("row", at))
+                end = 1 + max(line for line, (row, _) in places.items() if row == here)
                 body[end:end], said = lines, note_lines(note)
                 first, room = matrix_page(body, {end: ("lines", [])}, "lines", top, said, keys)
                 terminal.frame(title, [*body[first:first + room], *said], keys)

@@ -132,6 +132,37 @@ class ReloadOnWake(Sandbox):
         self.assertIn(menu.CHANGED, drawn[-1][1])           # the page closed, `c` says why
         self.assertEqual(config.load()["money"], {"currency": "EUR"})
 
+    def test_a_field_whose_row_the_read_renames_stays_under_it_and_saves_nothing(self):
+        self.cfg["providers"]["acme"] = {"name": "Acme Old", "mode": "subscription", "price": 20}
+        config.save(self.cfg, self.cfg["defaults"])
+        at = []
+
+        def typed(_lead, _hint, around, **_kw):     # its provider renamed while it is typed in
+            at.append(around("25"))
+            saved(lambda cfg: cfg["providers"]["acme"].update(name="Acme New"))
+            at.append(around("25"))
+            return "25"
+        with patch.object(menu.matrix, "plans", return_value=[("acme", "max")]), \
+                patch.object(menu, "usage_rows", return_value=[]), \
+                patch.object(terminal, "field", side_effect=typed):
+            drawn = self.keyed(key("enter", ("row", "Money")), key("enter", ("row", 2)),
+                               key("back"))
+        self.assertEqual(at[0], at[1])                      # the field on its line still
+        self.assertIn(menu.CHANGED, drawn[-1][1])
+        cfg = config.load()
+        self.assertEqual((cfg["providers"]["acme"]["name"], cfg.get("money")), ("Acme New", None))
+
+    def test_subscriptions_keeps_its_highlight_on_a_login_the_read_moves(self):
+        first, lit = menu.usage_rows(self.cfg)[:2]
+
+        def more(cfg):              # another login listed above the lit one
+            cfg["providers"][first[0]]["accounts"] = [config.DEFAULT_ACCOUNT, "acme-extra"]
+        drawn = self.keyed(key("enter", ("row", "Subscriptions")),
+                           key(None, ("sub", 2), first=lambda: saved(more)),
+                           key("back"), key("back"))
+        rows = menu.usage_rows(config.load())
+        self.assertEqual(menu.subscription(rows[drawn[2][3][1] - 1]), menu.subscription(lit))
+
     def test_a_save_over_a_file_changed_since_the_draw_is_still_refused(self):
         drawn = self.keyed(key("enter", ("row", "Done check")),
                            key("space", ("row", 0), first=lambda: saved(lambda cfg: cfg.update(
