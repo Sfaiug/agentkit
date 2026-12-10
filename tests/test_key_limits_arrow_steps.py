@@ -182,10 +182,14 @@ class ArrowSteps(unittest.TestCase):
                              (["Extra rounds with one or two findings", "left"], "◂ 2 ▸")):
             with self.subTest(name=label[0]):
                 term.keys("j")
-                # its lines whole, each the line it is: tmux may be read part way through a draw
-                folded = "\n".join(["", f"› {label[0]}", *(f"  {part}" for part in label[1:]),
-                                    f"    {value}", ""])
-                term.wait(lambda screen: folded in "\n".join(lines(screen)))
+
+                def folded(screen):     # the lit row's lines: tmux may be read mid-draw
+                    shown = lines(screen)
+                    at = next((number for number, line in enumerate(shown)
+                               if line.startswith(f"› {label[0]}")), len(shown))
+                    return shown[at:at + len(label) + 1] == [
+                        f"› {label[0]}", *(f"  {part}" for part in label[1:]), f"    {value}"]
+                term.wait(folded)
 
 
 if __name__ == "__main__":
