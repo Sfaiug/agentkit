@@ -172,7 +172,7 @@ class Lights(Screens):
 
             def waits():
                 with self.assertRaises(menu.Back):
-                    menu.waited(held.wait, "config · models", lambda: ["  acme"])
+                    self.waited(held.wait, "config · models", lambda: ["  acme"])
             frames, _ = self.frames([], motion.WAIT + motion.BREATH, waits)
             self.assert_light(frames, 1000 + motion.WAIT + motion.BREATH / 2,
                               self.cells(frames[-1][2], "─" * 60), rainbow)

@@ -40,7 +40,6 @@ class NewSeatOpening(Screens):
                 self.now = first[0] + seconds
             return step
         with patch.object(menu, slowed, slowly), patch.object(menu, "born", born), \
-                patch.object(menu, "waited", lambda work, *_a, **_kw: work()), \
                 patch.object(orch, "held_names", set):
             frames, _ = self.frames([None, terminal.Key("char", "n"),
                                      *map(at, (0.14, 0.15, REST))], after=0)

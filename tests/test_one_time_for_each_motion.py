@@ -7,12 +7,13 @@ light going round is, 2.0 s on, where it was (a wait's rule: tests/test_key_c_pa
 The screens as tests/test_moving_lights_are_the_rainbow.py drives them, on a clock of their own.
 """
 
+import time
 import unittest
 from unittest.mock import patch
 
 from test_moving_lights_are_the_rainbow import CATALOG, Screens
 from test_news_motion import Keyboard
-from agentkit import config, menu, motion, terminal
+from agentkit import config, menu, motion, orch, terminal
 
 Key = terminal.Key
 REST = 1.0          # seconds after its first frame every motion here has long ended
@@ -111,6 +112,17 @@ class OneTime(Screens):
         with self.subTest("an effort stepped up on `c`"):
             seen = self.stepped()
             self.assert_takes(seen, self.cells(seen(REST)[0], "Opus 5.5"), 0.09, 0.1, clock=True)
+
+    def test_a_slow_save_or_switch_draws_no_wait_over_the_fake_clock(self):
+        # a loaded host can delay a save past motion.WAIT or a switch past motion.FRAME: neither
+        # may draw a wall-clock wait screen over the fake clock's frames
+        real_change, real_switch = config.change_session, orch.switch_orchestrator
+        with patch.object(config, "change_session",
+                          lambda *a, **kw: (time.sleep(motion.WAIT * 2), real_change(*a, **kw))[1]), \
+                patch.object(orch, "switch_orchestrator",
+                             lambda *a, **kw: (time.sleep(motion.FRAME * 2),
+                                               real_switch(*a, **kw))[1]):
+            self.test_a_cell_filling_takes_100_ms()
 
     def test_a_light_passing_once_takes_450_ms(self):
         with self.subTest("across a seat that turned `done`"):
