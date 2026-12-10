@@ -21,7 +21,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from . import (box, config, gitcall, hand_in, history, host, login_refusals, orch,
                record as run_record, terminal, update, worker)
@@ -1035,7 +1035,7 @@ def dated_reset(said):
         hour = hour % 12 + (12 if half.lower() == "p" else 0)
         try:
             tz = ZoneInfo(zone.strip())
-        except (ZoneInfoNotFoundError, ValueError, OSError):
+        except Exception:  # missing, invalid or corrupt tzdata raises struct.error, AssertionError, etc.
             continue
         return (MONTHS.index(head) + 1, day, hour, minute, tz)
     return None

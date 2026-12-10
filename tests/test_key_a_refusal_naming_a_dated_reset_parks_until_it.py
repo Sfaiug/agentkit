@@ -19,7 +19,7 @@ from pathlib import Path
 import sys
 import time
 import unittest
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
@@ -33,7 +33,7 @@ DRY_FOR = 3600     # usage.DRY_FOR
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 try:
     BERLIN = ZoneInfo("Europe/Berlin")
-except (ZoneInfoNotFoundError, ValueError, OSError):
+except Exception:  # missing or corrupt tzdata can raise ZoneInfoNotFoundError, struct.error, etc.
     BERLIN = None
 
 
