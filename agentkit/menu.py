@@ -3899,7 +3899,8 @@ def your_runs_screen(cfg, session, selected, held):
     (`opened`), read as `config · limits` reads history
     (matrix.counted) and asking no board.
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
-    pointer onto one, the pointer off them putting it out; the page follows it no
+    pointer onto a row's mark, the pointer off every mark (on a model's name, numbers, folded
+    line or off the rows) putting it out; the page follows it no
     further than it must (matrix_page), but to the team line on the first row and the note on
     the last, at any size; where the first row and the team line, or the last row and the note,
     pass the page, ↑ on the first turns up to the first line and ↓ on the last on to the note's
@@ -3910,7 +3911,7 @@ def your_runs_screen(cfg, session, selected, held):
     team so marked, the history read once, its first line naming them `Marked together` while
     they are not those it opened with, and the highlight stays on its row, kept though no task
     or use holds it, as the team now's rows are.  Nothing is written: Esc forgets the page's
-    marks.  Enter, and a click on a row anywhere but its mark (terminal.HOVER), do nothing;
+    marks.  Enter, and a click off a row's mark, do nothing;
     Esc goes back.
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
@@ -3996,7 +3997,7 @@ def _your_runs(cfg, session, selected, held):
         act, step = key.char if key.name == "char" else key.name, 0
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
             here, past = spot.what, 0
-            if act == "click":      # on its mark: read_key drops one on the rest (own.lines)
+            if act == "click":      # on its mark (own.lines): the rest is blank space
                 act = "space"
         elif act == "click":
             act = {"esc": "back", "␣": "space"}.get(spot.cell, spot.cell or "")
@@ -4019,7 +4020,10 @@ def _your_runs(cfg, session, selected, held):
         role, row = here[0], mine[here[0]][here[1]]
         after = own.flip(marked, role, row)
         if after != marked:
-            blink(held_cells(places, here))
+            screen, width = terminal.on_screen(), terminal.width()
+            blink([(at, 1, terminal.layout_width(width)) for at, (what, *_) in spots.items()
+                   if what == here and at <= min(terminal.height(), len(screen))
+                   and terminal.cells(screen[at - 1]) <= width])
             marked = after
             mine = team()
 
@@ -4531,7 +4535,7 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
     if lo > hi:                                   # taller than the page: Space acts on `keyed`
         held = [number for number in drawn
-                if any(cell[2] == keyed for cell in places[number][1])] or drawn
+                if keyed is not None and any(cell[2] == keyed for cell in places[number][1])] or drawn
         lo, hi = held[0] - room + 1, held[-1]
     return max(0, min(max(top, lo), hi, len(body) - room)), room
 

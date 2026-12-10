@@ -36,9 +36,6 @@ from . import config, menu, terminal, usage
 from .ledger import HOURS, ROLES, own_work, recorded, total
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
-# a row's mark's cell (`lines`), which a click on `config · your runs` flips: a tuple, so the
-# pointer lights the row it is on, never a mark a flip moved another row under it (terminal.lit)
-MARK = ("mark",)
 WORDS = {"orchestrator": "ORCHESTRATOR", "executor": "BUILDER", "reviewer": "REVIEWER"}
 DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "reviewing"}
 # The roles whose marks constrain what is counted: builders under marked reviewers, reviewers
@@ -52,17 +49,38 @@ def share(part, whole, least=1):
                            else "-")
 
 
+Z = NormalDist().inv_cdf(0.975)
+BAR = 11        # cells of a row's likely-range bar: 0 to 100% in 10% steps, 50% on the middle cell
+
+
+def interval(some, total):
+    """`(rate, low, high)` of `some` among `total`, each 0 to 1: the Wilson score interval at
+    95%."""
+    mid, half = some + Z * Z / 2, Z * math.sqrt(some * (total - some) / total + Z * Z / 4)
+    return (some / total, max(0.0, (mid - half) / (total + Z * Z)),
+            min(1.0, (mid + half) / (total + Z * Z)))
+
+
 def likely(part, whole):
     """`50% 35–65`: a row's `part` of its `whole` (`share`), then the range its true rate likely
-    lies in, in whole percents: the Wilson score interval at 95%."""
-    z = NormalDist().inv_cdf(0.975)
-
+    lies in, in whole percents (`interval`)."""
     def text(row, paid):
-        some, total = row[part], row[whole]
-        mid, half = some + z * z / 2, z * math.sqrt(some * (total - some) / total + z * z / 4)
-        low, high = (round(100 * (mid + side * half) / (total + z * z)) for side in (-1, 1))
-        return f"{share(part, whole)(row, paid)} {low}{'–' if terminal.utf8() else '-'}{high}"
+        _, low, high = interval(row[part], row[whole])
+        dash = "–" if terminal.utf8() else "-"
+        return f"{share(part, whole)(row, paid)} {round(100 * low)}{dash}{round(100 * high)}"
     return text
+
+
+def range_bar(row):
+    """`row`'s likely range (`interval`) as a `BAR`-cell bar from 0 to 100%: a dot at the rate,
+    the cells of the range bright (`text`), the rest dim (`border`), as a meter's bar is drawn
+    (menu.usage_lines)."""
+    rate, low, high = interval(row["live"], row["tasks"])
+    lo, at, hi = (round(part * (BAR - 1)) for part in (low, rate, high))
+    full, dot, empty = "━•─" if terminal.utf8() else "=o-"
+    return (terminal.styled(empty * lo, "border")
+            + full * (at - lo) + dot + full * (hi - at)
+            + terminal.styled(empty * (BAR - 1 - hi), "border"))
 
 
 def per_task(part):
@@ -302,7 +320,8 @@ def table(heading, heads, rows, room, widths, folded):
     word, (name, *sized) = terminal.styled(heading, "bold"), widths
 
     def columns(texts):
-        return "  ".join(terminal.pad(text, column, right=True)
+        # keep ANSI styles inside cells such as `range_bar`; `widths` already fits every cell
+        return "  ".join(" " * max(0, column - terminal.cells(text)) + text
                          for text, column in zip(texts, sized)).rstrip()
     if folded:
         return [word, *([*hung(label, room), *told(zip(heads, texts), room)]
@@ -323,13 +342,15 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     saying what the short headings count (for the visible marks where `together` or `marked`) and
     any drawn plan without a price (`note`).  The name
     and LEAD's columns are sized once for the
-    three tables, to stand under each other, each other column for its own; where a table passes
+    three tables, to stand under each other, with a `BAR`-cell range bar (`range_bar`) after
+    `went live` where any row has a range and every table fits with it (dropped first when the
+    width is short), each other column for its own; where a table passes
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
     after its column's name, wrapped between two of them.  The lines, and each row's as
     menu.matrix_page reads them, {line: ((role, its number in `own[role]`), cells)}, its first
-    line's cells its mark (MARK) and the row after it (terminal.HOVER), every other line's the
-    row (terminal.HOVER), so the pointer highlights any row while only a click on its mark acts;
-    row `at` is highlighted, every line of it (`highlighted`)."""
+    line's one cell its mark (`(1, 1, None)`) and every other line none, so only the mark is a
+    spot (terminal.under) and the pointer or a click on the name, numbers or any folded line is as
+    blank space; row `at` is highlighted, every line of it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
     lead = "Marked together" if together else "Your team now"
     said = [f"{team['live']} of {tasks} tasks went live", *(
@@ -348,16 +369,31 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     widths = {role: sizes(WORDS[role], COLUMNS[role], rows) for role, rows in tables.items()}
     lead = [max(column) for column in zip(*widths.values())][:1 + len(LEAD)]
     widths = {role: [*lead, *sized[len(lead):]] for role, sized in widths.items()}
-    folded = any(sum(sized) + 2 * (len(sized) - 1) > room for sized in widths.values())
+    # where a table has a row with a likely range, give it a bar cell after `went live` if every
+    # table still fits (a table with no range reserves none); drop all bars first when width is short
+    ranged = {role: any(row["tasks"] >= FEW for row in own[role]) for role in ROLES}
+    barred = (any(ranged.values())
+              and all(sum(widths[role]) + 2 * (len(widths[role]) - 1)
+                      + (BAR + 2) * ranged[role] <= room for role in ROLES))
+    folded = not barred and any(sum(sized) + 2 * (len(sized) - 1) > room
+                                for sized in widths.values())
     for role, rows in tables.items():
-        head, *drawn = table(WORDS[role], COLUMNS[role], rows, room, widths[role], folded)
+        heads, sized = tuple(COLUMNS[role]), widths[role]
+        if barred and ranged[role]:
+            cut = len(LEAD)
+            heads = (*heads[:cut], "", *heads[cut:])
+            sized = (*sized[:1 + cut], BAR, *sized[1 + cut:])
+            rows = [(label, (*texts[:cut],
+                             range_bar(row) if row["tasks"] >= FEW else "",
+                             *texts[cut:]))
+                    for (label, texts), row in zip(rows, own[role])]
+        head, *drawn = table(WORDS[role], heads, rows, room, sized, folded)
         shown += ["", head]
         for number, (first, *rest) in enumerate(drawn):
             kind = "accent" if own[role][number]["in_use"] else "dim"
             row = [terminal.styled(first[0], kind) + first[1:], *rest]
-            places.update((len(shown) + line, ((role, number), [
-                *[(1, 1, MARK)] * (line == 0), (1 + (line == 0), room, terminal.HOVER)]))
-                for line in range(len(row)))
+            places.update((len(shown) + line, ((role, number), [(1, 1, None)] if line == 0 else []))
+                          for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
     shown += ["", *(terminal.styled(line, "muted")
                     for line in menu.packed(note(own, cfg, paid, together or marked),

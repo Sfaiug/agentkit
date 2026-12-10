@@ -139,7 +139,7 @@ class APressThatChangesNothingBlinksNothing(Screens):
             self.assertEqual(blinked.call_args_list, [])
             builder = row_of(runs(DOWN, b" ", ESC), "■ Opus 5.5")
         # Opus's builder row, unmarked: all of it as drawn
-        blinked.assert_called_once_with([(builder, 1, 1), (builder, 2, 100)])
+        blinked.assert_called_once_with([(builder, 1, 100)])
 
     def test_picking_the_model_already_picked_blinks_nothing(self):
         with patch.object(menu, "blink") as blinked, no_frame_passes():

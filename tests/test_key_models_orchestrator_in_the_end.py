@@ -50,9 +50,9 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
             home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(orchestrators(wide), [
-            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks  went live{' ' * 15}in the end  answers in  left out   work   wait"
             "  usage",
-            f"● {NOVA} high     30  67% 49–81         80%           -         -  2.2 h  1.9 h      -"])
+            f"● {NOVA} high     30  67% 49–81  ─────━━•━──         80%           -         -  2.2 h  1.9 h      -"])
         self.assertIn("  in the end 80%  answers in -", folded)
         self.assertEqual(as_json.code, 0, as_json.err)
         self.assertEqual([(row["model"], row["outcomes"], row["outcomes_live"])
@@ -62,7 +62,7 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
     def test_five_outcomes_show_a_dash(self):
         with with_lines(20, 20, lambda n: f"Line {n}" if n < 5 else None) as home:
             self.assertEqual(orchestrators(shown(home))[1],
-                             f"● {NOVA} high     20  100% 84–100           -           -         -"
+                             f"● {NOVA} high     20  100% 84–100  ────────━━•           -           -         -"
                              "  1.5 h  1.2 h      -")
 
     def test_plans_outside_the_marked_builders_and_reviewers_do_not_count(self):
@@ -84,7 +84,7 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
         self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
                          (20, 0, 0, 0))
         self.assertEqual(orchestrators(wide)[1],
-                         f"● {NOVA} high     20      0% 0–16           -           -         -")
+                         f"● {NOVA} high     20      0% 0–16  •━━────────           -           -         -")
 
     def test_a_marked_team_s_plan_finished_by_an_unmarked_builder_still_counts_live(self):
         # each plan's earliest task ran with the marked builder and reviewer (failed first),

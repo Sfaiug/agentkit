@@ -97,7 +97,8 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "task's own checks and waiting",
                "work, wait and usage: per task that went",
                "live, usage also as a share of one", "login's week on its plan"]
-# The widest page ak draws, on which the three tables fit as columns (and on 100 cells too)
+# The widest page ak draws, on which the three tables fit as columns with each row's range bar;
+# `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120
 OWN = [" ".join(TEAM), "",
        f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait  usage",
@@ -112,6 +113,19 @@ OWN = [" ".join(TEAM), "",
        f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2            0%  2.9 h  2.4 h      -",
        f"□ echo medium{' ' * 15}30    0% 0–11     4.0            0%",
        "", *NOTE]
+OWN_WIDE = [" ".join(TEAM), "",
+            f"ORCHESTRATOR{' ' * 13}tasks  went live{' ' * 15}in the end  answers in  left out   work   wait  usage",
+            f"● {NOVA} high     24  75% 55–88  ──────━━•━─           -           -         -  2.0 h  1.7 h      -",
+            f"○ {NOVA}          20  25% 11–47  ─━•━━━─────           -           -         -  6.0 h  5.0 h      -",
+            "",
+            f"BUILDER{' ' * 18}tasks  went live{' ' * 15}passed 1st review  reviews   work   wait  usage",
+            f"■ Bolt 3 max{' ' * 16}44  52% 38–66  ────━•━━───                36%      2.1  2.9 h  2.4 h      -",
+            f"□ gale high{' ' * 17}19",
+            "",
+            f"REVIEWER{' ' * 17}tasks  went live{' ' * 15}issues  false alarms   work   wait  usage",
+            f"■ Crux 2[ medium{' ' * 12}44  52% 38–66  ────━•━━───     2.2            0%  2.9 h  2.4 h      -",
+            f"□ echo medium{' ' * 15}30    0% 0–11  •━─────────     4.0            0%",
+            "", *NOTE]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
@@ -230,7 +244,7 @@ class ModelsOwnTables(unittest.TestCase):
 
     def test_on_a_wide_page_each_role_s_rows_stand_under_their_headings(self):
         shown = self.own(WIDE)
-        self.assertEqual(shown, OWN)
+        self.assertEqual(shown, OWN_WIDE)
         self.assertEqual(self.own(100), [*OWN[:-len(NOTE)], *NOTE_100])
         # each table's own columns after the name, tasks and went live, which stand under each
         # other in all three
@@ -294,12 +308,12 @@ class ModelsOwnTables(unittest.TestCase):
         with home_of([("now", 20, 20, {}), ("echo", 20, 20, {"reviewer": "echo"})], reviewed,
                      findings) as home:
             shown = self.own(WIDE, home)
-        # `went live` heads its wider cells
-        head = f"REVIEWER{' ' * 17}tasks    went live  issues  false alarms   work   wait  usage"
+        # `went live` heads its wider cells, with each row's range bar beside it
+        head = f"REVIEWER{' ' * 17}tasks    went live{' ' * 15}issues  false alarms   work   wait  usage"
         self.assertEqual(shown[shown.index(head):], [
             head,
-            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100     2.0            5%  1.5 h  1.2 h      -",
-            f"□ echo medium{' ' * 15}20  100% 84–100     0.0             -  1.5 h  1.2 h      -",
+            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0            5%  1.5 h  1.2 h      -",
+            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0             -  1.5 h  1.2 h      -",
             "", *NOTE])
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):

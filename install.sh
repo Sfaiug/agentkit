@@ -427,6 +427,8 @@ fi
 # present, under the name every screen gives it (config.NAMES, which
 # tests/test_install_question.py holds these to), and is answered by that
 # name in any case or by its program's: grokbuild's binary is grok and antigravity's is agy.
+# One answer may name several, parted by commas: a person may have more than one subscription,
+# and a rerun asks nothing once one program is in.
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   offered="" names="" installed=""
   # a subscription, the program that runs its models, and that program's adapter
@@ -443,7 +445,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     # an empty answer keeps the choice as it is, here emptied.  The newline ends the prompt's
     # line, which EOF leaves open; both go to stdout, the terminal TTY vouches for, since a
     # stderr that has gone away would end the install with SIGPIPE.
-    read -r -p "Which subscription do you have ($names, or all)? [all] " answer ||
+    read -r -p "Which subscriptions do you have ($names, or all)? [all] " answer ||
       { echo; note "no answer; installing nothing -- run $INSTALL_RERUN again to choose" 2>&1
         answer="" chosen=""; }
     # `read` trims the answer, and case folds as ASCII: a Turkish locale folds I to no i.  A
@@ -453,13 +455,23 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     program=$(printf '%s' "$answer" | LC_ALL=C tr -d '[:space:]')
     case "$program" in
       ""|all) ;;
-      *) chosen=""
-         for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
-           IFS=: read -r name bin _ <<<"$each"
-           if [ "$answer" = "$name" ] || [ "$program" = "$bin" ]; then chosen=$each; fi
+      *) wanted="" bad="" chosen=""
+         IFS=, read -ra parts <<<"$answer"
+         # Each part is read as a whole answer is: trimmed, then matched.  Only an empty answer
+         # takes [all]; a blank part names nothing, and read adds none after a closing comma.
+         for part in "${parts[@]}"; do
+           read -r part <<<"$part"; one=$(printf '%s' "$part" | LC_ALL=C tr -d '[:space:]') found=""
+           for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
+             IFS=: read -r name bin _ <<<"$each"
+             if [ "$part" = "$name" ] || [ "$one" = "$bin" ] || [ "$one" = all ]; then wanted="$wanted $each" found=1; fi
+           done
+           [ -n "$found" ] || bad=${bad:-"'$part'"}
          done
-         [ -n "$chosen" ] ||
-           note "'$answer' is not one of: $names, or all; installing nothing -- run $INSTALL_RERUN again to choose" ;;
+         for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
+           case "$wanted " in *" $each "*) chosen="$chosen${chosen:+ }$each" ;; esac    # once, in order
+         done
+         [ -z "$bad" ] || { chosen=""
+           note "$bad is not one of: $names, or all; installing nothing -- run $INSTALL_RERUN again to choose"; } ;;
     esac
   fi
   for each in $chosen; do
@@ -1604,7 +1616,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     if ! "$REPO/adapters/$h.sh" login </dev/null >/dev/null 2>&1; then
       # </dev/null on purpose: the adapter only reports when there is no terminal to log in from
       case $h in claude|antigravity) how="(open the URL, paste the code)";; opencode) how="(sign in or paste the provider key)";; *) how="(device code)";; esac
-      add_pending "$bin login -- run \`$REPO/adapters/$h.sh login\` in a terminal $how"
+      add_pending "$bin login -- run \`$(shell_quote "$REPO/adapters/$h.sh" login)\` in a terminal $how"
     fi
   done
   [ -n "$found" ] ||

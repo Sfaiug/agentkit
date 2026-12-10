@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_seat_account as base
 from agentkit import config, orch, usage, watch
 from agentkit.guard import commands
+from test_a_move_held_at_its_last_look_leaves_the_seats_record_as_found import EMPTY
 
 NAME, CONVERSATION = base.NAME, base.CONVERSATION
 HOUR = 3600
@@ -133,6 +134,38 @@ class MovesBeforeEmpty(unittest.TestCase):
                                         for args in self.calls))
                     self.assertFalse([line for line in self.logs if "reopen failed" in line])
                     self.assertEqual(watch.seat_closed_by_owner(NAME), change is closed)
+
+    def test_a_seat_closed_before_the_freeze_stays_closed(self):
+        # gone between the tick's choice to move and the move's lookup: nothing to replace
+        def low():
+            self.meters(97, 10)
+
+        def signed_out():
+            self.cfg["providers"]["anthropic"]["accounts"] = ["second"]
+
+        def refused():
+            self.pane = EMPTY
+        resume_on = watch._resume_on
+
+        def closed(*args, **kwargs):
+            orch.sessions.return_value = orch.listing.return_value = []
+            return resume_on(*args, **kwargs)
+        for way in (low, signed_out, refused):
+            with self.subTest(way.__name__):
+                base.SeatAccount.setUp(self)
+                way()
+                facts = config.hook_facts_path(NAME)
+                # a launch killed past moving its facts aside: no turn of the seat's now
+                stale = facts.with_name(f"{facts.name}.last")
+                stale.write_text(json.dumps({"event": "UserPromptSubmit", "at": self.now - 30,
+                                             "text": "Finish the endpoint"}))
+                with patch.object(watch, "_resume_on", side_effect=closed) as moved, \
+                        patch.object(orch, "start") as start:
+                    self.tick()
+                self.assertTrue(moved.called)
+                self.assertEqual((self.account(), start.called), ("default", False))
+                self.assertFalse(facts.exists())
+                self.assertFalse([line for line in self.logs if "reopen failed" in line])
 
     def test_a_turn_begun_as_the_move_is_readied_keeps_it(self):
         self.meters(97, 10)

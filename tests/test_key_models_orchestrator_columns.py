@@ -69,11 +69,11 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         self.assertEqual(as_json.code, 0, as_json.err)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         self.assertEqual(wide[at:at + 4], [
-            f"ORCHESTRATOR{' ' * 13}tasks    went live  in the end  answers in  left out   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks    went live{' ' * 15}in the end  answers in  left out   work   wait"
             "  usage",
-            f"● {NOVA} high     20  100% 84–100           -        69 s       3.3  1.5 h  1.2 h      -",
-            f"○ alto high{' ' * 17}20  100% 84–100           -       1.5 h       0.4  1.5 h  1.2 h      -",
-            f"○ sage high{' ' * 17}20  100% 84–100           -     4.2 min       0.0  1.5 h  1.2 h      -"])
+            f"● {NOVA} high     20  100% 84–100  ────────━━•           -        69 s       3.3  1.5 h  1.2 h      -",
+            f"○ alto high{' ' * 17}20  100% 84–100  ────────━━•           -       1.5 h       0.4  1.5 h  1.2 h      -",
+            f"○ sage high{' ' * 17}20  100% 84–100  ────────━━•           -     4.2 min       0.0  1.5 h  1.2 h      -"])
         # narrow terminal folds the two columns as the others do
         self.assertIn("  tasks 20  went live 100% 84–100", folded)
         self.assertIn("  in the end -  answers in 69 s", folded)
@@ -97,9 +97,9 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             wide = shown(home)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         self.assertEqual(wide[at:at + 3], [
-            f"ORCHESTRATOR{' ' * 13}tasks    went live  in the end  answers in  left out   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks    went live{' ' * 15}in the end  answers in  left out   work   wait"
             "  usage",
-            f"● {NOVA} high     20  100% 84–100           -           -         -  1.5 h  1.2 h      -",
+            f"● {NOVA} high     20  100% 84–100  ────────━━•           -           -         -  1.5 h  1.2 h      -",
             f"○ sage high{' ' * 17}19"])
 
     def test_the_note_explains_answers_in_and_left_out(self):

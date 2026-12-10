@@ -236,7 +236,7 @@ class InstallCtrlCSkipsGithubSignIn(InstallPty):
             os.write(master, vintr)
 
         rc, out = self._run_pty([
-            ("Which subscription do you have", b"\x04"),
+            ("Which subscriptions do you have", b"\x04"),
             (GH_PROMPT, interrupt_gh),
             ("Discord webhook URL for notifications", b"\n"),
             ("Discord user id to @mention", b"\n"),
@@ -251,7 +251,7 @@ class InstallCtrlCSkipsGithubSignIn(InstallPty):
 
     def test_ctrl_c_before_github_sign_in_ends_the_installer(self):
         rc, out = self._run_pty([
-            ("Which subscription do you have", "INTR"),
+            ("Which subscriptions do you have", "INTR"),
         ])
         self.assertEqual(rc, 128 + signal.SIGINT, out)
         self.assertEqual(
@@ -268,7 +268,7 @@ class InstallCtrlCSkipsGithubSignIn(InstallPty):
             os.write(master, vintr)
 
         rc, out = self._run_pty([
-            ("Which subscription do you have", b"\x04"),
+            ("Which subscriptions do you have", b"\x04"),
             (GH_PROMPT, interrupt_gh),
             ("Discord webhook URL for notifications", "INTR"),
         ])
