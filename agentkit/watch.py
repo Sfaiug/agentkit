@@ -5961,7 +5961,10 @@ def tell_owed(name, log, cfg=None):
     line, read, typed = owed["line"], [owed], owed.get("typed")
 
     def kept(mark):
-        was, read[0] = read[0], {**owed, "typed": mark, "typed_at": clock("AK_OWED_CLOCK")}
+        # a typing starts the line again, an earlier one's Enter and yes gone with it: a mark
+        # can come back, a pane's process unread for a pass, and would take them as its own
+        rest = {key: value for key, value in owed.items() if key not in ("entered", "answered")}
+        was, read[0] = read[0], {**rest, "typed": mark, "typed_at": clock("AK_OWED_CLOCK")}
         owe_line(name, was, read[0])
 
     def keep(field):
