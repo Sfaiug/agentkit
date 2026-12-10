@@ -133,16 +133,22 @@ class ReloadOnWake(Sandbox):
         self.assertEqual(config.load()["money"], {"currency": "EUR"})
 
     def test_a_field_whose_row_the_read_renames_stays_under_it_and_saves_nothing(self):
-        self.cfg["providers"]["acme"] = {"name": "Acme Old", "mode": "subscription", "price": 20}
+        self.cfg["providers"].update(
+            acme={"name": "Acme Old", "mode": "subscription", "price": 20},
+            beta={"name": "Beta Old", "mode": "subscription", "price": 30})
         config.save(self.cfg, self.cfg["defaults"])
         at = []
 
-        def typed(_lead, _hint, around, **_kw):     # its provider renamed while it is typed in
+        def swap(cfg):              # its provider renamed, its old name now the next one's
+            cfg["providers"]["acme"]["name"], cfg["providers"]["beta"]["name"] = "Acme New", \
+                "Acme Old"
+
+        def typed(_lead, _hint, around, **_kw):     # while it is typed in
             at.append(around("25"))
-            saved(lambda cfg: cfg["providers"]["acme"].update(name="Acme New"))
+            saved(swap)
             at.append(around("25"))
             return "25"
-        with patch.object(menu.matrix, "plans", return_value=[("acme", "max")]), \
+        with patch.object(menu.matrix, "plans", return_value=[("acme", "max"), ("beta", "max")]), \
                 patch.object(menu, "usage_rows", return_value=[]), \
                 patch.object(terminal, "field", side_effect=typed):
             drawn = self.keyed(key("enter", ("row", "Money")), key("enter", ("row", 2)),

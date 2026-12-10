@@ -6559,9 +6559,11 @@ def plan_rows(cfg, counts, write):
                 else f"{usage.amount(code, price)} a month")
         parts = [said, *(["your price"] if yours is not None else []),
                  *([f"{count} logins"] if count > 1 else ["no login now"] if not count else [])]
-        rows.append((company_name(cfg, provider)
-                     + ("" if on is None else f" · {plan_name(cfg, provider, on)}"),
-                     " · ".join(parts), None if on is None else take(provider, on)))
+        named = company_name(cfg, provider) + ("" if on is None
+                                               else f" · {plan_name(cfg, provider, on)}")
+        # the row is its provider's and plan's, whatever config.toml read again names them (who)
+        rows.append(((named, (provider, on)), " · ".join(parts),
+                     None if on is None else take(provider, on)))
     if rows:
         rows.append(("In all", f"{usage.amount(code, total)} a month" + (
             f" · {missed} login{'s' if missed > 1 else ''} not counted" if missed else ""), None))
