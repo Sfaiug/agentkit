@@ -75,7 +75,7 @@ _pkg_has() { { ! _pkg_ext_sudo && declare -F "$1" >/dev/null 2>&1; } || _pkg_on_
 _pkg_valid_name() { local LC_ALL=C re='^[A-Za-z0-9]([A-Za-z0-9.+_-]*[A-Za-z0-9])?$'; [[ "$1" =~ $re ]]; }
 
 pkg_install() (
-  set +h; shopt -u nocasematch
+  shopt -s checkhash; shopt -u nocasematch
   [ "$#" -gt 0 ] || return 0
   local mgr logical mapped pkg nl=$'\n' seen=$'\n'; local -a parts pkgs=() _pkg_sudo_cmd=()
   mgr=$(pkg_manager) || return 1
@@ -101,14 +101,14 @@ pkg_install() (
 )
 
 pkg_start_cron() (
-  set +h; local -a _pkg_sudo_cmd=(); local svc; _pkg_sudo
+  shopt -s checkhash; local -a _pkg_sudo_cmd=(); local svc; _pkg_sudo
   if _pkg_has systemctl; then for svc in cron crond; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl start "$svc"; then return 0; fi; done
   elif _pkg_has service; then for svc in cron crond; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} service "$svc" start; then return 0; fi; done
   fi; return 1
 )
 
 pkg_reload_ssh() (
-  set +h; local -a _pkg_sudo_cmd=() probe=(systemctl); local svc rc=0; _pkg_sudo
+  shopt -s checkhash; local -a _pkg_sudo_cmd=() probe=(systemctl); local svc rc=0; _pkg_sudo
   _pkg_has systemctl || return 1; if _pkg_ext_sudo; then probe=(command systemctl); fi
   for svc in ssh sshd; do if "${probe[@]}" is-active -q "$svc" 2>/dev/null; then ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl reload "$svc" || rc=$?; return "$rc"; fi; done
   for svc in ssh sshd; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl start "$svc"; then return 0; fi; done; return 1

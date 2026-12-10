@@ -1,6 +1,6 @@
 """Linux package install and cron/ssh service helpers via tools/pkg.sh."""
 
-import subprocess, tempfile, unittest
+import os, subprocess, tempfile, unittest
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parents[1] / "tools/pkg.sh"
@@ -68,6 +68,8 @@ class PkgInstallAndServices(unittest.TestCase):
         ):
             early, _ = self.make_bin({cached: "#!/bin/sh\nexit 99\n"}); late, log = self.make_bin(late_bins)
             self.check(self.src(f"{early}:{late}", 'hash "$1"; /bin/rm "$2"; ' + call, "acme", cached, str(early / cached), env={"LOG": str(log), "AK_PKG_NO_UPDATE": "1", "AK_PKG_SUDO": sudo}), log, 0, want, cached)
+            fifo = early / "acme-fifo"; os.mkfifo(fifo, 0o755); fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK); self.addCleanup(os.close, fd); os.write(fd, b"\0" * 64); log.unlink()
+            self.check(self.src(f"{early}:{late}", 'hash "$1"; /bin/mv "$2" "$3"; ' + call, "acme", cached, str(fifo), str(early / cached), env={"LOG": str(log), "AK_PKG_NO_UPDATE": "1", "AK_PKG_SUDO": sudo}), log, 0, want, f"fifo:{cached}")
 
     def test_start_cron_and_reload_ssh(self):
         sc_c = f'#!/bin/sh\nprintf "sc" >> "$LOG"; {ARGV}[ "$1" = start ] && [ "$2" = "$OK" ]\n'
