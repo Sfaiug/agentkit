@@ -92,11 +92,15 @@ class RoleRefusalSaysWhy(Sandbox):
         cfg["models"][""] = {"harness": "anvil", "provider": "acme", "model": "acme-empty-1", "label": "Empty One", "effort": "high"}
         self.assertEqual(orch.role_refusal(cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": [""]}, {}),
                          "Empty One cannot review: its config.toml key is empty")
-        calls = iter(["loads branch rules", None, None])
-        with patch.object(staffing, "barred_reviewer", side_effect=lambda *a: next(calls, None)):
-            note = orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta"]}, {})
-        self.assertEqual(note, "marked models cannot run here")
-        self.assertNotIn("beta", note)
+        born = {"typed": "", "taken": set(), "cfg": self.cfg,
+                "selected": {"workers": ["alpha"], "reviewers": ["beta"]}, "providers": {}}
+        for after in (lambda *a: None, lambda *a: (_ for _ in ()).throw(config.Error("bad"))):
+            yes = lambda *a: "loads branch rules"
+            calls = iter([yes, yes, after])
+            with patch.object(staffing, "barred_reviewer", side_effect=lambda *a: next(calls, after)(*a)):
+                note = menu.born_refusal(born)
+            self.assertEqual(note, "marked models cannot run here")
+            self.assertNotIn("beta", note)
 
     def test_phone_40x12_c_and_n_fit_with_branch_rules_visible(self):
         for extra in (0, 6, 13):

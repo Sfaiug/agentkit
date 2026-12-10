@@ -11,6 +11,7 @@ model in the list; on the one main orchestrator it changes nothing.  Black-box, 
 
 import sys
 from pathlib import Path
+import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -49,6 +50,7 @@ class ContinueWith(unittest.TestCase):
             manifest = fakes["codex"].manifest
             manifest.write_text(manifest.read_text().replace(
                 "[instructions]\n", '[instructions]\nworkspace = ["AGENTS.md"]\n', 1))
+            self.barred_name = tomllib.loads(manifest.read_text())["name"]
         akconfig.write(self.home, MODELS, workers=workers, reviewers=reviewers)
         self.term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
@@ -90,7 +92,7 @@ class ContinueWith(unittest.TestCase):
         self.assertEqual(self.defaults()["workers"], ["fable"])
         given = (self.home.path / ".agentkit/config.toml").read_bytes()
         self.term.keys("Right", "Right", "w")       # its reviews mark: refused as Space is
-        screen = self.term.wait("6 Astra cannot review: Codex loads branch rules")
+        screen = self.term.wait(f"6 Astra cannot review: {self.barred_name} loads branch rules")
         self.assertIn("[■]", row(screen, "Opus 5.5"))
         self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
 

@@ -119,8 +119,8 @@ class Keys(unittest.TestCase):
             shown = Menu(self, {"alpha": "working"})
         shown.frame()
         shown.send(b"nfix-api")
-        shown.frame(lambda lines: any("Claude Code is not logged in" in line
-                                      for line in lines), keys="esc back")
+        shown.frame(lambda lines: any("no marked models can build or review:" in line
+                                      and "is not logged in" in line for line in lines), keys="esc back")
         mark = shown.mark()
         shown.send(ENTER + ESC)
         shown.frame(after=mark)

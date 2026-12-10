@@ -4658,25 +4658,28 @@ class RoleRefusal(str):
 def role_note(cfg, stuck, providers):
     """Concise display-name refusal for `stuck` `[(model, "build"|"review")]`, or ""."""
     active, barred, reasons = [], [], []
-    for name, role in stuck:
-        entry = config.model(cfg, name)
-        harness = entry["harness"]
-        display = terminal.plain(config.harness_name(harness)) or terminal.plain(harness)
-        if role == "review" and staffing.barred_reviewer(cfg, name):
-            if display not in barred:
-                barred.append(display)
-            reason = ("barred",)
-        elif role == "review" and not staffing.known(cfg, name):
-            reason = ("text", "its config.toml key is empty")
-        elif (unready := usage.unready(cfg, name, providers)):
-            clean = terminal.plain(unready)
-            reason = (("harness", display, clean[len(harness):])
-                      if clean.startswith(f"{harness} ") else ("text", clean))
-        else:
-            continue
-        active.append((name, role))
-        if reason not in reasons:
-            reasons.append(reason)
+    try:
+        for name, role in stuck:
+            entry = config.model(cfg, name)
+            harness = entry["harness"]
+            display = terminal.plain(config.harness_name(harness)) or terminal.plain(harness)
+            if role == "review" and staffing.barred_reviewer(cfg, name):
+                if display not in barred:
+                    barred.append(display)
+                reason = ("barred",)
+            elif role == "review" and not staffing.known(cfg, name):
+                reason = ("text", "its config.toml key is empty")
+            elif (unready := usage.unready(cfg, name, providers)):
+                clean = terminal.plain(unready)
+                reason = (("harness", display, clean[len(harness):])
+                          if clean.startswith(f"{harness} ") else ("text", clean))
+            else:
+                continue
+            active.append((name, role))
+            if reason not in reasons:
+                reasons.append(reason)
+    except config.Error:
+        return ""
     if not reasons:
         return ""
     models = list(dict.fromkeys(name for name, _ in active))
@@ -4715,13 +4718,16 @@ def role_refusal(cfg, selected, providers):
     if not reviewers or not staffing.pair_refusal(cfg, providers, builders or reviewers,
                                                   reviewers=reviewers):
         return ""
-    stuck = []
-    if builders and all(usage.unready(cfg, name, providers) for name in builders):
-        stuck += [(name, "build") for name in builders]
-    if all(usage.unready(cfg, name, providers) or staffing.barred_reviewer(cfg, name)
-           or not staffing.known(cfg, name) for name in reviewers):
-        stuck += [(name, "review") for name in reviewers]
-    return role_note(cfg, stuck, providers) or "marked models cannot run here"
+    try:
+        stuck = []
+        if builders and all(usage.unready(cfg, name, providers) for name in builders):
+            stuck += [(name, "build") for name in builders]
+        if all(usage.unready(cfg, name, providers) or staffing.barred_reviewer(cfg, name)
+               or not staffing.known(cfg, name) for name in reviewers):
+            stuck += [(name, "review") for name in reviewers]
+        return role_note(cfg, stuck, providers) or "marked models cannot run here"
+    except config.Error:
+        return "marked models cannot run here"
 
 
 def role_texts(selected, name, marks):

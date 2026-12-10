@@ -11,6 +11,7 @@ moving.  Black-box, the program `AK_BIN` names as the popup over a seat
 import json
 import sys
 from pathlib import Path
+import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,6 +51,7 @@ class ContinueWithOnASeat(unittest.TestCase):
             manifest = fakes["codex"].manifest
             manifest.write_text(manifest.read_text().replace(
                 "[instructions]\n", '[instructions]\nworkspace = ["AGENTS.md"]\n', 1))
+            self.barred_name = tomllib.loads(manifest.read_text())["name"]
         self.config = akconfig.write(self.home, MODELS)
         self.given = self.config.read_bytes()
         self.seat = Seat(self.home, SEAT, model="fable",
@@ -93,7 +95,7 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.assertEqual(record["workers"], ["fable"])
         given = self.record()
         self.term.keys("Right", "Right", "w")       # its reviews mark: refused as Space is
-        screen = self.term.wait("6 Astra cannot review: Codex loads branch rules")
+        screen = self.term.wait(f"6 Astra cannot review: {self.barred_name} loads branch rules")
         self.assertIn("[■]", row(screen, "Opus 5.5"))
         self.assertEqual(self.record(), given)
 
