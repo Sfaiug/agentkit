@@ -357,6 +357,45 @@ class RefusalsJoin(unittest.TestCase):
                                lambda: self.spends_a_reset("Fable", back))
             self.assertNotIn("opus", self.parked()[0], back)
 
+    def test_refusal_words_naming_one_scope_park_only_that_scope(self):
+        for words in ("You've hit your Fable limit · resets Dec 3, 7pm",
+                      "you've reached your fable   limit."):
+            with self.subTest(words=words):
+                self.read(week("weekly_all", 60), week("weekly_scoped", 90, scope="Fable"),
+                          week("weekly_nova", 10, scope="Nova"))
+                usage.mark_exhausted(self.cfg, "acme", NOW + 7200, model="opus", words=words)
+                self.assertEqual(self.parked(), (["fable"], False))
+
+    def test_refusal_words_naming_one_scope_without_a_model_park_only_that_scope(self):
+        usage.mark_exhausted(self.cfg, "acme", NOW + 7200, model=None,
+                             words="You've hit your Fable limit · resets Dec 3, 7pm")
+        self.assertEqual(self.parked(), (["fable"], False))
+
+    def test_refusal_words_naming_no_single_scope_fall_back_to_model(self):
+        for words in ("You've hit your weekly limit · resets Dec 10, 7pm",
+                      "You've hit your Fable limit and your Nova limit",
+                      "You've hit your unFable limit",
+                      "You've hit your claude-fable limit",
+                      "You've hit your Fable limits"):
+            with self.subTest(words=words):
+                self.read(week("weekly_all", 60), week("weekly_scoped", 90, scope="Fable"),
+                          week("weekly_nova", 10, scope="Nova"))
+                usage.mark_exhausted(self.cfg, "acme", NOW + 7200, model="opus", words=words)
+                self.assertEqual(self.parked(), (["fable", "nova", "opus"], True))
+
+    def test_refusal_words_naming_a_full_cap_show_on_that_cap(self):
+        self.read(week("weekly_all", 60), week("weekly_scoped", 100, scope="Fable"))
+        usage.mark_exhausted(self.cfg, "acme", model="opus",
+                             words="You've hit your Fable limit · resets Dec 3, 7pm")
+        prov = usage.collect(self.cfg)["acme"]
+        self.assertEqual(prov["exhausted_by"], ["weekly_scoped", "Fable"])
+        self.assertEqual(prov["exhausted_meters"], [["weekly_scoped", "Fable"]])
+        self.assertEqual(self.parked()[0], ["fable"])
+        self.now += 1
+        usage.record_turn_meters(self.cfg, "acme", [
+            week("weekly_scoped", 10, scope="Fable", resets_at=NOW + WEEK)], now=self.now)
+        self.assertEqual(self.parked(), ([], False))
+
 
 if __name__ == "__main__":
     unittest.main()

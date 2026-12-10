@@ -1288,7 +1288,24 @@ def _next_window(prov, now):
     return min([end for end in ends if end is not None and end > now], default=None)
 
 
-def mark_exhausted(cfg, provider, until=None, account=None, model=None):
+def _scoped_meters(meters, words):
+    """The meters of `meters` whose scope `words` names as `<scope> limit` (ignoring case),
+    where `words` names exactly one such scope; empty otherwise."""
+    if not isinstance(words, str) or not words:
+        return []
+    scopes = {scope for meter in meters
+              if (scope := _text(meter.get("scope"))) and scope.strip()}
+    matched = []
+    for scope in scopes:
+        name = r"\s+".join(map(re.escape, scope.split()))
+        if re.search(rf"(?<![\w-]){name}\s+limit(?!\w)", words, re.IGNORECASE):
+            matched.append(scope)
+    if len(matched) != 1:
+        return []
+    return [meter for meter in meters if meter.get("scope") == matched[0]]
+
+
+def mark_exhausted(cfg, provider, until=None, account=None, model=None, words=None):
     """Park a provider -- or that account of it -- that has just refused a turn of `model`,
     until it says it has capacity again.
 
@@ -1310,12 +1327,15 @@ def mark_exhausted(cfg, provider, until=None, account=None, model=None):
     The refusal shows on a meter gating `model`, and the mark records the meters it can have
     come from (`exhausted_meters`): that one, or with none showing it, every meter gating
     `model`.  It parks only the models those all gate (`_parks`), so a refusal of Fable's own
-    cap leaves Opus to its meters.  A mark made without a model records None, and parks every
-    model.  Where the reading holds no meter gating `model` -- as on a meterless provider --
-    the list is empty, parking every model as well, and the mark records `model` itself
-    (`exhausted_model`) so a turn of that model answered since can end it (`answered`).  The
-    owner, 26 Nov 2026, of unparking: "I want you to also apply to every other harness. All
-    should work the same way with ak."
+    cap leaves Opus to its meters.  Where `words` names exactly one scope carried by meters of
+    this reading (`<scope> limit`, ignoring case), those meters stand in place of `model`'s
+    gates: a seat whose record moved on from Fable before its harness did still books Fable's
+    refusal on Fable's cap rather than on Opus's shared week.  A mark made without a model --
+    and with no such scope named -- records None, and parks every model.  Where the reading
+    holds no meter gating `model` -- as on a meterless provider -- the list is empty, parking
+    every model as well, and the mark records `model` itself (`exhausted_model`) so a turn of
+    that model answered since can end it (`answered`).  The owner, 26 Nov 2026, of unparking:
+    "I want you to also apply to every other harness. All should work the same way with ak."
     """
     now = time.time()
     try:
@@ -1329,7 +1349,10 @@ def mark_exhausted(cfg, provider, until=None, account=None, model=None):
         until = _next_window(prov, now) or now + DRY_FOR
     meters = [meter for meter in prov.get("meters") or []
               if isinstance(meter, dict) and isinstance(meter.get("name"), str)]
-    gating = _gating_meters(cfg, model, {provider: {"meters": meters}})[0] if model else meters
+    scoped = _scoped_meters(meters, words)
+    gating = (scoped if scoped
+              else _gating_meters(cfg, model, {provider: {"meters": meters}})[0] if model
+              else meters)
     ends, levels, shown = {}, {}, []
     for meter in meters:
         used = _number(meter.get("used"))
@@ -1356,7 +1379,7 @@ def mark_exhausted(cfg, provider, until=None, account=None, model=None):
     _patch(provider, prov, account, mark={"exhausted_until": float(until),
                                           "exhausted_at": float(now), "exhausted_ends": ends,
                                           "exhausted_used": levels, "exhausted_by": by,
-                                          "exhausted_meters": named if model else None,
+                                          "exhausted_meters": named if (scoped or model) else None,
                                           **({"exhausted_model": model}
                                              if model and not named else {})})
     return float(until)
