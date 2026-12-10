@@ -1,8 +1,7 @@
 """The main screen draws the warm server's read the moment the server makes one (`menu._HubWake`,
 `Live.connect_hub`, `Live.apply_hub`), and its own read, stamped when it began as the server's are,
 never over a newer one but on a reloaded config.  No server: `warm.subscribe` hands a socket pair's
-end, `warm.latest_stamped` the test's frame; the menu's monotonic clock is the test's.
-"""
+end, `warm.latest_stamped` the test's frame; the menu's monotonic clock is the test's."""
 
 import io
 import os
@@ -55,11 +54,13 @@ class HubWake(Pair, unittest.TestCase):
         with patch.object(warm, "subscribe", return_value=ours), menu._HubWake() as hub:
             self.assertIs(hub.fd, ours)
         self.assertEqual((hub.fd, ours.fileno()), (None, -1))
-        ours, _ = self.pair()
-        with patch.object(warm, "subscribe", return_value=ours), \
-                patch.object(menu.select, "select", side_effect=ValueError("fd out of range")):
-            self.assertFalse(hub.connect())
-        self.assertEqual((hub.fd, ours.fileno()), (None, -1))
+        for refusal in (menu.select.select, ValueError("fd out of range")):   # gone, or too high
+            ours, _ = self.pair()
+            os.close(ours.fileno())                   # gone: closing it again fails too
+            with patch.object(warm, "subscribe", return_value=ours), \
+                    patch.object(menu.select, "select", side_effect=refusal):
+                self.assertFalse(hub.connect())
+            self.assertEqual((hub.fd, ours.fileno()), (None, -1))
 
 
 class LiveHub(Pair, Sandbox):

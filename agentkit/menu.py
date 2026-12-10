@@ -295,11 +295,11 @@ class _HubWake:
     def connect(self):
         """Subscribed, where not yet, within HUB_WAIT (`_hub_wait`): whether it is."""
         if self.fd is None and (sub := warm.subscribe(CODE, wait=_hub_wait())) is not None:
+            self.fd = sub
             try:
                 select.select([sub], [], [], 0)
-                self.fd = sub
-            except (OSError, ValueError):    # past FD_SETSIZE: no wait could select on it
-                sub.close()
+            except (OSError, ValueError):    # past FD_SETSIZE, or gone: no wait could select on it
+                self.close()
         return self.fd is not None
 
     def drain(self):
