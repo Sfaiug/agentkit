@@ -234,10 +234,12 @@ def changed_files(state):
     return [found for found in out.split("\0") if found]
 
 
-# Git's default diff, past its cost limit on a long file, prints scattered deletions as lines
-# deleted and added back; histogram prints them as the deletions they are, so a change that
-# only deletes adds nothing, as the owner's rule says deletions never count.
-SIZE_DIFF = ("--histogram",)
+# Git's default diff past its cost limit on a long file, and the histogram diff among repeated
+# lines, print deletions as lines deleted and added back; the minimal diff never does, so a
+# change that only deletes adds nothing, as the owner's rule says deletions never count.  Its
+# cost grows with a file's length times the lines changed: a 200,000-line lock file regenerated
+# reads in under two seconds.
+SIZE_DIFF = ("--diff-algorithm=minimal",)
 
 
 def diff_lines(repo, base, head="HEAD", added_only=False):

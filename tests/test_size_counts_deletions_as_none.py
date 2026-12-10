@@ -1,6 +1,6 @@
-"""A change that only deletes adds no line to its size, however long the file it deletes from:
-git's default diff, past its cost limit, prints scattered deletions as lines deleted and added
-back, so `transitions` counts with the histogram diff."""
+"""A change that only deletes adds no line to its size, whatever the files it deletes from: git's
+default diff past its cost limit on a long file, and the histogram diff among repeated lines,
+print deletions as lines deleted and added back, so `transitions` counts with the minimal diff."""
 
 import os
 import random
@@ -17,23 +17,37 @@ class DeletionsAddNothing(Sandbox):
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True, env=env,
                               capture_output=True, text=True).stdout.strip()
 
-    def commit(self, blocks):
-        (self.repo / "test_cases.py").write_text("".join(blocks))
+    def commit(self, files):
+        for name, lines in files.items():
+            (self.repo / name).write_text("".join(lines))
         self.git("add", "-A")
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "Cases")
         return self.git("rev-parse", "HEAD")
 
-    def test_scattered_deletions_from_a_long_file_add_no_line(self):
+    def assertDeletingAddsNothing(self, files, kept):
         self.repo = self.root / "widget"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
-        blocks = [f"def test_case_{i}():\n    row = make_row({i % 7})\n    assert row.ok\n\n" for i in range(3000)]
-        base = self.commit(blocks)
-        kept = random.Random(7)
-        head = self.commit([block for block in blocks if kept.random() < 0.3])
+        self.git("config", "diff.algorithm", "histogram")   # a user's own choice changes no count
+        base = self.commit(files)
+        head = self.commit({name: [line for line in lines if kept(line)] for name, lines in files.items()})
         self.assertEqual(transitions.diff_lines(self.repo, base, head, added_only=True), 0)
         read, carried = transitions.reviewed_lines(self.repo, base, head)
         self.assertEqual((sum(read.values()), carried), (0, 0))
+
+    def test_scattered_deletions_from_a_long_file_add_no_line(self):
+        blocks = [f"def test_case_{i}():\n    row = make_row({i % 7})\n    assert row.ok\n\n" for i in range(3000)]
+        kept = random.Random(7)
+        self.assertDeletingAddsNothing({"test_cases.py": blocks}, lambda _: kept.random() < 0.3)
+
+    def test_scattered_deletions_from_repeated_lines_add_no_line(self):
+        rows = random.Random(7)
+        self.assertDeletingAddsNothing({"rows.txt": [rows.choice("ABCDE") + "\n" for _ in range(5000)]},
+                                       lambda _: rows.random() < 0.3)
+
+    def test_a_line_deleted_between_repeated_ones_adds_no_line(self):
+        self.assertDeletingAddsNothing({"case.py": ["pass\n", "removed()\n", "pass\n", "pass\n"]},
+                                       lambda line: line != "removed()\n")
 
 
 if __name__ == "__main__":
