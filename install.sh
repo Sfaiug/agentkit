@@ -227,14 +227,29 @@ done
 echo "installed: $AK (0700) and $BIN/ak -> $REPO/bin/ak"
 # PATH for login and non-login shells.  Debian's ~/.bashrc returns early when the shell is not
 # interactive, so `ssh host ak` only sees a line placed above that return -- hence prepend.
+# Keep the platform's own files and add what $SHELL reads, without creating files for other shells.
 path_line="export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$PATH\""
-case "$OS" in Darwin) rcs=".zshrc .zprofile" ;; *) rcs=".bashrc .profile" ;; esac
-for rc in $rcs; do
+# fish_add_path is absent in fish 3.1 and skips missing dirs; building a local list preserves newlines and updates PATH once.
+IFS= read -r fish_line <<'FISH'
+set -l _ak "$HOME/.local/bin" "$HOME/.npm-global/bin"; set -l _p $_ak; for _d in $PATH; contains -- "$_d" $_ak; or set -a _p "$_d"; end; set -gx PATH $_p
+FISH
+case "$OS" in Darwin) rcs=(.zshrc .zprofile) ;; *) rcs=(.bashrc .profile) ;; esac
+login_shell=${SHELL:-}; login_shell=${login_shell##*/}
+case "$login_shell" in
+  bash) rcs+=(.bashrc)
+        if [ -e "$HOME/.bash_profile" ]; then rcs+=(.bash_profile)
+        elif [ -e "$HOME/.bash_login" ]; then rcs+=(.bash_login)
+        else rcs+=(.profile); fi ;;
+  zsh)  rcs+=(.zshrc .zprofile) ;;
+  fish) rcs+=(.config/fish/conf.d/agentkit.fish) ;;
+esac
+for rc in "${rcs[@]}"; do
+  line=$path_line; case "$rc" in *.fish) line=$fish_line ;; esac
   rc=$HOME/$rc
-  [ -e "$rc" ] || : >"$rc"
-  grep -qF 'agentkit PATH' -- "$rc" && continue
+  grep -qF 'agentkit PATH' -- "$rc" 2>/dev/null && continue
+  mkdir -p -- "${rc%/*}" && [ -e "$rc" ] || : >"$rc"
   tmp=$(mktemp)
-  { printf '# agentkit PATH (kept above bashrc non-interactive early return)\n%s\n\n' "$path_line"
+  { printf '# agentkit PATH (kept above bashrc non-interactive early return)\n%s\n\n' "$line"
     cat -- "$rc"; } >"$tmp"
   cat -- "$tmp" >"$rc" && rm -f -- "$tmp"
   echo "PATH line prepended to $rc"
