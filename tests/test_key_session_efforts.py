@@ -7,6 +7,7 @@ effort each turn or launch is handed."""
 
 import fcntl
 import json
+import os
 import sys
 from pathlib import Path
 import time
@@ -130,18 +131,21 @@ class RenamedWhileTheStepWaits(unittest.TestCase):
         term.keys("c")
         term.wait(lambda screen: "For  new seats" in screen and "Fable 5.1" in screen)
         Seat(self.home, "atoll-ran", model="fable", cwd=self.rig.path, planned=True,
-             record={"reviewers": ["astra"]})
+             record={"reviewers": ["astra"], "repo": str(self.rig.path)})
         state = self.home.path / ".agentkit/state"
         old, new = state / ".session-atoll-ran.lock", state / ".session-atoll-moved.lock"
         before = config.read_bytes()
         with new.open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             rename = self.home.spawn("orch", "rename", "atoll-ran", "atoll-moved")
-            until(lambda: locked(old) or rename.poll() is not None)
+            # rename holds `old` only once it is waiting on `new`; checking `old` alone can catch
+            # an earlier transient record lock (e.g. a background read) before rename_session runs.
+            until(lambda: waited_for(new) or rename.poll() is not None)
             self.assertIsNone(rename.poll(), self.home.log("spawn-1.err").read_text())
             term.keys("Right", "Right", "Right")
             term.wait("␣ step")
             term.keys("Space")
+            term.wait("saving config")
             until(lambda: waited_for(old))
         self.assertEqual(rename.wait(timeout=30), 0, self.home.log("spawn-1.err").read_text())
         until(lambda: config.read_bytes() != before)
@@ -156,21 +160,12 @@ def until(holds, bound=30):
         time.sleep(0.05)
 
 
-def locked(path):
-    """Is that record lock held?  Asked by taking it at once, let go as soon as taken."""
-    with path.open("a") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        return False
-
-
 def waited_for(path):
     """Does a process wait for that lock, as Linux's /proc/locks lists it: a "->" row on its
-    inode."""
-    inode = str(path.stat().st_ino)
-    return any("->" in row.split() and row.split()[-3].rsplit(":", 1)[1] == inode
+    device and inode."""
+    stat = path.stat()
+    target = f"{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}"
+    return any("->" in row.split() and row.split()[-3] == target
                for row in Path("/proc/locks").read_text().splitlines())
 
 
