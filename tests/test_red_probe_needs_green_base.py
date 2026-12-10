@@ -99,7 +99,7 @@ class GreenBase(unittest.TestCase):
                     (wt / "work.txt").write_text("both intents\n")
                     run.git(wt, "add", "work.txt")
                     if how == "rebase":
-                        run.git(wt, "-c", "core.editor=true", "rebase", "--continue")
+                        run.git(wt, "rebase", "--continue", env={"GIT_EDITOR": "true"})
                     else:
                         run.git(wt, "commit", "-m", "resolve conflict")
                     return "## Summary\nResolved the conflict."
@@ -317,7 +317,7 @@ class GreenBase(unittest.TestCase):
                         (wt / "work.txt").write_text("both intents\n")
                         run.git(wt, "add", "work.txt")
                         if how == "rebase":
-                            run.git(wt, "-c", "core.editor=true", "rebase", "--continue")
+                            run.git(wt, "rebase", "--continue", env={"GIT_EDITOR": "true"})
                         else:
                             run.git(wt, "commit", "-m", "resolve conflict")
                     else:
