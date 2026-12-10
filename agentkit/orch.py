@@ -49,7 +49,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -1769,6 +1769,45 @@ def listing(reconcile=True):
     for session in found:
         session["repo"] = projects.get(session["name"])
     return numbered(found, kept)
+
+
+def live_seat(name, here, pane):
+    """(its number, that seat) where `pane` on the server at `here` is in it, else (None, None).
+
+    A seat recorded on agentkit's own server is answered from one tmux ask, reading no other
+    seat: which server and session hold the pane, the session's facts and whether the pane has
+    exited all come from the same moment, so a pane that closed, moved or timed out between
+    asks is never taken for a live seat.  Its number, which only a gone seat's reason names, is
+    left to whoever needs it (`watch.session_state`).  A tmux that answers only who holds the
+    pane, as the suite's stand-ins do, has the record say the rest.  An exited pane, kept by
+    `remain-on-exit`, and every other seat are found, numbered, in `listing`.
+    """
+    name = config.normalize_session(name)
+
+    def owns(socket):
+        return tmux_out("display-message", "-p", "-t", pane, "#{socket_path}\t#{session_name}",
+                        socket=socket) == (0, f"{here}\t{name}")
+
+    if Path(here).name == socket_name() and (record := config.session_record(name)) is not None:
+        rc, out = tmux_out("display-message", "-p", "-t", pane,
+                           "#{socket_path}\t#{session_name}\t#{session_path}\t#{session_created}"
+                           "\t#{session_attached}\t#{pane_dead}", socket=socket_name())
+        parts = out.split("\t")
+        if rc or not (parts[:2] == [here, name] and len(parts) in (2, 6)
+                      or not out and owns(socket_name())):
+            return None, None
+        if len(parts) < 6 or parts[5] == "0":
+            seat = {"name": name, "path": record.get("cwd", ""),
+                    "created": record.get("created") or int(time.time()), "attached": False,
+                    "exited": False, "legacy": False, "resumable": False,
+                    "repo": record.get("repo")}
+            if len(parts) == 6:
+                with suppress(ValueError):
+                    seat["created"] = int(parts[3])
+                seat.update(path=parts[2], attached=parts[4] not in ("", "0"))
+            return None, seat
+    return next(((number, session) for number, session in enumerate(listing(reconcile=False), 1)
+                 if session["name"] == name and owns(seat_socket(session))), (None, None))
 
 
 def numbered(found, kept):
