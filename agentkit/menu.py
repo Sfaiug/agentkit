@@ -7320,10 +7320,11 @@ def features_run(checkout, *words):
 def switches_handed(groups):
     """The feature rows a read made in another process drew (`warm`) stay each heading's count
     until this one's own `list` answers: its read behind that first frame would else hide it.
-    The heading's alone: the features screen draws only what a `list` answered here
-    (`show_features`), so no key flips a mark the project has since locked or dropped."""
+    A later read drawing none hands none.  The heading's alone: the features screen draws only
+    what a `list` answered here (`show_features`), so no key flips a mark the project has since
+    locked or dropped."""
     for project in groups[0]:
-        if isinstance(project, dict) and project.get("switches"):
+        if isinstance(project, dict) and "switches" in project:
             _HANDED[str(project["checkout"])] = project["switches"]
 
 

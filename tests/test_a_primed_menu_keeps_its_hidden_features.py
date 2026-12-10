@@ -23,6 +23,7 @@ class Handed(Sandbox):
         self.addCleanup(live.close)
         live.watcher = object()                 # no thread: nothing reads behind this frame
         self.stack.enter_context(patch.dict(menu._SWITCHES, clear=True))
+        self.stack.enter_context(patch.dict(menu._HANDED, clear=True))
         # a list not yet answered
         self.stack.enter_context(patch.object(menu, "_list_switches", lambda *_: None))
         with patch.object(warm, "_PRIMED", read):
@@ -33,6 +34,10 @@ class Handed(Sandbox):
         with patch.object(menu, "features_run", return_value=([], "")):
             self.listed(self.acme, menu._SWITCHES[str(self.acme)])
         self.assertEqual(menu.switches(self.acme), [])   # its own answer, of none, is the one drawn
+
+    def test_a_later_frame_drawing_none_hands_none(self):
+        menu.switches_handed([[dict(name="acme", checkout=self.acme, seats=[], switches=[])]])
+        self.assertEqual(menu.switches(self.acme), [])
 
     def test_space_on_the_features_screen_before_that_list_answers_sets_nothing(self):
         keys, fetch = iter(("space", "back")), menu.Fetch
