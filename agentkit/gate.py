@@ -2658,7 +2658,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                             break
                         # Only tests named in `AK_RAN` actually passed alone: a runner may skip
                         # an unknown or unloadable name and exit 0 (`unnamed`).
-                        ran_alone = [test for test in only if _in_tests(test, ran)]
+                        ran_alone = [test for test in only if test in ran]
                         if ran_alone:
                             # passing alone, they failed, then passed, whatever the piece does next
                             piece.seek(0)

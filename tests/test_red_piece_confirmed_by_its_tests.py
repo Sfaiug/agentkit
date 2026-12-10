@@ -47,7 +47,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.run_dir.mkdir()
         record.save_state(self.run_dir, {"run_id": "fixture", "state": "running"})
 
-    def suite(self, piece, *, mark_ran=True, **kw):
+    def suite(self, piece, *, ran_on_only=None, **kw):
         """The suite in two pieces, `piece(shard, only, failed)` giving each attempt's exit;
         an attempt that runs only named tests sees `AK_SHARD=1/1`."""
         calls = []
@@ -56,8 +56,8 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
             calls.append((env["AK_SHARD"], only))
             output.write(b"named tests\n" if only else f"piece {env['AK_SHARD']}\n".encode())
             code = piece(env["AK_SHARD"], only, failed)
-            if mark_ran and only is not None and not code and ran is not None:
-                ran.extend(only)
+            if only is not None and not code and ran is not None:
+                ran.extend(only if ran_on_only is None else ran_on_only)
             return code, "", False
 
         with patch.object(worker, "boxed", side_effect=boxed):
@@ -114,20 +114,23 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual(passed_alone in text, note == passed_alone)
                 self.assertIn("flaky: ", text)     # its failing output kept either way
 
-    def test_narrowed_go_running_zero_tests_does_not_claim_tests_passed_alone(self):
-        def piece(shard, only, failed):
-            if only is not None or shard == "2/2":
-                return 0
-            failed.append(NAMED[0])
-            return 1
+    def test_narrowed_go_without_the_selected_test_in_ran_does_not_claim_it_passed_alone(self):
+        parent = NAMED[0].split("::")[0]
+        for reported in ([], [parent]):
+            with self.subTest(reported=reported):
+                def piece(shard, only, failed):
+                    if only is not None or shard == "2/2":
+                        return 0
+                    failed.append(NAMED[0])
+                    return 1
 
-        flaky = []
-        code, text, killed, retries = self.suite(piece, mark_ran=False, flaky=flaky)
-        self.assertEqual((code, killed), (1, False))
-        self.assertEqual(retries, [("1/1", NAMED[:1]), ("1/2", None)])
-        self.assertEqual(flaky, [])
-        self.assertNotIn("failed tests passed run alone", text)
-        self.assertNotIn("flaky: ", text)
+                flaky = []
+                code, text, killed, retries = self.suite(piece, ran_on_only=reported, flaky=flaky)
+                self.assertEqual((code, killed), (1, False))
+                self.assertEqual(retries, [("1/1", NAMED[:1]), ("1/2", None)])
+                self.assertEqual(flaky, [])
+                self.assertNotIn("failed tests passed run alone", text)
+                self.assertNotIn("flaky: ", text)
 
     def test_interrupted_whole_retry_keeps_passed_alone_note(self):
         needs_before = ("its failed tests passed run alone: "
