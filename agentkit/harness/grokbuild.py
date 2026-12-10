@@ -359,13 +359,16 @@ def opened(cwd, conversation, account=None):
     """
     if not cwd or not isinstance(conversation, str) or not re.fullmatch(r"[\w-]+", conversation):
         return False
-    home, named = Path.home(), config.account_env(account)[config.ACCOUNT_ENV]
-    own = home / f".grok-{named}/sessions"
-    env = os.environ.get("GROK_HOME")
-    usual = Path(env) if env and not env.startswith(f"{home}/.grok-") else home / ".grok"
-    # a link leading nowhere too: grok reads its own sessions/ where anything stands there
-    root = own if named and os.path.lexists(own) else usual / "sessions"
-    return (root / quote(str(cwd), safe="") / conversation).is_dir()
+    named = config.account_env(account)[config.ACCOUNT_ENV]
+    if named:
+        home, env = Path.home(), os.environ.get("GROK_HOME")
+        own = home / f".grok-{named}/sessions"
+        usual = (home / ".grok" if env and env.startswith(f"{home}/.grok-")
+                 else Path(env or home / ".grok"))
+        # a link leading nowhere too: grok reads its own sessions/ where anything stands there
+        root = own if os.path.lexists(own) else usual / "sessions"
+        return (root / quote(str(cwd), safe="") / conversation).is_dir()
+    return session_dir(cwd, conversation).is_dir()
 
 
 def title_command(name):
