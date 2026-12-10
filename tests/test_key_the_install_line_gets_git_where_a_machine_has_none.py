@@ -2,7 +2,8 @@
 
 Black-box: reads the one line of README.md holding `git clone` and `install.sh` (as install.sh
 does) from the checkout `AK_BIN` names and runs it with bash in a temporary HOME on a PATH holding
-only recording fakes of `sudo`, `apt-get` and (when present or installed) `git`.
+only bash, which the line calls, and recording fakes of `sudo`, `apt-get` and (when present or
+installed) `git`.
 """
 
 import json, shlex, shutil, subprocess, sys, tempfile, unittest
@@ -32,7 +33,7 @@ class InstallLineGetsGit(unittest.TestCase):
         root = Path(tmp.name)
         home, fake_bin, log, staged_git, staged_sh = (
             root / "home", root / "bin", root / "events.log", root / "git", root / "install.sh")
-        home.mkdir(); fake_bin.mkdir()
+        home.mkdir(); fake_bin.mkdir(); (fake_bin / "bash").symlink_to(BASH)
         fake(staged_sh, "install.sh", log)
         fake(staged_git, "git", log, (
             "if sys.argv[1:2] == ['clone']:\n"

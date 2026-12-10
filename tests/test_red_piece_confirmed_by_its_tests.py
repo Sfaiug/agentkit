@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 
@@ -46,15 +47,18 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.run_dir.mkdir()
         record.save_state(self.run_dir, {"run_id": "fixture", "state": "running"})
 
-    def suite(self, piece, **kw):
+    def suite(self, piece, *, ran_on_only=None, **kw):
         """The suite in two pieces, `piece(shard, only, failed)` giving each attempt's exit;
         an attempt that runs only named tests sees `AK_SHARD=1/1`."""
         calls = []
 
-        def boxed(cmd, limit, env, output, only=None, failed=None, **_kw):
+        def boxed(cmd, limit, env, output, only=None, failed=None, ran=None, **_kw):
             calls.append((env["AK_SHARD"], only))
             output.write(b"named tests\n" if only else f"piece {env['AK_SHARD']}\n".encode())
-            return piece(env["AK_SHARD"], only, failed), "", False
+            code = piece(env["AK_SHARD"], only, failed)
+            if only is not None and not code and ran is not None:
+                ran.extend(only if ran_on_only is None else ran_on_only)
+            return code, "", False
 
         with patch.object(worker, "boxed", side_effect=boxed):
             code, text, killed = gate.run_suite(
@@ -75,8 +79,18 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                       "its failed tests failed again, run alone\nnamed tests", text)
 
     def test_named_tests_passing_alone_leave_the_whole_piece_to_decide(self):
-        for second in (0, 1):
-            with self.subTest(second=second):
+        needs_before = ("its failed tests passed run alone: "
+                        "the failure needs the tests that ran before them")
+        passed_alone = "an earlier go's failed tests passed run alone"
+        cases = [
+            (0, [], None),
+            (1, NAMED[:1], needs_before),
+            (1, [NAMED[1], NAMED[0]], needs_before),
+            (1, NAMED[1:], passed_alone),
+            (1, [], passed_alone),
+        ]
+        for second, last_failed, note in cases:
+            with self.subTest(second=second, last_failed=last_failed):
                 whole = Counter()
 
                 def piece(shard, only, failed):
@@ -86,6 +100,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                     if whole[shard] == 1:
                         failed.append(NAMED[0])
                         return 1
+                    failed.extend(last_failed)
                     return second
 
                 flaky = []
@@ -93,9 +108,77 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 self.assertEqual((code, killed), (second, False))
                 self.assertEqual(retries, [("1/1", NAMED[:1]), ("1/2", None)])
                 self.assertEqual(flaky, NAMED[:1])   # failed, then passed alone, whatever after
-                self.assertEqual("its failed tests passed run alone: the failure needs the "
-                                 "tests that ran before them" in text, bool(second))
+                if note is not None:
+                    self.assertIn(f"--- AK_SHARD=1/2 ---\n[exit 1]\n{note}\npiece 1/2", text)
+                self.assertEqual(needs_before in text, note == needs_before)
+                self.assertEqual(passed_alone in text, note == passed_alone)
                 self.assertIn("flaky: ", text)     # its failing output kept either way
+
+    def test_narrowed_go_without_the_selected_test_in_ran_does_not_claim_it_passed_alone(self):
+        parent = NAMED[0].split("::")[0]
+        for reported in ([], [parent]):
+            with self.subTest(reported=reported):
+                def piece(shard, only, failed):
+                    if only is not None or shard == "2/2":
+                        return 0
+                    failed.append(NAMED[0])
+                    return 1
+
+                flaky = []
+                code, text, killed, retries = self.suite(piece, ran_on_only=reported, flaky=flaky)
+                self.assertEqual((code, killed), (1, False))
+                self.assertEqual(retries, [("1/1", NAMED[:1]), ("1/2", None)])
+                self.assertEqual(flaky, [])
+                self.assertNotIn("failed tests passed run alone", text)
+                self.assertNotIn("flaky: ", text)
+
+    def test_interrupted_whole_retry_keeps_passed_alone_note(self):
+        needs_before = ("its failed tests passed run alone: "
+                        "the failure needs the tests that ran before them")
+        passed_alone = "an earlier go's failed tests passed run alone"
+        for mode in ("sibling", "oom"):
+            with self.subTest(mode=mode):
+                counts, both, oom = Counter(), Barrier(2), Event()
+
+                def boxed(cmd, limit, *, env, only, ran, failed, output, on_timeout, **_kw):
+                    shard = env["AK_SHARD"]
+                    counts[shard] += 1
+                    if only is not None:
+                        ran.extend(only)
+                        return 0, "", False
+                    if shard == "2/2" and mode != "sibling":
+                        return 0, "", False
+                    test = NAMED[0] if shard == "1/2" else NAMED[1]
+                    if counts[shard] == 1:
+                        failed.append(test)
+                        output.write(b"first failed\n")
+                        return 1, "", False
+                    if mode == "sibling":
+                        both.wait(10)
+                        if shard == "2/2":
+                            on_timeout("limit", 0)
+                            return worker.TIMEOUT, "", True
+                        failed.append(NAMED[0])
+                        output.write(b"failed again\n")
+                        return 1, "", False
+                    oom.set()
+                    output.write(b"kernel stopped last go\n")
+                    return 137, "", False
+
+                with patch.object(worker, "boxed", side_effect=boxed), \
+                        patch.object(gate._SuiteMeasure, "oom",
+                                     side_effect=lambda _name="oom": int(oom.is_set())):
+                    code, text, killed = gate.run_suite(
+                        SUITE, 10, cwd=self.root, activity=self.run_dir / "live.log",
+                        output=BytesIO(), run_dir=self.run_dir)
+                if mode == "sibling":
+                    self.assertEqual((code, killed), (1, True))
+                    self.assertIn(f"[exit 1]\n{needs_before}\nfailed again", text)
+                else:
+                    self.assertEqual((code, killed), (137, False))
+                    self.assertIn(f"[ran out of memory]\n{passed_alone}\nkernel stopped last go",
+                                  text)
+                    self.assertNotIn(needs_before, text)
 
     def test_a_piece_naming_no_tests_retries_whole(self):
         code, text, killed, retries = self.suite(lambda shard, only, failed: int(shard == "1/2"))

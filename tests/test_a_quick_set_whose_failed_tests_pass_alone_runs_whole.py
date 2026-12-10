@@ -305,6 +305,34 @@ class QuickSetRunsWholeOnceMore(Sandbox):
         self.assertNotIn(gate.PASSED_WITH_UNRUN, text)
         self.assertFalse(history.check_passed(self.run_id, "chosen", SHA))
 
+    def test_red_last_go_only_claims_needs_before_when_a_passed_alone_test_fails_again(self):
+        # Go 1 fails naming `b`; go 2 passes `b` alone; go 3 fails naming `last_failed`.
+        q = shlex.quote
+        for last_failed, note in (
+            (["a"], gate.PASSED_ALONE),
+            ([], gate.PASSED_ALONE),
+            (["a", "b"], gate.NEEDS_BEFORE),
+            (["b::part"], gate.NEEDS_BEFORE),
+        ):
+            with self.subTest(last_failed=last_failed):
+                seen = self.root / f"seen-{len(last_failed)}-{''.join(last_failed).replace(':', '_')}"
+                write_last = "".join(f'echo {q(test)} >>"$AK_FAILED"\n' for test in last_failed)
+                body = (
+                    'cp "$AK_ONLY" "$AK_RAN"\n'
+                    'if grep -qx a "$AK_ONLY" && grep -qx b "$AK_ONLY"; then\n'
+                    f'  if test ! -f {q(str(seen))}; then\n'
+                    f'    touch {q(str(seen))}; echo b >"$AK_FAILED"; echo "FAIL: first"; exit 1\n'
+                    '  fi\n'
+                    f'  {write_last}echo "FAIL: last"; exit 1\n'
+                    'fi\necho "PASS: alone"\n')
+                ok, text, flaky, handed = self.run_quick(body)
+                self.assertFalse(ok, text)
+                self.assertEqual(handed, [["a", "b"], ["b"], ["a", "b"]])
+                self.assertEqual(flaky, ["b"])
+                self.assertIn(f"$ exec bash suite.sh\n[exit 1]\n{note}\n", text)
+                self.assertEqual(gate.NEEDS_BEFORE in text, note == gate.NEEDS_BEFORE)
+                self.assertEqual(gate.PASSED_ALONE in text, note == gate.PASSED_ALONE)
+
 
 if __name__ == "__main__":
     unittest.main()
