@@ -173,7 +173,7 @@ class InstallQuestion(unittest.TestCase):
         rc, question = self.run_harnesses_pty("all\n")
         self.assertEqual(rc, 0, question)
         names = list(config.NAMES.values())
-        self.assertIn(f"Which subscription do you have ({', '.join(names)}, or all)? [all] ",
+        self.assertIn(f"Which subscriptions do you have ({', '.join(names)}, or all)? [all] ",
                       question)
         self.assertEqual(len(self.calls()), 12)
         # An adapter file that is not there is not offered.
@@ -182,7 +182,7 @@ class InstallQuestion(unittest.TestCase):
         rc, question = self.run_harnesses_pty("all\n")
         self.assertEqual(rc, 0, question)
         names.remove(config.NAMES["meta"])
-        self.assertIn(f"Which subscription do you have ({', '.join(names)}, or all)? [all] ",
+        self.assertIn(f"Which subscriptions do you have ({', '.join(names)}, or all)? [all] ",
                       question)
         self.assertNotIn("muse install", self.calls())
         self.assertNotIn("muse login", self.calls())
@@ -215,6 +215,23 @@ class InstallQuestion(unittest.TestCase):
         proc = self.run_harnesses(tty=1, answer="  Co dex\t\n")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.calls(), ["codex install", "codex login"])
+
+    def test_names_parted_by_commas_install_each_once_in_the_question_order(self):
+        self.all_adapters()
+        for answer, stems in (("ChatGPT, Grok\n", ["codex", "grokbuild"]),
+                              (" grok,Claude , co dex,GROK,\n", ["claude", "codex", "grokbuild"])):
+            self.log.unlink(missing_ok=True)
+            proc = self.run_harnesses(tty=1, answer=answer)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(self.calls(), [f"{s} {v}" for s in stems for v in ("install", "login")])
+
+    def test_one_part_naming_nothing_installs_nothing_and_is_named(self):
+        self.all_adapters()
+        for answer, named in (("Claude, vim\n", "vim"), (",\n", ",")):
+            proc = self.run_harnesses(tty=1, answer=answer)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(self.calls(), [])
+            self.assertIn(f"'{named}' is not one of", proc.stderr)
 
     def test_empty_answer_installs_everything_present(self):
         self.all_adapters()

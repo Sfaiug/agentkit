@@ -58,7 +58,7 @@ class AsksWhichSubscription(unittest.TestCase):
         for answer in ("chatgpt", "codex"):
             with self.subTest(answer=answer):
                 home, out = self.installs(answer)
-                self.assertIn(f"Which subscription do you have ({NAMES}, or all)? [all] ", out)
+                self.assertIn(f"Which subscriptions do you have ({NAMES}, or all)? [all] ", out)
                 self.assertEqual([call for call in home.calls("npm") if call[0] == "i"],
                                  [["i", "-g", "@openai/codex"]], out)
                 self.assertIn(["login", "--device-auth"], home.calls("codex"), out)
