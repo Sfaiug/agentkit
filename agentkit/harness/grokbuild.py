@@ -15,6 +15,9 @@ from .. import config
 from . import LAUNCHER
 
 SOURCE = "grokbuild-hook"   # `id_source`: a session the seat's own Grok ran a prompt in (`follow`)
+# a conversation a seat left here opens again by its id alone: `grok --resume <id>` opens a
+# session by its id (`Harness.reopens`), and `opened` says whether it exists
+REOPENS = True
 # An answered `ask_user_question` card's result, around the owner's answers (`given`).
 ANSWERED = ("User has answered your questions: ",
             ". You can now continue with the user's answers in mind.")
@@ -345,14 +348,27 @@ def last_request(record, cwd, conversation):
     return moment(entry.get("ts")) if entry and sent(entry) else None
 
 
-def opened(cwd, conversation, _account=None):
-    """Has Grok written that conversation down yet, where it keeps them for every login?
+def opened(cwd, conversation, account=None):
+    """Has Grok written that conversation down yet, where the login `account` keeps them?
 
     One directory per workspace under its sessions, named for the url-encoded working
     directory, each conversation a directory of its own inside it.  A directory that
     exists is resumed; one that does not is opened fresh under the same id, which is what
-    `--session-id` demands: a valid UUID that does not already exist.
+    `--session-id` demands: a valid UUID that does not already exist.  A named login reads
+    its own sessions/ where one exists, else the usual one its launch links there (`share`).
     """
+    if (not cwd or not isinstance(conversation, str) or conversation in ("", ".", "..")
+            or "/" in conversation):
+        return False
+    named = config.account_env(account)[config.ACCOUNT_ENV]
+    if named:
+        home, env = Path.home(), os.environ.get("GROK_HOME")
+        own = home / f".grok-{named}/sessions"
+        # match adapters/grokbuild.sh's raw `"$HOME"/.grok-*` check for `$USUAL`
+        usual = (home / ".grok" if env and env.startswith(f"{os.environ.get('HOME', '')}/.grok-")
+                 else Path(env or home / ".grok"))
+        root = own if os.path.lexists(own) else usual / "sessions"
+        return (root / quote(str(cwd), safe="") / conversation).is_dir()
     return session_dir(cwd, conversation).is_dir()
 
 
