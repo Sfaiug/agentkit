@@ -72,6 +72,12 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # runs apt-get's file, and an adapter its model program's.
 program() { [ -x "$(type -P "$1")" ]; }
 note() { printf 'note: %s\n' "$*" >&2; }
+# README's one line that clones ak into a fresh account and runs this file there, to paste on a
+# new account or machine; nothing when README holds none, or several.
+readme_install_line() {
+  awk 'index($0, "git clone") && index($0, "install.sh") { n++; line = $0 }
+    END { if (n == 1) print line }' "$REPO/README.md" 2>/dev/null || true
+}
 # Every sign-in runs under this trap: Ctrl-C ends the program, not the installer, and fails the
 # sign-in even where the program catches it and exits 0; one that lands before the program starts
 # empties its command, so none starts.  A non-empty trap keeps SIG_DFL across exec (`trap '' INT`
@@ -169,13 +175,24 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
       "this machine is $OS $ARCH" >&2
     exit 1
   elif [ "$(id -u)" = 0 ] && [ ! -e "$AK" ]; then
-    echo "install.sh: ak installs as a user with sudo, not as root; make one" \
-      "(adduser NAME && usermod -aG sudo NAME), log in as it and run this again" >&2
+    # useradd, passwd and su are on every Debian and Ubuntu, a container's too; adduser is not.
+    # The new account cannot read root's checkout, so it clones its own by README's line.
+    get_sudo="apt-get update && apt-get install -y sudo && "
+    ! PATH="$INSTALL_PATH" program sudo || get_sudo=""
+    install_line=$(readme_install_line)
+    { printf '%s\n' \
+        "install.sh: ak installs as a user with sudo, not as root; make one and become it:" \
+        "  ${get_sudo}useradd -m -s /bin/bash -G sudo ak && passwd ak && su - ak"
+      [ -z "$install_line" ] ||
+        printf '%s\n' "then, as it, paste ak's install line:" "  $install_line"
+    } >&2
     exit 1
   elif ! PATH="$INSTALL_PATH" program sudo && [ ! -e "$AK" ]; then
-    echo "install.sh: ak needs sudo to install packages; install it as root" \
-      "(apt-get update && apt-get install -y sudo), add this account to the sudo group," \
-      "log in again and run this again" >&2
+    # su's login takes root's PATH: plain su keeps this account's, which lacks usermod's /usr/sbin.
+    # -l, not -: under POSIXLY_CORRECT su's options end at a lone -, making -c a user's name.
+    printf '%s\n' "install.sh: ak needs sudo to install packages; get it with root's password:" \
+      "  su -l -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo $(id -un)'" \
+      "then log out and in again, and run this again:" "  $INSTALL_RERUN" >&2
     exit 1
   fi
 fi
@@ -1685,8 +1702,7 @@ if [ -f "$REPO/tools/machine.sh" ] && { [ "${MACHINE:-0}" = 1 ] ||
       printf '%s\n' \
         "This machine is a laptop. ak needs one machine that stays on: it works while you" \
         "sleep, and a laptop does not. ak runs here while this laptop is awake."
-      install_line=$(awk 'index($0, "git clone") && index($0, "install.sh") { n++; line = $0 }
-        END { if (n == 1) print line }' "$REPO/README.md" 2>/dev/null || true)
+      install_line=$(readme_install_line)
       if [ -n "$install_line" ]; then
         printf '%s\n' \
           "For a machine that stays on (a rented VM, a PC, a Mac mini), paste there:" \
