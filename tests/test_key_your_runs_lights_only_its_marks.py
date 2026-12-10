@@ -13,10 +13,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
-from fixtures.aklooks import looks
+from fixtures.aklooks import looks, plain
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import home_of
-from test_key_one_highlight import BLACK, SELECTION, click, grounds, lit_rows, point
+from test_key_one_highlight import BLACK, COMES, SELECTION, click, grounds, lit_rows, point
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, AT_40, KEYS, TEAMS, body_lines, last_line
 
@@ -32,14 +32,14 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.config.read_bytes(), self.written)
 
-    def open(self, size=(100, 30)):
+    def open(self, size=(100, 30), env=None):
         """`Your runs` on `c`, drawn in every colour on `size` cells."""
-        term = Terminal(self.home, size=size, env=COLOURED)
+        term = Terminal(self.home, size=size, env={**COLOURED, **(env or {})})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
-        term.wait("agentkit · config")
+        term.wait("Your runs")
         term.keys(*["Down"] * 20, "Enter")
         return term
 
@@ -133,6 +133,33 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         bolt_after = flipped[-1][0].index("□ Bolt 3 max") + 1
         term.type(click(1, bolt_after))
         self.settled(term, AT_40[15:19], body=AT_40, width=40)
+
+    def test_pointing_at_a_mark_turning_a_folded_page_never_fades_onto_another_model(self):
+        # 40 by 42 on a held motion clock: pointing at echo's mark turns the page so Gale's
+        # folded lines land where Nova's stood; Nova's fading highlight never bleeds onto Gale
+        clock, next_clock = self.home.root / "clock", self.home.root / "clock.next"
+        clock.write_text("1000")
+        term = self.open((40, 42), env={"AK_MOTION_CLOCK": str(clock)})
+        opening = term.wait(lambda screen: AT_40[29] in screen and AT_40[0] in screen)
+        nova = opening.splitlines().index(AT_40[5])
+        echo = opening.splitlines().index(AT_40[29])
+        next_clock.write_text("1010")
+        next_clock.replace(clock)
+        term.wait(lambda _: grounds(looks(term.screen(colours=True, blank=True))[nova:nova + 4])
+                  == {SELECTION})
+        term.type(point(1, echo + 1))
+        frames = []
+
+        def turned(_):
+            frame = looks(term.screen(colours=True, blank=True))
+            frames.append(frame)
+            return ([plain(line).rstrip() for line in frame[2:3]] == AT_40[14:15]
+                    and [plain(line).rstrip() for line in frame[17:20]] == AT_40[29:32]
+                    and grounds(frame[17:20]) == {COMES})
+        term.wait(turned)
+        frame = frames[-1]
+        self.assertEqual([plain(line).rstrip() for line in frame[nova + 1:nova + 4]], AT_40[20:23])
+        self.assertEqual(grounds(frame[nova + 1:nova + 4]), {BLACK})
 
 
 if __name__ == "__main__":

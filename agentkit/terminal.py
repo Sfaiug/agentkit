@@ -1791,11 +1791,11 @@ def lit(lines, spots):
     was = _SPOTS.get(_POINTER.row, ())[2:] if _POINTER else ()
     _SHOWN = _PAINTED = lines = list(lines)
     _SPOTS, pointed = spots, pointer_spot(spots)
-    # off the answered spot onto nothing of its row's same line, not onto another cell or line a
-    # draw moved there
+    # off the answered spot onto nothing of its row's same line (a click shrank its cell) or on a
+    # resize, not onto another line a scroll moved under a still pointer
     if (_HELD is None and on is not None and under(_POINTER, spots).what is None
             and spots.get(_POINTER.row, (None,))[0] == on
-            and spots.get(_POINTER.row, ())[2:] == was):
+            and (_STALE or spots.get(_POINTER.row, ())[2:] == was)):
         _HELD, _POINTER = (_POINTER._replace(name="point"), time.monotonic()), None
     if (pointed.cell is None or isinstance(pointed.cell, tuple)
             or _CARD and pointed.what is not None or not 0 < _POINTER.row <= len(lines)):
@@ -1830,12 +1830,15 @@ def lights():
 
 def held(row, column):
     """What is at `column` of `row` on the screen up, as a click there reads it (`under`): its
-    spot's row and cell, or that place where it is on none; then which of that row's lines
-    `row` is, from 0, as its screen says (`under`), the first where it says none: so none of
-    them is taken for another that was there, wherever its page starts in them."""
+    spot's row and cell, or its row's own line where no cell covers it, or that place where it is
+    on none; then which of that row's lines `row` is, from 0, as its screen says (`under`), the
+    first where it says none: so none of them is taken for another that was there, wherever its
+    page starts in them."""
     spot = under(Key("point", col=column, row=row), _SPOTS)
-    return ((spot[:2] if spot[:2] != (None, None) else (None, (row, column))),
-            sum(_SPOTS.get(row, ())[2:]))
+    owner = _SPOTS.get(row, (None,))[0]
+    what = (spot[:2] if spot[:2] != (None, None)
+            else (owner, ()) if owner is not None else (None, (row, column)))
+    return what, sum(_SPOTS.get(row, ())[2:])
 
 
 def columns(line, first, last):
