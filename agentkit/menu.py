@@ -814,10 +814,11 @@ def fade_out(clock, rows):
     holds a row that has gone.  It hides reading them as they stand (terminal.standing), what
     moves on them too, settling the clock, mixing text and highlight backgrounds into the
     screen's, the frame loop, ending at once on a resize meanwhile without reading a key, and
-    doing nothing where nothing can move (`motion.movable`).  What was sent while it faded,
-    keys and clicks alike, is let go however it ends (terminal.drop_keys): it was aimed at
-    rows that are going, and the screen after it would read it at rows moved under it."""
-    if not motion.movable():
+    doing nothing where nothing can move (`motion.movable`) or the terminal no longer shows the
+    last draw (`terminal.as_drawn`): the next draw lands the change.  What was sent while it
+    faded, keys and clicks alike, is let go however it ends (terminal.drop_keys): it was aimed
+    at rows that are going, and the screen after it would read it at rows moved under it."""
+    if not terminal.as_drawn() or not motion.movable():
         return
     terminal.asked_again()          # a resize the last draw answered is none meanwhile
     leaving = terminal.standing(rows)

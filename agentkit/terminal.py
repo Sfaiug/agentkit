@@ -951,6 +951,7 @@ _KEYED = b""       # what a keyboard sent past the key it was read for, or while
 _PRESSED = False   # the left button went down and has not been read coming up
 _ASKED = False     # a resize or a return from ^Z asked for a draw (`asked_again`)
 _RESIZES = 0       # ... how many were read so far: one between two draws is told (`put_back`)
+_STALE = False     # one was read, or the terminal taken, since the last draw (`as_drawn`)
 _POINTER = None    # where the pointer is, a `point` or a click; None until it moves, after a key
 _AWAY = False      # ... on no row of a screen that has rows: the keys' highlight not drawn
 _KEEP = False      # the screen up keeps a row lit when the pointer leaves its rows (`keep_lit`)
@@ -1027,10 +1028,17 @@ def asked_again():
     return asked
 
 
+def as_drawn():
+    """Whether the terminal still shows the last draw (`written`): no resize or return from ^Z
+    read since (`read_key`, `resized`), even one back to the size it was, and not taken since
+    (`Keyboard.take`), onto a blank screen.  A wake still unread in the pipe is `resized`'s."""
+    return not _STALE
+
+
 def resized(timeout=0):
     """Wait up to `timeout` seconds for a resize or a return from ^Z, reading no key; True once
     one has arrived, clearing `_UP` so the next draw writes whole."""
-    global _UP, _RESIZES
+    global _UP, _RESIZES, _STALE
     if asked_again():
         _UP = _UP and []
         return True
@@ -1040,7 +1048,7 @@ def resized(timeout=0):
             motion.time.sleep(timeout)
         return asked_again()
     if select.select([again], [], [], max(0, timeout))[0]:
-        _UP, _RESIZES = _UP and [], _RESIZES + 1
+        _UP, _RESIZES, _STALE = _UP and [], _RESIZES + 1, True
         try:
             os.read(again, 4096)
         except OSError:
@@ -1092,13 +1100,14 @@ class Keyboard:
 
     def take(self):
         """Keys one at a time from here on; True when there is a terminal to take at all."""
-        global _TAKEN, _UP, _GIVEN
+        global _TAKEN, _UP, _GIVEN, _STALE
         if self.fd is None:
             return False
         if _TAKEN is self:
             return True
         self.saved = termios.tcgetattr(self.fd)
         _TAKEN, _UP = self, []   # before anything changes, so a signal from here on gives it back
+        _STALE = True            # what was up is no longer there (`as_drawn`)
         _GIVEN = not self.sequences[0]
         self._handle()
         attrs = termios.tcgetattr(self.fd)
@@ -1432,7 +1441,7 @@ def read_key(timeout=None, wake=None):
     answered as a draw.  A click on a `HOVER` cell is none.
     """
     global _PRESSED, _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
-    global _RESIZES
+    global _RESIZES, _STALE
     key, _NEXT = _NEXT, None
     fd = sys.stdin.fileno()
     until = None if timeout is None else time.monotonic() + timeout
@@ -1449,7 +1458,8 @@ def read_key(timeout=None, wake=None):
                 if _HELD is not None and time.monotonic() >= _MOVED + motion.FRAME:
                     break
                 if again is not None and again in ready:
-                    _ASKED, _UP, _UNSEEN, _RESIZES = True, _UP and [], False, _RESIZES + 1
+                    _ASKED, _UP, _UNSEEN, _RESIZES, _STALE = (
+                        True, _UP and [], False, _RESIZES + 1, True)
                     try:
                         os.read(again, 4096)
                     except OSError:
@@ -2044,7 +2054,7 @@ def written(lines, frame="", rising=False, screen=None):
     reads the same in another theme is painted anew.  The cursor ends under them, where a
     prompt goes.  `frame` goes in the same update (`over`); lines `rising` are its to write, never
     first as they are, on a cleared screen."""
-    global _UP, _UP_OF, _WHOLE
+    global _UP, _UP_OF, _WHOLE, _STALE
     starts, screen = _starts(lines), (screen, theme(), colour("background"))
     # A screen with more lines than the terminal has rows scrolls: its header leaves and a click
     # lands a row off (new seats' `c` at 100 by 7).  The owner, 8 Dec 2026, left it so ("Drop
@@ -2059,7 +2069,7 @@ def written(lines, frame="", rising=False, screen=None):
         text += f"\033[{len(lines) + 1};1H\033[J" if text or len(lines) < len(_UP) else ""
     # a row a line wraps onto is no row of its own: once it is one again, it is written
     _UP = None if _UP is None else [starts.get(row) for row in range(1, len(lines) + 1)]
-    _UP_OF = screen
+    _UP_OF, _STALE = screen, False
     _OVER.clear()           # every row a frame wrote on is written anew (`over`)
     over(frame, text)
 
