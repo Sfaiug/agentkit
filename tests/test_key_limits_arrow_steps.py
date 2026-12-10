@@ -72,7 +72,9 @@ class ArrowSteps(unittest.TestCase):
         term.keys(*["j"] * 7)     # Limits is the eighth row, the two models first.
         term.wait("› Limits")
         term.keys("Enter")
-        term.wait("config · limits")
+        # the page's own key line: the wait while it reads your runs is titled `config · limits`
+        # too, and the keys sent during it are dropped
+        term.wait(KEY_LINE)
         return term
 
     def pointed(self, term, name, value, **ends):
@@ -87,18 +89,16 @@ class ArrowSteps(unittest.TestCase):
         return self.pointed(term, name, value, **ends)
 
     def test_the_pointed_row_shows_its_value_between_arrows_and_the_key_line_names_them(self):
+        def drawn(lit):     # what it asserts is what it waits for: tmux may be read mid-draw
+            rows = [row(name, LIMITS[name][2], on=name == lit) for name in NAMES]
+            term.wait(lambda screen: [line for line in lines(screen)
+                                      if any(name in line for name in NAMES)] == rows
+                      and KEY_LINE in lines(screen))
+            self.pointed(term, lit, LIMITS[lit][2])     # and config.toml holds what it shows
         term = self.limits()
-        shown = self.pointed(term, NAMES[0], 3)
-        self.assertEqual([line for line in shown if any(name in line for name in NAMES)],
-                         [row(NAMES[0], 3, on=True), row(NAMES[1], 300), row(NAMES[2], 50),
-                          row(NAMES[3], 2)])
-        self.assertIn(KEY_LINE, shown)
+        drawn(NAMES[0])
         term.keys("j")
-        shown = self.pointed(term, NAMES[1], 300)
-        self.assertEqual([line for line in shown if any(name in line for name in NAMES)],
-                         [row(NAMES[0], 3), row(NAMES[1], 300, on=True), row(NAMES[2], 50),
-                          row(NAMES[3], 2)])
-        self.assertIn(KEY_LINE, shown)
+        drawn(NAMES[1])
 
     def test_each_limit_walks_its_steps_from_0_up_and_back_each_saved_at_once(self):
         for name, (key, steps, _) in LIMITS.items():
@@ -151,22 +151,27 @@ class ArrowSteps(unittest.TestCase):
         term = self.limits({"extra_rounds": held}, size=(140, 100))
         term.keys(*["j"] * 3)
         term.wait(f"› {NAMES[3]}")
-        for arrow, value in (("Right", held + 1), ("Left", held)):
+        # each drawn as config.toml writes it, in hex past those digits
+        for arrow, value, drawn in (("Right", held + 1, hex(held + 1)), ("Left", held, str(held))):
             term.keys(arrow)
-            term.wait(lambda _: akconfig.read(self.home)["extra_rounds"] == value)
+            # drawn again, its lines joined: config.toml holds it before a save past motion.WAIT
+            # ends its wait, which drops the keys sent meanwhile
+            term.wait(lambda screen: drawn in "".join(map(str.strip, lines(screen))))
+            self.assertEqual(akconfig.read(self.home)["extra_rounds"], value)
 
     def test_a_click_on_an_arrow_moves_the_value_as_its_key_does(self):
         term = self.limits()
         for name, (_, steps, default) in LIMITS.items():
             with self.subTest(name=name):
                 at = steps.index(default)
+                # each click aimed at its row as drawn whole: tmux may be read part way through
+                shown = self.pointed(term, name, default)
                 for arrow, value in (("▸", steps[at + 1]), ("◂", default), ("◂", steps[at - 1])):
-                    shown = lines(term.wait(f"› {name}"))
                     row_at = next(number for number, line in enumerate(shown, 1)
                                   if line.startswith(f"› {name}"))
                     column = shown[row_at - 1].index(arrow) + 1
                     term.type(f"\x1b[<0;{column};{row_at}M\x1b[<0;{column};{row_at}m")
-                    self.pointed(term, name, value, up=value != steps[-1])
+                    shown = self.pointed(term, name, value, up=value != steps[-1])
                 term.keys("j")
 
     def test_on_40_cells_a_value_too_wide_beside_its_label_folds_under_it_whole(self):
@@ -177,12 +182,10 @@ class ArrowSteps(unittest.TestCase):
                              (["Extra rounds with one or two findings", "left"], "◂ 2 ▸")):
             with self.subTest(name=label[0]):
                 term.keys("j")
-                shown = lines(term.wait(f"› {label[0]}"))
-                at = next(number for number, line in enumerate(shown)
-                          if line.startswith(f"› {label[0]}"))
-                self.assertEqual(shown[at:at + len(label) + 1],
-                                 [f"› {label[0]}", *(f"  {part}" for part in label[1:]),
-                                  f"    {value}"])
+                # its lines whole, each the line it is: tmux may be read part way through a draw
+                folded = "\n".join(["", f"› {label[0]}", *(f"  {part}" for part in label[1:]),
+                                    f"    {value}", ""])
+                term.wait(lambda screen: folded in "\n".join(lines(screen)))
 
 
 if __name__ == "__main__":
