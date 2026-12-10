@@ -316,20 +316,22 @@ def calls(record, cwd, conversation, after=None):
     """Each tool_use part of the model's lines since the owner's last word (`after`, None for
     all), as (name, input)."""
     from . import entries, moment
-    made, seen = [], after is None
-    for entry in entries(read_by(record, cwd, conversation)):
-        at = moment(entry.get("timestamp"))
-        if after is not None and at == after:
-            # The owner's word ends the calls before it; a prompt queued while a turn runs is
-            # written where the model takes it in (an attachment), after calls made once typed.
-            queued = entry.get("type") == "attachment" and prompt(entry) is not None
-            made = [call for call in made if queued and call[0] is not None and call[0] > after]
-            seen = True
-            continue
-        if seen or at is not None and at > after:
-            made += [(at, part.get("name"), part.get("input")) for part in _parts(entry) or ()
+    names = read_by(record, cwd, conversation)
+    mark, queued = (-1, False) if after is None else (None, False)
+    if after is not None:
+        # Find the boundary before collecting tool inputs, so earlier turns never stay in memory.
+        for index, entry in enumerate(entries(names)):
+            if moment(entry.get("timestamp")) == after:
+                mark = index
+                queued = entry.get("type") == "attachment" and prompt(entry) is not None
+    made = []
+    for index, entry in enumerate(entries(names)):
+        if (mark is not None and index > mark
+                or (mark is None or queued and index < mark)
+                and (at := moment(entry.get("timestamp"))) is not None and at > after):
+            made += [(part.get("name"), part.get("input")) for part in _parts(entry) or ()
                      if isinstance(part, dict) and part.get("type") == "tool_use"]
-    return [call[1:] for call in made]
+    return made
 
 
 def user_messages(record, cwd, conversation):
