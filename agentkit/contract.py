@@ -134,7 +134,7 @@ def refused(cfg, model, code, out, snapshot):
         return f"the provider was down ({down})" if down else ""
     read = providers(cfg, snapshot)
     record = read.get(entry["provider"], {})
-    now, until = time.time(), turns.try_again_at(said)
+    now, until = time.time(), turns.try_again_at(said, entry["harness"])
     if until is None or until <= now:
         until = usage._next_window(record, now) or now + usage.DRY_FOR
     # Keep the refusal in this check's snapshot for later smoke checks, never the host cache.

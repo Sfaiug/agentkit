@@ -9,6 +9,7 @@ the stop of a run's process tree.  The call itself, its retries and what its har
 
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -918,47 +919,93 @@ def ran_dry(code, said, harness, refusal=False):
 
 
 def _try_again_in(said):
-    match = TRY_AGAIN_IN.search(said)
-    if not match:
-        return None
+    # Strip SGR styling (\x1b[...m); cursor motion (\x1b[1C) stays so separated cells do not merge.
+    for match in TRY_AGAIN_IN.finditer(re.sub(r"\x1b\[[0-9;:]*m", "", said)):
+        try:
+            hours, minutes, seconds = (int(part.lstrip("0") or "0") if part else 0
+                                       for part in match.groups())
+            if span := hours * 3600 + minutes * 60 + seconds:
+                until = time.time() + span
+                datetime.fromtimestamp(until)
+                return until
+        except (OverflowError, ValueError, OSError):
+            pass
+    return None
+
+
+def _positive_ms(value, floor=0):
     try:
-        hours, minutes, seconds = (int(part.lstrip("0") or "0") if part else 0
-                                   for part in match.groups())
-        span = hours * 3600 + minutes * 60 + seconds
-        if not span:
-            return None
-        until = time.time() + span
-        datetime.fromtimestamp(until)
-        return until
-    except (OverflowError, ValueError, OSError):
+        return (value if not isinstance(value, bool) and isinstance(value, (int, float))
+                and math.isfinite(value) and value > floor else None)
+    except OverflowError:
         return None
 
 
-def try_again_at(said):
+def _no_constant(value):
+    raise ValueError(value)
+
+
+def _try_again_ms(clean, harness=None):
+    plugin, now, best = harness_plugin(harness) if harness else None, time.time(), None
+    for index, raw in enumerate(clean.splitlines()):
+        line = raw.strip()
+        if not (line.startswith("{") and line.endswith("}")):
+            continue
+        try:
+            record = json.loads(line, parse_constant=_no_constant)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        error, stamp = record.get("error"), record.get("time")
+        retry_ms = _positive_ms(record.get("retryAfterMs"))
+        if retry_ms is None and isinstance(error, dict):
+            retry_ms = _positive_ms(error.get("retryAfterMs"))
+        if retry_ms is None:
+            continue
+        base_ms = _positive_ms(record.get("timestamp"), 1e11)
+        if base_ms is None and isinstance(stamp, dict):
+            base_ms = _positive_ms(stamp.get("created"), 1e11)
+        try:
+            until = ((base_ms + retry_ms) / 1000.0 if base_ms is not None
+                     else now + retry_ms / 1000.0)
+            if not math.isfinite(until):
+                continue
+            datetime.fromtimestamp(until)
+        except (OverflowError, ValueError, OSError):
+            continue
+        outcome = plugin.failure(line)[0] if plugin is not None else None
+        tier = 2 if outcome in (SPENT, LIMITED) else 1 if outcome is None else 0
+        key = (tier, until > now, base_ms is not None, base_ms or 0, index)
+        if best is None or key > best[0]:
+            best = (key, until)
+    return best[1] if best is not None else None
+
+
+def try_again_at(said, harness=None):
     """The moment a refusal named as the one to come back at, as an epoch, or None."""
     clean = terminal.ANSI.sub("", said)
-    match = TRY_AGAIN_ISO.search(clean)
-    if match:
+    for match in TRY_AGAIN_ISO.finditer(clean):
         try:
             return datetime.fromisoformat(match.group(1).replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            return None
-    match = TRY_AGAIN_NAMED.search(clean)
-    if not match:
-        return _try_again_in(said)
-    month, day, year, hour, minute, half = match.groups()
-    if month[:3].lower() not in MONTHS:
-        return None
-    hour, half = int(hour), (half or "").lower()
-    if half == "p":
-        hour = hour % 12 + 12
-    elif half == "a":
-        hour %= 12
-    try:
-        return datetime(int(year), MONTHS.index(month[:3].lower()) + 1, int(day), hour,
-                        int(minute)).timestamp()
-    except ValueError:
-        return None
+        except (ValueError, OverflowError, OSError):
+            pass
+    for match in TRY_AGAIN_NAMED.finditer(clean):
+        month, day, year, hour, minute, half = match.groups()
+        if month[:3].lower() not in MONTHS:
+            continue
+        hour, half = int(hour), (half or "").lower()
+        if half == "p":
+            hour = hour % 12 + 12
+        elif half == "a":
+            hour %= 12
+        try:
+            return datetime(int(year), MONTHS.index(month[:3].lower()) + 1, int(day), hour,
+                            int(minute)).timestamp()
+        except (ValueError, OverflowError, OSError):
+            pass
+    until = _try_again_in(said)
+    return until if until is not None else _try_again_ms(clean, harness)
 
 
 def resume_failed(out_dir, killed, text, harness, asked=True, failures_only=False):
@@ -1210,9 +1257,9 @@ def call_retrying(cfg, name, body, workspace, out_dir, role, session, log, limit
                 attempt += 1
                 transient_wait(out_dir, delay)
                 continue
-            if account is not None and next_account(try_again_at(said), message):
+            requested = try_again_at(said, entry["harness"])
+            if account is not None and next_account(requested, message):
                 continue
-            requested = try_again_at(said)
             until = usage.mark_exhausted(cfg, entry["provider"], requested, model=name) or requested
             parked = (f"; nothing is picked on {entry['provider']} until "
                       + time.strftime("%Y-%m-%d %H:%M", time.localtime(until)))
