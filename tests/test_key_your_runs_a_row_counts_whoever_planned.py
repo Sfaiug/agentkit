@@ -18,7 +18,7 @@ from fixtures.akboards import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_own_tables import MODELS as BASE_MODELS, NOTE_100, NOVA, reviews
-from test_key_your_runs_screen import HEAD, KEYS, body_lines, last_line
+from test_key_your_runs_screen import HEAD, ORCH_KEYS, body_lines, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 MODELS = {**BASE_MODELS, "sage": {"harness": "claude", "label": "Acme Sage 6"}}
@@ -80,7 +80,7 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
     def test_builder_and_reviewer_sum_both_orchestrators_and_each_orchestrator_its_own(self):
         with home_with(TEAMS) as home:
             term, shown = self.open_your_runs(home)
-            self.assertEqual((body_lines(shown), last_line(shown)), (AT_100, KEYS))
+            self.assertEqual((body_lines(shown), last_line(shown)), (AT_100, ORCH_KEYS))
             # switching the marked orchestrator keeps the first line and every row's counts
             term.keys("Down", "Space")
             marked = lines(term.wait(lambda s: f"● {SAGE} high" in s and "Marked together:" in s))

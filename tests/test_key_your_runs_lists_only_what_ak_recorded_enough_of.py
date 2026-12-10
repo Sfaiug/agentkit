@@ -19,7 +19,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import MODELS, NOTE_100, NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, rested
-from test_key_your_runs_screen import KEYS, last_line
+from test_key_your_runs_screen import ORCH_KEYS, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 # (name, tasks, of them live, the team), each orchestrated by nova at high and reviewed by crux
@@ -63,7 +63,7 @@ class YourRunsListsOnlyWhatAkRecordedEnoughOf(unittest.TestCase):
         term.keys("c")
         term.wait("agentkit · config")
         term.keys(*["Down"] * 20, "Enter")
-        self.assertEqual(last_line(rested(term, body[3:4], body)), KEYS)
+        self.assertEqual(last_line(rested(term, body[3:4], body)), ORCH_KEYS)
         return term
 
     def test_a_builder_at_no_effort_or_of_few_tasks_has_no_row_and_counts_for_the_reviewer(self):

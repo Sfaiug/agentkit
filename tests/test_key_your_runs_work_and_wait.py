@@ -15,7 +15,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akboards import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
-from test_key_your_runs_screen import HEAD, KEYS, body_lines, last_line
+from test_key_your_runs_screen import HEAD, ORCH_KEYS, body_lines, last_line
 
 # Distinct hours for each of ledger.HOURS' four parts so moving or dropping any part changes work
 # or wait:
@@ -53,7 +53,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
         self.assertTrue(shown[0].startswith(
             HEAD if size[0] >= 100 else "agentkit · your runs · new seats"), shown[0])
-        self.assertEqual(last_line(shown), KEYS)
+        self.assertEqual(last_line(shown), ORCH_KEYS)
         return term, body_lines(shown)
 
     def test_each_table_and_the_team_line_say_work_and_wait_per_task_live(self):

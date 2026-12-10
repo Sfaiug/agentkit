@@ -18,7 +18,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import home_of
 from test_key_one_highlight import BLACK, COMES, SELECTION, click, grounds, lit_rows, point
 from test_key_your_runs_highlight import COLOURED, read
-from test_key_your_runs_screen import AT_100, AT_40, KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, AT_40, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -43,8 +43,8 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         term.keys(*["Down"] * 20, "Enter")
         return term
 
-    def settled(self, term, rows, *keys, body=AT_100, width=100):
-        """`keys` pressed, `(plain lines, cell looks)` once `body` and `KEYS` are drawn at rest
+    def settled(self, term, rows, *keys, body=AT_100, width=100, tail=KEYS):
+        """`keys` pressed, `(plain lines, cell looks)` once `body` and `tail` are drawn at rest
         with only `rows` on the selection (nothing lit when `rows` is empty)."""
         if keys:
             term.keys(*keys)
@@ -55,14 +55,14 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
             shown, lit = read(raw)
             cells = looks(raw)
             reads.append((shown, lit, cells))
-            if (lit, body_lines(shown), last_line(shown)) != (rows, body, KEYS):
+            if (lit, body_lines(shown), last_line(shown)) != (rows, body, tail):
                 return False
             if any("7" in look for line in cells for _, look in line):
                 return False
             if not rows:
                 return lit_rows(cells) == {} and grounds(cells) <= {BLACK}
-            if rows == [KEYS]:
-                return list(lit_rows(cells)) == [shown.index(KEYS) + 1] and grounds(cells) <= {BLACK, SELECTION}
+            if rows == [tail]:
+                return list(lit_rows(cells)) == [shown.index(tail) + 1] and grounds(cells) <= {BLACK, SELECTION}
             band = list(range(1, width + 1))
             want = {shown.index(row) + 1: band for row in rows}
             return lit_rows(cells) == want and grounds(cells) <= {BLACK, SELECTION}
@@ -71,7 +71,7 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
 
     def test_only_a_rows_mark_lights_and_flips_on_click(self):
         term = self.open()
-        self.settled(term, AT_100[3:4])
+        self.settled(term, AT_100[3:4], tail=ORCH_KEYS)
         shown, _ = self.settled(term, AT_100[7:8], "Down", "Down")    # on Bolt
         bolt, gale, crux = (shown.index(AT_100[at]) + 1 for at in (7, 8, 11))
         back = (KEYS.index("esc back") + 1, shown.index(KEYS) + 1)
@@ -110,11 +110,11 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
 
     def test_folded_lines_are_as_blank_space_under_the_pointer(self):
         term = self.open((40, 57))
-        shown, _ = self.settled(term, AT_40[5:9], body=AT_40, width=40)
+        shown, _ = self.settled(term, AT_40[5:9], body=AT_40, width=40, tail=ORCH_KEYS)
         bolt = shown.index(AT_40[15]) + 1
         # pointer on a folded row's name: blank space, nothing lit
         term.type(point(4, bolt))
-        self.settled(term, [], body=AT_40, width=40)
+        self.settled(term, [], body=AT_40, width=40, tail=ORCH_KEYS)
         # pointer on its mark: every folded line of that row highlighted, one highlight only
         term.type(point(1, bolt))
         _, cells = self.settled(term, AT_40[15:19], body=AT_40, width=40)

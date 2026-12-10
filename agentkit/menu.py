@@ -3913,8 +3913,9 @@ def your_runs_screen(cfg, session, selected, held):
     (`opened`), read as `config · limits` reads history
     (matrix.counted) and asking no board.
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
-    pointer onto a row's mark, the pointer off every mark (on a model's name, numbers, folded
-    line or off the rows) putting it out; the page follows it no
+    pointer onto a row's mark that a click acts on (not the orchestrator drawn in use,
+    own.same_orchestrator), the pointer off those marks (on that mark, a model's name, numbers,
+    folded line or off the rows) putting it out; the page follows it no
     further than it must (matrix_page), but to the team line on the first row and the note on
     the last, at any size; where the first row and the team line, or the last row and the note,
     pass the page, ↑ on the first turns up to the first line and ↓ on the last on to the note's
@@ -3986,10 +3987,12 @@ def _your_runs(cfg, session, selected, held):
     # row under it.  The owner, 8 Dec 2026: "not a big fan of this view I have to say. and I also
     # dont really like that the page is able to go multiple layers deep."
     # 9 Dec 2026: Your runs is read-only; c -> Models is the single place turning models on/off, so p models was removed.
-    keys = terminal.keys("esc back", space="mark", enter=None, move=("move",))
     here, top, past = rows[0], 0, 0
     while True:
         was = bool(past)
+        fixed = here is not None and own.same_orchestrator(here[0], mine[here[0]][here[1]])
+        keys = terminal.keys("esc back", space=None if fixed else "mark", enter=None,
+                             move=("move",))
         lines, places = page(mine, None if terminal.away() or was else here)
         fits = max(0, page_room((), keys))
         # a row both first and last shows the team line, as the page opens

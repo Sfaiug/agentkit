@@ -16,7 +16,7 @@ from fixtures.akboards import lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, rested
-from test_key_your_runs_screen import AT_100, KEYS, TEAMS, last_line
+from test_key_your_runs_screen import AT_100, ORCH_KEYS, TEAMS, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 # echo marked beside crux: its 30 tasks, none live, join the team's and nova's and bolt's
@@ -49,13 +49,13 @@ class YourRunsMarksAreThePagesOwn(unittest.TestCase):
         term.keys("c")
         before = marks(term.wait("Your runs"))
         term.keys(*["Down"] * 20, "Enter")
-        self.assertEqual(last_line(rested(term, AT_100[3:4], AT_100)), KEYS)
+        self.assertEqual(last_line(rested(term, AT_100[3:4], AT_100)), ORCH_KEYS)
         rested(term, AT_100[12:13], AT_100, *["Down"] * 5)
         rested(term, [ECHO], MARKED, "Space")
         self.assertEqual(config.read_bytes(), written)
         term.keys("Escape")
         term.wait(lambda screen: "Your runs" in screen and marks(screen) == before)
-        self.assertEqual(last_line(rested(term, AT_100[3:4], AT_100, "Enter")), KEYS)
+        self.assertEqual(last_line(rested(term, AT_100[3:4], AT_100, "Enter")), ORCH_KEYS)
         self.assertEqual(config.read_bytes(), written)
 
 

@@ -15,7 +15,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
-from test_key_your_runs_screen import AT_100, AT_40, KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, AT_40, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 
@@ -45,7 +45,7 @@ class YourRunsHiddenRow(unittest.TestCase):
         self.term.keys("c")
         self.term.wait("agentkit · config")
         self.term.keys(*["Down"] * 20, "Enter")
-        self.assertEqual(last_line(rested(self.term, AT_100[3:4], AT_100)), KEYS)
+        self.assertEqual(last_line(rested(self.term, AT_100[3:4], AT_100)), ORCH_KEYS)
 
     def space_ignored(self, shown, body):
         """Space on `shown`, then the pointer onto `esc back` so Space has been read without

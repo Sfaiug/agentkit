@@ -18,7 +18,7 @@ from fixtures.akboards import ENV
 from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
 from test_key_models_own_tables import home_of
-from test_key_your_runs_screen import AT_100, AT_40, KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, AT_40, ORCH_KEYS, TEAMS, body_lines, last_line
 
 SELECTION = tuple(bytes.fromhex(BLACK[2]))      # the highlight at rest, (r, g, b)
 COLOURED = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
@@ -78,7 +78,7 @@ class YourRunsHighlight(unittest.TestCase):
 
     def test_it_opens_on_the_first_orchestrator_and_down_moves_to_the_next(self):
         self.open((100, 30))
-        self.assertEqual(last_line(self.page(AT_100[3:4], AT_100)), KEYS)
+        self.assertEqual(last_line(self.page(AT_100[3:4], AT_100)), ORCH_KEYS)
         self.page(AT_100[4:5], AT_100, "Down")
 
     def test_on_a_short_page_the_last_row_shows_the_note_and_the_first_the_team(self):

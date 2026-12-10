@@ -22,7 +22,7 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, WENT_LIVE, home_of
 from test_key_your_runs_highlight import COLOURED, rested
-from test_key_your_runs_screen import AT_100, KEYS, TEAMS, last_line
+from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, last_line
 
 # nova's rows: at high, then at low, each marked or not
 HIGH, LOW = AT_100[3][1:], AT_100[4][1:]
@@ -66,7 +66,8 @@ class Opened(unittest.TestCase):
         self.term.wait("agentkit · config")
         self.term.keys(*["Down"] * 20, "Enter")
         self.shown = rested(self.term, body[3:4] if lit is None else lit, body)
-        self.assertEqual(last_line(self.shown), KEYS)
+        want = ORCH_KEYS if lit is None and body[3].startswith("● ") else KEYS
+        self.assertEqual(last_line(self.shown), want)
 
     def tearDown(self):
         self.assertEqual(self.config.read_bytes(), self.written)
