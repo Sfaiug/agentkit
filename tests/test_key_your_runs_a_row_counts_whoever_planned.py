@@ -73,7 +73,7 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
         term.keys("c")
         term.wait("Your runs")
         term.keys(*["Down"] * 20, "Enter")
-        shown = lines(term.wait(lambda s: "p models" in s and "REVIEWER" in s))
+        shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
         self.assertTrue(shown[0].startswith(HEAD), shown[0])
         return term, shown
 

@@ -86,7 +86,7 @@ From a pipe or file the menu reads a key, then Enter. Helpers:
 `terminal.Keyboard`, `terminal.read_key`, `terminal.choose`, `terminal.field`,
 `terminal.under`.
 
-Example: `↑↓←→ move   ␣ mark   a add a company   esc back`.
+Example: `↑↓←→ move   ␣ main   w ▒ continue with   esc back`.
 
 ## Colour
 

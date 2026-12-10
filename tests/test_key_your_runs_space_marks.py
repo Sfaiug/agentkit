@@ -8,9 +8,9 @@ config.toml holds at no effort opens unmarked, as `ak models` draws it, its rows
 recorded staying for Space to mark them, and an unmarked role constrains nothing from opening,
 returning to `Your team now` once the marks match those the page opened with; with no row to
 list, the page holds its tables' headings, ↓ and Space changing nothing.  The key line reads
-`↑↓ move   ␣ mark   p models   esc back`.  Black-box: `AK_BIN` in a terminal in every
-colour over tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read
-as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
+`↑↓ move   ␣ mark   esc back`.  Black-box: `AK_BIN` in a terminal in every colour over
+tests/test_key_your_runs_screen.py's history, with a dead proxy, the highlight read as
+tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
 
 import sys
 from pathlib import Path

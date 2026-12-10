@@ -26,7 +26,8 @@ from test_key_one_highlight import click
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_screen import AT_100, AT_40, TEAMS
 
-RUNS = ((("c",), "Your runs"), ((*["Down"] * 20, "Enter"), "p models"))   # `Your runs` on `c`
+RUNS = ((("c",), "Your runs"),     # `Your runs` on `c`, once its first line and keys are drawn
+        ((*["Down"] * 20, "Enter"), lambda screen: "Your team now" in screen and "esc back" in screen))
 
 
 def banded(text):

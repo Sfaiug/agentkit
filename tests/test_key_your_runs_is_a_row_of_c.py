@@ -54,7 +54,7 @@ class YourRunsIsARowOfC(unittest.TestCase):
         self.assertIn("⏎ open", last_line(on_row))
         self.assertNotIn("r your runs", last_line(on_row))
         term.keys("Enter")
-        opened = lines(term.wait(lambda s: "p models" in s and "REVIEWER" in s))
+        opened = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
         self.assertTrue(opened[0].startswith(HEAD), opened[0])
         self.assertEqual(last_line(opened), KEYS)
         term.keys("Escape")

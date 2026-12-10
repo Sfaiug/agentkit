@@ -11,6 +11,7 @@ screen only at held moments of the clock.  Fails against `/bin/false`.
 """
 
 from contextlib import closing
+import itertools
 import json
 import os
 from pathlib import Path
@@ -150,14 +151,23 @@ class ReadingRunHistoryMovesTheRule(unittest.TestCase):
         self.at(clock, 1010.0)
         got = term.wait(lambda s: lines(s)[0].startswith(head) and ready(s))
         self.assertEqual(settled(got), expected)
+        return term
 
     def test_your_runs_waits_with_gliding_rule_and_drops_keys(self):
         def open_your_runs(term):
             term.keys(*["j"] * 20)
             term.wait("› Your runs")
             term.keys("Enter")
-        self.verify_page(open_your_runs, YOUR_RUNS,
-                         lambda s: "p models" in s and "REVIEWER" in s, ("Escape", "p"))
+        term = self.verify_page(open_your_runs, YOUR_RUNS,
+                                lambda s: "esc back" in s and "REVIEWER" in s, ("Escape", "j"))
+        # ↓ and Space, read after any key let through from the wait, unmark the builder, where such a
+        # `j` would have them unmark the reviewer; the clock a second on at each look ends whatever
+        # motion they start, whenever they are read
+        term.keys("j", "Space")
+        seconds = itertools.count(1011)
+        shown = lines(term.wait(lambda s: self.at(term.home.root / "clock", next(seconds))
+                                or any(line.startswith("□") for line in lines(s))))
+        self.assertEqual([line for line in shown if line.startswith("□")], ["□ Opus 5.5 xhigh      0"])
 
     def test_limits_waits_with_gliding_rule_and_drops_keys(self):
         def open_limits(term):

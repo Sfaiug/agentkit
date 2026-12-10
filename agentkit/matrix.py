@@ -385,8 +385,7 @@ def _choices(priced, costless, runs):
     (`takes`): `choices` are theirs (`_chosen`), so a better row none can take moves none.
     `others`: of each release with no choice its best row with a cost, a cheaper one on a tie,
     else its best row, best first, those with a cost before those with none: every release
-    compared the role rates is among the choices or them, as `p` turns it on (the owner, 5 Nov
-    2026).
+    compared the role rates is among the choices or them (the owner, 5 Nov 2026).
     `whys`: by its id, each row no choice's (`_why`), which a role using it draws too
     (menu.models_bars), kept beside the rows as what is compared never changes a row; one no
     take can take has the why it would have were it takeable, the same rule over them and it."""
@@ -465,12 +464,6 @@ def companies(cfg, lineup):
                          *defaults.get("reviewers", ())) if name in cfg["models"]}
     return {row["maker"] for row in lineup for one in row["yours"]
             if (one["harness"], one["model"]) in runs}
-
-
-def company_order(cfg, lineup):
-    """Every maker in the order `p` lists your companies (`companies`) in: `companies` in the
-    config as it lists them, then the makers of `lineup` as it orders them, strongest first."""
-    return list(dict.fromkeys([*cfg.get("companies", ()), *(row["maker"] for row in lineup)]))
 
 
 def _reading(lineup):
