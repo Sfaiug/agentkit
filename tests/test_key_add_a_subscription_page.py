@@ -127,6 +127,7 @@ class AddASubscriptionPage(unittest.TestCase):
         self.term.wait(lambda screen: title(screen) == PAGE and self.fakes["claude"].calls("login"))
 
     def test_a_click_beside_the_layout_takes_no_row(self):
+        asked = {name: fake.calls() for name, fake in self.fakes.items()}
         self.term.resize(160, 40)
         self.term.wait(lambda screen: lines(screen)[1] == "─" * 120)    # the layout's last column
         at = 3 + self.page.index("  ChatGPT II")
@@ -135,12 +136,11 @@ class AddASubscriptionPage(unittest.TestCase):
         self.term.keys("Down")
         self.term.wait(lambda screen: title(screen) == ADD
                        and any(line[:1] == "›" for line in lines(screen)))
-        # background usage/auth probes from setUp may finish during the test; check add verbs
-        self.assertEqual({name: fake.calls("install") + fake.calls("login")
-                          for name, fake in self.fakes.items()}, {"claude": [], "codex": []})
+        self.assertEqual({name: fake.calls() for name, fake in self.fakes.items()}, asked)
 
     def test_a_short_terminal_keeps_the_title_and_the_lit_row_on_it(self):
         rows = [line[2:] for line in self.page if line[:2] in ("  ", "› ")]
+        asked = {name: fake.calls() for name, fake in self.fakes.items()}
         self.term.resize(100, 12)
         for row in rows:
             shown = lines(self.term.wait(lambda screen, row=row: title(screen) == ADD
@@ -154,8 +154,7 @@ class AddASubscriptionPage(unittest.TestCase):
         self.term.keys("Down")
         self.term.wait(lambda screen: title(screen) == ADD
                        and any(line[:1] == "›" for line in lines(screen)))
-        self.assertEqual({name: fake.calls("install") + fake.calls("login")
-                          for name, fake in self.fakes.items()}, {"claude": [], "codex": []})
+        self.assertEqual({name: fake.calls() for name, fake in self.fakes.items()}, asked)
 
     def test_the_keys_page_through_a_row_taller_than_the_page_before_leaving_it(self):
         rows = [line[2:] for line in self.page if line[:2] in ("  ", "› ")]
