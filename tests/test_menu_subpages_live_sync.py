@@ -1,8 +1,6 @@
-"""The pages over the ak screen follow the warm server as it does (`menu._HubWake`): `matrix_key`
-hands its wait the hub's socket, `p` reads its seats again on the server's word -- its read where
-that began after the one drawn, else `orch.listing` -- and `c`, Subscriptions, a project's
-features and a config page draw again on it; an effort saved on `c` redraws the seat's bar.  No
-server: `warm.subscribe` hands a socket pair's end, `warm.latest_stamped` the test's frame."""
+"""The pages over the ak screen follow the warm server (`menu._HubWake`): `p` reads its seats again
+on its word, `c`, Subscriptions, features and a config page draw again; an effort saved on `c`
+redraws the seat's bar.  No server: `warm.subscribe` hands a socket pair's end."""
 
 from contextlib import ExitStack, redirect_stdout
 import io
@@ -14,7 +12,7 @@ import sys
 import time
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
@@ -58,18 +56,32 @@ class MatrixKey(unittest.TestCase):
                 patch.object(sys, "stdin", stdin), patch.object(select, "select", poll):
             self.assertEqual(self.key(timeout=60, wake=ours), (None, self.ROW, None, 0))
         self.assertEqual(polls, [([keys, ours], [ours])])
-        read, moved, clock = [], [], types.SimpleNamespace(wait=lambda: 0.5)   # one moving
-        with patch.object(terminal, "read_key", lambda timeout: read.append(timeout)), \
-                patch.object(menu, "moving", lambda clock, timeout, going: moved.append(timeout)):
-            self.key(timeout=menu.STIR)
-            self.key(clock=clock)            # fakes of the readers before `wake` still fit
-        self.assertEqual((read, moved), ([menu.STIR], [menu.TICK]))
+        clock = types.SimpleNamespace(wait=lambda: 0.5)   # one moving
         with patch.object(terminal, "read_key", return_value=None) as read_key, \
                 patch.object(menu, "moving", return_value=None) as moving:
-            self.key(timeout=menu.STIR, wake=ours)
-            self.key(clock=clock, wake=ours)
-        read_key.assert_called_once_with(menu.STIR, ours)
-        moving.assert_called_once_with(clock, wake=ours, timeout=menu.TICK, going=None)
+            for wake in (None, ours):        # none: asked as before `wake`, so old fakes fit
+                self.key(timeout=menu.STIR, wake=wake)
+                self.key(clock=clock, wake=wake)
+        self.assertEqual(read_key.call_args_list, [call(menu.STIR), call(menu.STIR, ours)])
+        self.assertEqual(moving.call_args_list, [call(clock, timeout=menu.TICK, going=None),
+                                                 call(clock, wake=ours, timeout=menu.TICK,
+                                                      going=None)])
+
+    def test_a_tick_is_a_wait_that_ran_out_and_nothing_else(self):
+        now, clock = [0.0], types.SimpleNamespace(**vars(time))
+        clock.monotonic = lambda: now[0]
+
+        def read_key(timeout, *_wake):          # waits `spent` seconds, then ends as `end` says
+            now[0] += spent
+            return end()
+        with patch.object(menu, "time", clock), patch.object(terminal, "read_key", read_key), \
+                patch.object(terminal, "_ASKED", False):
+            for spent, end, act in (
+                    (menu.STIR, lambda: None, "tick"), (0.5, lambda: None, None),    # a word first
+                    (menu.STIR, lambda: setattr(terminal, "_ASKED", True), None),     # a resize
+                    (menu.STIR, lambda: terminal.Key("point", col=1, row=3), None)):  # the pointer
+                self.assertEqual(self.key(timeout=menu.STIR, ticks=True)[0], act)
+            self.assertIsNone(self.key(timeout=menu.STIR)[0])    # not asked: drawn again, as ever
 
 
 class Past(unittest.TestCase):
@@ -87,8 +99,8 @@ class Past(unittest.TestCase):
                 (warm, "subscribe", lambda *_a, **_kw: self.ours),
                 (warm, "latest_stamped", Mock(side_effect=lambda *_a, **_kw: self.frame)),
                 (orch, "listing", Mock(side_effect=self.listing)), (menu, "time", clock),
-                (menu, "CLOCK", lambda: self.now), (menu, "matrix_key", self.matrix_key),
-                (menu, "remove_seat", Mock()), (menu, "past_said", lambda _seat: ("", "")),
+                (menu, "matrix_key", self.matrix_key), (menu, "remove_seat", Mock()),
+                (menu, "past_said", Mock(return_value=("", ""))),
                 (menu, "seat_progress", lambda *_a, **_kw: (0, 0)),
                 (orch, "listed", lambda *_a, **_kw: {}),
                 (orch, "checkout_of", lambda repo, **_kw: Path(repo))):
@@ -97,13 +109,15 @@ class Past(unittest.TestCase):
                             ("utf8", True), ("width", 100), ("height", 24)):
             stack.enter_context(patch.object(terminal, name, return_value=value))
 
-    def listing(self):
+    def listing(self):                  # it takes two seconds
+        self.now += 2
         if isinstance(self.listed, Exception):
             raise self.listed
         return self.listed
 
     def matrix_key(self, _title, _body, _places, rows, here, top, *_a, timeout=None, wake=None,
-                   **_kw):
+                   ticks=False, **_kw):
+        self.assertTrue(ticks)
         self.waits.append(([name for _, name in rows], timeout, wake))
         return next(self.steps)(), here, None, top
 
@@ -121,16 +135,19 @@ class Past(unittest.TestCase):
         return step
 
     def test_the_servers_newer_read_shows_a_seat_closed_elsewhere_and_drops_one_removed(self):
-        drawn = self.opened([ALPHA, BETA], self.read([BETA, GAMMA], OPENED + 1))
+        drawn = self.opened([ALPHA, BETA], self.read([dict(BETA, restart="starts fresh"), GAMMA],
+                                                     OPENED + 1))
         self.assertEqual(drawn, [["alpha", "beta"], ["beta", "gamma"]])
+        self.assertEqual([call.args[0]["name"] for call in menu.past_said.call_args_list],
+                         ["alpha", "beta", "beta", "gamma"])       # a seat read changed, again
         self.assertEqual({wait[1:] for wait in self.waits}, {(None, self.ours)})  # the word alone
         orch.listing.assert_not_called()
 
-    def test_a_read_no_newer_than_the_one_drawn_is_passed_over_for_the_listing(self):
+    def test_a_read_begun_before_the_one_drawn_ended_is_passed_over_for_the_listing(self):
         self.listed = [ALPHA, DELTA]
         fails = lambda: setattr(self, "listed", OSError("tmux gone"))    # the seats stay
-        drawn = self.opened([ALPHA, BETA], self.read([GAMMA], OPENED),
-                            self.read([GAMMA], OPENED - 1, fails))
+        drawn = self.opened([ALPHA, BETA], self.read([GAMMA], OPENED),   # then the listing's
+                            self.read([GAMMA], OPENED + 1, fails))
         self.assertEqual(drawn, [["alpha", "beta"], ["alpha", "delta"], ["alpha", "delta"]])
         self.assertEqual(orch.listing.call_count, 2)
 
@@ -146,16 +163,17 @@ class Past(unittest.TestCase):
         self.assertEqual(drawn, [["alpha", "beta"], ["beta"], ["beta"]])
         orch.listing.assert_called_once_with()
 
-    def test_the_pointer_reads_nothing_however_long_since_the_last_read(self):
-        self.assertEqual(self.opened([ALPHA], lambda: setattr(self, "now", self.now + 60)),
-                         [["alpha"], ["alpha"]])
+    def test_the_pointer_reads_nothing_with_a_server_or_without(self):
+        for server in (self.ours, None):
+            with patch.object(warm, "subscribe", return_value=server):
+                self.assertEqual(self.opened([ALPHA], lambda: None), [["alpha"], ["alpha"]])
+            self.waits.clear()
         orch.listing.assert_not_called()
         warm.latest_stamped.assert_not_called()
 
     def test_a_server_gone_is_let_go_and_the_listing_read_every_stir_instead(self):
         self.listed = [GAMMA]
-        drawn = self.opened([ALPHA], self.theirs.close,
-                            lambda: setattr(self, "now", self.now + menu.STIR))
+        drawn = self.opened([ALPHA], self.theirs.close, lambda: "tick")
         self.assertEqual([wait[1:] for wait in self.waits],
                          [(None, self.ours), (menu.STIR, None), (menu.STIR, None)])
         self.assertEqual((drawn, self.ours.fileno()), ([["alpha"], ["alpha"], ["gamma"]], -1))
@@ -196,8 +214,8 @@ class Pages(Sandbox):
         config.session_path("fix-api").write_text('{"name": "fix-api"}')
         with patch.object(handback, "redress_seat") as redress:
             self.assertEqual(menu.efforts_saved(self.cfg, "fix-api", {}, []), "")
-            self.assertEqual(menu.efforts_saved(self.cfg, "acme-docs", {}, []),
-                             "session: acme-docs has no saved models")
+            config.session_path("acme-docs").write_text("{")     # unreadable: said, not raised
+            self.assertIn("acme-docs.json", menu.efforts_saved(self.cfg, "acme-docs", {}, []))
         redress.assert_called_once_with("fix-api")
 
 
