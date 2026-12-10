@@ -1,9 +1,11 @@
-"""README.md's install line gets git with apt-get when missing, and skips both otherwise.
+"""README.md's install line gets git with apt-get when missing, through sudo or as root by itself, and
+skips both otherwise.
 
 Black-box: reads the one line of README.md holding `git clone` and `install.sh` (as install.sh
 does) from the checkout `AK_BIN` names and runs it with bash in a temporary HOME on a PATH holding
-only bash, which the line calls, and recording fakes of `sudo`, `apt-get` and (when present or
-installed) `git`.
+only bash, which the line calls, and recording fakes of `sudo` (for an account other than root),
+`apt-get`, `id` and (when present or installed) `git`.  A fresh rented box logs one in as root,
+often with no sudo.
 """
 
 import json, shlex, shutil, subprocess, sys, tempfile, unittest
@@ -24,7 +26,7 @@ def fake(path, name, log, body=""):
 
 
 class InstallLineGetsGit(unittest.TestCase):
-    def run_line(self, *, has_git=False, apt_fail=None):
+    def run_line(self, *, has_git=False, apt_fail=None, uid=1000):
         lines = [line for line in (installer.CHECKOUT / "README.md").read_text().splitlines()
                  if "git clone" in line and "install.sh" in line]
         self.assertEqual(len(lines), 1, lines)
@@ -39,7 +41,10 @@ class InstallLineGetsGit(unittest.TestCase):
             "if sys.argv[1:2] == ['clone']:\n"
             "  d = pathlib.Path(sys.argv[-1]); d.mkdir(parents=True, exist_ok=True)\n"
             f"  shutil.copy2({str(staged_sh)!r}, d / 'install.sh')"))
-        fake(fake_bin / "sudo", "sudo", log, "os.execvp(sys.argv[1], sys.argv[1:])")
+        if uid:
+            fake(fake_bin / "sudo", "sudo", log, "os.execvp(sys.argv[1], sys.argv[1:])")
+        (fake_bin / "id").write_text(f"#!/bin/sh\n[ \"$1\" = -u ] && echo {uid}\n")
+        (fake_bin / "id").chmod(0o755)
         fake(fake_bin / "apt-get", "apt-get", log, (
             f"if sys.argv[1:2] == [{apt_fail!r}]: sys.exit(1)\n"
             f"if sys.argv[1:] == ['install', '-y', 'git']: shutil.copy2({str(staged_git)!r}, {str(fake_bin / 'git')!r})\n"
@@ -56,6 +61,13 @@ class InstallLineGetsGit(unittest.TestCase):
         self.assertEqual(calls[:4], [["sudo", "apt-get", "update"], ["apt-get", "update"],
                                      ["sudo", "apt-get", "install", "-y", "git"], ["apt-get", "install", "-y", "git"]])
         self.assertEqual((calls[4][:2], calls[4][-1], calls[-1]),
+                         (["git", "clone"], str(home / "agentkit"), ["install.sh"]))
+
+    def test_as_root_with_no_sudo_apt_get_runs_by_itself_then_clones_and_installs(self):
+        done, home, calls = self.run_line(uid=0)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(calls[:2], [["apt-get", "update"], ["apt-get", "install", "-y", "git"]])
+        self.assertEqual((calls[2][:2], calls[2][-1], calls[-1]),
                          (["git", "clone"], str(home / "agentkit"), ["install.sh"]))
 
     def test_failed_apt_get_does_not_clone_and_exits_nonzero(self):
