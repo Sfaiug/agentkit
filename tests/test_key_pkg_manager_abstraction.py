@@ -17,14 +17,9 @@ class PkgInstallAndServices(unittest.TestCase):
             body, mode = spec if isinstance(spec, tuple) else (spec, 0o755); p = root / name; p.write_text(body); p.chmod(mode)
         return root, root / "log"
 
-    def cli(self, path, *args, env=None, cwd=None):
-        return subprocess.run([str(PKG), *args], env={"PATH": str(path), **(env or {})}, cwd=cwd, capture_output=True, text=True, timeout=15)
-
-    def src(self, path, code, *args, env=None):
-        return subprocess.run(["/bin/bash", "-c", f'set -euo pipefail; source "{PKG}"; {code}', *args], env={"PATH": str(path), **(env or {})}, capture_output=True, text=True, timeout=15)
-
-    def check(self, r, log, rc, want, msg=None):
-        self.assertEqual((r.returncode, log.read_text().splitlines()), (rc, want), msg or r.stderr)
+    def cli(self, path, *args, env=None, cwd=None): return subprocess.run([str(PKG), *args], env={"PATH": str(path), **(env or {})}, cwd=cwd, capture_output=True, text=True, timeout=15)
+    def src(self, path, code, *args, env=None): return subprocess.run(["/bin/bash", "-c", f'set -euo pipefail; source "{PKG}"; {code}', *args], env={"PATH": str(path), **(env or {})}, capture_output=True, text=True, timeout=15)
+    def check(self, r, log, rc, want, msg=None): self.assertEqual((r.returncode, log.read_text().splitlines()), (rc, want), msg or r.stderr)
 
     def test_install_managers_no_update_and_edge_cases(self):
         for cmd, extra, want in (
@@ -41,8 +36,7 @@ class PkgInstallAndServices(unittest.TestCase):
         self.check(self.cli(bf, "install", "acme", env={"LOG": str(lf), "AK_PKG_SUDO": ""}), lf, 7, ["apt-get|df=noninteractive|update|-y"])
         bd, ld = self.make_bin({"dnf": REC("dnf")})
         self.check(self.src(bd, "shopt -s nocasematch; pkg_install acme ACME", env={"LOG": str(ld), "AK_PKG_SUDO": ""}), ld, 0, ["dnf|df=|install|-y|--|acme|ACME"])
-        empty, _ = self.make_bin({})
-        self.assertEqual((self.cli(empty, "install").returncode, self.cli(empty, "install", "acme").returncode), (0, 1))
+        empty, _ = self.make_bin({}); self.assertEqual((self.cli(empty, "install").returncode, self.cli(empty, "install", "acme").returncode), (0, 1))
 
     def test_install_sudo_wrapper_secure_path_and_uid(self):
         b, log = self.make_bin({"apt-get": "#!/bin/sh\nexit 99\n", "wrap-sudo": f'#!/bin/sh\nprintf "s" >> "$LOG"; {ARGV}'})
@@ -55,7 +49,7 @@ class PkgInstallAndServices(unittest.TestCase):
             b, log = self.make_bin({"dnf": REC("dnf"), "id": f"#!/bin/sh\necho {uid}\n", "sudo": "#!/bin/sh\nexit 99\n"})
             self.check(self.cli(b, "install", "acme", env={"LOG": str(log), **extra}), log, 0, ["dnf|df=|install|-y|--|acme"], uid)
 
-    def test_install_refuses_invalid_names_and_stale_hash(self):
+    def test_install_refuses_invalid_names_and_hash_fifo(self):
         b, log = self.make_bin({"apt-get": REC("apt-get"), "env": ENV}); (b / "acme-hit").write_text("")
         for args in (("-flag",), ("acme-",), ("acme/release",), ("!acme",), ("acme=1.0",), ("acme:amd64",), ("acme bar",), ("",), ("   ",), ("acme*",), ("acme", "-flag")):
             r = self.cli(b, "install", *args, env={"LOG": str(log), "AK_PKG_SUDO": ""}, cwd=b); self.assertEqual((r.returncode, log.exists()), (1, False), (args, r.stderr))
@@ -66,10 +60,12 @@ class PkgInstallAndServices(unittest.TestCase):
             ("dnf", {"dnf": REC("dnf")}, "pkg_install acme", "", ["dnf|df=|install|-y|--|acme"]),
             ("systemctl", {"systemctl": f'#!/bin/sh\n[ "$*" = "is-active -q ssh" ] && exit 0; printf "sc" >> "$LOG"; {ARGV}', "wrap-sudo": WRAP}, "pkg_reload_ssh", "wrap-sudo", ["w|systemctl|reload|ssh", "sc|reload|ssh"]),
         ):
-            early, _ = self.make_bin({cached: "#!/bin/sh\nexit 99\n"}); late, log = self.make_bin(late_bins)
-            self.check(self.src(f"{early}:{late}", 'hash "$1"; /bin/rm "$2"; ' + call, "acme", cached, str(early / cached), env={"LOG": str(log), "AK_PKG_NO_UPDATE": "1", "AK_PKG_SUDO": sudo}), log, 0, want, cached)
+            early, _ = self.make_bin({cached: "#!/bin/sh\nexit 99\n"}); late, log = self.make_bin(late_bins); env = {"LOG": str(log), "AK_PKG_NO_UPDATE": "1", "AK_PKG_SUDO": sudo}
+            self.check(self.src(f"{early}:{late}", 'hash "$1"; /bin/rm "$2"; ' + call, "acme", cached, str(early / cached), env=env), log, 0, want, f"rm:{cached}")
             fifo = early / "acme-fifo"; os.mkfifo(fifo, 0o755); fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK); self.addCleanup(os.close, fd); os.write(fd, b"\0" * 64); log.unlink()
-            self.check(self.src(f"{early}:{late}", 'hash "$1"; /bin/mv "$2" "$3"; ' + call, "acme", cached, str(fifo), str(early / cached), env={"LOG": str(log), "AK_PKG_NO_UPDATE": "1", "AK_PKG_SUDO": sudo}), log, 0, want, f"fifo:{cached}")
+            self.check(self.src(f"{early}:{late}", 'hash "$1"; /bin/mv "$2" "$3"; ' + call, "acme", cached, str(fifo), str(early / cached), env=env), log, 0, want, f"shadow:{cached}")
+            log.unlink(); first, _ = self.make_bin({}); second, _ = self.make_bin({cached: "#!/bin/sh\nexit 99\n"})
+            self.check(self.src(f"{first}:{second}:{late}", 'hash "$1"; /bin/mv "$2" "$3"; /bin/mv "$4" "$5"; ' + call, "acme", cached, str(late / cached), str(first / cached), str(early / cached), str(second / cached), env=env), log, 0, want, f"replace:{cached}")
 
     def test_start_cron_and_reload_ssh(self):
         sc_c = f'#!/bin/sh\nprintf "sc" >> "$LOG"; {ARGV}[ "$1" = start ] && [ "$2" = "$OK" ]\n'
@@ -94,8 +90,7 @@ class PkgInstallAndServices(unittest.TestCase):
             ({"ACT": "", "SOK": "sshd"}, 0, ["sc|is-active|-q|ssh", "sc|is-active|-q|sshd", "sc|start|ssh", "sc|start|sshd"]), ({"ACT": "", "SOK": "none"}, 1, ["sc|is-active|-q|ssh", "sc|is-active|-q|sshd", "sc|start|ssh", "sc|start|sshd"]),
         ):
             b, log = self.make_bin({"systemctl": sc_s}); self.check(self.cli(b, "reload-ssh", env={"LOG": str(log), "AK_PKG_SUDO": "", **extra}), log, rc, want)
-        b, log = self.make_bin({"systemctl": sc_s, "wrap-sudo": WRAP})
-        self.check(self.cli(b, "reload-ssh", env={"LOG": str(log), "ACT": "ssh", "AK_PKG_SUDO": "wrap-sudo"}), log, 0, ["sc|is-active|-q|ssh", "w|systemctl|reload|ssh", "sc|reload|ssh"])
+        b, log = self.make_bin({"systemctl": sc_s, "wrap-sudo": WRAP}); self.check(self.cli(b, "reload-ssh", env={"LOG": str(log), "ACT": "ssh", "AK_PKG_SUDO": "wrap-sudo"}), log, 0, ["sc|is-active|-q|ssh", "w|systemctl|reload|ssh", "sc|reload|ssh"])
 
 
 if __name__ == "__main__":
