@@ -1,17 +1,14 @@
 """A first server install on a terminal asks sudo once and tells a refused account how to get it.
 
-On a first server install (`! -e $AK`, non-root, not sandbox) from a terminal, install.sh tries
+On a first server install (`! -e $AK`, non-root, not sandbox) from a terminal, install.sh runs
 `sudo -n true` and, if that fails, `sudo -v` once before writing anything: when `-v` fails it
 exits 1 with HOME untouched and says how to add the account to the sudo group; when `-v` or
-`-n true` succeeds, with no terminal, or on an update, it goes on.  Black-box: the real
-install.sh runs in an empty HOME made `acme`'s own by a bwrap `/etc/passwd`, with a fake `id`
-and a logging fake `sudo`.
+`-n true` succeeds, with no terminal, or on an update, it goes on.
 """
 
 import os
 from pathlib import Path
 import select
-import shlex
 import shutil
 import signal
 import subprocess
@@ -22,9 +19,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import LOG, Home
+from test_key_install_says_what_this_machine_is import shell_quote
 
-ACME = ('#!/bin/sh\ncase "$1" in -un) echo acme ;; -u) echo 1000 ;;'
-        ' *) exec /usr/bin/id "$@" ;; esac\n')
+ID = '#!/bin/sh\ncase "$1" in -un) printf "%s\\n" {acct} ;; -u) echo 1000 ;; *) exec /usr/bin/id "$@" ;; esac\n'
 REFUSED = (
     "install.sh: ak needs sudo to install packages, and sudo did not let acme in.\n"
     "If the password was right, add acme to the sudo group with root's password:\n"
@@ -32,23 +29,23 @@ REFUSED = (
     "or from an account that has sudo:\n"
     "  sudo usermod -aG sudo acme\n"
     "then log out and in again, and run this again:\n"
-    f"  {shlex.join([str(installer.INSTALL), '--server'])}\n"
+    f"  {shell_quote(str(installer.INSTALL))} --server\n"
 )
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "a Linux host's install")
 class SudoRefused(unittest.TestCase):
-    def fresh(self, sudo_body, *, update=False):
+    def fresh(self, sudo_body, *, acct="acme", update=False):
         home = Home()
         self.addCleanup(home.close)
         installer.prepare(home)
         installer.own_home(home, 1000)
-        home.fake("id", ACME)
+        home.fake("id", ID.format(acct=shell_quote(acct)))
         home.refuse("sudo", LOG + sudo_body)
         shutil.rmtree(home.path)
         (home.path / ".agentkit" if update else home.path).mkdir(parents=True)
         passwd = home.root / "passwd"
-        passwd.write_text(f"acme:x:1000:1000::{home.path}:/bin/sh\n")
+        passwd.write_text(f"{acct}:x:1000:1000::{home.path}:/bin/sh\n")
         return home, ["bwrap", "--dev-bind", "/", "/", "--ro-bind", str(passwd), "/etc/passwd",
                       "--", "bash", str(installer.INSTALL), "--server"]
 
@@ -93,9 +90,15 @@ class SudoRefused(unittest.TestCase):
         self.assertEqual((rc, out, err), (1, "", REFUSED))
         self.assertEqual(list(home.path.iterdir()), [])
         self.assertEqual(home.calls("sudo"), [["-n", "true"], ["-v"]])
+        home, cmd = self.fresh("exit 1\n", acct="acme$lab")
+        rc, _, err = self.run_pty(home, cmd, stop_on="install mode: server")
+        self.assertEqual(rc, 1)
+        self.assertIn("  su -l -c 'usermod -aG sudo '\\''acme$lab'\\'''\n", err)
+        self.assertIn("  sudo usermod -aG sudo 'acme$lab'\n", err)
 
     def test_sudo_v_succeeding_goes_on_once_before_apt_get(self):
         home, cmd = self.fresh('[ "$*" = "-v" ] && exit 0\nexit 1\n')
+        home.env["BASH_FUNC_sudo%%"] = '() { command sudo -E "$@"; }'
         _, out, err = self.run_pty(home, cmd, stop_on="install mode: server")
         self.assertIn("install mode: server", out, err)
         calls = home.calls("sudo")
@@ -104,12 +107,10 @@ class SudoRefused(unittest.TestCase):
         self.assertEqual(home.calls("apt-get"), [])
 
     def test_passwordless_sudo_and_updates_go_on_and_never_call_v(self):
-        for label, sudo_body, update in (
-            ("passwordless", '[ "$*" = "-n true" ] && exit 0\nexit 1\n', False),
-            ("update", "exit 1\n", True),
-        ):
+        for label, body, update in (("passwordless", '[ "$*" = "-n true" ] && exit 0\nexit 1\n', False),
+                                    ("update", "exit 1\n", True)):
             with self.subTest(label):
-                home, cmd = self.fresh(sudo_body, update=update)
+                home, cmd = self.fresh(body, update=update)
                 _, out, err = self.run_pty(home, cmd, stop_on="install mode: server")
                 self.assertIn("install mode: server", out, err)
                 self.assertNotIn(["-v"], home.calls("sudo"))

@@ -197,15 +197,16 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
       "then log out and in again, and run this again:" "  $INSTALL_RERUN" >&2
     exit 1
   elif [ "$TTY" = 1 ] && [ ! -e "$AK" ] &&
-       ! PATH="$INSTALL_PATH" sudo -n true >/dev/null 2>&1 &&
-       ! PATH="$INSTALL_PATH" sudo -v; then
+       ! PATH="$INSTALL_PATH" command sudo -n true >/dev/null 2>&1 &&
+       ! PATH="$INSTALL_PATH" command sudo -v; then
     acct=$(id -un 2>/dev/null || true)
+    add_sudo=$(shell_quote usermod -aG sudo "$acct")
     printf '%s\n' \
       "install.sh: ak needs sudo to install packages, and sudo did not let $acct in." \
       "If the password was right, add $acct to the sudo group with root's password:" \
-      "  su -l -c 'usermod -aG sudo $acct'" \
+      "  su -l -c $(shell_quote "$add_sudo")" \
       "or from an account that has sudo:" \
-      "  sudo usermod -aG sudo $acct" \
+      "  sudo $add_sudo" \
       "then log out and in again, and run this again:" \
       "  $INSTALL_RERUN" >&2
     exit 1
