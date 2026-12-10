@@ -26,13 +26,14 @@ SSH = ('#!/bin/bash\ncmd=${{@: -1}}\n'
 
 # docker, as tools/helper/linux.sh asks it: images and containers are files beside this program,
 # and a container runs only an image a build left. Its root is a directory holding its volumes as
-# links, its home and /tmp, its own cgroup's memory.events and the kernel's /proc/vmstat, shared
-# with every container and counting one more kill at each read; its command runs with the paths it
-# names there, outside this client's process tree, as a real container's runs under the daemon,
-# though in its process group, which a stopped turn's ssh takes down with it. A volume at a path of
-# this host's own, a turn's, is bound there by bubblewrap; one nested in another, its mount point
-# missing there, makes it as docker does, as root: here, read-only. `top` runs ps on this host,
-# keeping its lines of the processes under the command.
+# links, its home and /tmp, its own cgroup's memory.events, its own network namespace's /proc/sys,
+# whose unread notes are the kernel's 10 whatever this host holds (piece.sh), and the kernel's
+# /proc/vmstat, shared with every container and counting one more kill at each read; its command
+# runs with the paths it names there, outside this client's process tree, as a real container's
+# runs under the daemon, though in its process group, which a stopped turn's ssh takes down with
+# it. A volume at a path of this host's own, a turn's, is bound there by bubblewrap; one nested in
+# another, its mount point missing there, makes it as docker does, as root: here, read-only. `top`
+# runs ps on this host, keeping its lines of the processes under the command.
 DOCKER = r"""
 import itertools, json, os, re, shutil, subprocess, sys, threading
 from pathlib import Path
@@ -92,9 +93,10 @@ elif words[0] == "run":
         sys.exit(125)
     root = state / "roots" / flags["--name"]
     shutil.rmtree(root, ignore_errors=True)
-    for directory in ("home/ak", "sys/fs/cgroup", "proc", "tmp"):
+    for directory in ("home/ak", "sys/fs/cgroup", "proc/sys/net/unix", "tmp"):
         (root / directory).mkdir(parents=True)
     (root / "sys/fs/cgroup/memory.events").write_text("oom_kill 0\n")
+    (root / "proc/sys/net/unix/max_dgram_qlen").write_text("10\n")
     os.mkfifo(root / "proc/vmstat")
 
     def kills():
@@ -117,8 +119,9 @@ elif words[0] == "run":
         else:
             binds += ["--bind", outside, inside]
     (containers / flags["--name"]).write_text(f"{int(flags['--memory'][:-1]) * 1048576}\n")
-    text = re.sub(r"(?<![\w.-])/(in|out|mirror|harness|home/ak|sys/fs/cgroup|proc/vmstat)\b",
-                  f"{root}/\\1", (root / script[1:]).read_text())
+    text = re.sub(
+        r"(?<![\w.-])/(in|out|mirror|harness|home/ak|sys/fs/cgroup|proc/sys|proc/vmstat)\b",
+        f"{root}/\\1", (root / script[1:]).read_text())
     bwrap = ["bwrap", "--dev-bind", "/", "/", *binds, "--"] if binds else []
     # A shell that exits at once leaves the command to a subshell of its own, which says on a pipe
     # its pid, then the command's exit.

@@ -33,7 +33,8 @@ class EachMachinesMarks(unittest.TestCase):
         akconfig.write(self.home, ["opus", "astra"], settings={"suite_helper": "acme-linux"},
                        extra=f"[machines.acme-linux]\n{marks}")
 
-    def marks(self, *, keys=("Space",)):
+    def marks(self, row, *, keys=("Space",)):
+        """acme-linux's page flips a mark at `keys`, and Machines then shows its `row`."""
         term = Terminal(self.home, "attach", "--overlay", size=(120, 35), env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
@@ -43,11 +44,13 @@ class EachMachinesMarks(unittest.TestCase):
         term.keys("Down", "Enter")
         term.wait("builds and reviews")
         term.keys(*keys)
+        # The flip saves config.toml, and a save slower than a moment lets go of every key sent
+        # meanwhile (menu._saving): Esc waits for the flipped mark.
+        term.wait("○ off")
         term.keys("Escape")
-        shown = term.wait(lambda screen: "acme-linux" in screen and "builds and reviews" not in screen)
+        term.wait(lambda screen: row in " ".join(screen.split()))
         term.keys("Escape", "Escape", "Escape")
         self.assertEqual(term.exit_code(), 0)
-        return " ".join(shown.split())
 
     def turns(self, where):
         task = taskfile.write(self.home, self.line.rig.path, done_when=("test -f left.txt",))
@@ -66,15 +69,14 @@ class EachMachinesMarks(unittest.TestCase):
         self.assertEqual(bool(logs), away)
 
     def test_a_helper_unmarked_for_turns_still_takes_a_suite(self):
-        self.assertIn("acme-linux ○ runs ● tests new · never answered", self.marks())
+        self.marks("acme-linux ○ runs ● tests new · never answered")
         cfg = akconfig.read(self.home)
         self.assertEqual(cfg["machines"]["acme-linux"]["work"], ["tests"])
         self.turns("here")
         self.suite(True)
 
     def test_a_helper_unmarked_for_tests_still_takes_turns(self):
-        shown = self.marks(keys=("Down", "Space"))
-        self.assertIn("acme-linux ● runs ○ tests new · never answered", shown)
+        self.marks("acme-linux ● runs ○ tests new · never answered", keys=("Down", "Space"))
         self.assertEqual(akconfig.read(self.home)["machines"]["acme-linux"]["work"], ["turns"])
         self.turns("docker")
         self.suite(False)
