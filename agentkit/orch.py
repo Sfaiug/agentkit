@@ -3025,6 +3025,10 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
                               " ".join(w if w == ";" else shlex.quote(w) for w in thaw),
                               socket=server)[0] == 0
             if not (frozen and still(target)):
+                # Its answer goes unread: FROZEN_MOST's timer gives the keys back whatever it
+                # says, and a pane the owner closed, or a server gone with its last pane,
+                # answers as a refused thaw does, so a failure here cannot tell a fault from
+                # the owner's close.
                 tmux_out(*thaw, socket=server)
                 launch.unlink(missing_ok=True)
                 raise (Kept if frozen else config.Error)(
