@@ -156,7 +156,11 @@ interactive)
   [ $# -ge 2 ] || { echo "antigravity.sh interactive needs <model> <effort> [session-id [new]]" >&2; exit 2; }
   [ "${4:-}" = new ] && {
     echo "antigravity.sh interactive: the TUI cannot be given a conversation id" >&2; exit 3; }
-  resume=""; [ -n "${3:-}" ] && resume=$(printf -- '--conversation %q ' "$3")
+  # A resumed conversation keeps the agent it was opened with: agy ignores an `--agent` given
+  # with `--conversation` and says so above its banner on the seat's screen, so only a new
+  # conversation names it.  The launch's directory still goes in, for the hooks below.
+  resume=""; agent="--agent agentkit "
+  [ -n "${3:-}" ] && { resume=$(printf -- '--conversation %q ' "$3"); agent=""; }
   REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
   # The model by its full id, the one agy's own alias resolution makes of a model and an
   # effort: with --agent the TUI resolves `--model <m> --effort <e>` only seconds after it
@@ -237,8 +241,8 @@ interactive)
   # %q: shlex.split, which `ak orch` parses this line with, reads no $'...'.
   first=""; [ -z "${AGENTKIT_FIRST_PROMPT:-}" ] ||
     { sq="'"; first=" --prompt-interactive='${AGENTKIT_FIRST_PROMPT//$sq/$sq\\$sq$sq}'"; }
-  printf 'python3 %q --harness antigravity -- env %sAGY_CLI_DISABLE_AUTO_UPDATE=1 agy %s%s--add-dir %q --agent agentkit --model %q --settings %s --dangerously-skip-permissions%s\n' \
-      "$REPO/tools/idle-compact.py" "$acct" "${DATA:+$DATA }" "$resume" "$agents" "$model" \
+  printf 'python3 %q --harness antigravity -- env %sAGY_CLI_DISABLE_AUTO_UPDATE=1 agy %s%s--add-dir %q %s--model %q --settings %s --dangerously-skip-permissions%s\n' \
+      "$REPO/tools/idle-compact.py" "$acct" "${DATA:+$DATA }" "$resume" "$agents" "$agent" "$model" \
       "$settings" "$first" ;;
 usage)
   # agy's `/usage` panel draws what `retrieveUserQuotaSummary` answers for the project

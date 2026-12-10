@@ -266,6 +266,18 @@ class Antigravity(unittest.TestCase):
         # nothing of the seat's goes into the user's own agy configuration
         self.assertFalse((self.home / ".gemini").exists())
 
+    def test_a_resumed_conversation_is_not_named_an_agent(self):
+        # agy keeps a resumed conversation's agent and warns on the seat's screen of an --agent
+        # given with --conversation; the launch's directory still carries the seat's hooks
+        proc = self.adapter("interactive", "gemini-3.8-flash", "high", "c-two")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        words = shlex.split(proc.stdout)
+        self.assertEqual(words[words.index("--conversation") + 1], "c-two")
+        self.assertNotIn("--agent", words)
+        self.assertEqual(words[words.index("--model") + 1], "gemini-3.8-flash-high")
+        agents = Path(words[words.index("--add-dir") + 1])
+        self.assertTrue((agents / ".agents/hooks.json").is_file())
+
     def test_each_seat_keeps_the_rules_it_was_opened_with(self):
         def add_dir(command):
             words = shlex.split(command)
