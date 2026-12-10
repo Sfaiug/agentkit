@@ -9,8 +9,9 @@ acme-bare (a table naming no model), acme-any (its harness's own pick, which onl
 then acme-two (its harness, room on its login) to continue with, is moved in place by a tick: its
 record runs acme-two, keeping acme-one to go back to, its wait is over, and its pane takes the
 move's lines, then the line telling its turn to go on, once.
-One on a login acme-two is spent on, one holding a model removed, one moved a minute ago and
-back on acme-one (its harness refused the move) and one holding none wait as on main.
+One holding a model removed, one moved a minute ago and back on acme-one (its harness refused
+the move) and one holding none wait as on main; one on a login acme-two is spent on reopens on
+another (tests/test_key_a_waiting_seat_continues_on_another_login.py).
 
 Black-box: AK_BIN as `ak watch` ticks (tests/fixtures/akbin.py), the readings staged spent on
 every login as tests/test_key_a_model_is_spent_only_when_every_login_is.py stages them, each
@@ -37,7 +38,7 @@ REFUSED = {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_li
            "message": {"role": "assistant", "content": [
                {"type": "text", "text": "Back after a little rest"}]}}
 # what each seat continues with, and the login it is on
-STAY = {"spent-here": (["acme-two"], "second"), "removed": (["acme-gone"], "default"),
+STAY = {"removed": (["acme-gone"], "default"),
         "just-moved": (["acme-two"], "default"), "holds-none": (None, "default")}
 
 
