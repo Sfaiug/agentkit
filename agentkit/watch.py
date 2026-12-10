@@ -704,11 +704,13 @@ def cut_off(cfg, name, moved=None):
 
 
 def marked_line(name):
-    """The line a relaunch marked for that seat (`relaunched`) that no prompt has gone in since,
-    else None.  A relaunch made before it is typed cuts that turn again, though the harness it
-    replaces shows none: drawn blank, or at an empty prompt."""
+    """The line a relaunch marked for that seat (`relaunched`) for the tick to type, untyped and
+    no prompt gone in since, else None.  A relaunch made before it is typed cuts that turn again,
+    though the harness it replaces shows none: drawn blank, or at an empty prompt.  A line its
+    harness took as its first prompt (`launched`) went in, stamped or not."""
     mark = seat_read(name).get("midturn")
-    if isinstance(mark, dict) and not prompted_since(name, _stamp(mark.get("at")) or 0):
+    if (isinstance(mark, dict) and not mark.get("launched")
+            and not prompted_since(name, _stamp(mark.get("at")) or 0)):
         return mark.get("line") or MIDTURN_LINE
     return None
 
@@ -5378,8 +5380,9 @@ def drafts_back(cfg):
     back, every read and key of the step on that pane, whichever the owner selects: the editor
     hands it back only into an empty composer, however the pass that put ak's line in its place
     ended.  A line still in the composer is the mark's pass to send first, and a line the seat
-    is owed (`marked_line`) goes before any text back.  Text a switch carried goes back sooner,
-    by these same rules (`carried_back`); this pass gives back what that could not."""
+    is owed (a `midturn` mark no prompt has gone in since, as `continue_turns` reads it) goes
+    before any text back.  Text a switch carried goes back sooner, by these same rules
+    (`carried_back`); this pass gives back what that could not."""
     for session in orch.sessions():
         _draft_back(session, cfg)
 
@@ -5391,7 +5394,8 @@ def _draft_back(session, cfg):
             or not _editor_kept(session)):  # most keep nothing: no seat's send lock waited on
         return False
     with notify.session_lock(session["name"]):
-        if marked_line(session["name"]):
+        mark = seat_read(session["name"]).get("midturn")
+        if mark and not prompted_since(session["name"], mark.get("at", math.inf)):
             return True     # its line goes first: text back in the composer would go with it
         aside = False
         for pane, (state, _) in sorted((_editor_kept(session) or {}).items()):

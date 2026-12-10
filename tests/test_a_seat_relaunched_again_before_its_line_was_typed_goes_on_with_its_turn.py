@@ -31,10 +31,10 @@ class RelaunchedAgain(Switch):
             self.seat["exited"] = False     # its harness is back
         return super().tmux(*args, **kw)
 
-    def typed(self, relaunch, marked=True):
+    def typed(self, relaunch, marked=True, launched=False):
         if marked:
             watch.relaunched(SEAT, "claude", watch.MIDTURN_LINE, self.clock.time(),
-                             launched=False)
+                             launched=launched)
         relaunch()
         for _ in range(2):
             watch.continue_turns(self.cfg, lambda _: None)
@@ -59,6 +59,13 @@ class RelaunchedAgain(Switch):
 
     def test_with_no_mark_and_no_turn_a_reopen_types_nothing(self):
         self.assertEqual(self.typed(self.reopen, marked=False), [])
+
+    # a line its harness took as its first prompt went in, though no prompt hook stamped it
+    def test_restarted_after_its_line_went_in_as_its_first_prompt_it_is_given_none(self):
+        self.assertEqual(self.typed(self.restart, launched=True), [])
+
+    def test_reopened_after_its_line_went_in_as_its_first_prompt_it_is_given_none(self):
+        self.assertEqual(self.typed(self.reopen, launched=True), [])
 
 
 def load_tests(loader, tests, pattern):
