@@ -8,6 +8,7 @@ moving.  Black-box, the program `AK_BIN` names as the popup over a seat
 (tests/fixtures/akterm.py, tests/fixtures/akseat.py); fails against `/bin/false`.
 """
 
+import fcntl
 import json
 import sys
 from pathlib import Path
@@ -29,12 +30,13 @@ def lines(screen):
 
 
 def key_line(screen):
-    return [*filter(None, lines(screen))][-1]
+    return ([*filter(None, lines(screen))] or [""])[-1]
 
 
 def row(screen, label):
-    """A model's row past its label, word by word."""
-    return next(line for line in lines(screen) if label in line).split(label)[1].split()
+    """A model's row past its label, word by word, or empty while a wait screen covers it."""
+    line = next((line for line in lines(screen) if label in line), None)
+    return line.split(label)[1].split() if line else []
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -70,7 +72,7 @@ class ContinueWithOnASeat(unittest.TestCase):
     def test_w_on_an_off_orchestrator_cell_continues_with_it_and_again_not(self):
         self.opened(["fable"], ["astra"])
         self.term.keys("Down", "w")         # Opus 5.5's orchestrator cell
-        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[0] == "[▒]")
+        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[▒]"])
         self.assertEqual(key_line(screen), KEYS)
         record = self.saved(lambda record: "continue_with" in record)
         self.assertEqual(record["continue_with"], {"orchestrator": ["opus"]})
@@ -78,7 +80,7 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.assertEqual(self.seat.typed(), "")
         self.assertEqual(self.config.read_bytes(), self.given)
         self.term.keys("w")
-        self.term.wait(lambda screen: row(screen, "Opus 5.5")[0] == "[○]")
+        self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[○]"])
         record = self.saved(lambda record: "opus" not in record["continue_with"]["orchestrator"])
         self.assertEqual(record["orchestrator"], "fable")
 
@@ -86,7 +88,7 @@ class ContinueWithOnASeat(unittest.TestCase):
         # Astra is barred: with Opus not reviewing, no reviewer is left that may
         self.opened(["fable", "opus"], ["astra", "opus"], barred=True)
         self.term.keys("Down", "Right", "w")        # Opus 5.5's builds mark, one of two
-        self.term.wait(lambda screen: row(screen, "Opus 5.5")[1] == "[▒]")
+        self.term.wait(lambda screen: row(screen, "Opus 5.5")[1:2] == ["[▒]"])
         record = self.saved(lambda record: record.get("continue_with") == {"workers": ["opus"]})
         self.assertEqual(record["workers"], ["fable"])
         given = self.record()
@@ -98,9 +100,20 @@ class ContinueWithOnASeat(unittest.TestCase):
     def test_w_on_the_main_orchestrator_changes_nothing(self):
         self.opened(["fable"], ["astra"])
         given = self.record()
-        self.term.keys("w", "Down")         # on Fable 5.1's orchestrator mark, then off it
-        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[0] == "[○]")
-        self.assertEqual(row(screen, "Fable 5.1")[0], "●")
+        # Wait for `w`'s save check to finish before pressing `Down`: a seat's `w` reads its saved
+        # record under lock (menu.roles_saved), and a save past motion.WAIT drops queued keys.
+        # Holding the lock briefly forces that wait screen so its end marks `w` done.
+        lock = self.home.path / f".agentkit/state/.session-{SEAT}.lock"
+        lock.touch()
+        with lock.open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.term.keys("w")             # on Fable 5.1's orchestrator mark
+            self.term.wait(f"saving {SEAT}'s roles")
+        self.term.wait(lambda screen: key_line(screen) == KEYS
+                       and row(screen, "Fable 5.1")[:1] == ["[●]"])
+        self.term.keys("Down")              # off it, once `w`'s save check has ended
+        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[○]"])
+        self.assertEqual(row(screen, "Fable 5.1")[:1], ["●"])
         shown = lines(screen)
         version = next(at for at, line in enumerate(shown) if line.strip().startswith("Version"))
         self.assertEqual([*filter(None, shown[version + 1:])], [KEYS])     # nothing said
