@@ -307,6 +307,12 @@ def flip(now, role, row):
             else {**marks, held: True}}
 
 
+def same_orchestrator(role, row):
+    """Whether `role`'s `row` (by_role's) is already the orchestrator drawn in use, so no press
+    acts on it (`lines`, menu._your_runs)."""
+    return role == "orchestrator" and bool(row["in_use"])
+
+
 def sizes(heading, heads, rows):
     """The cells each column of a table headed `heading` takes, its names' first, its `rows`
     (name, its texts under `heads`) each."""
@@ -348,9 +354,10 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
     after its column's name, wrapped between two of them.  The lines, and each row's as
     menu.matrix_page reads them, {line: ((role, its number in `own[role]`), cells)}, its first
-    line's one cell its mark (`(1, 1, None)`) and every other line none, so only the mark is a
-    spot (terminal.under) and the pointer or a click on the name, numbers or any folded line is as
-    blank space; row `at` is highlighted, every line of it (`highlighted`)."""
+    line's one cell its mark (`(1, 1, None)`) unless it is already the orchestrator drawn in use
+    (`same_orchestrator`, `(1, 0, None)`), and every other line none, so only a mark a click acts
+    on is a spot (terminal.under) and the pointer or a click on that mark, the name, numbers or any
+    folded line is as blank space; row `at` is highlighted, every line of it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
     lead = "Marked together" if together else "Your team now"
     said = [f"{team['live']} of {tasks} tasks went live", *(
@@ -390,9 +397,11 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
         head, *drawn = table(WORDS[role], heads, rows, room, sized, folded)
         shown += ["", head]
         for number, (first, *rest) in enumerate(drawn):
-            kind = "accent" if own[role][number]["in_use"] else "dim"
+            entry = own[role][number]
+            kind = "accent" if entry["in_use"] else "dim"
             row = [terminal.styled(first[0], kind) + first[1:], *rest]
-            places.update((len(shown) + line, ((role, number), [(1, 1, None)] if line == 0 else []))
+            mark = [(1, 0, None)] if same_orchestrator(role, entry) else [(1, 1, None)]
+            places.update((len(shown) + line, ((role, number), mark if line == 0 else []))
                           for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
     shown += ["", *(terminal.styled(line, "muted")

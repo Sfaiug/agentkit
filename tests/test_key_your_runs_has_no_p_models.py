@@ -18,7 +18,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import home_of
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_is_one_page import settled
-from test_key_your_runs_screen import AT_100, TEAMS, last_line
+from test_key_your_runs_screen import AT_100, ORCH_KEYS, TEAMS, last_line
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -36,8 +36,8 @@ class YourRunsHasNoPModels(unittest.TestCase):
         term.keys("c")
         term.wait("agentkit · config")
         term.keys(*["Down"] * 20, "Enter")
-        shown = settled(term, AT_100[3:4])
-        self.assertEqual(last_line(shown), "  ↑↓ move   ␣ mark   esc back")
+        shown = settled(term, AT_100[3:4], tail=ORCH_KEYS)
+        self.assertEqual(last_line(shown), ORCH_KEYS)
         self.assertNotIn("p models", "\n".join(shown))
 
         # `p` alone on nova at low, an orchestrator Space would mark, then ↓, read after it: Bolt

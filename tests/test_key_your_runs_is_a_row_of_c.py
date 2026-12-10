@@ -15,7 +15,7 @@ from fixtures.akboards import ENV, lines
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import TEAMS, home_of
-from test_key_your_runs_screen import HEAD, KEYS, last_line
+from test_key_your_runs_screen import HEAD, ORCH_KEYS, last_line
 
 NO_COLOR_ENV = {**ENV, "NO_COLOR": "1"}
 
@@ -56,7 +56,7 @@ class YourRunsIsARowOfC(unittest.TestCase):
         term.keys("Enter")
         opened = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
         self.assertTrue(opened[0].startswith(HEAD), opened[0])
-        self.assertEqual(last_line(opened), KEYS)
+        self.assertEqual(last_line(opened), ORCH_KEYS)
         term.keys("Escape")
         back = lines(term.wait("› Your runs"))
         self.assertTrue(back[0].startswith("agentkit · config "), back[0])

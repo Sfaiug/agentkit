@@ -17,6 +17,7 @@ from test_key_models_own_tables import FOLDED, NOTE, NOTE_100, NOVA, OWN, home_o
 from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ mark   esc back"
+ORCH_KEYS = "  ↑↓ move   esc back"    # on the orchestrator drawn in use
 HEAD = "agentkit · config · your runs · new seats"
 # tests/test_key_models_own_tables.py's history but nova's orchestrating recorded at low and
 # gale building 20 tasks, 10 live: each enough for a row here
@@ -60,7 +61,7 @@ class YourRunsScreen(unittest.TestCase):
         term.keys(*["Down"] * 20, "Enter")
         shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
         self.assertTrue(shown[0].startswith(HEAD), shown[0])
-        self.assertEqual((body_lines(shown), last_line(shown)), (AT_100, KEYS))
+        self.assertEqual((body_lines(shown), last_line(shown)), (AT_100, ORCH_KEYS))
         state = self.home.path / ".agentkit/state"
         self.assertEqual([n for n in ("boards.json", "matrix.json") if (state / n).exists()], [])
         # from its top, and on a page of one line the first orchestrator's, the highlighted row
@@ -69,7 +70,7 @@ class YourRunsScreen(unittest.TestCase):
             term.resize(100, rows)
             part = lines(term.wait(want))
             self.assertTrue(part[0].startswith(HEAD), part[0])
-            self.assertEqual((body_lines(part), last_line(part)), (AT_100[at:at + len(body_lines(part))], KEYS))
+            self.assertEqual((body_lines(part), last_line(part)), (AT_100[at:at + len(body_lines(part))], ORCH_KEYS))
         # Over a seat, a click on `Your runs` opens that seat's page and folds at 40 cells
         Seat(self.home, "acme-fix", model="nova",
              record={"orchestrator": "nova", "workers": ["bolt"], "reviewers": ["crux"]})

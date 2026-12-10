@@ -20,7 +20,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import home_of
 from test_key_one_highlight import click, point
 from test_key_your_runs_highlight import COLOURED, read
-from test_key_your_runs_screen import AT_100, AT_40, HEAD, KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, AT_40, HEAD, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
 
 
 def titled(shown, title=HEAD):
@@ -28,15 +28,15 @@ def titled(shown, title=HEAD):
     return re.fullmatch(rf"{re.escape(title)} +\d\d:\d\d", shown[0]) is not None
 
 
-def settled(term, rows, *keys, body=AT_100, title=HEAD):
-    """`keys` pressed, `term`'s lines plain once titled `title` alone over `body` and KEYS, the
+def settled(term, rows, *keys, body=AT_100, title=HEAD, tail=KEYS):
+    """`keys` pressed, `term`'s lines plain once titled `title` alone over `body` and `tail`, the
     highlight resting on `rows`."""
     if keys:
         term.keys(*keys)
     reads = []
     term.wait(lambda _: reads.append(read(term.screen(colours=True))) or (
         titled(reads[-1][0], title), reads[-1][1], body_lines(reads[-1][0]),
-        last_line(reads[-1][0])) == (True, rows, body, KEYS))
+        last_line(reads[-1][0])) == (True, rows, body, tail))
     return reads[-1][0]
 
 
@@ -61,7 +61,7 @@ class YourRunsIsOnePage(unittest.TestCase):
     def test_enter_and_a_click_off_a_rows_mark_change_nothing(self):
         written = self.config.read_bytes()
         term = self.open()
-        shown = settled(term, AT_100[3:4])
+        shown = settled(term, AT_100[3:4], tail=ORCH_KEYS)
         bolt, gale, crux = (shown.index(AT_100[at]) + 1 for at in (7, 8, 11))
         settled(term, AT_100[4:5], "Enter", "Down")
         # on Bolt's name, the keys' highlight on the orchestrator above it: ↓ still moves from there
@@ -87,7 +87,7 @@ class YourRunsIsOnePage(unittest.TestCase):
         # the pointer onto echo's mark turns the page on to the note's last line, so a click read
         # with it at Bolt's mark is answered on echo's last line, blank space outside its mark
         term, title = self.open((40, 40)), "agentkit · your runs · new seats"
-        settled(term, AT_40[5:9], body=AT_40[:34], title=title)
+        settled(term, AT_40[5:9], body=AT_40[:34], title=title, tail=ORCH_KEYS)
         shown = settled(term, AT_40[15:19], "Down", "Down", body=AT_40[:34], title=title)
         bolt, echo = (shown.index(AT_40[at]) + 1 for at in (15, 29))
         term.type(point(1, echo) + click(1, bolt))
@@ -96,14 +96,14 @@ class YourRunsIsOnePage(unittest.TestCase):
 
     def test_enter_and_a_click_off_a_rows_mark_then_the_pointer_on_esc_back_light_it_alone(self):
         term = self.open()
-        shown = settled(term, AT_100[3:4])
+        shown = settled(term, AT_100[3:4], tail=ORCH_KEYS)
         row = shown.index(AT_100[3]) + 1
         term.keys("Enter")
         # the pointer then onto `esc back`: its item lit, no row
-        term.type(click(4, row) + point(KEYS.index("esc back") + 1, shown.index(KEYS) + 1))
+        term.type(click(4, row) + point(ORCH_KEYS.index("esc back") + 1, shown.index(ORCH_KEYS) + 1))
         reads = []
         term.wait(lambda _: reads.append(read(term.screen(colours=True)))
-                  or reads[-1][1] == [KEYS] and titled(reads[-1][0]))
+                  or reads[-1][1] == [ORCH_KEYS] and titled(reads[-1][0]))
         self.assertEqual(body_lines(reads[-1][0]), body_lines(shown))
 
 
