@@ -83,15 +83,18 @@ def share_settings(usual, directory):
 
 def session_dir(cwd, conversation, account=None):
     """Where the login `account` keeps `conversation` for `cwd`: a named login reads its own
-    sessions/ where one exists, else the usual one its launch links there (`share`), dropping
-    an inherited named-account GROK_HOME (`$HOME/.grok-*`) as `adapters/grokbuild.sh` does."""
+    sessions/ where one exists, else the usual one its launch links there (`share`); the usual
+    login reads `$GROK_HOME` or `~/.grok`."""
     home, env = Path.home(), os.environ.get("GROK_HOME")
-    # match adapters/grokbuild.sh's raw `"$HOME"/.grok-*` check for `$USUAL`
-    usual = (home / ".grok" if env and env.startswith(f"{os.environ.get('HOME', '')}/.grok-")
-             else Path(env or home / ".grok"))
     named = config.account_env(account)[config.ACCOUNT_ENV]
-    own = home / f".grok-{named}/sessions" if isinstance(named, str) and named else None
-    root = own if own and os.path.lexists(own) else usual / "sessions"
+    if isinstance(named, str) and named:
+        own = home / f".grok-{named}/sessions"
+        # match adapters/grokbuild.sh's raw `"$HOME"/.grok-*` check for `$USUAL`
+        usual = (home / ".grok" if env and env.startswith(f"{os.environ.get('HOME', '')}/.grok-")
+                 else Path(env or home / ".grok"))
+        root = own if os.path.lexists(own) else usual / "sessions"
+    else:
+        root = Path(env or home / ".grok") / "sessions"
     return root / quote(str(cwd), safe="") / str(conversation)
 
 
@@ -107,9 +110,7 @@ def follow(launched, payload, pid):
         # A session's first prompt names none in 1.0.46, its updates.jsonl not yet written:
         # the session's file in the directory it was typed in is the one it is about to write.
         if transcript is None and isinstance(session, str) and isinstance(payload.get("cwd"), str):
-            own_home = Path(os.environ.get("GROK_HOME") or Path.home() / ".grok")
-            transcript = str(own_home / "sessions" / quote(payload["cwd"], safe="") / session
-                             / "updates.jsonl")
+            transcript = str(session_dir(payload["cwd"], session) / "updates.jsonl")
         claim(launched, "grokbuild", session, transcript,
               lambda record, session: (session_dir(record["cwd"], session, record.get("account"))
                                        / "updates.jsonl"),

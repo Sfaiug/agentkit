@@ -3,8 +3,8 @@
 A named account may hold its own private sessions/ under ~/.grok-<name>, a symlink to the
 usual login's sessions/ (`share`), or no sessions/ yet.  From a process with no GROK_HOME,
 an inherited another account's GROK_HOME, or a custom GROK_HOME, every reader finds the
-seat's own store; a usual-login seat keeps a custom GROK_HOME and drops an inherited
-named-account one, matching adapters/grokbuild.sh.
+seat's own store; a usual-login seat keeps whatever GROK_HOME its process runs with, or
+~/.grok when unset.
 """
 
 import json
@@ -131,20 +131,22 @@ class GrokAccountReaders(unittest.TestCase):
         self.assertEqual(grokbuild.session_title(record), "lagoon")
         self.assertTrue(grokbuild.transcript(record, self.cwd, SID))
 
-    def test_usual_login_drops_inherited_account_home_and_keeps_custom_home(self):
+    def test_usual_login_keeps_grok_home_and_defaults_to_dot_grok(self):
         usual = self.home / ".grok"
-        account_home = self.home / ".grok-second"
+        inherited = self.home / ".grok-second"
         custom = self.home / "custom-grok"
         stage_session(usual, self.cwd, SID, title="lagoon")
-        stage_session(account_home, self.cwd, SID, title="atoll")
+        stage_session(inherited, self.cwd, SID, title="atoll")
         stage_session(custom, self.cwd, SID, title="quay")
 
         for account in (None, config.DEFAULT_ACCOUNT):
             record = {"cwd": self.cwd, "conversation": SID, "account": account,
                       "id_source": LAUNCHER}
             with self.subTest(account=account):
-                os.environ["GROK_HOME"] = str(account_home)
+                os.environ.pop("GROK_HOME", None)
                 self.assertEqual(grokbuild.session_title(record), "lagoon")
+                os.environ["GROK_HOME"] = str(inherited)
+                self.assertEqual(grokbuild.session_title(record), "atoll")
                 os.environ["GROK_HOME"] = str(custom)
                 self.assertEqual(grokbuild.session_title(record), "quay")
 
