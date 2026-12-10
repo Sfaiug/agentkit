@@ -369,16 +369,17 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     widths = {role: sizes(WORDS[role], COLUMNS[role], rows) for role, rows in tables.items()}
     lead = [max(column) for column in zip(*widths.values())][:1 + len(LEAD)]
     widths = {role: [*lead, *sized[len(lead):]] for role, sized in widths.items()}
-    # where any row has a likely range and every table has room for a bar cell after `went live`,
-    # draw it as one more aligned column; drop it first when the width is short
-    barred = (any(row["tasks"] >= FEW for role in ROLES for row in own[role])
-              and all(sum(sized) + 2 * (len(sized) - 1) + BAR + 2 <= room
-                      for sized in widths.values()))
+    # where a table has a row with a likely range, give it a bar cell after `went live` if every
+    # table still fits (a table with no range reserves none); drop all bars first when width is short
+    ranged = {role: any(row["tasks"] >= FEW for row in own[role]) for role in ROLES}
+    barred = (any(ranged.values())
+              and all(sum(widths[role]) + 2 * (len(widths[role]) - 1)
+                      + (BAR + 2) * ranged[role] <= room for role in ROLES))
     folded = not barred and any(sum(sized) + 2 * (len(sized) - 1) > room
                                 for sized in widths.values())
     for role, rows in tables.items():
         heads, sized = tuple(COLUMNS[role]), widths[role]
-        if barred:
+        if barred and ranged[role]:
             cut = len(LEAD)
             heads = (*heads[:cut], "", *heads[cut:])
             sized = (*sized[:1 + cut], BAR, *sized[1 + cut:])

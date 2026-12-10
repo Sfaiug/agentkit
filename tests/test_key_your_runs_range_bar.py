@@ -41,16 +41,20 @@ def bar_of(line, name):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class YourRunsRangeBar(unittest.TestCase):
-    def test_wide_terminal_draws_range_bars_and_narrow_drops_them_keeping_numbers(self):
-        home = home_of(TEAMS)
+    def open_your_runs(self, teams, size):
+        home = home_of(teams)
         self.addCleanup(home.close)
-        term = Terminal(home, size=(120, 40), env=COLOURED)
+        term = Terminal(home, size=size, env=COLOURED)
         self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
         term.keys("c")
         term.wait("Your runs")
         term.keys(*["Down"] * 20, "Enter")
+        return term
+
+    def test_wide_terminal_draws_range_bars_and_narrow_drops_them_keeping_numbers(self):
+        term = self.open_your_runs(TEAMS, (120, 40))
         wide = settled(term, lambda s: "esc back" in s and "REVIEWER" in s and "•" in s)
         wide_text = [plain(line).rstrip() for line in wide]
 
@@ -107,6 +111,20 @@ class YourRunsRangeBar(unittest.TestCase):
             self.assertIsNone(bar_of(row(narrow, name), name), plain(row(narrow, name)))
             self.assertFalse(set(plain(row(narrow, name))) & BAR_GLYPHS, plain(row(narrow, name)))
         self.assertEqual(fields(narrow, "echo medium"), ["0"])
+
+    def test_a_table_with_no_ranges_does_not_suppress_bars_that_fit(self):
+        # Seatless runs give builders and reviewers ranges while ORCHESTRATOR has 0 tasks:
+        # at 104 cells ORCHESTRATOR fits without a bar column and BUILDER/REVIEWER fit with bars
+        teams = [("seatless", 40, 20, {"orchestrator": None, "orchestrator_effort": None})]
+        term = self.open_your_runs(teams, (104, 40))
+        shown = settled(term, lambda s: "esc back" in s and "REVIEWER" in s and "•" in s)
+        bolt = next(line for line in shown if plain(line)[2:].startswith("Bolt 3 max "))
+        crux = next(line for line in shown if plain(line)[2:].startswith("Crux 2[ medium "))
+        nova = next(line for line in shown if plain(line)[2:].startswith(f"{NOVA} high "))
+        self.assertIsNotNone(bar_of(bolt, "Bolt 3 max"), plain(bolt))
+        self.assertIsNotNone(bar_of(crux, "Crux 2[ medium"), plain(crux))
+        self.assertEqual(bar_of(bolt, "Bolt 3 max")[0], bar_of(crux, "Crux 2[ medium")[0])
+        self.assertTrue(plain(nova).rstrip().endswith(" 0"), plain(nova))
 
 
 if __name__ == "__main__":
