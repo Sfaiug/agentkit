@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import Home
-from test_key_install_says_what_this_machine_is import ANSWER, HOME_LINES, NEW_TERMINAL
+from test_key_install_says_what_this_machine_is import ANSWER, HOME_LINES, NEW_TERMINAL, shell_quote
 
 LINE = NEW_TERMINAL.rstrip("\n")
 CLIENT_LAST = "  tailscale -- `sudo tailscale up` (or the app), so the client can reach the server"
@@ -27,7 +27,7 @@ class InstallSaysHowToStartAk(unittest.TestCase):
             installer.without(home, "ak")
             cidata, checkout = home.root / "lima-cidata", home.root / "checkout"
             home.env["AK_LIMA_CIDATA"] = str(cidata)
-            installer.copy(checkout)
+            script = installer.copy(checkout)
             (checkout / "tools/machine.sh").write_text(ANSWER.format(battery=0))
             if case == "first-on-path": home.fake("ak", "#!/bin/sh\nexit 0\n")
             elif case == "local-bin":
@@ -36,19 +36,19 @@ class InstallSaysHowToStartAk(unittest.TestCase):
             elif case == "lima": cidata.mkdir()
             done = home.run("bash", "./install.sh", *args, cwd=checkout)
             self.assertEqual(done.code, 0, done.out + done.err)
-            return done, home.path
+            return done, home.path, script
 
     def test_server_client_and_sandbox_print_the_line_only_where_starting_path_finds_no_ak(self):
         for role, args in (("server", ("--server",)), ("client", ("--client", "acme-box"))):
             for own in (True, False):
                 with self.subTest(role=role, own=own, case="no-ak"):
-                    done, _ = self.run_install(*args, own=own, case="no-ak")
+                    done, _, _ = self.run_install(*args, own=own, case="no-ak")
                     self.assertEqual(done.out.splitlines()[-1], LINE, done.out)
             for case in ("first-on-path", "local-bin", "lima"):
                 with self.subTest(role=role, case=case):
-                    done, path = self.run_install(*args, case=case)
+                    done, path, script = self.run_install(*args, case=case)
                     last = (CLIENT_LAST if role == "client" else
-                            f"  discord user id -- re-run ./install.sh from a terminal, or write it to {path}/.agentkit/secrets/discord_user_id"
+                            f"  discord user id -- re-run {shell_quote(str(script))} --server from a terminal, or write it to {path}/.agentkit/secrets/discord_user_id"
                             if case == "lima" else HOME_LINES.splitlines()[-1])
                     self.assertEqual(done.out.splitlines()[-1], last, done.out)
                     self.assertNotIn(LINE, done.out + done.err)

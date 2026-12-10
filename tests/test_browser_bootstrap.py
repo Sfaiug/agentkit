@@ -458,6 +458,7 @@ if [[ "$*" == *" -F "* ]]; then exit 0; fi
         gh_login = next(line for line in source.splitlines() if line.startswith('GH_LOGIN='))
         prelude = f'''set -euo pipefail
 REPO={shlex.quote(str(REPO))}
+INSTALL_RERUN={shlex.quote(str(REPO / 'install.sh'))} INSTALL_SELF_CMD={shlex.quote(str(REPO / 'install.sh'))}
 AK="$HOME/.agentkit"
 BIN="$HOME/.local/bin"
 NPM_PREFIX="$HOME/.npm-global"
