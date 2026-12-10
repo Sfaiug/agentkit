@@ -8,6 +8,7 @@ _spec = importlib.util.spec_from_file_location("pty_lead", HELPER)
 pty_lead = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(pty_lead)
 
 def _kill(pid):
+    if abs(pid) <= 1 or abs(pid) == os.getpgrp(): return
     try: os.kill(pid, signal.SIGKILL)
     except ProcessLookupError: pass
 
@@ -35,7 +36,7 @@ def run_lead(argv, env=None, popen_env=None, cwd=None):
     finally:
         if env_w is not None: os.close(env_w)
         if proc is not None and proc.returncode is None:
-            if b"\n" in info: _kill(-int(info.split(b"\n", 1)[0]))
+            if b"\n" in info and (h := info.split(b"\n", 1)[0].strip()).isdigit(): _kill(-int(h))
             _kill(proc.pid); proc.returncode = os.waitstatus_to_exitcode(os.waitpid(proc.pid, 0)[1])
         [os.close(fd) for fd in (master, info_r)]
     lines = info.decode().splitlines(); code, fg = map(int, lines[1].split())
