@@ -1,6 +1,5 @@
 """The pages over the ak screen follow the warm server (`menu._HubWake`): `p` reads its seats again
-on its word, `c`, Subscriptions, features and a config page draw again; an effort saved on `c`
-redraws the seat's bar.  No server: `warm.subscribe` hands a socket pair's end."""
+on its word, the others draw again on it; an effort saved on `c` redraws the seat's bar."""
 
 from contextlib import ExitStack, redirect_stdout
 import io
@@ -77,9 +76,9 @@ class MatrixKey(unittest.TestCase):
                 patch.object(terminal, "whole_in", return_value=menu.TICK), \
                 patch.object(terminal, "_ASKED", False), patch.object(terminal, "_STALE", False):
             for moving in (None, moves):    # still, and one moving: read in `moving`, as on `p`
-                for spent, end, act in (    # a wait run out, a word, a resize, the pointer
-                        (menu.STIR, lambda: None, "tick"), (0.5, lambda: None, None),
+                for spent, end, act in (    # a resize, then a wait run out, a word, the pointer
                         (menu.STIR, lambda: vars(terminal).update(_ASKED=True, _STALE=True), None),
+                        (menu.STIR, lambda: None, "tick"), (0.5, lambda: None, None),
                         (menu.STIR, lambda: terminal.Key("point", col=1, row=3), None)):
                     terminal._STALE = False                       # drawn: `frame` is the test's
                     self.assertEqual(self.key(timeout=menu.STIR, ticks=True, clock=moving)[0], act)

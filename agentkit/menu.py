@@ -4621,6 +4621,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         return None, here, None, top
     if waits:                 # the last line drawn
         clock.start([(first + len(shown) + len(below) - 1, 3)], motion.spinning(began))
+    terminal.asked_again()    # a draw asked for before the one just made is answered
     waited = time.monotonic()
     if clock is None or clock.wait() is None and began is None:    # nothing moves or lands
         key = terminal.read_key(timeout) if wake is None else terminal.read_key(timeout, wake)
