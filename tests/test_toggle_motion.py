@@ -36,13 +36,15 @@ MARKS = "●○■□—"
 # dark one a pty answers with
 LIT = "48;2;" + ";".join(map(str, bytes.fromhex(themes.ROLES["selection"][themes.BLACK]))) + "m"
 
-# Each finite animation is bracketed from its first frame to its last, including a skipped one,
-# so a slow save's wait screen (menu._saving -> waited) or put_back before it is not read as part
-# of the toggle's frames, and idle poll timers never cut a running toggle off mid-flight.
+# Each finite animation is bracketed outside terminal.over so markers never enter terminal._OVER
+# (which terminal.put_back replays after a slow save's wait screen), and idle poll timers never
+# cut a running toggle off mid-flight.
 OBSERVE = r'''
+import sys
 from agentkit import menu, motion, terminal
 terminal.TICK = 3600
-start, frame, moving = motion.Clock.start, motion.Clock.frame, menu.moving
+start, frame, moving, over = motion.Clock.start, motion.Clock.frame, menu.moving, terminal.over
+pending = []
 def finite(clock):
     return any(until is not None for _, until in clock.cells.values())
 def started(clock, cells, animation, until=None, **kwargs):
@@ -53,16 +55,25 @@ def framed(clock):
     out = frame(clock)
     if getattr(clock, "test_moving", False) == "start":
         clock.test_moving = True
-        out = "<motion started>" + out
+        pending.append("start")
     if getattr(clock, "test_moving", False) and not finite(clock):
         clock.test_moving = False
-        out += "<motion settled>"
+        pending.append("settled")
     return out
+def overed(frame, rows=""):
+    events, pending[:] = list(pending), []
+    if "start" in events:
+        sys.stdout.write("<motion started>")
+    over(frame, rows)
+    if "settled" in events:
+        sys.stdout.write("<motion settled>")
+    if events:
+        sys.stdout.flush()
 def settled(clock, wake=None, timeout=menu.TICK, going=None, rest=True):
     if finite(clock):
         timeout = 3600
     return moving(clock, wake=wake, timeout=timeout, going=going, rest=rest)
-motion.Clock.start, motion.Clock.frame, menu.moving = started, framed, settled
+motion.Clock.start, motion.Clock.frame, menu.moving, terminal.over = started, framed, settled, overed
 '''
 
 
@@ -105,7 +116,10 @@ def until(screen, ready, what):
 def moved(screen, keys):
     mark = len(screen.text())
     os.write(screen.master, keys)
-    until(screen, lambda: "<motion settled>" in screen.text()[mark:], "motion to settle")
+    def settled():
+        _, found, after = screen.text()[mark:].partition("<motion started>")
+        return found and "<motion settled>" in after
+    until(screen, settled, "motion to settle")
     return written(screen, mark)
 
 
