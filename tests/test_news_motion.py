@@ -84,6 +84,11 @@ class Menu(Sandbox):
             self.live, live.last = live, last
             live.read()
 
+        self.waited = menu.waited
+
+        def instant(work, *_args, **_kw):   # waits join on real time; run inline on the fake clock
+            return work.answer() if isinstance(work, menu.Fetch) else work()
+
         for target, name, fake in (
                 (orch, "listing", lambda: [{"name": name, "repo": str(repo), "path": str(repo),
                                             "created": 0} for name in self.words]),
@@ -97,6 +102,8 @@ class Menu(Sandbox):
                 (orch, "job_notices", lambda: [self.notices.pop()] if self.notices else []),
                 (menu.Live, "probe", lambda self, now=None: False),
                 (menu.Live, "watch", watch),
+                (menu, "waited", instant),
+                (menu, "_saving", instant),
                 (terminal, "Keyboard", Keyboard),
                 (terminal, "sense", lambda: None),     # a taken keyboard's, no real terminal's
                 (terminal, "width", lambda *args: 100),
