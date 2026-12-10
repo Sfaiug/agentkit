@@ -39,7 +39,7 @@ SUDO_REFUSED = (lambda p, s, os=__import__("os"), esc={
     "then log out and in again, and run this again:\n  "
     + ("bash " if p.exists() and not os.access(p, os.X_OK) else "")
     + ("$'" + "".join(esc[b] if b in esc else chr(b) if 32 <= b <= 126 else f"\\{b:03o}"
-                      for b in s.encode("utf-8", "surrogateescape")) + "'" if "\n" in s
+                      for b in os.fsencode(p)) + "'" if "\n" in s
        else s if s and all(c.isascii() and (c.isalnum() or c in "_@:,./-") for c in s)
        else "'" + s.replace("'", "'\\''") + "'") + " --server\n"
 ))(installer.INSTALL, str(installer.INSTALL))
