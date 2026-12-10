@@ -851,6 +851,15 @@ def fade_out(clock, rows):
             terminal.drop_keys()
 
 
+def fade_placed(clock, placed, what):
+    """Fade the screen rows the last draw placed `what` on (`fade_out`) while that draw, `clock`'s,
+    is up at the terminal's size: whether it was."""
+    if not clock.up or clock.size != (terminal.width(), terminal.height()):
+        return False
+    fade_out(clock, sorted(at for at, (row, *_) in placed.items() if row == what))
+    return True
+
+
 def blink(cells):
     """Show what a press changed where it landed, never writing it back: its caller draws the
     screen right after, which writes whole every row `terminal.over` wrote over.
@@ -5718,9 +5727,10 @@ def config_page(name, page, move=True, ask=None):
     after the row a press flipped it on, or the arrow one stepped a value through, or the row
     whose act's word Enter did, saying and drawing nothing, blinks (blink); one gone back to
     from a list or a field is drawn as it is, blinking the field's row once drawn again where it
-    returned `New`; a row arriving alone comes up where it lands, by itself (`alone`,
-    `motion.fading`), any other row change landing at once.  A page whose rows are all gone closes,
-    returning what was last said under them.
+    returned `New`; a row gone alone fades out where it stood (`fade_placed`) and one arriving
+    alone comes up where it lands, by itself (`alone`, `motion.fading`), any other row change
+    landing at once.  A page whose rows are all gone closes, returning what was last said under
+    them.
 
     A row's act is None for a row that only shows; a mark, ("mark", flip), Space or a click
     flipping it; a step, ("step", near, take), ← and → calling `take(near(-1))` and
@@ -5748,7 +5758,7 @@ def config_page(name, page, move=True, ask=None):
     `card()` read again reads as the card answered, else asks it again as it reads now."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
     flash = None                      # row identity (`who`) whose field just saved a new value
-    rows, listed = [], []              # the page and open list's choices, as last asked
+    rows, listed, placed = [], [], {}  # the page and open list's choices, and the last draw's spots
     sized = None                       # the key line the page's room is sized by (matrix_key)
     clock = motion.Clock(page=True)   # it comes up as `c` does, and its marks move as `c`'s
 
@@ -5783,6 +5793,10 @@ def config_page(name, page, move=True, ask=None):
         keys = [label[1] if isinstance(label, tuple) else label for label, *_ in rows]
         return [(key, keys[:number].count(key)) for number, key in enumerate(keys)]
 
+    def seen(rows):                   # each row as drawn, minus its act: a changed survivor lands
+        return [(identity, shown(label), value, *rest)
+                for identity, (label, value, _, *rest) in zip(who(rows), rows)]
+
     def around(card, keys):           # the card's lines over the page, then its note
         rows, note = page()
         body, places = page_body([(("row", number), shown(label), value)
@@ -5792,7 +5806,7 @@ def config_page(name, page, move=True, ask=None):
             room = min(line for line, (row, _) in places.items() if row == places[fit][0])
         return framed(clock, title, [*card, *body[:room], *under], 0, card, keys)
     while True:
-        prev = who(rows)
+        prev, was_seen = who(rows), seen(rows)
         was = prev[here[1]] if rows else None
         rows, note = page()
         if not rows:                  # every row gone, as a stand-in's page's may go
@@ -5805,8 +5819,10 @@ def config_page(name, page, move=True, ask=None):
         if not opened:                # a pick removed the last row: the highlight on the new last
             here = ("row", next((number for number, row in enumerate(now) if row == was),
                                  min(here[1], len(rows) - 1)))
-        if prev and now != prev:      # a row arriving alone comes up by itself; any other change
-            clock.forget()            # lands at once, what was still moving at rest
+        if prev and now != prev:      # a row gone alone fades out, one arriving alone comes up;
+            if gone := alone(seen(rows), was_seen):
+                fade_placed(clock, placed, ("row", was_seen.index(gone)))
+            clock.forget()            # any other change lands at once, what moved at rest
             if came := alone(prev, now):
                 clock.touch(("came", came))
         drawn = [(("row", number), shown(label),
@@ -5852,9 +5868,11 @@ def config_page(name, page, move=True, ask=None):
         below = note_lines("\n".join(filter(None, (said, note))))
         flashing, flash = (here if flash is not None and not opened and now[here[1]] == flash
                            else None), None
+        if opened:                    # a list is over the page: never fade rows under it
+            placed.clear()
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below, room_keys=sized,
-                                        flash=flashing)
+                                        flash=flashing, placed=None if opened else placed)
         # a row arriving off the page is not kept to come up late on a later draw (a resize)
         if clock.up is not None:
             clock.touched = {key: since for key, since in clock.touched.items()
@@ -5871,6 +5889,7 @@ def config_page(name, page, move=True, ask=None):
             here, opened = ("row", opened[0]), None
         elif act == "enter" and not enter and ask and ask[0]():     # the page's own question
             card = ask[1]()           # what changed while it was up is never answered unread
+            placed.clear()            # the card is over the page: never fade rows under it
             while asking(clock, around)(*card):
                 card, was = ask[1](), card
                 if card == was:
@@ -7407,10 +7426,7 @@ def show_features(checkout, dry_run=False):
             elif drawn is not None and [state[0] for state in states] != [
                     state[0] for state in drawn]:
                 gone = alone(states, drawn)
-                if (gone and not setting and clock.up
-                        and clock.size == (terminal.width(), terminal.height())):
-                    fade_out(clock, sorted(at for at, (what, *_) in placed.items()
-                                           if what == ("feature", gone[0])))
+                if gone and not setting and fade_placed(clock, placed, ("feature", gone[0])):
                     began = fetched()
                 # drawn as it now is: what was still moving, page and highlight, at rest, but for
                 # one feature arriving alone, which comes up where it lands

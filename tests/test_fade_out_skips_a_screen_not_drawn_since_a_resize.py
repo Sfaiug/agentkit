@@ -1,7 +1,9 @@
 """Rows fade out (`menu.fade_out`) only on a screen drawn since the terminal last changed under
 it: a resize or a return from ^Z read, or the terminal given and taken again, leaves it showing
-something else, over which a fade would paint the departed row's text alone.  Until a draw
-follows, a fade writes nothing and returns at once, its row landing with that draw.
+something else, over which a fade would paint the departed row's text alone; a draw held back
+for the pointer leaves it showing the one before, whose rows a fade would paint over with text
+never drawn.  Until a draw follows, a fade writes nothing and returns at once, its row landing
+with that draw.
 
 In-process: a `terminal.Keyboard` taken on a pty, its own signal pipe, what the fade writes held.
 """
@@ -68,6 +70,12 @@ class FadeOutSkipsAScreenNotDrawnSinceAResize(unittest.TestCase):
     def test_the_terminal_given_and_taken_again_with_no_draw_since(self):
         self.keyboard.give()
         self.assertTrue(self.keyboard.take())
+        self.assert_fades_only_once_drawn()
+
+    def test_a_draw_held_back_for_the_pointer(self):
+        terminal.show(ROWS, {1: ("theta", [(3, 7, None)])})
+        terminal._point(terminal.Key("point", col=4, row=1))
+        terminal.show(["  phantom", "  beta"], {1: ("theta", [(1, 0, None)])})  # off the pointer
         self.assert_fades_only_once_drawn()
 
 
