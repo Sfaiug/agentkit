@@ -85,6 +85,7 @@ def chosen(lp):
     timed = {test.partition("::")[0] for test in times}
     same = {new for new, old in origins.items() if old in (None, new)}
     renamed = {new: old for new, old in origins.items() if old not in (None, new)}
+    moved = set(renamed.values())
     tests = sorted(
         {file for file in timed if os.path.normpath(file) in same and file not in held}
         | {new for new, old in renamed.items() if old in timed and old not in held})
@@ -99,12 +100,14 @@ def chosen(lp):
         name = test if test in times else test.partition("::")[0]
         if red["landings"] and name in times:
             runs[name] = max(runs.get(name, 0), red["landings"])
+    # Skip `moved` too: a compatibility symlink can leave a renamed file's old path on disk.
     spent, taken = Decimal(0), []
     for name, _ in sorted(runs.items(), key=lambda item: (-item[1], times[item[0]], item[0])):
         file = name.partition("::")[0]
         cost = Decimal(str(times[name]))
         if (spent + cost <= budget and name not in held and renamed.get(file) not in held
-                and file not in tests and os.path.isfile(os.path.join(lp.wt, file))):
+                and file not in tests and file not in moved
+                and os.path.isfile(os.path.join(lp.wt, file))):
             taken.append(name)
             spent += cost
     tests += [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]

@@ -118,6 +118,25 @@ class RenamedTestFileInQuickSet(unittest.TestCase):
         # When not held red, test_new.py is handed once even if the record holds both names.
         self.assertEqual(_chosen(wt, base, record, reds=reds), (LINE, ["tests/test_new.py"]))
 
+    def test_moved_dir_with_compatibility_symlink_never_hands_old_path_from_history(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="ak-renamed-"))
+        old = "tests/legacy/test_widget.py"
+        new = "tests/current/test_widget.py"
+        wt, base = _repo(tmp, {old: BODY})
+        _git(wt, "mv", "tests/legacy", "tests/current")
+        (wt / "tests/legacy").symlink_to("current", target_is_directory=True)
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-qm", "move tests and keep a compatibility link")
+        self.assertEqual(suite_times.origins(wt, base).get(new), old)
+        self.assertTrue((wt / old).samefile(wt / new))
+        # Landing history under the old path must not duplicate the renamed file under its old path.
+        self.assertEqual(_chosen(wt, base, {old: 1.0}, reds={old: {"landings": 1}}),
+                         (LINE, [new]))
+        # Nor hand another part of it under the old path when the target is red on one part of it.
+        self.assertIsNone(_chosen(wt, base, {f"{old}::test_1": 1.0},
+                                  red=(f"{old}::test_2",),
+                                  reds={f"{old}::test_1": {"landings": 1}}))
+
 
 if __name__ == "__main__":
     unittest.main()
