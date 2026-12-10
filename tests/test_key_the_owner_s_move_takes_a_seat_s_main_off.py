@@ -68,9 +68,9 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
         record = json.loads(self.path.read_text())
         return record["orchestrator"], record.get("back_to")
 
-    def restart(self, meanwhile=lambda: None, after=ORCH_KEYS):
+    def restart(self, meanwhile=lambda: None):
         """Grok's orchestrator mark and yes to the restart it asks for, `meanwhile` done as the
-        move waits on the seat's record; back once the restart is over."""
+        move waits on the seat's record."""
         self.term.keys("Down", "Down", "Down", "Space")
         self.term.wait(lambda screen: "  × Restart" in rows(screen) and any(
             row.startswith(f"  Restart {SEAT} on ") for row in rows(screen)))
@@ -82,7 +82,6 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
             self.term.keys("Enter")
             self.term.wait(lambda screen: waited_on(lock) and restarting(screen))
             meanwhile()
-        self.term.wait(lambda screen: key_line(screen) == after and not restarting(screen))
 
     def test_a_move_in_place_takes_its_pick_as_its_main(self):
         self.term.keys("Down", "Space")     # Acme Two's orchestrator mark
@@ -91,6 +90,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
 
     def test_a_restart_takes_its_pick_as_its_main(self):
         self.restart()
+        self.term.wait(lambda screen: key_line(screen) == ORCH_KEYS and not restarting(screen))
         self.assertEqual(self.state(), ("grok", None))
 
     def test_a_restart_that_fails_keeps_its_main(self):
@@ -98,7 +98,8 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
             for done in (self.home.tmux("split-window", "-d", "-t", self.seat.pane, "sleep 600"),
                          self.home.tmux("kill-pane", "-t", self.seat.pane)):
                 self.assertEqual(done.code, 0, done.err)
-        self.restart(lost, after=KEYS)
+        self.restart(lost)
+        self.term.wait(lambda screen: key_line(screen) == KEYS and not restarting(screen))
         self.assertEqual(self.state(), ("acme-three", "acme-one"))
 
 
