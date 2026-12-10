@@ -2,18 +2,15 @@
 # Linux package-manager queries, installs, and cron/ssh helpers (apt/dnf/pacman/zypper); hides
 # distro CLI and name differences in one sourceable + CLI module, safe under `set -euo pipefail`.
 
-pkg_manager() (
-  set +h
-  local cmd dir p; local -a dirs
-  # Split PATH on `:` (not newline) and check each dir via type -P to skip stale hashes/FIFOs.
+_pkg_on_path() (
+  set +h; local dir p; local -a dirs
+  # Split PATH on `:` (not newline) and check each dir via type -P to skip stale hashes/FIFOs/non-executables.
   IFS=: read -r -d '' -a dirs < <(printf '%s:\0' "${PATH:-}")
-  for cmd in apt-get dnf pacman zypper; do
-    for dir in "${dirs[@]}"; do
-      if p=$(PATH="${dir:-.}" type -P "$cmd" 2>/dev/null) && [ -f "$p" ] && [ -x "$p" ]; then printf '%s\n' "${cmd%-get}"; return 0; fi
-    done
-  done
+  for dir in "${dirs[@]}"; do if p=$(PATH="${dir:-.}" type -P "$1" 2>/dev/null) && [ -f "$p" ] && [ -x "$p" ]; then return 0; fi; done
   return 1
 )
+
+pkg_manager() { local cmd; for cmd in apt-get dnf pacman zypper; do if _pkg_on_path "$cmd"; then printf '%s\n' "${cmd%-get}"; return 0; fi; done; return 1; }
 
 pkg_map() (
   shopt -u nocasematch
@@ -73,12 +70,12 @@ _pkg_sudo() {
   elif [ "$(id -u 2>/dev/null || printf '%s' "${EUID:-1}")" != 0 ]; then _pkg_sudo_cmd=(sudo -E); fi
 }
 
-_pkg_ext_sudo() { [ "${#_pkg_sudo_cmd[@]}" -gt 0 ] && [ "$(type -t "${_pkg_sudo_cmd[0]}" 2>/dev/null || true)" != function ]; }
-_pkg_has() { if _pkg_ext_sudo; then type -P "$1" >/dev/null 2>&1; else command -v "$1" >/dev/null 2>&1; fi; }
+_pkg_ext_sudo() { [ "${#_pkg_sudo_cmd[@]}" -gt 0 ] && ! declare -F "${_pkg_sudo_cmd[0]}" >/dev/null 2>&1; }
+_pkg_has() { { ! _pkg_ext_sudo && declare -F "$1" >/dev/null 2>&1; } || _pkg_on_path "$1"; }
 _pkg_valid_name() { local LC_ALL=C re='^[A-Za-z0-9]([A-Za-z0-9.+_-]*[A-Za-z0-9])?$'; [[ "$1" =~ $re ]]; }
 
 pkg_install() (
-  shopt -u nocasematch
+  set +h; shopt -u nocasematch
   [ "$#" -gt 0 ] || return 0
   local mgr logical mapped pkg nl=$'\n' seen=$'\n'; local -a parts pkgs=() _pkg_sudo_cmd=()
   mgr=$(pkg_manager) || return 1
@@ -103,23 +100,19 @@ pkg_install() (
   esac
 )
 
-pkg_start_cron() {
-  local -a _pkg_sudo_cmd=(); local svc; _pkg_sudo
+pkg_start_cron() (
+  set +h; local -a _pkg_sudo_cmd=(); local svc; _pkg_sudo
   if _pkg_has systemctl; then for svc in cron crond; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl start "$svc"; then return 0; fi; done
   elif _pkg_has service; then for svc in cron crond; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} service "$svc" start; then return 0; fi; done
   fi; return 1
-}
+)
 
-pkg_reload_ssh() {
-  local -a _pkg_sudo_cmd=() probe=(systemctl); local svc rc=0; _pkg_sudo
-  _pkg_has systemctl || return 1
-  if _pkg_ext_sudo; then probe=(command systemctl); fi
-  for svc in ssh sshd; do
-    if "${probe[@]}" is-active -q "$svc" 2>/dev/null; then ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl reload "$svc" || rc=$?; return "$rc"; fi
-  done
-  for svc in ssh sshd; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl start "$svc"; then return 0; fi; done
-  return 1
-}
+pkg_reload_ssh() (
+  set +h; local -a _pkg_sudo_cmd=() probe=(systemctl); local svc rc=0; _pkg_sudo
+  _pkg_has systemctl || return 1; if _pkg_ext_sudo; then probe=(command systemctl); fi
+  for svc in ssh sshd; do if "${probe[@]}" is-active -q "$svc" 2>/dev/null; then ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl reload "$svc" || rc=$?; return "$rc"; fi; done
+  for svc in ssh sshd; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl start "$svc"; then return 0; fi; done; return 1
+)
 
 # `return` succeeds only when sourced, even if a `bash -c` caller sets `$0` to this path.
 if ! (return 0 2>/dev/null); then
