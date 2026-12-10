@@ -1395,6 +1395,23 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
         self.assertEqual((self.commands, self.typed), ([], []))
         self.assertIsNotNone(watch.seat_read(NAME)["usage_wait"])
 
+    def test_a_fresh_refusal_books_before_reopening_on_a_continue_with_model(self):
+        self.meters(20, 100)
+        self.cfg["models"]["acme-any"] = {**self.cfg["models"]["opus"], "model": config.DEFAULT_MODEL}
+        config.save(self.cfg)
+        config.update_session(NAME, continue_with={"orchestrator": ["acme-any"]})
+        self.pane = "❯"
+        refusal = "Claude AI usage limit reached|1800003600"
+        with patch.object(watch, "recorded_error", return_value=refusal), \
+                patch.object(orch, "resume_command", return_value=(["true"], None, True)):
+            outcome = watch.seat_account(self.cfg, self.seat, "claude", "anthropic", self.pane,
+                                         False, self.logs.append, records=[])
+        record = config.session_records()[NAME]
+        reading = usage.collect(self.cfg)["anthropic"]["accounts"]["default"]
+        self.assertEqual((outcome, record["orchestrator"], record["account"], self.commands),
+                         ("spent", "opus", "default", []))
+        self.assertTrue(watch.spent_on(self.cfg, "acme-any", "anthropic", reading))
+
 
 if __name__ == "__main__":
     unittest.main()

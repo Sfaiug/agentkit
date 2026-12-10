@@ -6525,8 +6525,11 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
     target = next((a for a in order if a == current
                    or orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
     moving = None   # the model it reopens on instead of its own
-    if target is None and owned:
-        # No login takes its model, and it waits from this pass on: it reopens on the first it
+    parks = refusal and not waiting and not spent(current)
+    if target is None and owned and not parks:
+        # No login takes its model, and this pass is not booking a fresh refusal on `current`
+        # (whose reading has not recorded that park yet, so neither in-place nor fallback can
+        # judge `current` until `mark_exhausted` books it): it reopens on the first it
         # continues with (`continue_marks`), of its provider and harness, that a login has room
         # for, on the first such login in that model's order whose seat login passes -- unless
         # `continue_with` would move it in place on the login it is on, restarting nothing.
@@ -6599,7 +6602,6 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             return True       # a move to another account waits for that turn's end
         if said(pane_text(current_seat)) != said(pane):
             return "redrawn"  # nor typing
-        parks = refusal and not waiting and not spent(current)
         if parks:
             # The host may have slept through the deadline. Never replace that old
             # refusal with a new shared-cache park; retry it once in the existing pane.
