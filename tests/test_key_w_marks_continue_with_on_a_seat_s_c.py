@@ -93,7 +93,7 @@ class ContinueWithOnASeat(unittest.TestCase):
         self.assertEqual(record["workers"], ["fable"])
         given = self.record()
         self.term.keys("Right", "Right", "w")       # its reviews mark: refused as Space is
-        screen = self.term.wait("no allowed executor/reviewer pair")
+        screen = self.term.wait("6 Astra cannot review: Codex loads branch rules")
         self.assertIn("[■]", row(screen, "Opus 5.5"))
         self.assertEqual(self.record(), given)
 

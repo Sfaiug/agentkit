@@ -50,7 +50,7 @@ class RoleMarks(Sandbox):
         selected = {"orchestrator": "opus", "workers": ["opus"],
                     "reviewers": ["opus", "astra"]}
         kept, note = orch.role_mark(self.cfg, selected, "astra", 2, down)
-        self.assertEqual(note, "no allowed executor/reviewer pair")
+        self.assertEqual(note, "Opus 5.5 cannot build or review: Claude Code is not logged in")
         self.assertEqual(kept, selected)
 
     def test_pair_check_matches_launch_for_aliases_and_only_refuses_the_unrunnable(self):
@@ -70,10 +70,11 @@ class RoleMarks(Sandbox):
         down = usage.Readings({})
         down.harnesses = {"claude": "claude is not logged in",
                           "codex": "codex is not logged in"}
-        for reviewer in ("opus", "astra"):
+        for reviewer, expected in (
+                ("opus", "Opus 5.5 cannot build or review: Claude Code is not logged in"),
+                ("astra", "no marked models can build or review: Claude Code is not logged in and 1 more")):
             selected["reviewers"] = [reviewer]
-            self.assertEqual(orch.role_refusal(self.cfg, selected, down),
-                             "no allowed executor/reviewer pair")
+            self.assertEqual(orch.role_refusal(self.cfg, selected, down), expected)
             self.assertTrue(staffing.pair_refusal(self.cfg, down, ["opus"], reviewers=[reviewer]))
 
     def test_create_records_the_screen_reviewers_and_they_are_what_n_starts_from(self):

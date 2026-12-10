@@ -4633,15 +4633,95 @@ def spent_note(cfg, name, providers):
 ROLE_HEADS = ("orch", "builds", "reviews")
 
 
+class RoleRefusal(str):
+    """Screen role refusal whose display names shorten to fit tight phone frames."""
+
+    def __new__(cls, text, render=None):
+        self = super().__new__(cls, text)
+        self._render = render
+        return self
+
+    def fit(self, width, limit):
+        if not self._render or len(terminal.wrap(self, width)) <= limit:
+            return str(self)
+        lo, hi, best = 1, max(1, terminal.cells(self)), self._render(1)
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            text = self._render(mid)
+            if len(terminal.wrap(text, width)) <= limit:
+                best, lo = text, mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+
+def role_note(cfg, stuck, providers):
+    """Concise display-name refusal for `stuck` `[(model, "build"|"review")]`, or ""."""
+    active, barred, reasons = [], [], []
+    for name, role in stuck:
+        entry = config.model(cfg, name)
+        harness = entry["harness"]
+        display = terminal.plain(config.harness_name(harness)) or terminal.plain(harness)
+        if role == "review" and staffing.barred_reviewer(cfg, name):
+            if display not in barred:
+                barred.append(display)
+            reason = ("barred",)
+        elif role == "review" and not staffing.known(cfg, name):
+            reason = ("text", "its config.toml key is empty")
+        elif (unready := usage.unready(cfg, name, providers)):
+            clean = terminal.plain(unready)
+            reason = (("harness", display, clean[len(harness):])
+                      if clean.startswith(f"{harness} ") else ("text", clean))
+        else:
+            continue
+        active.append((name, role))
+        if reason not in reasons:
+            reasons.append(reason)
+    if not reasons:
+        return ""
+    models = list(dict.fromkeys(name for name, _ in active))
+    roles = list(dict.fromkeys(role for _, role in active))
+    label = (terminal.plain(config.model_name(cfg, models[0])) or "unnamed model"
+             if len(models) == 1 else "")
+    kinds = {"build": "builders", "review": "reviewers"}[roles[0]] if len(roles) == 1 else "models"
+    can = " or ".join(roles)
+
+    def render(cap=None):
+        trim = lambda text: terminal.cut(text, cap) if cap is not None else text
+        whys = []
+        for reason in reasons:
+            if reason[0] == "barred":
+                first = trim(barred[0])
+                whys.append(f"{first} loads branch rules" if len(barred) == 1
+                            else f"{first} and {len(barred) - 1} more load branch rules")
+            elif reason[0] == "harness":
+                whys.append(f"{trim(reason[1])}{reason[2]}")
+            else:
+                whys.append(reason[1])
+        why = whys[0] if len(whys) == 1 else f"{whys[0]} and {len(whys) - 1} more"
+        return (f"{trim(label)} cannot {can}: {why}" if len(models) == 1
+                else f"no marked {kinds} can {can}: {why}")
+
+    return RoleRefusal(render(), render)
+
+
 def role_refusal(cfg, selected, providers):
     """Use the launch's pairing rules, with a sentence that fits under the marks on a phone.
     No reviewer forms no pair to refuse: a change then lands on its checks."""
+    # 9 Dec 2026: say which model and why instead of "no allowed executor/reviewer pair".
     reviewers = selected.get("reviewers", selected["workers"])
     # Without executors the screen only needs runnable reviewers.
-    if reviewers and staffing.pair_refusal(cfg, providers, selected["workers"] or reviewers,
-                                           reviewers=reviewers):
-        return "no allowed executor/reviewer pair"
-    return ""
+    builders = selected["workers"]
+    if not reviewers or not staffing.pair_refusal(cfg, providers, builders or reviewers,
+                                                  reviewers=reviewers):
+        return ""
+    stuck = []
+    if builders and all(usage.unready(cfg, name, providers) for name in builders):
+        stuck += [(name, "build") for name in builders]
+    if all(usage.unready(cfg, name, providers) or staffing.barred_reviewer(cfg, name)
+           or not staffing.known(cfg, name) for name in reviewers):
+        stuck += [(name, "review") for name in reviewers]
+    return role_note(cfg, stuck, providers) or "marked models cannot run here"
 
 
 def role_texts(selected, name, marks):
@@ -4689,6 +4769,13 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
     group, drawn = (one["workers"] if column == 1 else one.get("reviewers", one["workers"])
                     for one in (selected, shown or selected))
     on = name not in drawn
+    if column == 2 and on:
+        try:
+            if staffing.barred_reviewer(cfg, name):
+                return selected, (role_note(cfg, [(name, "review")], providers)
+                                  or "marked models cannot run here")
+        except config.Error as exc:
+            return selected, str(exc)
     return role_groups(cfg, selected, providers, **{role: (
         group if name in group else [*group, name]) if on else [
         peer for peer in group if peer != name]})

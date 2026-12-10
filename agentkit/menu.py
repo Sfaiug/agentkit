@@ -2228,6 +2228,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     # card, budgeted with the keys as `x`'s question is, so no row's lines push it off
     newrow = next((info["born"] for info in infos if "born" in info), None)
     warned = newrow and (born_refusal(newrow) or newrow.get("said"))
+    refusal = warned if isinstance(warned, orch.RoleRefusal) else None
+    if refusal is not None:
+        warned = refusal.fit(said_room, max(1, height - 7 - len(terminal.key_line(keys, width))))
     asking, card = ask or ((BORN, [indent + terminal.styled(line, "amber") for line in
                                    terminal.wrap(warned, said_room)]) if warned else (None, ()))
     asked = list(card) if asking in words else []
@@ -2395,6 +2398,9 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
         # a screen too short for all of the new row's warning keeps the lines it has room for,
         # never pushing the row off it
         fits = len(asked) + (0 if ask else min(0, _room(meters, paged, compact)))
+        if refusal is not None and 0 < fits < len(asked):
+            asked = [indent + terminal.styled(line, "amber")
+                     for line in terminal.wrap(refusal.fit(said_room, fits), said_room)]
         body = body[:at] + [(line, None) for line in asked[:max(0, fits)]] + body[at:]
     else:
         at = 0
@@ -3844,7 +3850,8 @@ def roles_saved(cfg, name, selected, change):
     try:
         saved = _saving(lambda: config.change_session(seat, judged), f"saving {name}'s roles")
     except config.Error as exc:
-        return None if note is None else str(exc)
+        return (None if note is None else exc.args[0]
+                if exc.args and isinstance(exc.args[0], orch.RoleRefusal) else str(exc))
     except OSError as exc:
         return f"session: {exc}"
     if saved is None:
@@ -4815,7 +4822,11 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         body, places = config_body(cfg, None if terminal.away() else here, column,
                                    as_drawn, providers, moves, scope, under)
         # agentkit's build, read under the page so every page shows it, and what was said under it
-        told = said_once("\n".join(filter(None, (f"Version {version or '?'}", note or standing))),
+        version_line = f"Version {version or '?'}"
+        shown_note = (note.fit(terminal.layout_width() - 2,
+                               max(1, page_room(note_lines(version_line), keys)))
+                      if isinstance(note, orch.RoleRefusal) else note) or standing
+        told = said_once("\n".join(filter(None, (version_line, shown_note))),
                          refused, page_room((), keys, over) - len(body))
         over, meters, body, places, moves = meters_led((over, meters), body, places,
                                                        note_lines(told), keys, moves)
@@ -7183,6 +7194,13 @@ def continue_mark(cfg, session, selected, model, column, providers):
         mark = orch.role_texts(record, model, ROLE_MARKS[0])[column]
         if mark == "●":
             return record, None
+        if column == 2 and mark != "▒":
+            try:
+                if staffing.barred_reviewer(now, model):
+                    return record, (orch.role_note(now, [(model, "review")], providers)
+                                    or "marked models cannot run here")
+            except config.Error as exc:
+                return record, str(exc)
         changed, note = (orch.role_mark(now, record, model, column, providers) if mark == "■"
                          else (record, ""))
         later = record.get("continue_with") or {}

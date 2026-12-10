@@ -615,7 +615,7 @@ class Matrix(unittest.TestCase):
         self.assertEqual(screen.saved()["defaults"]["reviewers"], ["opus"])
         before = screen.path.read_bytes()
         lines = screen.press(UP * 2 + LEFT * 2 + SPACE, lambda lines:
-                             "no allowed executor/reviewer pair" in "\n".join(lines))
+                             "6 Astra cannot build: not logged in" in "\n".join(lines))
         self.assertEqual(screen.path.read_bytes(), before)
         self.assertLessEqual(len(lines), 23)
         self.assertTrue(highlighted(lines).startswith("› Opus"), lines)     # cut, on a phone
@@ -623,7 +623,7 @@ class Matrix(unittest.TestCase):
                              lambda lines: highlighted(lines) == "› Your runs")
         self.assertLessEqual(len(lines), 23)
         self.assertIn("Version 2816 · 2026-09-29", [line.strip() for line in lines])      # and on the last
-        self.assertNotIn("no allowed executor/reviewer pair", "\n".join(lines))  # till a key
+        self.assertNotIn("6 Astra cannot build: not logged in", "\n".join(lines))  # till a key
         # Wait for selection: the row is already visible on the first Up redraw.
         lines = screen.press(UP * 7, lambda lines: highlighted(lines) == "› Models")
         self.assertEqual(highlighted(lines), "› Models")
@@ -706,7 +706,7 @@ with closing("""
                          ["Version 2816 · 2026-09-29", "", "↑↓←→ move   esc back"])
 
     def test_a_builder_made_main_taking_off_leaves_no_pair_so_refused(self):
-        self.assertIn("no allowed executor/reviewer pair",
+        self.assertIn("6 Astra cannot build: not logged in",
                       self.pressed(1, {"workers": ["fable", "astra"], "reviewers": ["opus"]}))
 
 

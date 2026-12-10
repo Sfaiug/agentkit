@@ -205,7 +205,7 @@ class ConfigScreen(Screens):
         number, line = row(screen.frame(), "astra")
         before = screen.path.read_bytes()
         cells = moved(screen, click(mark_column(line, 1), number))
-        self.assertIn("  no allowed executor/reviewer pair", screen.frame())
+        self.assertIn("  Opus 5.5 cannot build: not logged in", screen.frame())
         landed(self, glyphs(cells, number), ["■"] * 4)
         landed(self, shifts(cells, number, mark_column(line, 1)), [-1, 1, -1, 0])
         lit_through(self, cells, number)

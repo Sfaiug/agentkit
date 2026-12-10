@@ -1,0 +1,133 @@
+"""Role refusals name the stuck model and exact reason, fit 40x12 phones, and refuse adding barred reviewers. Offline."""
+
+import copy
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from agentkit import config, menu, orch, staffing, terminal, usage
+from fixtures.sandbox import Sandbox
+
+
+def make_cfg(extra_barred=0, long_names=False):
+    manifests = {
+        "anvil": {"name": "Anvil Studio", "instructions": {}},
+        "beacon": {"name": ("Beacon " + "Extremely Long Harness " * 3).strip() if long_names else "Beacon CLI",
+                   "instructions": {"workspace": ["AGENTS.md"]}},
+        "cobalt": {"name": "Cobalt Runner", "instructions": {}},
+    }
+    models = {
+        "alpha": {"harness": "anvil", "provider": "acme", "model": "acme-alpha-1", "label": "Alpha One", "effort": "high"},
+        "beta": {"harness": "beacon", "provider": "bravo", "model": "bravo-beta-2",
+                 "label": ("Beta " + "Very Long Model Name " * 3).strip() if long_names else "Beta Two", "effort": "high"},
+        "gamma": {"harness": "cobalt", "provider": "charlie", "model": "charlie-gamma-3", "label": "Gamma Three", "effort": "high"},
+    }
+    for idx in range(extra_barred):
+        h = f"barred{idx}"
+        manifests[h] = {"name": f"Barred Harness {idx} {'Long ' * (6 if long_names else 0)}".strip(),
+                        "instructions": {"workspace": ["AGENTS.md"]}}
+        models[f"rev{idx}"] = {"harness": h, "provider": f"prov{idx}", "model": f"m-{idx}", "label": f"Model {idx}", "effort": "high"}
+    return {
+        "defaults": {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]},
+        "models": models,
+        "providers": {e["provider"]: {"kind": "subscription"} for e in models.values()},
+    }, manifests
+
+
+class RoleRefusalSaysWhy(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.cfg, self.manifests = make_cfg()
+        self.stack.enter_context(patch.object(config, "manifest", side_effect=lambda h, *a, **kw: self.manifests.get(h, {})))
+        self.stack.enter_context(patch.object(config, "harness_present", return_value=True))
+        self.stack.enter_context(patch.object(menu.handback, "redress_seat"))
+        config.save(self.cfg)
+
+    def _broken_beacon(self):
+        return patch.object(config, "manifest", side_effect=lambda h, *a, **kw:
+                            (_ for _ in ()).throw(config.Error("bad")) if h == "beacon" else self.manifests.get(h, {}))
+
+    def test_adding_barred_reviewer_refused_and_removing_legacy_allowed(self):
+        selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
+        expected = "Beta Two cannot review: Beacon CLI loads branch rules"
+        kept, note = orch.role_mark(self.cfg, selected, "beta", 2, {})
+        self.assertIsInstance(note, orch.RoleRefusal)
+        self.assertEqual((kept, note), (selected, expected))
+        legacy = {**selected, "reviewers": ["alpha", "beta"]}
+        with self._broken_beacon():
+            after, note = orch.role_mark(self.cfg, legacy, "beta", 2, {})
+        self.assertEqual((note, after["reviewers"]), ("", ["alpha"]))
+        defaults = copy.deepcopy(selected)
+        note = menu.continue_mark(self.cfg, None, defaults, "beta", 2, {})
+        self.assertIsInstance(note, orch.RoleRefusal)
+        self.assertEqual(note, expected)
+        self.assertNotIn("continue_with", defaults)
+        config.save_session(self.cfg, "fix-api", "alpha", ["alpha"], {"reviewers": ["alpha"]})
+        seat_sel = copy.deepcopy(selected)
+        note = menu.continue_mark(self.cfg, "fix-api", seat_sel, "beta", 2, {})
+        self.assertIsInstance(note, orch.RoleRefusal)
+        self.assertEqual(note, expected)
+        self.assertNotIn("continue_with", config.load_session(self.cfg, "fix-api"))
+        config.update_session("fix-api", continue_with={"reviewers": ["beta"]})
+        seat_sel["continue_with"] = {"reviewers": ["beta"]}
+        with self._broken_beacon():
+            self.assertEqual(menu.continue_mark(self.cfg, "fix-api", seat_sel, "beta", 2, {}), "")
+        self.assertEqual(config.load_session(self.cfg, "fix-api")["continue_with"]["reviewers"], [])
+
+    def test_role_refusal_names_stuck_model_and_reason(self):
+        down = usage.Readings({})
+        down.harnesses = {"anvil": "anvil is not logged in"}
+        self.assertEqual(orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["gamma"]}, down),
+                         "Alpha One cannot build: Anvil Studio is not logged in")
+        down.harnesses = {"anvil": "anvil is not installed"}
+        self.assertEqual(orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": [], "reviewers": ["alpha"]}, down),
+                         "Alpha One cannot review: Anvil Studio is not installed")
+        note = orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta"]}, {})
+        self.assertEqual(note, "Beta Two cannot review: Beacon CLI loads branch rules")
+        self.assertNotEqual(note, "no allowed executor/reviewer pair")
+        cfg = copy.deepcopy(self.cfg)
+        cfg["models"][""] = {"harness": "anvil", "provider": "acme", "model": "acme-empty-1", "label": "Empty One", "effort": "high"}
+        self.assertEqual(orch.role_refusal(cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": [""]}, {}),
+                         "Empty One cannot review: its config.toml key is empty")
+        calls = iter(["loads branch rules", None, None])
+        with patch.object(staffing, "barred_reviewer", side_effect=lambda *a: next(calls, None)):
+            note = orch.role_refusal(self.cfg, {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta"]}, {})
+        self.assertEqual(note, "marked models cannot run here")
+        self.assertNotIn("beta", note)
+
+    def test_phone_40x12_c_and_n_fit_with_branch_rules_visible(self):
+        for extra in (0, 6, 13):
+            cfg, manifests = make_cfg(extra_barred=extra, long_names=True)
+            barred = ["beta", *(f"rev{i}" for i in range(extra))]
+            selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": barred}
+            with patch.object(config, "manifest", side_effect=lambda h, *a, **kw: manifests.get(h, {})), \
+                    patch.object(terminal, "width", return_value=40), patch.object(terminal, "height", return_value=12), \
+                    patch.object(terminal, "utf8", return_value=True), patch.object(terminal, "taken", return_value=True), \
+                    patch.object(menu, "usage_rows", return_value=[]):
+                born = {"cfg": cfg, "typed": "", "name": "fives", "taken": set(), "selected": selected,
+                        "providers": {}, "said": "", "default": "alpha", "reason": ""}
+                groups = ([{"name": "not assigned yet", "checkout": None, "seats": [{
+                    "number": "1", "name": menu.BORN, "orchestrator": "alpha", "count": "new", "word": "new",
+                    "crew": (["alpha"], barred), "tasks": [], "sentence": "", "repo": None, "born": born}]}],
+                    [{"name": menu.BORN, "word": "new", "born": born}], 0, {})
+                shown = []
+                with patch.object(terminal, "written", side_effect=lambda lines, *a, **kw: shown.append(lines)):
+                    menu.draw(cfg, {}, keys=menu.BORN_KEYS, cursor=menu.BORN, drawn={}, groups=groups)
+                    note = orch.role_refusal(cfg, selected, {})
+                    self.assertIsInstance(note, orch.RoleRefusal)
+                    with patch.object(terminal, "read_key", return_value=terminal.Key("esc")), \
+                            patch.object(terminal, "follow", return_value=False):
+                        menu._config_matrix(cfg, None, "2816 · 2026-09-29", None,
+                                            {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]},
+                                            {}, note, False, True, menu._HubWake())
+                for lines, cap in ((shown[0], 12), (shown[-1], 11)):
+                    self.assertLessEqual(len(lines), cap, (extra, lines))
+                    self.assertTrue(all(terminal.cells(line) <= 40 for line in lines), lines)
+                    self.assertIn("branch rules", " ".join(terminal.plain(line) for line in lines))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -119,7 +119,7 @@ class Keys(unittest.TestCase):
             shown = Menu(self, {"alpha": "working"})
         shown.frame()
         shown.send(b"nfix-api")
-        shown.frame(lambda lines: any("no allowed executor/reviewer pair" in line
+        shown.frame(lambda lines: any("Claude Code is not logged in" in line
                                       for line in lines), keys="esc back")
         mark = shown.mark()
         shown.send(ENTER + ESC)

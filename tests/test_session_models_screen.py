@@ -113,7 +113,7 @@ class SessionModels(Sandbox):
                           "codex": "codex is not logged in"}
         saved = config.session_path("tight").read_bytes()
         self.assertEqual(menu.session_mark(self.cfg, "tight", selected, "fable", 2, down),
-                         "no allowed executor/reviewer pair")
+                         "no marked models can build or review: Claude Code is not logged in")
         self.assertEqual(config.session_path("tight").read_bytes(), saved)
         self.assertEqual(selected["reviewers"], ["opus"])
         selected = self.selected("fix-api")

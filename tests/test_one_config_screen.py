@@ -300,9 +300,9 @@ class OneConfigScreen(unittest.TestCase):
         # Claude is down in this child, so astra leaving executes leaves no runnable
         # executor: refused in one line, and the record stays as it was
         lines = menu.press(DOWN + LEFT * 2 + SPACE,
-                           lambda lines: any("no allowed" in line for line in lines))
-        self.assertEqual([line.strip() for line in lines if "no allowed" in line],
-                         ["no allowed executor/reviewer pair"])
+                           lambda lines: any("cannot build" in line for line in lines))
+        self.assertEqual([line.strip() for line in lines if "cannot build" in line],
+                         ["Opus 5.5 cannot build: Claude Code is not logged in"])
         self.assertEqual(marks(model(lines, "astra")), "○■■")
         record = menu.record()
         self.assertEqual((record["workers"], record["reviewers"]),

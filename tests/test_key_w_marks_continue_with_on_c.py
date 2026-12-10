@@ -90,7 +90,7 @@ class ContinueWith(unittest.TestCase):
         self.assertEqual(self.defaults()["workers"], ["fable"])
         given = (self.home.path / ".agentkit/config.toml").read_bytes()
         self.term.keys("Right", "Right", "w")       # its reviews mark: refused as Space is
-        screen = self.term.wait("no allowed executor/reviewer pair")
+        screen = self.term.wait("6 Astra cannot review: Codex loads branch rules")
         self.assertIn("[■]", row(screen, "Opus 5.5"))
         self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), given)
 
