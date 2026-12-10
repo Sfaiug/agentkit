@@ -6737,19 +6737,22 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                     def still(at):
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
-                        return ((not bound or at == bound)
-                                and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
-                                                                prompt=restored[1], end=True))
-                                     if restored else composer_draft(
-                                         harness, pane_text(target_seat)) == ""))
-                    _resume_on(cfg, name, log, target, continuing, still, moving)
+                        ok = ((not bound or at == bound)
+                              and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
+                                                              prompt=restored[1], end=True))
+                                   if restored else composer_draft(
+                                       harness, pane_text(target_seat)) == ""))
+                        return ok
+                    try:
+                        _resume_on(cfg, name, log, target, continuing, still, moving)
+                    except orch.Kept:
+                        # the refusal goes back as found, raising what fails it as put-backs do
+                        with seat_lock(name):
+                            _seat_put(name, seat_read(name), {"usage_refusal": live.get("usage_refusal")})
+                        return True
                 elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
-            except orch.Kept:
-                # kept at its last look, its pane closed or not: the refusal goes back as found
-                seat_write(name, usage_refusal=live.get("usage_refusal"))
-                return True
             except (config.Error, OSError) as exc:
                 reason = f"{provider} account reopen failed: {exc}"
                 if not waiting or waiting["reason"] != reason:

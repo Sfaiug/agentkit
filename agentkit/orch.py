@@ -2928,9 +2928,9 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                         key: before.get(key) for key in (*LAUNCH_KEYS, *kept)
                         if key in kept or now.get(key) == wrote.get(key)})
                 try:
-                    os.link(last, facts)
-                except (FileExistsError, FileNotFoundError):
-                    pass    # that harness wrote one since, or none was moved aside
+                    os.link(last, facts)        # refused where that harness wrote one since
+                except (FileExistsError, FileNotFoundError):    # or where none was moved aside
+                    pass
                 raise
         finally:
             last.unlink(missing_ok=True)
@@ -2973,8 +2973,7 @@ FROZEN_OPTION = "@ak_frozen"
 
 
 class Kept(config.Error):
-    """A live harness its replacement's last look (`_start_harness`'s `still`) kept as it was:
-    nothing failed, and an error in putting things back raises in its place."""
+    """A harness `_start_harness`'s last look kept: nothing failed, unless a put-back raises."""
 
 
 def launch_pane(name, server):
