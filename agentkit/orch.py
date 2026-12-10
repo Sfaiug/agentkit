@@ -2858,7 +2858,11 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     where its harness takes it as its first prompt (`takes_line`), as a line ak types does
     (`watch._send_line`): the owner's messages leave it out.  A launch that then fails leaves
     the receipt, which can only ever match that line of ak's.
+    `still`, `_start_harness`'s, keeps a seat gone as it is, touching nothing: no harness is
+    left in it to replace.
     """
+    if still and not session:
+        raise Kept(f"{name} closed as its harness was to be replaced; kept closed")
     repository = git_dirs(cwd)
     plugin = seat_plugin({"orchestrator": model})
     from . import notify, watch
@@ -2910,12 +2914,12 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                     last.unlink(missing_ok=True)    # a launch killed past its move left one
                 return True
 
-            if not (still and session):
+            if not still:
                 aside()
             # a live harness replaced unasked is last looked at with its own facts in place
             _start_harness(name, model, cwd, cmd, session,
                            lambda: up.append(True) or started(),
-                           still and session and (lambda pane: still(pane) and aside()))
+                           still and (lambda pane: still(pane) and aside()))
         except BaseException as exc:
             if up:      # only its setup failed: raised once the harness running is written down
                 failed = exc
