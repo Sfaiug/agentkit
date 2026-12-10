@@ -596,13 +596,13 @@ def refresh(cfg, *, refresh=False, now=None):
 
 def team_now(cfg, record):
     """{role (ledger.ROLES): {(harness, model, effort): whether drawn in use}}: the models seat
-    `record`, or [defaults], holds for each role in the order held (`own.model_of`), each at the
-    effort a run launched now records (`config.run_marks`), None for none
+    `record`, or [defaults], holds for each role in the order held, each the model its name runs
+    (`own.model_of`) at the effort a run launched now records (`config.run_marks`), None for none
     (`config.launched_effort`), drawn in use (own.by_role) where it records one; off no board."""
     from . import own       # here, not at the top: the boards and the screen need no database
     marks = config.run_marks(cfg, record)
-    return {role: {(*got, effort): effort is not None
-                   for name in names if (got := own.model_of({"name": name}, cfg)) is not None
+    return {role: {(*own.model_of({"name": name}, cfg), effort): effort is not None
+                   for name in names
                    for effort in [config.launched_effort(marks, name, role)]}
             for role, names in (("orchestrator", [record["orchestrator"]]),
                                 ("executor", record["workers"]),

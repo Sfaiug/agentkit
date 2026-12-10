@@ -298,7 +298,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
         # the reviewer it was assigned without counting as a review at an effort never run
         own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": reviewed_effort}}
-        # a task counts in its team, its crew (names and efforts alone), and its own team
+        # a task counts in its team, in its crew of names and efforts alone, and in its own team
         both = [teams.setdefault(repr(roles), _team(roles)),
                 crews.setdefault(repr(named), _team(named)),
                 own_teams.setdefault(repr(own_roles), _team(own_roles))]
