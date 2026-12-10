@@ -60,10 +60,10 @@ class OwnRunsNamed(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         shown = [line.split() for line in done.out.splitlines()]
         self.assertEqual(shown[shown.index(HEAD["ORCHESTRATOR"]):], [
-            HEAD["ORCHESTRATOR"], ["●", "Haiku", "4.5", "1"], [],
+            HEAD["ORCHESTRATOR"], ["●", "Haiku", "4.5", "2"], [],
             HEAD["BUILDER"], ["■", "Haiku", "4.5", "max", "1"], ["□", "Haiku", "4.5", "1"],
             [],
-            HEAD["REVIEWER"], ["■", "Haiku", "4.5", "max", "1"],
+            HEAD["REVIEWER"], ["■", "Haiku", "4.5", "max", "2"],
             [], *(line.split() for line in NOTE)])
 
     def test_a_run_at_an_effort_stays_apart_from_a_name_holding_it(self):

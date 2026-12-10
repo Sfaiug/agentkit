@@ -1,8 +1,10 @@
 """Each role's models by the tasks they did with the builders and reviewers now, off the ledger's
-teams by name and effort (`ledger.counted`'s crews): `ak models --json`'s `own`, and the lines
-`ak models` draws of it (`lines`).
-It hides which teams a row sums, and when a row says nothing yet.  A ledger team
-has a role of the team now's where its model there is one the team now holds for that role, at
+teams by harness, model and effort (`ledger.counted`'s own teams): `ak models --json`'s `own`,
+and the lines `ak models` draws of it (`lines`).
+It hides which teams a row sums, which model a role's run counts as (`model_of`), and when a row
+says nothing yet.  A ledger team
+has a role of the team now's where its model there (`model_of`) is one the team now holds for
+that role, at
 the effort held or at none recorded: an effort ak did not record (none, or a blank, as
 config.launched_effort reads one) is no other effort; where the team now holds none for a role,
 as no reviewers, it has that role where no model did it, while on `your runs` (`opened` given)
@@ -158,64 +160,108 @@ def summed(found):
             "usage": usage_of(found)}
 
 
-def ours(team, role, now, opened=None):
-    """Whether the ledger's crew `team` has `role` of the team or marks `now` (by_role's): its
-    model one `now` holds for that role, at the effort held or at none recorded; where `now`
-    holds none, where no model did it when `opened` is omitted (a team configured without that
-    role) and always when `opened` is given (a role with no model marked on `your runs`)."""
+# A config name is a mark whose target moves from one release to the next; grouping by release
+# keeps each release's numbers apart.  The owner, 1 Dec 2026: "we used different models and
+# hadrware here, which causes the number difference, but that is not clearly stated here."; asked
+# which tasks a row counts, the owner picked rows by release.
+def model_of(did, cfg):
+    """The `(harness, model)` a team's role `did` (or `{"name": name}`) counts as under `cfg`,
+    None where no model did that role: the run's own recorded harness and model, else the model
+    `cfg` holds under its name now (`config.worker_model`), else `(None, name)` where `cfg`
+    holds no such entry or holds no model id of its own."""
+    model = recorded(did.get("model"))
+    if model and model != config.DEFAULT_MODEL:
+        return recorded(did.get("harness")), model
+    name = recorded(did.get("name"))
+    if not name:
+        return None
+    harness, model = config.worker_model(cfg, name)
+    return (harness, model) if model is not None else (None, name)
+
+
+def _seat_work(seats, cfg):
+    """{(harness, model, effort): NO_WORK's keys} from `seats`, `ledger.counted`'s per-seat
+    counts, mapped to each seat's model under `cfg` (`model_of`).  Additive counts sum where two
+    names share a model at an effort; `turn_seconds` stays exact where at most one of them has
+    turns and becomes None where several do."""
+    grouped = {}
+    for seat in seats:
+        if (got := model_of({"name": seat["name"]}, cfg)) is None:
+            continue
+        key = (*got, recorded(seat["effort"]))
+        if key not in grouped:
+            grouped[key] = {k: seat[k] for k in NO_WORK}
+        else:
+            acc = grouped[key]
+            if acc["turns"] and seat["turns"]:
+                acc["turn_seconds"] = None
+            elif seat["turns"]:
+                acc["turn_seconds"] = seat["turn_seconds"]
+            for k in ("turns", "checks", "gaps", "outcomes", "outcomes_live"):
+                acc[k] += seat[k]
+    return grouped
+
+
+def ours(team, role, now, cfg, opened=None):
+    """Whether the ledger's team `team` has `role` of the team or marks `now` (by_role's) under
+    `cfg`: its model (`model_of`) one `now` holds for that role, at the effort held or at none
+    recorded; where `now` holds none, where no model did it when `opened` is omitted (a team
+    configured without that role) and always when `opened` is given (a role with no model marked
+    on `your runs`)."""
     # On `your runs` a role with no model marked constrains nothing, so unmarking everything
     # never empties the page.  The owner, 8 Dec 2026: "when I ahve unselected all, I cant seem
     # to reselct them, THis seems like a proper bug we need fixed. Once in this state I cant
     # manualyl ever go back."
     did = team[role]
+    got = model_of(did, cfg)
     if not now[role]:
-        return opened is not None or did["name"] is None
-    return any(did["name"] == name and recorded(did["effort"]) in (None, effort)
-               for name, effort in now[role])
+        return opened is not None or got is None
+    return any(got == (harness, model) and recorded(did["effort"]) in (None, effort)
+               for harness, model, effort in now[role])
 
 
-def teamed(teams, now, opened=None):
-    """The ledger's crews of `teams` that by_role's `team` sums, the tasks the first line of
+def teamed(teams, now, cfg, opened=None):
+    """The ledger's teams of `teams` that by_role's `team` sums, the tasks the first line of
     `your runs` counts and `config · limits` draws (size_table): those with an orchestrator
     whose builder and reviewer are `now`'s (`ours`), whoever orchestrated.  A run launched from
     no seat (orchestrator None) gets no orchestrator row to share its tasks out, so it is in
     none."""
-    return [team for team in teams if team["orchestrator"]["name"] is not None
-            and all(ours(team, role, now, opened) for role in PAIR)]
+    return [team for team in teams if model_of(team["orchestrator"], cfg) is not None
+            and all(ours(team, role, now, cfg, opened) for role in PAIR)]
 
 
-def by_role(teams, now, seats, opened=None):
-    """{"team", "orchestrator", "executor", "reviewer"} off the ledger's crews `teams`, the team
-    or marks `now`, {role: {(name, effort or None): whether drawn in use}} in the order held
-    (matrix.team_now), and `seats`, `ledger.counted`'s per-seat counts.  `team` sums the teams
-    `teamed` keeps (the tasks the orchestrators' rows share out); a role's rows {"name",
-    "effort", "in_use", "tasks", "live", "first_pass", "reviews", "issues", "disputed",
-    "taken_back", "hours", "usage"} cover every model at an effort in `opened` (`now` when
-    omitted) or `now` and every model at an effort that did that role in `teams`, where `opened`
-    is given only those drawn in use in it and those at a recorded effort with FEW tasks or more
-    across `teams`, each summing the teams it did that role in whose builder and reviewer, other
-    than its own role, are `now`'s (`ours`; each orchestrator row also carrying its `turns`,
-    `turn_seconds`, `checks`, `gaps`, `outcomes` and `outcomes_live` from `seats`), in use where
-    drawn so in `now`: those drawn in use in `opened` first, in the order held, then by most
-    tasks across `teams`, name and effort, None last."""
+def by_role(teams, now, seats, cfg, opened=None):
+    """{"team", "orchestrator", "executor", "reviewer"} off the ledger's teams `teams`, the team
+    or marks `now`, {role: {(harness, model, effort or None): whether drawn in use}} in the order
+    held (matrix.team_now), `seats`, `ledger.counted`'s per-seat counts, and `cfg`.  `team` sums
+    the teams `teamed` keeps (the tasks the orchestrators' rows share out); a role's rows
+    {"harness", "model", "effort", "in_use", "tasks", "live", "first_pass", "reviews", "issues",
+    "disputed", "taken_back", "hours", "usage"} cover every model at an effort in `opened` (`now`
+    when omitted) or `now` and every model at an effort that did that role in `teams`
+    (`model_of`), where `opened` is given only those drawn in use in it and those at a recorded
+    effort with FEW tasks or more across `teams`, each summing the teams it did that role in
+    whose builder and reviewer, other than its own role, are `now`'s (`ours`; each orchestrator
+    row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and
+    `outcomes_live` from `seats`), in use where drawn so in `now`: those drawn in use in `opened`
+    first, in the order held, then by most tasks across `teams`, model, harness (None last) and
+    effort (None last)."""
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page
     first = now if opened is None else opened
-    by_seat = {(seat["name"], seat["effort"]): {key: seat[key] for key in NO_WORK}
-               for seat in seats}
-    own = {"team": summed(teamed(teams, now, opened))}
+    by_seat = _seat_work(seats, cfg)
+    own = {"team": summed(teamed(teams, now, cfg, opened))}
     for role in ROLES:
-        # {(name, effort): the teams it did role in under the other marked roles of PAIR}, and its
-        # total tasks across `teams` so marking and unmarking never move a row
+        # {(harness, model, effort): the teams it did role in under the other marked roles of
+        # PAIR}, and its total tasks across `teams` so marking and unmarking never move a row
         did = {held: [] for held in [*first[role], *now[role]]}
         total = {}
         for team in teams:     # a role no model did, as a run launched from no seat, no row
-            if team[role]["name"] is None:
+            if (got := model_of(team[role], cfg)) is None:
                 continue
-            one = (team[role]["name"], recorded(team[role]["effort"]))
+            one = (*got, recorded(team[role]["effort"]))
             total[one] = total.get(one, 0) + team["tasks"]
             did.setdefault(one, [])
-            if all(ours(team, other, now, opened) for other in PAIR if other != role):
+            if all(ours(team, other, now, cfg, opened) for other in PAIR if other != role):
                 did[one].append(team)
         in_use = {held for held, drawn in now[role].items() if drawn}
         lead = [held for held, drawn in first[role].items() if drawn]
@@ -224,13 +270,14 @@ def by_role(teams, now, seats, opened=None):
         # say what the team now does.  The owner, 8 Dec 2026: "I dont want to dispaly models where
         # we did not collect needed data which we collect now, such as effort."; "If numbers are
         # not suffiecint I dont want the model and data to be shown."
-        rows = {one: {"name": one[0], "effort": one[1], "in_use": one in in_use,
-                      **summed(found),
+        rows = {one: {"harness": one[0], "model": one[1], "effort": one[2],
+                      "in_use": one in in_use, **summed(found),
                       **(by_seat.get(one, NO_WORK) if role == "orchestrator" else {})}
                 for one, found in did.items() if opened is None or one in lead
-                or one[1] is not None and total.get(one, 0) >= FEW}
+                or one[2] is not None and total.get(one, 0) >= FEW}
         own[role] = [*(rows.pop(one) for one in lead), *sorted(rows.values(), key=lambda row: (
-            -total.get((row["name"], row["effort"]), 0), row["name"],
+            -total.get((row["harness"], row["model"], row["effort"]), 0), row["model"],
+            row["harness"] is None, row["harness"] or "",
             row["effort"] is None, row["effort"] or ""))]
     return own
 
@@ -239,7 +286,7 @@ def flip(now, role, row):
     """The team `now` (by_role's) as a mark on `config · your runs` leaves it: `role`'s `row`
     (by_role's) held at its own effort and drawn in use, the one orchestrator, or a builder or
     reviewer drawn so already held no more."""
-    held, marks = (row["name"], row["effort"]), now[role]
+    held, marks = (row["harness"], row["model"], row["effort"]), now[role]
     return {**now, role: {held: True} if role == "orchestrator" else
             {one: drawn for one, drawn in marks.items() if one != held} if marks.get(held)
             else {**marks, held: True}}
@@ -466,11 +513,19 @@ def numbers(row, columns, paid):
 
 
 def named(cfg, row):
-    """A row's model as `ak models` and `config · your runs` name it: its full name
-    (config.model_name), by the name its runs kept where no longer configured or where that name
-    drawn plain is empty, then its effort, `none` being none, each plain on its own (menu.named)."""
-    name = config.model_name(cfg, row["name"])
-    return menu.named({"name": name if terminal.plain(name) else row["name"],
+    """A row's model as `ak models` and `config · your runs` name it: `config.model_label` (off
+    any configured entry's own `label` for that harness and model where one holds one), by the
+    model id or name itself where it has no harness or where that label drawn plain is empty,
+    then its effort, `none` being none, each plain on its own (menu.named)."""
+    harness, model = row["harness"], row["model"]
+    if harness is None:
+        label = model
+    else:
+        said = next((entry["label"] for name, entry in (cfg.get("models") or {}).items()
+                     if isinstance(entry, dict) and model_of({"name": name}, cfg) == (harness, model)
+                     and isinstance(entry.get("label"), str) and entry["label"]), "")
+        label = config.model_label(harness, model, said)
+    return menu.named({"name": label if terminal.plain(label) else model,
                        "effort": None if row["effort"] == "none" else row["effort"]})
 
 

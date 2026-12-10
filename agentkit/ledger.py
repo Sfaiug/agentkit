@@ -233,7 +233,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     "usage", "seats"}: the window; per team, most tasks first, each role's {"name", "effort",
     "harness", "model"} as its first run's row names them (the reviewer's effort its first
     review's, else the row's where the run never reached a review), and per crew the same of each
-    role's {"name", "effort"} alone, as the screens count a model, each with its tasks, those
+    role's {"name", "effort"} alone, each with its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first run's first review (first written of its lowest round) was round 1 with verdict
     `PASS` (`first_pass`), the `reviews` rows with a round above zero over every run of them
@@ -266,8 +266,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     for row in history.changes_since(since):
         changes.setdefault(row.get("change") or row["run_id"], []).append(row)
     reviewed, first_efforts, disputes = history._reviews_read()
-    # own_crews: as `crews` but with the first review's effort alone (None where never reviewed)
-    teams, crews, own_crews, own_sizes, by_line = {}, {}, {}, {}, {}
+    # own_teams: as `teams` but with the first review's effort alone (None where never reviewed)
+    teams, crews, own_teams, own_sizes, by_line = {}, {}, {}, {}, {}
     for change, runs in changes.items():
         # the run a change is named for began it, whatever start a relaunch ties with; a change
         # comes whole, so a task or own change whose first run ended outside the window, or
@@ -297,12 +297,11 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         # a task whose first run never reached a review has no reviewer effort in `own`, even
         # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
         # the reviewer it was assigned without counting as a review at an effort never run
-        own_named = {**named, "reviewer": {"name": first.get("reviewer"),
-                                           "effort": reviewed_effort}}
-        # a task counts in its team and in its crew, the screens' team of names and efforts alone
+        own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": reviewed_effort}}
+        # a task counts in its team, its crew (names and efforts alone), and its own team
         both = [teams.setdefault(repr(roles), _team(roles)),
                 crews.setdefault(repr(named), _team(named)),
-                own_crews.setdefault(repr(own_named), _team(own_named))]
+                own_teams.setdefault(repr(own_roles), _team(own_roles))]
         first_merged = history.merged(task[0])
         live = first_merged or any(map(history.merged, task[1:]))
         size = _size(task)
@@ -357,7 +356,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     for crew in crews.values():
         seat = _seat(**crew["orchestrator"])
         wrote[seat] = wrote.get(seat, 0) + crew["tasks"]
-    for team in (*teams.values(), *crews.values(), *own_crews.values()):
+    for team in (*teams.values(), *crews.values(), *own_teams.values()):
         _orchestrated(team, by_seat, wrote)
     work = {}       # {seat: ([each own turn's seconds], [each done check's gaps])}
     for at, found in enumerate((turns, checks)):
@@ -378,5 +377,5 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
               "usage": {**sum_usage(usage), "orchestrator": orch_usage},
               "seats": seat_rows}
     if with_own:
-        return result, sorted(own_crews.values(), key=lambda crew: -crew["tasks"])
+        return result, sorted(own_teams.values(), key=lambda team: -team["tasks"])
     return result

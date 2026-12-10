@@ -3,14 +3,16 @@ reviewers now (`own`).
 The team now: each role's models [defaults] holds, in the order held, each at the effort a run
 launched now records.  A team of the last 30 days (`runs`, tests/
 test_key_models_json_counts_tasks_by_team.py) has a role of the team now's where its model there
-is one held for that role, at the effort held or at none recorded, a blank being none.  A role's
+(recorded, else config.toml's entry for its name, else the name) is one held for that role, at
+the effort held or at none recorded, a blank being none.  A role's
 rows: every model held (at its effort now, in use) and every model at an effort that did that
-role in the last 30 days, each summing the teams it did that role in whose builder and reviewer,
+role in the last 30 days, each carrying its `harness` and `model` and summing the teams it did
+that role in whose builder and reviewer,
 other than its own role, are the team now's — whoever orchestrated for builders and reviewers
 (zeros and empty usage where none do, their `usage` role by role and plan by plan, exact), each
 orchestrator row also carrying its `turns`, `turn_seconds`, `checks`, `gaps`, `outcomes` and
 `outcomes_live` from `runs.seats`; those in use first in the order held, then most tasks across
-the ledger, name and effort, none last.
+the ledger, model, harness (none last) and effort (none last).
 `team` sums the teams whose builder and reviewer are both the team now's, whoever orchestrated.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, the
@@ -66,8 +68,9 @@ def summed(tasks, live, first_pass=None, reviews=None, issues=0, disputed=0, tak
             "usage": usage}
 
 
-def row(name, effort, in_use, tasks, live, first_pass=None, reviews=None, issues=0, **extra):
-    return {"name": name, "effort": effort, "in_use": in_use,
+def row(harness, model, effort, in_use, tasks, live, first_pass=None, reviews=None, issues=0,
+        **extra):
+    return {"harness": harness, "model": model, "effort": effort, "in_use": in_use,
             **summed(tasks, live, first_pass, reviews, issues, **extra)}
 
 
@@ -98,20 +101,23 @@ class ModelsJsonOwnRows(unittest.TestCase):
         # fix-login, fix-cache, fix-menu and fix-cli; fix-menu was never reviewed
         self.assertEqual(own["team"], summed(7, 4, 6, 6))
         self.assertEqual(own["orchestrator"], [
-            orch("nova", "high", True, 5, 2, 4, 4), orch("nova", None, False, 1, 1),
-            orch("sage", "high", False, 1, 1)])
+            orch("claude", "nova", "high", True, 5, 2, 4, 4),
+            orch("claude", "nova", None, False, 1, 1),
+            orch(None, "sage", "high", False, 1, 1)])
         # flux built for echo alone, so its row stays with 0 tasks, and bolt's build for echo is
         # in none of bolt's rows; bolt max counts fix-sage too, and dune, held, did nothing
         self.assertEqual(own["executor"], [
-            row("dune", "low", True, 0, 0), row("bolt", "max", True, 6, 4, 5, 5),
-            row("gale", "high", False, 2, 2), row("ash", "high", False, 1, 0),
-            row("bolt", "high", False, 1, 0), row("bolt", "low", False, 1, 1),
-            row("bolt", None, False, 1, 0), row("flux", "high", False, 0, 0)])
+            row("codex", "dune", "low", True, 0, 0),
+            row("codex", "bolt", "max", True, 6, 4, 5, 5),
+            row(None, "gale", "high", False, 2, 2), row(None, "ash", "high", False, 1, 0),
+            row("codex", "bolt", "high", False, 1, 0), row("codex", "bolt", "low", False, 1, 1),
+            row("codex", "bolt", None, False, 1, 0), row(None, "flux", "high", False, 0, 0)])
         # a blank effort and none are one row; crux medium counts fix-sage too, and bolt, held for
         # both roles, reviewed nothing
         self.assertEqual(own["reviewer"], [
-            row("crux", "medium", True, 5, 3), row("bolt", "high", True, 0, 0),
-            row("crux", None, False, 2, 1, 1, 1), row("echo", "medium", False, 1, 1)])
+            row("codex", "crux", "medium", True, 5, 3), row("codex", "bolt", "high", True, 0, 0),
+            row("codex", "crux", None, False, 2, 1, 1, 1),
+            row(None, "echo", "medium", False, 1, 1)])
 
     def test_a_role_s_row_sums_first_pass_reviews_and_issues_over_its_teams(self):
         runs = [
@@ -131,12 +137,16 @@ class ModelsJsonOwnRows(unittest.TestCase):
         own = json.loads(done.out)["own"]
         self.assertEqual(own["team"], summed(3, 2, 1, 5, 6))
         self.assertEqual(own["orchestrator"], [
-            orch("nova", "high", True, 2, 1, 1, 3, 4), orch("nova", None, False, 1, 1, 0, 2, 2)])
+            orch("claude", "nova", "high", True, 2, 1, 1, 3, 4),
+            orch("claude", "nova", None, False, 1, 1, 0, 2, 2)])
         self.assertEqual(own["executor"], [
-            row("dune", "low", True, 0, 0), row("bolt", "max", True, 3, 2, 1, 5, 6)])
+            row("codex", "dune", "low", True, 0, 0),
+            row("codex", "bolt", "max", True, 3, 2, 1, 5, 6)])
         self.assertEqual(own["reviewer"], [
-            row("crux", "medium", True, 2, 2, 1, 3, 2), row("bolt", "high", True, 0, 0),
-            row("crux", None, False, 1, 0, 0, 2, 4), row("echo", "medium", False, 1, 1, 1, 1, 5)])
+            row("codex", "crux", "medium", True, 2, 2, 1, 3, 2),
+            row("codex", "bolt", "high", True, 0, 0),
+            row("codex", "crux", None, False, 1, 0, 0, 2, 4),
+            row(None, "echo", "medium", False, 1, 1, 1, 1, 5)])
 
     def test_a_role_s_row_sums_disputed_and_taken_back_over_its_teams(self):
         runs = [run("fix-api", 1), run("fix-docs", 1, orchestrator_effort=None),
@@ -150,15 +160,15 @@ class ModelsJsonOwnRows(unittest.TestCase):
         own = json.loads(done.out)["own"]
         self.assertEqual(own["team"], summed(2, 2, disputed=3, taken_back=2))
         self.assertEqual(own["orchestrator"], [
-            orch("nova", "high", True, 1, 1, disputed=2, taken_back=1),
-            orch("nova", None, False, 1, 1, disputed=1, taken_back=1)])
+            orch("claude", "nova", "high", True, 1, 1, disputed=2, taken_back=1),
+            orch("claude", "nova", None, False, 1, 1, disputed=1, taken_back=1)])
         self.assertEqual(own["executor"], [
-            row("dune", "low", True, 0, 0), row("bolt", "max", True, 2, 2, disputed=3,
-                                                taken_back=2)])
+            row("codex", "dune", "low", True, 0, 0),
+            row("codex", "bolt", "max", True, 2, 2, disputed=3, taken_back=2)])
         self.assertEqual(own["reviewer"], [
-            row("crux", "medium", True, 2, 2, disputed=3, taken_back=2),
-            row("bolt", "high", True, 0, 0),
-            row("echo", "medium", False, 1, 1, disputed=2, taken_back=1)])
+            row("codex", "crux", "medium", True, 2, 2, disputed=3, taken_back=2),
+            row("codex", "bolt", "high", True, 0, 0),
+            row(None, "echo", "medium", False, 1, 1, disputed=2, taken_back=1)])
 
     def test_a_role_s_row_sums_its_teams_usage(self):
         with Home() as home:
@@ -229,19 +239,21 @@ class ModelsJsonOwnRows(unittest.TestCase):
                 "reviewer": {"points": {"brine": {"Plus": 2}, "acme": {"Max": 1}}, "unrated": 0}}
         self.assertEqual(own["team"], summed(2, 2, usage=both))
         self.assertEqual(own["orchestrator"], [
-            orch("nova", "high", True, 1, 1, usage={
+            orch("echo", "nova", "high", True, 1, 1, usage={
                 "orchestrator": {"points": {"acme": {"Max": 5}}, "unrated": 1_000},
                 "executor": {"points": {"brine": {"Plus": 3.33333}}, "unrated": 500},
                 "reviewer": {"points": {"brine": {"Plus": 2}}, "unrated": 0}}),
-            orch("nova", None, False, 1, 1, usage={
+            orch("echo", "nova", None, False, 1, 1, usage={
                 "orchestrator": {"points": {}, "unrated": 0},
                 "executor": {"points": {"brine": {"Plus": 6.66667}}, "unrated": 1_500},
                 "reviewer": {"points": {"acme": {"Max": 1}}, "unrated": 0}})])
         self.assertEqual(own["executor"], [
-            row("dune", "low", True, 0, 0), row("bolt", "max", True, 2, 2, usage=both)])
+            row("chime", "dune", "low", True, 0, 0),
+            row("chime", "bolt", "max", True, 2, 2, usage=both)])
         self.assertEqual(own["reviewer"], [
-            row("crux", "medium", True, 2, 2, usage=both), row("bolt", "high", True, 0, 0),
-            row("echo", "medium", False, 1, 1, usage={
+            row("chime", "crux", "medium", True, 2, 2, usage=both),
+            row("chime", "bolt", "high", True, 0, 0),
+            row(None, "echo", "medium", False, 1, 1, usage={
                 "orchestrator": {"points": {"acme": {"Max": 5}}, "unrated": 1_000},
                 "executor": {"points": {"brine": {"Plus": 1}}, "unrated": 0},
                 "reviewer": {"points": {"brine": {"Plus": 3}}, "unrated": 0}})])
