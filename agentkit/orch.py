@@ -53,7 +53,7 @@ from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, 
 from datetime import datetime
 from pathlib import Path
 
-from . import aside_editor, command_help, config, gitcall, guard, host, live_sync, look, matrix, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
+from . import aside_editor, command_help, config, gitcall, guard, host, live_sync, look, open_runs, owner, plan, retention, staffing, suite_times, terminal, transitions, update, usage, versions, warm
 from . import record as run_record
 from .harness import LAUNCH_KEYS, LAUNCHER, claims, entries, load as harness_plugin, unread
 from .popup_swap import tmux_literal, tmux_word
@@ -5282,7 +5282,7 @@ def default_crew(cfg, providers, default):
     falls back by tier -- a fresh model not the other group's own first -- among those a run
     could start from, else any fresh one; with none left at all, `default`, launched anyway as
     `choose` launches it, reviews and nobody builds."""
-    names, (lineup, _) = config.offered(cfg), matrix.listed()
+    names = config.offered(cfg)
     order, out = seat_models(cfg)
     fresh = [name for name in names if name not in out
              and not spent_note(cfg, name, providers)]
@@ -5304,8 +5304,8 @@ def default_crew(cfg, providers, default):
             def tier(name):
                 tiers = []
                 for peer in peers:
-                    found = (staffing.pair_tier(cfg, name, peer, lineup) if role == "workers"
-                             else staffing.pair_tier(cfg, peer, name, lineup))
+                    found = (staffing.pair_tier(cfg, name, peer) if role == "workers"
+                             else staffing.pair_tier(cfg, peer, name))
                     if found is not None:
                         tiers.append(found)
                 return min(tiers) if tiers else 3

@@ -425,21 +425,21 @@ class UnlistedModelLab(Sandbox):
         self.assertIsNone(config.family("claudette-1", ["Claude"]))
         self.assertEqual(config.spoken("claude-nova-7-1", ["Claude"]), "Nova 7.1")
         self.assertEqual(config.spoken("gpt-5-5", ["GPT"]), "GPT 5.5")
-        # With no lineup, the maker the family's manifest names is the lab, as `config.company`
-        # names it: no provider's `maker` names `Anthropic`, so its name in lower case.  No family
-        # word keeps the provider.
-        self.assertEqual(staffing.lab(self.cfg, "nova", []), "anthropic")
-        self.assertEqual(staffing.lab(self.cfg, "dart", []), "anthropic")
-        self.assertEqual(staffing.lab(self.cfg, "near", []), "dune")
-        self.assertEqual(staffing.lab(self.cfg, "bolt", []), "openai")
-        self.assertEqual(staffing.pair_tier(self.cfg, "nova", "dart", []), 1)
-        self.assertEqual(staffing.pair_tier(self.cfg, "nova", "bolt", []), 0)
+        # The maker the family's manifest names is the lab, as `config.company` names it: no
+        # provider's `maker` names `Anthropic`, so its name in lower case.  No family word keeps
+        # the provider.
+        self.assertEqual(staffing.lab(self.cfg, "nova"), "anthropic")
+        self.assertEqual(staffing.lab(self.cfg, "dart"), "anthropic")
+        self.assertEqual(staffing.lab(self.cfg, "near"), "dune")
+        self.assertEqual(staffing.lab(self.cfg, "bolt"), "openai")
+        self.assertEqual(staffing.pair_tier(self.cfg, "nova", "dart"), 1)
+        self.assertEqual(staffing.pair_tier(self.cfg, "nova", "bolt"), 0)
 
     def test_a_familys_lab_is_the_maker_its_manifest_names(self):
         # A provider whose `maker` names the manifest's maker is that maker's lab.
         self.cfg["providers"]["acme"] = {"maker": "Anthropic"}
-        self.assertEqual(staffing.lab(self.cfg, "nova", []), "acme")
-        self.assertEqual(staffing.lab(self.cfg, "dart", []), "acme")
+        self.assertEqual(staffing.lab(self.cfg, "nova"), "acme")
+        self.assertEqual(staffing.lab(self.cfg, "dart"), "acme")
         del self.cfg["providers"]["acme"]
         # A second spelling of the word, declared first and naming no maker, reads the maker of
         # the manifest that declares the word and names one, across Unicode case variants too.
@@ -447,44 +447,20 @@ class UnlistedModelLab(Sandbox):
                    ("claude", {"family": "Claude", "maker": "Anthropic"})]
         with patch.object(config, "manifests", return_value=spelled):
             self.assertEqual(config.family("claude-nova-2"), "CLAUDE")
-            self.assertEqual(staffing.lab(self.cfg, "nova", []), "anthropic")
-            self.assertEqual(staffing.lab(self.cfg, "dart", []), "anthropic")
+            self.assertEqual(staffing.lab(self.cfg, "nova"), "anthropic")
+            self.assertEqual(staffing.lab(self.cfg, "dart"), "anthropic")
         folded = [("acme", {"family": "Acme\u00df", "maker": "Dune"}),
                   ("other", {"family": "ACMESS"})]
         self.cfg["models"]["sharp"] = {"harness": "claude", "model": "acmess-nova",
                                        "effort": "high", "provider": "openai"}
         with patch.object(config, "manifests", return_value=folded):
             self.assertEqual(config.family("acmess-nova"), "ACMESS")
-            self.assertEqual(staffing.lab(self.cfg, "sharp", []), "dune")
+            self.assertEqual(staffing.lab(self.cfg, "sharp"), "dune")
         # A manifest declaring the family and naming no maker leaves the word itself.
         with patch.object(config, "manifests", return_value=[("claude", {"family": "Claude"})]):
-            self.assertEqual(staffing.lab(self.cfg, "nova", []), "Claude")
-            self.assertEqual(staffing.lab(self.cfg, "dart", []), "Claude")
-            self.assertEqual(staffing.lab(self.cfg, "near", []), "dune")
-
-    def test_unlisted_model_takes_the_maker_of_a_row_holding_its_family(self):
-        lineup = [{"release": "claude-nova-2", "name": "Nova 2", "board_name": "Claude Nova 2",
-                   "maker": "Acme", "effort": "high", "values": {},
-                   "yours": [{"harness": "claude", "model": "claude-nova-2"}]}]
-        self.assertEqual(staffing.lab(self.cfg, "nova", lineup), "acme")
-        self.assertEqual(staffing.lab(self.cfg, "dart", lineup), "acme")
-        self.assertEqual(staffing.lab(self.cfg, "near", lineup), "dune")
-        self.assertEqual(staffing.lab(self.cfg, "bolt", lineup), "openai")
-        # A sibling row with a non-text maker names no maker: alone, the manifest's maker wins;
-        # before a row naming a text maker, that later row wins.
-        non_text = [{"release": "claude-other-1", "name": "Other 1", "board_name": "Other 1",
-                     "maker": 17, "effort": "high", "values": {},
-                     "yours": [{"harness": "opencode", "model": "dune/claude-other-1"}]}]
-        self.assertEqual(staffing.lab(self.cfg, "nova", non_text), "anthropic")
-        named = {"release": "claude-other-2", "name": "Other 2", "board_name": "Other 2",
-                 "maker": "Dune", "effort": "high", "values": {},
-                 "yours": [{"harness": "opencode", "model": "dune/claude-other-2"}]}
-        self.assertEqual(staffing.lab(self.cfg, "nova", [*non_text, named]), "dune")
-        # A row holding dart itself wins over any family word.
-        held = [*lineup, {"release": "dart-2", "name": "Dart 2", "board_name": "Dart 2",
-                          "maker": "Dune", "effort": "high", "values": {},
-                          "yours": [{"harness": "opencode", "model": "dune/CLAUDE-dart-2"}]}]
-        self.assertEqual(staffing.lab(self.cfg, "dart", held), "dune")
+            self.assertEqual(staffing.lab(self.cfg, "nova"), "Claude")
+            self.assertEqual(staffing.lab(self.cfg, "dart"), "Claude")
+            self.assertEqual(staffing.lab(self.cfg, "near"), "dune")
 
     def test_entries_without_a_model_id_fall_back_to_their_provider(self):
         self.cfg["models"]["num"] = {"harness": "claude", "model": 7, "effort": "high",
@@ -493,11 +469,11 @@ class UnlistedModelLab(Sandbox):
                                        "provider": "anthropic"}
         self.cfg["models"]["def_b"] = {"harness": "codex", "model": "default", "effort": "high",
                                        "provider": "openai"}
-        self.assertEqual(staffing.lab(self.cfg, "num", []), "dune")
+        self.assertEqual(staffing.lab(self.cfg, "num"), "dune")
         with patch.object(config, "families", return_value=["Default", "Claude"]):
-            self.assertEqual(staffing.lab(self.cfg, "def_a", []), "anthropic")
-            self.assertEqual(staffing.lab(self.cfg, "def_b", []), "openai")
-            self.assertEqual(staffing.pair_tier(self.cfg, "def_a", "def_b", []), 0)
+            self.assertEqual(staffing.lab(self.cfg, "def_a"), "anthropic")
+            self.assertEqual(staffing.lab(self.cfg, "def_b"), "openai")
+            self.assertEqual(staffing.pair_tier(self.cfg, "def_a", "def_b"), 0)
 
     def test_a_default_model_is_no_other_lab_than_a_sibling_on_its_harness_and_provider(self):
         self.cfg["providers"]["beta"] = {}
@@ -513,51 +489,41 @@ class UnlistedModelLab(Sandbox):
             "other": {"harness": "claude", "model": "claudette-1", "effort": "high",
                       "provider": "dune"},
         })
-        self.assertEqual(staffing.lab(self.cfg, "nova_dune", []), "anthropic")
-        self.assertEqual(staffing.lab(self.cfg, "mist", []), "dune")
-        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist", []), 1)
-        self.assertEqual(staffing.pair_tier(self.cfg, "mist", "nova_dune", []), 1)
+        self.assertEqual(staffing.lab(self.cfg, "nova_dune"), "anthropic")
+        self.assertEqual(staffing.lab(self.cfg, "mist"), "dune")
+        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist"), 1)
+        self.assertEqual(staffing.pair_tier(self.cfg, "mist", "nova_dune"), 1)
         with patch.object(config, "manifests", return_value=[("claude", {"family": "Claude"})]):
-            self.assertEqual(staffing.lab(self.cfg, "nova_dune", []), "Claude")
-            self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist", []), 1)
-            self.assertEqual(staffing.pair_tier(self.cfg, "mist", "nova_dune", []), 1)
-        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist_beta", []), 0)
-        self.assertEqual(staffing.pair_tier(self.cfg, "nova", "mist", []), 0)
-        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist_other_harness", []), 0)
-        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "other", []), 0)
-        held = [{"release": "mist-1", "name": "Mist 1", "board_name": "Mist 1",
-                 "maker": "Dune", "effort": "high", "values": {},
-                 "yours": [{"harness": "claude", "model": "default"}]}]
-        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist", held), 0)
+            self.assertEqual(staffing.lab(self.cfg, "nova_dune"), "Claude")
+            self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist"), 1)
+            self.assertEqual(staffing.pair_tier(self.cfg, "mist", "nova_dune"), 1)
+        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist_beta"), 0)
+        self.assertEqual(staffing.pair_tier(self.cfg, "nova", "mist"), 0)
+        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "mist_other_harness"), 0)
+        self.assertEqual(staffing.pair_tier(self.cfg, "nova_dune", "other"), 0)
 
     def test_two_harnesses_defaults_on_one_provider_are_not_the_same_model(self):
         cfg = {"providers": {"dune": {}}, "models": {
             "nova": {"harness": "claude", "model": "default", "provider": "dune", "effort": "high"},
             "nova_low": {"harness": "claude", "model": "default", "provider": "dune", "effort": "low"},
             "mist": {"harness": "codex", "model": "default", "provider": "dune", "effort": "high"},
-            "echo": {"harness": "claude", "model": "older-1", "provider": "dune", "effort": "high"},
-            "echo_codex": {"harness": "codex", "model": "older-1", "provider": "dune", "effort": "high"},
+            "echo": {"harness": "claude", "model": "claude-older-1", "provider": "dune",
+                     "effort": "high"},
+            "echo_codex": {"harness": "codex", "model": "claude-older-1", "provider": "dune",
+                           "effort": "high"},
         }}
-        rows = [
-            {"release": "current-1", "maker": "Acme",
-             "yours": [{"harness": "claude", "model": "default"}]},
-            {"release": "older-1", "maker": "Acme",
-             "yours": [{"harness": "claude", "model": "older-1"},
-                       {"harness": "codex", "model": "older-1"}]},
-        ]
         self.assertTrue(staffing.same_model(cfg, "nova", "nova_low"))
         self.assertFalse(staffing.same_model(cfg, "nova", "mist"))
         self.assertTrue(staffing.same_model(cfg, "echo", "echo_codex"))
-        self.assertEqual(staffing.pair_tier(cfg, "nova", "nova_low", rows), 2)
-        self.assertEqual(staffing.pair_tier(cfg, "nova", "mist", rows), 0)
-        self.assertEqual(staffing.pair_tier(cfg, "nova", "echo", rows), 1)
-        self.assertEqual(staffing.pair_tier(cfg, "echo", "echo_codex", rows), 2)
-        self.assertEqual(staffing.pair_tier(cfg, "nova", "mist", []), 1)
-        with patch.object(staffing.matrix, "listed", return_value=(rows, {})):
-            self.assertEqual(staffing.best_pair(cfg, ["nova"], ["mist", "echo"]), ("nova", "mist"))
-            self.assertEqual(staffing.best_pair(cfg, ["echo"], ["echo_codex", "nova"]),
-                             ("echo", "nova"))
-            self.assertIsNone(staffing.best_pair(cfg, ["echo"], ["echo_codex"], allow_self=False))
+        self.assertEqual(staffing.pair_tier(cfg, "nova", "nova_low"), 2)
+        self.assertEqual(staffing.pair_tier(cfg, "nova", "mist"), 1)
+        self.assertEqual(staffing.pair_tier(cfg, "nova", "echo"), 1)
+        self.assertEqual(staffing.pair_tier(cfg, "mist", "echo"), 0)
+        self.assertEqual(staffing.pair_tier(cfg, "echo", "echo_codex"), 2)
+        self.assertEqual(staffing.best_pair(cfg, ["nova"], ["nova_low", "mist"]), ("nova", "mist"))
+        self.assertEqual(staffing.best_pair(cfg, ["echo"], ["echo_codex", "nova"]), ("echo", "nova"))
+        self.assertEqual(staffing.best_pair(cfg, ["echo"], ["nova", "mist"]), ("echo", "mist"))
+        self.assertIsNone(staffing.best_pair(cfg, ["echo"], ["echo_codex"], allow_self=False))
 
 
 if __name__ == "__main__":

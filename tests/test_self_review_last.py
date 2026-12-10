@@ -437,11 +437,10 @@ class SelfReviewLast(unittest.TestCase):
             "dune": {"meters": [week, {**week, "used": 100, "name": "weekly_scoped", "scope": "nova"}]},
             "vale": {"meters": [{**week, "used": 100}]},
         }
-        with patch.object(staffing.matrix, "listed", return_value=([], {})):
-            self.assertEqual(run.pick_models(cfg, providers, None, None, self.logs.append,
-                                             quiet=True, workers=["mist", "sand", "bolt"],
-                                             reviewers=["mist", "nova"]),
-                             ("sand", "mist"))
+        self.assertEqual(run.pick_models(cfg, providers, None, None, self.logs.append,
+                                         quiet=True, workers=["mist", "sand", "bolt"],
+                                         reviewers=["mist", "nova"]),
+                         ("sand", "mist"))
 
     def test_a_payg_excluded_reviewer_does_not_block_a_transient_handover(self):
         cfg = {
@@ -464,36 +463,34 @@ class SelfReviewLast(unittest.TestCase):
                                "resets_at": time.time() + 86400}]}
             for name, used in (("dune", 10), ("vale", 100), ("basin", 10))
         }
-        with patch.object(staffing.matrix, "listed", return_value=([], {})):
-            self.assertEqual(staffing.next_executor(
-                cfg, providers, {"basin"}, "nova", None,
-                workers=["broken", "mist", "nova"], reviewers=["nova", "sand", "bolt"],
-                allow_self=False, writers=["broken"]),
-                ("mist", "nova"))
+        self.assertEqual(staffing.next_executor(
+            cfg, providers, {"basin"}, "nova", None,
+            workers=["broken", "mist", "nova"], reviewers=["nova", "sand", "bolt"],
+            allow_self=False, writers=["broken"]),
+            ("mist", "nova"))
 
     def test_a_recovery_pick_weighs_only_reviewers_independent_of_earlier_writers(self):
         models = {
             "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
-            "nova": {"harness": "claude", "model": "nova-2", "effort": "high", "provider": "dune"},
-            "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high", "provider": "basin"},
-            "sand": {"harness": "opencode", "model": "sand-3", "effort": "high",
+            "nova": {"harness": "claude", "model": "gpt-nova-2", "effort": "high",
+                     "provider": "dune"},
+            "bolt": {"harness": "codex", "model": "claude-bolt-3", "effort": "high",
+                     "provider": "basin"},
+            "sand": {"harness": "opencode", "model": "gpt-sand-3", "effort": "high",
                      "provider": "vale", "mode": "payg"},
             "broken": {"harness": "codex", "model": "broken-1", "effort": "high",
                        "provider": "birch"},
         }
         workers, reviewers = ["bolt", "mist", "nova"], ["bolt", "nova", "sand"]
         cfg = {"models": models,
-               "providers": {n: {} for n in ("dune", "basin", "vale", "birch")},
+               "providers": {"dune": {"maker": "Anthropic"}, "basin": {}, "vale": {}, "birch": {}},
                "defaults": {"orchestrator": "bolt", "workers": workers, "reviewers": reviewers}}
         providers = {n: {"meters": [{"name": "weekly", "used": 10, "pace": -40,
                                      "window_secs": 604800, "resets_at": time.time() + 302400}]}
                      for n in cfg["providers"]}
         state = {"run_id": "widgets", "step": "executor", "executor": "bolt",
                  "reviewer": "nova", "workers": workers, "reviewers": reviewers}
-        lineup = [{"maker": maker, "yours": [{k: models[name][k] for k in ("harness", "model")}]}
-                  for name, maker in (("bolt", "Dune"), ("nova", "Elm"), ("sand", "Elm"))]
-        with patch.object(staffing.matrix, "listed", return_value=(lineup, {})), \
-                patch.object(staffing, "collect_usage", return_value=providers):
+        with patch.object(staffing, "collect_usage", return_value=providers):
             resume = {**state, "refusal_retry": {"model": "bolt", "at": time.time() + 900}}
             self.assertEqual(staffing.resume_models(cfg, providers, resume), ("mist", "nova"))
             staffing.handover_executor(state, cfg, "stalled")
@@ -514,19 +511,17 @@ class SelfReviewLast(unittest.TestCase):
                           "provider": "gamma", "mode": "payg"},
             "beta-one": {"harness": "codex", "model": "beta-one-1", "effort": "high",
                          "provider": "beta"},
-            "former": {"harness": "codex", "model": "former-1", "effort": "high",
+            "former": {"harness": "codex", "model": "claude-former-1", "effort": "high",
                        "provider": "delta"},
         }
         workers = ["former", "acme-one", "gamma-one"]
         cfg = {"models": models,
-               "providers": {n: {} for n in ("acme", "gamma", "beta", "delta")},
+               "providers": {"acme": {"maker": "Anthropic"}, "gamma": {}, "beta": {}, "delta": {}},
                "defaults": {"orchestrator": "former", "workers": workers}}
         providers = {n: {"meters": [{"name": "weekly", "used": used, "pace": used - 50,
                                      "window_secs": 604800, "resets_at": time.time() + 302400}]}
                      for n, used in (("acme", 10), ("gamma", 10), ("beta", 100), ("delta", 10))}
-        lineup = [{"maker": "Acme", "yours": [{"harness": "codex", "model": "former-1"}]}]
-        with patch.object(staffing.matrix, "listed", return_value=(lineup, {})), \
-                patch.object(staffing, "collect_usage", return_value=providers):
+        with patch.object(staffing, "collect_usage", return_value=providers):
             for reviewer in ("acme-two", "acme-one"):
                 reviewers = [reviewer, "beta-one"]
                 state = {"run_id": "widgets", "step": "executor", "executor": "former",

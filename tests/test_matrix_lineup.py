@@ -8,7 +8,6 @@ execute, with no `arena.agent` anywhere, a row's quality is 100 less the weighte
 its frontier-code and terminal-bench shares are behind the best's, in hundredths.
 """
 
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -81,7 +80,7 @@ class Lineup(unittest.TestCase):
         made = {"acme-5": "", "bolt-2": "", "crux-1": "Crux", "dune-1": "Dune"}
         self.assertEqual({row["release"]: row["maker"] for row in lineup}, made)
         stored = [dict(row, maker=row["maker"] or None) for row in lineup]    # an earlier build's
-        read, found = matrix._listed(json.dumps({"matrix": {"lineup": stored}}))
+        read, found = matrix._reading(stored)
         self.assertEqual(({row["release"]: row["maker"] for row in read}, found), (made, made))
 
     def test_a_model_naming_an_older_release_makes_nothing_of_the_current_one_yours(self):

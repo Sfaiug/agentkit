@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import test_worker_list as fixtures
 from fixtures.hand_in import smoke, submitting
-from agentkit import (box, config, gate, gc, gitcall, matrix, nightly, roundloop, run,
+from agentkit import (box, config, gate, gc, gitcall, nightly, roundloop, run,
                       staffing, status, transitions, turns, usage, watch)
 from agentkit import record as run_record
 
@@ -409,11 +409,10 @@ class RoleGroups(unittest.TestCase):
         self.assertEqual((state["executor"], state["reviewer"]), ("alpha", "beta"))
 
     def test_best_pair_beats_than_only_below_its_tier(self):
-        with patch.object(matrix, "listed", return_value=([], {})):
-            def pick(than):
-                return staffing.best_pair(self.cfg, ["alpha", "beta"], ["seat"], than=than)
-            self.assertEqual(pick(("alpha", "seat")), ("beta", "seat"))
-            self.assertIsNone(pick(("beta", "seat")))
+        def pick(than):
+            return staffing.best_pair(self.cfg, ["alpha", "beta"], ["seat"], than=than)
+        self.assertEqual(pick(("alpha", "seat")), ("beta", "seat"))
+        self.assertIsNone(pick(("beta", "seat")))
 
     def test_resume_weighs_a_pair_of_one_lab_only_where_no_handover_left_it(self):
         opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
@@ -428,7 +427,6 @@ class RoleGroups(unittest.TestCase):
                             "## Done when\n```bash\ntrue\n```\n")
             with patch.object(run, "rounds"), \
                     patch.object(gc, "disk_pressure", return_value=False), \
-                    patch.object(matrix, "listed", return_value=([], {})), \
                     patched_on_both(run, staffing, "collect_usage",
                                     return_value=self.providers()), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -761,7 +759,6 @@ class RoleGroups(unittest.TestCase):
                             "## Done when\n```bash\ntrue\n```\n")
             with patch.object(run, "rounds"), \
                     patch.object(gc, "disk_pressure", return_value=False), \
-                    patch.object(matrix, "listed", return_value=([], {})), \
                     patched_on_both(run, staffing, "collect_usage",
                                     return_value=self.providers()), \
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -778,12 +775,10 @@ class RoleGroups(unittest.TestCase):
         self.assertEqual(resumed(True, failed=["beta"]), ("extra", "seat"))
 
     def test_resume_self_review_fallback_keeps_builder_when_only_writer_is_another_lab(self):
-        entries = {"mist": "default", "reef": "acme/reef-1", "nova": "beta/nova-1"}
+        entries = {"mist": "default", "reef": "acme/claude-reef-1", "nova": "beta/gpt-nova-1"}
         self.cfg["models"].update({name: {"harness": "opencode", "model": model,
                                           "provider": "a", "effort": "high"}
                                    for name, model in entries.items()})
-        lineup = [{"maker": maker, "yours": [{"harness": "opencode", "model": entries[name]}]}
-                  for name, maker in (("reef", "Acme"), ("nova", "Beta Lab"))]
         lp = self.loop("mist", "mist", ["mist", "reef", "nova"])
         lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
                         reviewers=["mist", "reef", "nova"],
@@ -796,7 +791,6 @@ class RoleGroups(unittest.TestCase):
                 "--no-merge": True, "--no-worktree": True, "--bg": False}
         with patch.object(run, "rounds"), \
                 patch.object(gc, "disk_pressure", return_value=False), \
-                patch.object(matrix, "listed", return_value=(lineup, {})), \
                 patched_on_both(run, staffing, "collect_usage", return_value=self.providers()), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             run_record.save_state(lp.run_dir, lp.state)
