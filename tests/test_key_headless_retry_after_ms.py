@@ -1,100 +1,67 @@
-"""Headless NDJSON refusal events naming `retryAfterMs` park until their real reset moment."""
+"""Headless NDJSON refusal events naming `retryAfterMs` park until their real reset moment.
+
+Black-box through `AK_BIN` (tests/fixtures/akbin.py) with invented names (`acme`, `alpha`) for
+`ak contract` and `ak run`, plus an injected-clock child probe for `turns.try_again_at`.
+"""
 
 from datetime import datetime, timezone
-import json, os, sys, tempfile, time, unittest
+import json, sys, unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
-from agentkit import config, contract, turns, usage  # noqa: E402
-from fixtures.clock import Clock
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
+from fixtures import akconfig, fakeadapter, taskfile
+from fixtures.akbin import Home, REPO
+from fixtures.gitrig import Rig
 
 NOW = 1_800_000_000.0
-ADAPTER = """import json, pathlib, sys
-if sys.argv[1] in ("auth", "usage"):
-    print('{"provider":"acme","meters":[]}' if sys.argv[1] == "usage" else "ok"); sys.exit(0)
-row = json.loads(pathlib.Path(__file__).with_name("plan.json").read_text())
-out = pathlib.Path(sys.argv[6])
-for name in ("final.md", "stderr.log", "events.jsonl"):
-    (out / name).write_text(row.get(name, ""))
-(out / "session_id").write_text("s1")
-sys.exit(row.get("code", 1))
-"""
+BASE_MS = 2_000_000_000_000
+PROBE = (
+    "import json, sys, types; sys.path.insert(0, sys.argv[1]); from agentkit import turns; "
+    "turns.time = types.SimpleNamespace(time=lambda: float(sys.argv[2])); "
+    "print(json.dumps([turns.try_again_at(*case) for case in json.loads(sys.argv[3])]))"
+)
+MANIFEST = (
+    '\n[check]\nmodel = "acme/alpha"\neffort = "high"\n'
+    '[usage]\nnone = true\n'
+    '[stall]\nquotas = ["429", "acme.free-limit"]\nrefusals = ["503"]\n'
+)
 
 
 class HeadlessRetryAfterMs(unittest.TestCase):
-    def setUp(self):
-        self.root = root = Path(self.enterContext(
-            tempfile.TemporaryDirectory(prefix=".ak-test-retry-ms-", dir=REPO)))
-        for key in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
-            self.enterContext(patch.object(config, key, root / key.lower()))
-        self.adapters = root / "adapters"
-        self.adapters.mkdir()
-        (self.adapters / "acme.toml").write_text(
-            'name = "Acme"\n[stall]\nquotas = ["429", "acme.free-limit"]\nrefusals = ["503"]\n'
-            f'[worker]\nstate = [{json.dumps(str(self.adapters))}]\n')
-        script = self.adapters / "acme.sh"
-        script.write_text(f"#!{sys.executable}\n{ADAPTER}")
-        script.chmod(0o755)
-        drop = {"AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR",
-                "AGENTKIT_RUN_DIR", "AGENTKIT_SESSION", "AGENTKIT_ACCOUNT"}
-        env = {**{k: v for k, v in os.environ.items() if k not in drop}, "HOME": str(root),
-               "AGENTKIT_ADAPTER_DIR": str(self.adapters), "AK_RUN_DEPTH": "0",
-               "AK_MAX_RUNS": "0", "AGENTKIT_DISCORD_WEBHOOK": "off", "PYTHONDONTWRITEBYTECODE": "1"}
-        self.enterContext(patch.dict(os.environ, env, clear=True))
-        config.ensure_dirs()
-        self.cfg = {"models": {"alpha": {"harness": "acme", "provider": "acme",
-                                         "model": "acme/alpha", "effort": "high"}},
-                    "providers": {"acme": {"mode": "subscription"}}}
-        self.work = root / "workspace"
-        self.work.mkdir()
-        clock = Clock(MagicMock(side_effect=AssertionError("waited")))
-        clock.time = lambda: NOW
-        for module in (turns, contract, usage):
-            self.enterContext(patch.object(module, "time", clock))
+    def ask(self, cases):
+        with Home() as home:
+            done = home.run(sys.executable, "-c", PROBE, str(REPO), str(NOW), json.dumps(cases))
+        self.assertEqual(done.code, 0, done.out + done.err)
+        return json.loads(done.out)
 
     def test_epoch_ms_anchors_and_relative_fallback(self):
-        for payload, want in (
-                ({"timestamp": 1_800_000_050_250, "error": {"retryAfterMs": 10_500}}, 1_800_000_060.75),
-                ({"time": {"created": 1_800_000_020_000}, "retryAfterMs": 180_000}, 1_800_000_200.0),
-                ({"type": "error", "error": {"retryAfterMs": 90_500}}, NOW + 90.5),
-                ({"timestamp": 1_800_000_000, "retryAfterMs": 45_000}, NOW + 45.0)):
-            self.assertEqual(turns.try_again_at(json.dumps(payload)), want)
+        cases = [
+            ([json.dumps({"timestamp": 1_800_000_050_250, "error": {"retryAfterMs": 10_500}})],
+             1_800_000_060.75),
+            ([json.dumps({"time": {"created": 1_800_000_020_000}, "retryAfterMs": 180_000})],
+             1_800_000_200.0),
+            ([json.dumps({"type": "error", "error": {"retryAfterMs": 90_500}})], NOW + 90.5),
+            ([json.dumps({"timestamp": 1_800_000_000, "retryAfterMs": 45_000})], NOW + 45.0),
+        ]
+        self.assertEqual(self.ask([args for args, _ in cases]), [want for _, want in cases])
 
     def test_text_precedence_and_impossible_date_fallback(self):
         iso, rel = "Try again at 2027-01-20T10:00:00Z", "Resets in 5m0s."
         iso_at = datetime(2027, 1, 20, 10, 0, tzinfo=timezone.utc).timestamp()
         named = "Try again at Jan 19th, 2027 11:39 PM"
-        named_at = time.mktime(time.strptime("2027-01-19 23:39", "%Y-%m-%d %H:%M"))
+        named_at = datetime(2027, 1, 19, 23, 39, tzinfo=timezone.utc).timestamp()
         js = json.dumps({"timestamp": 1_800_000_000_000, "retryAfterMs": 7_200_000})
-        self.assertEqual(turns.try_again_at("\n".join([js, rel, named, iso])), iso_at)
-        self.assertEqual(turns.try_again_at("\n".join([js, rel, named])), named_at)
-        for text in (f"{js}\n{rel}", f"\x1b[32m{rel}\x1b[0m\n{js}", f"Resets in 0s.\n{rel}\n{js}"):
-            self.assertEqual(turns.try_again_at(text), NOW + 300.0)
-        for bad in ("Try again at 2027-02-31T10:00:00Z", "Try again at Feb 31st, 2027 11:39 PM"):
-            self.assertEqual(turns.try_again_at(f"{bad}\n{js}"), 1_800_007_200.0)
-
-    def test_quota_event_beats_stale_503_and_stderr_word_reaches_both_callers(self):
-        stale = json.dumps({"status": 503, "timestamp": 1_800_000_090_000, "retryAfterMs": 5_000})
-        for idx, (event, stderr, want) in enumerate((
-                (json.dumps({"type": "error", "timestamp": 1_800_000_010_000,
-                             "error": {"type": "acme.free-limit", "status": 429,
-                                       "retryAfterMs": 7_200_000}}), stale, 1_800_007_210.0),
-                (json.dumps({"type": "error", "timestamp": 1_800_000_020_000,
-                             "error": {"code": "window_closed", "retryAfterMs": 5_400_000}}),
-                 f"HTTP 429\n{stale}\n", 1_800_005_420.0))):
-            (config.STATE / "usage.json").write_text('{"providers":{}}')
-            (self.adapters / "plan.json").write_text(json.dumps(
-                {"code": 1, "events.jsonl": event + "\n", "stderr.log": stderr}))
-            out, snap = self.root / f"run-{idx}/round-1/executor", self.root / f"snap-{idx}.json"
-            snap.write_text('{"providers":{}}')
-            with self.assertRaises(turns.RanDry) as dry:
-                turns.call_retrying(self.cfg, "alpha", "Do the task.", self.work, out,
-                                    "executor", None, lambda _: None, limit=120)
-            self.assertEqual(dry.exception.until, want)
-            self.assertTrue(contract.refused(self.cfg, "alpha", 1, out, snap))
-            self.assertEqual(json.loads(snap.read_text())["providers"]["acme"]["exhausted_until"], want)
+        cases = [
+            (["\n".join([js, rel, named, iso])], iso_at),
+            (["\n".join([js, rel, named])], named_at),
+            ([f"{js}\n{rel}"], NOW + 300.0),
+            ([f"\x1b[32m{rel}\x1b[0m\n{js}"], NOW + 300.0),
+            ([f"Resets in 0s.\n{rel}\n{js}"], NOW + 300.0),
+            ([f"Try again at 2027-02-31T10:00:00Z\n{js}"], 1_800_007_200.0),
+            ([f"Try again at Feb 31st, 2027 11:39 PM\n{js}"], 1_800_007_200.0),
+        ]
+        self.assertEqual(self.ask([args for args, _ in cases]), [want for _, want in cases])
 
     def test_malformed_and_invalid_json_lines_do_not_crash_or_hide_valid_line(self):
         bad = ['{"retryAfterMs": ' + "9" * 4301 + "}", '{"extra": ' + "9" * 4301 + ', "retryAfterMs": 1}',
@@ -107,9 +74,39 @@ class HeadlessRetryAfterMs(unittest.TestCase):
                '{"error": {"retryAfterMs": 0}}', '{"error": {"retryAfterMs": -1}}',
                '{"retryAfterMs": "60000"}', '[{"retryAfterMs": 60000}]',
                '{"error": {"retryAfterMs": 60000', '{"items": [{"retryAfterMs": 60000}']
-        self.assertIsNone(turns.try_again_at("\n".join(bad), "acme"))
-        self.assertEqual(turns.try_again_at("\n".join([*bad, '{"retryAfterMs": 120000}']), "acme"),
-                         NOW + 120.0)
+        self.assertEqual(self.ask([["\n".join(bad)], ["\n".join([*bad, '{"retryAfterMs": 120000}'])]]),
+                         [None, NOW + 120.0])
+
+    def test_quota_event_beats_stale_503_and_stderr_word_reaches_both_callers(self):
+        stale = json.dumps({"status": 503, "timestamp": BASE_MS + 90_000, "retryAfterMs": 5_000})
+        for idx, (event, stderr, want) in enumerate((
+                (json.dumps({"type": "error", "timestamp": BASE_MS + 10_000,
+                             "error": {"type": "acme.free-limit", "status": 429,
+                                       "retryAfterMs": 7_200_000}}), stale,
+                 (BASE_MS + 7_210_000) / 1000.0),
+                (json.dumps({"type": "error", "timestamp": BASE_MS + 20_000,
+                             "error": {"code": "window_closed", "retryAfterMs": 5_400_000}}),
+                 f"HTTP 429\n{stale}\n", (BASE_MS + 5_420_000) / 1000.0))):
+            with self.subTest(case=idx), Home() as home:
+                akconfig.write(home, {"alpha": {"harness": "acme", "provider": "acme",
+                                                "model": "acme/alpha"}})
+                fake = fakeadapter.install(home, acme={"events": event + "\n", "stderr": stderr,
+                                                       "exit": 1})["acme"]
+                fake.manifest.write_text(fake.manifest.read_text() + MANIFEST)
+                fake.answer("usage", '{"provider":"acme","meters":[]}')
+                home.fake("acme", "#!/bin/sh\nexit 0\n")
+                snap, counts = home.root / "snap.json", home.root / "counts.txt"
+                snap.write_text('{"providers":{}}')
+                check = home.ak("contract", "acme", "--snapshot", str(snap), "--counts", str(counts))
+                self.assertEqual(check.code, 0, check.out + check.err)
+                self.assertEqual(json.loads(snap.read_text())["providers"]["acme"][
+                    "exhausted_until"], want)
+                task = taskfile.write(home, Rig(home).path)
+                parked = home.ak("run", str(task), "--no-merge")
+                self.assertNotEqual(parked.code, 0, parked.out + parked.err)
+                usage_path = home.path / ".agentkit/state/usage.json"
+                self.assertEqual(json.loads(usage_path.read_text())["providers"]["acme"][
+                    "exhausted_until"], want)
 
 
 if __name__ == "__main__":
