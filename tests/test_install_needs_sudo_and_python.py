@@ -10,7 +10,6 @@ or installed.  A fresh root install with no `sudo` still gets the root refusal f
 """
 
 import os
-import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -31,10 +30,16 @@ ROOT_REFUSED = ("install.sh: ak installs as a user with sudo, not as root;"
                 "then, as it, paste ak's install line:\n"
                 f"  {INSTALL_LINE}\n")
 # own_home's account has no name: its `id -un` prints none (tests/fixtures/installer.py).
-SUDO_REFUSED = ("install.sh: ak needs sudo to install packages; get it with root's password:\n"
-                "  su -l -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo '\\'''\\'''\n"
-                "then log out and in again, and run this again:\n"
-                f"  {shlex.join([str(installer.INSTALL), '--server'])}\n")
+SUDO_REFUSED = (lambda p, s, os=__import__("os"): (
+    "install.sh: ak needs sudo to install packages; get it with root's password:\n"
+    "  su -l -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo '\\'''\\'''\n"
+    "then log out and in again, and run this again:\n  "
+    + ("bash " if p.exists() and not os.access(p, os.X_OK) else "")
+    + (__import__("subprocess").check_output(["bash", "-c", 'LC_ALL=C; printf "%q" "$1"', "_", s], text=True)
+       if "\n" in s
+       else s if s and all(c.isascii() and (c.isalnum() or c in "_@:,./-") for c in s)
+       else "'" + s.replace("'", "'\\''") + "'") + " --server\n"
+))(installer.INSTALL, str(installer.INSTALL))
 
 
 def usable_python(home, path):
