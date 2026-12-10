@@ -24,7 +24,6 @@ from test_key_role_cost_from_runs import NOW, History
 ROWS = [("anvil", "low", "acme", .60, 1), ("anvil", "high", "acme", .80, 2),
         ("bloom", "high", "acme", .89, 50), ("crown", "high", "acme", .90, 100),
         ("dune", "high", "bolt", .65, 10), ("echo", "high", "crux", .70, 20)]
-RELEASES = list(dict.fromkeys(f"{row[0]}-1" for row in ROWS))
 # each provider's harness, running its models alone, so its seats' spend fits its week
 HARNESSES = {"acme": "claude", "bolt": "codex", "crux": "opencode"}
 PRICES = {"acme": 200, "bolt": 100, "crux": 30}     # each plan's price a month
@@ -107,11 +106,9 @@ class PicksPricedInUsage(unittest.TestCase):
                         reviewed=[[("default", f"{model}-1", (points * 1e6, 0, 0, 0))]])
         history.save()
 
-    def answer(self, compare=None, prices=None):
-        """`ak models --json`, comparing only the releases `compare` names where given: the rest
-        off."""
-        off = [release for release in RELEASES if release not in compare] if compare else []
-        akconfig.write(self.home, self.models, settings={"models_off": off} if off else {},
+    def answer(self, prices=None):
+        """`ak models --json`, comparing every release in the lineup."""
+        akconfig.write(self.home, self.models,
                        providers={name: {**entry, **({"price": prices[name]} if prices
                                                     and name in prices else {})}
                                   for name, entry in self.providers.items()})
@@ -120,14 +117,15 @@ class PicksPricedInUsage(unittest.TestCase):
         return json.loads(done.out)
 
     def row(self, model, role="execute", effort="high", prices=None):
-        return next(row for row in self.answer([f"{model}-1"], prices)[role]["front"]
-                    if row["effort"] == effort)
+        said = self.answer(prices)[role]
+        return next(row for row in (*said["front"], *said["others"])
+                    if row["release"] == f"{model}-1" and row["effort"] == effort)
 
     def test_measured_cost_and_provider_pool_include_only_this_role_and_exact_effort(self):
         self.models["anvil-copy"] = dict(self.models["anvil"])
-        answer = self.answer(["anvil-1"])
+        answer = self.answer()
         self.assertEqual(answer["execute"]["cost_unit"], "share")
-        high, low = answer["execute"]["front"]
+        high, low = [row for row in answer["execute"]["front"] if row["release"] == "anvil-1"]
         self.assertAlmostEqual(high["cost"], answer["task_usage"]["anvil"]["high"]["executor"])
         self.assertEqual((high["board_cost"], high["cost_rule"]), (2, "measured"))
         self.assertAlmostEqual(low["cost"], .5 / 52)
