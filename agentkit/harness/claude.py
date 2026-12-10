@@ -316,7 +316,7 @@ def calls(record, cwd, conversation, after=None):
     """Each tool_use part of the model's lines since the owner's last word (`after`, None for
     all), as (name, input)."""
     from . import entries, moment
-    made, seen = [], False
+    made, seen = [], after is None
     for entry in entries(read_by(record, cwd, conversation)):
         at = moment(entry.get("timestamp"))
         if after is not None and at == after:
@@ -326,10 +326,9 @@ def calls(record, cwd, conversation, after=None):
             made = [call for call in made if queued and call[0] is not None and call[0] > after]
             seen = True
             continue
-        made += [(at, part.get("name"), part.get("input")) for part in _parts(entry) or ()
-                 if isinstance(part, dict) and part.get("type") == "tool_use"]
-    if after is not None and not seen:
-        made = [call for call in made if call[0] is not None and call[0] > after]
+        if seen or at is not None and at > after:
+            made += [(at, part.get("name"), part.get("input")) for part in _parts(entry) or ()
+                     if isinstance(part, dict) and part.get("type") == "tool_use"]
     return [call[1:] for call in made]
 
 
