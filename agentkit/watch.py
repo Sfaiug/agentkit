@@ -686,12 +686,14 @@ def cut_off(cfg, name, moved=None):
     needs`.  Else in the middle of a turn: the ladder's own test -- a hook's prompt with no
     `Stop` after it, or a screen positively `working`, as it is once a question the turn asked
     was answered.  A move to another account knows what it cut instead: `moved` says whether
-    that was a turn, which goes on with ACCOUNT_LINE.  Either owes `turn`.  Background work its
+    that was a turn, which goes on with ACCOUNT_LINE.  Where neither gives a line, an earlier
+    relaunch's still owed (`marked_line`) is it.  Each owes `turn`.  Background work its
     process held goes after that line or alone, named, to be resumed or started again, and
     alone owes `work` unless it is only a watch (`WATCH`).  (None, None) for a seat that was
     idle or done and held nothing.
     """
-    cut = _cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
+    cut = (_cut_line(cfg, name) if moved is None else ACCOUNT_LINE if moved else None
+           ) or marked_line(name)
     work = holding(cfg, name, hook_facts(name))
     line = " ".join(filter(None, (cut, work and HELD_LINE.format(", ".join(work))))) or None
     # The owner decided on 27 Oct 2026 that a seat holding background work is reopened and told
@@ -699,6 +701,16 @@ def cut_off(cfg, name, moved=None):
     # harnesses say nothing of it themselves.  A watch is not work.
     owed = "turn" if cut else "work" if any(kind != WATCH for kind in work) else None
     return owed, (line if owed or moved is not None else None)
+
+
+def marked_line(name):
+    """The line a relaunch marked for that seat (`relaunched`) that no prompt has gone in since,
+    else None.  A relaunch made before it is typed cuts that turn again, though the harness it
+    replaces shows none: drawn blank, or at an empty prompt."""
+    mark = seat_read(name).get("midturn")
+    if isinstance(mark, dict) and not prompted_since(name, _stamp(mark.get("at")) or 0):
+        return mark.get("line") or MIDTURN_LINE
+    return None
 
 
 def _cut_line(cfg, name):
@@ -5366,9 +5378,8 @@ def drafts_back(cfg):
     back, every read and key of the step on that pane, whichever the owner selects: the editor
     hands it back only into an empty composer, however the pass that put ak's line in its place
     ended.  A line still in the composer is the mark's pass to send first, and a line the seat
-    is owed (a `midturn` mark no prompt has gone in since, as `continue_turns` reads it) goes
-    before any text back.  Text a switch carried goes back sooner, by these same rules
-    (`carried_back`); this pass gives back what that could not."""
+    is owed (`marked_line`) goes before any text back.  Text a switch carried goes back sooner,
+    by these same rules (`carried_back`); this pass gives back what that could not."""
     for session in orch.sessions():
         _draft_back(session, cfg)
 
@@ -5380,8 +5391,7 @@ def _draft_back(session, cfg):
             or not _editor_kept(session)):  # most keep nothing: no seat's send lock waited on
         return False
     with notify.session_lock(session["name"]):
-        mark = seat_read(session["name"]).get("midturn")
-        if mark and not prompted_since(session["name"], mark.get("at", math.inf)):
+        if marked_line(session["name"]):
             return True     # its line goes first: text back in the composer would go with it
         aside = False
         for pane, (state, _) in sorted((_editor_kept(session) or {}).items()):
