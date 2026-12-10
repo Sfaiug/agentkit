@@ -280,6 +280,50 @@ def _hub_wait():
     return None if warm.WAIT is None else min(warm.WAIT, HUB_WAIT)
 
 
+class _HubWake:
+    """The warm server's word of each new read (`warm.subscribe`) for the main screen's wait: `fd`,
+    its non-blocking socket, or None where no server answered, select refused it, or it ended."""
+    fd = None
+
+    def __enter__(self):
+        self.connect()
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def connect(self):
+        """Subscribed, where not yet, within HUB_WAIT (`_hub_wait`): whether it is."""
+        if self.fd is None and (sub := warm.subscribe(CODE, wait=_hub_wait())) is not None:
+            try:
+                select.select([sub], [], [], 0)
+                self.fd = sub
+            except (OSError, ValueError):    # past FD_SETSIZE: no wait could select on it
+                sub.close()
+        return self.fd is not None
+
+    def drain(self):
+        """Every word sent taken: whether one came.  An end or error closes it, never spun on."""
+        woke = False
+        while self.fd is not None:
+            try:
+                got = self.fd.recv(4096)
+            except BlockingIOError:
+                break
+            except OSError:
+                got = b""
+            if not got:
+                self.close()
+            woke = woke or bool(got)
+        return woke
+
+    def close(self):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            with suppress(OSError):
+                fd.close()
+
+
 def _recorded_extra(state):
     """(name, inode, mtime) of every seat's session, plan and notify file in `state`, in name
     order: what `Live.recorded` keeps while `state` is unchanged (`parsed`), as each is written
@@ -338,7 +382,12 @@ class Live:
         self.asked, self.looking = threading.Event(), False   # a read asked for, and a look
         self.last = None                 # where each read leaves the seats and their groups
         self.fresh_at = 0.0              # on time.monotonic: no warm read begun by then is
-                                         # drawn over `last` (`back`)
+                                         # drawn over `last` (`back`, `apply_hub`), nor its own
+        self._drawn_cfg = cfg            # the config `last`'s own read was made on (`read`)
+        self.hub = _HubWake()            # the warm server's word of its reads (`connect_hub`)
+        self._tried_hub = False          # subscribed, or tried, since the menu was last back
+        self._cold = False               # a popup fallen back from the server (`watch`)
+        self._primed_hub = False         # `last` is the server's, its stamp unknown (`watch`)
         self.read_from = None            # the seats and runs it read them from, a pass's too
         self.kept = {}                   # each seat's row as its reads last decided it
         self.said = []                   # warnings no notice has shown yet (`loop`, `tidy`)
@@ -361,6 +410,7 @@ class Live:
         self.done.set()
         self.asked.set()                 # the watcher out of its waits, to see it is done
         self.watching.set()
+        self.hub.close()
         with self.lock:
             for fd in (self.reader, self.writer):
                 if fd is not None:
@@ -472,14 +522,17 @@ class Live:
         # timed as the wait is (`stuck`), from the ask it answers or its round's start if that
         # came first: its records' stats and all
         began = min(stamp for stamp in (self.owed, began, CLOCK()) if stamp is not None)
-        found, records, groups = rows(self.cfg, self.kept)
+        read_started, cfg = time.monotonic(), self.cfg
+        found, records, groups = rows(cfg, self.kept)
         with self.reading:
             if self.leaves != leaves:
                 return
             self.read_from = found, records
             self.meet(look)
-            self.last[:] = found, groups
-            self.fresh_at = max(self.fresh_at, time.monotonic())   # once all `rows` saw was there
+            # begun before a warm read drawn since, it is not drawn over it but on a reloaded config
+            if read_started >= self.fresh_at or cfg is not self._drawn_cfg:
+                self.last[:], self._drawn_cfg, self._primed_hub = (found, groups), cfg, False
+                self.fresh_at = max(self.fresh_at, read_started)
             now = CLOCK()
             self.slowest = max(now - began, self.slowest * 0.5 ** ((now - self.landed) / SLOW_HALF))
             self.landed, self.owed = now, None
@@ -545,13 +598,16 @@ class Live:
         only when a seat is listed that it has not met (`read`), once, and writes nothing else,
         so no menu's read keeps waking another, or itself; each one landing asks for one draw.
         """
-        self.last, primed = last, warm.primed() or warm.handed(CODE) or warm.latest(CODE)
+        self._cold = bool(os.environ.get(warm.COLD))     # before `latest` takes it
+        self.last, primed = last, warm.primed()
+        handed = not primed and warm.handed(CODE)
+        primed = primed or handed or warm.latest(CODE)
         if primed:
             # a read in hand, read again at the watcher's first look: a read beside the first
             # frame would hold it back, the two on one interpreter.  Made by now, when is not
-            # known: no warm read begun before is drawn over it
+            # known: no warm read begun before is drawn over it but the server's own (`connect_hub`)
             last[:], self.seen, self.looking = primed, None, True
-            self.fresh_at = time.monotonic()
+            self.fresh_at, self._primed_hub = time.monotonic(), not handed
             switches_handed(primed[1])
         else:
             began, now = CLOCK(), self.recorded()
@@ -571,6 +627,7 @@ class Live:
         with self.reading:
             self.leaves += 1
             self.watching.clear()
+        self.hub.close()
 
     def back(self):
         """The owner is back: the menu draws at once what the last read left, or the warm server's
@@ -581,11 +638,44 @@ class Live:
             fresh, read_at = got
             with self.reading:
                 if read_at > self.fresh_at:     # never an older read over a newer one
-                    self.last[:], self.fresh_at = fresh, read_at
+                    self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
                     switches_handed(fresh[1])
         self.watching.set()
+        self._tried_hub = False
         self.owed = None                 # none was owed while away: its wait starts here
         self.ask(look=True)
+
+    def connect_hub(self):
+        """Subscribed to the warm server's reads, tried once each time back but in a popup gone
+        cold, and the read it made before this one heard drawn at once: its words are of later."""
+        if self._cold or self._tried_hub or self.done.is_set():
+            return
+        self._tried_hub = True
+        if self.hub.connect() and self.apply_hub(catch_up=True):
+            self._wake()
+
+    def wake_fds(self):
+        """What the main screen's wait wakes on: the probe pipe, and the hub where subscribed."""
+        return self.reader if self.hub.fd is None else (self.reader, self.hub.fd)
+
+    def drain_hub(self):
+        """Whether the warm server said it read again since the last wait (`_HubWake.drain`)."""
+        return self.hub.drain()
+
+    def apply_hub(self, catch_up=False):
+        """The warm server's last read drawn, while the owner is here, where it began after the
+        read drawn or, `catch_up`, that is the server's own, its stamp unknown: whether it was."""
+        got = warm.latest_stamped(CODE, wait=_hub_wait())
+        if got is None:
+            return False
+        fresh, read_at = got
+        with self.reading:
+            if not (self.watching.is_set() and self.last is not None
+                    and (read_at > self.fresh_at or catch_up and self._primed_hub)):
+                return False             # never an older read over a newer one
+            self.last[:], self.fresh_at, self._primed_hub = fresh, read_at, False
+            switches_handed(fresh[1])
+        return True
 
     def recorded(self):
         """usage.json, the runs' and tmux's moved marks, watch.json, the background a menu kept
@@ -7889,18 +7979,23 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                 update_first(live, updates=updates)    # detached, after the first frame
                 start_update, updated = False, None    # None until it says how it went
             live.probe()                  # after the draw, never before it: the cache is enough
+            live.connect_hub()            # so is the warm server's last read, till it is heard
             if tidy is not None:
                 live.tidy(tidy)           # maintenance too: the first draw is as recorded
                 tidy = None
             if ahead is not None:
                 (key, shown), ahead = ahead, None
             else:
-                key, shown = moving(clock, live.reader, timeout=0 if updates and newborn is None
-                                    else TICK), drawn
+                key, shown = moving(clock, live.wake_fds(),
+                                    timeout=0 if updates and newborn is None else TICK), drawn
             framed = key is None
             if key is None:
                 # the wait ended on the clock, which looks again, or on news already written down
-                look = not live.drain()
+                news = live.drain()
+                if live.drain_hub():
+                    live.apply_hub()
+                    news = True
+                look = not news
                 continue
             look = True
             if newborn is not None and isinstance(key, terminal.Key):
