@@ -1395,6 +1395,60 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
         self.assertEqual((self.commands, self.typed), ([], []))
         self.assertIsNotNone(watch.seat_read(NAME)["usage_wait"])
 
+    def test_a_fresh_refusal_books_before_reopening_on_a_continue_with_model(self):
+        self.meters(20, 100)
+        self.cfg["models"]["acme-any"] = {**self.cfg["models"]["opus"], "model": config.DEFAULT_MODEL}
+        self.cfg["models"]["acme-two"] = {**self.cfg["models"]["opus"], "model": "acme-two"}
+        config.save(self.cfg)
+        config.update_session(NAME, continue_with={"orchestrator": ["acme-any"]})
+        self.pane = "❯"
+        refusal = "Claude AI usage limit reached|1800003600"
+        with patch.object(watch, "recorded_error", return_value=refusal), \
+                patch.object(orch, "resume_command", return_value=(["true"], None, True)):
+            outcome = watch.seat_account(self.cfg, self.seat, "claude", "anthropic", self.pane,
+                                         False, self.logs.append, records=[])
+        record = config.session_records()[NAME]
+        reading = usage.collect(self.cfg)["anthropic"]["accounts"]["default"]
+        self.assertEqual((outcome, record["orchestrator"], record["account"], self.commands),
+                         ("spent", "opus", "default", []))
+        self.assertTrue(watch.spent_on(self.cfg, "acme-any", "anthropic", reading))
+        # Where another login has room for the fallback, a fresh refusal reopens there at once
+        # when the field is empty, and holds the move while booking the refusal over a draft.
+        draft = ((REPO / "tests/fixtures/claude-draft-pane.txt").read_text()
+                 .replace(r"\u001b", "\x1b").replace(r"\n", "\n"))
+        self.assertTrue(watch.composer_draft("claude", draft))
+        for pane_before in ("❯", draft):
+            with self.subTest(draft=pane_before != "❯"):
+                self.commands.clear()
+                self.meters(20, 20)
+                self.cached(lambda p: [
+                    p["anthropic"]["accounts"][login]["meters"].append(
+                        dict(p["anthropic"]["accounts"][login]["meters"][0],
+                             name="weekly_scoped", scope=scope, used=100))
+                    for login, scope in (("default", "Two"), ("second", "Opus"))])
+                watch.seat_write(NAME, usage_wait=None, usage_refusal=None, midturn=None)
+                config.update_session(NAME, orchestrator="opus", account="default", back_to=None,
+                                      auto_moved_at=None, continue_with={"orchestrator": ["acme-two"]})
+                with patch.object(watch, "recorded_error", return_value=refusal), \
+                        patch.object(orch, "resume_command", return_value=(["true"], None, True)):
+                    self.pane = pane_before
+                    outcome = watch.seat_account(self.cfg, self.seat, "claude", "anthropic",
+                                                 self.pane, False, self.logs.append, records=[])
+                    if pane_before != "❯":
+                        self.assertEqual((config.session_records()[NAME]["orchestrator"],
+                                          self.commands,
+                                          bool(watch.seat_read(NAME).get("usage_wait")),
+                                          list(usage.pick_order(self.cfg, usage.collect(self.cfg),
+                                                                ["opus"], quiet=True))),
+                                         ("opus", [], True, []))
+                        self.pane = "❯"
+                        outcome = watch.seat_account(self.cfg, self.seat, "claude", "anthropic",
+                                                     self.pane, False, self.logs.append, records=[])
+                record = config.session_records()[NAME]
+                self.assertEqual((outcome, record["orchestrator"], record["account"],
+                                  record.get("back_to"), len(self.commands)),
+                                 ("relaunched", "acme-two", "second", "opus", 1))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1312,6 +1312,58 @@ def _scoped_meters(meters, words):
     return [meter for meter in meters if meter.get("scope") == scope]
 
 
+def _refusal_mark(cfg, provider, prov, until, model, words, now):
+    """The refusal mark `mark_exhausted` books on reading `prov` for a failed turn of `model`."""
+    said = _number(until) is not None and until > now
+    if not said:
+        until = _next_window(prov, now) or now + DRY_FOR
+    meters = [meter for meter in prov.get("meters") or []
+              if isinstance(meter, dict) and isinstance(meter.get("name"), str)]
+    scoped = _scoped_meters(meters, words)
+    gating = (scoped if scoped
+              else _gating_meters(cfg, model, {provider: {"meters": meters}})[0] if model
+              else meters)
+    ends, levels, shown = {}, {}, []
+    for meter in meters:
+        used = _number(meter.get("used"))
+        if used is not None:
+            levels[meter["name"]] = used
+        end = _number(meter.get("resets_at"))
+        if end is not None:
+            ends[meter["name"]] = end
+            # the refusal shows on a meter spent as it came, of several the last to reset,
+            # and never on a session -- or a window that does not say it is none -- when the
+            # refusal outlasts one
+            if meter in gating and (used or 0) >= 100 and not (
+                    _number(meter.get("window_secs")) in (SESSION_SECS, None)
+                    and until - now > SESSION_SECS):
+                shown.append((end, meter["name"], meter))
+    if not said and not shown:
+        until = min(until, now + DRY_FOR)
+    _, name, showed = max(shown, key=lambda each: each[:2], default=(0, None, None))
+    if showed:
+        # where caps of two scopes share its name, its own: the one `_fresh_window` reads there
+        levels[name], ends[name] = _number(showed["used"]), _number(showed["resets_at"])
+    by = _identity(showed) if showed else None
+    named = [by] if by else [_identity(meter) for meter in gating]
+    return {"exhausted_until": float(until),
+            "exhausted_at": float(now), "exhausted_ends": ends,
+            "exhausted_used": levels, "exhausted_by": by,
+            "exhausted_meters": named if (scoped or model) else None,
+            **({"exhausted_model": model} if model and not named else {})}
+
+
+def with_refusal(cfg, provider, reading, until=None, model=None, words=None, now=None):
+    """`reading` as `mark_exhausted` would leave it once this refusal is booked, without writing
+    the cache."""
+    now = time.time() if now is None else now
+    base = _record(reading)
+    mark = _refusal_mark(cfg, provider, base, until, model, words, now)
+    if _lifts(base, mark):
+        return base
+    return _with(base, [mark, *_in_force(base, _marks(base), now)])
+
+
 def mark_exhausted(cfg, provider, until=None, account=None, model=None, words=None):
     """Park a provider -- or that account of it -- that has just refused a turn of `model`,
     until it says it has capacity again.
@@ -1351,45 +1403,9 @@ def mark_exhausted(cfg, provider, until=None, account=None, model=None, words=No
         prov = {}
     if account is not None:
         prov = (prov.get("accounts") or {}).get(account) or {}
-    said = _number(until) is not None and until > now
-    if not said:
-        until = _next_window(prov, now) or now + DRY_FOR
-    meters = [meter for meter in prov.get("meters") or []
-              if isinstance(meter, dict) and isinstance(meter.get("name"), str)]
-    scoped = _scoped_meters(meters, words)
-    gating = (scoped if scoped
-              else _gating_meters(cfg, model, {provider: {"meters": meters}})[0] if model
-              else meters)
-    ends, levels, shown = {}, {}, []
-    for meter in meters:
-        used = _number(meter.get("used"))
-        if used is not None:
-            levels[meter["name"]] = used
-        end = _number(meter.get("resets_at"))
-        if end is not None:
-            ends[meter["name"]] = end
-            # the refusal shows on a meter spent as it came, of several the last to reset,
-            # and never on a session -- or a window that does not say it is none -- when the
-            # refusal outlasts one
-            if meter in gating and (used or 0) >= 100 and not (
-                    _number(meter.get("window_secs")) in (SESSION_SECS, None)
-                    and until - now > SESSION_SECS):
-                shown.append((end, meter["name"], meter))
-    if not said and not shown:
-        until = min(until, now + DRY_FOR)
-    _, name, showed = max(shown, key=lambda each: each[:2], default=(0, None, None))
-    if showed:
-        # where caps of two scopes share its name, its own: the one `_fresh_window` reads there
-        levels[name], ends[name] = _number(showed["used"]), _number(showed["resets_at"])
-    by = _identity(showed) if showed else None
-    named = [by] if by else [_identity(meter) for meter in gating]
-    _patch(provider, prov, account, mark={"exhausted_until": float(until),
-                                          "exhausted_at": float(now), "exhausted_ends": ends,
-                                          "exhausted_used": levels, "exhausted_by": by,
-                                          "exhausted_meters": named if (scoped or model) else None,
-                                          **({"exhausted_model": model}
-                                             if model and not named else {})})
-    return float(until)
+    mark = _refusal_mark(cfg, provider, prov, until, model, words, now)
+    _patch(provider, prov, account, mark=mark)
+    return mark["exhausted_until"]
 
 
 def answered(cfg, provider, account, model, at):

@@ -2610,7 +2610,7 @@ def attach(name, log=print, wait=False, session=None):
 
 
 def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand_over=True,
-           account=None, still=None, line=None, give=lambda: None):
+           account=None, model=None, still=None, line=None, give=lambda: None):
     """Put the orchestrator back in a seat whose process is gone, and hand the terminal over.
 
     Two ways in, and the same ownership check either way. A seat tmux is still holding -- the
@@ -2632,6 +2632,9 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     or surrendering its conversation, and is its home from then on where its provider lists
     the one it had no more (`config.lists`). Ordinary resumes keep the account already
     recorded while its provider lists it, else take `listed_login`'s, homed the same way.
+    `model`, one of its harness, reopens it on that model instead, which its record takes with
+    the login as a tick's move off its main does (`watch.continue_with`): keeping the one it ran
+    in `back_to` where that holds none, and when it moved in `auto_moved_at`.
     `still` is `_start_harness`'s.  `line`, such a caller's, is what the conversation, where it
     comes back with its past, opens on.  `give` gives back the terminal a caller holds, before
     the seat is attached to it: once its harness is back, where it had none.
@@ -2652,7 +2655,7 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     if not session and not record:
         raise config.Error(f"no session {name!r} to resume and no record of one")
     if hand_over and not (detached or dry_run):
-        reopen(cfg, name, log=log, account=account, still=still)
+        reopen(cfg, name, log=log, account=account, model=model, still=still)
         config.update_session(name, seen=int(time.time()))
         give()
         # the seat it just put a harness in: live now, whatever its row said before
@@ -2661,7 +2664,7 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     selection = config.load_session(cfg, name, required=False)
     if not selection:
         raise config.Error(f"{config.session_path(name)} does not say which model held {name!r}")
-    orchestrator = selection["orchestrator"]
+    orchestrator = model or selection["orchestrator"]
     harness = config.model(cfg, orchestrator)["harness"]
     recorded = seat_conversation(record, harness)
     provider = config.model(cfg, orchestrator)["provider"]
@@ -2709,7 +2712,10 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         print(shlex.join(cmd))
         return 0
     launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line)
-    config.update_session(name, account=account, **homed)
+    moved = ({} if orchestrator == selection["orchestrator"] else {
+        "orchestrator": orchestrator, "auto_moved_at": time.time(),
+        "back_to": selection.get("back_to") or selection["orchestrator"]})
+    config.update_session(name, account=account, **homed, **moved)
     if hand_over:
         return 0           # detached: restarting is neither attaching nor reading the seat
     # an id handed over as one to open (`resume_command`) comes back with no past
