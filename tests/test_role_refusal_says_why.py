@@ -94,7 +94,8 @@ class RoleRefusalSaysWhy(Sandbox):
                          "Empty One cannot review: its config.toml key is empty")
         born = {"typed": "", "taken": set(), "cfg": self.cfg,
                 "selected": {"workers": ["alpha"], "reviewers": ["beta"]}, "providers": {}}
-        for after in (lambda *a: None, lambda *a: (_ for _ in ()).throw(config.Error("bad"))):
+        for after in (lambda *a: None, lambda *a: (_ for _ in ()).throw(config.Error("bad")),
+                      lambda *a: (_ for _ in ()).throw(TypeError("bad"))):
             yes = lambda *a: "loads branch rules"
             calls = iter([yes, yes, after])
             with patch.object(staffing, "barred_reviewer", side_effect=lambda *a: next(calls, after)(*a)):

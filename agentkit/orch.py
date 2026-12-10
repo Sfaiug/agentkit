@@ -4678,7 +4678,7 @@ def role_note(cfg, stuck, providers):
             active.append((name, role))
             if reason not in reasons:
                 reasons.append(reason)
-    except config.Error:
+    except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
         return ""
     if not reasons:
         return ""
@@ -4708,6 +4708,7 @@ def role_note(cfg, stuck, providers):
     return RoleRefusal(render(), render)
 
 
+@look.one_look()
 def role_refusal(cfg, selected, providers):
     """Use the launch's pairing rules, with a sentence that fits under the marks on a phone.
     No reviewer forms no pair to refuse: a change then lands on its checks."""
@@ -4726,7 +4727,7 @@ def role_refusal(cfg, selected, providers):
                or not staffing.known(cfg, name) for name in reviewers):
             stuck += [(name, "review") for name in reviewers]
         return role_note(cfg, stuck, providers) or "marked models cannot run here"
-    except config.Error:
+    except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
         return "marked models cannot run here"
 
 
