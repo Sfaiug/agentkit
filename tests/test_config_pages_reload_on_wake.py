@@ -142,7 +142,8 @@ class ReloadOnWake(Sandbox):
         self.assertEqual((cfg["money"], cfg.get("done_check")), ({"currency": "EUR"}, None))
 
     def test_models_takes_its_harnesses_and_providers_from_the_read(self):
-        astra, table = dict(self.cfg["models"]["astra"]), self.cfg["providers"]["openai"]
+        astra = dict(self.cfg["models"]["astra"], label="Acme external")
+        table = self.cfg["providers"]["openai"]
         config.remove_provider(self.cfg, "openai")
         config.save(self.cfg, self.cfg["defaults"])
 
@@ -156,6 +157,8 @@ class ReloadOnWake(Sandbox):
                                key("space"), key("space"),            # out, and in as it was
                                key("back"), key("back"), key("back"))
         self.assertIn(config.harness_name(astra["harness"]), drawn[2][1])
+        # named as every screen names it (model_name), which says its label as it says any
+        self.assertIn(config.model_name({"models": {"astra": astra}}, "astra"), drawn[2][1])
         self.assertEqual(config.load()["models"]["astra"]["provider"], "openai")
 
     def test_models_forgets_what_it_took_out_of_the_read_before(self):
