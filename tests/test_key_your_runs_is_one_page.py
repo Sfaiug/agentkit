@@ -2,8 +2,9 @@
 mark -- another row's name while the keys hold the highlight, the highlighted row's name or past
 its last number, or a mark the page turned away before the click was answered -- leave the page
 as it was, its title, highlight and key line (`↑↓ move   ␣ mark   esc back`) included, so ↓ moves
-on from the row the highlight was on, the pointer onto a row clicked lights it and onto `esc back`
-lights that alone; a click on a mark flips the page's own mark, config.toml as it was.
+on from the row the highlight was on, the pointer onto a row's name puts the highlight out as
+blank space, onto its mark lights it and onto `esc back` lights that alone; a click on a mark
+flips the page's own mark, config.toml as it was.
 Black-box: `AK_BIN` in a terminal in every colour over tests/test_key_your_runs_screen.py's
 history, with a dead proxy, clicks typed as tests/test_key_one_highlight.py types them and the
 highlight read as tests/test_key_your_runs_highlight.py reads it; fails against /bin/false."""
@@ -69,8 +70,11 @@ class YourRunsIsOnePage(unittest.TestCase):
         term.type(click(4, bolt) + click(100, bolt))
         settled(term, AT_100[8:9], "Enter", "Down")
         settled(term, AT_100[7:8], "Up")
-        # on gale's name, Bolt lit: the pointer then moving within it lights gale
+        # on gale's name, Bolt lit: the pointer onto gale's name is blank space (nothing lit),
+        # and onto gale's mark lights gale
         term.type(click(4, gale) + point(5, gale))
+        settled(term, [])
+        term.type(point(1, gale))
         settled(term, AT_100[8:9])
         term.type(click(1, crux))
         term.wait(lambda _: read(term.screen(colours=True))[1] == ["□" + AT_100[11][1:]])
@@ -80,14 +84,15 @@ class YourRunsIsOnePage(unittest.TestCase):
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
         # 40 by 40 cells: 34 folded lines, Bolt lit and echo, the last row, near their foot;
-        # the pointer onto echo turns the page on to the note's last line, so a click read with it
-        # at Bolt's mark is answered on echo's last line, outside its mark
+        # the pointer onto echo's mark turns the page on to the note's last line, so a click read
+        # with it at Bolt's mark is answered on echo's last line, blank space outside its mark
         term, title = self.open((40, 40)), "agentkit · your runs · new seats"
         settled(term, AT_40[5:9], body=AT_40[:34], title=title)
         shown = settled(term, AT_40[15:19], "Down", "Down", body=AT_40[:34], title=title)
         bolt, echo = (shown.index(AT_40[at]) + 1 for at in (15, 29))
-        term.type(point(4, echo) + click(1, bolt))
-        settled(term, AT_40[29:32], body=AT_40[16:], title=title)
+        term.type(point(1, echo) + click(1, bolt))
+        settled(term, [], body=AT_40[16:], title=title)
+        settled(term, AT_40[29:32], "Space", body=AT_40[16:], title=title)
 
     def test_enter_and_a_click_off_a_rows_mark_then_the_pointer_on_esc_back_light_it_alone(self):
         term = self.open()
