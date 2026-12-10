@@ -29,7 +29,7 @@ REFUSED = (lambda p, s, os=__import__("os"): (
     "  sudo usermod -aG sudo acme\n"
     "then log out and in again, and run this again:\n  "
     + ("bash " if p.exists() and not os.access(p, os.X_OK) else "")
-    + (__import__("subprocess").check_output(["bash", "-c", 'printf "%q" "$1"', "_", s], text=True) if "\n" in s
+    + (__import__("subprocess").check_output(["bash", "-c", 'LC_ALL=C; printf "%q" "$1"', "_", s], text=True) if "\n" in s
        else s if s and all(c.isascii() and (c.isalnum() or c in "_@:,./-") for c in s)
        else "'" + s.replace("'", "'\\''") + "'") + " --server\n"
 ))(installer.INSTALL, str(installer.INSTALL))
