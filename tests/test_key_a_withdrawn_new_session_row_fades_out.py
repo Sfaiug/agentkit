@@ -50,20 +50,25 @@ class AWithdrawnNewSessionRowFadesOut(AkScreen, unittest.TestCase):
             CSI.sub("", update) for update in UPDATE.findall(
                 self.raw.read_bytes().decode("utf-8", "replace"))))
 
-    def open_born(self):
-        """ak's screen before `n`, then `n` and its row at rest: (term, before, at_rest, going)."""
-        term, before = self.open()
+    def born(self, term, before, moment):
+        """`n` on ak's screen showing `before`, and its row at rest at `moment`, so no update of
+        its coming up is told for the fade's first frame (`begun`): (n's screen, its looks then)."""
         mark = next(line[0][1] for line in before if plain(line).startswith("›"))
         term.keys("n")
-        term.wait(ROW_KEYS)
-        self.at(REST)
+        drawn = term.wait(ROW_KEYS)
+        self.at(moment)
 
         def rested(rows):
             at = next((n for n, line in enumerate(rows)
                        if BORN.fullmatch(plain(line).rstrip())), None)
             return (at is not None and rows[at][0][1] == mark
                     and "build and review:" in plain(rows[at + 1]))
-        at_rest = self.shows(term, rested)
+        return drawn, self.shows(term, rested)
+
+    def open_born(self):
+        """ak's screen before `n`, then `n` and its row at rest: (term, before, at_rest, going)."""
+        term, before = self.open()
+        _, at_rest = self.born(term, before, REST)
         born = next(n for n, line in enumerate(at_rest)
                     if BORN.fullmatch(plain(line).rstrip()))
         return term, before, at_rest, (born, born + 1)
@@ -117,9 +122,7 @@ class AWithdrawnNewSessionRowFadesOut(AkScreen, unittest.TestCase):
         before = self.shows(term, lambda rows: any(
             plain(line).startswith("› 1  acme") and "build and review:" in plain(below)
             for line, below in zip(rows, rows[1:])))
-        term.keys("n")
-        born = term.wait(ROW_KEYS)
-        self.at(REST + 1.0)         # the row at rest
+        born, _ = self.born(term, before, REST + 1.0)
         self.withdraw(term, born if click else None)
         self.at(REST + 1.0 + LEAVES + 0.05)
         self.shows(term, lambda rows: same_screen(rows, before))
