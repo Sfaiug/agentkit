@@ -45,9 +45,9 @@ class PkgInstallAndServices(unittest.TestCase):
         secure, slog = self.make_bin({"env": ENV, "apt-get": REC("secure-apt")})
         user, _ = self.make_bin({"apt-get": "#!/bin/sh\nexit 99\n", "id": "#!/bin/sh\necho 1000\n", "sudo": f'#!/bin/sh\n[ "$1" = -E ] || exit 88\nshift\nPATH="{secure}" exec "$@"\n'})
         self.check(self.cli(user, "install", "acme", env={"LOG": str(slog)}), slog, 0, ["secure-apt|df=noninteractive|update|-y", "secure-apt|df=noninteractive|install|-y|--|acme"])
-        for uid, extra in (("0", {}), ("1000", {"AK_PKG_SUDO": ""})):
-            b, log = self.make_bin({"dnf": REC("dnf"), "id": f"#!/bin/sh\necho {uid}\n", "sudo": "#!/bin/sh\nexit 99\n"})
-            self.check(self.cli(b, "install", "acme", env={"LOG": str(log), **extra}), log, 0, ["dnf|df=|install|-y|--|acme"], uid)
+        for uid, extra in (("0", {}), ("1000", {"AK_PKG_SUDO": ""}), ("1000", {"AK_PKG_SUDO": "command"})):
+            b, log = self.make_bin({"dnf": REC("dnf"), "id": f"#!/bin/sh\necho {uid}\n", "sudo": "#!/bin/sh\nexit 99\n", "command": "#!/bin/sh\nexit 91\n"})
+            self.check(self.cli(b, "install", "acme", env={"LOG": str(log), **extra}), log, 0, ["dnf|df=|install|-y|--|acme"], (uid, extra))
 
     def test_install_refuses_invalid_names_and_hash_fifo(self):
         b, log = self.make_bin({"apt-get": REC("apt-get"), "env": ENV}); (b / "acme-hit").write_text("")

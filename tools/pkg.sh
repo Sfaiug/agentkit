@@ -67,16 +67,17 @@ pkg_missing() (
 _pkg_sudo() {
   _pkg_sudo_cmd=()
   if [ "${AK_PKG_SUDO+set}" = set ]; then IFS=$' \t\n' read -r -d '' -a _pkg_sudo_cmd <<< "$AK_PKG_SUDO" || true
-  elif [ "$(id -u 2>/dev/null || printf '%s' "${EUID:-1}")" != 0 ]; then _pkg_sudo_cmd=(sudo -E); fi
+  elif [ "$(_pkg_run id -u 2>/dev/null || printf '%s' "${EUID:-1}")" != 0 ]; then _pkg_sudo_cmd=(sudo -E); fi
 }
 
 _pkg_ext_sudo() { [ "${#_pkg_sudo_cmd[@]}" -gt 0 ] && ! declare -F "${_pkg_sudo_cmd[0]}" >/dev/null 2>&1; }
 _pkg_has() { local _pkg_found=""; { ! _pkg_ext_sudo && declare -F "$1" >/dev/null 2>&1; } || _pkg_find "$1"; }
 _pkg_valid_name() { local LC_ALL=C re='^[A-Za-z0-9]([A-Za-z0-9.+_-]*[A-Za-z0-9])?$'; [[ "$1" =~ $re ]]; }
 _pkg_run() {
-  local _pkg_found=""
+  local _pkg_found="" t=""
   if [ "${#_pkg_sudo_cmd[@]}" -gt 0 ]; then
-    if _pkg_ext_sudo && [[ "${_pkg_sudo_cmd[0]}" != */* ]] && _pkg_find "${_pkg_sudo_cmd[0]}"; then "$_pkg_found" "${_pkg_sudo_cmd[@]:1}" "$@"
+    t=$(shopt -u expand_aliases; type -t -- "${_pkg_sudo_cmd[0]}" 2>/dev/null || true)
+    if [[ "${_pkg_sudo_cmd[0]}" != */* ]] && [ "$t" != function ] && [ "$t" != builtin ] && _pkg_find "${_pkg_sudo_cmd[0]}"; then "$_pkg_found" "${_pkg_sudo_cmd[@]:1}" "$@"
     else "${_pkg_sudo_cmd[@]}" "$@"; fi
   elif declare -F "$1" >/dev/null 2>&1; then "$@"
   elif _pkg_find "$1"; then "$_pkg_found" "${@:2}"; else "$@"; fi
