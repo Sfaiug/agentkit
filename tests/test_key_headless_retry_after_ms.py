@@ -1,7 +1,7 @@
 """Headless NDJSON refusal events naming `retryAfterMs` park until their real reset moment.
 
-Black-box through `AK_BIN` (tests/fixtures/akbin.py) with invented names (`acme`, `alpha`) for
-`ak contract` and `ak run`, plus an injected-clock child probe for `turns.try_again_at`.
+Black-box through `AK_BIN` (tests/fixtures/akbin.py) on an injected clock with invented names
+(`acme`, `alpha`) for `ak contract` and `ak run`, plus a child probe for `turns.try_again_at`.
 """
 
 from datetime import datetime, timezone
@@ -14,18 +14,16 @@ from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home, REPO
 from fixtures.gitrig import Rig
 
-NOW = 1_800_000_000.0
-BASE_MS = 2_000_000_000_000
+# 2023-11-14: years behind the host clock, so reading host time would discard `until <= now`.
+NOW = 1_700_000_000.0
+BASE_MS = 1_700_000_000_000
 PROBE = (
     "import json, sys, types; sys.path.insert(0, sys.argv[1]); from agentkit import turns; "
     "turns.time = types.SimpleNamespace(time=lambda: float(sys.argv[2])); "
     "print(json.dumps([turns.try_again_at(*case) for case in json.loads(sys.argv[3])]))"
 )
-MANIFEST = (
-    '\n[check]\nmodel = "acme/alpha"\neffort = "high"\n'
-    '[usage]\nnone = true\n'
-    '[stall]\nquotas = ["429", "acme.free-limit"]\nrefusals = ["503"]\n'
-)
+MANIFEST = ('\n[check]\nmodel = "acme/alpha"\neffort = "high"\n[usage]\nnone = true\n'
+            '[stall]\nquotas = ["429", "acme.free-limit"]\nrefusals = ["503"]\n')
 
 
 class HeadlessRetryAfterMs(unittest.TestCase):
@@ -36,14 +34,12 @@ class HeadlessRetryAfterMs(unittest.TestCase):
         return json.loads(done.out)
 
     def test_epoch_ms_anchors_and_relative_fallback(self):
-        cases = [
-            ([json.dumps({"timestamp": 1_800_000_050_250, "error": {"retryAfterMs": 10_500}})],
-             1_800_000_060.75),
-            ([json.dumps({"time": {"created": 1_800_000_020_000}, "retryAfterMs": 180_000})],
-             1_800_000_200.0),
-            ([json.dumps({"type": "error", "error": {"retryAfterMs": 90_500}})], NOW + 90.5),
-            ([json.dumps({"timestamp": 1_800_000_000, "retryAfterMs": 45_000})], NOW + 45.0),
-        ]
+        cases = [([json.dumps({"timestamp": BASE_MS + 50_250, "error": {"retryAfterMs": 10_500}})],
+                  1_700_000_060.75),
+                 ([json.dumps({"time": {"created": BASE_MS + 20_000}, "retryAfterMs": 180_000})],
+                  1_700_000_200.0),
+                 ([json.dumps({"type": "error", "error": {"retryAfterMs": 90_500}})], NOW + 90.5),
+                 ([json.dumps({"timestamp": 1_700_000_000, "retryAfterMs": 45_000})], NOW + 45.0)]
         self.assertEqual(self.ask([args for args, _ in cases]), [want for _, want in cases])
 
     def test_text_precedence_and_impossible_date_fallback(self):
@@ -51,15 +47,15 @@ class HeadlessRetryAfterMs(unittest.TestCase):
         iso_at = datetime(2027, 1, 20, 10, 0, tzinfo=timezone.utc).timestamp()
         named = "Try again at Jan 19th, 2027 11:39 PM"
         named_at = datetime(2027, 1, 19, 23, 39, tzinfo=timezone.utc).timestamp()
-        js = json.dumps({"timestamp": 1_800_000_000_000, "retryAfterMs": 7_200_000})
+        js = json.dumps({"timestamp": BASE_MS, "retryAfterMs": 7_200_000})
         cases = [
             (["\n".join([js, rel, named, iso])], iso_at),
             (["\n".join([js, rel, named])], named_at),
             ([f"{js}\n{rel}"], NOW + 300.0),
             ([f"\x1b[32m{rel}\x1b[0m\n{js}"], NOW + 300.0),
             ([f"Resets in 0s.\n{rel}\n{js}"], NOW + 300.0),
-            ([f"Try again at 2027-02-31T10:00:00Z\n{js}"], 1_800_007_200.0),
-            ([f"Try again at Feb 31st, 2027 11:39 PM\n{js}"], 1_800_007_200.0),
+            ([f"Try again at 2027-02-31T10:00:00Z\n{js}"], 1_700_007_200.0),
+            ([f"Try again at Feb 31st, 2027 11:39 PM\n{js}"], 1_700_007_200.0),
         ]
         self.assertEqual(self.ask([args for args, _ in cases]), [want for _, want in cases])
 
@@ -88,6 +84,9 @@ class HeadlessRetryAfterMs(unittest.TestCase):
                              "error": {"code": "window_closed", "retryAfterMs": 5_400_000}}),
                  f"HTTP 429\n{stale}\n", (BASE_MS + 5_420_000) / 1000.0))):
             with self.subTest(case=idx), Home() as home:
+                (clock := home.root / "clock").mkdir()
+                (clock / "sitecustomize.py").write_text(f"import time\ntime.time = lambda: {NOW!r}\n")
+                home.env["PYTHONPATH"] = str(clock)
                 akconfig.write(home, {"alpha": {"harness": "acme", "provider": "acme",
                                                 "model": "acme/alpha"}})
                 fake = fakeadapter.install(home, acme={"events": event + "\n", "stderr": stderr,
@@ -101,9 +100,10 @@ class HeadlessRetryAfterMs(unittest.TestCase):
                 self.assertEqual(check.code, 0, check.out + check.err)
                 self.assertEqual(json.loads(snap.read_text())["providers"]["acme"][
                     "exhausted_until"], want)
-                task = taskfile.write(home, Rig(home).path)
-                parked = home.ak("run", str(task), "--no-merge")
-                self.assertNotEqual(parked.code, 0, parked.out + parked.err)
+                parked = home.ak("run", str(taskfile.write(home, Rig(home).path)), "--no-merge")
+                state = json.loads((taskfile.only_run(home) / "run.json").read_text())
+                self.assertEqual((parked.code, state["state"], state.get("quota_dry")),
+                                 (1, "exhausted", True), parked.out + parked.err)
                 usage_path = home.path / ".agentkit/state/usage.json"
                 self.assertEqual(json.loads(usage_path.read_text())["providers"]["acme"][
                     "exhausted_until"], want)
