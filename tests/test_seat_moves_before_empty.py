@@ -138,13 +138,14 @@ class MovesBeforeEmpty(unittest.TestCase):
     def test_an_error_putting_back_what_its_last_look_kept_is_reported(self):
         self.meters(97, 10)
         self.at_look = lambda: setattr(self, "pane", DRAFT)
-        launched, unlink = config.seat_file("launch", NAME), Path.unlink
+        facts, link = config.hook_facts_path(NAME), os.link
+        facts.with_name(f"{facts.name}.last").write_text("{}")  # a killed launch's, moved aside
 
-        def unlink_launch(path, *args, **kwargs):
-            if path.with_suffix(launched.suffix) == launched:
+        def link_facts(src, dst, *args, **kwargs):
+            if dst == facts:
                 raise OSError(errno.EIO, "disk gone")
-            return unlink(path, *args, **kwargs)
-        with patch.object(Path, "unlink", unlink_launch):
+            return link(src, dst, *args, **kwargs)
+        with patch.object(os, "link", link_facts):
             self.tick()
         self.assertEqual((self.account(), self.commands), ("default", []))
         self.assertTrue([line for line in self.logs

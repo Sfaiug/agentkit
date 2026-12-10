@@ -2928,9 +2928,9 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                         key: before.get(key) for key in (*LAUNCH_KEYS, *kept)
                         if key in kept or now.get(key) == wrote.get(key)})
                 try:
-                    os.link(last, facts)        # refused where that harness wrote one since
-                except OSError:
-                    pass
+                    os.link(last, facts)
+                except (FileExistsError, FileNotFoundError):
+                    pass    # that harness wrote one since, or none was moved aside
                 raise
         finally:
             last.unlink(missing_ok=True)
@@ -3027,8 +3027,7 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
             if not (frozen and still(target)):
                 # Its answer goes unread: FROZEN_MOST's timer gives the keys back whatever it
                 # says, and a pane the owner closed, or a server gone with its last pane,
-                # answers as a refused thaw does, so a failure here cannot tell a fault from
-                # the owner's close.
+                # answers as a refused thaw does: it cannot tell a fault from the owner's close.
                 tmux_out(*thaw, socket=server)
                 launch.unlink(missing_ok=True)
                 raise (Kept if frozen else config.Error)(

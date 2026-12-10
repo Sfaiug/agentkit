@@ -28,7 +28,8 @@ class HeldAtItsLastLook(unittest.TestCase):
     drafted = None      # the screen the owner types from the move's last look on
 
     def tmux(self, *args, **kwargs):
-        if self.drafted and args[:2] == ("set-option", "-p") and orch.FROZEN_OPTION in args:
+        if (self.drafted is not None and args[:2] == ("set-option", "-p")
+                and orch.FROZEN_OPTION in args):
             self.pane = self.drafted    # typed as ak froze the pane, drawn before its last look
         return seats.SeatAccount.tmux(self, *args, **kwargs)
 
@@ -49,6 +50,14 @@ class HeldAtItsLastLook(unittest.TestCase):
         self.pane, self.drafted = EMPTY, None
         self.tick()
         self.assertEqual((self.record()[0], len(self.commands)), ("second", 1))
+
+    def test_a_pane_closed_at_its_last_look_leaves_the_record_as_found(self):
+        self.pane, self.drafted = EMPTY, ""     # read as tmux reads a pane gone: nothing
+        watch.seat_write(NAME, usage_refusal={"line": "Usage limit reached", "at": self.now - 60})
+        found = self.record()
+        self.tick()
+        self.assertEqual((self.record(), self.typed, self.commands), (found, [], []))
+        self.assertFalse([line for line in self.logs if "reopen failed" in line])
 
     def test_a_word_added_to_the_refused_prompt_put_back_leaves_the_record_as_found(self):
         refusal = "provider.free-limit: free usage limit reached"

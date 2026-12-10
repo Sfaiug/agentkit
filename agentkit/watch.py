@@ -6735,25 +6735,22 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too
                     def still(at):
-                        nonlocal draft
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
                         return ((not bound or at == bound)
                                 and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
                                                                 prompt=restored[1], end=True))
-                                     if restored else (draft := composer_draft(
-                                         harness, pane_text(target_seat))) == ""))
+                                     if restored else composer_draft(
+                                         harness, pane_text(target_seat)) == ""))
                     _resume_on(cfg, name, log, target, continuing, still, moving)
                 elif continuing and not type_into(current_seat, keystroke(harness, cue), log,
                                                   asked=True):
                     return True
+            except orch.Kept:
+                # kept at its last look, its pane closed or not: the refusal goes back as found
+                seat_write(name, usage_refusal=live.get("usage_refusal"))
+                return True
             except (config.Error, OSError) as exc:
-                if isinstance(exc, orch.Kept) and (restored or draft):
-                    # A move its last look held over a draft, the refused prompt it carried or one
-                    # that look read, moved nothing: the refusal goes back as found, as for a draft
-                    # its first look saw.
-                    seat_write(name, usage_refusal=live.get("usage_refusal"))
-                    return True
                 reason = f"{provider} account reopen failed: {exc}"
                 if not waiting or waiting["reason"] != reason:
                     log(f"WARN {name}: {reason}")
