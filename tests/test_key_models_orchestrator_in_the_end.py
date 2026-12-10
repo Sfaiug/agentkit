@@ -65,6 +65,44 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
                              f"● {NOVA} high     20  100% 84–100           -           -         -"
                              "  1.5 h  1.2 h      -")
 
+    def test_plans_outside_the_marked_builders_and_reviewers_do_not_count(self):
+        # 20 failed tasks of the team now, beside 20 live plans for an unmarked builder and 20
+        # for an unmarked reviewer: none of those 40 plans counts in nova's row
+        teams = [("marked", 20, 0, {})]
+        teams.extend((f"builder-{n}", 1, 1, {"executor": "gale",
+                                             "session": "acme", "plan_line": f"b-{n}"})
+                     for n in range(20))
+        teams.extend((f"reviewer-{n}", 1, 1, {"reviewer": "echo",
+                                              "session": "acme", "plan_line": f"r-{n}"})
+                     for n in range(20))
+        with home_of(teams) as home:
+            wide = shown(home)
+            home.write(".agentkit/state/boards.json", boards())
+            as_json = home.ak("models", "--json", env=ENV)
+        self.assertEqual(as_json.code, 0, as_json.err)
+        row, = json.loads(as_json.out)["own"]["orchestrator"]
+        self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
+                         (20, 0, 0, 0))
+        self.assertEqual(orchestrators(wide)[1],
+                         f"● {NOVA} high     20      0% 0–16           -           -         -")
+
+    def test_a_marked_team_s_plan_finished_by_an_unmarked_builder_still_counts_live(self):
+        # each plan's earliest task ran with the marked builder and reviewer (failed first),
+        # and a later task with an unmarked builder finished it: the marked team's row owns the
+        # 20 outcomes and counts all 20 live in the end
+        teams = [(f"first-{n}", 1, 0, {"started_at": 1, "session": "acme", "plan_line": f"p-{n}"})
+                 for n in range(20)]
+        teams.extend((f"retry-{n}", 1, 1, {"executor": "gale", "started_at": 2,
+                                           "session": "acme", "plan_line": f"p-{n}"})
+                     for n in range(20))
+        with home_of(teams) as home:
+            home.write(".agentkit/state/boards.json", boards())
+            as_json = home.ak("models", "--json", env=ENV)
+        self.assertEqual(as_json.code, 0, as_json.err)
+        row, = json.loads(as_json.out)["own"]["orchestrator"]
+        self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
+                         (20, 0, 20, 20))
+
     def test_the_note_names_in_the_end(self):
         with with_lines(20, 20, lambda n: None) as home:
             note = "\n".join(shown(home)[-4:])

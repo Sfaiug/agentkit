@@ -217,21 +217,18 @@ def by_role(teams, now, work, cfg, opened=None):
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page
     first = now if opened is None else opened
-    # An orchestrator row's outcomes are its tasks', but a seat's own turns and done checks are
-    # metered by name and effort alone: a row takes those of each name and effort its tasks were
-    # orchestrated as, and a seat that orchestrated none counts for the model its name runs now
-    by_seat, rows_of = {}, {}   # {row: [turns' seconds, checks' gaps, outcomes, of them live]}
+    # A seat's own turns and done checks are metered by name and effort alone: an orchestrator
+    # row takes those of each name and effort its tasks were orchestrated as, and a seat that
+    # orchestrated none counts for the model its name runs now; its outcomes are its counted
+    # teams' (`found`).
+    by_seat, rows_of = {}, {}   # {row: [turns' seconds, checks' gaps]}
     for team in teams:
         did = team["orchestrator"]
-        one = (*model_of(did, cfg), recorded(did["effort"]))
-        has = by_seat.setdefault(one, [[], [], 0, 0])
-        has[2] += team["outcomes"][0]
-        has[3] += team["outcomes"][1]
-        if one[-1]:
-            rows_of.setdefault((did["name"], one[-1]), set()).add(one)
+        if did["name"] is not None and (effort := recorded(did["effort"])):
+            rows_of.setdefault((did["name"], effort), set()).add((*model_of(did, cfg), effort))
     for seat, (seconds, gaps) in work.items():
         for one in rows_of.get(seat) or [(*model_of({"name": seat[0]}, cfg), seat[1])]:
-            has = by_seat.setdefault(one, [[], [], 0, 0])
+            has = by_seat.setdefault(one, [[], []])
             has[0] += seconds
             has[1] += gaps
     own = {"team": summed(teamed(teams, now, cfg, opened))}
@@ -257,7 +254,10 @@ def by_role(teams, now, work, cfg, opened=None):
         # not suffiecint I dont want the model and data to be shown."
         rows = {one: {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3],
                       "in_use": one in in_use, **summed(found),
-                      **(own_work(*by_seat.get(one, ())) if role == "orchestrator" else {})}
+                      **(own_work(*by_seat.get(one, ((), ())),
+                                  sum(team["outcomes"][0] for team in found),
+                                  sum(team["outcomes"][1] for team in found))
+                         if role == "orchestrator" else {})}
                 for one, found in did.items() if opened is None or one in lead
                 or one[3] is not None and total.get(one, 0) >= FEW}
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
