@@ -3,12 +3,12 @@
 As root, install.sh refuses and prints a command that makes an account `ak` with sudo, getting
 sudo first where none is on the install's PATH, and becomes it; then README.md's install line,
 which clones a checkout of that account's own.  As an account without sudo, it prints a root
-login's `su - -c` getting sudo and adding the account, as `id -un` names it, to the sudo group;
+login's `su -l -c` getting sudo and adding the account, as `id -un` names it, to the sudo group;
 then this install again.  Black-box: the real install.sh of the checkout `AK_BIN` names runs
 with no terminal (tests/fixtures/installer.py); what it printed indented is pasted, the first
 line run by bash from another folder on a PATH of fakes of apt-get, useradd, passwd, usermod and
 su that record each call.  They sit where Debian keeps them, useradd and usermod in an sbin only
-root's PATH holds; su runs a `-c` string with bash on the caller's PATH, or on root's after `-`,
+root's PATH holds; su runs a `-c` string with bash on the caller's PATH, or on root's after `-l`,
 as util-linux su does.  The account `acme` is made real by a passwd of bwrap's, so its HOME is
 its own and the install no sandbox.
 """
@@ -31,7 +31,7 @@ INSTALL_LINE, = [line for line in (installer.CHECKOUT / "README.md").read_text()
 FAKE = ("#!/bin/sh\n{python} -c 'import json, sys; print(json.dumps(sys.argv[1:]))'"
         ' "${{0##*/}}" "$@" >>{log}\n')
 FAKES = {"bin": ("apt-get", "passwd", "su"), "sbin": ("useradd", "usermod")}
-SU = '[ "$1" != - ] || {{ PATH={root}; shift; }}\n[ "$1" != -c ] || exec {bash} -c "$2"\n'
+SU = '[ "$1" != -l ] || {{ PATH={root}; shift; }}\n[ "$1" != -c ] || exec {bash} -c "$2"\n'
 ACME = ('#!/bin/sh\ncase "$1" in -un) echo acme ;; -u) echo 1000 ;;'
         ' *) exec /usr/bin/id "$@" ;; esac\n')
 GET_SUDO = [["apt-get", "update"], ["apt-get", "install", "-y", "sudo"]]
@@ -92,7 +92,7 @@ class Pasted(unittest.TestCase):
         calls, rest = self.paste(home.run(
             "bwrap", "--dev-bind", "/", "/", "--ro-bind", str(passwd), "/etc/passwd",
             "--", "bash", str(installer.INSTALL)), "bin")
-        self.assertEqual(calls[0][:-1], ["su", "-", "-c"])
+        self.assertEqual(calls[0][:-1], ["su", "-l", "-c"])
         self.assertEqual(calls[1:], [*GET_SUDO, ["usermod", "-aG", "sudo", "acme"]])
         self.assertEqual([shlex.split(line) for line in rest], [[str(installer.INSTALL)]])
 

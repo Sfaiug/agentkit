@@ -32,7 +32,7 @@ ROOT_REFUSED = ("install.sh: ak installs as a user with sudo, not as root;"
                 f"  {INSTALL_LINE}\n")
 # own_home's account has no name: its `id -un` prints none (tests/fixtures/installer.py).
 SUDO_REFUSED = ("install.sh: ak needs sudo to install packages; get it with root's password:\n"
-                "  su - -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo '\n"
+                "  su -l -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo '\n"
                 "then log out and in again, and run this again:\n"
                 f"  {shlex.join([str(installer.INSTALL), '--server'])}\n")
 
