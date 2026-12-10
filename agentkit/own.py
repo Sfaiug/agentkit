@@ -36,9 +36,6 @@ from . import config, menu, terminal, usage
 from .ledger import HOURS, ROLES, own_work, recorded, total
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
-# a row's mark's cell (`lines`), which a click on `config · your runs` flips: a tuple, so the
-# pointer lights the row it is on, never a mark a flip moved another row under it (terminal.lit)
-MARK = ("mark",)
 WORDS = {"orchestrator": "ORCHESTRATOR", "executor": "BUILDER", "reviewer": "REVIEWER"}
 DOING = {"orchestrator": "orchestrating", "executor": "building", "reviewer": "reviewing"}
 # The roles whose marks constrain what is counted: builders under marked reviewers, reviewers
@@ -327,9 +324,9 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
     after its column's name, wrapped between two of them.  The lines, and each row's as
     menu.matrix_page reads them, {line: ((role, its number in `own[role]`), cells)}, its first
-    line's cells its mark (MARK) and the row after it (terminal.HOVER), every other line's the
-    row (terminal.HOVER), so the pointer highlights any row while only a click on its mark acts;
-    row `at` is highlighted, every line of it (`highlighted`)."""
+    line's one cell its mark (`(1, 1, None)`) and every other line none, so only the mark is a
+    spot (terminal.under) and the pointer or a click on the name, numbers or any folded line is as
+    blank space; row `at` is highlighted, every line of it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
     lead = "Marked together" if together else "Your team now"
     said = [f"{team['live']} of {tasks} tasks went live", *(
@@ -355,9 +352,8 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
         for number, (first, *rest) in enumerate(drawn):
             kind = "accent" if own[role][number]["in_use"] else "dim"
             row = [terminal.styled(first[0], kind) + first[1:], *rest]
-            places.update((len(shown) + line, ((role, number), [
-                *[(1, 1, MARK)] * (line == 0), (1 + (line == 0), room, terminal.HOVER)]))
-                for line in range(len(row)))
+            places.update((len(shown) + line, ((role, number), [(1, 1, None)] if line == 0 else []))
+                          for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
     shown += ["", *(terminal.styled(line, "muted")
                     for line in menu.packed(note(own, cfg, paid, together or marked),

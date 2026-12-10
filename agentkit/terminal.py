@@ -930,12 +930,6 @@ class Spot(namedtuple("Spot", "what cell first last", defaults=(None, None, 0, 0
     __slots__ = ()
 
 
-# A row's cell a click on is none: the pointer onto it lights its row as onto any, while a click
-# there, as the frame up when it is answered draws it, changes nothing, answered as a wait that
-# ran out is (`read_key`); a tuple, so never lit itself (`lit`).
-HOVER = ("hover",)
-
-
 # The alternate screen, the cursor hidden, and the pointer -- clicks, the wheel and every move,
 # any-event tracking (1003) -- reported in SGR form (1006); and all of it undone, in reverse.
 _MOUSE_ON = "\033[?1003h\033[?1006h"
@@ -1440,7 +1434,7 @@ def read_key(timeout=None, wake=None):
     key read past one, next.  Every other key but a click on nothing hands the highlight to the
     keys, so the pointer lights nothing until it moves again, and Enter or space -- a click on
     its key-line item too -- while the pointer is on no row (`away`) only brings it back,
-    answered as a draw.  A click on a `HOVER` cell is none.
+    answered as a draw.
     """
     global _PRESSED, _ASKED, _POINTER, _POINTED, _MOVED, _NEXT, _HELD, _AWAY, _UNSEEN, _UP
     global _RESIZES, _STALE
@@ -1498,8 +1492,6 @@ def read_key(timeout=None, wake=None):
         _point(key)
         return key
     spot = under(key, _SPOTS) if key.name == "click" else Spot()
-    if spot.cell == HOVER:     # on the frame up now, one read past a move too: nothing changes
-        return None
     _UNSEEN = _AWAY and spot.what is None     # a click on a row names its own
     if key.name == "click" and spot == Spot():
         # on nothing: one the keys hold stays theirs, so the next move takes it wherever it goes;
@@ -1796,11 +1788,14 @@ def lit(lines, spots):
     """
     global _SPOTS, _SHOWN, _PAINTED, _HELD, _POINTER
     on = pointer_spot(_SPOTS).what
+    was = _SPOTS.get(_POINTER.row, ())[2:] if _POINTER else ()
     _SHOWN = _PAINTED = lines = list(lines)
     _SPOTS, pointed = spots, pointer_spot(spots)
-    # off the answered spot onto nothing of its row, not onto another cell a draw moved there
+    # off the answered spot onto nothing of its row's same line, not onto another cell or line a
+    # draw moved there
     if (_HELD is None and on is not None and under(_POINTER, spots).what is None
-            and spots.get(_POINTER.row, (None,))[0] == on):
+            and spots.get(_POINTER.row, (None,))[0] == on
+            and spots.get(_POINTER.row, ())[2:] == was):
         _HELD, _POINTER = (_POINTER._replace(name="point"), time.monotonic()), None
     if (pointed.cell is None or isinstance(pointed.cell, tuple)
             or _CARD and pointed.what is not None or not 0 < _POINTER.row <= len(lines)):
