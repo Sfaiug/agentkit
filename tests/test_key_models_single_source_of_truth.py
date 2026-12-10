@@ -1,7 +1,8 @@
 """`[models.*]` (`c` -> Models) is the single model on/off switch: leftover `companies` and
 `models_off` keys (list or non-list) are ignored on load, `ak models --json` compares every
 release in `lineup`, configured models run, pair and open seats (`ak orch fix-api --model <name>
---dry-run`) regardless of those keys, removing a model from `[models.*]` turns it off, and
+--dry-run`) regardless of those keys (including releases with no board score or whose scores and
+rows disappear), removing a model from `[models.*]` turns it off, and
 `matrix` defines none of `off`, `OFF`, `refuse_off`, `compared`, `ours`, `companies` or
 `company_order`.  Direct Python assertions (`usage.unready`, `staffing.pair_refusal`,
 `usage.marked_providers`, `config.remove_model`) live in
@@ -21,9 +22,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REPO, Home
-from fixtures.akboards import ENV, EVALUATIONS, SAME, aa, boards as base_boards
+from fixtures.akboards import (ENV, EVALUATIONS, MODELS as MAKER_MODELS, NOW, SAME, aa,
+                               boards as base_boards, boards_by_maker)
 
 GONE = {"off", "OFF", "refuse_off", "compared", "ours", "companies", "company_order"}
+# Bolt 3's rows day after day as the boards retire it: kept, without scores, gone
+RETIRING = (lambda row: row, lambda row: {**row, "values": {}}, lambda row: None)
 MODELS = {
     "acme-one": {"harness": "claude", "model": "acme-one", "effort": "high", "provider": "acme"},
     "bolt-two": {"harness": "codex", "model": "bolt-two", "effort": "high", "provider": "bolt"},
@@ -106,6 +110,43 @@ class ModelsSingleSourceOfTruth(unittest.TestCase):
             answer = json.loads(usage.out)
             self.assertEqual(answer["pick_order"], ["bolt-two"])
             self.assertFalse(answer["providers"]["acme"]["marked"])
+
+    def _maker_fakes(self, home):
+        fakes = fakeadapter.install(home, claude="pass", codex="pass")
+        fakes["claude"].answer("models", "acme-mid-5\tAcme Mid 5\tlow medium high xhigh max\n")
+        fakes["codex"].answer("models", "bolt-3\tBolt 3\tlow medium high\ncrux-2\tCrux 2\tlow\n"
+                                        "crux-flash-1\tCrux Flash 1\thigh\n")
+
+    def test_a_model_running_a_release_without_a_score_works_and_reviews(self):
+        with Home() as home:
+            self._maker_fakes(home)
+            home.write(".agentkit/state/boards.json", boards_by_maker())
+            akconfig.write(home, MAKER_MODELS, workers=["mid", "flash"], reviewers=["flash"])
+            for args in (("models", "--json"), ("usage", "--json")):
+                done = home.ak(*args, env=ENV)
+                self.assertEqual(done.code, 0, done.out + done.err)
+            answer = json.loads(done.out)
+            self.assertEqual(sorted(answer["pick_order"]), ["flash", "mid"])
+            self.assertEqual(answer["review"]["reviewer"], "flash")
+            self.assertIn(answer["review"]["executor"], ("mid", "flash"))
+
+    def test_a_model_stays_picked_when_the_boards_list_it_no_more(self):
+        with Home() as home:
+            self._maker_fakes(home)
+            akconfig.write(home, MAKER_MODELS, workers=["mid", "bolt"])
+            held = boards_by_maker()
+            for day, kept in enumerate(RETIRING, 1):
+                for board in held.values():
+                    board["rows"] = [one for row in board["rows"]
+                                     for one in [kept(row) if row["model"] == "Bolt 3" else row]
+                                     if one]
+                    board["fetched_at"] = NOW + day * 86400
+                home.write(".agentkit/state/boards.json", held)
+                for args in (("models", "--json"), ("usage", "--json")):
+                    done = home.ak(*args, env=ENV)
+                    self.assertEqual(done.code, 0, done.out + done.err)
+                answer = json.loads(done.out)
+                self.assertEqual(sorted(answer["pick_order"]), ["bolt", "mid"])
 
     def test_matrix_defines_no_removed_company_or_off_symbols(self):
         # read, never imported: a key runs ak from outside (tests/test_keys_run_ak_from_outside.py)
