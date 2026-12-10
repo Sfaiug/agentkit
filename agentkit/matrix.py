@@ -1,10 +1,9 @@
 """Every current model on the boards, a row per release and effort with the installed harnesses'
 models that are it (`lineup`), answered per role on quality and cost (`answer`), using
-`quality.pick`.  Only the models of your
-companies you left on are compared (`compared`): the owner, 5 Nov 2026.  `ak
-models` prints, off no board, each role's models by the tasks they did with the team now
-(own.py); `--json` carries the answer and beside it ak's own run numbers per configured model,
-the effort its runs recorded and role, with their count, which never rank (`live`).
+`quality.pick`.  `ak models` prints, off no board, each role's models by the tasks they did with
+the team now (own.py); `--json` carries the answer and beside it ak's own run numbers per
+configured model, the effort its runs recorded and role, with their count, which never rank
+(`live`).
 Attribution: Source: Artificial Analysis (artificialanalysis.ai); arena.ai.
 """
 
@@ -116,8 +115,8 @@ def _release_index(releases):
 def lineup(boards, offers):
     """A row per current release (`catalog.current`) and effort, `name` as ak says it
     (config.release_label), of its slug where that of its name is empty, and `board_name` as
-    the board does, `maker` as the board names it, "" where it names none, as `companies` in
-    the config writes one, with its `values` as the catalog joins them and `yours`: each model of
+    the board does, `maker` as the board names it, "" where it names none, with its `values` as
+    the catalog joins them and `yours`: each model of
     `offers` ({harness: config.catalog(harness)}) that `found` matches to this release alone,
     as {"harness", "model"}, at each effort it lists and at a row naming no effort, which is
     the model however it is run, or at the release's default where it lists none but `none`."""
@@ -452,20 +451,6 @@ def _why(row, choices, front):
     return ("close", near) if abs(_above(near, row)) < APART else ("no room", None)
 
 
-def companies(cfg, lineup):
-    """The makers you have, as the boards name them: `companies` in the config, else the makers
-    of the releases the `[defaults]` orchestrator, workers and reviewers run, the rows of
-    `lineup` whose `yours` holds that model's harness and model."""
-    if cfg.get("companies") is not None:
-        return set(cfg["companies"])
-    defaults = cfg["defaults"]
-    runs = {(cfg["models"][name]["harness"], cfg["models"][name]["model"])
-            for name in (defaults["orchestrator"], *defaults["workers"],
-                         *defaults.get("reviewers", ())) if name in cfg["models"]}
-    return {row["maker"] for row in lineup for one in row["yours"]
-            if (one["harness"], one["model"]) in runs}
-
-
 def _reading(lineup):
     # an earlier build stored a maker the boards leave unnamed as null, not "" (`lineup`)
     rows = [{**row, "maker": row["maker"] or ""} for row in lineup]
@@ -487,22 +472,6 @@ def listed():
         return _listed(cache_path().read_text())
     except (OSError, ValueError):
         return [], {}
-
-
-def ours(cfg, reading=None):
-    """The listed releases of your companies (`companies`): what the models screen counts.  Off
-    `reading`, `listed`'s pair, where the caller read one: a refresh between two reads would mix
-    two lineups."""
-    lineup, found = reading or listed()
-    makers = companies(cfg, lineup)
-    return {slug for slug, maker in found.items() if maker in makers}
-
-
-def compared(cfg, reading=None):
-    """The releases on, the only ones the models screen and `ak models --json` compare: those
-    of `ours` (off `reading` alike) whose slug `models_off` in the config does not hold.  A
-    company's next release is on by itself."""
-    return ours(cfg, reading) - set(cfg.get("models_off") or ())
 
 
 # the run's column holding the effort the role ran it at (None where it was not recorded); a
@@ -714,10 +683,10 @@ def main(argv):
         print("\n".join(own.lines(mine, cfg, terminal.layout_width(), paid)[0]))
         return 0
     logins, shares = _task_usage(cfg)
-    # releases on off the lineup `refresh` returned, never a second read of matrix.json that a
+    # answer off the lineup `refresh` returned, never a second read of matrix.json that a
     # concurrent refresh could replace
     reading = _reading(rows)
-    found = answer(reading[0], compared(cfg, reading), cfg=cfg, task_usage=(logins, shares))
+    found = answer(reading[0], cfg=cfg, task_usage=(logins, shares))
 
     def drawn(row, said):
         return {**{key: row[key] for key in ("release", "name", "effort", "quality", "se",

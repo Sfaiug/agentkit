@@ -97,11 +97,18 @@ class ConfigHome(unittest.TestCase):
         self.assertEqual(saved["models"], tomllib.loads(DEFAULT.read_text())["models"])
 
     def test_a_bad_setting_in_a_home_file_without_models_is_refused_naming_that_file(self):
-        for text in ("companies = 3\n", "models_off = ['acme-pro-5', 3]\n"):
+        for text in ("money = 3\n", '[money]\ncurrency = "JPY"\n'):
             self.path.write_text(text)
             with self.assertRaises(config.Error) as raised:
                 config.load()
             self.assertTrue(str(raised.exception).startswith(f"{self.path}: "), raised.exception)
+
+    def test_leftover_companies_and_models_off_keys_are_ignored_on_load(self):
+        for text in ('companies = ["Acme"]\nmodels_off = ["acme-pro-5"]\n',
+                     "companies = 3\nmodels_off = ['acme-pro-5', 3]\n"):
+            self.path.write_text(text)
+            cfg = config.load()
+            self.assertEqual(cfg["models"], tomllib.loads(DEFAULT.read_text())["models"])
 
     def test_a_home_file_that_configures_models_badly_is_still_an_error(self):
         """The fallback is for a file that configures no models, never for a broken one."""

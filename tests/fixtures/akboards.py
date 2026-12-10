@@ -44,5 +44,22 @@ def boards():
             for board, found in rows.items()}
 
 
+# each configured model for maker-tagged board fixtures: harness, release and listed effort
+MODELS = {"mid": {"harness": "claude", "model": "acme-mid-5", "effort": "high"},
+          "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high"},
+          "crux": {"harness": "codex", "model": "crux-2", "effort": "low"},
+          "flash": {"harness": "codex", "model": "crux-flash-1", "effort": "high"}}
+
+
+def boards_by_maker():
+    """`boards()` plus an unscored Crux Flash 1 row, each row's maker set to its leading word."""
+    held = boards()
+    rows = held["artificialanalysis.ai"]["rows"]
+    rows.append(aa("crux-flash-1", "Crux Flash 1", "high", {}))
+    for row in rows:
+        row["maker"] = row["model"].split()[0]
+    return held
+
+
 def lines(screen):
     return [line.rstrip() for line in screen.split("\n")]

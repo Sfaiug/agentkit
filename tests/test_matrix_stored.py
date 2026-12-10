@@ -111,7 +111,6 @@ class AStoredLineup(Sandbox):
         self.assertEqual(rated.call_count, len(quality.ROLES))
 
     def test_models_json_does_not_mix_lineups_when_another_refresh_overwrites_matrix_json(self):
-        cfg = {**self.cfg, "companies": ["Acme"]}
         held = answer_boards()
 
         def showing(model, at):
@@ -128,7 +127,7 @@ class AStoredLineup(Sandbox):
                 refresh(cfg, refresh=True, now=10001)
             return found
 
-        with (patch.object(config, "load", return_value=cfg),
+        with (patch.object(config, "load", return_value=self.cfg),
               patch.object(matrix, "present", return_value=[]),
               patch.object(matrix, "collect", return_value=first),
               patch.object(matrix, "refresh", side_effect=refresh_then_publish_another),

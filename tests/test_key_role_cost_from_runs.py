@@ -111,11 +111,8 @@ class RoleCostFromRuns(unittest.TestCase):
         self.home = Home()
         self.addCleanup(self.home.close)
         self.meter = meter = meters.install(self.home)
-        # the echo harness lists no models, so no [defaults] model names its company: Acme,
-        # the boards' maker, is named, or no row would be compared
         akconfig.write(self.home, {name: {"harness": "echo", "model": f"{name}-1"}
                                    for name in ("anvil", "bloom", "crown")},
-                       settings={"companies": ["Acme"]},
                        providers={"acme": {"mode": "subscription",
                                            "accounts": ["default", "second"]}})
         self.home.write(".agentkit/state/boards.json", board())
@@ -221,7 +218,6 @@ class RoleCostFromRuns(unittest.TestCase):
         akconfig.write(self.home, {"anvil": {"harness": "echo", "model": "anvil-1"},
                                    "crown": {"harness": "chime", "model": "crown-1",
                                              "provider": "bolt"}},
-                       settings={"companies": ["Acme"]},
                        providers={"acme": {"mode": "subscription",
                                            "accounts": ["default", "second", "third"]},
                                   "bolt": {"mode": "subscription", "accounts": ["work"]}})
@@ -402,7 +398,6 @@ class RoleCostFromRuns(unittest.TestCase):
         akconfig.write(self.home, {"anvil": {"harness": "echo", "model": "anvil-1"},
                                    "crown": {"harness": "chime", "model": "crown-1",
                                              "provider": "bolt"}},
-                       settings={"companies": ["Acme"]},
                        providers={"acme": {"price": 1e308, "mode": "subscription",
                                            "accounts": ["default", "second"]},
                                   "bolt": {"price": 1e308, "mode": "subscription",

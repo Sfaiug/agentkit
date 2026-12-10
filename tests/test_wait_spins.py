@@ -201,6 +201,42 @@ class Spins(unittest.TestCase):
             terminal.drop_keys()
         self.assertEqual(calls, 0)
 
+    def test_default_after_reads_current_motion_frame(self):
+        joins, drawn = [], []
+        real_join = menu.Fetch.join
+        ready = threading.Event()
+        self.addCleanup(ready.set)
+        done = menu.Fetch(lambda: "ok")
+        done.answer()
+
+        def join(fetch, timeout=None):
+            if timeout is None:
+                return real_join(fetch)
+            joins.append(timeout)
+            if timeout >= 1:
+                ready.set()
+                return real_join(fetch, timeout)
+
+        def frame(*args, **kwargs):
+            drawn.append(args)
+            ready.set()
+            return {}
+
+        with open(os.devnull) as keyboard, patch.object(sys, "stdin", keyboard), \
+                patch.object(menu.Fetch, "join", join), \
+                patch.object(motion, "FRAME", 60.0), \
+                patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "frame", frame), \
+                patch.object(menu, "moving", return_value=terminal.Key("eof")):
+            self.assertEqual(menu.waited(lambda: (ready.wait(5), "ok")[1],
+                                         "config · limits", back=False), "ok")
+            ready.clear()
+            self.assertEqual(menu._wait_job(lambda: (ready.wait(5), "ok")[1],
+                                            "saving", "saving"), "ok")
+            self.assertEqual(menu._wait_job(done, "saving", "saving", after=0), "ok")
+        self.assertEqual(joins, [60.0, 60.0, 0])
+        self.assertEqual(drawn, [])
+
 
 if __name__ == "__main__":
     unittest.main()

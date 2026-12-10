@@ -90,7 +90,7 @@ class InstallQuestion(unittest.TestCase):
         begin = source.index(start)
         block = source[begin:source.index(end, begin + 1)]
         helpers = "".join(f"{line}\n" for line in source.splitlines()
-                          if line.startswith(("have() ", "program() ")))
+                          if line.startswith(("have() ", "program() ", "sign_in() ")))
         return (
             "set -euo pipefail\n"
             f"REPO={shlex.quote(str(self.root / 'repo'))}\n"

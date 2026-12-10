@@ -6,7 +6,7 @@ orch NAME --model it --dry-run`); Python ak's `matrix` defines no `off`, `OFF` o
 tests/test_models_off_never_blocks_runs.py on the home `staged` builds here.
 
 Black-box: the program `AK_BIN` names (tests/fixtures/akbin.py), its harnesses
-tests/fixtures/fakeadapter.py's, the invented boards of tests/test_key_models_on.py, where crux
+tests/fixtures/fakeadapter.py's, the invented boards of tests/fixtures/akboards.py, where crux
 runs Crux 2.  Offline.
 """
 
@@ -20,8 +20,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REPO, Home
-from fixtures.akboards import ENV
-from test_key_models_on import MODELS, boards
+from fixtures.akboards import ENV, MODELS, boards_by_maker as boards
 
 
 def staged(home):

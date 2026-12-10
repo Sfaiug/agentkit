@@ -7,7 +7,7 @@ only at rest: the resize whichever of the program's threads the system hands its
 The owner (10 Nov 2026): "make it animation consistent. [...] We want ak to feel like one app."
 
 Black-box: `AK_BIN`'s menu in a person's terminal (tests/fixtures/akterm.py) in every colour,
-over tests/test_key_models_on.py's boards and harnesses and the OpenCode of
+over tests/fixtures/akboards.py's boards and the OpenCode of
 tests/test_key_lists_name_what_enter_does.py; its clock injected as in
 tests/test_key_c_pages_come_up.py, each update's colours read from tmux's `pipe-pane`.  Fails
 against `/bin/false`.
@@ -28,8 +28,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
 from test_key_lists_name_what_enter_does import OPENCODE
-from fixtures.akboards import ENV
-from test_key_models_on import MODELS, boards
+from fixtures.akboards import ENV, MODELS, boards_by_maker as boards
 
 HALF = 0.075    # seconds: half the 0.15 a screen takes to come up (motion.FADE)
 HOLD, RELEASE = "\x1b[?2026h", "\x1b[?2026l"    # a synchronized update's start and end
