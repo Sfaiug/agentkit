@@ -3793,12 +3793,13 @@ def efforts_saved(cfg, name, selected, steps):
     record as it stands, under its lock (config.change_efforts), so a key saved since is kept;
     a model it holds none for starts from its entry's.  What to say under the rows, or ""."""
     try:
-        saved = config.change_efforts(config.resolve_session(name),
-                                      lambda record: _stepped(cfg, record, steps))
+        seat = config.resolve_session(name)     # a screen open across a rename has the old name
+        saved = config.change_efforts(seat, lambda record: _stepped(cfg, record, steps))
     except (config.Error, OSError) as exc:
         return f"session: {exc}"
     if saved is None:
         return f"session: {name} has no saved models"
+    handback.redress_seat(seat)   # its bar redrawn, as roles_saved redraws it
     if selected is not None:      # a record that will not read is written all the same
         selected["efforts"] = saved["efforts"]
     return ""
@@ -4559,7 +4560,7 @@ def note_lines(note):
 def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, marks=2,
                began=None, going=None, clock=None, moves=(), under=(), over=(),
                over_places=None, lead=None, keyed=None, placed=None, doing="",
-               room_keys=None, flash=None):
+               room_keys=None, flash=None, wake=None, ticks=False):
     """One draw of a matrix screen and the key read on it: (act, here, column, top).
 
     The `c` screen and a project's feature switches are read this way: rows the highlight moves
@@ -4575,7 +4576,8 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `marks` columns and, on another's, the cell of it clicked, from 0; `column` is None where
     no cell was clicked; a cell that only explains is none.  The pointer does the same and acts
     on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, None when the screen wants drawing again -- a
-    resize, the pointer, a click with no act, or `timeout` seconds with no key -- a character key's character, its
+    resize, the pointer, a click with no act, `wake` with something to read (`_HubWake.fd`), or
+    `timeout` seconds with no key, `tick` for the last where `ticks` -- a character key's character, its
     key-line item's too (`a apply to all sessions`), and any other key's name, `enter` a click on `⏎`'s
     and `space` one on `␣`'s, `left` and `right` one on an arrow of `lead`, a page mark, or on
     a cell that is `left` or `right`.
@@ -4619,12 +4621,18 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         return None, here, None, top
     if waits:                 # the last line drawn
         clock.start([(first + len(shown) + len(below) - 1, 3)], motion.spinning(began))
+    terminal.asked_again()    # a draw asked for before the one just made is answered
+    waited = time.monotonic()
     if clock is None or clock.wait() is None and began is None:    # nothing moves or lands
-        key = terminal.read_key(timeout)
-    else:
+        key = terminal.read_key(timeout) if wake is None else terminal.read_key(timeout, wake)
+    elif wake is None:
         key = moving(clock, timeout=timeout or TICK, going=going)
-    if key is None:
-        return None, here, None, top
+    else:
+        key = moving(clock, wake=wake, timeout=timeout or TICK, going=going)
+    if key is None:           # a tick: the wait ran out, no word nor draw asked ending it first,
+        tick = (ticks and timeout is not None and time.monotonic() - waited >= timeout
+                and terminal.as_drawn() and not terminal.asked_again())  # a resize `moving` took
+        return "tick" if tick else None, here, None, top
     act, column = key.char if key.name == "char" else key.name, None
     if act in ("click", "point"):
         spot = terminal.under(key, spots)
@@ -4710,6 +4718,13 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     lines of its own under it, whatever the height, until the next key; `note` is said so
     before the first.  The worker token's date stands under the rows from TOKEN_WARN_DAYS out.
     """
+    with nullcontext(_HubWake()) if born else _HubWake() as hub:
+        return _config_matrix(cfg, keyboard, version, session, selected, providers, note, fresh,
+                              born, hub)
+
+
+def _config_matrix(cfg, keyboard, version, session, selected, providers, note, fresh, born, hub):
+    """config_matrix's screen, drawn again on `hub`'s word; a new seat's never subscribes."""
     from . import watch   # here, not at the top: the menu draws without the tick
     standing = watch.token_standing() or ""     # a file's date, read once a visit
     title, scope, under, marks = ("new session", None, (), False) if born else (
@@ -4762,10 +4777,11 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
         act, here, clicked, top = matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3,
                                             timeout=None if born else STIR,
-                                            clock=clock, moves=moves,
-                                            over=over, over_places=meters, keyed=column)
+                                            clock=clock, moves=moves, over=over,
+                                            over_places=meters, keyed=column, wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
+            hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a tick, a resize or the pointer: drawn again
         note, refused = "", {}
 
@@ -5464,15 +5480,17 @@ def config_subscriptions(cfg, keyboard, number=None):
     whose = number and subscription(usage_rows(cfg)[number - 1])
     outer, _held = _held, (cfg, NOT_READ)
     try:
-        return _subscriptions(holding(cfg), keyboard, whose)
+        with _HubWake() as hub:
+            return _subscriptions(holding(cfg), keyboard, whose, hub)
     except Changed:
         return CHANGED
     finally:
         _held = outer
 
 
-def _subscriptions(cfg, keyboard, whose):
+def _subscriptions(cfg, keyboard, whose, hub=None):
     """config_subscriptions' page over `cfg`, read until Esc."""
+    hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", next((number for number, sub in enumerate(usage_rows(cfg), 1)
                          if subscription(sub) == whose), 1))
     opened, on, top, said, seen = None, None, 0, "", None
@@ -5605,7 +5623,7 @@ def _subscriptions(cfg, keyboard, whose):
         # shows, gliding there
         act, moved, clicked, top = matrix_key("config · subscriptions", body, places, ids, here,
                                               top, said, keys, timeout=STIR, marks=0,
-                                              clock=clock, moves=moves)
+                                              clock=clock, moves=moves, wake=hub.fd)
         # a spend's light and an added login's rise are the page back's, kept while each draw
         # moves them: a draw leaving one unmoved, off the page or nothing moving, ends it, so no
         # later draw (a resize) starts it late
@@ -5617,6 +5635,7 @@ def _subscriptions(cfg, keyboard, whose):
             on = list(acts)[clicked]
         here = moved
         if act is None:
+            hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a resize or the pointer: drawn again
         said = ""
         if act == "back":
@@ -5846,6 +5865,12 @@ def config_page(name, page, move=True, ask=None):
     a row of no Enter of its own asks the card, its lines above the rows that fit whole under
     them, which nothing pages while it asks; it closes on `answer` picked, returning True, once
     `card()` read again reads as the card answered, else asks it again as it reads now."""
+    with _HubWake() as hub:
+        return _config_page(name, page, move, ask, hub)
+
+
+def _config_page(name, page, move, ask, hub):
+    """config_page's page, drawn again, its rows asked anew, on `hub`'s word."""
     here, top, said, opened, title, pointed = ("row", 0), 0, "", None, f"config · {name}", None
     flash = None                      # row identity (`who`) whose field just saved a new value
     rows, listed, placed = [], [], {}  # the page and open list's choices, and the last draw's spots
@@ -5962,7 +5987,8 @@ def config_page(name, page, move=True, ask=None):
             placed.clear()
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
                                         clock=clock, moves=moves, under=below, room_keys=sized,
-                                        flash=flashing, placed=None if opened else placed)
+                                        flash=flashing, placed=None if opened else placed,
+                                        wake=hub.fd)
         # a row arriving off the page is not kept to come up late on a later draw (a resize)
         if clock.up is not None:
             clock.touched = {key: since for key, since in clock.touched.items()
@@ -5971,6 +5997,7 @@ def config_page(name, page, move=True, ask=None):
         here = moved if moved in ids or act in ("enter", "space") else here
         opened = opened if len(here) == 3 else None
         if act is None:
+            hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a resize or the pointer: drawn again
         said, (space, enter) = "", does(here)
         if act == "back":
@@ -7477,6 +7504,12 @@ def show_features(checkout, dry_run=False):
     a `list` that failed is one too, for as long as the rows drawn are older than it.  A dry
     run draws it once.
     """
+    with _HubWake() as hub:
+        return _features(checkout, dry_run, hub)
+
+
+def _features(checkout, dry_run, hub):
+    """show_features' screen, drawn again on `hub`'s word."""
     here, column, top, note, clock = None, 0, 0, "", motion.Clock(page=True)
 
     flip = flipped = drawn = None   # the `set` asked from here, its mark, and the rows last drawn
@@ -7563,9 +7596,10 @@ def show_features(checkout, dry_run=False):
                                              "\n".join(said), keys, STIR, began=glides,
                                              going=lambda: fetched() == began,
                                              clock=clock, moves=moves, placed=placed,
-                                             room_keys=full)
+                                             room_keys=full, wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
+            hub.drain()               # the warm server's word, if one woke it, taken
             continue                  # a resize, the pointer, or a look at whether it landed
         note = ""
         if act == "back":
@@ -7666,7 +7700,15 @@ def past_body(past, at=None, room=None, said=None, now=None):
 def show_past(cfg, found, dry_run=False, keyboard=None):
     """`past sessions`, `p` (`past_body`): a digit, Enter or a click reopens one (`open_session`),
     True said; `x` asks (`terminal.confirm`) before `remove_seat`.  A dry run draws it once."""
-    here, clock, said, top = None, motion.Clock(page=True), {}, 0
+    with _HubWake() if terminal.taken() else nullcontext(_HubWake()) as hub:
+        return _past(cfg, found, dry_run, keyboard, hub)
+
+
+def _past(cfg, found, dry_run, keyboard, hub):
+    """show_past's screen, its seats read again on `hub`'s word, or no server each STIR no key is
+    read: the server's read begun after the one drawn ended (`fresh_at`), else `orch.listing`."""
+    here, clock, said, top, of = None, motion.Clock(page=True), {}, 0, {}
+    fresh_at = time.monotonic()   # as with a removal or a listing here: no read begun before it
     for session in found:
         clock.touch(("bar", session["name"]))     # news once, as the screen opens
     while True:
@@ -7698,8 +7740,9 @@ def show_past(cfg, found, dry_run=False, keyboard=None):
             continue
         keys = terminal.keys("x remove", "esc back", enter="reopen")
         here = here if here in names else names[0]
-        said.update((session["name"], past_said(session)) for _, session in past
-                    if session["name"] not in said)
+        was, of = of, {session["name"]: session for _, session in past}
+        said = {name: said[name] if was.get(name) == seat else past_said(seat)  # made again once
+                for name, seat in of.items()}       # its seat reads changed; a seat gone, gone
 
         def laid():
             """The rows at the terminal's size now, `here` lit on its page."""
@@ -7709,11 +7752,20 @@ def show_past(cfg, found, dry_run=False, keyboard=None):
         first = page_mark(page, len(turns)) if len(turns) > 1 else None
         act, row, _column, top = matrix_key("past sessions", body, places,
                                             [("row", name) for name in names], ("row", here),
-                                            top, "", keys, clock=clock, moves=moves, lead=first)
+                                            top, "", keys, clock=clock, moves=moves, lead=first,
+                                            timeout=None if hub.fd is not None else STIR,
+                                            wake=hub.fd, ticks=True)
         top = top if row[1] == here else 0      # another row is another body, from its start
         here = row[1]
-        if act is None:
-            continue              # a resize or the pointer: drawn again
+        if act in (None, "tick"):   # a resize, the pointer, news or a tick: drawn again
+            if hub.drain() or act:    # news, or with no server a STIR no key was read: read again
+                got = warm.latest_stamped(CODE, wait=_hub_wait())
+                if got is not None and got[1] > fresh_at:
+                    (found, _), fresh_at = got
+                else:
+                    with suppress(config.Error, OSError):    # one that fails: as it was
+                        found, fresh_at = orch.listing(), time.monotonic()
+            continue
         if act == "back":
             return
         if act in ("left", "right"):
@@ -7753,6 +7805,7 @@ def show_past(cfg, found, dry_run=False, keyboard=None):
                 waited(lambda: remove_seat(here, dry_run), "past sessions",
                        doing=f"removing {here}", back=False)
                 found = [session for session in found if session["name"] != here]
+                fresh_at = time.monotonic()
 
 
 def remove_seat(name, dry_run):
