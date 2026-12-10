@@ -54,9 +54,11 @@ class HubWake(Pair, unittest.TestCase):
         with patch.object(warm, "subscribe", return_value=ours), menu._HubWake() as hub:
             self.assertIs(hub.fd, ours)
         self.assertEqual((hub.fd, ours.fileno()), (None, -1))
-        for refusal in (menu.select.select, ValueError("fd out of range")):   # gone, or too high
+        # open but past FD_SETSIZE, or gone, where closing it again fails too: let go either way
+        for gone, refusal in ((False, ValueError("fd out of range")), (True, menu.select.select)):
             ours, _ = self.pair()
-            os.close(ours.fileno())                   # gone: closing it again fails too
+            if gone:
+                os.close(ours.fileno())
             with patch.object(warm, "subscribe", return_value=ours), \
                     patch.object(menu.select, "select", side_effect=refusal):
                 self.assertFalse(hub.connect())
