@@ -46,8 +46,8 @@ class InstallGithubLogin(unittest.TestCase):
 
     def run_slice(self, start, end, tty):
         source = (REPO / "install.sh").read_text()
-        definitions = "".join(f"{line}\n" for line in source.splitlines()
-                              if line.startswith(("GH_LOGIN=", "have() ", "program() ")))
+        definitions = "".join(f"{line}\n" for line in source.splitlines() if line.startswith(
+            ("GH_LOGIN=", "START_PATH=", "have() ", "program() ", "sign_in() ")))
         begin = source.index(start)
         block = source[begin:] if end is None else source[begin:source.index(end, begin + 1)]
         script = (

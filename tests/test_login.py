@@ -1111,6 +1111,7 @@ class Login(unittest.TestCase):
         body = (REPO / "install.sh").read_text()
         start = body.index("claude_worker_token() {")
         function = body[start:body.index("\n}\n", start) + 3]
+        sign_in = next(line for line in body.splitlines() if line.startswith("sign_in() "))
         home = self.root / "install-home"
         (home / ".agentkit" / "secrets").mkdir(parents=True)
         token = home / ".agentkit" / "secrets" / "claude_oauth_token"
@@ -1129,7 +1130,7 @@ class Login(unittest.TestCase):
         script = self.root / "install-slice.sh"
         script.write_text(f'set -euo pipefail\nAK={home}/.agentkit\nREPO={fakerepo}\nROLE=server SANDBOX=0 TTY=1\n'
                           'have() { command -v "$1" >/dev/null 2>&1; }\n'
-                          'note() { echo "note: $*" >&2; }\n' + function + "\nclaude_worker_token\n")
+                          'note() { echo "note: $*" >&2; }\n' + sign_in + "\n" + function + "\nclaude_worker_token\n")
         env = {**os.environ, "PATH": f"{fakebin}:{os.environ['PATH']}"}
 
         def install():
