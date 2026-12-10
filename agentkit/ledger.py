@@ -186,15 +186,24 @@ def sum_usage(by_run):
     return out
 
 
+def own_work(seconds=(), gaps=(), tried=0, lived=0):
+    """{"turns", "turn_seconds", "checks", "gaps", "outcomes", "outcomes_live"} of the own turns
+    taking `seconds`, the done checks finding `gaps` and the outcomes `tried`, `lived` of them
+    live: the turns, the median of their seconds (None with none), the checks, their whole gaps
+    summed, and the outcomes and those live."""
+    return {"turns": len(seconds), "turn_seconds": median(seconds) if seconds else None,
+            "checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap)),
+            "outcomes": tried, "outcomes_live": lived}
+
+
 def sum_seats(by_seat, work, outcomes=None):
     """([{"name", "effort", "points", "unrated", "turns", "turn_seconds", "checks", "gaps",
     "outcomes", "outcomes_live"}], {"points", "unrated"}) from `by_seat`,
     `week_meters.seat_usage`'s, `work`, {(orchestrator, effort): ([each own turn's seconds],
     [each done check's gaps])}, and `outcomes`, {(orchestrator, effort): (outcomes,
     outcomes_live)}: one entry per key of any of them, those of usage most points first (all
-    plans summed), then name and effort, null last, its turns, the median of their seconds (None
-    with none), its done checks and their whole gaps summed, and its outcomes and those of them
-    that went live; and the usage's exact sum."""
+    plans summed), then name and effort, null last, with its `own_work`; and the usage's exact
+    sum."""
     outcomes = outcomes or {}
     total = {"points": {}, "unrated": 0}
     rows = []
@@ -204,12 +213,9 @@ def sum_seats(by_seat, work, outcomes=None):
                              -sum(by_seat.get(key, ({}, 0))[0].values(), Fraction(0)),
                              key[0] is None, key[0] or "", key[1] is None, key[1] or "")):
         used = by_seat.get((name, effort), ({}, 0))
-        seconds, gaps = work.get((name, effort), ((), ()))
-        tried, lived = outcomes.get((name, effort), (0, 0))
         row = {"name": name, "effort": effort, "points": {}, "unrated": 0,
-               "turns": len(seconds), "turn_seconds": median(seconds) if seconds else None,
-               "checks": len(gaps), "gaps": sum(gap for gap in gaps if _whole(gap)),
-               "outcomes": tried, "outcomes_live": lived}
+               **own_work(*work.get((name, effort), ((), ())),
+                          *outcomes.get((name, effort), (0, 0)))}
         _add_usage(row, used)
         _add_usage(total, used)
         rows.append(row)
@@ -376,6 +382,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
               "own_sizes": [{"upto": upto, **count} for upto, count in sorted(own_sizes.items())],
               "usage": {**sum_usage(usage), "orchestrator": orch_usage},
               "seats": seat_rows}
-    if with_own:
-        return result, sorted(own_teams.values(), key=lambda team: -team["tasks"])
+    if with_own:    # and the `work` and `outcomes` the seats' rows are made of
+        return (result, sorted(own_teams.values(), key=lambda team: -team["tasks"]),
+                (work, outcomes))
     return result
