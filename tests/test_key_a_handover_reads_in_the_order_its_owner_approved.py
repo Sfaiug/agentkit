@@ -49,7 +49,7 @@ class AHandoverReadsInTheOrderItsOwnerApproved(unittest.TestCase):
         self.assertEqual(
             self.ends_on(FIRST, SECOND, THIRD),
             f"## Its conversation on opus\n\n**user:** {FIRST}\n\n**opus:** {ANSWER}\n\n{since}"
-            f"## What its cut turn did\n\nEdit\n{json.dumps(EDIT)}\n\n"
+            f"## What it did since its owner last wrote\n\nEdit\n{json.dumps(EDIT)}\n\n"
             f"{STOOD}Its project:\n{project}\n\nOpen plan lines:\n{line}\n\n"
             f"## Where it stood when last compacted\n\n### {at}\n{SUMMARY}\n\n"
             f"### Said since\n\n{since}")
@@ -96,7 +96,7 @@ class AHandoverReadsInTheOrderItsOwnerApproved(unittest.TestCase):
         self.assertEqual(
             self.ends_on(f"{FIRST}?", SECOND),
             f"## Its conversation on opus\n\n**user:** {FIRST}?\n\n{since}"
-            f"## What its cut turn did\n\nEdit?\n{json.dumps(EDIT)}\n\n"
+            f"## What it did since its owner last wrote\n\nEdit?\n{json.dumps(EDIT)}\n\n"
             f"## Where it stood when last compacted\n\n### {at}\n{SUMMARY}?\n\n"
             f"### Said since\n\n{since}")
         cwd, grok = self.record()["cwd"], self.record()["conversation"]

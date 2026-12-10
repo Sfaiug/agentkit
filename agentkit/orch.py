@@ -4698,7 +4698,7 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
-    then, moved mid-turn (`cut`), the tool calls that turn made (`calls`), then where its work
+    then, moved mid-turn (`cut`), the calls since its owner last wrote (`calls`), then where its work
     stood in ak, then the summary its harness last compacted it to with what was said since
     (`compacted`), then every word its owner said to it, whole, where those read: moving to
     resume one it had (`resumes`, its harness and id), those said in the ones it had after it
@@ -4727,17 +4727,29 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
             stood = ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         stood = ""
+    from . import done_check, harness, notify, watch
+    # Their every word ends a file read in part, as the done check reads them (`strictly`):
+    # none where any one cannot be read.  Read before `calls`, which uses the last word's time.
+    try:
+        with harness.strictly():
+            seats = notify.conversations_of(name)
+            start = next((at + 1 for at, one in enumerate(seats)
+                          if (one[0].name, one[3]) == resumes), 0)
+            words = done_check.owner_words(name, seats[start:])
+        owner = "".join(dated(shown, at) for at, _, shown in words)
+    except Exception:       # whatever its readers raise, the move hands on what it did before
+        words, owner = [], ""
     # The owner, 8 Dec 2026, wanting the new model given "all the relevant data required",
     # approved handing over, "for a cut turn, its commands and edits since the owner's last
     # message": what is done already, which `said` leaves out, for the turn to go on from
     # (`watch.MOVED_LINE`), each call as its harness recorded it.
     try:
-        made = plugin.calls(record, record.get("cwd"), owned) if plugin and owned and cut else []
+        made = (plugin.calls(record, record.get("cwd"), owned, words[-1][0] if words else None)
+                if plugin and owned and cut else [])
         did = "".join(f"{tool}\n{json.dumps(args)}\n\n" for tool, args in made)
-        did = f"## What its cut turn did\n\n{did}" if did else ""
+        did = f"## What it did since its owner last wrote\n\n{did}" if did else ""
     except Exception:       # whatever its reader raises, the move hands on the rest
         did = ""
-    from . import done_check, harness, notify, watch
 
     def part(head, read):       # what `read` gives under `head`, a line each, or nothing
         try:
@@ -4786,17 +4798,6 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     # conversation stays attached for lookup."  The rulebook reads the file from its end, so this
     # block is stacked in reverse: conversation, calls, ak state, compaction, then owner's words.
     given = f"## Its conversation on {old_model}\n\n{told}{did}{work}{stood}"
-    # Their every word ends a file read in part, as the done check reads them (`strictly`):
-    # none where any one cannot be read.
-    try:
-        with harness.strictly():
-            seats = notify.conversations_of(name)
-            after = next((at + 1 for at, one in enumerate(seats)
-                          if (one[0].name, one[3]) == resumes), 0)
-            words = done_check.owner_words(name, seats[after:])
-        owner = "".join(dated(shown, at) for at, _, shown in words)
-    except Exception:       # whatever its readers raise, the move hands on what it did before
-        owner = ""
     if owner:
         given = f"{given}## What your owner said\n\n{owner}"
     # Replace lone surrogates from JSON escapes or non-UTF-8 paths once across every section so

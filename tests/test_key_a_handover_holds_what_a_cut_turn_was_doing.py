@@ -75,14 +75,14 @@ class AHandoverHoldsWhatACutTurnWasDoing(unittest.TestCase):
     def test_moved_mid_turn_it_holds_that_turns_calls_before_its_owner(self):
         self.said_on_claude(("Bash", RUN), ("Edit", EDIT))
         self.moved("Down", "grok", "│ ❯")
-        self.assertEqual(self.ends_on(FIRST, SECOND), f"{SAID}## What its cut turn did\n\n"
+        self.assertEqual(self.ends_on(FIRST, SECOND), f"{SAID}## What it did since its owner last wrote\n\n"
                          f"Bash\n{json.dumps(RUN)}\n\nEdit\n{json.dumps(EDIT)}\n\n")
 
     def test_a_clock_stepped_back_since_the_last_turn_keeps_its_calls_out(self):
         self.said_on_claude(("Edit", EDIT), ahead=3600)
         self.moved("Down", "grok", "│ ❯")
         self.assertEqual(self.ends_on(FIRST, SECOND),
-                         f"{SAID}## What its cut turn did\n\nEdit\n{json.dumps(EDIT)}\n\n")
+                         f"{SAID}## What it did since its owner last wrote\n\nEdit\n{json.dumps(EDIT)}\n\n")
 
     def test_moved_between_turns_it_holds_no_call(self):
         self.ended(self.said_on_claude(("Bash", RUN), ("Edit", EDIT)))
@@ -104,7 +104,7 @@ class AHandoverHoldsWhatACutTurnWasDoing(unittest.TestCase):
         self.ran(("Edit", EDIT))
         self.moved("Down", "grok", "│ ❯")
         self.assertEqual(self.ends_on(FIRST, SECOND, THIRD), f"{SAID}**user:** {THIRD}\n\n"
-                         f"## What its cut turn did\n\nBash\n{json.dumps(RUN)}\n\n"
+                         f"## What it did since its owner last wrote\n\nBash\n{json.dumps(RUN)}\n\n"
                          f"Edit\n{json.dumps(EDIT)}\n\n")
 
 

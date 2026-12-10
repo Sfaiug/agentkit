@@ -103,8 +103,7 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
         self.said_on_claude()
         self.moved("Down", "grok", "│ ❯")      # its turn in flight, on the card it asked
         self.assertEqual(self.ends_on(FIRST, SECOND, CARD), "## Its conversation on opus\n\n"
-                         + "".join(f"**user:** {text}\n\n" for text in (FIRST, AK_LINE, SECOND))
-                         + f"## What its cut turn did\n\nAskUserQuestion\n{json.dumps(ASKED)}\n\n")
+                         + "".join(f"**user:** {text}\n\n" for text in (FIRST, AK_LINE, SECOND)))
 
     def test_moved_back_it_ends_on_every_message_once_the_last_one_last(self):
         self.said_on_claude()
