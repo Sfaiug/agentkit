@@ -312,19 +312,24 @@ def compacted(record, cwd, conversation):
     return (text, at, since) if isinstance(text, str) and text.strip() and at is not None else None
 
 
-def calls(record, cwd, conversation):
-    """Each tool_use part of the model's lines since the last prompt, as (name, input)."""
+def calls(record, cwd, conversation, after=None):
+    """Each tool_use part of the model's lines since the owner's last word (`after`, None for
+    all), as (name, input)."""
     from . import entries, moment
-    made = []
+    made, seen = [], False
     for entry in entries(read_by(record, cwd, conversation)):
         at = moment(entry.get("timestamp"))
-        if prompt(entry) is not None:
-            # A prompt typed ends the calls before it.  One queued while a turn runs is written
-            # where the model takes it in (an attachment), after calls made once it was typed.
-            queued = entry["type"] == "attachment" and at is not None
-            made = [call for call in made if queued and call[0] > at]
-        made += [(at or 0, part.get("name"), part.get("input")) for part in _parts(entry) or ()
+        if after is not None and at == after:
+            # The owner's word ends the calls before it; a prompt queued while a turn runs is
+            # written where the model takes it in (an attachment), after calls made once typed.
+            queued = entry.get("type") == "attachment" and prompt(entry) is not None
+            made = [call for call in made if queued and call[0] is not None and call[0] > after]
+            seen = True
+            continue
+        made += [(at, part.get("name"), part.get("input")) for part in _parts(entry) or ()
                  if isinstance(part, dict) and part.get("type") == "tool_use"]
+    if after is not None and not seen:
+        made = [call for call in made if call[0] is not None and call[0] > after]
     return [call[1:] for call in made]
 
 
