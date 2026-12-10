@@ -24,7 +24,6 @@ ALPHA, BETA, GAMMA, DELTA = ({"name": name, "repo": "/x/acme", "path": "/", "clo
 
 
 def pair(case):
-    """A subscriber as `warm.subscribe` hands one, and the server's end."""
     ours, theirs = socket.socketpair()
     ours.setblocking(False)
     case.addCleanup(ours.close)
@@ -63,30 +62,32 @@ class MatrixKey(unittest.TestCase):
                 self.key(timeout=menu.STIR, wake=wake)
                 self.key(clock=clock, wake=wake)
         self.assertEqual(read_key.call_args_list, [call(menu.STIR), call(menu.STIR, ours)])
-        self.assertEqual(moving.call_args_list, [call(clock, timeout=menu.TICK, going=None),
-                                                 call(clock, wake=ours, timeout=menu.TICK,
-                                                      going=None)])
+        self.assertEqual(moving.call_args_list, [call(clock, timeout=menu.TICK, going=None), call(
+            clock, wake=ours, timeout=menu.TICK, going=None)])
 
     def test_a_tick_is_a_wait_that_ran_out_and_nothing_else(self):
-        now, clock = [0.0], types.SimpleNamespace(**vars(time))
-        clock.monotonic = lambda: now[0]
+        now, clock = [0.0], types.SimpleNamespace(monotonic=lambda: now[0])
 
         def read_key(timeout, *_wake):          # waits `spent` seconds, then ends as `end` says
             now[0] += spent
             return end()
+        moves = types.SimpleNamespace(wait=lambda: 0.05, clear=Mock(), settle=Mock(), forget=Mock())
         with patch.object(menu, "time", clock), patch.object(terminal, "read_key", read_key), \
-                patch.object(terminal, "_ASKED", False):
-            for spent, end, act in (
-                    (menu.STIR, lambda: None, "tick"), (0.5, lambda: None, None),    # a word first
-                    (menu.STIR, lambda: setattr(terminal, "_ASKED", True), None),     # a resize
-                    (menu.STIR, lambda: terminal.Key("point", col=1, row=3), None)):  # the pointer
-                self.assertEqual(self.key(timeout=menu.STIR, ticks=True)[0], act)
+                patch.object(terminal, "taken", return_value=True), \
+                patch.object(terminal, "whole_in", return_value=menu.TICK), \
+                patch.object(terminal, "_ASKED", False), patch.object(terminal, "_STALE", False):
+            for moving in (None, moves):    # still, and one moving: read in `moving`, as on `p`
+                for spent, end, act in (    # a wait run out, a word, a resize, the pointer
+                        (menu.STIR, lambda: None, "tick"), (0.5, lambda: None, None),
+                        (menu.STIR, lambda: vars(terminal).update(_ASKED=True, _STALE=True), None),
+                        (menu.STIR, lambda: terminal.Key("point", col=1, row=3), None)):
+                    terminal._STALE = False                       # drawn: `frame` is the test's
+                    self.assertEqual(self.key(timeout=menu.STIR, ticks=True, clock=moving)[0], act)
             self.assertIsNone(self.key(timeout=menu.STIR)[0])    # not asked: drawn again, as ever
 
 
 class Past(unittest.TestCase):
-    """`p` read with the keys, `matrix_key` a script of steps, each returning the act read; the
-    seats each read showed and how it waited in `waits`."""
+    """`p` read with the keys, `matrix_key` a script of steps returning the acts read."""
 
     def setUp(self):
         self.now, self.frame, self.listed, self.waits = OPENED, None, [], []
@@ -101,6 +102,7 @@ class Past(unittest.TestCase):
                 (orch, "listing", Mock(side_effect=self.listing)), (menu, "time", clock),
                 (menu, "matrix_key", self.matrix_key), (menu, "remove_seat", Mock()),
                 (menu, "past_said", Mock(return_value=("", ""))),
+                (menu, "past_body", Mock(wraps=menu.past_body)),
                 (menu, "seat_progress", lambda *_a, **_kw: (0, 0)),
                 (orch, "listed", lambda *_a, **_kw: {}),
                 (orch, "checkout_of", lambda repo, **_kw: Path(repo))):
@@ -140,6 +142,7 @@ class Past(unittest.TestCase):
         self.assertEqual(drawn, [["alpha", "beta"], ["beta", "gamma"]])
         self.assertEqual([call.args[0]["name"] for call in menu.past_said.call_args_list],
                          ["alpha", "beta", "beta", "gamma"])       # a seat read changed, again
+        self.assertEqual(list(menu.past_body.call_args.args[3]), ["beta", "gamma"])  # alpha gone
         self.assertEqual({wait[1:] for wait in self.waits}, {(None, self.ours)})  # the word alone
         orch.listing.assert_not_called()
 

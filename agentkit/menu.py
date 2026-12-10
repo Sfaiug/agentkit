@@ -4628,9 +4628,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
         key = moving(clock, timeout=timeout or TICK, going=going)
     else:
         key = moving(clock, wake=wake, timeout=timeout or TICK, going=going)
-    if key is None:           # a tick once the wait ran out, no resize or word ending it first
+    if key is None:           # a tick: the wait ran out, no word nor draw asked ending it first,
         tick = (ticks and timeout is not None and time.monotonic() - waited >= timeout
-                and not terminal.asked_again())
+                and terminal.as_drawn() and not terminal.asked_again())  # a resize `moving` took
         return "tick" if tick else None, here, None, top
     act, column = key.char if key.name == "char" else key.name, None
     if act in ("click", "point"):
@@ -5488,7 +5488,7 @@ def config_subscriptions(cfg, keyboard, number=None):
 
 
 def _subscriptions(cfg, keyboard, whose, hub=None):
-    """config_subscriptions' page over `cfg`, read until Esc, drawn again on `hub`'s word."""
+    """config_subscriptions' page over `cfg`, read until Esc."""
     hub = hub or _HubWake()           # none handed: one never subscribed, no word wakes it
     here = ("sub", next((number for number, sub in enumerate(usage_rows(cfg), 1)
                          if subscription(sub) == whose), 1))
@@ -7739,9 +7739,9 @@ def _past(cfg, found, dry_run, keyboard, hub):
             continue
         keys = terminal.keys("x remove", "esc back", enter="reopen")
         here = here if here in names else names[0]
-        for _, session in past:       # each row's lines made again once its seat is read changed
-            if of.get(session["name"]) != session:
-                of[session["name"]], said[session["name"]] = session, past_said(session)
+        was, of = of, {session["name"]: session for _, session in past}
+        said = {name: said[name] if was.get(name) == seat else past_said(seat)  # made again once
+                for name, seat in of.items()}       # its seat reads changed; a seat gone, gone
 
         def laid():
             """The rows at the terminal's size now, `here` lit on its page."""
