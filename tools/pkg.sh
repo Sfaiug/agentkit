@@ -1,6 +1,6 @@
 #!/bin/bash
-# Read-only Linux package-manager queries (apt/dnf/pacman/zypper); hides distro CLI and name
-# differences in one sourceable + CLI module, safe under `set -euo pipefail`.
+# Linux package-manager queries, installs, and cron/ssh helpers (apt/dnf/pacman/zypper); hides
+# distro CLI and name differences in one sourceable + CLI module, safe under `set -euo pipefail`.
 
 pkg_manager() (
   set +h
@@ -67,6 +67,60 @@ pkg_missing() (
   done
 )
 
+_pkg_sudo() {
+  _pkg_sudo_cmd=()
+  if [ "${AK_PKG_SUDO+set}" = set ]; then IFS=$' \t\n' read -r -d '' -a _pkg_sudo_cmd <<< "$AK_PKG_SUDO" || true
+  elif [ "$(id -u 2>/dev/null || printf '%s' "${EUID:-1}")" != 0 ]; then _pkg_sudo_cmd=(sudo -E); fi
+}
+
+_pkg_ext_sudo() { [ "${#_pkg_sudo_cmd[@]}" -gt 0 ] && [ "$(type -t "${_pkg_sudo_cmd[0]}" 2>/dev/null || true)" != function ]; }
+_pkg_has() { if _pkg_ext_sudo; then type -P "$1" >/dev/null 2>&1; else command -v "$1" >/dev/null 2>&1; fi; }
+_pkg_valid_name() { local LC_ALL=C re='^[A-Za-z0-9]([A-Za-z0-9.+_-]*[A-Za-z0-9])?$'; [[ "$1" =~ $re ]]; }
+
+pkg_install() (
+  shopt -u nocasematch
+  [ "$#" -gt 0 ] || return 0
+  local mgr logical mapped pkg nl=$'\n' seen=$'\n'; local -a parts pkgs=() _pkg_sudo_cmd=()
+  mgr=$(pkg_manager) || return 1
+  for logical in "$@"; do
+    case "$logical" in ""|*[[:space:]]*) printf 'pkg_install: invalid package name: %s\n' "$logical" >&2; return 1 ;; esac
+    mapped=$(pkg_map "$mgr" "$logical") || return 1
+    IFS=$' \t\n' read -r -d '' -a parts <<< "$mapped" || true
+    [ "${#parts[@]}" -gt 0 ] || return 1
+    for pkg in "${parts[@]}"; do
+      _pkg_valid_name "$pkg" || { printf 'pkg_install: invalid package name: %s\n' "$pkg" >&2; return 1; }
+      case "$seen" in *"$nl$pkg$nl"*) continue ;; esac; seen+="$pkg$nl"; pkgs+=("$pkg")
+    done
+  done
+  _pkg_sudo
+  case "$mgr" in
+    apt)
+      [ "${AK_PKG_NO_UPDATE:-}" = 1 ] || ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get update -y || return $?
+      ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get install -y -- "${pkgs[@]}" ;;
+    dnf) ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} dnf install -y -- "${pkgs[@]}" ;;
+    pacman) ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} pacman -Sy --noconfirm --needed -- "${pkgs[@]}" ;;
+    zypper) ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} zypper --non-interactive install -- "${pkgs[@]}" ;;
+  esac
+)
+
+pkg_start_cron() {
+  local -a _pkg_sudo_cmd=(); local svc; _pkg_sudo
+  if _pkg_has systemctl; then for svc in cron crond; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl start "$svc"; then return 0; fi; done
+  elif _pkg_has service; then for svc in cron crond; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} service "$svc" start; then return 0; fi; done
+  fi; return 1
+}
+
+pkg_reload_ssh() {
+  local -a _pkg_sudo_cmd=() probe=(systemctl); local svc rc=0; _pkg_sudo
+  _pkg_has systemctl || return 1
+  if _pkg_ext_sudo; then probe=(command systemctl); fi
+  for svc in ssh sshd; do
+    if "${probe[@]}" is-active -q "$svc" 2>/dev/null; then ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl reload "$svc" || rc=$?; return "$rc"; fi
+  done
+  for svc in ssh sshd; do if ${_pkg_sudo_cmd[@]+"${_pkg_sudo_cmd[@]}"} systemctl start "$svc"; then return 0; fi; done
+  return 1
+}
+
 # `return` succeeds only when sourced, even if a `bash -c` caller sets `$0` to this path.
 if ! (return 0 2>/dev/null); then
   set -euo pipefail
@@ -75,6 +129,9 @@ if ! (return 0 2>/dev/null); then
     map) shift; pkg_map "$@" ;;
     installed) shift; pkg_installed "$@" ;;
     missing) shift; pkg_missing "$@" ;;
-    *) printf 'usage: %s <detect|map|installed|missing> [args...]\n' "$0" >&2; exit 2 ;;
+    install) shift; pkg_install "$@" ;;
+    start-cron) shift; pkg_start_cron "$@" ;;
+    reload-ssh) shift; pkg_reload_ssh "$@" ;;
+    *) printf 'usage: %s <detect|map|installed|missing|install|start-cron|reload-ssh> [args...]\n' "$0" >&2; exit 2 ;;
   esac
 fi
