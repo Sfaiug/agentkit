@@ -23,6 +23,7 @@ credential.
 """
 
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from itertools import product
 import json
 import os
@@ -31,10 +32,11 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, usage
+from agentkit import config, turns, usage
 
 NOW = 1_800_000_000.0
 WEEK = 604800
@@ -415,6 +417,141 @@ class RefusalsJoin(unittest.TestCase):
         self.assertEqual(usage.collect(self.cfg)["acme"]["exhausted_meters"],
                          [["weekly_all", None]])
         self.assertEqual(self.parked(), (["fable", "nova", "opus", "team-fable"], True))
+
+    def test_dated_reset_books_matching_meter_and_latest_of_several(self):
+        # 2026-12-10 02:00:00 UTC -> week resets 2026-12-12 12:00:00 UTC (12pm UTC).
+        self.now = datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc).timestamp()
+        noon = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc).timestamp()
+        midnight = datetime(2026, 12, 13, 0, 0, tzinfo=timezone.utc).timestamp()
+        half = datetime(2026, 12, 12, 19, 30, tzinfo=timezone.utc).timestamp()
+        cases = (
+            (noon, "You've hit your weekly limit · resets Dec 12, 12pm (UTC)", noon),
+            (noon, "resets Dec. 12, 12:00 PM (UTC)", noon),
+            (noon, "\x1b[1mresets December 12, 12pm (UTC)\x1b[0m", noon),
+            (midnight, "resets Dec 13, 12am (UTC)", midnight),
+            (half, "resets Dec 12, 7:30pm (UTC)", half),
+            (noon - 1, "resets Dec 12, 12pm (UTC)", noon - 1),
+            (noon + 1, "resets Dec 12, 12pm (UTC)", noon + 1),
+            (noon - 31, "resets Dec 12, 12pm (UTC)", self.now + usage.DRY_FOR),
+        )
+        for resets_at, words, expected in cases:
+            with self.subTest(resets_at=resets_at, words=words):
+                self.read(week("weekly_all", 60, resets_at=resets_at))
+                got = usage.mark_exhausted(self.cfg, "acme", model="opus", words=words)
+                self.assertEqual(got, expected)
+                self.assertEqual(usage.collect(self.cfg)["acme"]["exhausted_until"], expected)
+        # Fable week at 11:59:59 UTC beside shared week at 12:00:00 UTC -> latest of matching.
+        self.read(week("weekly_scoped", 90, scope="Fable", resets_at=noon - 1),
+                  week("weekly_all", 60, resets_at=noon))
+        got = usage.mark_exhausted(self.cfg, "acme", model="opus",
+                                   words="You've hit your weekly limit · resets Dec 12, 12pm (UTC)")
+        self.assertEqual(got, noon)
+
+    def test_dated_reset_respects_future_until_and_ignores_past_meters(self):
+        self.now = datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc).timestamp()
+        noon = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc).timestamp()
+        words = "You've hit your weekly limit · resets Dec 12, 12pm (UTC)"
+        # Future `until` still to come wins over words.
+        self.read(week("weekly_all", 60, resets_at=noon))
+        self.assertEqual(
+            usage.mark_exhausted(self.cfg, "acme", until=self.now + 7200, model="opus",
+                                 words=words),
+            self.now + 7200)
+        # Past `until` does not block matching a future meter.
+        self.read(week("weekly_all", 60, resets_at=noon))
+        self.assertEqual(
+            usage.mark_exhausted(self.cfg, "acme", until=self.now - 60, model="opus",
+                                 words=words),
+            noon)
+        # A meter whose `resets_at` is already past is never matched, even if rounding reaches >now.
+        past_now = noon - 0.5
+        planned = usage.with_refusal(
+            self.cfg, "acme", {"resets": 0, "meters": [week("weekly_all", 60, resets_at=noon - 1)]},
+            model="opus", words=words, now=past_now)
+        self.assertEqual(planned["exhausted_until"], past_now + usage.DRY_FOR)
+
+    def test_dated_reset_falls_back_on_bad_zone_and_keeps_try_again_at_unchanged(self):
+        self.now = datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc).timestamp()
+        noon = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc).timestamp()
+        self.assertIsNone(
+            turns.try_again_at("You've hit your weekly limit · resets Dec 12, 12pm (UTC)"))
+        for words in ("resets Dec 12, 12pm (Mars/Olympus)",
+                      "resets Dec 12, 12pm (../etc/passwd)",
+                      "resets Dec 12, 12pm ()",
+                      "resets Dec 12, 12pm",
+                      "resets Foo 12, 12pm (UTC)",
+                      "resets Dec 12, 13pm (UTC)",
+                      "resets Dec 12, 0am (UTC)",
+                      "resets Dec 12, 12:60pm (UTC)"):
+            with self.subTest(words=words):
+                self.read(week("weekly_all", 60, resets_at=noon))
+                self.assertEqual(
+                    usage.mark_exhausted(self.cfg, "acme", model="opus", words=words),
+                    self.now + usage.DRY_FOR)
+        # Unreadable tz database falls back to DRY_FOR.
+        self.read(week("weekly_all", 60, resets_at=noon))
+        with patch.object(turns, "ZoneInfo", side_effect=ZoneInfoNotFoundError("no tzdata")):
+            self.assertEqual(
+                usage.mark_exhausted(self.cfg, "acme", model="opus",
+                                     words="resets Dec 12, 12pm (UTC)"),
+                self.now + usage.DRY_FOR)
+
+    def test_dated_reset_year_boundary_dst_fallback_and_with_refusal(self):
+        # Year boundary: Dec 30 -> Jan 2 next year, no year in words.
+        self.now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc).timestamp()
+        jan2 = datetime(2027, 1, 2, 18, 0, tzinfo=timezone.utc).timestamp()
+        words = "You've hit your weekly limit · resets Jan 2, 6pm (UTC)"
+        reading = {"resets": 0, "meters": [week("weekly_all", 60, resets_at=jan2)]}
+        planned = usage.with_refusal(self.cfg, "acme", reading, model="opus",
+                                     words=words, now=self.now)
+        self.assertEqual(planned["exhausted_until"], jan2)
+        self.read(*reading["meters"])
+        self.assertEqual(usage.mark_exhausted(self.cfg, "acme", model="opus", words=words), jan2)
+        # DST fall-back repeated hour: meter's own epoch disambiguates fold 0 vs fold 1.
+        try:
+            berlin = ZoneInfo("Europe/Berlin")
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            berlin = None
+        if berlin is not None:
+            self.now = datetime(2026, 10, 24, 12, 0, tzinfo=timezone.utc).timestamp()
+            fold0 = datetime(2026, 10, 25, 2, 0, tzinfo=berlin, fold=0).timestamp()
+            fold1 = datetime(2026, 10, 25, 2, 0, tzinfo=berlin, fold=1).timestamp()
+            self.assertNotEqual(fold0, fold1)
+            dst_words = "You've hit your weekly limit · resets Oct 25, 2am (Europe/Berlin)"
+            for expected in (fold0, fold1):
+                self.read(week("weekly_all", 60, resets_at=expected))
+                self.assertEqual(
+                    usage.mark_exhausted(self.cfg, "acme", model="opus", words=dst_words),
+                    expected)
+            self.read(week("weekly_scoped", 60, scope="Fable", resets_at=fold0),
+                      week("weekly_all", 60, resets_at=fold1))
+            self.assertEqual(
+                usage.mark_exhausted(self.cfg, "acme", model="opus", words=dst_words), fold1)
+
+    def test_dated_reset_books_as_said_and_preserves_scope_and_lifting(self):
+        self.now = datetime(2026, 12, 10, 2, 0, tzinfo=timezone.utc).timestamp()
+        noon = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc).timestamp()
+        # Spent 5h session must not show a weekly refusal whose dated reset outlasts SESSION_SECS.
+        session = {"name": "session", "used": 100, "window_secs": usage.SESSION_SECS,
+                   "resets_at": self.now + 7200}
+        self.read(session, week("weekly_all", 60, resets_at=noon))
+        self.assertEqual(
+            usage.mark_exhausted(
+                self.cfg, "acme", model="opus",
+                words="You've hit your weekly limit · resets Dec 12, 12pm (UTC)"),
+            noon)
+        prov = usage.collect(self.cfg)["acme"]
+        self.assertIsNone(prov["exhausted_by"])
+        self.assertEqual(prov["exhausted_until"], noon)
+        # Scoped refusal with dated reset parks only that scope until that reset.
+        self.read(week("weekly_all", 60, resets_at=noon),
+                  week("weekly_scoped", 90, scope="Fable", resets_at=noon - 1))
+        self.assertEqual(
+            usage.mark_exhausted(
+                self.cfg, "acme", model="opus",
+                words="You've hit your Fable limit · resets Dec 12, 12pm (UTC)"),
+            noon)
+        self.assertEqual(self.parked(), (["fable"], False))
 
 
 if __name__ == "__main__":
