@@ -192,8 +192,9 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   elif ! PATH="$INSTALL_PATH" program sudo && [ ! -e "$AK" ]; then
     # su's login takes root's PATH: plain su keeps this account's, which lacks usermod's /usr/sbin.
     # -l, not -: under POSIXLY_CORRECT su's options end at a lone -, making -c a user's name.
+    add_sudo=$(shell_quote usermod -aG sudo "$(id -un 2>/dev/null || true)")
     printf '%s\n' "install.sh: ak needs sudo to install packages; get it with root's password:" \
-      "  su -l -c 'apt-get update && apt-get install -y sudo && usermod -aG sudo $(id -un)'" \
+      "  su -l -c $(shell_quote "apt-get update && apt-get install -y sudo && $add_sudo")" \
       "then log out and in again, and run this again:" "  $INSTALL_RERUN" >&2
     exit 1
   elif [ "$TTY" = 1 ] && [ ! -e "$AK" ] &&
