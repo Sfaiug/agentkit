@@ -2,14 +2,18 @@
 # Makes a machine ready for ak and prints the address the home reaches it by, from the line
 # `+ add a machine` shows on `c` (agentkit/machines.py's join_line):
 #   curl -fsSL <this file's raw URL> | sudo bash -s -- '<the home's public ssh key>' [tailscale]
-# Debian and Ubuntu in join, as root; a Mac in mac, as its user.  Run again, it changes nothing
-# that is already right.  The work is a function that the last line calls in braces, so a
-# download cut short anywhere runs nothing.
+# Linux (apt-get, dnf, pacman, zypper) in join, as root; a Mac in mac, as its user.  Run again,
+# it changes nothing that is already right.  The work is a function that the last line calls in
+# braces, so a download cut short anywhere runs nothing.
 
 join() {
   set -e
-  if ! grep -qsxE 'ID="?(debian|ubuntu)"?' /etc/os-release; then
-    echo "This sets up Debian and Ubuntu machines only: nothing here changed." >&2
+  local mgr= m
+  for m in apt-get dnf pacman zypper; do
+    if type -P "$m" >/dev/null; then mgr=$m; break; fi
+  done
+  if [ -z "$mgr" ]; then
+    echo "This sets up Debian, Ubuntu, Fedora, Arch and openSUSE machines only: nothing here changed." >&2
     return 2
   fi
   id ak >/dev/null 2>&1 || useradd -m -s /bin/bash ak
@@ -22,13 +26,30 @@ join() {
   chmod go-w ~ak ~ak/.ssh "$keys"    # sshd refuses a key that others could have written
   chown -R ak: ~ak
   # sshd where the system came without it; docker's client has been a package of its own since
-  # Debian 13, and Docker's daemon is what makes group docker.
+  # Debian 13, and non-apt distros request only missing packages so preinstalled Docker stays put.
   if ! type -P dockerd docker git jq sshd >/dev/null; then
-    apt-get update -q
-    DEBIAN_FRONTEND=noninteractive apt-get install -qy docker.io \
-      $(apt-cache show docker-cli >/dev/null 2>&1 && echo docker-cli) git jq \
-      $(type -P sshd >/dev/null || echo openssh-server)
+    if [ "$mgr" = apt-get ]; then
+      apt-get update -q
+      DEBIAN_FRONTEND=noninteractive apt-get install -qy docker.io \
+        $(apt-cache show docker-cli >/dev/null 2>&1 && echo docker-cli) git jq \
+        $(type -P sshd >/dev/null || echo openssh-server)
+    else
+      local pkgs=() docker_pkg=docker ssh_pkg=openssh
+      [ "$mgr" != dnf ] || { docker_pkg=moby-engine; ssh_pkg=openssh-server; }
+      type -P dockerd docker >/dev/null || pkgs+=("$docker_pkg")
+      type -P git >/dev/null || pkgs+=(git)
+      type -P jq >/dev/null || pkgs+=(jq)
+      type -P sshd >/dev/null || pkgs+=("$ssh_pkg")
+      if [ "${#pkgs[@]}" -gt 0 ]; then
+        case $mgr in
+          dnf) dnf install -qy "${pkgs[@]}" ;;
+          pacman) pacman -Syu --noconfirm --needed "${pkgs[@]}" ;;
+          zypper) zypper --non-interactive install -y "${pkgs[@]}" ;;
+        esac
+      fi
+    fi
   fi
+  grep -qs '^docker:' /etc/group || getent group docker >/dev/null 2>&1 || groupadd docker
   usermod -aG docker ak
   # sshd keeps a suite piece's connection, and its penalties off, as 40 connections that never
   # logged in made each ssh from the home exit 255 at once (tried on 2 Nov 2026, the day 247
@@ -36,14 +57,29 @@ join() {
   # (OpenSSH 9.8 brought PerSourcePenalties) is left out: it would keep sshd from starting.
   # sshd -t refuses all without its runtime directory, which ssh.service makes only as it starts.
   mkdir -pm 755 /run/sshd
+  if [ "$mgr" != apt-get ]; then
+    systemctl is-active -q docker || systemctl start docker
+    if ! compgen -G '/etc/ssh/ssh_host_*_key' >/dev/null && type -P ssh-keygen >/dev/null; then
+      ssh-keygen -A
+    fi
+  fi
   local setting known=
   for setting in 'MaxStartups 500:30:1000' 'PerSourcePenalties no'; do
     ! sshd -t -o "$setting" 2>/dev/null || known+=$setting$'\n'
   done
+  mkdir -p /etc/ssh/sshd_config.d
   printf %s "$known" >/etc/ssh/sshd_config.d/ak.conf
   sshd -t
   # One not running starts now: Ubuntu's socket would start it only at the first connection.
-  if systemctl is-active -q ssh; then systemctl reload ssh; else systemctl start ssh; fi
+  if [ "$mgr" = apt-get ]; then
+    if systemctl is-active -q ssh; then systemctl reload ssh; else systemctl start ssh; fi
+  elif systemctl is-active -q ssh; then
+    systemctl reload ssh
+  elif systemctl is-active -q sshd; then
+    systemctl reload sshd
+  else
+    systemctl start sshd
+  fi
   if [ "$2" = tailscale ] && ! tailscale status >/dev/null 2>&1; then
     type -P tailscale >/dev/null ||
       curl -fsSL https://tailscale.com/install.sh | DEBIAN_FRONTEND=noninteractive sh

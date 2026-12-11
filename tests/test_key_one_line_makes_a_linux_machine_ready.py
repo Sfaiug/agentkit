@@ -255,11 +255,12 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
                           or one == ["tailscale", "up"]], [])
 
     def test_another_system_changes_nothing_says_which_it_sets_up_and_exits_2(self):
-        root = self.machine(system="ID=kali\nID_LIKE=debian\n")    # apt-get and all
+        root = self.machine(system="ID=alpine\n")
+        (root / "bin/apt-get").unlink()
         before = self.state(root)
         ran, log = self.run_on(root, JOIN, KEY, "tailscale")
         self.assertEqual(ran.returncode, 2, ran.stdout + ran.stderr)
-        self.assertIn("Debian and Ubuntu", ran.stderr)
+        self.assertIn("Debian, Ubuntu, Fedora, Arch and openSUSE", ran.stderr)
         self.assertEqual((log, self.state(root)), ([], before))
 
     def test_a_download_cut_short_anywhere_runs_nothing(self):
