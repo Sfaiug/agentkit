@@ -105,6 +105,12 @@ def _kept():
 # The ask's exit for a home where each of these is a link, which rsync would put here in place
 # of the folder: the runs' folder, which a pass writes into, and ~/code.
 LINKED = {3: config.RUNS, 4: config.CODE}
+# How many folders below ~/code or ak's `wt` or `work` a folder crosses at most.  rsync 3.5.0's
+# sender opens no folder 1024 or more below a transfer's root, whatever its names' length
+# (measured: 1000 crosses, 1024 does not), and exits 23; the deepest of a home in use lay 14
+# below them (10 Dec 2026).  An rsync opening deeper changes nothing; one opening shallower fails
+# the pass as before, and this goes down.
+DEEP = 512
 # The ask of the home, each name NUL-ended: the names of its runs, each folder in its runs'
 # folder, as `record.run_dirs` lists them; a runs' folder the home lacks holds none.  Then an
 # empty name, and the path of each folder under ~/code and ak's checkouts' folders the home's
@@ -114,6 +120,7 @@ LINKED = {3: config.RUNS, 4: config.CODE}
 # none crosses from ak's folder, and under ~/code what the home cannot read in one fails the pass.
 # Under `wt` and `work`, it also enters no box's scratch: rsync leaves it out of ak's folder, and
 # a live box makes folders of mode 000 inside it during a pass; under ~/code it still does.
+# It lists, and enters not, each folder more than DEEP below the top it walks from.
 # By whatever python3 the home's ssh finds, which may be older than ak's: so it imports nothing of
 # ak's, comes on its input and is given the folders, LINKED's first.
 ASK = f"""import os, sys
@@ -129,11 +136,11 @@ for run in found:
     if run.is_dir():
         sys.stdout.buffer.write(run.name + b"\\0")
 sys.stdout.buffer.write(b"\\0")
-folders = [(os.fsencode(top), skip_box)
+folders = [(os.fsencode(top), skip_box, 0)
            for top, skip_box in ((code, False), (wt, True), (work, True))
            if not os.path.islink(top)]
 while folders:
-    folder, skip_box = folders.pop()
+    folder, skip_box, depth = folders.pop()
     try:
         found = list(os.scandir(folder))
     except FileNotFoundError:
@@ -143,8 +150,8 @@ while folders:
             if entry.name == b".git" or (
                     skip_box and entry.name.startswith({os.fsencode(box.SCRATCH)!r})):
                 continue
-            if os.access(entry.path, os.R_OK | os.X_OK):
-                folders.append((entry.path, skip_box))
+            if depth < {DEEP} and os.access(entry.path, os.R_OK | os.X_OK):
+                folders.append((entry.path, skip_box, depth + 1))
             else:
                 sys.stdout.buffer.write(entry.path + b"\\0")
         elif entry.is_file(follow_symlinks=False) and not os.access(entry.path, os.R_OK):
@@ -369,8 +376,8 @@ def _copy(alias, home, copied):
     # ignores too.  Perishable (-p), the rules leaving out a `.git` folder and scratch still let
     # rsync's delete take a checkout or run the home removed, whatever it holds here.  A run is
     # named literally, as any file is: rsync replaces a link here at a run's folder, or deletes
-    # it, and never goes past it.  Nor does what the home cannot read in ~/code and its checkouts
-    # cross (`_left_out`).
+    # it, and never goes past it.  Nor does what the home cannot read in ~/code and its checkouts,
+    # nor what lies past DEEP there, cross (`_left_out`).
     # rsync tries each rule on each file, on each machine, and the runs' names are thousands, more
     # than one command may be given: they come on its input, in a transfer of the runs' folder
     # alone, which takes all inside a run before a name is tried on it; the rest crosses after.
