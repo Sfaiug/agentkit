@@ -1,5 +1,5 @@
 """Real-PTY and unit tests for tools/pty_lead.py."""
-import importlib.util, os, pty, select, signal, socket, subprocess, sys, tempfile, time, unittest
+import fcntl, importlib.util, os, pty, select, signal, socket, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest.mock import DEFAULT, MagicMock, patch
 
@@ -11,6 +11,9 @@ def _kill(pid):
     if abs(pid) <= 1 or abs(pid) == os.getpgrp(): return
     try: os.kill(pid, signal.SIGKILL)
     except ProcessLookupError: pass
+def gone(pid):    # whether `pid` ended: no process, or a zombie nobody reaped yet
+    try: return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except OSError: return True
 
 def run_lead(argv, env=None, popen_env=None, cwd=None):
     payload = pty_lead.encode_env({"PATH": os.environ.get("PATH", "/usr/bin:/bin")} if env is None else env)
@@ -100,8 +103,21 @@ class PtyLeadTests(unittest.TestCase):
              patch.object(pty_lead.fcntl, "ioctl"), patch.object(pty_lead.signal, "signal"), \
              patch.object(pty_lead, "decode_env", wraps=pty_lead.decode_env) as spy_decode:
             with self.assertRaises(SystemExit) as cm: pty_lead.lead(10, 11, ["acme-cmd"])
-        self.assertEqual((cm.exception.code, next(waited, None), writes), (0, None, [(10, b"777\n"), (10, b"23 42\n")]))
+        self.assertEqual((cm.exception.code, next(waited, None), writes), (0, None, [(10, b"777\n"), (21, b"G"), (10, b"23 42\n")]))
         self.assertEqual(tc_ops, [("set", 0, 777), ("get", 0), ("set", 0, os.getpid())])
         spy_decode.assert_called_once_with(b"ACME=exact\0")
+
+    def test_a_lead_killed_before_its_go_never_starts_the_program(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (master, slave), (info_r, info_w), (env_r, env_w), mark = pty.openpty(), os.pipe(), os.pipe(), Path(tmp) / "ran"
+            fcntl.fcntl(info_w, fcntl.F_SETPIPE_SZ, 4096); os.write(info_w, b"x" * 4096); os.close(env_w)    # it holds the leader
+            ignore_hup = lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN)    # inherited: a child the leader's death leaves alive
+            proc = subprocess.Popen([sys.executable, "-I", "-S", str(HELPER), str(info_w), str(env_r), sys.executable, "-c", f"open({str(mark)!r}, 'w')"],
+                                    stdin=slave, stdout=slave, stderr=slave, start_new_session=True, pass_fds=(info_w, env_r), preexec_fn=ignore_hup)
+            [os.close(fd) for fd in (slave, info_w, env_r)]; kids, end = Path(f"/proc/{proc.pid}/task/{proc.pid}/children"), time.monotonic() + 10
+            while not (pids := kids.read_text().split()) and time.monotonic() < end: time.sleep(0.01)
+            proc.kill(); proc.wait(); self.addCleanup(_kill, int(pids[0]))
+            while not gone(int(pids[0])) and time.monotonic() < end: time.sleep(0.01)
+            [os.close(fd) for fd in (master, info_r)]; self.assertEqual((gone(int(pids[0])), mark.exists()), (True, False))
 
 if __name__ == "__main__": unittest.main(verbosity=2)

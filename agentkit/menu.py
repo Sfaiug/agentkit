@@ -141,11 +141,12 @@ from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
 from . import carried, done_check, live_sync, logins, look, machines, money, open_runs, parsed
-from . import popup_swap, record, releases, size_table, standby, takers, warm
+from . import popup_swap, pty_relay, record, releases, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
 STOP_ASK = "Stop {} and everything it runs?"   # what `x` asks under a seat that is not done
+_CANCELLED = object()    # what _adapter_verbs(cancellable=True) says of a run a bare Esc stopped
 PAGE_KEYS = "j more   k previous"   # added to the key line when the list runs to more pages
 BORN = " new"            # the name of the row `n` makes: none of a seat's, which holds no space
 BORN_KEYS = "⏎ start   tab models   esc back"
@@ -5162,7 +5163,12 @@ def config_add(cfg, keyboard, through):
                 return name
 
 
-def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None, new=False):
+def _tty_fd(stream):    # its descriptor where it is a terminal: a stand-in's True is 1 but no descriptor
+    with suppress(AttributeError, OSError, ValueError):
+        return fd if type(fd := stream.fileno()) is int and os.isatty(fd) else None
+
+
+def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None, new=False, cancellable=False):
     """Each of `verbs` of `harness`'s adapter (one with its words, `login again`), run as
     install.sh runs them, for `account`'s
     login when one is named and of `provider` when one is (config.provider_env), with the
@@ -5209,11 +5215,15 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                         # an install is the menu's own and ends with it; a browser a sign-in opens is the
                         # owner's, and outlives it (`owner`)
                         env = config.child_env()
-                        code = subprocess.run([str(config.adapter(harness)), *verb.split()],
+                        run = (pty_relay.run_cancellable if cancellable and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1
+                               else lambda argv, env: (subprocess.run(argv, env=env).returncode, False))
+                        code, cancelled = run([str(config.adapter(harness)), *verb.split()],
                                               env={**(owner.unmarked(env) if verb.startswith("login") else env),
                                                    **config.account_env(account),
-                                                   **config.provider_env([provider] if provider else [])}
-                                              ).returncode
+                                                   **config.provider_env([provider] if provider else [])})
+                        if cancelled:
+                            failed = _CANCELLED
+                            break
                         if not code and verb.startswith("login"):
                             # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless
                             # the harness says it has no login for it now -- no answer lets it stand.  Asking
@@ -5263,9 +5273,9 @@ def sign_in(cfg, keyboard, picked):
     said has been read.  One that finished is asked its end at once (_renewed), so the menu
     comes back with its meter grey.  What to say under the screen, or ""."""
     provider, account, label = picked
-    if _adapter_verbs(keyboard, logins.harness(cfg, provider), ("login again",), label, account,
-                      provider):
-        return f"{label}'s sign-in did not finish"
+    if failed := _adapter_verbs(keyboard, logins.harness(cfg, provider), ("login again",), label, account,
+                                provider, cancellable=True):
+        return "" if failed is _CANCELLED else f"{label}'s sign-in did not finish"
     _renewed(cfg, provider, account or config.DEFAULT_ACCOUNT, label)
     return ""
 

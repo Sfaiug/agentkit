@@ -35,14 +35,16 @@ def lead(info_w, env_r, argv):
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
     r, w = os.pipe(); pid = os.fork()
     if pid == 0:
-        os.close(w); os.close(info_w); os.setpgid(0, 0); _retried(os.read, r, 1); os.close(r)
+        os.close(w); os.close(info_w); os.setpgid(0, 0)
+        if _retried(os.read, r, 1) != b"G": os._exit(1)  # a leader killed before its go: EOF, no exec
+        os.close(r)
         for sig in (signal.SIGPIPE, signal.SIGXFSZ): signal.signal(sig, signal.SIG_DFL)
         try: os.execvpe(argv[0], argv, child_env)
         except OSError as exc: _safe(os.write, 2, os.fsencode(f"{argv[0]}: {exc.strerror}\n")); os._exit(127)
     os.close(r); signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGTTOU): signal.signal(sig, signal.SIG_IGN)
     _safe(os.setpgid, pid, pid); _safe(os.tcsetpgrp, 0, pid)
-    _safe(os.write, info_w, f"{pid}\n".encode()); os.close(w)
+    _safe(os.write, info_w, f"{pid}\n".encode()); _safe(os.write, w, b"G"); os.close(w)
     status = _retried(os.waitpid, pid, 0)[1]
     # Capture fg before reclaiming foreground so leader exit does not SIGHUP the child group.
     fg = _safe(os.tcgetpgrp, 0) or 0; _safe(os.tcsetpgrp, 0, os.getpid())
