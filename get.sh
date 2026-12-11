@@ -3,6 +3,7 @@
 # A partial download must not execute even a partial function name.
 {
 die() { printf '%s\n' "$1" >&2; exit 1; }
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 
 ensure_git() {
     case $(uname -s) in
@@ -39,7 +40,10 @@ clone_one() {
         else return 1
         fi
     fi
-    git clone -o origin --branch "$branch" -- "$1" "$2"
+    absent "$2" || die "Already exists: $2"
+    git clone -o origin --branch "$branch" -- "$1" "$2" && return 0
+    absent "$2" || die "Clone failed. Inspect $2 before retrying."
+    return 1
 }
 
 main() {
@@ -50,17 +54,14 @@ main() {
     while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir=${dir%/}; done
     case $dir in ''|/|.|..|*/.|*/..|*'
 '*) die 'Invalid install directory.' ;; esac
-    if [ -z "${AK_REPO_URL+set}" ]; then
-        url=https://agorsy.com/agentkit.git
-        fallback=${AK_FALLBACK_REPO_URL-https://github.com/Sfaiug/agentkit}
-    else
-        url=$AK_REPO_URL
-        fallback=${AK_FALLBACK_REPO_URL-}
-    fi
+    url=${AK_REPO_URL-https://agorsy.com/agentkit.git}
+    fallback=
+    if [ -z "${AK_REPO_URL+set}" ]; then fallback=https://github.com/Sfaiug/agentkit; fi
+    fallback=${AK_FALLBACK_REPO_URL-$fallback}
 
     fresh=false
     if [ ! -e "$dir/.git" ]; then
-        [ ! -e "$dir" ] && [ ! -L "$dir" ] || die "Already exists: $dir"
+        absent "$dir" || die "Already exists: $dir"
         [ -n "$url$fallback" ] || die 'No repository URL supplied.'
         fresh=true
     fi
@@ -70,8 +71,7 @@ main() {
         git check-ref-format "refs/heads/$AK_REF" || die 'Invalid branch name.'
     fi
     if "$fresh" && ! { [ -n "$url" ] && clone_one "$url" "$dir"; }; then
-        [ -n "$fallback" ] && [ ! -e "$dir" ] && [ ! -L "$dir" ] &&
-            clone_one "$fallback" "$dir" || die 'Could not clone the repository.'
+        [ -n "$fallback" ] && absent "$dir" && clone_one "$fallback" "$dir" || die 'Could not clone the repository.'
     fi
     inst=$dir/install.sh
     case $inst in /*) ;; *) inst=./$inst ;; esac

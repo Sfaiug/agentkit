@@ -16,14 +16,12 @@ def script(path, body):
 
 class Bootstrap(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.dir = self.home / "agentkit"
         self.repo = self.home / "remote.git"
-        self.env = dict(HOME=tmp.name, PATH=os.environ["PATH"], AK_TTY="", AK_REPO_URL=str(self.repo),
+        self.env = dict(HOME=str(self.home), PATH=os.environ["PATH"], AK_TTY="", AK_REPO_URL=str(self.repo),
                         GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 
     def git(self, *args):
@@ -42,8 +40,8 @@ class Bootstrap(unittest.TestCase):
         self.git("clone", "-q", "--bare", src, self.repo)
         self.git("-C", self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
 
-    def pipe(self, *args, source=GET, status=0, **env):
-        result = subprocess.run(["/bin/sh", "-s", "--", *args], input=source, cwd=self.home,
+    def pipe(self, *args, prefix=(), status=0, **env):
+        result = subprocess.run([*prefix, "/bin/sh", "-s", "--", *args], input=GET, cwd=self.home,
                                 env={**self.env, **env}, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, status, result.stderr)
         if status:
@@ -105,13 +103,17 @@ class Bootstrap(unittest.TestCase):
         self.assertTrue(self.dir.is_symlink())
         self.pipe(status=1)
         self.assertEqual((self.home / "calls").read_text(), "clone\n")
+        self.dir.unlink()
+        script(self.bin / "git", 'case $1 in ls-remote) mkdir agentkit; printf "oid\\trefs/heads/main\\n";; '
+               '*) : > agentkit/unexpected;; esac')
+        self.pipe(status=1)
+        self.assertEqual(list(self.dir.iterdir()), [])
 
     def test_linux_git_packages(self):
         script(self.home / "git", '[ "$#" = 2 ] && [ "$1" = check-ref-format ] && [ "$2" = refs/heads/main ]')
         self.env["PATH"] = str(self.bin)
         script(self.bin / "uname", "echo Linux")
-        self.dir.mkdir()
-        (self.dir / ".git").mkdir()
+        (self.dir / ".git").mkdir(parents=True)
         script(self.dir / "install.sh", "echo installed")
         log = self.home / "packages"
         for manager, commands, uid in [
@@ -126,11 +128,9 @@ class Bootstrap(unittest.TestCase):
                 script(self.bin / manager, f'echo "{manager} $*" >> packages\n'
                        '[ "$1" = update ] || /bin/ln -s "$HOME/git" "$HOME/bin/git"')
                 self.assertEqual(self.pipe(AK_REF="main").stdout, "installed\n")
-                expected = []
-                for args in commands:
-                    if uid:
-                        expected.append(f"sudo {manager} {args}")
-                    expected.append(f"{manager} {args}")
+                expected = [f"{manager} {args}" for args in commands]
+                if uid:
+                    expected = [entry for call in expected for entry in ("sudo " + call, call)]
                 self.assertEqual(log.read_text().splitlines(), expected)
                 log.unlink()
                 (self.bin / "git").unlink()
@@ -142,10 +142,10 @@ class Bootstrap(unittest.TestCase):
         script(self.bin / "uname", "echo Darwin")
         script(self.bin / "xcode-select", '[ "$1" = -p ] && : > probed; exit 1')
         self.assertIn("xcode-select --install", self.pipe(status=1).stderr)
-        script(self.bin / "git", ": > ran-git; exit 1")
-        # Map the absolute system binary into the fixture, including any direct invocations.
-        source = GET.replace("/usr/bin/git", str(self.bin / "git"))
-        self.assertIn("xcode-select --install", self.pipe(source=source, status=1).stderr)
+        script(self.home / "git", ": > ran-git; exit 1")
+        box = [shutil.which("bwrap"), "--ro-bind", "/", "/", "--bind", self.home, self.home,
+               "--dev", "/dev", "--ro-bind", self.home / "git", "/usr/bin/git", "--"]
+        self.assertIn("xcode-select --install", self.pipe(prefix=box, PATH=f"{self.bin}:/usr/bin", status=1).stderr)
         self.assertTrue((self.home / "probed").is_file())
         self.assertFalse((self.home / "ran-git").exists())
 
