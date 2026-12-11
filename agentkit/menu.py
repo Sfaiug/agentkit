@@ -4092,25 +4092,40 @@ def _your_runs(cfg, session, selected, held):
             mine = team()
 
 
+def _review_barred(cfg, name):
+    """Whether `name` may not review: barred by its harness manifest (`staffing.barred_reviewer`)
+    or an unreadable/malformed `[instructions].workspace` entry."""
+    with look.one_look():
+        try:
+            if staffing.barred_reviewer(cfg, name):
+                return True
+            block = config.manifest(config.model(cfg, name)["harness"]).get("instructions")
+        except (config.Error, TypeError):
+            return True
+    if block is None:
+        return False
+    if not isinstance(block, dict):
+        return True
+    names = block.get("workspace")
+    return names is not None and (
+        not isinstance(names, list)
+        or any(not isinstance(item, str) or not item for item in names))
+
+
 def config_columns(cfg, selected, name):
     """The cells the keys stop on along `name`'s row of `c`, in CONFIG_ORDER: each role's mark
     of `selected` and, where it is marked, that role's effort beside it; with no marks, the
     three efforts.  A role it continues with shows its effort as a marked one does."""
     # 9 Dec 2026: barred reviewers show dim — and are skipped unless already marked in a legacy record.
     texts = orch.role_texts(selected, name, ROLE_MARKS[0]) if selected else "●●●"
-    barred = False
-    if selected and texts[2] not in "■▒":
-        try:
-            barred = bool(staffing.barred_reviewer(cfg, name))
-        except (config.Error, TypeError):
-            barred = True
+    barred = bool(selected and texts[2] not in "■▒" and _review_barred(cfg, name))
     return tuple(number for number in CONFIG_ORDER
                  if (selected and number < 3 and not (number == 2 and barred))
                  or number >= 3 and texts[number - 3] in "●■▒")
 
 
 def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=None, scope=None,
-                rows=CONFIG_ROWS):
+                rows=CONFIG_ROWS, shows=None):
     """The `c` screen's lines, and where its rows sit on them: {line: (row, cells)}.
 
     Every offered model once, under its harness's name (model_heading), a line each: label,
@@ -4137,7 +4152,8 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     """
     room, marks = terminal.layout_width(), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
-    shows = {name: config_columns(cfg, selected, name) for name in names}
+    if shows is None:
+        shows = {name: config_columns(cfg, selected, name) for name in names}
     cfg = config.at_efforts(cfg, selected)
     models = cfg["models"]
     levels = {name: effort_levels(models[name], cfg) for name in names}
@@ -4906,11 +4922,13 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         lit = here[1] if here and here[0] == "usage" and not terminal.away() else None
         moves = []
         over, meters = config_meters(cfg, lit, subs, moves)
-        models = [*(("model", name) for name in config_models(cfg)),
+        names = config_models(cfg)
+        models = [*(("model", name) for name in names),
                   *(("row", row) for row in under)]
         rows = [cell for _, cells in meters.values() for *_, cell in cells] + models
         here = here if here in rows else models[0]    # the highlight is the row itself
-        columns = config_columns(cfg, selected, here[1]) if here[0] == "model" else ()
+        shows = {name: config_columns(cfg, selected, name) for name in names}
+        columns = shows[here[1]] if here[0] == "model" else ()
         if here[0] == "model" and column not in columns:      # no effort or review here: step left
             mark = column - 3 if column >= 3 else column
             column = (mark if mark in columns else
@@ -4926,7 +4944,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                              "main" if continues else "mark",
                              enter="open" if opens(here) else "start" if born else None)
         body, places = config_body(cfg, None if terminal.away() else here, column,
-                                   as_drawn, providers, moves, scope, under)
+                                   as_drawn, providers, moves, scope, under, shows=shows)
         # agentkit's build, read under the page so every page shows it, and what was said under it
         version_line = f"Version {version or '?'}"
         shown_note = (note.fit(terminal.layout_width() - 2,
@@ -4952,7 +4970,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
         def around(card, keys):   # the matrix laid out at this draw's size, the question under it
             over, meters, body, places, _ = meters_led(config_meters(cfg), *config_body(
                 cfg, None if terminal.away() else here, column, as_drawn, providers, scope=scope,
-                rows=under), card, keys)
+                rows=under, shows=shows), card, keys)
             first, room = matrix_page(body, places, here, top, card, keys, over,
                                       keyed=1 + column % 3 if here[0] == "model" else None)
             shown = [*over, *body[first:first + room]]

@@ -172,16 +172,17 @@ class BarredReviewerOnC(Sandbox):
 
     def test_malformed_manifest_draws_dash_without_crashing(self):
         selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
-        self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": {"workspace": True}}
-        for utf8, glyph in ((True, "—"), (False, "-")):
-            with self.subTest(utf8=utf8), patch.object(terminal, "utf8", return_value=utf8), \
-                    patch.object(terminal, "layout_width", return_value=80):
-                self.assertEqual(menu.config_columns(self.cfg, selected, "beta"), (0, 1))
-                lines, places = menu.config_body(self.cfg, selected=selected)
-                beta_line = next(n for n, (row, _) in places.items() if row == ("model", "beta"))
-                self.assertEqual(terminal.plain(lines[beta_line], True).split()[-1], glyph)
-                self.assertNotIn(2, column_bounds(places, "beta"))
-                self.assertIn(2, column_bounds(places, "alpha"))
+        for bad in ({"workspace": True}, {"workspace": [True]}, {"workspace": [""]}, True):
+            self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": bad}
+            for utf8, glyph in ((True, "—"), (False, "-")):
+                with self.subTest(bad=bad, utf8=utf8), patch.object(terminal, "utf8", return_value=utf8), \
+                        patch.object(terminal, "layout_width", return_value=80):
+                    self.assertEqual(menu.config_columns(self.cfg, selected, "beta"), (0, 1))
+                    lines, places = menu.config_body(self.cfg, selected=selected)
+                    beta_line = next(n for n, (row, _) in places.items() if row == ("model", "beta"))
+                    self.assertEqual(terminal.plain(lines[beta_line], True).split()[-1], glyph)
+                    self.assertNotIn(2, column_bounds(places, "beta"))
+                    self.assertIn(2, column_bounds(places, "alpha"))
         _, screens = run(self._screen(copy.deepcopy(selected), born=True), ESC)
         beta_row = at(screens[0], "Beta Two")[1]
         self.assertEqual(texts(screens[0])[beta_row - 1].split()[-1], "—")
@@ -189,6 +190,29 @@ class BarredReviewerOnC(Sandbox):
                           (_ for _ in ()).throw(config.Error("bad")) if h == "beacon"
                           else self.manifests.get(h, {})):
             self.assertEqual(menu.config_columns(self.cfg, selected, "beta"), (0, 1))
+
+    def test_manifest_update_mid_frame_never_leaves_keyboard_on_unavailable_dash(self):
+        selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
+        self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": {}}
+        seen, hold = [], menu.held_over
+        def flip_mid_frame(*args):
+            if len(seen) == 1:
+                self.manifests["beacon"] = {"name": "Beacon CLI", "instructions": {"workspace": ["AGENTS.md"]}}
+            return hold(*args)
+        def fake_key(_title, lines, places, _rows, here, top, *_a, keyed, **_kw):
+            beta = ("model", "beta")
+            line, cells = next((n, c) for n, (row, c) in places.items() if row == beta)
+            seen.append((terminal.plain(lines[line], True).split()[-1].strip("[]"), keyed,
+                         [c[2] for c in cells]))
+            return (None, beta, 2, top) if len(seen) == 1 else (None, here, None, top) if len(seen) == 2 else ("back", here, None, top)
+        with patch.object(terminal, "layout_width", return_value=80), \
+                patch.object(terminal, "utf8", return_value=True), \
+                patch.object(menu, "held_over", flip_mid_frame), \
+                patch.object(menu, "matrix_key", fake_key):
+            self._screen(copy.deepcopy(selected), born=True)()
+        # Frame 2 keeps the same snapshot as its keyboard columns; frame 3 switches both to `—` + col 1.
+        self.assertEqual(seen[1], ("□", 2, [0, 1, 2]))
+        self.assertEqual(seen[2], ("—", 1, [0, 1]))
 
 
 if __name__ == "__main__":
