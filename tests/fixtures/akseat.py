@@ -14,6 +14,7 @@ it, so a test reads what ak typed from the pane's side however ak sent it.
         assert seat.lines() == []
 """
 
+import fcntl
 import json
 import re
 from pathlib import Path
@@ -52,6 +53,7 @@ class Seat:
                  cwd=None, record=None, alive=True, composer="❯", planned=False, asks=None,
                  program=None, editor=False):
         self.home, self.name, self.composer, self.editor = home, name, composer, editor
+        self.state_file = home.path / f".agentkit/state/seat-{name}.json"
         self.cwd = Path(cwd or home.path / "code" / name)
         self.cwd.mkdir(parents=True, exist_ok=True)
         panes = home.root / "panes"
@@ -101,6 +103,12 @@ class Seat:
                               "set-option", "-t", target, "remain-on-exit", "on")
         assert done.code == 0, done.err
         self._settle()
+
+    def replace_state(self, state):
+        """Replace the live-state record under the lock ak holds while writing the same .tmp."""
+        with self.state_file.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.home.write(self.state_file.with_suffix(".tmp"), state).replace(self.state_file)
 
     def show(self, screen):
         """Put another screen in the pane, as the harness's next frame, and wait for it."""
