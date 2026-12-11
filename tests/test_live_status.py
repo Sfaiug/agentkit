@@ -460,16 +460,16 @@ class LiveStatus(unittest.TestCase):
                             {"repo": self.repo, "cwd": self.repo})
         live, step = self.menu_rounds(dict(self.seat, repo=self.repo),
                                       dict(self.seat, name="tern", repo=self.repo))
-        capturing, release = threading.Event(), threading.Event()
+        started, release, finished = (threading.Event() for _ in range(3))
         self.addCleanup(release.set)
 
         def capture(session):
             if session["name"] == "tern":
                 self.assertIsNot(threading.current_thread(), threading.main_thread(),
                                  "the draw captured tern synchronously")
-                capturing.set()
-                release.wait()
-                capturing.clear()
+                started.set()
+                release.wait(10)       # a draw that joins this look must reach its assertion
+                finished.set()
             return "$ "
 
         self.pane.side_effect = capture
@@ -478,9 +478,11 @@ class LiveStatus(unittest.TestCase):
 
         def wait_key(prompt, timeout=None, wake=None):
             rows.append(menu_row(out))
+            self.assertTrue(started.wait(30), "tern's capture never started")
+            self.assertFalse(finished.is_set(), f"draw {len(rows)} waited for tern's capture")
             if len(rows) == 2:
+                release.set()
                 return ""
-            self.assertTrue(capturing.wait(30))
             self.assertTrue(step())                     # herdr's first look already recorded idle
             self.assertTrue(live.drain())
             self.hook("UserPromptSubmit")
@@ -494,7 +496,6 @@ class LiveStatus(unittest.TestCase):
         first, second = rows
         self.assertIn("○ idle", first)
         self.assertIn("● working", second)
-        self.assertTrue(capturing.is_set(), "the redraw waited for the capture")
 
     def test_the_menu_s_looks_use_the_config_the_c_screen_saved(self):
         # a model added on `c` and a seat started with it: the next background look resolves
