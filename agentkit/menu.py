@@ -4169,9 +4169,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                   motion.toggled(text, width[number], kind,
                                                  at == ("model", name), first)))
                 # a mark is its whole column, an effort its own text: only cells a press acts on
+                last = first - 1 + (width[number] if number < 3 else terminal.cells(text))
                 if cell_acts(cfg, selected, selected, name, number, levels=levels[name]):
-                    cells.append((first, first - 1 + (width[number] if number < 3
-                                                      else terminal.cells(text)), number))
+                    cells.append((first, last, number))
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
                                   efforts[name, number],
@@ -4181,6 +4181,13 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                                 first if leads[name, number] and not note
                                                 else None)))
                 first += width[number]
+            # the model a moved seat runs reads continued with (orch.role_texts): say it runs, two
+            # cells past its last cell as each column sits past the one before
+            if texts and texts[0] == marks[4] and name == selected["orchestrator"]:
+                shown = line.rstrip()
+                said = (shown + " " * (last + 2 - terminal.cells(shown))
+                        + terminal.styled("in use", "dim"))
+                line = said if terminal.cells(said) <= room else line      # else unsaid
             for number, (part, cells) in enumerate([*parts, (line, cells)]):
                 places[len(lines)] = (("model", name), cells)
                 lines.append(terminal.highlight(part.rstrip(), number == 0, band=False)
@@ -7153,12 +7160,13 @@ class Unchanged(str):
 
 def cell_acts(cfg, drawn, selected, model, column, key="space", levels=None):
     """Whether `key` (`space` -- a click too -- or `w`) acts on `model`'s cell `column` on `c`:
-    the orchestrator drawn or in use takes neither on its mark nor `w` on its effort, and a model
-    of one effort already at that effort takes no Space or click on it (config_body,
-    _config_matrix, flip_mark)."""
+    the orchestrator drawn or in use, or the main a tick moved its seat off (`back_to`), takes
+    neither on its mark nor `w` on its effort, and a model of one effort already at that effort
+    takes no Space or click on it (config_body, _config_matrix, flip_mark, continue_mark)."""
     if key == "w" or column < 3:
         return bool(column % 3) or not any(
-            has and has.get("orchestrator") == model for has in (drawn, selected))
+            has and model in (has.get("orchestrator"), has.get("back_to"))
+            for has in (drawn, selected))
     entry = config.at_efforts(cfg, drawn)["models"][model]
     effort_key = list(config.ROLE_EFFORTS.values())[column - 3]
     effort = entry.get(effort_key, entry.get("effort", "?"))
@@ -7205,16 +7213,16 @@ def continue_mark(cfg, session, selected, model, column, providers):
     orch.role_mark numbers them and read where they are saved: a model off in that role goes
     last into its `continue_with` list, one `▒` out of it, and a main builder or reviewer is
     taken off as Space takes it off (orch.role_mark on `providers`), refused where that is, then
-    into the list unless there already; the one main orchestrator is refused, saying nothing, as
-    a seat needs one, so `w` never moves a seat.  Saved as a mark is, on the seat's record as it
-    stands (roles_saved), else [defaults] (defaults_saved).  What to say under the rows, "", or
-    None where refused unsaid."""
+    into the list unless there already; the main orchestrator and the one in use are refused,
+    saying nothing, as a seat needs one (cell_acts), so `w` never moves a seat.  Saved as a mark
+    is, on the seat's record as it stands (roles_saved), else [defaults] (defaults_saved).  What
+    to say under the rows, "", or None where refused unsaid."""
     role = ("orchestrator", "workers", "reviewers")[column]     # the record's, in that order
 
     def change(record, now):
-        mark = orch.role_texts(record, model, ROLE_MARKS[0])[column]
-        if mark == "●":
+        if not cell_acts(now, record, record, model, column, "w"):
             return record, None
+        mark = orch.role_texts(record, model, ROLE_MARKS[0])[column]
         if column == 2 and mark != "▒":
             try:
                 if staffing.barred_reviewer(now, model):
