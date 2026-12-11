@@ -90,18 +90,24 @@ class WindowsInstallPs1(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertIn("client: the server is `ssh acme`; `ak` runs the menu there", ok.stdout)
             self.assertEqual((home / ".agentkit" / "state" / "server").read_bytes(), b"acme\n")
+            self.assertIn('"%~dp0ak.ps1" %*', (home / ".local" / "bin" / "ak.cmd").read_text())
             self.assertEqual(run(str(SCRIPT), "-HomeDir", str(home), "-SkipPath").returncode, 0)
             ak = home / ".local" / "bin" / "ak.ps1"
             self.assertEqual(run(str(ak), "--dry-run").stdout.strip(), "would run ssh -t acme ak --client")
+            self.assertEqual(run(str(ak), "attach", "--dry-run").stdout.strip(), "would run ssh -t acme ak --client")
+            self.assertEqual(run(str(ak), "--help").returncode, 0)
             self.assertEqual(run(str(ak), "bogus").returncode, 2)
-            fbin.mkdir(); ssh = fbin / "ssh.exe"
-            ssh.write_text("#!/bin/sh\ncase \"$*\" in *\"standby --takers\"*) echo acme-b; exit 0;; "
-                           "*\" acme \"*) exit ${FAKE_ACME_RC:-0};; *\" acme-b \"*) exit 7;; esac; exit 9\n")
-            ssh.chmod(ssh.stat().st_mode | stat.S_IEXEC)
-            env = {**os.environ, "PATH": f"{fbin}{os.pathsep}{os.environ.get('PATH', '')}"}
-            self.assertEqual(run(str(ak), env=env).returncode, 0)
-            self.assertEqual((home / ".agentkit" / "tmp" / "takers").read_bytes(), b"acme-b\n")
-            self.assertEqual(run(str(ak), env={**env, "FAKE_ACME_RC": "255"}).returncode, 7)
+            # Windows' loader requires a PE image for ssh.exe; exercise fake ssh.exe on POSIX pwsh.
+            if os.name != "nt":
+                fbin.mkdir(); ssh = fbin / "ssh.exe"
+                ssh.write_text("#!/bin/sh\ncase \"$*\" in *\"standby --takers\"*) echo acme-b; exit 0;; "
+                               "*\" acme \"*) exit ${FAKE_ACME_RC:-0};; "
+                               "*\"-o ConnectTimeout=10 -t acme-b ak --client\"*) exit 7;; esac; exit 9\n")
+                ssh.chmod(ssh.stat().st_mode | stat.S_IEXEC)
+                env = {**os.environ, "PATH": f"{fbin}{os.pathsep}{os.environ.get('PATH', '')}"}
+                self.assertEqual(run(str(ak), env=env).returncode, 0)
+                self.assertEqual((home / ".agentkit" / "tmp" / "takers").read_bytes(), b"acme-b\n")
+                self.assertEqual(run(str(ak), env={**env, "FAKE_ACME_RC": "255"}).returncode, 7)
 
 
 if __name__ == "__main__":
