@@ -1,7 +1,8 @@
 """A waiting seat's restart on another provider's model it continues with keeps the seat for a
 key its terminal holds unread at the restart's last look, its pane frozen; one holding none
-restarts there, told to go on with the turn its usage cut off.  In-process on
-`test_seat_account`'s seat, waiting on every login spent, its terminal a real pty."""
+restarts there, told to go on with the turn its usage cut off.  Its last look lists no seat,
+as a stalled server would outlast the freeze.  In-process on `test_seat_account`'s seat, waiting
+on every login spent, its terminal a real pty."""
 
 import os, select, sys, tty, unittest
 from pathlib import Path
@@ -32,11 +33,13 @@ class RestartElsewhere(unittest.TestCase):
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         tty.setraw(slave)
-        lines = []
+        lines, frozen, listed = [], [False], []
 
         def tmux(*args, **kwargs):
             if args[0] == "display-message" and orch.INPUT_TTY_OPTION in args[-1]:
                 return 0, os.ttyname(slave)
+            if orch.FROZEN_OPTION in args:      # its freeze, else its thaw or respawn
+                frozen[0] = args[:2] == ("set-option", "-p")
             return case.tmux(*args, **kwargs)
 
         def fresh(*_args, line=None, **_kw):
@@ -45,14 +48,18 @@ class RestartElsewhere(unittest.TestCase):
         with patch.object(orch, "tmux_out", side_effect=tmux), \
                 patch.object(orch, "user_manager", return_value=False), \
                 patch.object(orch, "fresh_command", side_effect=fresh), \
-                patch.object(orch, "_switch_plan", return_value=("", None)):
+                patch.object(orch, "_switch_plan", return_value=("", None)), \
+                patch.object(orch, "sessions",
+                             side_effect=lambda: listed.append(frozen[0]) or [case.seat]):
             case.tick()
             self.assertTrue(watch.seat_read(seat_account.NAME).get("usage_wait"), case.logs)
             if key:
                 os.write(master, b"x")
                 self.assertTrue(select.select([slave], [], [], 30)[0])
             watch.usage_waits(case.cfg, watch.load_state(), case.logs.append)
-        return len(case.commands), config.session_records()[seat_account.NAME]["orchestrator"], lines
+        self.assertNotIn(True, listed)
+        model = config.session_records()[seat_account.NAME]["orchestrator"]
+        return len(case.commands), model, lines
 
     def test_a_key_its_terminal_holds_unread_keeps_the_seat(self):
         started, model, _ = self.restart(key=True)

@@ -7144,8 +7144,11 @@ def restart_elsewhere(cfg, name, log, waiting=True):
 
     # on the record and harness the tick read: by the last look (`pane`) the seat's names its main
     paused = _paused(cfg, name, harness, record, opened, moving=True)
+    # a waiting one's last look reads its frozen pane on ak's own server, which holds every seat
+    # waiting for usage (`seat_account` parks no legacy one), listing no server: a stalled one
+    # would outlast the freeze (FROZEN_MOST), refusing the respawn
     still = paused if not waiting else (
-        lambda at: nothing_to_lose(dict(orch.find(name) or {}, pane=at), harness))
+        lambda at: nothing_to_lose({"name": name, "pane": at}, harness))
     for mark, home in continue_marks(record, waiting):
         try:
             other = config.model(cfg, mark)["provider"]
