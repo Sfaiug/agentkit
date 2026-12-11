@@ -202,17 +202,18 @@ class BarredReviewerOnC(Sandbox):
         def fake_key(_title, lines, places, _rows, here, top, *_a, keyed, **_kw):
             beta = ("model", "beta")
             line, cells = next((n, c) for n, (row, c) in places.items() if row == beta)
-            seen.append((terminal.plain(lines[line], True).split()[-1].strip("[]"), keyed,
+            seen.append((terminal.plain(lines[line], True).split()[-2:], keyed,
                          [c[2] for c in cells]))
             return (None, beta, 2, top) if len(seen) == 1 else (None, here, None, top) if len(seen) == 2 else ("back", here, None, top)
         with patch.object(terminal, "layout_width", return_value=80), \
                 patch.object(terminal, "utf8", return_value=True), \
+                patch.object(terminal, "colour_depth", return_value=0), \
                 patch.object(menu, "held_over", flip_mid_frame), \
                 patch.object(menu, "matrix_key", fake_key):
             self._screen(copy.deepcopy(selected), born=True)()
-        # Frame 2 keeps the same snapshot as its keyboard columns; frame 3 switches both to `—` + col 1.
-        self.assertEqual(seen[1], ("□", 2, [0, 1, 2]))
-        self.assertEqual(seen[2], ("—", 1, [0, 1]))
+        # Frame 2 keeps the same snapshot as its keyboard columns; frame 3 switches both to `—` + builds.
+        self.assertEqual(seen[1], (["□", "[□]"], 3, [0, 1, 2]))
+        self.assertEqual(seen[2], (["[□]", "—"], 2, [0, 1]))
 
 
 if __name__ == "__main__":
