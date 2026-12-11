@@ -17,7 +17,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 from test_key_models_orchestrator_columns import shown
 from test_key_models_own_tables import NOVA, home_of
 
@@ -47,7 +47,6 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
         with with_lines(30, 20, lambda n: f"Line {n % 25}") as home:
             wide = shown(home)
             folded = shown(home, 40)
-            home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(orchestrators(wide), [
             f"ORCHESTRATOR{' ' * 13}tasks  went live{' ' * 15}in the end  answers in  left out   work   wait"
@@ -77,7 +76,6 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
                      for n in range(20))
         with home_of(teams) as home:
             wide = shown(home)
-            home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(as_json.code, 0, as_json.err)
         row, = json.loads(as_json.out)["own"]["orchestrator"]
@@ -96,7 +94,6 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
                                            "session": "acme", "plan_line": f"p-{n}"})
                      for n in range(20))
         with home_of(teams) as home:
-            home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(as_json.code, 0, as_json.err)
         row, = json.loads(as_json.out)["own"]["orchestrator"]
@@ -113,7 +110,6 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
                                             "session": "acme", "plan_line": f"p-{n}"})
                      for n in range(20))
         with home_of(teams) as home:
-            home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(as_json.code, 0, as_json.err)
         row, = json.loads(as_json.out)["own"]["orchestrator"]
@@ -133,7 +129,6 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
                      ("retry", "nova", "bolt", 2, 0),
                      ("finish", "sage", "bolt", 3, 1))]
         with home_of(teams) as home:
-            home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(as_json.code, 0, as_json.err)
         rows = {row["model"]: (row["tasks"], row["live"], row["outcomes"], row["outcomes_live"])

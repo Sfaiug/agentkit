@@ -40,7 +40,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, meters
 from fixtures.akbin import Home
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 
 NOW = time.time()
 HOUR, DAY = 3600, 86400
@@ -69,7 +69,6 @@ class WeekMeters(unittest.TestCase):
                                    "bolt": {"harness": "chime", "provider": "brine"}},
                        providers={provider: {"mode": "subscription", "accounts": accounts}
                                   for provider, accounts in LOGINS.items()})
-        self.home.write(".agentkit/state/boards.json", boards())
         week = {"name": "weekly", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}
         self.home.write(".agentkit/state/usage.json", {"fetched_at": NOW, "providers": {
             provider: {"accounts": {account: {"meters": [week]} for account in accounts}}

@@ -16,7 +16,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akboards import ENV, boards, lines
+from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_json_counts_tasks_by_team import history, run
 
@@ -63,7 +63,6 @@ class YourRunsARowIsAModel(unittest.TestCase):
         shown = lines(term.wait(lambda s: "■ Nova 2 max" in s and "Marked together" in s))
         self.assertTrue(shown[2].startswith("Marked together: 65 of 65 tasks went live"),
                         shown[2])
-        home.write(".agentkit/state/boards.json", boards())
         done = home.ak("models", "--json", env=ENV)
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual([{key: row[key] for key in ("harness", "model", "tasks")}

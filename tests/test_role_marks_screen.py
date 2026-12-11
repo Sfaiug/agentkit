@@ -155,7 +155,7 @@ class RoleMarks(Sandbox):
                 for line, key, *_ in moves:                 # and each move finds its cell's line
                     if key[0] in ("mark", "effort"):
                         self.assertEqual(places[line][0], ("model", key[1]))
-                        if menu.same_orchestrator(chosen, chosen, key[1], key[2]):
+                        if chosen and key == ("mark", chosen["orchestrator"], 0):
                             self.assertNotIn(key[2], [cell[2] for cell in places[line][1]])
                         else:
                             self.assertIn(key[2], [cell[2] for cell in places[line][1]])

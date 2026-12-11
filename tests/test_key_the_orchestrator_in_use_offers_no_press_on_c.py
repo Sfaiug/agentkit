@@ -34,6 +34,30 @@ def last_line(shown):
     return ([line for line in (plain(row).rstrip() for row in shown) if line] or [""])[-1]
 
 
+def calm(term, ready):
+    """The screen's cell looks once `ready(shown)` holds at rest with no fade mid-frame."""
+    seen = []
+
+    def settled(_):
+        shown = looks(term.screen(colours=True, blank=True))
+        if not (grounds(shown) <= {BLACK, SELECTION} and ready(shown)):
+            seen.clear()
+            return False
+        seen.append(shown)
+        return len(seen) >= 2 and seen[-1] == seen[-2]
+    term.wait(settled)
+    return seen[-1]
+
+
+def row_of(shown, text):
+    """(column, row), from 1, where `text` starts in `shown`."""
+    for row, line in enumerate(shown, 1):
+        at = plain(line).find(text)
+        if at != -1:
+            return at + 1, row
+    raise AssertionError(f"{text!r} not in screen:\n" + "\n".join(plain(line) for line in shown))
+
+
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
     def setUp(self):
@@ -55,32 +79,12 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         term.wait("Your runs")
         return term
 
-    def calm(self, term, ready):
-        """The screen's cell looks once `ready(shown)` holds at rest with no fade mid-frame."""
-        seen = []
-
-        def settled(_):
-            shown = looks(term.screen(colours=True, blank=True))
-            if not (grounds(shown) <= {BLACK, SELECTION} and ready(shown)):
-                seen.clear()
-                return False
-            seen.append(shown)
-            return len(seen) >= 2 and seen[-1] == seen[-2]
-        term.wait(settled)
-        return seen[-1]
-
-    def row_of(self, shown, text):
-        """(column, row), from 1, where `text` starts in `shown`."""
-        for row, line in enumerate(shown, 1):
-            at = plain(line).find(text)
-            if at != -1:
-                return at + 1, row
-        self.fail(f"{text!r} not in screen:\n" + "\n".join(plain(line) for line in shown))
+    calm, row_of = staticmethod(calm), staticmethod(row_of)
 
     def check_c(self, term, tail, saved):
         no_press = f"  ↑↓←→ move   {tail}"
         mark_keys = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {tail}"
-        step_keys = f"  ↑↓←→ move   ␣ step   w ▒ continue with   {tail}"
+        orch_step_keys = f"  ↑↓←→ move   ␣ step   {tail}"
         before = [path.read_bytes() for path in saved]
 
         # Opens on Fable 5.1's orchestrator mark (●, in use): key line offers neither Space nor `w`.
@@ -96,11 +100,11 @@ class TheOrchestratorInUseOffersNoPressOnC(unittest.TestCase):
         self.assertNotIn("␣", plain(first[keys_row - 1]))
         self.assertNotIn("w ", plain(first[keys_row - 1]))
 
-        # Keys still stop on it and move on: Right onto its effort keeps Space (`step`) and `w`.
+        # Keys still stop on it and move on: Right onto its effort keeps Space (`step`), no `w`.
         term.keys("Right")
         on_effort = self.calm(term, lambda s: starts(s, "› Fable 5.1")
-                              and last_line(s) == step_keys)
-        self.assertEqual(last_line(on_effort), step_keys)
+                              and last_line(s) == orch_step_keys)
+        self.assertEqual(last_line(on_effort), orch_step_keys)
 
         # Down onto another model's orchestrator mark (6 Astra's ○): key line offers Space and `w`.
         term.keys("Left", "Down")

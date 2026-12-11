@@ -20,7 +20,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, taskfile
 from fixtures.akbin import Home
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 from fixtures.akseat import Seat
 from fixtures.gitrig import Rig
 
@@ -66,7 +66,6 @@ class ARunRecordsEachRolesModel(unittest.TestCase):
             done = home.ak("run", str(task), env=FROM_THE_SEAT, timeout=300)
             run_id = taskfile.only_run(home).name
             row, reviews = read_row(home, run_id)
-            home.write(".agentkit/state/boards.json", boards())
             counted = home.ak("models", "--json", env=ENV)
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertEqual(reviews, 0)

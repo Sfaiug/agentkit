@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
-from fixtures.akboards import lines
+from fixtures.akscreen import lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, rested

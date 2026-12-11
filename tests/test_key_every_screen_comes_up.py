@@ -7,8 +7,7 @@ only at rest: the resize whichever of the program's threads the system hands its
 The owner (10 Nov 2026): "make it animation consistent. [...] We want ak to feel like one app."
 
 Black-box: `AK_BIN`'s menu in a person's terminal (tests/fixtures/akterm.py) in every colour,
-over tests/fixtures/akboards.py's boards and the OpenCode of
-tests/test_key_lists_name_what_enter_does.py; its clock injected as in
+over the OpenCode of tests/test_key_lists_name_what_enter_does.py; its clock injected as in
 tests/test_key_c_pages_come_up.py, each update's colours read from tmux's `pipe-pane`.  Fails
 against `/bin/false`.
 """
@@ -28,7 +27,11 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
 from test_key_lists_name_what_enter_does import OPENCODE
-from fixtures.akboards import ENV, MODELS, boards_by_maker as boards
+from fixtures.akscreen import ENV
+
+MODELS = {"mid": {"harness": "claude", "model": "acme-mid-5", "effort": "high"},
+          "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high"},
+          "flash": {"harness": "codex", "model": "crux-flash-1", "effort": "high"}}
 
 HALF = 0.075    # seconds: half the 0.15 a screen takes to come up (motion.FADE)
 HOLD, RELEASE = "\x1b[?2026h", "\x1b[?2026l"    # a synchronized update's start and end
@@ -80,7 +83,6 @@ class Screens(unittest.TestCase):
                                         "crux-flash-1\tCrux Flash 1\thigh\n")
         fakes["opencode"].script.write_text(fakes["opencode"].script.read_text().replace(
             "#!/bin/sh\n", "#!/bin/sh\n" + OPENCODE, 1))
-        self.home.write(".agentkit/state/boards.json", boards())
         akconfig.write(self.home, {name: MODELS[name] for name in ("mid", "bolt", "flash")},
                        orchestrator="mid", workers=["flash"])
         self.clock, self.raw = self.home.root / "clock", self.home.root / "raw"

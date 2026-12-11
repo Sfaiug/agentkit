@@ -14,7 +14,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
-from fixtures.akboards import ENV
+from fixtures.akscreen import ENV
 
 # On 100 cells the three tables fit as columns
 OWN = ["Your team now has no task yet", "",
@@ -62,8 +62,7 @@ class ModelsCommand(unittest.TestCase):
         # (tests/test_key_models_json_own_rows.py), what the plans' week meters rose (tests/
         # test_key_models_json_week_meters.py) and each plan's monthly price (tests/
         # test_key_models_json_money.py) have their own keys.
-        self.assertEqual(sorted(found.keys() - {"usage", "task_usage", "runs", "own",
-                                                "week_meters", "money"}), ["live"])
+        self.assertEqual(sorted(found.keys() - {"runs", "own", "week_meters", "money"}), ["live"])
         self.assertEqual(found["live"], {name: dict.fromkeys(("orchestrate", "execute", "review"))
                                          for name in ("mid", "bolt")})
 

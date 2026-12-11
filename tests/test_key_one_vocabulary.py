@@ -3,11 +3,10 @@ ask of 10 Nov 2026 that ak feel like one app (docs/cli-design.md, Words and Keys
 that is on is in the accent and one that is off dim, the orchestrator's build mark too, off while
 it builds everything as no model is marked to.
 
-Black-box: the program `AK_BIN` names in a terminal of 24-bit colour (tests/fixtures/akterm.py),
-over the boards of tests/fixtures/akboards.py; each cell judged by how
-it looks (tests/fixtures/aklooks.py), against the accent and the dim as `c` draws them, so what
-holds is that every screen draws them alike, whatever the theme's colours.  Fails against
-/bin/false.
+Black-box: the program `AK_BIN` names in a terminal of 24-bit colour (tests/fixtures/akterm.py);
+each cell judged by how it looks (tests/fixtures/aklooks.py), against the accent and the dim as
+`c` draws them, so what holds is that every screen draws them alike, whatever the theme's colours.
+Fails against /bin/false.
 """
 
 import sys
@@ -17,9 +16,13 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akboards import ENV, MODELS, boards_by_maker as boards
 from fixtures.aklooks import look, plain, settled
+from fixtures.akscreen import ENV
 from fixtures.akterm import SERVER, Terminal
+
+MODELS = {"mid": {"harness": "claude", "model": "acme-mid-5", "effort": "high"},
+          "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high"},
+          "flash": {"harness": "codex", "model": "crux-flash-1", "effort": "high"}}
 
 COLOUR = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
           "COLORTERM": "truecolor"}
@@ -35,7 +38,6 @@ class OneVocabulary(unittest.TestCase):
         fakes["claude"].answer("models", "acme-mid-5\tAcme Mid 5\tlow medium high xhigh max\n")
         fakes["codex"].answer("models", "bolt-3\tBolt 3\tlow medium high\ncrux-2\tCrux 2\tlow\n"
                                         "crux-flash-1\tCrux Flash 1\thigh\n")
-        home.write(".agentkit/state/boards.json", boards())
 
     def walk(self, *steps):
         """The menu in colour, [defaults] running Acme Mid 5 and Crux Flash 1, opened on `c`, the

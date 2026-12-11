@@ -1,14 +1,13 @@
 """`[models.*]` (`c` -> Models) is the single model on/off switch: leftover `companies` and
 `models_off` keys (list or non-list) are ignored on load, `ak models --json` includes every
 configured model in `live`, configured models run, pair and open seats (`ak orch fix-api --model <name>
---dry-run`) regardless of those keys (including releases with no board score or whose scores and
-rows disappear), removing a model from `[models.*]` turns it off, and
+--dry-run`) regardless of those keys, removing a model from `[models.*]` turns it off, and
 `matrix` defines none of `off`, `OFF`, `refuse_off`, `compared`, `ours`, `companies` or
 `company_order`.  Direct Python assertions (`usage.unready`, `staffing.pair_refusal`,
 `usage.marked_providers`, `config.remove_model`) live in
 tests/test_models_single_source_of_truth.py on the home `staged` builds here.
 
-Black-box: `AK_BIN` (tests/fixtures/akbin.py) with invented models, boards and fake adapters.
+Black-box: `AK_BIN` (tests/fixtures/akbin.py) with invented models and fake adapters.
 Offline.
 """
 
@@ -22,42 +21,22 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REPO, Home
-from fixtures.akboards import (ENV, EVALUATIONS, MODELS as MAKER_MODELS, NOW, SAME, aa,
-                               boards as base_boards, boards_by_maker)
+from fixtures.akscreen import ENV
 
 GONE = {"off", "OFF", "refuse_off", "compared", "ours", "companies", "company_order"}
-# Bolt 3's rows day after day as the boards retire it: kept, without scores, gone
-RETIRING = (lambda row: row, lambda row: {**row, "values": {}}, lambda row: None)
 MODELS = {
     "acme-one": {"harness": "claude", "model": "acme-one", "effort": "high", "provider": "acme"},
     "bolt-two": {"harness": "codex", "model": "bolt-two", "effort": "high", "provider": "bolt"},
 }
+MAKER_MODELS = {"mid": {"harness": "claude", "model": "acme-mid-5", "effort": "high"},
+                "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high"},
+                "crux": {"harness": "codex", "model": "crux-2", "effort": "low"},
+                "flash": {"harness": "codex", "model": "crux-flash-1", "effort": "high"}}
 PROVIDERS = {"acme": {"mode": "subscription"}, "bolt": {"mode": "subscription"}}
-RELEASES = (
-    ("acme-one", "Acme One", "Acme", 70, 0.80, 0.80, 10.0),
-    ("bolt-two", "Bolt Two", "Bolt", 65, 0.75, 0.78, 5.0),
-    ("crux-three", "Crux Three", "Crux", 60, 0.70, 0.75, 2.0),
-)
-
-
-def boards():
-    held = base_boards()
-    for board in held.values():
-        board["rows"] = [row for row in board["rows"] if row["model"] == "Old 1"]
-    for slug, name, maker, index, share, agent, cost in RELEASES:
-        row = aa(slug, name, "high", {
-            **SAME, "aa.intelligenceIndex": index, "aa.frontierCode20": share,
-            "aa.terminalBench40": share,
-            **{f"aa.intelligenceIndexEvaluations.{ev}.costPerTask": cost for ev in EVALUATIONS}})
-        row["maker"] = maker
-        held["artificialanalysis.ai"]["rows"].append(row)
-        held["arena.ai"]["rows"].append({"model": name, "effort": "high",
-                                         "values": {"arena.agent": agent}})
-    return held
 
 
 def staged(home, *, settings=None, models=None):
-    """Prepare `home` with invented models, healthy meters, boards and leftover settings."""
+    """Prepare `home` with invented models, healthy meters and leftover settings."""
     fakes = fakeadapter.install(home, claude="pass", codex="pass")
     fakes["claude"].answer("models", "acme-one\tAcme One\thigh\n")
     fakes["codex"].answer("models", "bolt-two\tBolt Two\thigh\n")
@@ -65,7 +44,6 @@ def staged(home, *, settings=None, models=None):
             "window_secs": 604800}
     for fake in fakes.values():
         fake.answer("usage", json.dumps({"meters": [week], "error": None}))
-    home.write(".agentkit/state/boards.json", boards())
     chosen = dict(MODELS if models is None else models)
     names = list(chosen)
     akconfig.write(home, chosen, orchestrator=names[0], workers=names, reviewers=names,
@@ -118,7 +96,6 @@ class ModelsSingleSourceOfTruth(unittest.TestCase):
     def test_a_model_running_a_release_without_a_score_works_and_reviews(self):
         with Home() as home:
             self._maker_fakes(home)
-            home.write(".agentkit/state/boards.json", boards_by_maker())
             akconfig.write(home, MAKER_MODELS, workers=["mid", "flash"], reviewers=["flash"])
             for args in (("models", "--json"), ("usage", "--json")):
                 done = home.ak(*args, env=ENV)
@@ -128,23 +105,15 @@ class ModelsSingleSourceOfTruth(unittest.TestCase):
             self.assertEqual(answer["review"]["reviewer"], "flash")
             self.assertIn(answer["review"]["executor"], ("mid", "flash"))
 
-    def test_a_model_stays_picked_when_the_boards_list_it_no_more(self):
+    def test_a_model_stays_picked_with_no_board_at_all(self):
         with Home() as home:
             self._maker_fakes(home)
             akconfig.write(home, MAKER_MODELS, workers=["mid", "bolt"])
-            held = boards_by_maker()
-            for day, kept in enumerate(RETIRING, 1):
-                for board in held.values():
-                    board["rows"] = [one for row in board["rows"]
-                                     for one in [kept(row) if row["model"] == "Bolt 3" else row]
-                                     if one]
-                    board["fetched_at"] = NOW + day * 86400
-                home.write(".agentkit/state/boards.json", held)
-                for args in (("models", "--json"), ("usage", "--json")):
-                    done = home.ak(*args, env=ENV)
-                    self.assertEqual(done.code, 0, done.out + done.err)
-                answer = json.loads(done.out)
-                self.assertEqual(sorted(answer["pick_order"]), ["bolt", "mid"])
+            for args in (("models", "--json"), ("usage", "--json")):
+                done = home.ak(*args, env=ENV)
+                self.assertEqual(done.code, 0, done.out + done.err)
+            answer = json.loads(done.out)
+            self.assertEqual(sorted(answer["pick_order"]), ["bolt", "mid"])
 
     def test_matrix_defines_no_removed_company_or_off_symbols(self):
         # read, never imported: a key runs ak from outside (tests/test_keys_run_ak_from_outside.py)

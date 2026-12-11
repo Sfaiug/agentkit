@@ -27,7 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, clock, meters
 from fixtures.akbin import Home
 import test_key_usage_says_a_plan_no_role_marks as marks
-from test_key_week_price import METER_READINGS
+
+METER_READINGS = ("CREATE TABLE meter_readings (provider TEXT, account TEXT, meter TEXT, "
+                  "used REAL, resets_at REAL, window_secs REAL, at REAL, source TEXT, "
+                  "plan TEXT, PRIMARY KEY (provider, account, meter, at))")
 
 NOW = int(time.time())
 HOUR, DAY, WEEK, SESSION = 3600, 86400, 7 * 86400, 5 * 3600

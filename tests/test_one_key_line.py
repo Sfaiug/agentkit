@@ -63,7 +63,7 @@ class OneKeyLine(unittest.TestCase):
                          {**dict.fromkeys(stops, NEW_KEYS),
                           **dict.fromkeys(opens, NEW_KEYS.replace(marks, "⏎ open")),
                           "a meter": NEW_KEYS.replace(marks, "⏎ open"),
-                          "an effort": NEW_KEYS.replace("␣ main", "␣ step"),
+                          "an effort": NEW_KEYS.replace(marks, "␣ step"),
                           # Enter's word there is its lit act's: none, no login of it ending
                           # nor reset in hand
                           "Subscriptions' page": "  ↑↓←→ move   esc back"})
