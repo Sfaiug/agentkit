@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, meters
 from fixtures.akbin import Home
 from fixtures.akboards import ENV, EVALUATIONS, aa, boards
+from test_key_config_save_keeps import UNKNOWN
 
 NOW = time.time()
 DAY = 86400
@@ -236,6 +237,42 @@ class RoleCostFromRuns(unittest.TestCase):
                 self.assertEqual(done.code, 0, done.out + done.err)
                 parsed = json.loads(done.out, parse_constant=invalid_constant)
                 self.assertEqual(parsed["task_usage"]["crown"]["high"]["executor"], want)
+
+    def test_priced_run_without_benchmark_scores_still_measures_task_usage(self):
+        akconfig.write(self.home, {**{name: {"harness": "echo", "model": f"{name}-1"}
+                                      for name in ("anvil", "bloom", "crown")},
+                                   "dune": {"harness": "echo", "model": "dune-1"}},
+                       providers={"acme": {"mode": "subscription",
+                                           "accounts": ["default", "second"]}})
+        held = board()
+        held["artificialanalysis.ai"]["rows"].append(aa("dune-1", "Dune 1", "high", {
+            "aa.price1mInputTokens": 1, "aa.price1mOutputTokens": 1}))
+        self.home.write(".agentkit/state/boards.json", held)
+        # default's week holds $20, so 400k input tokens at $1/M ($0.40) is 2 points of a week
+        self.history.run(("dune", "high"), built=[[("default", "dune-1", (400_000, 0, 0, 0))]])
+        _, answer = self.answer()
+        self.assertAlmostEqual(answer["task_usage"]["dune"]["high"]["executor"], 2)
+
+    def test_pricing_cache_accepts_unrelated_toml_dates_and_times(self):
+        text = ("at = 12:34:56\nstamp = 2026-10-01T12:34:56Z\n" + UNKNOWN).replace(
+            'harness = "claude"', 'harness = "echo"').replace(
+            "custom_flag = true", "custom_when = 2026-10-01").replace(
+                "accounts = []", "accounts = []\ncustom_at = 12:34:56")
+        self.home.write(".agentkit/config.toml", text)
+        self.home.write(".agentkit/state/matrix.json", {"matrix": {"lineup": []}})
+        done = self.home.ak("usage", "--json", env=ENV)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        json.loads(done.out)
+
+    def test_legacy_matrix_cache_supplies_token_prices(self):
+        (self.home.path / ".agentkit/state/boards.json").unlink()
+        self.home.write(".agentkit/state/matrix.json", {**board(), "matrix": {"rows": []}})
+        built = [("default", "anvil-1", (1_000_000, 0, 2_000_000, 100_000))]
+        self.history.run(("anvil", "high"), built=[built])
+        weeks, answer = self.answer()
+        self.assertEqual(weeks, {"default": 20, "second": 10})
+        self.assertAlmostEqual(answer["task_usage"]["anvil"]["high"]["executor"],
+                               self.points(weeks, built))
 
 
 if __name__ == "__main__":

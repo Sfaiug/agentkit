@@ -8,13 +8,16 @@ lacking release identity stand for nothing.
 Offline: the stored board rows are handed in directly.  The models are invented.
 """
 
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import catalog
+from agentkit import boards, catalog, config
 
 # (row slug, model, effort, release slug, release name, maker, deprecated, deprecatedTo, index)
 RECORDS = [
@@ -119,6 +122,17 @@ class Catalog(unittest.TestCase):
         for row in held[catalog.BOARD]["rows"]:
             row.pop("release")
         self.assertEqual(catalog.current(held), [])
+
+    def test_boards_cached_reads_legacy_matrix_json_when_boards_json_is_absent(self):
+        held = held_boards(RECORDS)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "matrix.json").write_text(json.dumps({**held, "matrix": {"rows": []}}))
+            with patch.object(config, "STATE", state):
+                self.assertEqual(boards.cached(), held)
+                newer = {catalog.BOARD: {"rows": []}}
+                (state / "boards.json").write_text(json.dumps(newer))
+                self.assertEqual(boards.cached(), newer)
 
 
 if __name__ == "__main__":
