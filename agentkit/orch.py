@@ -2755,7 +2755,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
              {"orchestrator": orchestrator, "home_account": account, "back_to": None} if home else {
                  "orchestrator": orchestrator, "auto_moved_at": time.time(),
                  "back_to": selection.get("back_to") or selection["orchestrator"]})
-    save = lambda: config.update_session(name, **{**homed, **moved, "account": account})
+    saved = []
+    save = lambda: saved or (saved.append(1), config.update_session(name, **{**homed, **moved, "account": account}))
     launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save)
     save()
     if hand_over:

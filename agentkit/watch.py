@@ -7055,20 +7055,26 @@ def continue_with(cfg, name, waiting, log):
         return False
     readings, home = prov.get("accounts") or {}, record.get("home_account") or config.DEFAULT_ACCOUNT
     moves = [a for a in orch.account_order(cfg, back_to, readings, home)
-             if a != account and readings[a].get("meters")
-             and not spent_on(cfg, back_to, provider, readings[a])]
-    base_paused = _paused(cfg, name, harness, record, seat_read(name).get("opened_at"))
-    paused = lambda pane=None: (base_paused(pane) and (back_to, True) in continue_marks(
-        config.session_records().get(name) or {}, None))
-    target = (next((a for a in moves if orch.harness_plugin(harness).seat_auth(a, provider)[0]
-                    is True), None) if moves and paused() else None)
+             if a != account and readings[a].get("meters") and not spent_on(cfg, back_to, provider, readings[a])]
+    paused = _paused(cfg, name, harness, record, seat_read(name).get("opened_at"))
+    target = (next((a for a in moves if orch.harness_plugin(harness).seat_auth(a, provider)[0] is True), None)
+              if moves and paused() else None)
     if target is None:
         return False
+    def still(pane=None):
+        try:
+            saved = config.load()
+            return (paused(pane) and config.lists(saved, provider, target) and back_to in config.offered(saved)
+                    and (back_to, True) in continue_marks(config.session_records().get(name) or {}, None)
+                    and all(config.model(saved, m)[k] == config.model(cfg, m)[k]
+                            for m in (left, back_to) for k in ("harness", "model", "provider")))
+        except (config.Error, OSError):
+            return False
     with state_lock():
-        if not paused():
+        if not still():
             return False
         try:
-            _resume_on(cfg, name, log, target, False, paused, back_to, home=True)
+            _resume_on(cfg, name, log, target, False, still, back_to, home=True)
         except (orch.Kept, config.Error, OSError) as exc:
             if not isinstance(exc, orch.Kept):
                 log(f"WARN {name}: {provider} account reopen failed: {exc}")
