@@ -6737,15 +6737,20 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if target is not None:
             try:
                 if owned:
-                    # the last look, its keys frozen: text typed since keeps the seat too
+                    # the last look, its keys frozen: text typed since keeps the seat too, as do
+                    # keys its terminals hold unread (`pane_unread`, as between turns) before its
+                    # screen is read or after: one is taken off a terminal, or handed on to its
+                    # harness's by its wrapper, meanwhile.  One no terminal holds either time, not
+                    # yet drawn, shows nowhere: lost, the owner's choice of 21 Oct 2026.
                     def still(at):
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
                         ok = ((not bound or at == bound)
                               and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
                                                               prompt=restored[1], end=True))
-                                   if restored else composer_draft(
-                                       harness, pane_text(target_seat)) == ""))
+                                   if restored else not pane_unread(target_seat)
+                                   and composer_draft(harness, pane_text(target_seat)) == "")
+                              and not pane_unread(target_seat))
                         return ok
                     try:
                         _resume_on(cfg, name, log, target, continuing, still, moving)

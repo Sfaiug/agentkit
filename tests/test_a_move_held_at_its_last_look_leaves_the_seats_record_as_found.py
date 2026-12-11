@@ -24,10 +24,30 @@ EMPTY = "Usage limit reached\n─────\n❯\n─────"
 DRAFT = EMPTY.replace("❯", "❯ the owner is typing")
 
 
+def put_back(case):
+    """Make `case`'s seat one whose harness put its refused prompt back into its field, on a
+    spent login beside one with room, for as long as `case` lasts."""
+    refusal = "provider.free-limit: free usage limit reached"
+    case.cfg["models"]["alpha"] = dict(harness="opencode", provider="acme",
+                                       model="acme/alpha", effort="high")
+    case.cfg["providers"]["acme"] = {"mode": "subscription", "accounts": ["default", "second"]}
+    config.save(case.cfg)
+    config.save_session(case.cfg, NAME, "alpha", ["alpha"], {
+        "cwd": str(case.root), "conversation": SESSION, "account": "default"})
+    seats.SeatAccount.cached(case, lambda p: p.update(acme={"accounts": {
+        "default": {"provider": "acme", "meters": [], "exhausted_until": case.now + 3600},
+        "second": {"provider": "acme", "meters": []}}}))
+    case.pane = opencode_draft_screen(ROWS)
+    watch.seat_write(NAME, usage_refusal={"line": refusal, "at": case.now - 60})
+    for owner, name, said in ((orch, "command", ["true"]), (watch, "recorded_error", refusal),
+                              (watch, "_last_user_prompt", PROMPT)):
+        case.stack.enter_context(patch.object(owner, name, return_value=said))
+
+
 class HeldAtItsLastLook(unittest.TestCase):
-    setUp, meters, type_into, tick, cached = (
+    setUp, meters, type_into, tick = (
         seats.SeatAccount.setUp, seats.SeatAccount.meters, seats.SeatAccount.type_into,
-        seats.SeatAccount.tick, seats.SeatAccount.cached)
+        seats.SeatAccount.tick)
     drafted = None      # the screen the owner types from the move's last look on
 
     def tmux(self, *args, **kwargs):
@@ -82,24 +102,10 @@ class HeldAtItsLastLook(unittest.TestCase):
                                  if "account reopen failed" in line and "disk gone" in line])
 
     def test_a_word_added_to_the_refused_prompt_put_back_leaves_the_record_as_found(self):
-        refusal = "provider.free-limit: free usage limit reached"
-        self.cfg["models"]["alpha"] = dict(harness="opencode", provider="acme",
-                                           model="acme/alpha", effort="high")
-        self.cfg["providers"]["acme"] = {"mode": "subscription", "accounts": ["default", "second"]}
-        config.save(self.cfg)
-        config.save_session(self.cfg, NAME, "alpha", ["alpha"], {
-            "cwd": str(self.root), "conversation": SESSION, "account": "default"})
-        self.cached(lambda p: p.update(acme={"accounts": {
-            "default": {"provider": "acme", "meters": [], "exhausted_until": self.now + 3600},
-            "second": {"provider": "acme", "meters": []}}}))
-        self.pane = opencode_draft_screen(ROWS)
+        put_back(self)
         self.drafted = opencode_draft_screen((*ROWS[:-1], f"{ROWS[-1]} please"))
-        watch.seat_write(NAME, usage_refusal={"line": refusal, "at": self.now - 60})
         found = self.record()
-        with (patch.object(orch, "command", return_value=["true"]),
-              patch.object(watch, "recorded_error", return_value=refusal),
-              patch.object(watch, "_last_user_prompt", return_value=PROMPT),
-              patch.object(watch, "pane_unread", return_value=False)):
+        with patch.object(watch, "pane_unread", return_value=False):
             self.tick()
         self.assertEqual((self.record(), self.typed, self.commands), (found, [], []))
         self.assertEqual(self.pane, self.drafted)
