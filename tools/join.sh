@@ -24,9 +24,11 @@ join() {
     echo "$1" >>"$keys"
   fi
   chmod go-w ~ak ~ak/.ssh "$keys"    # sshd refuses a key that others could have written
-  # Stay on the key's path. Physical traversal stops at symlinks, including a symlinked home.
-  find -P ~ak -maxdepth 2 \( -samefile ~ak -o -samefile ~ak/.ssh -o -samefile "$keys" \) \
-    -execdir chown -h ak: '{}' + -o -prune
+  local path
+  for path in ~ak ~ak/.ssh "$keys"; do
+    chown -h ak: "$path"
+    [ ! -L "$path" ] || break    # Descendants would belong to the link's target.
+  done
   # sshd where the system came without it; docker's client has been a package of its own since
   # Debian 13, and non-apt distros request only missing packages so preinstalled Docker stays put.
   if [ "$mgr" = apt-get ]; then

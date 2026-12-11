@@ -130,7 +130,7 @@ class LinuxMachine:
         standin.chmod(0o755)
         for name in PROGRAMS + ("sshd",) * sshd:
             (root / "bin" / name).symlink_to(standin)
-        for name in ("uname", "id", "getent", "grep", "sh", "tail", "chmod", "find"):
+        for name in ("uname", "id", "getent", "grep", "sh", "tail", "chmod"):
             (root / "bin" / name).symlink_to(shutil.which(name))
         return root
 
@@ -177,9 +177,11 @@ class OneLineMakesALinuxMachineReady(LinuxMachine, unittest.TestCase):
         self.assertEqual([oct(path.stat().st_mode & 0o022) for path in (
             root / "home/ak", root / "home/ak/.ssh", root / "home/ak/.ssh/authorized_keys")],
             ["0o0"] * 3)     # what sshd's StrictModes asks of them
-        self.assertCountEqual([one for one in runs if one[0] == "chown"],
-                              [["chown", "-h", "ak:", "./" + name]
-                               for name in ("ak", ".ssh", "authorized_keys")])
+        ownership_changes = [one for one in log if one["run"][0] == "chown"]
+        self.assertEqual([one["run"] for one in ownership_changes], [["chown", "-h", "ak:", path]
+                         for path in ("/home/ak", "/home/ak/.ssh", "/home/ak/.ssh/authorized_keys")])
+        for chowned in ownership_changes:
+            self.assertEqual(chowned["keys"], KEY + "\n")
         installed = next(one for one in log if one["run"][:2] == ["apt-get", "install"])
         self.assertEqual((installed["run"], installed["frontend"]), (
             ["apt-get", "install", "-qy", "docker.io", "docker-cli", "git", "jq"],
