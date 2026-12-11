@@ -120,8 +120,7 @@ DEEP = 512
 # none crosses from ak's folder, and under ~/code what the home cannot read in one fails the pass.
 # Under `wt` and `work`, it also enters no box's scratch: rsync leaves it out of ak's folder, and
 # a live box makes folders of mode 000 inside it during a pass; under ~/code it still does.
-# Nor does it enter or list a folder more than DEEP below the top it walks from: `_too_deep`
-# leaves each out.
+# It lists too, and enters not, each folder more than DEEP below the top it walks from.
 # By whatever python3 the home's ssh finds, which may be older than ak's: so it imports nothing of
 # ak's, comes on its input and is given the folders, LINKED's first.
 ASK = f"""import os, sys
@@ -148,10 +147,10 @@ while folders:
         found = []
     for entry in found:
         if entry.is_dir(follow_symlinks=False):
-            if entry.name == b".git" or depth == {DEEP} or (
+            if entry.name == b".git" or (
                     skip_box and entry.name.startswith({os.fsencode(box.SCRATCH)!r})):
                 continue
-            if os.access(entry.path, os.R_OK | os.X_OK):
+            if depth < {DEEP} and os.access(entry.path, os.R_OK | os.X_OK):
                 folders.append((entry.path, skip_box, depth + 1))
             else:
                 sys.stdout.buffer.write(entry.path + b"\\0")
@@ -248,18 +247,19 @@ def _literal(path):
 
 def _left_out(unread, top, root):
     """The rules of a transfer from `root` leaving out each of `unread` under `top`, named
-    literally, a folder with all in it.  Perishable: what the copy holds of one stays till the
-    folder holding it goes, and the pass after the home reads it again copies it."""
-    return [f"--filter=-p /{_literal(path.relative_to(root))}" for path in unread
-            if path.is_relative_to(top)]
+    literally, a folder with all in it, each NUL-ended for rsync's input (`--from0`): thousands
+    would pass a command's length.  Perishable: what the copy holds of one stays till the folder
+    holding it goes, and the pass after the home reads it again copies it."""
+    return b"".join(os.fsencode(f"-p /{_literal(path.relative_to(root))}") + b"\0"
+                    for path in unread if path.is_relative_to(top))
 
 
 def _too_deep(root):
-    """The rules of a transfer from `root` leaving out each folder more than DEEP below ~/code
-    and ak's wt and work, with all in it, a source given in one too: one rule for each of them,
-    matching by depth alone, as one naming each folder could pass a command's length, or the
-    length of a rule rsync keeps."""
-    return [f"--filter=-p /{_literal(top.relative_to(root))}/{'*/' * DEEP}*/***"
+    """The rules of a transfer from `root` hiding each folder past DEEP below ~/code, wt and work,
+    with all in it, by depth, where `_left_out` misses one: in a `.git` folder, a source given in
+    one, or a rule past rsync's length.  On the home's side alone (H): the copy keeps what ASK
+    listed (`_left_out`), and deletes the rest."""
+    return [f"--filter=H /{_literal(top.relative_to(root))}/{'*/' * DEEP}*/***"
             for top in (config.CODE, config.WT, config.WORK) if top.is_relative_to(root)]
 
 
@@ -398,20 +398,22 @@ def _copy(alias, home, copied):
     pair = (db.name, f"{db.name}-wal")
     rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in kept),
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
-             *_left_out(unread, config.HOME, config.HOME), *_too_deep(config.HOME)]
+             *_too_deep(config.HOME)]
     names = b"".join(os.fsencode(f"/{at}/{_literal(run)}") + b"\0" for run in runs)
     base = ["rsync", "-aHz", "--no-D", "--delete", "--modify-window=-1", f"--timeout={TIMEOUT}",
             *(["--info=progress2"] if sys.stdout.isatty() else [])]
-    for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args",
-                          *_left_out(unread, config.CODE, home), *_too_deep(home),
+    for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args", *_too_deep(home),
                           *(f"--exclude=/{path.relative_to(home)}" for path in kept),
-                          *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"], None),
+                          "--from0", "--filter=. -",
+                          *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"],
+                         _left_out(unread, config.CODE, home)),
                         ([*rules, f"--filter=-p /{at}/**/tmp*/", f"--filter=+ /{at}/*/**",
                           "--from0", "--include-from=-",
                           f"--filter=- /{at}/*", f"--filter=+ /{at}/", "--filter=- /*",
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], names),
                         ([f"--exclude=/{at}", *(f"--exclude=/{name}" for name in pair), *rules,
-                          f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)):
+                          "--from0", "--filter=. -", f"{alias}:{config.HOME}/",
+                          f"{config.HOME}/"], _left_out(unread, config.HOME, config.HOME))):
         if why := _rsync([*base, *args], given):
             return why
     # history.db and its WAL cross last, held until the transfer's end and deleted only after: a

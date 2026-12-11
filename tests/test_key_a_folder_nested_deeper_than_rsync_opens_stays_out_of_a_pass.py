@@ -1,7 +1,6 @@
 """`ak standby ALIAS` leaves out of its copy each folder more than 512 folders below ak's wt on the
 home, with all in it, as rsync's sender opens none 1024 or more below a transfer's root, and the
-pass ends well: a checkout's ordinary file crosses, and what lies 512 below crosses too.
-Black-box, through tests/fixtures/twohomes.py.
+pass ends well: a checkout's file crosses, and what lies 512 below.  Through twohomes.py.
 """
 
 import os
