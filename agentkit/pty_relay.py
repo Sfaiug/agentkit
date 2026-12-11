@@ -354,7 +354,8 @@ class Relay:
 
 def _select_rw(reads, writes, wait):    # select's readable `reads` and writable `writes`, by poll past its 1024-fd ceiling
     if all(fd < 1024 for fd in (*reads, *writes)): return select.select(reads, writes, [], wait)[:2]
-    ready = _poll({fd: select.POLLIN * (fd in reads) | select.POLLOUT * (fd in writes) for fd in (*reads, *writes)}.items(), wait * 1000)
+    ms = None if wait is None else (0 if wait <= 0 else max(1, int(wait * 1000)))
+    ready = _poll({fd: select.POLLIN * (fd in reads) | select.POLLOUT * (fd in writes) for fd in (*reads, *writes)}.items(), ms)
     return [fd for fd in reads if ready.get(fd, 0) & ~select.POLLOUT], [fd for fd in writes if ready.get(fd, 0) & ~select.POLLIN]
 
 def _poll(pairs, ms=None):
@@ -382,21 +383,20 @@ def _stop_pgrp(child, pgid, first, pump=None, interrupt=lambda: 0, extra_pgrps=l
         if (sig := queue.pop(0)) in sent: continue
         sent.add(sig); alive |= set(extra_pgrps()) - known; known |= alive; [_safe(os.killpg, group, sig) for group in alive]
         grace = 0.5 if sig == kill else 1.0; deadline, refreshed = time.monotonic() + grace, 0
-        # asked with SIGKILL at SIGKILL, so what joins a group as it dies goes too
-        while alive := {group for group in alive if not _group_gone(child, group, kill if sig == kill else 0)}:
+        while True:    # asked with SIGKILL at SIGKILL, so what joins a group as it dies goes too
+            alive = {group for group in alive if not _group_gone(child, group, kill if sig == kill else 0)}
             if extra := set(extra_pgrps()) - known:
                 known |= extra; alive |= extra; [_safe(os.killpg, group, sig) for group in extra]
                 if refreshed < 3: deadline, refreshed = time.monotonic() + grace, refreshed + 1
-            if sig != kill and (incoming := interrupt()) and incoming not in sent:
-                queue.insert(0, incoming); break
+            if not alive: return True
+            if sig != kill and (incoming := interrupt()) and incoming not in sent: queue.insert(0, incoming); break
             if time.monotonic() >= deadline: break
             pump() if pump is not None else time.sleep(0.01)
-        else: return True
     return False
 
 def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
-    """(exit code, whether a bare Esc stopped it) of `argv` on a terminal of its own led by tools/pty_lead.py, this one's
-    bytes relayed both ways; Esc, SIGTERM or SIGHUP stops each group it had in the foreground, a signal coming back after."""
+    """(exit code, whether a bare Esc stopped it) of `argv` on a terminal led by tools/pty_lead.py, bytes relayed both ways.
+    Normal exit leaves spawned browsers alive; Esc, hangup or a signal stops its foreground groups, the signal re-raised."""
     env_buf = memoryview(_encode_env(os.environb if env is None else env))
     wake_r = wake_w = info_r = info_w = env_r = env_w = master = slave = child = relay = saved_tty = out_blocking = pgid = None
     info_err = relay_err = None; terminated = resized = hung_up = info_eof = False
@@ -411,6 +411,7 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
         while not info_eof:
             try: chunk = os.read(info_r, 4096)
             except BlockingIOError: break
+            except InterruptedError: continue
             except OSError as exc: info_err, chunk = exc, b''
             info_eof = not chunk; info.extend(chunk)
         lines = info.split(b'\n')[:-1]; code, fg = map(int, lines[1].split()) if len(lines) > 1 else (None, 0)
@@ -424,7 +425,7 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
         adapter, _, fg = read_info()    # what the helper saw in the foreground as the program ended
         if fg not in (0, child.pid, adapter) and fg not in seen and not _group_gone(child, fg):
             _stop_pgrp(child, fg, terminated or first, None, lambda: terminated, extra_pgrps, known=seen)
-    def resize(): _safe(lambda: termios.tcsetwinsize(master, termios.tcgetwinsize(1)))
+    def resize(): _safe(lambda: termios.tcsetwinsize(master, termios.tcgetwinsize(next((fd for fd in (0, 1, 2) if os.isatty(fd)), -1))))
     def step(wait, input=True):    # a cancelled or draining relay reads no input: it waits here on all that could end it
         nonlocal hung_up, relay_err
         if relay_err: return time.sleep(wait)
@@ -434,7 +435,7 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
                            *[(1, OUT)] * bool(relay.to_owner), *tty_in, *[(info_r, IN)] * (not info_eof)], wait * 1000)
             hung_up, wait = hung_up or bool(ready.get(0, 0) & hup_mask), 0
             if ready.get(info_r): read_info()
-        try: return relay.poll(wait, input=input)
+        try: moved = relay.poll(wait, input=input); hung_up |= input and stdin_is_tty and not relay.input_open; return moved
         except OSError as exc: hung_up, relay_err = (True, None) if exc.errno == errno.EIO else (hung_up, exc)
     try:
         wake_r, wake_w = os.pipe(); info_r, info_w = os.pipe(); env_r, env_w = os.pipe()    # each named once it is open
@@ -444,6 +445,7 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
         while not (terminated or hung_up):
             try: sys.stdout.flush(); break
             except BlockingIOError: hung_up = bool(_poll([(wake_r, IN), (1, OUT), *tty_in]).get(0, 0) & hup_mask); _safe(os.read, wake_r, 64)
+        if terminated or hung_up: return 1, False
         master, slave = os.openpty()
         if stdin_is_tty:    # TCSAFLUSH would drop what was typed ahead
             saved_tty = termios.tcgetattr(0); termios.tcsetattr(slave, termios.TCSANOW, saved_tty); tty.setraw(0, termios.TCSANOW)
@@ -451,16 +453,18 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
         if terminated or hung_up: return 1, False
         child = subprocess.Popen([sys.executable, '-I', '-S', str(_LEAD), str(info_w), str(env_r), *argv], stdin=slave,
                                  stdout=slave, stderr=slave, start_new_session=True, pass_fds=(info_w, env_r))
-        # each name is cleared before its close, so `finally` never closes a number reused since
-        pgid, fds, info_w, env_r, slave = child.pid, (info_w, env_r, slave), None, None, None
-        for fd in fds: _safe(os.close, fd)
+        # each name is cleared before its own close, so an interrupt never leaks a sibling or double-closes a reused fd
+        pgid, fd, info_w = child.pid, info_w, None; _safe(os.close, fd)
+        fd, env_r = env_r, None; _safe(os.close, fd)
+        fd, slave = slave, None; _safe(os.close, fd)
         while env_w is not None:    # the helper starts the program once env_w closes: what stops it comes first
             ready = _poll([(info_r, IN), (wake_r, IN), (env_w, OUT), *tty_in])
             if ready.get(info_r): read_info()
             if info_err or info_eof or terminated or hung_up or ready.get(0, 0) & hup_mask: break
             _safe(os.read, wake_r, 64); env_buf = env_buf[_safe(os.write, env_w, env_buf) or 0:]
             if not env_buf:
-                if terminated or hung_up or stdin_is_tty and _poll([(0, 0)], 0).get(0, 0) & hup_mask: break
+                hung_up |= stdin_is_tty and bool(_poll([(0, 0)], 0).get(0, 0) & hup_mask)
+                if terminated or hung_up: break
                 fd, env_w = env_w, None; _safe(os.close, fd)
         if info_err: raise info_err
         if env_w is not None: return 1, False    # `finally` kills the helper before env_w closes: no program starts
@@ -472,8 +476,8 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
         relay._cancel()    # the program's unread input is not for what outlives it
         while not (info_err or relay_err or terminated or hung_up) and (relay.to_owner or step(0, False)):
             if relay.to_owner: step(0.1, False)
-        if relay_err or info_err: raise relay_err or info_err    # `finally` stops what is left, as after a signal
         adapter, code, _ = read_info()    # a helper that told the pid but no status did not see the program end
+        if relay_err or info_err: raise relay_err or info_err    # `finally` stops what is left, as after a signal
         if not (terminated or hung_up): pgid = None
         return (code if code is not None else 1 if adapter or child.returncode is None else child.returncode), relay.cancelled
     finally:
