@@ -109,7 +109,7 @@ class ConfigScreen(unittest.TestCase):
     def test_the_key_line_names_what_space_and_enter_do_under_the_highlight(self):
         self.term.keys("Right")
         on_effort = self.term.wait("› Fable 5.1   ●  ━━━━─   xhigh    □                   □")
-        self.assertEqual(key_line(on_effort), KEYS.replace("main", "step"))
+        self.assertEqual(key_line(on_effort), KEYS.replace("␣ main   w ▒ continue with", "␣ step"))
         self.term.keys("Down", "Down")
         on_row = self.term.wait("› Models")
         self.assertEqual(block(on_row)[1:7],
