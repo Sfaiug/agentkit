@@ -3081,19 +3081,30 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
         # One command list: a failed respawn keeps the old tty, and a new wrapper's
         # publishing client cannot run before the old name is removed.  A frozen pane's list
         # stops at its first command once the freeze has run out: keys may have reached it.
+        # `display-message` right after `respawn-pane` runs iff the respawn succeeded, so a
+        # later command failing in the same list still notifies `started` and keeps the launch
+        # file for the pane that is already running.
         # In `cwd`, the folder `cmd` was built in: with no -c, tmux starts a pane whose own
         # folder is gone in HOME, which its command never named.
+        marker = f"ak-respawned-{uuid.uuid4().hex}"
         rc, out = tmux_out(*(("show-options", "-pv", "-t", target, FROZEN_OPTION, ";")
                              if still else ()),
                            "respawn-pane", "-k", "-c", tmux_folder(cwd), "-t", target,
                            *pane_env(values), command,
+                           ";", "display-message", "-p", "-t", target, marker,
                            ";", "set-option", "-pu", "-t", target, INPUT_TTY_OPTION,
                            *((";", *thaw) if still else ()), socket=server,
                            path_shim=True, timeout=5)
         if rc != 0:
             if still:
                 tmux_out(*thaw, socket=server)
-            launch.unlink(missing_ok=True)
+            lines = out.splitlines()
+            if marker in lines:
+                out = "\n".join(line for line in lines if line != marker)
+                live_sync.touch_seats_moved()
+                started()
+            else:
+                launch.unlink(missing_ok=True)
             raise config.Error(f"cannot resume the session {name}: {out}")
         live_sync.touch_seats_moved()   # its pane runs again, held up by no setup after
         started()
