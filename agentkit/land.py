@@ -725,7 +725,10 @@ def check_line(turn, log=lambda _: None):
         # be what a project's assistant answers members from).  Owner, 13 Nov 2026: "Money,
         # login, member data, e-mails and database changes must never break: always fully tested
         # before going live."; 28 Nov 2026, of a lane that landed such changes on their chosen
-        # tests: "Remove the lane (Recommended)".
+        # tests: "Remove the lane (Recommended)".  11 Dec 2026, asked whether to drop skipping
+        # tests of this suite by hard-coded rules in any repository (their ask of 24 Nov, "to
+        # speed things up"): "Drop it (Recommended)".  Five such rules replayed on 3-16 Nov each
+        # left out tests that then failed: the best 8 of 78 on one project, 10 of 189 on another.
         members = copy.deepcopy(line(turn))     # its own: it writes its answers into them
         for index, (directory, state) in enumerate(members):
             with record.recovery_lock(directory):
