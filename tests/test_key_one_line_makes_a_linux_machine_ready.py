@@ -110,6 +110,8 @@ PROGRAMS = ("useradd", "usermod", "chown", "mkdir", "apt-get", "apt-cache", "sys
 
 
 class LinuxMachine:
+    sandbox_ids = ("--uid", "0", "--gid", "0")
+
     def machine(self, system=DEBIAN, docker_cli=True, refuses=(), sshd=True, ssh_active=True):
         """A machine's root as files: none of ak's, sshd's settings directory empty, and its
         runtime directory only where ssh runs."""
@@ -133,12 +135,12 @@ class LinuxMachine:
         return root
 
     def run_on(self, root, script, *words):
-        """`script` piped into bash as root on `root`'s machine, named box-1: its output, and the
+        """`script` piped into bash on `root`'s machine, named box-1: its output, and the
         programs it ran."""
         (root / "log").write_text("")
         # Account tools lock and replace files in /etc, so give them the whole directory.
         ran = subprocess.run(
-            [BWRAP, "--unshare-user", "--uid", "0", "--gid", "0", "--ro-bind", "/", "/",
+            [BWRAP, "--unshare-user", *self.sandbox_ids, "--ro-bind", "/", "/",
              "--dev-bind", "/dev", "/dev", "--bind", root, root, "--bind", root, "/etc",
              "--bind", root / "home", "/home", "--bind", root / "lib", "/var/lib",
              "--bind", root / "run", "/run",
@@ -162,6 +164,8 @@ class LinuxMachine:
 
 @unittest.skipUnless(BWRAP, "no bubblewrap here to bind root's files")
 class OneLineMakesALinuxMachineReady(LinuxMachine, unittest.TestCase):
+    sandbox_ids = ()    # Account setup is simulated, so keep fixture files' UID/GID for real chown.
+
     def test_a_debian_machine_gets_ak_its_key_docker_and_sshds_settings(self):
         root = self.machine()
         ran, log = self.run_on(root, JOIN, KEY)
