@@ -1,12 +1,13 @@
 """The warm server's reader (`agentkit/warm.py`): the seats read as the main screen reads them
 (`menu.rows`), each seat's row kept between reads, again within POLL of news -- a file moved
 (`live_sync.ChangeTracker`, every file's stamp each FULL_EVERY) or a feature switch landed -- and
-at least each LIST_EVERY, no sooner than its CPU share allows; each read framed onto the server's
-pipe.  Nothing forks: the reader runs here on a fake clock and fake CPU times until its server or
-its pipe is gone."""
+at least each LIST_EVERY, no sooner than its CPU share allows but for a popup's nudge; each read
+framed onto the server's pipe.  Nothing forks: the reader runs here on a fake clock and fake CPU
+times until its server or its pipe is gone."""
 
 import os
 import pickle
+import selectors
 import sys
 from types import SimpleNamespace
 import unittest
@@ -39,12 +40,24 @@ class Clock:
 
 class Reader(unittest.TestCase):
     def reader(self, news=lambda now, full: False, cost=0.0, fails=(), end=12.0, server=None,
-               broken=False, slow={}):
+               broken=False, slow={}, nudged=()):
         """`_read` until its server goes at `end`, each read costing `cost` of CPU and those at
         `fails` raising, the tracker's polls answering `news`, those begun at a time `slow` holds
-        ending at its value: when it read, with what `kept`, when it polled every file, the
-        frames it wrote and when it left."""
+        ending at its value, a popup nudging it at each time `nudged` holds: when it read, with
+        what `kept`, when it polled every file, the frames it wrote and when it left."""
         clock, got = Clock(), SimpleNamespace(reads=[], kept=[], full=[], frames=[])
+        nudge, nudging = os.pipe()
+        for fd in (nudge, nudging):
+            os.set_blocking(fd, False)             # as `serve` makes them
+            self.addCleanup(os.close, fd)
+
+        class Waits:            # its wait on the nudge, on the clock
+            __enter__, __exit__, register = lambda self: self, lambda *_: None, lambda *_: None
+
+            def select(self, timeout):
+                clock.sleep(timeout)
+                if clock.now in nudged:
+                    os.write(nudging, b"!")
 
         def poll(full=False):
             got.full += [clock.now] if full else []
@@ -68,9 +81,10 @@ class Reader(unittest.TestCase):
                 patch.object(warm.os, "nice"), patch.object(config, "load", return_value={}), \
                 patch.object(live_sync, "ChangeTracker", lambda: SimpleNamespace(poll=poll)), \
                 patch.object(menu, "rows", rows), patch.dict(menu._SWITCHES, clear=True), \
-                patch.object(warm.os, "_exit", side_effect=SystemExit) as leave:
+                patch.object(warm.os, "_exit", side_effect=SystemExit) as leave, \
+                patch.object(selectors, "DefaultSelector", Waits):
             with self.assertRaises(SystemExit):
-                warm._read(written, server)
+                warm._read(written, server, nudge=nudge if nudged else None)
         os.close(written)
         leave.assert_called_once_with(0)
         got.left, heard = clock.now, b""
@@ -107,6 +121,12 @@ class Reader(unittest.TestCase):
     def test_news_in_a_read_s_cooldown_is_read_once_its_share_allows(self):
         got = self.reader(news=lambda now, _full: now == 0.5, cost=2 * warm.DUTY, end=4.0)
         self.assertEqual(got.reads, [0.0, 2.0])    # two seconds of its share, the news kept
+
+    def test_a_nudge_reads_at_once_past_its_share_s_wait(self):
+        got = self.reader(news=lambda now, _full: now == 0.5, cost=2 * warm.DUTY, nudged={1.5},
+                          end=4.0)
+        # not at 2.0, as its share has it, and every file polled with it
+        self.assertEqual((got.reads, got.full), ([0.0, 1.5], [1.0, 1.5, 2.5, 3.5]))
 
     def test_a_read_of_news_that_fails_is_tried_again_once_its_share_allows(self):
         got = self.reader(news=lambda now, _full: now == 2.0, cost=2 * warm.DUTY, fails={2.0},
