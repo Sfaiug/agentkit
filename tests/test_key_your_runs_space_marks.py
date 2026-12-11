@@ -66,7 +66,7 @@ class Opened(unittest.TestCase):
         self.term.wait("agentkit · config")
         self.term.keys(*["Down"] * 20, "Enter")
         self.shown = rested(self.term, body[3:4] if lit is None else lit, body)
-        want = ORCH_KEYS if lit is None and body[3].startswith("● ") else KEYS
+        want = ORCH_KEYS if lit == [] or lit is None and body[3].startswith("● ") else KEYS
         self.assertEqual(last_line(self.shown), want)
 
     def tearDown(self):
@@ -200,8 +200,8 @@ class NoRowToList(Opened):
         self.open(opened, lit=[])
         self.term.keys("Down", "Space")
         # the pointer onto `esc back` lights it: once it is lit, ↓ and Space were read
-        self.term.type(f"\x1b[<35;{KEYS.index('esc back') + 1};{self.shown.index(KEYS) + 1}M")
-        rested(self.term, [KEYS], opened)
+        self.term.type(f"\x1b[<35;{ORCH_KEYS.index('esc back') + 1};{self.shown.index(ORCH_KEYS) + 1}M")
+        rested(self.term, [ORCH_KEYS], opened)
 
 
 if __name__ == "__main__":
