@@ -649,6 +649,26 @@ class Matrix(unittest.TestCase):
         self.assertLessEqual(top, 5)
         self.assertLess(5, top + room)
 
+    def test_one_effort_cell_stays_visible_when_folded_and_steps_if_catalog_now_grows(self):
+        base = (REPO / "config.default.toml").read_text().replace(
+            'workers = ["opus", "astra"]', 'workers = ["opus", "haiku"]')
+        haiku_none = HAIKU.replace('effort = "xhigh"', 'effort = "none"')
+        folded = Screen(self, text=base.replace('orchestrator = "opus"', 'orchestrator = "haiku"')
+                        + haiku_none, session=None, rows=12, cols=26)
+        folded.through(DOWN * 2)
+        after = folded.through(RIGHT)
+        self.assertTrue(any(line.strip().startswith("orch") and "● none" in line for line in after))
+        self.assertEqual(after.lit[1], "none")
+        folded.leave()
+        child = CHILD.replace("update.version =", (
+            'config.catalog_now = lambda harness, cfg=None: [{"id": "claude-haiku-4-5", '
+            '"label": "Haiku 4.5", "efforts": ["low", "high"]}]\nupdate.version ='))
+        screen = Screen(self, text=base + haiku_none, session=None, child=child)
+        self.assertEqual(screen.through(DOWN * 2 + RIGHT * 2).lit[1], "none")
+        screen.through(SPACE)
+        self.assertEqual(screen.saved()["models"]["haiku"].get("exec_effort"), "low")
+        screen.leave()
+
     def test_many_notches_page_a_tall_row_before_moving_to_the_next_row(self):
         rows = [("row", "before"), ("model", "acme"), ("row", "after")]
         body = [""] * 15

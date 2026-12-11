@@ -4566,8 +4566,8 @@ def page_room(under, keys, over=(), lead=None):
 def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=None):
     """The page of a matrix screen's rows that fits between `over` and `under` (page_room): (top,
     room), the first line of `body` shown and how many are.  `top` stays where it was while the
-    page holds every line of `here`, or for a row taller than the page the line of its cell in
-    column `keyed`, or with none any of its lines, else moves the least that makes it so, and
+    page holds every line of `here`, or for a row taller than the page its `keyed`th line (from
+    0), or with none any of its lines, else moves the least that makes it so, and
     never past the last page; a cell that is a row of its own (terminal.under) is on its line."""
     room = max(1, page_room(under, keys, over, lead))
     # A page too short for every row follows `here` rather than keep its top, which a review of
@@ -4576,9 +4576,8 @@ def matrix_page(body, places, here, top, under, keys, over=(), lead=None, keyed=
     drawn = [number for number, (row, cells) in places.items()
              if row == here or any(here in cell[3:] for cell in cells)] or [0]
     lo, hi = drawn[-1] - room + 1, drawn[0]       # the tops holding every line of the row
-    if lo > hi:                                   # taller than the page: Space acts on `keyed`
-        held = [number for number in drawn
-                if keyed is not None and any(cell[2] == keyed for cell in places[number][1])] or drawn
+    if lo > hi:                                   # taller than the page: keep line `keyed` shown
+        held = [drawn[keyed]] if keyed is not None and 0 <= keyed < len(drawn) else drawn
         lo, hi = held[0] - room + 1, held[-1]
     return max(0, min(max(top, lo), hi, len(body) - room)), room
 
@@ -4618,7 +4617,7 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     `under`, then `note`, under it, whatever the height; `moves` counts `under`'s on after
     `body`'s, and `over_places` are `over`'s, each cell on a line a row of its own (a meter on
     `c`).  ↑/↓, k/j and the wheel move `here` through `rows`, turning the pages of a row
-    taller than the page, as far as its cell in column `keyed` stays shown (matrix_page), before
+    taller than the page, as far as its line `keyed` stays shown (matrix_page), before
     they leave it.  A click on a row
     makes it `here`, and one on a cell makes that the column, acting `space` on the first
     `marks` columns and, on another's, the cell of it clicked, from 0; `column` is None where
@@ -4833,17 +4832,12 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                          refused, page_room((), keys, over) - len(body))
         over, meters, body, places, moves = meters_led((over, meters), body, places,
                                                        note_lines(told), keys, moves)
-        def keyed_column(row, col, against):
-            if row[0] != "model" or cell_acts(cfg, as_drawn, against, row[1], col):
-                return col
-            return col + 3 if col < 3 else col - 3
-
         act, here, clicked, top = matrix_key(title, body, places, rows, here, top,
                                             told, keys, marks=3,
                                             timeout=None if born else STIR,
                                             clock=clock, moves=moves, over=over,
                                             over_places=meters,
-                                            keyed=keyed_column(here, column, selected),
+                                            keyed=1 + column % 3 if on_model else None,
                                             wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
@@ -4856,7 +4850,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                 cfg, None if terminal.away() else here, column, as_drawn, providers, scope=scope,
                 rows=under), card, keys)
             first, room = matrix_page(body, places, here, top, card, keys, over,
-                                      keyed=keyed_column(here, column, as_drawn))
+                                      keyed=1 + column % 3 if here[0] == "model" else None)
             shown = [*over, *body[first:first + room]]
             return framed(clock, title, [*shown, *card], len(shown), card, keys,
                           {**meters, **page_places(places, first, room, len(over))})
@@ -4918,8 +4912,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                     clock.touch(("mark", here[1], mark))
                 elif not isinstance(note, Unchanged) and terminal.on_screen() == screen:
                     blink(held_cells(places, here, mark))
-            elif (act == "space" or isinstance(act, int)) and cell_acts(
-                    cfg, as_drawn, selected, here[1], column):     # a role's effort
+            elif act == "space" or isinstance(act, int):     # a role's effort
                 # a click on one of its cells takes that level, and one on its word, or the blank
                 # before it, steps it on as Space does; the row's other efforts stay as they
                 # are shown
