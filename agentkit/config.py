@@ -873,6 +873,26 @@ def offered(cfg):
             if cfg["models"][name]["harness"] == harness]
 
 
+def marked_models(cfg, *, continued=True):
+    """Names marked for a role in defaults or a seat, including fallback marks when requested."""
+    marked = set()
+    for record in (cfg.get("defaults") or {}, *session_records().values()):
+        if not isinstance(record, dict):
+            continue
+        names = [record.get("orchestrator")]
+        groups = [record.get("workers"), record.get("reviewers")]
+        if continued:
+            names.append(record.get("back_to"))
+            later = record.get("continue_with")
+            if isinstance(later, dict):
+                groups.extend(later.get(role) for role in _DEFAULTS_ORDER)
+        for group in groups:
+            if isinstance(group, list):
+                names.extend(group)
+        marked.update(name for name in names if isinstance(name, str))
+    return marked
+
+
 def remove_provider(cfg, name):
     """Take one provider out of `cfg`: its table and its models.
 
@@ -1270,13 +1290,18 @@ def catalog_held_by_login(harness, cfg=None, first=None):
     return [_held_models(harness, account) for account in accounts]
 
 
-def catalog_held(harness, cfg=None):
+def catalog_held(harness, cfg=None, *, after_read=False):
     """catalog(harness, cfg) as its logins last listed it, however long ago and in whichever
     process, its manifest's table standing in for each never listed: for a draw, which asks no
-    harness and waits on none.  Each model is labelled as every screen names it (model_label)."""
-    table, models = catalog_table(harness), {}
+    harness and waits on none. With `after_read`, an unasked catalog has no release news.
+    Each model is labelled as every screen names it (model_label)."""
     # a draw reads no config for a harness never listed
-    for account in _logins(cfg, harness) if _kept(harness).is_dir() else [DEFAULT_ACCOUNT]:
+    kept = _kept(harness)
+    accounts = _logins(cfg, harness) if kept.is_dir() else [DEFAULT_ACCOUNT]
+    if after_read and not any((kept / f"{account}.json").is_file() for account in accounts):
+        return []
+    table, models = catalog_table(harness), {}
+    for account in accounts:
         for model in _held_models(harness, account) or table:
             models.setdefault(model["id"], model)
     return [{**model,

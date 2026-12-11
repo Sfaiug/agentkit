@@ -2405,12 +2405,7 @@ def marked_providers(cfg):
     """The providers that have a model marked for a role:
     as `[defaults]`'s orchestrator, a worker or a reviewer, or as a seat record's own.
     Computed once per report so two logins of one provider never disagree."""
-    records = (cfg.get("defaults") or {}, *config.session_records().values())
-    used = {name for record in records if isinstance(record, dict) for name in (
-        record.get("orchestrator"),
-        *(record.get("workers") if isinstance(record.get("workers"), list) else ()),
-        *(record.get("reviewers") if isinstance(record.get("reviewers"), list) else ()),
-    ) if isinstance(name, str)}
+    used = config.marked_models(cfg, continued=False)
     return {cfg["models"][name]["provider"] for name in config.offered(cfg) if name in used}
 
 

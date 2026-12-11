@@ -2149,8 +2149,8 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
 
     The frame is the header (`agentkit` at the left, the clock at the right),
     one dim rule the width of the layout, then the usage grid, always, and the key line,
-    always last, and between them the projects and their seats -- the needing ones first --
-    and nothing else.  Where a seat that needs the owner is on another page, the arrow that turns
+    always last. Release news sits above the projects and their seats, the needing ones first.
+    Where a seat that needs the owner is on another page, the arrow that turns
     to it is amber (`page_mark`).
     A row's number is its place in the whole list, on
     whichever page it is drawn. Uses terminal.header_line, terminal.rule_line,
@@ -2304,9 +2304,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
     standing = ("  " + terminal.styled(terminal.cut(token, layout - 2),
                                        "amber" if "expired" in token else "dim")
                 if token else "")
+    notice = ["  " + terminal.styled(line, "muted")
+              for line in terminal.wrap(release_notice(cfg), layout - 2, spaced=True)]
 
     def _room(meters, paged, compact=False, opened=None):
-        keys = (k_paged if paged else k_single) + (opens if opened is None else opened)
+        keys = (k_paged if paged else k_single) + (opens if opened is None else opened) + len(notice)
         if compact:
             return height - 2 - (keys + len(meters) + bool(standing))
         chrome = 2 + len(meters) + 2 + 1 + keys
@@ -2373,10 +2375,11 @@ def draw(cfg, found, keys=KEYS, page=0, cursor=None, drawn=None, ask=None, look=
                 terminal.rule_line(width, updating or 0)]
     grid = len(out) + 1 if reach else None     # its first row
     out += meters
-    if not compact:
-        out += [standing, ""]       # the line under the usage, then one blank above the projects
-    elif standing:
+    if not compact or standing:
         out.append(standing)
+    out.extend(notice)
+    if not compact:
+        out.append("")             # one blank above the projects
     body = pages[page] if ordered else flat
     top, above = len(out), None
     own_rows = [number for number, (_, name) in enumerate(body, 1) if name == cursor]
@@ -4509,6 +4512,34 @@ def _nearest(effort, levels):
                if word in EFFORT_RANK else len(EFFORT_RANK))
 
 
+def marked_releases(cfg, harness, listed):
+    """Marked model ids on this harness with a newer release in its listing."""
+    if not listed:
+        return {}
+    names = {name: model for name in config.offered(cfg)
+             if (entry := cfg["models"][name])["harness"] == harness
+             and (model := config.model_id(entry))}
+    newer = releases.newer(listed, {model: config.model_name(cfg, name)
+                                    for name, model in names.items()})
+    if not newer:
+        return {}
+    marked = config.marked_models(cfg)
+    return {model: newer[model] for name, model in names.items()
+            if name in marked and model in newer}
+
+
+def release_notice(cfg):
+    """The first marked model with a newer release. Each catalog read already persists its
+    answer, so a draw can use the same listing without a separate tick or another harness call."""
+    names = config.offered(cfg) if cfg.get("models") else ()
+    for harness in dict.fromkeys(cfg["models"][name]["harness"] for name in names):
+        newer = marked_releases(cfg, harness, config.catalog_held(harness, cfg, after_read=True))
+        if newer:
+            old, new = next(iter(newer.values()))
+            return f"{old}  newer: {new}  c then Models"
+    return ""
+
+
 def _newest_models(listed, provider=None, keep=(), extras=None):
     """The newest release of each line (`releases.newest`) across `listed`, narrowed to
     `provider` where given (`<provider>/<model>` and any bare id), keeping any id in `keep` or
@@ -6276,7 +6307,7 @@ def models_page(cfg, keyboard):
         return _saved(cfg, cfg, before)
 
     def listing(harness):     # what a harness's row opens onto: (model, the provider it is
-        said, catalog = "", []  # listed under) each, (None, one to log in), catalog flag, note
+        said, catalog = "", []  # listed under) each, (None, one to log in), catalog, note
         ran.setdefault(harness, {}).update((cfg["models"][name]["model"],
                                             config.model_name(cfg, name)) for name in on(harness))
         try:
@@ -6305,7 +6336,7 @@ def models_page(cfg, keyboard):
         if any(model not in ids for model in ran[harness]):
             rows += [(model, None) for model in _newest_models([], extras={
                 model: label for model, label in ran[harness].items() if model not in ids})]
-        return rows, bool(catalog), said
+        return rows, catalog, said
 
     def ticks(harness):       # the list a harness's row opens
         got = []
@@ -6320,18 +6351,24 @@ def models_page(cfg, keyboard):
         def choices():
             if not got:
                 got.append(listing(harness))
-            rows, has_catalog, said = got[0]
-            shown = [(model, row) for model, row in rows
-                     if not model or on(harness, model["id"]) or not model.get("older")]
+            rows, catalog, said = got[0]
+            newer = marked_releases(cfg, harness, catalog)
+            shown = []
+            for model, row in rows:
+                if model is None:
+                    shown.append(([(row[1], None), (_logs_in(row[3]), "dim")],
+                                  lambda row=row: log_in(row), "log in"))
+                    continue
+                marked = bool(on(harness, model["id"]))
+                if marked or not model.get("older"):
+                    parts = [(full, "accent") if marked else (empty, "dim"), (model["label"], None)]
+                    if release := newer.get(model["id"]):
+                        parts.append((f"newer: {release[1]}", "muted"))
+                    shown.append((parts, lambda model=model, row=row: tick(harness, model, row),
+                                  marked))
             note = said or ("" if shown else
-                            "no model to offer" if has_catalog else "its catalog lists no model")
-            return [([(full, "accent") if on(harness, model["id"]) else (empty, "dim"),
-                      (model["label"], None)],
-                     lambda model=model, row=row: tick(harness, model, row),
-                     bool(on(harness, model["id"]))) if model else
-                    ([(row[1], None), (_logs_in(row[3]), "dim")], lambda row=row: log_in(row),
-                     "log in")
-                    for model, row in shown] + ([([(note, "dim")], lambda: "", "")] if note else [])
+                            "no model to offer" if catalog else "its catalog lists no model")
+            return shown + ([([(note, "dim")], lambda: "", "")] if note else [])
         return choices, True
 
     def page():

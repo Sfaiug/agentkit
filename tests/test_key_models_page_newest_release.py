@@ -135,8 +135,8 @@ class ModelsPageNewestRelease(unittest.TestCase):
                        workers=["bolt", "astra"])
         term = open_models(home, "Bolt 4.8")
         term.keys("Enter")
-        listed = ticks(term.wait(lambda screen: on_list(screen) and "■ Bolt 4.8" in ticks(screen)))
-        self.assertEqual(listed, ["■ Bolt 4.8", "□ Bolt 5.5"])
+        listed = ticks(term.wait(lambda screen: on_list(screen) and "■ Bolt 4.8" in screen))
+        self.assertEqual(listed, ["■ Bolt 4.8 newer: Bolt 5.5", "□ Bolt 5.5"])
         # Space takes the older configured release out, and it is no longer offered `□`
         term.keys("Space")
         term.wait(lambda screen: on_list(screen) and ticks(screen) == ["□ Bolt 5.5"])
