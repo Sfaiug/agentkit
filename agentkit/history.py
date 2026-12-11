@@ -766,7 +766,7 @@ def test_reds(checked, confirmed, flaky, known=()):
 
 def test_audit(repo, since=0):
     """Per-file outcomes, the median seconds of a piece of the latest landing check that ran the
-    suite whole, and the span in days of retained repo rows; `landings` counts the runs whose
+    suite whole, and the span in days of retained repo rows; `landings` is the set of runs whose
     landing check a test stopped from `since` on.  Whole is every one of its more than one
     pieces run to its end as first run on one tree (`gate.ran_to_end`): a piece run again and a
     narrowing's tests take seconds, and the pieces of every row retained, mostly a week older
@@ -776,19 +776,24 @@ def test_audit(repo, since=0):
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             connection.row_factory = sqlite3.Row
+            connection.execute("BEGIN")     # one snapshot for test_reds and its landing runs
             tables = {row[0] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
             if "test_reds" in tables:
-                reds = {row["test"]: dict(row) for row in connection.execute(
+                reds = {row["test"]: {**row, "landings": set()} for row in connection.execute(
                     "SELECT test, SUM(CASE WHEN flaky=1 THEN 1 ELSE 0 END) AS flakes, "
                     "COUNT(DISTINCT CASE WHEN flaky=0 AND t.kind IN "
                     "('done-when','chosen','rules','landing') THEN t.run_id END) AS catches, "
-                    "COUNT(DISTINCT CASE WHEN flaky=0 AND t.kind='landing' AND t.at>=? "
-                    "THEN t.run_id END) AS landings, "
                     "COUNT(DISTINCT CASE WHEN flaky=0 AND t.kind='tip' THEN t.run_id END) "
                     "AS main_red, MIN(at) AS first, MAX(at) AS last "
                     "FROM test_reds t JOIN runs r USING (run_id) WHERE r.repo=? GROUP BY test",
-                    (since, repo))}
+                    (repo,))}
+                for test, run_id in connection.execute(
+                        "SELECT DISTINCT t.test, t.run_id "
+                        "FROM test_reds t JOIN runs r USING (run_id) "
+                        "WHERE r.repo=? AND t.flaky=0 AND t.kind='landing' AND t.at>=?",
+                        (repo, since)):
+                    reds[test]["landings"].add(run_id)
             if "checks" in tables:
                 for run, tree, command, first, code, started, finished in connection.execute(
                         "SELECT c.run_id, c.tree, c.command, c.kind='landing' AND c.rerun=0, "

@@ -39,19 +39,19 @@ class QuickSetTieBreak(unittest.TestCase):
                 return round_tests.chosen(lp)
 
     def test_equally_red_tests_are_taken_quickest_first(self):
-        reds = {"t/a.sh": {"landings": 1}, "t/b.sh": {"landings": 1}}
+        reds = {"t/a.sh": {"landings": {"r1"}}, "t/b.sh": {"landings": {"r1"}}}
         self.assertEqual(self.chosen(reds), (UNCUT, ["t/b.sh"]))
 
     def test_more_red_landings_still_comes_before_quicker(self):
         # A quick whole-repository check gets no place of its own ahead of a test that stopped more
         # landings: the owner chose this on 4 Dec 2026 ("Keep as built") over each project's runner
         # naming its quick checks to ak, as every red the record timed then fit but one long one.
-        reds = {"t/a.sh": {"landings": 2}, "t/b.sh": {"landings": 1}}
+        reds = {"t/a.sh": {"landings": {"r1", "r2"}}, "t/b.sh": {"landings": {"r1"}}}
         self.assertEqual(self.chosen(reds), (UNCUT, ["t/a.sh"]))
 
     def test_equal_landings_and_time_break_by_name(self):
         times = {"t/b.sh": 10, "t/a.sh": 10}
-        reds = {"t/b.sh": {"landings": 1}, "t/a.sh": {"landings": 1}}
+        reds = {"t/b.sh": {"landings": {"r1"}}, "t/a.sh": {"landings": {"r1"}}}
         self.assertEqual(self.chosen(reds, times), (UNCUT, ["t/a.sh"]))
 
 
