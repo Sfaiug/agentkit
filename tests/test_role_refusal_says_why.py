@@ -110,6 +110,27 @@ class RoleRefusalSaysWhy(Sandbox):
             kept, note = orch.role_mark(cfg, unready_pair, "gamma", 2, down)
             self.assertEqual(kept, unready_pair)
             self.assertEqual(note, "Beta Two cannot review: Beacon CLI loads branch rules")
+            # A stale shown mark whose saved record has implicit reviewers never binds an explicit list.
+            implicit_saved = {"orchestrator": "alpha", "workers": ["rev0"]}
+            kept, note = orch.role_mark(cfg, implicit_saved, "beta", 2, {}, shown=selected)
+            self.assertEqual(kept, implicit_saved)
+            self.assertNotIn("reviewers", kept)
+            self.assertEqual(note, "Model 0 cannot review: Barred Harness 0 loads branch rules")
+        # A malformed workspace type on the removed harness returns the remaining refusal without crashing.
+        bad_removed = {**manifests, "beacon": {"name": "Beacon CLI", "instructions": {"workspace": 17}}}
+        with patch.object(config, "manifest", side_effect=lambda h, *a, **kw: bad_removed.get(h, {})):
+            kept, note = orch.role_mark(cfg, selected, "beta", 2, {})
+            self.assertEqual(kept, selected)
+            self.assertEqual(note, "Model 0 cannot review: Barred Harness 0 loads branch rules")
+        # A manifest validation error on the remaining reviewer is never suppressed by clearing a barred mark.
+        def bad_remaining(h, *a, **kw):
+            if h == "barred0":
+                raise config.Error("barred0.toml: bad syntax")
+            return manifests.get(h, {})
+        with patch.object(config, "manifest", side_effect=bad_remaining):
+            kept, note = orch.role_mark(cfg, selected, "beta", 2, {})
+            self.assertEqual(kept, selected)
+            self.assertEqual(note, "barred0.toml: bad syntax")
 
     def test_role_refusal_names_stuck_model_and_reason(self):
         down = usage.Readings({})

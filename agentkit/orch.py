@@ -4754,14 +4754,25 @@ def role_groups(cfg, selected, providers, **groups):
     """`selected` with `groups` (orchestrator, workers, reviewers) replaced, legacy reviewers
     copied first so the two columns are independent from the first flip; (`selected`, why)
     where the pair could not run (role_refusal) or a group names a model since removed from
-    the config."""
-    changed = {**selected, "reviewers": list(selected.get("reviewers", selected["workers"])),
-               **groups}
+    the config.  Dropping a legacy barred reviewer alone stays allowed once the remaining
+    groups validate cleanly."""
+    before = list(selected.get("reviewers", selected["workers"]))
+    changed = {**selected, "reviewers": before, **groups}
     try:
         note = role_refusal(cfg, changed, providers)
     except config.Error as exc:
-        note = str(exc)
+        return selected, str(exc)
     if note:
+        # Clearing a legacy barred reviewer stays allowed even while another unrunnable mark remains.
+        if list(groups) == ["reviewers"]:
+            after = changed["reviewers"]
+            dropped = [peer for peer in before if peer not in after]
+            if dropped and all(peer in before for peer in after):
+                try:
+                    if all(staffing.barred_reviewer(cfg, peer) for peer in dropped):
+                        return changed, ""
+                except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
+                    pass
         return selected, note
     return changed, ""
 
@@ -4769,8 +4780,7 @@ def role_groups(cfg, selected, providers, **groups):
 def role_mark(cfg, selected, name, column, providers, shown=None):
     """A proposed mark (role_groups), without mutating the saved groups when it cannot form a
     pair: set where the groups `shown` (`selected` where None) leave it off, else taken off.
-    Either group may be left empty: with no executor the orchestrator builds everything; a
-    legacy barred reviewer may always be cleared while the remaining models stay valid."""
+    Either group may be left empty: with no executor the orchestrator builds everything."""
     if column == 0:
         return role_groups(cfg, selected, providers, orchestrator=name)
     role = "workers" if column == 1 else "reviewers"
@@ -4784,20 +4794,9 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
                                   or "marked models cannot run here")
         except config.Error as exc:
             return selected, str(exc)
-    next_group = (group if name in group else [*group, name]) if on else [
-        peer for peer in group if peer != name]
-    changed, note = role_groups(cfg, selected, providers, **{role: next_group})
-    if note and column == 2 and not on:
-        proposed = {**selected, "reviewers": next_group}
-        try:
-            # Clearing a legacy barred reviewer stays allowed even while another unrunnable mark remains.
-            for peer in (*proposed["workers"], *proposed["reviewers"]):
-                config.model(cfg, peer)
-            if staffing.barred_reviewer(cfg, name):
-                return proposed, ""
-        except config.Error:
-            pass
-    return changed, note
+    return role_groups(cfg, selected, providers, **{role: (
+        group if name in group else [*group, name]) if on else [
+        peer for peer in group if peer != name]})
 
 
 def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
