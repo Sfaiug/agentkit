@@ -140,7 +140,7 @@ from contextlib import closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from . import command_help, config, gitcall, handback, history, ledger, matrix, motion, notify, orch, owner, plan, staffing, terminal, transitions, update, usage
-from . import carried, done_check, live_sync, logins, look, machines, money, open_runs, parsed
+from . import carried, done_check, lease, live_sync, logins, look, machines, money, open_runs, parsed
 from . import popup_swap, pty_relay, record, releases, size_table, standby, takers, warm
 from .harness import load as harness_plugin
 
@@ -6907,7 +6907,10 @@ def config_machines(cfg):
             label, said, word = (("becoming the home", "once it is steady · Enter takes that back",
                                   "take back") if cfg.get("home") == found else
                                  ("make this the home",
-                                  "home moves here once it is steady, about half an hour", "pick"))
+                                  # steady stops the home's swaps; that machine's watch takes
+                                  # the lease once it has read it still STILL
+                                  f"home moves here about {lease.STILL // 60} minutes after it"
+                                  " is steady", "pick"))
             return (label, "home"), [(said, "dim")], (pick, word)
         return [row(found) for found in takers()]
 
