@@ -871,6 +871,12 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
         start_tick()
 
 
+def _prompt_ready(harness, pane):
+    """Does that pane read at its prompt with an empty composer: what `_wait_prompt` waits for."""
+    return bool(pane and screen_state(harness, pane)[0] == "at_prompt"
+                and composer_draft(harness, pane) == "")
+
+
 def _wait_prompt(session, harness, wait):
     """Wait for `session` to read at its prompt with an empty composer for half a second
     (SENT_POLL), polling at SENT_POLL, till `wait` seconds have passed after polls that read
@@ -907,8 +913,7 @@ def _wait_prompt(session, harness, wait):
             if harness:
                 pane = (pane_capture(session, timeout=left) if pane_text is _PANE_TEXT
                         else pane_text(session))
-            ready = bool(pane and screen_state(harness, pane)[0] == "at_prompt"
-                         and composer_draft(harness, pane) == "")
+            ready = _prompt_ready(harness, pane)
         except (config.Error, OSError):
             ready = False
         advance(after_blank=blank and pane is not None)     # a capture not given is `wait`'s
@@ -996,18 +1001,19 @@ def continue_turns(cfg, log, accounts=False, names=None):
             wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
             ready = wait > 0 and _wait_prompt(
                 session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
-            # A pass that comes after that wait's end looks once and waits for nothing: a screen
-            # still loading keeps its mark for the next tick.  Measured 10 Dec 2026 with a real
-            # 2.4.6 harness in a sealed box (2 runs): the line went in 12.4 and 12.3 s after the
-            # prompt drew.  Waiting there failed eight review rounds that day: a wait sees what
-            # follows the loading screen, a turn the harness began itself or a draft whose words
-            # read like one, and typed the old line into the one or erased the line the other
-            # still needed.  The owner, 11 Dec 2026, asked whether to drop it or build a watcher
-            # outside the tick: "Drop it".  The send reads the screen again before it types
-            # (`type_checked`) and would see what follows too, so it starts only where this
-            # look's pane reads an empty composer.  A prompt that wait saw hold empty may read
-            # blank here, a redraw: there one more read that finds the seat at its prompt
-            # (`at_prompt`) starts it too.
+            # A pass that comes after that wait's end, or runs it out, then looks once and waits
+            # for nothing: a screen still loading keeps its mark for the next tick.  Measured 10
+            # Dec 2026 with a real 2.4.6 harness in a sealed box (2 runs): the line went in 12.4 and
+            # 12.3 s after the prompt drew.  Waiting there failed eight review rounds that day: a
+            # wait sees what follows the loading screen, a turn the harness began itself or a
+            # draft whose words read like one, and typed the old line into the one or erased the
+            # line the other still needed.  The owner, 11 Dec 2026, asked whether to drop it or
+            # build a watcher outside the tick: "Drop it".  The send reads the screen again
+            # before it types (`type_checked`) and would see what follows too, so there it starts
+            # only where this look's pane reads an empty composer.  A pass whose wait saw the
+            # prompt hold empty may read a redraw blank here, so the read its send types on, made
+            # here, decides instead: it starts only where that reads the prompt empty again
+            # (`_prompt_ready`).
             pane = pane_text(session)
             harness, found = look_at(session, cfg=cfg, pane=pane)
             if accounts and found.get("state") in ("draft", "asking"):
@@ -1028,9 +1034,10 @@ def continue_turns(cfg, log, accounts=False, names=None):
                     if line.startswith(ASKED_LINE) and not quiet:
                         quiet.append(quiet_prompt(session, held, cfg))
                     return quiet == [False] or taken(held)
-                sent = (type_into(session, line, log, stale, asked=True)
-                        if harness and composer_draft(harness, pane) == ""
-                        or ready and not pane.strip() and at_prompt(session, cfg=cfg) else None)
+                again = pane_text(session) if ready else None
+                sent = (type_into(session, line, log, stale, asked=True, pane=again)
+                        if harness and (_prompt_ready(harness, again) if ready
+                                        else composer_draft(harness, pane) == "") else None)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")
@@ -4716,7 +4723,7 @@ def kept_asked_first(session, harness=None, held=True):
 
 def type_checked(session, text, log, harness=None, guard=nullcontext,
                  veto=lambda name: False, typed=lambda: None, pending=False, *, source="ak",
-                 entered=lambda: None):
+                 entered=lambda: None, pane=None):
     """Type one line with a gap before Enter, and confirm it left the composer's line.
 
     Delivery is at least once: no mark, receipt or transcript read closes every crash window
@@ -4732,7 +4739,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     another sender cannot join the line and a later veto cannot strand it. Confirmation
     waits release the guard; a retry Enter checks the veto under it again. `typed` is
     told the moment the text is in the composer, `entered` each time tmux takes its Enter;
-    `pending` sends only its locked Enter.
+    `pending` sends only its locked Enter.  `pane` is the screen where its caller has just
+    read it: the composer is read there in place of a capture made here.
     The owner can type in the seat: each Enter goes only while `composer_holds`, under the
     guard right after the gap, reads the composer as the line -- whitespace never compared, and
     whole where the line is `pending`: no key of this call is proof it is ak's -- and the
@@ -4759,7 +4767,8 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     # in part, its Enter sends both; under a dialog it answers it; where no composer shows it
     # runs as a command.  A line left pending was read in its composer, whatever chrome is
     # drawn around it.
-    if not pending and (harness is None or composer_draft(harness, pane_text(seat)) != ""):
+    if not pending and (harness is None or composer_draft(
+            harness, pane_text(seat) if pane is None else pane) != ""):
         return None
 
     def alone(held):
@@ -4793,18 +4802,20 @@ def type_checked(session, text, log, harness=None, guard=nullcontext,
     return False
 
 
-def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False):
+def type_into(session, text, log, stale=lambda held: False, *, source="ak", asked=False,
+              pane=None):
     """One line and Enter into a seat, the way the inbox is asked its question.
 
     `stale` is asked beside the owner's question, under the same lock and with the name the
     seat goes by now, so what changed while the pane was read or the lock waited still counts.
     `asked` types it past an open question too: the line goes on with a turn it never stopped.
+    `pane` is the screen where its caller has just read it (`type_checked`).
     """
     return type_checked(session, text, log, None,
                         guard=lambda: notify.session_lock(session["name"]),
                         veto=lambda held: (not asked and owner_question(notify.last(held)))
                         or stale(held),
-                        source=source)
+                        source=source, pane=pane)
 
 
 def title_record(name):

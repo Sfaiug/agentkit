@@ -90,10 +90,31 @@ class RelaunchedPromptReady(Sandbox):
         self.assertEqual(self.sent(), [("-t", f"={SEAT}:", "-l", watch.ACCOUNT_LINE), ("-t", f"={SEAT}:", "Enter")])
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
 
+    def test_prompt_read_behind_a_blank_look_is_typed_before_any_other_read(self):
+        self.screens = [CODEX_PROMPT, CODEX_PROMPT, "", CODEX_PROMPT, "", CODEX_PROMPT]   # blank again after it
+        self.mark_moved()
+        watch.continue_turns(self.cfg, lambda _line: None, accounts=True)
+        self.assertEqual(self.sent(), [("-t", f"={SEAT}:", "-l", watch.ACCOUNT_LINE), ("-t", f"={SEAT}:", "Enter")])
+        self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
+
     def test_turn_begun_behind_a_blank_look_is_typed_nothing_and_keeps_mark(self):
         self.screens = [CODEX_PROMPT, CODEX_PROMPT, "", WORKING]
         mark = self.mark_moved()
         watch.continue_turns(self.cfg, lambda _line: None, accounts=True)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(watch.seat_read(SEAT).get("midturn"), mark)
+
+    def test_draft_read_behind_a_blank_look_is_typed_nothing_and_keeps_mark(self):
+        # A harness whose screen reads at its prompt over a draft; its owner sends it before the next read.
+        config.save_session(self.cfg, SEAT, "mimo", ["mimo", "astra"],
+                            {"cwd": str(self.root), "created": 100, "account": "second"})
+        prompt, draft, working = ((REPO / f"tests/fixtures/opencode-{name}-pane.txt").read_text()
+                                  for name in ("prompt", "draft-sidebar-hidden", "working"))
+        self.screens = [prompt, prompt, "", draft, working]
+        mark = self.mark_moved()
+        with patch.object(orch, "tmux_out", side_effect=lambda *args, **kw: (
+                (0, "24") if args[-1] == "#{cursor_y}" else self.tmux(*args, **kw))):   # in its composer
+            watch.continue_turns(self.cfg, lambda _line: None, accounts=True)
         self.assertEqual(self.sent(), [])
         self.assertEqual(watch.seat_read(SEAT).get("midturn"), mark)
 
