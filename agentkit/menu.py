@@ -6904,10 +6904,10 @@ def config_machines(cfg):
                 if cfg.pop("home", None) != found:      # it named another, or none: now this one
                     cfg["home"] = found
                 return _saved(cfg, cfg, before)
-            label, said, word = (("becoming the home", "once it is steady · Enter takes that back",
+            label, said, word = (("becoming the home", "after it is steady · Enter takes that back",
                                   "take back") if cfg.get("home") == found else
                                  ("make this the home",
-                                  "home moves here once it is steady", "pick"))
+                                  "home moves here after it is steady", "pick"))
             return (label, "home"), [(said, "dim")], (pick, word)
         return [row(found) for found in takers()]
 
