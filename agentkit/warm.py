@@ -9,7 +9,8 @@ popup's terminal, directory, environment and words over a socket in STATE; the s
 menu onto that terminal under a fork that waits for it and hands the client its code.  The menu
 draws the last read at once and reads again behind it, as a menu back from a seat does
 (`menu.Live.back`), where the popup's environment is the reader's in what a seat's is made of
-(`orch.seat_env`).  A menu started from a shell asks the server for that last read over the same
+(`orch.seat_env`), or a read begun after, where what it reads moved since that one began
+(`_prime_fresh`).  A menu started from a shell asks the server for that last read over the same
 socket (`latest`), under the same checkout and environment rule and only for its own code, drawing
 it at once and reading again behind it too.  An open screen subscribes over that socket as well
 (`subscribe`), under the same rule, and hears a byte at each new read, to ask `latest` for it rather
@@ -44,6 +45,7 @@ FULL_EVERY = 1.0   # ... and how often every file's: a change within a stamp's g
 LIST_EVERY = 5.0   # ... and the longest between reads: tmux's sessions move no file of ak's
 DUTY = 0.25     # the reader's share of one core at most: a read's CPU / DUTY before the next
 NICE = 10       # ... and it gives way to the rest of the host meanwhile
+FRESH_WAIT = 0.35   # how long a popup waits for a read begun after what it found moved
 MAX_SUBSCRIBERS = 64   # the most screens a server wakes (`subscribe`): the oldest goes for another
 # What the terminal signals the process in its session, the client, and the menu has to hear.
 FORWARDED = ("SIGWINCH", "SIGHUP", "SIGTERM", "SIGINT", "SIGQUIT", "SIGTSTP", "SIGCONT")
@@ -384,14 +386,19 @@ def serve(lock):
     listener.listen(16)
     ino = os.stat(sock).st_ino
     reads, written = os.pipe()
+    nudge_r, nudge_w = os.pipe()       # a popup's nudge (`_prime_fresh`), never one waited on
+    os.set_blocking(nudge_r, False)
+    os.set_blocking(nudge_w, False)
     server = os.getpid()               # before the fork: a reader orphaned at once would take 1
     reader = os.fork()
     if reader == 0:
         listener.close()
         os.close(lock)
         os.close(reads)
-        _read(written, server, stamped=True)
+        os.close(nudge_w)
+        _read(written, server, stamped=True, nudge=nudge_r, with_stamp=True)
     os.close(written)
+    os.close(nudge_r)
     # made after the looker's and reader's forks, so neither holds them: a menu's fork hands this
     # server each subscriber it lets in (`_menu`)
     sub_rx, sub_tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -406,7 +413,7 @@ def serve(lock):
         subscriber.close()
 
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)   # each menu's fork reaped as it ends
-    latest, read_at, heard, moved = None, None, b"", False
+    latest, read_at, latest_stamp, heard, moved = None, None, None, b"", False
     while True:
         _resident()
         ready = {key.fileobj for key, _ in watched.select(menu.STIR)}
@@ -426,10 +433,15 @@ def serve(lock):
             while len(heard) >= 4 and len(heard) >= 4 + int.from_bytes(heard[:4], "big"):
                 end = 4 + int.from_bytes(heard[:4], "big")
                 body, heard = heard[4:end], heard[end:]
-                stamp = struct.unpack("!d", body[:8])[0] if len(body) >= 8 else math.nan
-                if not math.isfinite(stamp):
-                    continue           # no read the reader frames (`_read`)
-                read_at, latest = stamp, body[8:]
+                # when it began, what it began on, sized, and the read (`_read`): else no read
+                stamp, size = struct.unpack("!dI", body[:12]) if len(body) >= 12 else (math.nan, 0)
+                if not math.isfinite(stamp) or not 0 < size < len(body) - 12:
+                    continue
+                try:
+                    began_on = pickle.loads(body[12:12 + size])
+                except Exception:      # bytes that are no stamp can raise anything out of pickle
+                    continue
+                read_at, latest_stamp, latest = stamp, began_on, body[12 + size:]
                 for subscriber in subscribers[:]:
                     try:
                         subscriber.send(b".")
@@ -464,7 +476,8 @@ def serve(lock):
                     each.close()       # each subscriber the server's alone to let go
                 os.close(lock)
                 os.close(reads)
-                _menu(conn, latest, names, own, sub_tx, read_at=read_at)
+                _menu(conn, latest, names, own, sub_tx, read_at=read_at,
+                      latest_stamp=latest_stamp, nudge_w=nudge_w)
             conn.close()
     try:
         if os.stat(sock).st_ino == ino:
@@ -481,6 +494,7 @@ def serve(lock):
     except OSError:
         pass                           # gone already
     os.close(lock)
+    os.close(nudge_w)
     # the new code's, but for an install stamped ahead of the clock: the next would be as stale
     # as this one, and start another
     if moved and notify.installed_at() <= time.time():
@@ -520,11 +534,13 @@ def _resident():
         os.close(mem)
 
 
-def _read(out, server=None, stamped=False):
+def _read(out, server=None, stamped=False, nudge=None, with_stamp=False):
     """The reader, forked from `server`: each read framed onto `out` as it lands, `stamped` with
-    when it began, under a mark of its own, as the server is unmarked, until the server or its
-    pipe is gone."""
+    when it began and `with_stamp` with what it began on (`live_sync.quick_stamp`), under a mark
+    of its own, as the server is unmarked, until the server or its pipe is gone.  A byte on
+    `nudge` wakes it to read at once, its share's wait aside (`_prime_fresh`)."""
     import pickle
+    import selectors
     import struct
     from . import config, live_sync, menu, owner
     owner.mark("menu reader")
@@ -533,7 +549,8 @@ def _read(out, server=None, stamped=False):
     tracker, kept = live_sync.ChangeTracker(), {}   # `kept`: each seat's row a read reuses
     dirty, due, last_read, last_full, seen = True, 0.0, 0.0, 0.0, None
     while os.getppid() == server:
-        if full := time.monotonic() - last_full >= FULL_EVERY:
+        urgent = nudge is not None and _drain_nudge(nudge)
+        if full := urgent or time.monotonic() - last_full >= FULL_EVERY:
             last_full = time.monotonic()
         moved = tracker.poll(full=full) is not None   # each time, so a read starts after its poll
         with menu._SWITCHES_LOCK:       # a project's feature switches landing, as `Live.recorded`
@@ -541,12 +558,15 @@ def _read(out, server=None, stamped=False):
                          entry["asked"] if menu.switches_due(entry) else None)
                         for key, entry in menu._SWITCHES.items()]
         now = time.monotonic()          # after the poll: a slow one's time counts toward both waits
-        dirty = dirty or moved or switches != seen or now - last_read >= LIST_EVERY
-        if dirty and now >= due:
+        dirty = dirty or urgent or moved or switches != seen or now - last_read >= LIST_EVERY
+        if dirty and (urgent or now >= due):
             began = sum(os.times()[:4])    # its CPU, its ended children's with it
             try:
                 # when the read begins: a stamp never later than what it sees
                 stamp = struct.pack("!d", time.monotonic()) if stamped else b""
+                if with_stamp:
+                    began_on = pickle.dumps(live_sync.quick_stamp())
+                    stamp += len(began_on).to_bytes(4, "big") + began_on
                 found, _, groups = menu.rows(config.load(), kept=kept)
                 frame = stamp + pickle.dumps([found, groups])
             except (config.Error, OSError, ValueError, TypeError, KeyError):
@@ -560,8 +580,24 @@ def _read(out, server=None, stamped=False):
                     os._exit(0)             # the server's end is gone: nobody to read for
                 dirty, last_read, seen = False, now, switches
             due = time.monotonic() + (sum(os.times()[:4]) - began) / DUTY
-        time.sleep(POLL)
+        if nudge is None:
+            time.sleep(POLL)
+            continue
+        try:        # no FD_SETSIZE cap on its descriptor, as select has
+            with selectors.DefaultSelector() as waits:
+                waits.register(nudge, selectors.EVENT_READ)
+                waits.select(POLL)
+        except (OSError, ValueError):
+            time.sleep(POLL)
     os._exit(0)
+
+
+def _drain_nudge(nudge):
+    """Whether a popup nudged the reader since it last looked, the nudges waiting read."""
+    try:
+        return bool(os.read(nudge, 4096))
+    except OSError:
+        return False            # BlockingIOError: none
 
 
 def _environ(items):
@@ -574,16 +610,15 @@ def _same_env(environ, names, own):
             for name in names] == own
 
 
-def _menu(conn, latest, names, own, subs=None, read_at=None):
+def _menu(conn, latest, names, own, subs=None, read_at=None, latest_stamp=None, nudge_w=None):
     """In a fork of the server: answer a shell menu's `read` with `latest`, and its
     `read_stamped` with `read_at`, when that read began, before it, where this checkout and its
     compared environment (`names`, `own`) match; hand a screen's `subscribe` to the server
     on `subs` where they do and its code is this one's; stop a seat for `stop` where they do,
     once its client says go (`_stop`); else run the popup's menu in a fork of
-    this one, on the client's terminal, its first frame `latest` under the same rule, while this
-    one waits and tells the client its code.  Never returns."""
+    this one, on the client's terminal, its first frame `latest` under the same rule or fresher
+    (`_prime_fresh`), while this one waits and tells the client its code.  Never returns."""
     import math
-    import pickle
     import runpy
     import signal
     import socket
@@ -596,6 +631,8 @@ def _menu(conn, latest, names, own, subs=None, read_at=None):
         head, fds, _, _ = socket.recv_fds(conn, 4, 4)   # the descriptors come with its first
         head += _exactly(conn, 4 - len(head))            # byte, its length in its first four
         fields = _exactly(conn, int.from_bytes(head, "big")).split(b"\0")
+        if len(fds) != 4 and nudge_w is not None:
+            os.close(nudge_w)       # only a popup's menu nudges the reader (`_prime_fresh`)
         if os.fsdecode(fields[0]) != str(config.REPO):
             raise OSError("not this checkout's")
         if not fds and fields[1] in (b"read", b"read_stamped"):
@@ -642,8 +679,8 @@ def _menu(conn, latest, names, own, subs=None, read_at=None):
     except (OSError, ValueError, IndexError):
         os._exit(1)        # the client goes cold, and a menu not told to go ends unseen
     if menu:
-        for fd in fds:
-            os.close(fd)   # the terminal is the menu's
+        for fd in (*fds, nudge_w):
+            os.close(fd)   # the terminal is the menu's, and so is the reader's nudge
         swap = os.read(swap_r, 1)
         os.close(swap_r)
         _send_code(conn, 0 if swap == b"S" else _wait_code(menu))
@@ -675,7 +712,9 @@ def _menu(conn, latest, names, own, subs=None, read_at=None):
     os.environb.update(environ)
     sys.argv = [str(config.REPO / "bin" / "ak"), *map(os.fsdecode, fields[2:2 + count])]
     if latest and _same_env(environ, names, own):
-        _PRIMED = pickle.loads(latest)
+        _PRIMED = _prime_fresh(latest, latest_stamp, nudge_w, menu_mod.CODE)
+    else:
+        os.close(nudge_w)
     sys.stdout.reconfigure(line_buffering=True)   # a terminal's now, as a cold menu's is
     try:
         runpy.run_path(sys.argv[0], run_name="__main__")
@@ -691,6 +730,49 @@ def _menu(conn, latest, names, own, subs=None, read_at=None):
         pass               # the terminal went with the popup
     finish(code)
     os._exit(code)         # Python's teardown would go over all the server holds, for nothing
+
+
+def _prime_fresh(latest, latest_stamp, nudge_w, code):
+    """A popup menu's first frame once its client said go: `latest`, begun on `latest_stamp`,
+    where nothing it reads moved since (`live_sync.quick_stamp`); else the first read begun after
+    this saw that, the reader nudged on `nudge_w` for one, where it lands within FRESH_WAIT."""
+    import pickle
+    import selectors
+    from . import live_sync
+    try:
+        if latest_stamp is None or live_sync.quick_stamp() == latest_stamp:
+            return pickle.loads(latest)
+        deadline = time.monotonic() + FRESH_WAIT
+        sub = subscribe(code, wait=FRESH_WAIT)    # before the nudge: the read it makes wakes it
+        need_after = time.monotonic()             # a read begun later sees what moved
+        try:
+            os.write(nudge_w, b"!")
+        except OSError:
+            pass                # a full pipe holds a nudge already
+    finally:
+        os.close(nudge_w)
+    try:        # the clock read after each step that can block: none left, the wait is over
+        while (left := deadline - time.monotonic()) > 0:
+            got = latest_stamped(code, wait=left)
+            if time.monotonic() >= deadline:
+                break                   # landed too late to draw
+            if got is not None and got[1] >= need_after:
+                return got[0]
+            if sub is None:
+                break
+            with selectors.DefaultSelector() as waits:   # no FD_SETSIZE cap, as select has
+                waits.register(sub, selectors.EVENT_READ)
+                if (left := deadline - time.monotonic()) <= 0:
+                    break
+                woken = waits.select(left)
+            if woken and time.monotonic() < deadline and not sub.recv(4096):
+                break                   # let go: no wake will come
+    except (OSError, ValueError):
+        pass                    # a wait cut short: the last read it is
+    finally:
+        if sub is not None:
+            sub.close()
+    return pickle.loads(latest)
 
 
 def _stop(conn, name, environ):

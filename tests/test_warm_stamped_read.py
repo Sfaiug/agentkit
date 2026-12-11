@@ -162,11 +162,16 @@ class LiveServer(Sandbox):
             self.assertEqual(os.environ.get(warm.COLD), "1")   # left for `latest` to take
 
     def test_a_frame_with_no_stamp_to_trust_never_replaces_the_last_read(self):
-        def reader(out, server=None, stamped=False):
-            self.assertTrue(stamped)
-            os.write(out, framed(struct.pack("!d", 7.0) + pickle.dumps(READ), b"short",
-                                 *(struct.pack("!d", at) + pickle.dumps(["other"])
-                                   for at in (math.nan, math.inf, -math.inf))))
+        def head(at, began_on=pickle.dumps(None), size=None):   # when it began, on what
+            return struct.pack("!dI", at, len(began_on) if size is None else size) + began_on
+
+        def reader(out, server=None, stamped=False, with_stamp=False, **_kw):
+            self.assertTrue(stamped and with_stamp)
+            other = pickle.dumps(["other"])
+            os.write(out, framed(head(7.0) + pickle.dumps(READ), b"short", head(8.0),
+                                 *(head(at) + other for at in (math.nan, math.inf, -math.inf)),
+                                 *(head(8.0, b"\xff" * 3, size) + other
+                                   for size in (0, 3, 1 << 20))))
             while os.getppid() == server:
                 time.sleep(0.01)
             os._exit(0)
