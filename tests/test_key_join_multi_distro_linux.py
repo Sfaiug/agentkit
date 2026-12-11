@@ -49,12 +49,15 @@ elif name == "useradd":
     Path("/etc/passwd").open("a").write(f"{{words[3]}}:x:1001:1001::/home/{{words[3]}}:{{words[2]}}\\n")
     os.mkdir(f"/home/{{words[3]}}")
 elif name == "getent" and words[:1] == ["group"]:
-    sys.exit(0 if any(l.startswith(f"{{words[1]}}:") for l in Path("/etc/group").read_text().splitlines()) else 2)
+    valid = any(len(p) >= 3 and p[0] == words[1] and p[2].isdigit()
+                for p in (l.split(":") for l in Path("/etc/group").read_text().splitlines()))
+    sys.exit(0 if valid else 2)
 elif name == "groupadd":
     Path("/etc/group").open("a").write(f"{{words[0]}}:x:999:\\n")
 elif name == "usermod":
     groups = Path("/etc/group").read_text().splitlines()
-    mine = [n for n, l in enumerate(groups) if l.startswith(f"{{words[1]}}:")]
+    mine = [n for n, l in enumerate(groups)
+            if len(l.split(":")) >= 3 and l.split(":")[0] == words[1] and l.split(":")[2].isdigit()]
     if not mine:
         sys.exit(f"usermod: group '{{words[1]}}' does not exist")
     *g, held = groups[mine[0]].split(":")
@@ -164,10 +167,13 @@ class JoinMultiDistroLinux(unittest.TestCase):
     def test_dnf_host_with_docker_present_installs_only_missing_packages(self):
         root = self.machine("ID=rocky\n", "dnf", preinstalled=("dockerd", "docker", "git", "sshd", "ssh-keygen"),
                             active=("sshd",), host_key=True)
+        (root / "group").write_text("root:x:0:\ndocker:x:bad:\n")
         ran, log = self.run_on(root, KEY)
         self.assertEqual((ran.returncode, ran.stdout.splitlines()[-1]), (0, "ak@box-1"), ran.stderr)
         runs = [one["run"] for one in log]
         self.assertEqual([r for r in runs if r[0] == "dnf"], [["dnf", "install", "-qy", "jq"]])
+        self.assertLess(runs.index(["getent", "group", "docker"]), runs.index(["groupadd", "docker"]))
+        self.assertIn("docker:x:999:ak\n", (root / "group").read_text())
         self.assertNotIn("ssh-keygen", [r[0] for r in runs])
         self.assertIn(["systemctl", "start", "docker"], runs)
         self.assertIn(["systemctl", "reload", "sshd"], runs)
