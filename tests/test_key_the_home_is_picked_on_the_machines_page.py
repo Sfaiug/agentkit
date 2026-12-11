@@ -1,6 +1,6 @@
 """The page of a listed machine that is a stand-in whose record here says it takes over ends with
-`make this the home`, dim `home moves here once it is steady, about half an hour`: Enter writes
-`home = "HOST"` at the top of config.toml and the row reads `becoming the home`, dim `once it is
+`make this the home`, dim `home moves here after it is steady`: Enter writes
+`home = "HOST"` at the top of config.toml and the row reads `becoming the home`, dim `after it is
 steady · Enter takes that back`, whose Enter takes the line out; Enter on it once its record
 says `no` writes nothing and says `HOST no longer takes over`, on Machines where the page held
 that row alone.  A machine with no record, one whose record says `no`, and the home's
@@ -22,8 +22,8 @@ from fixtures.akterm import Terminal
 TOLD = "1789000000 50000 acme-boot-1"      # the home's clocks at the stand-in's request
 LATER = "1789000180 50180 acme-boot-1"     # three minutes on, as the page is drawn
 AT = 1789000000 - 60                       # the tick that last read each machine
-PICK = "make this the home home moves here once it is steady, about half an hour"
-PICKED = "becoming the home once it is steady · Enter takes that back"
+PICK = "make this the home home moves here after it is steady"
+PICKED = "becoming the home after it is steady · Enter takes that back"
 
 
 def reading(name):
