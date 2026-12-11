@@ -995,6 +995,14 @@ def continue_turns(cfg, log, accounts=False, names=None):
             wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
             if wait > 0:
                 _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
+            # Past that wait a pass does not wait for a seat still loading: the line is typed
+            # only where the send's own read finds the composer empty (`type_checked`), and
+            # deferred there it keeps its mark for a later pass.  Measured 10 Dec 2026 with a
+            # real 2.4.6 harness in a sealed box (2 runs): the line went in 12.4 and 12.3 s after
+            # the prompt drew.  A wait there failed thirteen review rounds on 10 and 11 Dec: it
+            # sees what follows the loading screen, a turn the harness began itself or a draft
+            # whose words read like one.  The owner, 11 Dec 2026, asked whether to drop that wait
+            # or build a watcher outside the tick: "Drop it".
             harness, found = look_at(session, cfg=cfg)
             if accounts and found.get("state") in ("draft", "asking"):
                 continue
