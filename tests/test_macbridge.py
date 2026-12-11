@@ -83,10 +83,10 @@ class Sandbox(unittest.TestCase):
         self.assertTrue(select.select([proc.stdout], [], [], 3)[0], "server did not flush")
         return proc.stdout.readline().rstrip("\n").split("\t", 1)
 
-    def request(self, path="/Users/me/logo.png", ident="0123456789abcdef"):
+    def request(self, path="/Users/me/logo.png", ident="0123456789abcdef", **fields):
         request = macbridge.directories() / "requests" / ident
         temp = request.with_name(f".{ident}.tmp")
-        temp.write_text(json.dumps({"path": path}))
+        temp.write_text(json.dumps({"path": path, **fields}))
         temp.replace(request)
         return request
 
@@ -183,35 +183,21 @@ class Fetch(Sandbox):
         self.assertEqual(out, "")
         self.assertFalse(request.exists())
 
-    def test_only_one_live_server_consumes_each_request_once(self):
+    def test_each_live_server_consumes_its_numbered_requests_once(self):
         root = macbridge.directories()
-        servers = [self.serve(timeout=5) for _ in range(2)]
-        for server in servers:
-            try:
-                self.heartbeat(server)
-            except BrokenPipeError:  # the lock loser may already have exited
-                pass
-        deadline = time.monotonic() + 2
-        while all(server.poll() is None for server in servers) and time.monotonic() < deadline:
-            time.sleep(0.01)
-        consumers = [server for server in servers if server.poll() is None]
-        self.assertEqual(len(consumers), 1, "both serves still hold consumer connections")
-        consumer, = consumers
-        other = next(server for server in servers if server is not consumer)
-        self.assertEqual(other.returncode, 0)
-        self.assertEqual(other.stdout.read(), "")
-        self.assertIn("another connection holds serve.lock", other.stderr.read())
-        # Publish after contention settles: the old per-scan lock can deliver
-        # each id once, but still leaves two competing consumers alive.
+        servers, lines = [], []
         ids = [f"{n:016x}" for n in range(8)]
-        lines = []
-        for ident in ids:
-            path = f"/Users/me/{ident}.png"
-            self.request(path, ident)
-            lines.append(self.line(consumer))
-        out, err = consumer.communicate(timeout=2)
-        self.assertEqual(consumer.returncode, 0, err)
-        self.assertEqual(out, "")
+        for n, ident in enumerate(ids):
+            number = n % 2
+            if n < 2:
+                servers.append(self.serve(timeout=10))
+                self.heartbeat(servers[number])
+            self.request(f"/Users/me/{ident}.png", ident, connection=number)
+            lines.append(self.line(servers[number]))
+        for server in servers:
+            out, err = server.communicate(timeout=2)
+            self.assertEqual(server.returncode, 0, err)
+            self.assertEqual(out, "")
         self.assertEqual(lines, [[ident, f"/Users/me/{ident}.png"] for ident in ids])
         self.assertFalse(list((root / "requests").glob("[a-f0-9]*")))
 
@@ -243,7 +229,7 @@ class Fetch(Sandbox):
             code = macbridge.fetch_main(["'/Users/me/Desktop/screen\\ shot.png'"])
         (request, asked), = queued.items()
         self.assertEqual(asked, {
-            "path": "/Users/me/Desktop/screen shot.png", "basename": "screen_shot.png",
+            "path": "/Users/me/Desktop/screen shot.png", "basename": "screen_shot.png", "connection": 0,
         })
         self.assertNotEqual(code, 0)
         self.assertEqual(out.getvalue(), "")
@@ -292,10 +278,7 @@ class Fetch(Sandbox):
             (root / "requests" / ident).write_text(json.dumps({"path": f"/Users/me/{ident}.png"}))
         servers = [self.process("fetch", "--serve") for _ in range(2)]
         for server in servers:
-            try:
-                self.heartbeat(server)
-            except BrokenPipeError:  # the lock loser may already have exited
-                pass
+            self.heartbeat(server)
         deadline = time.monotonic() + 3
         while list((root / "requests").glob("[a-f0-9]*")) and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -315,7 +298,7 @@ class Fetch(Sandbox):
         (self.bridge / "inbox" / f"{request.name}.missing").touch()
         out, err = fetch.communicate(timeout=3)
         self.assertEqual(fetch.returncode, 1)
-        self.assertIn("the Mac no longer has that file", err)
+        self.assertIn("no connected Mac has that file", err)
         self.assertEqual(out, f"{local}\n")
 
     def test_empty_missing_extension_file_is_not_a_failure(self):

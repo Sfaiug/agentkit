@@ -76,7 +76,7 @@ class Fetch(unittest.TestCase):
     def test_a_path_this_host_lacks_is_asked_of_the_mac_and_the_copy_it_sends_is_printed(self):
         done, mac = self.fetch(lambda inbox, ident: publish(inbox, f"{ident}.pdf", "%PDF-1.4\n"),
                                REPORT)
-        self.assertEqual(mac.asked, {"path": REPORT, "basename": "report.pdf"})
+        self.assertEqual(mac.asked, {"path": REPORT, "basename": "report.pdf", "connection": 0})
         self.assertEqual(done.code, 0, done.err)
         copy = self.bridge / "inbox" / f"{mac.request}.pdf"
         self.assertEqual(done.out, f"{copy}\n")
@@ -95,7 +95,7 @@ class Fetch(unittest.TestCase):
     def test_a_file_the_mac_no_longer_has_fails_the_fetch(self):
         done, _ = self.fetch(lambda inbox, ident: publish(inbox, f"{ident}.missing"))
         self.assertEqual((done.code, done.out, done.err),
-                         (1, "", f"ak fetch: the Mac no longer has that file: {GONE}\n"))
+                         (1, "", f"ak fetch: no connected Mac has that file: {GONE}\n"))
         self.assertEqual(self.left("requests"), [])
         self.assertEqual(self.left("inbox"), [])
 
@@ -114,7 +114,7 @@ class Fetch(unittest.TestCase):
         done, _ = self.fetch(lambda inbox, ident: publish(inbox, f"{ident}.missing"),
                              "/Users/acme/notes.missing")
         self.assertEqual((done.code, done.out, done.err),
-                         (1, "", "ak fetch: the Mac no longer has that file: "
+                         (1, "", "ak fetch: no connected Mac has that file: "
                                  "/Users/acme/notes.missing\n"))
         self.assertEqual(self.left("inbox"), [])
 
