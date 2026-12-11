@@ -810,6 +810,8 @@ def load():
                         f"(got {reviewers!r})")
     if "continue_with" in defaults:
         _check_continue_with(f"{path}: [defaults].continue_with", defaults["continue_with"])
+    # a main to go back to is a moved seat's alone (orch.role_texts): new seats start on theirs
+    defaults.pop("back_to", None)
     # [defaults] may name a model removed since by hand: passed over here, as a default nobody
     # named is, and the first model takes a place it empties, so a seat can still start with
     # Enter.

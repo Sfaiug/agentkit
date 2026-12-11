@@ -4802,11 +4802,12 @@ def role_texts(selected, name, marks):
     the model it runs continued with: the owner, 11 Dec 2026, "Marks stay true", the marks what
     the owner chose, the words what runs now (menu.config_body)."""
     table = selected.get("continue_with") or {}
-    runs = selected["orchestrator"]
+    runs, main = selected["orchestrator"], selected.get("back_to")
+    main = main if isinstance(main, str) else runs      # unset, or naming no model
 
     def text(role, group, on, off, now=()):
         return on if name in group else marks[4] if name in (*table.get(role, ()), *now) else off
-    return (text("orchestrator", [selected.get("back_to") or runs], *marks[:2], [runs]),
+    return (text("orchestrator", [main], *marks[:2], [runs]),
             text("workers", selected["workers"], *marks[2:4]),
             text("reviewers", selected.get("reviewers", selected["workers"]), *marks[2:4]))
 

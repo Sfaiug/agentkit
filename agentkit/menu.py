@@ -4181,8 +4181,12 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                                 first if leads[name, number] and not note
                                                 else None)))
                 first += width[number]
-            # the model a moved seat runs reads continued with (orch.role_texts): say it runs
-            said = line.rstrip() + "  " + terminal.styled("in use", "dim")
+            # the model a moved seat runs reads continued with (orch.role_texts): say it runs two
+            # cells past its last glyph, wherever the pointer is: a mark keeps up to two blanks
+            # in its colour after it, or its `]` where no colour lights it (terminal.toggle)
+            shown = line.rstrip()
+            said = shown + " " * (terminal.cells(terminal.plain(shown, True).rstrip(" ]")) + 2 - (
+                terminal.cells(shown))) + terminal.styled("in use", "dim")
             if texts and texts[0] == marks[4] and name == selected["orchestrator"] and (
                     terminal.cells(said) <= room):     # else unsaid
                 line = said
