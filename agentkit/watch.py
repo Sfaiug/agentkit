@@ -1003,8 +1003,9 @@ def continue_turns(cfg, log, accounts=False, names=None):
             # read like one, and typed the old line into the one or erased the line the other
             # still needed.  The owner, 11 Dec 2026, asked whether to drop it or build a watcher
             # outside the tick: "Drop it".  The send reads the screen again before it types
-            # (`type_checked`) and would see what follows too, so it starts only where this
-            # look's pane reads an empty composer.
+            # (`type_checked`) and would see what follows too, so such a pass starts it only
+            # where this look's pane reads an empty composer.  One that waited sends as ever: a
+            # prompt its wait read ready may read blank at this look.
             pane = pane_text(session)
             harness, found = look_at(session, cfg=cfg, pane=pane)
             if accounts and found.get("state") in ("draft", "asking"):
@@ -1026,7 +1027,7 @@ def continue_turns(cfg, log, accounts=False, names=None):
                         quiet.append(quiet_prompt(session, held, cfg))
                     return quiet == [False] or taken(held)
                 sent = (type_into(session, line, log, stale, asked=True)
-                        if harness and composer_draft(harness, pane) == "" else None)
+                        if wait > 0 or harness and composer_draft(harness, pane) == "" else None)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")

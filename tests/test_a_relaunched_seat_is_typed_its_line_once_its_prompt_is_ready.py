@@ -82,6 +82,13 @@ class RelaunchedPromptReady(Sandbox):
         self.assertEqual(self.clock.sleeps, [watch.SENT_POLL] * 3 + [watch.KEY_GAP])
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
 
+    def test_prompt_held_ready_types_through_a_blank_look(self):
+        self.screens = [CODEX_PROMPT, CODEX_PROMPT, "", CODEX_PROMPT]
+        self.mark_moved()
+        watch.continue_turns(self.cfg, lambda _line: None, accounts=True)
+        self.assertEqual(self.sent(), [("-t", f"={SEAT}:", "-l", watch.ACCOUNT_LINE), ("-t", f"={SEAT}:", "Enter")])
+        self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
+
     def test_no_composer_throughout_types_nothing_and_keeps_mark(self):
         self.screens = [LOADING]
         mark = self.mark_moved()
