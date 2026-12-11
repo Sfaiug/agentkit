@@ -109,8 +109,7 @@ BWRAP = shutil.which("bwrap")
 PROGRAMS = ("useradd", "usermod", "chown", "mkdir", "apt-get", "apt-cache", "systemctl", "curl")
 
 
-@unittest.skipUnless(BWRAP, "no bubblewrap here to bind root's files")
-class OneLineMakesALinuxMachineReady(unittest.TestCase):
+class LinuxMachine:
     def machine(self, system=DEBIAN, docker_cli=True, refuses=(), sshd=True, ssh_active=True):
         """A machine's root as files: none of ak's, sshd's settings directory empty, and its
         runtime directory only where ssh runs."""
@@ -129,7 +128,7 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
         standin.chmod(0o755)
         for name in PROGRAMS + ("sshd",) * sshd:
             (root / "bin" / name).symlink_to(standin)
-        for name in ("uname", "id", "grep", "sh", "tail", "chmod"):
+        for name in ("uname", "id", "getent", "grep", "sh", "tail", "chmod"):
             (root / "bin" / name).symlink_to(shutil.which(name))
         return root
 
@@ -137,12 +136,12 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
         """`script` piped into bash as root on `root`'s machine, named box-1: its output, and the
         programs it ran."""
         (root / "log").write_text("")
-        binds = [("os-release", Path("/etc/os-release").resolve()), ("passwd", "/etc/passwd"),
-                 ("group", "/etc/group"), ("home", "/home"), ("ssh", "/etc/ssh"),
-                 ("lib", "/var/lib"), ("run", "/run")]
+        # Account tools lock and replace files in /etc, so give them the whole directory.
         ran = subprocess.run(
-            [BWRAP, "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--bind", root, root,
-             *(arg for mine, path in binds for arg in ("--bind", root / mine, path)),
+            [BWRAP, "--unshare-user", "--uid", "0", "--gid", "0", "--ro-bind", "/", "/",
+             "--dev-bind", "/dev", "/dev", "--bind", root, root, "--bind", root, "/etc",
+             "--bind", root / "home", "/home", "--bind", root / "lib", "/var/lib",
+             "--bind", root / "run", "/run",
              "--unshare-net", "--unshare-uts", "--hostname", "box-1",
              "--", "/bin/bash", "-s", "--", *words],
             input=script, env={"PATH": str(root / "bin")}, umask=0o002, capture_output=True,
@@ -160,6 +159,9 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         return ran.stdout.splitlines()[-1]
 
+
+@unittest.skipUnless(BWRAP, "no bubblewrap here to bind root's files")
+class OneLineMakesALinuxMachineReady(LinuxMachine, unittest.TestCase):
     def test_a_debian_machine_gets_ak_its_key_docker_and_sshds_settings(self):
         root = self.machine()
         ran, log = self.run_on(root, JOIN, KEY)
@@ -255,11 +257,12 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
                           or one == ["tailscale", "up"]], [])
 
     def test_another_system_changes_nothing_says_which_it_sets_up_and_exits_2(self):
-        root = self.machine(system="ID=kali\nID_LIKE=debian\n")    # apt-get and all
+        root = self.machine(system="ID=alpine\n")
+        (root / "bin/apt-get").unlink()
         before = self.state(root)
         ran, log = self.run_on(root, JOIN, KEY, "tailscale")
         self.assertEqual(ran.returncode, 2, ran.stdout + ran.stderr)
-        self.assertIn("Debian and Ubuntu", ran.stderr)
+        self.assertIn("Debian, Ubuntu, Fedora, Arch and openSUSE", ran.stderr)
         self.assertEqual((log, self.state(root)), ([], before))
 
     def test_a_download_cut_short_anywhere_runs_nothing(self):
