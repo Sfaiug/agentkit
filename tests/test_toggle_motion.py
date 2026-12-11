@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 import test_features_screen as features
 import test_new_session_screen as new_session
-from test_config_matrix import CHILD, RIGHT, SPACE, Screen, down, highlighted, row
+from test_config_matrix import CHILD, RIGHT, SPACE, Screen, down, highlighted, lit, row
 from agentkit import motion, terminal, themes
 
 PLACE = re.compile(r"\x1b\[(\d+);(\d+)H")      # where a frame writes a cell
@@ -36,22 +36,44 @@ MARKS = "●○■□—"
 # dark one a pty answers with
 LIT = "48;2;" + ";".join(map(str, bytes.fromhex(themes.ROLES["selection"][themes.BLACK]))) + "m"
 
-# Completion is observed after the real clock's last frame, including a skipped animation.
+# Each finite animation is bracketed outside terminal.over so markers never enter terminal._OVER
+# (which terminal.put_back replays after a slow save's wait screen), and idle poll timers never
+# cut a running toggle off mid-flight.
 OBSERVE = r'''
-from agentkit import motion
-start, frame = motion.Clock.start, motion.Clock.frame
+import sys
+from agentkit import menu, motion, terminal
+terminal.TICK = 3600
+start, frame, moving, over = motion.Clock.start, motion.Clock.frame, menu.moving, terminal.over
+pending = []
+def finite(clock):
+    return any(until is not None for _, until in clock.cells.values())
 def started(clock, cells, animation, until=None, **kwargs):
-    if until is not None:
-        clock.test_moving = True
+    if until is not None and not getattr(clock, "test_moving", False):
+        clock.test_moving = "start"
     return start(clock, cells, animation, until, **kwargs)
 def framed(clock):
     out = frame(clock)
-    if getattr(clock, "test_moving", False) and not any(
-            until is not None for _, until in clock.cells.values()):
+    if getattr(clock, "test_moving", False) == "start":
+        clock.test_moving = True
+        pending.append("start")
+    if getattr(clock, "test_moving", False) and not finite(clock):
         clock.test_moving = False
-        out += "<motion settled>"
+        pending.append("settled")
     return out
-motion.Clock.start, motion.Clock.frame = started, framed
+def overed(frame, rows=""):
+    events, pending[:] = list(pending), []
+    if "start" in events:
+        sys.stdout.write("<motion started>")
+    over(frame, rows)
+    if "settled" in events:
+        sys.stdout.write("<motion settled>")
+    if events:
+        sys.stdout.flush()
+def settled(clock, wake=None, timeout=menu.TICK, going=None, rest=True):
+    if finite(clock):
+        timeout = 3600
+    return moving(clock, wake=wake, timeout=timeout, going=going, rest=rest)
+motion.Clock.start, motion.Clock.frame, menu.moving, terminal.over = started, framed, settled, overed
 '''
 
 
@@ -62,19 +84,23 @@ class Screens(unittest.TestCase):
                                **kwargs: create(*args, child=child.replace(
                                    "with closing(", OBSERVE + "\nwith closing(", 1), **kwargs)))
         for module in (features, new_session):
+            extra = "menu.TICK = 3600\n" if module is features else ""
             self.enterContext(patch.object(module, "CHILD", module.CHILD.replace(
-                "sys.exit(", OBSERVE + "\nsys.exit(", 1)))
+                "sys.exit(", OBSERVE + "\n" + extra + "sys.exit(", 1)))
         self.enterContext(patch.object(features, "FAKE", features.FAKE.replace(
             'if sys.argv[1] == "list":', 'if sys.argv[1] == "list":\n'
+            '    if (here / "list.hold").exists(): (here / "list.held").touch()\n'
             '    while (here / "list.hold").exists(): time.sleep(.01)')))
 
 
 def written(screen, mark):
-    """Every cell written since `mark`: [(row, column, what it shows, as written)]."""
-    parts, cells = PLACE.split(screen.text()[mark:]), []
+    """Every cell written by the motion since `mark`: [(row, column, what it shows, as written)]."""
+    _, found, chunk = screen.text()[mark:].partition("<motion started>")
+    screen.case.assertTrue(found, f"missing motion start:\n{screen.text()[mark:][-3000:]!r}")
+    chunk = chunk.split("<motion settled>")[0]
+    parts, cells = PLACE.split(chunk), []
     for at, column, text in zip(parts[1::3], parts[2::3], parts[3::3]):
         text = text.split("\x1b[H")[0]            # a whole draw after it is no frame's
-        text = text.split("<motion settled>")[0]
         cells.append((int(at), int(column), terminal.ANSI.sub("", text), text))
     return [cell for cell in cells if cell[1] > 1]      # column 1: a row a draw wrote
 
@@ -90,7 +116,10 @@ def until(screen, ready, what):
 def moved(screen, keys):
     mark = len(screen.text())
     os.write(screen.master, keys)
-    until(screen, lambda: "<motion settled>" in screen.text()[mark:], "motion to settle")
+    def settled():
+        _, found, after = screen.text()[mark:].partition("<motion started>")
+        return found and "<motion settled>" in after
+    until(screen, settled, "motion to settle")
     return written(screen, mark)
 
 
@@ -144,12 +173,12 @@ class Frames(unittest.TestCase):
     """What each motion shows at each moment of its clock."""
 
     def setUp(self):
-        patcher = patch.object(terminal, "colour_depth", return_value=24)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.object(terminal, "colour_depth", return_value=24))
+        # Clock.start drops animations whose `until` has passed; freeze the clock for unit checks.
+        self.enterContext(patch.object(motion, "moment", return_value=100.0))
 
     def animation(self, start, before, cell):
-        clock, since = motion.Clock(), time.monotonic()
+        clock, since = motion.Clock(), motion.moment()
         start(clock, 5, since, before)
         (at, until), = [clock.cells[cell]]
         return at, until - since, since
@@ -179,14 +208,15 @@ class Frames(unittest.TestCase):
 
     def test_without_utf8_a_mark_lands_at_once(self):
         clock = motion.Clock()
-        motion.toggled("x", 4, None, False, 10)(clock, 5, time.monotonic(), ".")
+        motion.toggled("x", 4, None, False, 10)(clock, 5, motion.moment(), ".")
         self.assertEqual(clock.cells, {})
 
 
 class ConfigScreen(Screens):
     def test_a_mark_fills_when_set_and_empties_when_cleared(self):
         screen = Screen(self)
-        number, line = row(screen.press(RIGHT), "fable")  # fable's exec, not the seat's
+        screen.frame()
+        number, line = row(screen.press(RIGHT, lambda lines: lit(lines, "fable") == "□"), "fable")
         column = mark_column(line, 1)
         cells = moved(screen, SPACE)
         landed(self, glyphs(cells, number), ["■", "■"])
@@ -238,7 +268,9 @@ class NewSessionScreen(Screens):
         screen.picker()
         mark = len(screen.text())
         screen.send(new_session.DOWN + RIGHT * 2)       # Opus's exec, past its orch effort
-        return screen, screen.picker(after=mark)
+        return screen, screen.picker(
+            lambda lines: new_session.full("opus") in highlighted(lines) and "␣ mark" in lines[-1],
+            after=mark)
 
     def test_a_mark_empties_when_cleared_and_fills_when_set(self):
         screen, lines = self.picker()
@@ -254,7 +286,8 @@ class NewSessionScreen(Screens):
 
     def test_the_last_reviewer_empties_and_the_seat_is_made_with_none(self):
         screen, lines = self.picker()
-        screen.send(RIGHT * 2 + new_session.SPACE)      # Opus's review off: Astra is the last one
+        # Wait for Opus's clear motion to settle so its marker cannot satisfy Astra's move below.
+        moved(screen, RIGHT * 2 + new_session.SPACE)      # Opus's review off: Astra is the last one
         lines = screen.picker(lambda lines: new_session.marks(highlighted(lines)) == "●■□")
         number, line = numbered(lines, new_session.full("astra"))
         cells = moved(screen, click(mark_column(line, 2), number))
@@ -301,8 +334,7 @@ class FeaturesScreen(Screens):
         hold = menu.fake / "list.hold"
         hold.touch()
         self.addCleanup(lambda: hold.unlink(missing_ok=True))
-        started = menu.calls().count("list")
-        menu.until(lambda: menu.calls().count("list") > started, "a list asked")
+        menu.until(lambda: (menu.fake / "list.held").exists(), "a list held")
         cells = moved(menu, SPACE)
         landed(self, glyphs(cells, number), ["●", "●"])
         (menu.fake / "refuse").write_text("only the owner may switch dark\n")
