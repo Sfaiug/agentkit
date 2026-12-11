@@ -29,7 +29,7 @@ sys.path.insert(0, str(REPO))
 MATRIX = [
     ("", "usage: ak [", ["--client"], None),
     ("usage", "usage: ak usage [--json]", ["--json"], {"--json"}),
-    ("models", "usage: ak models [--json] [--refresh]", ["--refresh"], {"--json", "--refresh"}),
+    ("models", "usage: ak models [--json]", ["--json"], {"--json"}),
     ("worker", "usage: ak worker MODEL TASK", ["MISSING", "missing.md", "--role"],
      {"--workspace", "--out", "--session", "--role"}),
     ("hand-in", "usage: ak hand-in finding PATH:LINE", ["missing"], {"--run", "--quote", "--before"}),

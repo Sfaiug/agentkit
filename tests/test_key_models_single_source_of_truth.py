@@ -1,6 +1,6 @@
 """`[models.*]` (`c` -> Models) is the single model on/off switch: leftover `companies` and
-`models_off` keys (list or non-list) are ignored on load, `ak models --json` compares every
-release in `lineup`, configured models run, pair and open seats (`ak orch fix-api --model <name>
+`models_off` keys (list or non-list) are ignored on load, `ak models --json` includes every
+configured model in `live`, configured models run, pair and open seats (`ak orch fix-api --model <name>
 --dry-run`) regardless of those keys (including releases with no board score or whose scores and
 rows disappear), removing a model from `[models.*]` turns it off, and
 `matrix` defines none of `off`, `OFF`, `refuse_off`, `compared`, `ours`, `companies` or
@@ -85,10 +85,8 @@ class ModelsSingleSourceOfTruth(unittest.TestCase):
                 seat = home.ak("orch", "fix-api", "--model", "acme-one", "--dry-run", env=ENV)
                 for done in (shown, usage, seat):
                     self.assertEqual(done.code, 0, done.out + done.err)
-                # `ak models --json` compares every release in `lineup`
-                parsed = json.loads(shown.out)["execute"]
-                compared = {row["release"] for row in (*parsed["front"], *parsed["others"])}
-                self.assertEqual(compared, {slug for slug, *_ in RELEASES})
+                # `ak models --json` includes every configured model regardless of leftover keys
+                self.assertEqual(set(json.loads(shown.out)["live"]), set(MODELS))
                 # configured models run, pair and open seats regardless of leftover keys
                 answer = json.loads(usage.out)
                 self.assertEqual(sorted(answer["pick_order"]), ["acme-one", "bolt-two"])

@@ -11,8 +11,7 @@ counts by the harness and model id that ran it once finished, whatever became of
 recorded counts for nothing; a pull request another seat wrote is nobody's own, whichever seat
 launched the review.
 
-Offline: the history and run records written under a throwaway HOME, the boards and catalogs
-faked (tests/test_model_rows.py).
+Offline: the history and run records written under a throwaway HOME.
 """
 
 from contextlib import redirect_stdout
@@ -28,14 +27,12 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox
 from agentkit import config, history, matrix, record
-import test_model_rows as rows_test
 
 
 # these numbers never pick a model. [2 Oct, 14 Oct, 27 Oct]
 class LiveColumn(Sandbox):
     def setUp(self):
         super().setUp()
-        rows_test.prepare(self)
         clock = iter(range(100, 10000))
 
         def run(run_id, reviews, executor="opus", state="pass", rounds=1, **fields):

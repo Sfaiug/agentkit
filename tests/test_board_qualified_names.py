@@ -1,37 +1,28 @@
-"""A board's name that is the model with a qualifier in brackets matches the model, its effort
-read among the bracket's words.
+"""A board's name that is the model with a qualifier in brackets matches the model.
 
-Artificial Analysis names a model's variants `Acme 5 (Max, Default Fallback)`: one word of the
-bracket is the effort and the rest qualifies the model.  `split_effort` reads the effort off the
-bracket and keeps the other words on the name; a model no board names exactly, nor as a stem it
-extends with a version, matches the one board name that is the model with a qualifier, so the
-variant's numbers reach the model.  Where the board names the model exactly too, the exact
-name wins; two qualified names stand for nothing.  An Arena row naming a harness other than Arena's own, in its name or key, is no row: it
-measures the model inside another program, and as a qualified name it would stand for the model.
+A model no board names exactly, nor as a stem it extends with a version, matches the one board
+name that is the model with a qualifier, so the variant's numbers reach the model.  Where the
+board names the model exactly too, the exact name wins; two qualified names stand for nothing.
 
-Offline: the boards' rows and Arena's dataset pages are handed in.
+Offline: the boards' rows are handed in.
 """
 
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "tests"))
-from fixtures.sandbox import Sandbox
-from agentkit import boards, matrix
-from test_model_matrix import ARENA, Boards
+from agentkit import matrix
 
-NAMES = ("Acme 5 (Max, Default Fallback)", "Acme 5 (Low, Default Fallback)", "Acme 4 (high)",
-         "Acme 4 (Non-reasoning, High)", "Beta 2 (Fast, max)", "Beta 2 (Slow, max)")
-
-
-def board(names):
-    """A board's rows off its model names, each valued by its place in `names`."""
-    return [{"model": model, "effort": effort, "values": {"aa.score": n}}
-            for n, (model, effort) in enumerate(map(boards.split_effort, names), 1)]
+ROWS = [
+    {"model": "Acme 5 (Default Fallback)", "effort": "max", "values": {"aa.score": 1}},
+    {"model": "Acme 5 (Default Fallback)", "effort": "low", "values": {"aa.score": 2}},
+    {"model": "Acme 4", "effort": "high", "values": {"aa.score": 3}},
+    {"model": "Acme 4 (High)", "effort": "none", "values": {"aa.score": 4}},
+    {"model": "Beta 2 (Fast)", "effort": "max", "values": {"aa.score": 5}},
+    {"model": "Beta 2 (Slow)", "effort": "max", "values": {"aa.score": 6}},
+]
 
 
 def index(rows):
@@ -39,38 +30,14 @@ def index(rows):
                                           == matrix.normal(row["model"])] for row in rows}
 
 
-class QualifiedNames(Sandbox):
-    def test_the_effort_is_one_word_of_the_bracket_and_the_others_stay_on_the_name(self):
-        self.assertEqual(boards.split_effort("Acme 5 (Max, Default Fallback)"),
-                         ("Acme 5 (Default Fallback)", "max"))
-        self.assertEqual(boards.split_effort("Acme 5 (Daybreak Blue, xhigh)"),
-                         ("Acme 5 (Daybreak Blue)", "xhigh"))
-        self.assertEqual(boards.split_effort("Acme 4 (Non-reasoning, High)"), ("Acme 4 (High)", "none"))
-        self.assertEqual(boards.split_effort("Acme 5 (Max, Default Fallback) (0813)"),
-                         ("Acme 5 (Default Fallback) (0813)", "max"))
-        self.assertEqual(boards.split_effort("Acme 5 (max)"), ("Acme 5", "max"))      # as before
-        self.assertEqual(boards.split_effort("Acme 5 (0813)"), ("Acme 5 (0813)", None))
-
+class QualifiedNames(unittest.TestCase):
     def test_the_one_qualified_name_matches_the_model_the_board_has_no_other_name_for(self):
-        held = index(board(NAMES))
+        held = index(ROWS)
         self.assertEqual([(row["model"], row["effort"]) for row in matrix.found(held, "acme-5")],
                          [("Acme 5 (Default Fallback)", "max"), ("Acme 5 (Default Fallback)", "low")])
         # the exact name wins over a qualified one
         self.assertEqual([row["values"] for row in matrix.found(held, "acme-4")], [{"aa.score": 3}])
         self.assertEqual(matrix.found(held, "beta-2"), [])      # two qualified names: nothing
-
-    def test_an_arena_row_run_inside_another_harness_is_not_read(self):
-        self.stack.enter_context(patch.object(boards, "fetch_bytes", Boards()))
-        with patch.dict(ARENA, agent=[
-                ("Zeta 6 (xHigh, Codex Harness)", "overall", 0.5),
-                ("Zeta 6 Max Code", "overall", 0.45, {"model_key": "zeta-6-max-code-codex-harness"}),
-                ("Zeta 6 Low", "overall", 0.35, {"model_key": "zeta_6_low_codex_harness"}),
-                ("Zeta 6 (Low, AcmeArena Harness)", "overall", 0.3),
-                ("Zeta 6 (xHigh)", "overall", 0.4, {"model_key": "zeta-6-xhigh-arena-harness"})]):
-            rows = boards.collect(now=10000)["arena.ai"]["rows"]
-        self.assertEqual([row["values"] for row in rows if row["model"].startswith("Zeta 6")],
-                         [{"arena.agent": 0.4}])
-        self.assertEqual(matrix.found(index(rows), "zeta-6"), [rows[0]])   # Arena's own harness
 
 
 if __name__ == "__main__":
