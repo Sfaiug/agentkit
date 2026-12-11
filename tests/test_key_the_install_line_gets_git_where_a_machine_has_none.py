@@ -6,9 +6,10 @@ and adds the account to the sudo group.
 Black-box: reads the one line of README.md holding `git clone` and `install.sh` (as install.sh
 does) from the checkout `AK_BIN` names and runs it with bash in a temporary HOME on a PATH holding
 only bash and xargs, which the line and what it says call, and recording fakes of `sudo` (for an
-account other than root), `apt-get`, `id`, `su` and (when present or installed) `git`.  su runs a
-`-c` string with bash, after `-l` on root's PATH, which alone holds the fake of `usermod`, as
-util-linux su does.  A fresh rented box logs one in as root, often with no sudo.
+account other than root), `apt-get`, `su` and (when present or installed) `git`; `id` is faked
+for the account's uid alone.  su runs a `-c` string with bash, after `-l` on root's PATH, which
+alone holds the fake of `usermod`, as util-linux su does, under a passwd of bwrap's that the real
+`id` reads.  A fresh rented box logs one in as root, often with no sudo.
 """
 
 import json, shlex, shutil, subprocess, sys, tempfile, unittest
@@ -31,7 +32,7 @@ def fake(path, name, log, body=""):
 # name would make another of it.
 ACCOUNT = "acme's $lab"
 NO_GIT = ["ak could not install git; if this account cannot use sudo, get both with the root password:",
-          '  su -l -c "apt-get update && apt-get install -y git sudo && id -unz 1000 | xargs -0 usermod -aG sudo"',
+          '  su -l -c "apt-get update && apt-get install -y git sudo && id -unz +1000 | xargs -0 usermod -aG sudo"',
           "then log out and in again, and paste this line again"]
 
 
@@ -43,8 +44,8 @@ class InstallLineGetsGit(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        home, fake_bin, sbin, log, staged_git, staged_sh = (
-            root / "home", root / "bin", root / "sbin", root / "events.log", root / "git", root / "install.sh")
+        home, fake_bin, sbin, passwd, log, staged_git, staged_sh = (root / name for name in (
+            "home", "bin", "sbin", "passwd", "events.log", "git", "install.sh"))
         home.mkdir(); fake_bin.mkdir(); sbin.mkdir(); (fake_bin / "bash").symlink_to(BASH)
         (fake_bin / "xargs").symlink_to(shutil.which("xargs"))
         fake(staged_sh, "install.sh", log)
@@ -54,12 +55,16 @@ class InstallLineGetsGit(unittest.TestCase):
             f"  shutil.copy2({str(staged_sh)!r}, d / 'install.sh')"))
         if uid and has_sudo:
             fake(fake_bin / "sudo", "sudo", log, "os.execvp(sys.argv[1], sys.argv[1:])")
-        (fake_bin / "id").write_text(f"#!/bin/sh\ncase \"$*\" in -u) echo {uid} ;; \"-unz {uid}\") "
-                                     f"printf '%s\\0' {shlex.quote(ACCOUNT)} ;; esac\n")
+        (fake_bin / "id").write_text(
+            f"#!/bin/sh\ncase \"$1\" in -u) echo {uid} ;; *) exec {shutil.which('id')} \"$@\" ;; esac\n")
         (fake_bin / "id").chmod(0o755)
+        # Root's passwd under su: GNU id reads a bare number as a login's name before a uid, so
+        # one login here is named as the account's uid.
+        passwd.write_text(f"{ACCOUNT}:x:{uid}:{uid}::/:/bin/sh\n{uid}:x:{uid + 1}:{uid + 1}::/:/bin/sh\n")
+        box = ["bwrap", "--dev-bind", "/", "/", "--ro-bind", str(passwd), "/etc/passwd", "--", BASH, "-c"]
         fake(fake_bin / "su", "su", log, (
             f"if sys.argv[1] == '-l': os.environ['PATH'] += {':' + str(sbin)!r}; del sys.argv[1]\n"
-            f"if sys.argv[1] == '-c': os.execv({BASH!r}, ['bash', '-c', sys.argv[2]])"))
+            f"if sys.argv[1] == '-c': os.execv({shutil.which('bwrap')!r}, [*{box!r}, sys.argv[2]])"))
         fake(sbin / "usermod", "usermod", log)
         fake(fake_bin / "apt-get", "apt-get", log, (
             f"if sys.argv[1:2] == [{apt_fail!r}]: sys.exit(1)\n"
