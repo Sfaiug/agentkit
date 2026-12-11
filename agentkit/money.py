@@ -26,7 +26,12 @@ def currency(cfg):
 
 
 def vat(cfg):
-    """`[money] vat` of `cfg`, or None where it names none; config.load refuses any other."""
+    """`[money] vat` of `cfg`, or None where it names none; config.load refuses any other.
+
+    One rate for every subscription, set on the Money page and asked nowhere else.  The owner,
+    24 Nov 2026, wanted adding a subscription to ask "has a business or not, busienss means no
+    vat" and which plan; asked on 11 Dec 2026 whether to keep the plan read from the login and
+    VAT as this one row instead: "Keep as is"."""
     return cfg.get("money", {}).get("vat")
 
 
