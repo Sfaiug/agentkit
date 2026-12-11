@@ -1,6 +1,7 @@
 """Under `executor_lines` on `config · limits`, what your tasks of each size took (`ak models
 --json`'s `runs.sizes`, tests/test_key_models_json_counts_tasks_by_size.py): a row per hundred
-lines, smallest first -- its tasks, from 20 of them the share that went live, and with a line
+lines, smallest first -- its tasks, from 20 of them the share that went live with its likely range
+(and its bar where it fits, tests/test_key_limits_went_live_range.py), and with a line
 live each part's hours for every 100 lines live, rounded half to even to a tenth in plain digits
 whatever its size, and what its tasks took in all three roles together for every 100 lines live
 as money in the config's currency beside its share of one login's week on its plan (the share
@@ -41,25 +42,32 @@ TASKS = [run(f"fix-api-{lines}-{n}", 1 + n / 10, first_review_lines=lines,
 HEADING = "What your tasks of each size took, for every 100 lines that went live · last 30 days"
 # 1–100's hours over 400 lines live: 20 h build, 10 h review, 5 h checks, 40 h waiting; its
 # own tests, 1.25 h, round half to even
-TABLE = ["lines    tasks  went live  building  reviewing  own tests  waiting  usage",
-         "1–100       20        80%     5.0 h      2.5 h      1.2 h   10.0 h      -",
+TABLE = ["lines    tasks  went live               building  reviewing  own tests  waiting  usage",
+         "1–100       20  80% 58–92  ──────━━•━─     5.0 h      2.5 h      1.2 h   10.0 h      -",
          "101–200     19",
-         "301–400     20         0%                                               -"]
+         "301–400     20    0% 0–16  •━━────────                                               -"]
 FOLDED_HEADING = ["What your tasks of each size took, for",
                   "every 100 lines that went live · last",
                   "30 days"]
 FOLDED = ["1–100  20 tasks",
-          "  went live 80%  building 5.0 h",
+          "  went live 80% 58–92  building 5.0 h",
           "  reviewing 2.5 h  own tests 1.2 h",
           "  waiting 10.0 h  usage -",
           "101–200  19 tasks",
           "301–400  20 tasks  over",
-          "  went live 0%  usage -"]
+          "  went live 0% 0–16  usage -"]
 
 
 def over(table):
     """`table` with its last row marked `over`."""
     return [*table[:3], f"{table[3]:<{len(table[0]) + 2}}over"]
+
+
+def unbarred(table):
+    """`table` on a width too short for `went live`'s bars beside every column: their column and
+    its gutter gone."""
+    at = table[0].index("went live") + len("went live")
+    return [(line[:at] + line[at + 13:]).rstrip() for line in table]
 
 
 def with_usage(table, text, last=None):
@@ -190,7 +198,9 @@ class SizeTable(unittest.TestCase):
         open_at(self, 300, tasks=tasks).wait(drawn(over([TABLE[0], "1–100       20", *TABLE[2:]])))
 
     def test_usage_of_two_roles_on_priced_plans_reads_money_and_share_for_every_100_lines_live(self):
-        open_used(self, 300).wait(drawn(over(with_usage(TABLE, "$3.69 · 8.0%", last=""))))
+        # too wide for the bars
+        open_used(self, 300).wait(drawn(over(with_usage(unbarred(TABLE), "$3.69 · 8.0%",
+                                                        last=""))))
 
     def test_a_plan_with_no_price_reads_its_share_alone(self):
         # ChatGPT Pro has no euro price, so 1–100's usage reads its share alone beside priced Max 20x
@@ -198,7 +208,7 @@ class SizeTable(unittest.TestCase):
 
     def test_the_folded_layout_names_usage(self):
         folded = [*FOLDED[:3], "  waiting 10.0 h  usage $3.69 · 8.0%", *FOLDED[4:6],
-                  "  went live 0%"]
+                  "  went live 0% 0–16"]
         term = open_used(self, 200, size=(40, 50))
         term.wait(drawn(folded, FOLDED_HEADING))
         self.assertFalse(wider(term, 40))

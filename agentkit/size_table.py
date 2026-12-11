@@ -6,8 +6,9 @@ went through (`rounds`).  Each is its rows, columns of hours and mark given to o
 rather than a module of its own writing the fold and the usage cell again: each number written
 once -- `usage` as `own.took` gives it across all three roles, amount and share of one login's
 week on its plan, the share alone where a plan has no price, `-` where it took no points -- then
-fixed columns where every row fits the page, else every row folded with its numbers named, so no
-width loses or rewrites a number another width shows.
+fixed columns where every row fits the page, with `went live`'s bar after it as `your runs` draws
+one where that fits too, else every row folded with its numbers named, so no width loses or
+rewrites a number another width shows.
 """
 
 from fractions import Fraction
@@ -71,44 +72,52 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
     """The lines of `rows`, each `(label, row, per, mark)`, at `paid` (`money.month`'s) held on
     `width` cells: `heading`, ending `· none yet` with no row, then a row of each under its
     `name`, its `counted` (`tasks`, `changes`), its numbers for every `per` (`_shown`), as fixed
-    columns with two-space gutters where every row fits, else each folded: its label, count and
-    mark, then, indented, each number it shows after its column's name."""
+    columns with two-space gutters, `went live`'s bar after it, where every row fits with the
+    bar, else without it, else each folded: its label, count and mark, then, indented, each
+    number it shows after its column's name."""
     tail = "last 30 days" if rows else "none yet"
     head = ["", *(f"  {part}" for part in terminal.wrap(f"{heading} · {tail}", width - 2))]
     if not rows:
         return head
-    columns = (name, counted, "went live", *hours.values(), "usage")
-    rows = [(label, row[counted], _shown(row, row[counted], per, hours, paid), mark)
+    columns = (name, counted, "went live", "", *hours.values(), "usage")    # "": the bar's
+    rows = [(label, row[counted], _shown(row, counted, per, hours, paid), mark)
             for label, row, per, mark in rows]
     marked = any(mark for *_, mark in rows)
-    grid = [[*columns, *[""] * marked],
-            *([label, str(tasks), *(shown.get(col, "") for col in columns[2:]),
-               *[mark] * marked] for label, tasks, shown, mark in rows)]
-    wide = [max(map(terminal.cells, column)) for column in zip(*grid)]
-    table = [("  " + "  ".join(f"{cell:<{size}}" if at in (0, len(columns)) else f"{cell:>{size}}"
-                               for at, (cell, size) in enumerate(zip(cells, wide)))).rstrip()
-             for cells in grid]
-    if max(map(terminal.cells, table)) <= width:
-        return [*head, "", terminal.styled(table[0], "muted"), *table[1:]]
+    # a short width drops the bar first (as `your runs` does), a table with none reserving none
+    unbarred = [col for col in columns if col]
+    for heads in [columns] * any("" in shown for _, _, shown, _ in rows) + [unbarred]:
+        grid = [[*heads, *[""] * marked],
+                *([label, str(count), *(shown.get(col, "") for col in heads[2:]),
+                   *[mark] * marked] for label, count, shown, mark in rows)]
+        wide = [max(map(terminal.cells, column)) for column in zip(*grid)]
+        # a mark is one word in every row of its table, so flush right is flush left
+        table = [f"  {terminal.pad(label, wide[0])}  {own.aligned(cells, wide[1:])}".rstrip()
+                 for label, *cells in grid]
+        if max(map(terminal.cells, table)) <= width:
+            return [*head, "", terminal.styled(table[0], "muted"), *table[1:]]
     folded = []
     for label, count, shown, mark in rows:
         folded += [*_packed([label, f"{count} {counted[:-1]}{'s' * (count != 1)}",
                              *[mark] * bool(mark)], "  ", width),
-                   *_packed([f"{col} {text}" for col, text in shown.items()], "    ", width)]
+                   *_packed([f"{col} {text}" for col, text in shown.items() if col], "    ",
+                            width)]
     return [*head, "", *folded]
 
 
-def _shown(row, count, per, hours, paid):
-    """The numbers `row` of `count` tasks or changes shows, by column, each written once: none
-    for a few or an hour unknown or below zero (`ledger.total`); else the share that went live,
-    a whole percent, with `per` above zero each of `hours`' columns its part's hours for every
-    `per`, the exact quotient rounded half to even to a tenth and in plain digits whatever its
-    size, and what they took in all three roles together for every `per` as money and its share
-    of one login's week on its plan (`own.took`), the share alone where a plan has no price, `-`
-    with no points."""
+def _shown(row, counted, per, hours, paid):
+    """The numbers `row` of its `counted` tasks or changes shows, by column, each written once:
+    none for a few or an hour unknown or below zero (`ledger.total`); else the share that went
+    live and its likely range as `your runs` says them (`own.likely`), under no name that range
+    as its bar (`own.range_bar`), with `per` above zero each of `hours`' columns its part's
+    hours for every `per`, the exact quotient rounded half to even to a tenth and in plain
+    digits whatever its size, and what they took in all three roles together for every `per` as
+    money and its share of one login's week on its plan (`own.took`), the share alone where a
+    plan has no price, `-` with no points."""
+    count = row[counted]
     if count < FEW or any(hour is None or hour < 0 for hour in row["hours"].values()):
         return {}
-    shown = {"went live": f"{round(100 * row['live'] / count)}%"}
+    shown = {"went live": own.likely("live", counted)(row, paid),
+             "": own.range_bar(row["live"], count)}
     if per > 0:
         for part, col in hours.items():
             tenths = round(row["hours"][part] * 10 / per)
