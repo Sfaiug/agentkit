@@ -7063,8 +7063,8 @@ def continue_with(cfg, name, waiting, log):
         return False
     def still(pane=None):
         try:
-            saved = config.load()
-            return (paused(pane) and config.lists(saved, provider, target) and back_to in config.offered(saved)
+            return (paused(pane) and target in config.accounts(saved := config.load(), provider)
+                    and back_to in config.offered(saved)
                     and (back_to, True) in continue_marks(config.session_records().get(name) or {}, None)
                     and all(config.model(saved, m)[k] == config.model(cfg, m)[k]
                             for m in (left, back_to) for k in ("harness", "model", "provider")))
