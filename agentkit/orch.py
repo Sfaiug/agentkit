@@ -2902,10 +2902,14 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     (`watch._send_line`): the owner's messages leave it out.  A launch that then fails leaves
     the receipt, which can only ever match that line of ak's.
     `still`, `_start_harness`'s, keeps a seat gone as it is, touching nothing: no harness is
-    left in it to replace.
+    left in it to replace.  So it keeps one on the owner's own server (`on_own_server`), which
+    its freeze would set an option on, and whose pane ids its last look, reading ak's, can
+    share: one found by a name the seat that was to move no longer holds.
     """
     if still and not session:
         raise Kept(f"{name} closed as its harness was to be replaced; kept closed")
+    if still and not on_own_server(session):
+        raise Kept(f"{name} is on the owner's own tmux server; kept")
     repository = git_dirs(cwd)
     plugin = seat_plugin({"orchestrator": model})
     from . import notify, watch
@@ -5248,10 +5252,10 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
     (`auto_moved_at`) instead.  Given `still`, a restart's last look at the harness it replaces
     (`launch`'s), the move is made between turns or not at all: it opens on no line but one an
-    earlier relaunch left owed (`watch.marked_line`), and a refusal ends it as a launch that
-    failed.  Given `resumes`, the tick's move back onto the seat's main, a new conversation is
-    instead the one it last left on that harness, where that harness opens it again
-    (`Harness.reopens`) in the seat's directory and `opened` finds it.
+    earlier relaunch left owed (`watch.marked_line`) or its usage cut off, and a refusal ends it
+    as a launch that failed.  Given `resumes`, the tick's move back onto the seat's main, a new
+    conversation is instead the one it last left on that harness, where that harness opens it
+    again (`Harness.reopens`) in the seat's directory and `opened` finds it.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5346,11 +5350,11 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # it restarts can open another turn
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
-        waited = watch.seat_read(name).get("usage_wait")   # a turn its usage cut off goes on
-        # as does one an earlier relaunch cut, its line untyped, however this move is made
-        going = watch.marked_line(name) or not still and (
-            watch._turn_in_flight(old_harness or new_harness, live)[0]
-            or (waited or {}).get("continue"))
+        waited = watch.seat_read(name).get("usage_wait")
+        # a turn its usage or an earlier relaunch cut, its line untyped, goes on however this
+        # move is made; one in flight only where no last look holds it to between turns
+        going = (watch.marked_line(name) or (waited or {}).get("continue")
+                 or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
         line = (watch.MIDTURN_LINE if kept else watch.MOVED_LINE) if going else None
         handed = config.seat_file("handover", name)
         try:

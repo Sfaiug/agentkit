@@ -6225,6 +6225,16 @@ def field_empty(harness, pane):
     return composer_draft(harness, pane) == ""
 
 
+def nothing_to_lose(seat, harness):
+    """A respawn's last look at that seat's pane, its keys frozen (`orch.launch`'s `still`): its
+    field empty, and no keys its terminals hold unread (`pane_unread`, as between turns) before
+    its screen is read or after: one is taken off a terminal, or handed on to its harness's by
+    its wrapper, meanwhile.  One no terminal holds either time, not yet drawn, shows nowhere:
+    lost, the owner's choice of 21 Oct 2026."""
+    return (not pane_unread(seat) and field_empty(harness, pane_text(seat))
+            and not pane_unread(seat))
+
+
 def between_turns(name, harness, record, opened_at, pane=None, moving=False):
     """Is that seat, looked at afresh, the one `record` and `opened_at` were read for -- not
     closed, renamed, reopened or moved since -- with its harness's pane (`pane`, or the one a
@@ -6746,19 +6756,16 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
             try:
                 if owned:
                     # the last look, its keys frozen: text typed since keeps the seat too, as do
-                    # keys its terminals hold unread (`pane_unread`, as between turns) before its
-                    # screen is read or after: one is taken off a terminal, or handed on to its
-                    # harness's by its wrapper, meanwhile.  One no terminal holds either time, not
-                    # yet drawn, shows nowhere: lost, the owner's choice of 21 Oct 2026.
+                    # keys its terminals hold unread (`nothing_to_lose`), over a put-back prompt
+                    # asked again once its screen is read
                     def still(at):
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
                         ok = ((not bound or at == bound)
                               and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
                                                               prompt=restored[1], end=True))
-                                   if restored else not pane_unread(target_seat)
-                                   and composer_draft(harness, pane_text(target_seat)) == "")
-                              and not pane_unread(target_seat))
+                                   and not pane_unread(target_seat)
+                                   if restored else nothing_to_lose(target_seat, harness)))
                         return ok
                     try:
                         _resume_on(cfg, name, log, target, continuing, still, moving)
@@ -7122,10 +7129,11 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     (`continue_marks`) of another provider whose login the move picks has usage, by the owner's
     move (`orch.switch_orchestrator`): outside the lock, as it ends in `forget`, which takes it.
     A move that failed is made again by the next tick finding the seat spent, as a failed reopen
-    of another login is (`seat_account`).  `waiting` None, one waiting for nothing back to its
-    main (`continue_with`): only where that login's reading holds meters, and only paused, as
-    the tick looks and again on its pane frozen for the respawn (`still`); else the next tick
-    looks again.  Whether it moved."""
+    of another login is (`seat_account`), and one its pane frozen for the respawn (`still`)
+    finds with something to lose (`nothing_to_lose`).  `waiting` None, one waiting for nothing
+    back to its main (`continue_with`): only where that login's reading holds meters, and only
+    paused, as the tick looks and again on that frozen pane; else the next tick looks again.
+    Whether it moved."""
     try:
         record = config.load_session(cfg, name, required=False) or {}
         left, providers = record.get("orchestrator"), usage.collect(cfg)
@@ -7136,6 +7144,11 @@ def restart_elsewhere(cfg, name, log, waiting=True):
 
     # on the record and harness the tick read: by the last look (`pane`) the seat's names its main
     paused = _paused(cfg, name, harness, record, opened, moving=True)
+    # a waiting one's last look reads its frozen pane on ak's own server, the only one a launch
+    # replaces a harness on unasked (`orch.launch`), listing no server: a stalled one would
+    # outlast the freeze (FROZEN_MOST), refusing the respawn
+    still = paused if not waiting else (
+        lambda at: nothing_to_lose({"name": name, "pane": at}, harness))
     for mark, home in continue_marks(record, waiting):
         try:
             other = config.model(cfg, mark)["provider"]
@@ -7163,7 +7176,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
         try:
             said = orch.switch_orchestrator(
                 cfg, name, mark, providers, main=None if home else record.get("back_to") or left,
-                still=None if waiting else paused, resumes=home)
+                still=still, resumes=home)
         except (config.Error, OSError) as exc:
             said = orch._one_line(exc)
         log(f"WARN {name} moving from {left} to {mark}: {said}" if said else
