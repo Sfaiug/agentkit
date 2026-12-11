@@ -416,16 +416,15 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
             info_eof = not chunk; info.extend(chunk)
         lines = info.split(b'\n')[:-1]; code, fg = map(int, lines[1].split()) if len(lines) > 1 else (None, 0)
         return int(lines[0]) if lines else None, code, fg
-    def extra_pgrps(): return {group for group in (read_info()[0], *seen_fgs) if group}
+    def extra_pgrps(): return {group for group in (read_info()[0], _safe(os.tcgetpgrp, master), *seen_fgs) if group}
     def stop(first, pump=None):
-        nonlocal pgid
-        seen_fgs.add(_safe(os.tcgetpgrp, master)); target, pgid, seen = pgid, None, set()
+        nonlocal pgid; target, pgid, seen = pgid, None, set()
         _stop_pgrp(child, target, first, pump, lambda: terminated, extra_pgrps, known=seen)
         if not info_eof: _poll([(info_r, IN)], 200)
         adapter, _, fg = read_info()    # what the helper saw in the foreground as the program ended
         if fg not in (0, child.pid, adapter) and fg not in seen and not _group_gone(child, fg):
             _stop_pgrp(child, fg, terminated or first, None, lambda: terminated, extra_pgrps, known=seen)
-    def resize(): _safe(lambda: termios.tcsetwinsize(master, termios.tcgetwinsize(next((fd for fd in (0, 1, 2) if os.isatty(fd)), -1))))
+    def resize(): next((_safe(termios.tcsetwinsize, master, s) for fd in (0, 1, 2) if os.isatty(fd) and (s := _safe(termios.tcgetwinsize, fd))), None)
     def step(wait, input=True):    # a cancelled or draining relay reads no input: it waits here on all that could end it
         nonlocal hung_up, relay_err
         if relay_err: return time.sleep(wait)
@@ -442,13 +441,17 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
         for fd in (wake_r, wake_w, info_r, env_w): os.set_blocking(fd, False)
         old_sigs = {sig: signal.signal(sig, on_sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH)}
         out_blocking = os.get_blocking(1); os.set_blocking(1, False)    # a signal ends a flush a stopped terminal holds
-        while not (terminated or hung_up):
-            try: sys.stdout.flush(); break
-            except BlockingIOError: hung_up = bool(_poll([(wake_r, IN), (1, OUT), *tty_in]).get(0, 0) & hup_mask); _safe(os.read, wake_r, 64)
-        if terminated or hung_up: return 1, False
-        master, slave = os.openpty()
-        if stdin_is_tty:    # TCSAFLUSH would drop what was typed ahead
-            saved_tty = termios.tcgetattr(0); termios.tcsetattr(slave, termios.TCSANOW, saved_tty); tty.setraw(0, termios.TCSANOW)
+        try:
+            while not (terminated or hung_up):
+                try: sys.stdout.flush(); break
+                except BlockingIOError: hung_up = bool(_poll([(wake_r, IN), (1, OUT), *tty_in]).get(0, 0) & hup_mask); _safe(os.read, wake_r, 64)
+            if stdin_is_tty and _poll([(0, 0)], 0).get(0, 0) & hup_mask or terminated or hung_up: return 1, False
+            master, slave = os.openpty()
+            if stdin_is_tty:    # TCSAFLUSH would drop what was typed ahead
+                saved_tty = termios.tcgetattr(0); termios.tcsetattr(slave, termios.TCSANOW, saved_tty); tty.setraw(0, termios.TCSANOW)
+        except (OSError, termios.error) as exc:
+            if getattr(exc, 'errno', exc.args[0] if exc.args else None) == errno.EIO: return 1, False
+            raise
         resize()
         if terminated or hung_up: return 1, False
         child = subprocess.Popen([sys.executable, '-I', '-S', str(_LEAD), str(info_w), str(env_r), *argv], stdin=slave,
@@ -472,7 +475,7 @@ def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
         while child.poll() is None and not (relay.cancelled or terminated or hung_up or relay_err):
             step(0.1)
             if resized: resized = False; resize()
-        if relay.cancelled or terminated or hung_up: stop(terminated or signal.SIGHUP, lambda: step(0.01))
+        if relay.cancelled or terminated or hung_up: stop(terminated or (signal.SIGHUP if hung_up else signal.SIGINT), lambda: step(0.01))
         relay._cancel()    # the program's unread input is not for what outlives it
         while not (info_err or relay_err or terminated or hung_up) and (relay.to_owner or step(0, False)):
             if relay.to_owner: step(0.1, False)
