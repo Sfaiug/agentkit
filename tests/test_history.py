@@ -15,7 +15,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from agentkit import config, history, run, status, transitions, turns, usage  # noqa: E402
-from agentkit import gitcall, record, roundloop, staffing
+from agentkit import gitcall, record, roundloop, seat_tokens, staffing
 
 
 class HistoryTests(unittest.TestCase):
@@ -704,6 +704,30 @@ class HistoryTests(unittest.TestCase):
                 json.dumps({"type": "result", "total_token_usage": {"tokens": tokens}}) + "\n")
         transitions.history_role_tokens("r1", "executor", first)
         self.assertEqual(history.get("r1")["executor_tokens"], 150)
+
+    def test_earlier_db_with_listed_usd_opens_reads_and_writes_no_listed_usd(self):
+        out, log = self.home / "executor", self.home / "seat.jsonl"
+        out.mkdir()
+        (out / "events.jsonl").write_text(json.dumps(
+            {"type": "result", "modelUsage": {"m": {"inputTokens": 400, "outputTokens": 60}}}) + "\n")
+        log.write_text(json.dumps({"type": "assistant", "timestamp": "2026-11-03T09:00:00Z",
+            "message": {"id": "m2", "model": "m", "usage": {"input_tokens": 50}}}) + "\n")
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.executescript(";".join([history.TURN_USAGE_SCHEMA,
+                *(f"CREATE TABLE {t} ({','.join(c)})" for t, c in seat_tokens.TABLES.items()),
+                *(f"ALTER TABLE {t} ADD COLUMN listed_usd REAL" for t in ("turn_usage", "seat_usage")),
+                "INSERT INTO turn_usage (turn,run_id,model,input,listed_usd) VALUES ('o','r0','m',9,1.5)",
+                "INSERT INTO seat_usage (event,repo,at,tokens,model,listed_usd) VALUES ('claude:m1','a',1,9,'m',1.07)"]))
+            db.execute("INSERT INTO seat_sources VALUES (?,'claude','a','{}','default')", (str(log),))
+        history.start_run("r1")
+        history.add_turn_tokens("r1", "executor", [out], harness="claude")
+        with patch.object(config, "STATE", self.home / "state"):
+            rows, _ = seat_tokens.read(0, 2_000_000_000)
+        with closing(sqlite3.connect(history.path())) as db:
+            got = [db.execute(f"SELECT {c}, listed_usd FROM {t} ORDER BY {c}").fetchall()
+                   for t, c in (("turn_usage", "run_id"), ("seat_usage", "event"))]
+        self.assertEqual((history.get("r1")["executor_tokens"], len(rows), got), (460, 2, [
+            [("r0", 1.5), ("r1", None)], [("claude:m1", 1.07), ("claude:m2", None)]]))
 
 
 if __name__ == "__main__":
