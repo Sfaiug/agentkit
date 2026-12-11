@@ -1,0 +1,66 @@
+"""A waiting seat's restart on another provider's model it continues with keeps the seat for a
+key its terminal holds unread at the restart's last look, its pane frozen; one holding none
+restarts there, told to go on with the turn its usage cut off.  In-process on
+`test_seat_account`'s seat, waiting on every login spent, its terminal a real pty."""
+
+import os, select, sys, tty, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_seat_account as seat_account
+from agentkit import config, orch, watch
+from test_a_move_held_at_its_last_look_leaves_the_seats_record_as_found import EMPTY
+
+
+class RestartElsewhere(unittest.TestCase):
+    def restart(self, key):
+        """(harnesses started, the model its record runs, the lines they open on) once the
+        usage refresh settles the waiting seat, `key` pressed after the tick's look or not."""
+        case = seat_account.SeatAccount()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.seat["pane"], case.pane = "%7", EMPTY
+        case.meters(100, 100)
+        case.cfg["models"]["beta"] = dict(harness="grokbuild", provider="xai", model="beta",
+                                          effort="high")
+        case.cfg["providers"]["xai"] = {"mode": "subscription"}
+        config.save(case.cfg)
+        case.cached(lambda providers: providers.update(xai={"provider": "xai", "meters": []}))
+        config.update_session(seat_account.NAME, continue_with={"orchestrator": ["beta"]})
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        tty.setraw(slave)
+        lines = []
+
+        def tmux(*args, **kwargs):
+            if args[0] == "display-message" and orch.INPUT_TTY_OPTION in args[-1]:
+                return 0, os.ttyname(slave)
+            return case.tmux(*args, **kwargs)
+
+        def fresh(*_args, line=None, **_kw):
+            lines.append(line)
+            return ["true"], "beta-thread"
+        with patch.object(orch, "tmux_out", side_effect=tmux), \
+                patch.object(orch, "user_manager", return_value=False), \
+                patch.object(orch, "fresh_command", side_effect=fresh), \
+                patch.object(orch, "_switch_plan", return_value=("", None)):
+            case.tick()
+            self.assertTrue(watch.seat_read(seat_account.NAME).get("usage_wait"), case.logs)
+            if key:
+                os.write(master, b"x")
+                self.assertTrue(select.select([slave], [], [], 30)[0])
+            watch.usage_waits(case.cfg, watch.load_state(), case.logs.append)
+        return len(case.commands), config.session_records()[seat_account.NAME]["orchestrator"], lines
+
+    def test_a_key_its_terminal_holds_unread_keeps_the_seat(self):
+        started, model, _ = self.restart(key=True)
+        self.assertEqual((started, model), (0, "opus"))
+
+    def test_a_terminal_holding_nothing_restarts_it_told_to_go_on(self):
+        self.assertEqual(self.restart(key=False), (1, "beta", [watch.MOVED_LINE]))
+
+
+if __name__ == "__main__":
+    unittest.main()
