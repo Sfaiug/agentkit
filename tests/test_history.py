@@ -729,6 +729,30 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((history.get("r1")["executor_tokens"], len(rows), got), (460, 2, [
             [("r0", 1.5), ("r1", None)], [("claude:m1", 1.07), ("claude:m2", None)]]))
 
+    def test_an_earlier_turn_counted_late_trims_only_its_models_counts_from_the_later_turn(self):
+        def turn(name, began, models):
+            out = self.home / "runs" / "fix-api" / "round-1" / name
+            out.mkdir(parents=True)
+            (out / "harness").write_text("claude")
+            (out / "account").write_text(config.DEFAULT_ACCOUNT)
+            os.utime(out / "harness", (began, began))
+            (out / "events.jsonl").write_text(json.dumps({
+                "type": "result", "subtype": "success", "session_id": "session-acme",
+                "usage": {"input_tokens": sum(models.values())},
+                "modelUsage": {m: {"inputTokens": n} for m, n in models.items()}}))
+            os.utime(out / "events.jsonl", (began + 10, began + 10))
+            history.add_turn_tokens("fix-api", "executor", [out], harness="claude")
+            return str(out.resolve())
+
+        history.start_run("fix-api")
+        later = turn("executor-2", 200, {"anvil-1": 2_000_000, "easel-2": 3_000_000})
+        earlier = turn("executor-1", 100, {"anvil-1": 1_000_000})
+        with closing(sqlite3.connect(history.path())) as db:
+            kept = {t: dict(db.execute("SELECT model, input FROM turn_usage WHERE turn = ?", (t,)))
+                    for t in (earlier, later)}
+        self.assertEqual(kept[earlier], {"anvil-1": 1_000_000})
+        self.assertEqual(kept[later], {"anvil-1": 1_000_000, "easel-2": 3_000_000})
+
 
 if __name__ == "__main__":
     unittest.main()

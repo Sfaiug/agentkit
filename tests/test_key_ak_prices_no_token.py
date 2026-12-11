@@ -1,6 +1,7 @@
 """ak prices no token at listed prices: `ak usage --json` and `ak models --json` exit 0, print
-none of `listed_usd`, `week_listed_usd`, `plan_points`, `plan_listed_usd`, `plan_checks` or
-`task_usage`, and `ak usage --json` keeps each login's `plan`.
+none of `listed_usd`, `week_listed_usd`, `plan_points`, `plan_listed_usd`, `plan_checks`,
+`task_usage`, `capacity_tokens`, `capacity_pairs` or `price_per_1m`, and `ak usage --json` keeps
+each login's `plan`.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py on
 tests/fixtures/meters.py's harness.  Fails against /bin/false and on main.
@@ -17,7 +18,7 @@ from fixtures.akbin import Home
 from fixtures.akscreen import ENV
 
 GONE = {"listed_usd", "week_listed_usd", "plan_points", "plan_listed_usd",
-        "plan_checks", "task_usage"}
+        "plan_checks", "task_usage", "capacity_tokens", "capacity_pairs", "price_per_1m"}
 
 
 def all_keys(value):

@@ -18,6 +18,7 @@ tests/fixtures/meters.py's script beside their shipped manifests, each login's r
 into its Home as tests/test_key_models_json_week_meters.py writes them.  Fails against /bin/false.
 """
 
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -39,9 +40,9 @@ class ModelsJsonMoney(WeekMeters):
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
-        meter = meters.install(self.home)
+        self.meter = meters.install(self.home)
         for harness in ("claude", "codex", "antigravity"):
-            shutil.copy2(meter.dir / "echo.sh", meter.dir / f"{harness}.sh")
+            shutil.copy2(self.meter.dir / "echo.sh", self.meter.dir / f"{harness}.sh")
         self.logins = dict(LOGINS)
         self.models = {"anvil": "claude", "bolt": "codex"}
         self.plans = dict(PLANS)
@@ -195,6 +196,32 @@ class ModelsJsonMoney(WeekMeters):
                 self.configure(extra=f"[money]\nvat = {literal}\n")
                 done = self.home.ak("models", "--json", env=ENV)
                 self.assertEqual((done.code, done.out, done.err), (2, "", why))
+
+    def test_oversized_prices_never_crash_or_emit_infinity(self):
+        def invalid_constant(value):
+            raise ValueError(value)
+
+        self.models = {"anvil": {"harness": "echo", "provider": "acme"}}
+        self.logins, self.plans = {"acme": ["default"]}, {("acme", "default"): "Max"}
+        self.money()
+        self.home.write(".agentkit/state/logins.json", {"acme": {"default": {"plan": "Max"}}})
+        config_path = self.home.path / ".agentkit/config.toml"
+        manifest_path = self.meter.dir / "echo.toml"
+        base_config, base_manifest = config_path.read_text(), manifest_path.read_text()
+        for source in ("provider", "by_login", "manifest"):
+            for amount in ("0x1" + "0" * 256, "1e308"):
+                with self.subTest(source=source, amount=amount):
+                    manifest_path.write_text(
+                        base_manifest + (f"\n[plans]\nMax = {amount}\n" if source == "manifest" else ""))
+                    price = amount if source == "provider" else f"{{ default = {amount} }}"
+                    config_path.write_text(base_config if source == "manifest" else base_config.replace(
+                        '[providers."acme"]', f'[providers."acme"]\nprice = {price}'))
+                    usage_done = self.home.ak("usage", "--json", env=ENV)
+                    self.assertEqual(usage_done.code, 0, usage_done.out + usage_done.err)
+                    json.loads(usage_done.out, parse_constant=invalid_constant)
+                    done = self.home.ak("models", "--json", env=ENV)
+                    self.assertEqual(done.code, 0, done.out + done.err)
+                    json.loads(done.out, parse_constant=invalid_constant)
 
 
 if __name__ == "__main__":
