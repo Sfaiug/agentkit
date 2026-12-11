@@ -49,6 +49,9 @@ def sshd_test(options):    # what sshd -t says of its settings and `options`
         print("Missing privilege separation directory: /run/sshd", file=sys.stderr)
         return 255
     return 0
+if name == "chown":    # Record the target while the parent directory descriptor is open.
+    target = Path(words[-1])
+    words[-1] = str(target.parent.resolve(strict=True) / target.name)
 with (root / "log").open("a") as log:
     print(json.dumps({{"run": [name, *words], "keys": read(keys), "sshd": read(conf),
                       "frontend": os.environ.get("DEBIAN_FRONTEND")}}), file=log)
@@ -130,7 +133,7 @@ class LinuxMachine:
         standin.chmod(0o755)
         for name in PROGRAMS + ("sshd",) * sshd:
             (root / "bin" / name).symlink_to(standin)
-        for name in ("uname", "id", "getent", "grep", "sh", "tail", "chmod"):
+        for name in ("uname", "id", "getent", "grep", "sh", "tail", "chmod", "stat"):
             (root / "bin" / name).symlink_to(shutil.which(name))
         return root
 
@@ -197,6 +200,23 @@ class OneLineMakesALinuxMachineReady(LinuxMachine, unittest.TestCase):
         self.assertEqual(self.address(ran), "ak@box-1")
         reloaded = next(one for one in log if one["run"] == ["systemctl", "reload", "ssh"])
         self.assertEqual(reloaded["sshd"], "MaxStartups 500:30:1000\n")
+
+    def test_key_ownership_uses_the_open_ssh_directory_after_a_rename(self):
+        root = self.machine()
+        chown = root / "bin/chown"
+        chown.unlink()
+        chown.write_text(f"""#!{sys.executable} -I
+from pathlib import Path
+import sys
+key = Path(sys.argv[-1])
+if key.name == "authorized_keys":
+    ssh = Path("/home/ak/.ssh")
+    ssh.rename(ssh.with_name(".ssh-moved"))
+    Path("/run/selected-key").write_bytes(key.read_bytes())
+""")
+        chown.chmod(0o755)
+        self.address(self.run_on(root, JOIN, KEY)[0])
+        self.assertEqual((root / "run/selected-key").read_text(), KEY + "\n")
 
     def test_where_docker_io_holds_dockers_client_no_docker_cli_is_asked_for(self):
         root = self.machine(docker_cli=False)

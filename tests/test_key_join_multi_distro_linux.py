@@ -89,7 +89,7 @@ class JoinMultiDistroLinux(LinuxMachine, unittest.TestCase):
             programs.append("apt-cache")
         for name in programs:
             (root / "bin" / name).symlink_to(standin)
-        for name in ("uname", "id", "grep", "sh", "tail", "chmod"):
+        for name in ("uname", "id", "grep", "sh", "tail", "chmod", "stat"):
             (root / "bin" / name).symlink_to(shutil.which(name))
         return root
 

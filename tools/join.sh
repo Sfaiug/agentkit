@@ -24,11 +24,21 @@ join() {
     echo "$1" >>"$keys"
   fi
   chmod go-w ~ak ~ak/.ssh "$keys"    # sshd refuses a key that others could have written
-  local path
-  for path in ~ak ~ak/.ssh "$keys"; do
+  (
+    local path=~ak child inode opened
+    for child in .ssh authorized_keys; do
+      chown -h ak: "$path"
+      [ ! -L "$path" ] || exit 0
+      # Pin the physical directory before using it as a parent. stat without -L identifies
+      # the link itself if the directory was replaced by a symlink before the open.
+      inode=$(stat -c '%d:%i' "$path")
+      exec 3< "$path/."
+      opened=$(stat -c '%d:%i' /proc/self/fd/3/.)
+      [ "$opened" = "$inode" ] || exit 0
+      path=/proc/self/fd/3/$child
+    done
     chown -h ak: "$path"
-    [ ! -L "$path" ] || break    # Descendants would belong to the link's target.
-  done
+  )
   # sshd where the system came without it; docker's client has been a package of its own since
   # Debian 13, and non-apt distros request only missing packages so preinstalled Docker stays put.
   if [ "$mgr" = apt-get ]; then
