@@ -4803,9 +4803,10 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
                         source=source)
 
 
-def title_record(name):
+def title_record(name, record=None):
     """Under the seat lock, retire title sends when its recorded conversation changes."""
-    record = config.session_records().get(name, {})
+    if record is None:
+        record = config.session_records().get(name, {})
     conversation = record.get("conversation")
     if record.get("title_conversation", conversation) != conversation:
         # Retiring sends does not invalidate the title already recorded by a launch or receipt.
@@ -4816,12 +4817,20 @@ def title_record(name):
 
 
 def follow_title(session, log=lambda _: None):
-    """An owner's custom title names the seat; our own last title is only an echo."""
+    """An owner's custom title names the seat. False leaves the displayed title alone too."""
     if any(session.get(key) for key in orch.CLOSED):
         return None
     with notify.session_lock(session["name"]) as name:
-        record = title_record(name)
-        title = orch.seat_plugin(record).session_title(record)
+        record = config.session_records().get(name, {})
+        plugin = orch.seat_plugin(record)
+        inherited = getattr(plugin.module, "inherited_title", None)
+        if inherited:
+            title = plugin.session_title(record)
+            if inherited(title, name, record):
+                return False
+        record = title_record(name, record)
+        if not inherited:
+            title = plugin.session_title(record)
     if (not title or title in (name, record.get("session_title")) or
             title in record.get("title_superseded", [])):
         return None
@@ -7272,7 +7281,8 @@ def health(cfg, state, dry_run, log, names=None):
                     if renamed:
                         session = dict(session, name=renamed)
                         continue    # rename moved the state this pass had read under the old name
-                    sync_title(session, log)
+                    if renamed is None:
+                        sync_title(session, log)
                 except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                     log(f"WARN {name}: title update did not finish: {exc}")
             session = _harness_session(session)

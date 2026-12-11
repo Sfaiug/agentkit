@@ -719,6 +719,11 @@ def title_command(name):
     return f"/rename {name}"
 
 
+def inherited_title(title, name, record):
+    """Claude Code 2.1.341 appends this suffix when it copies a conversation."""
+    return any(title == f"{base} (Branch)" for base in (name, record.get("session_title")) if base)
+
+
 def session_title(record):
     """Read only this seat's conversation, under the login its launch selected."""
     from .. import config
