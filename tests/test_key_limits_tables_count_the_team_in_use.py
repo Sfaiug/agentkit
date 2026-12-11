@@ -41,7 +41,7 @@ class LimitsTablesCountTheTeamInUse(unittest.TestCase):
                 [(name, at, "medium") for name, _, rounds in names
                  for at in range(1, rounds + 1)])
         term = opened(self, home, "Review rounds")
-        term.wait(drawn(["rounds  tasks  went live  time  usage",
+        term.wait(drawn(["rounds  tasks  went live  building  reviewing  own tests  waiting  usage",
                          "1           2"], HEADING))
         term.keys("Escape")
         term.wait(lambda screen: "› Limits" in screen and "esc back" in screen)
