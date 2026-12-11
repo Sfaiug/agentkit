@@ -27,33 +27,32 @@ join() {
   chown -R ak: ~ak
   # sshd where the system came without it; docker's client has been a package of its own since
   # Debian 13, and non-apt distros request only missing packages so preinstalled Docker stays put.
-  if ! type -P dockerd docker git jq sshd >/dev/null; then
-    if [ "$mgr" = apt-get ]; then
+  if [ "$mgr" = apt-get ]; then
+    if ! type -P dockerd docker git jq sshd >/dev/null; then
       apt-get update -q
       DEBIAN_FRONTEND=noninteractive apt-get install -qy docker.io \
         $(apt-cache show docker-cli >/dev/null 2>&1 && echo docker-cli) git jq \
         $(type -P sshd >/dev/null || echo openssh-server)
-    else
-      local pkgs=() docker_pkg=docker ssh_pkg=openssh
-      [ "$mgr" != dnf ] || { docker_pkg=moby-engine; ssh_pkg=openssh-server; }
-      type -P dockerd docker >/dev/null || pkgs+=("$docker_pkg")
-      type -P git >/dev/null || pkgs+=(git)
-      type -P jq >/dev/null || pkgs+=(jq)
-      type -P sshd >/dev/null || pkgs+=("$ssh_pkg")
-      if [ "${#pkgs[@]}" -gt 0 ]; then
-        case $mgr in
-          dnf) dnf install -qy "${pkgs[@]}" ;;
-          pacman) pacman -Syu --noconfirm --needed "${pkgs[@]}" ;;
-          zypper) zypper --non-interactive install -y "${pkgs[@]}" ;;
-        esac
-      fi
+    fi
+  else
+    local pkgs=() docker_pkg=docker ssh_pkg=openssh
+    if [ "$mgr" = dnf ]; then
+      docker_pkg=moby-engine
+      ssh_pkg=openssh-server
+    fi
+    type -P dockerd docker >/dev/null || pkgs+=("$docker_pkg")
+    type -P git >/dev/null || pkgs+=(git)
+    type -P jq >/dev/null || pkgs+=(jq)
+    type -P sshd >/dev/null || pkgs+=("$ssh_pkg")
+    if [ "${#pkgs[@]}" -gt 0 ]; then
+      case $mgr in
+        dnf) dnf install -qy "${pkgs[@]}" ;;
+        pacman) pacman -Syu --noconfirm --needed "${pkgs[@]}" ;;
+        zypper) zypper --non-interactive install -y "${pkgs[@]}" ;;
+      esac
     fi
   fi
-  if type -P getent >/dev/null; then
-    getent group docker >/dev/null 2>&1 || groupadd docker
-  elif type -P groupadd >/dev/null; then
-    groupadd -f docker
-  fi
+  getent group docker >/dev/null 2>&1 || groupadd docker
   usermod -aG docker ak
   # sshd keeps a suite piece's connection, and its penalties off, as 40 connections that never
   # logged in made each ssh from the home exit 255 at once (tried on 2 Nov 2026, the day 247
@@ -75,10 +74,10 @@ join() {
   printf %s "$known" >/etc/ssh/sshd_config.d/ak.conf
   sshd -t
   # One not running starts now: Ubuntu's socket would start it only at the first connection.
-  if [ "$mgr" = apt-get ]; then
-    if systemctl is-active -q ssh; then systemctl reload ssh; else systemctl start ssh; fi
-  elif systemctl is-active -q ssh; then
+  if systemctl is-active -q ssh; then
     systemctl reload ssh
+  elif [ "$mgr" = apt-get ]; then
+    systemctl start ssh
   elif systemctl is-active -q sshd; then
     systemctl reload sshd
   else
