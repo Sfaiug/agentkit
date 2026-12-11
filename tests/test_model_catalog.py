@@ -1,103 +1,58 @@
 """ak knows Artificial Analysis's current models, and what replaced each older one.
 
-Each of the board's rows keeps its record's identity beside its numbers, among them the score
-and cost a task of each evaluation of the index off a record as the site gives them since 15 Nov
-2026: the score a field of the record, the cost weighted in the index.  `catalog.current` gives
-the releases none of whose rows is deprecated, strongest first, each with its efforts, the
-default one and each one's numbers.  A series, one maker's releases of one release name, whose
-deprecated releases name a successor takes its current variants along.  A reading an older
-build stored, its rows carrying no identity, is asked again once by this build, and until
-then nothing is current.
+`catalog.current` gives the releases none of whose rows is deprecated, strongest first, each with
+its efforts, the default one and each one's numbers.  A series, one maker's releases of one
+release name, whose deprecated releases name a successor takes its current variants along.  Rows
+lacking release identity stand for nothing.
 
-Offline: the board's pages, its list and each release's own each handing every record, are
-handed in through `boards.fetch_bytes`, the other boards refuse, and a throwaway HOME holds the
-cache.  The models are invented.
+Offline: the stored board rows are handed in directly.  The models are invented.
 """
 
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "tests"))
-from fixtures.sandbox import Sandbox
-from agentkit import boards, catalog
+from agentkit import boards, catalog, config
 
-# (row slug, row name, release slug, release name, maker, deprecated, deprecatedTo, index)
+# (row slug, model, effort, release slug, release name, maker, deprecated, deprecatedTo, index)
 RECORDS = [
-    ("acme-7-low", "Acme 7 (Low)", "acme-7", "Acme 7", "Acme", False, None, 50),
-    ("acme-7", "Acme 7 (Max)", "acme-7", "Acme 7", "Acme", False, None, 60),
-    ("acme-6", "Acme 6 (Max)", "acme-6", "Acme 6", "Acme", True, "acme-6-5", 40),
-    ("acme-6-5", "Acme 6.5 (Max)", "acme-6-5", "Acme 6.5", "Acme", True, "acme-7", 45),
-    ("beta-3", "Beta 3 (Non-reasoning)", "beta-3", "Beta 3", "Beta", False, None, 30),
-    ("beta-3-high", "Beta 3 (High)", "beta-3", "Beta 3", "Beta", False, None, 62),
-    ("beta-2", "Beta 2 (High)", "beta-2", "Beta 2", "Beta", False, "beta-3", 20),
-    ("beta-2-low", "Beta 2 (Low)", "beta-2", "Beta 2", "Beta", True, "beta-3", 15),
-    ("gamma-1", "Gamma 1", "gamma-1", "Gamma 1", "Gamma", False, None, None),
-    ("delta-1-preview", "Delta 1 Preview", "delta-1", "Delta 1", "Delta", False, None, None),
-    ("omega-1", "Omega 1", "omega-1", "Omega 1", "Omega", True, "omega-2", 10),
-    ("omega-0", "Omega 0", "omega-0", "Omega 0", "Omega", True, None, 5),
-    ("loop-a", "Loop A", "loop-a", "Loop A", "Loop", True, "loop-b", 1),
-    ("loop-b", "Loop B", "loop-b", "Loop B", "Loop", True, "loop-a", 1)]
-
-
-def page(records):
-    """A page of the board's site: each record, FrontierCode 2.0's score and its cost a task
-    weighted in the index among its numbers, in the data the page hands its scripts."""
-    data = json.dumps({"models": [
-        {"id": f"{n:08x}-0000-4000-8000-000000000000", "slug": slug, "name": name,
-         "intelligenceIndex": index, "deprecated": deprecated, "effort": {"level": index},
-         "frontierCode20": index and index / 100,
-         "intelligenceIndexCostPerTask": {"evaluations": [
-             {"slug": "frontiercode-2-0", "weightedCostPerTask": index and index / 10}]},
-         "release": {"slug": release, "name": release_name, "deprecatedTo": replaced_by},
-         "creator": {"id": "00000000-0000-4000-8000-0000000000ac", "name": maker}}
-        for n, (slug, name, release, release_name, maker, deprecated, replaced_by, index)
-        in enumerate(records)]}, separators=(",", ":"))
-    return f"<script>self.__next_f.push([1,{json.dumps(data)}])</script>".encode()
+    ("acme-7-low", "Acme 7", "low", "acme-7", "Acme 7", "Acme", False, None, 50),
+    ("acme-7", "Acme 7", "max", "acme-7", "Acme 7", "Acme", False, None, 60),
+    ("acme-6", "Acme 6", "max", "acme-6", "Acme 6", "Acme", True, "acme-6-5", 40),
+    ("acme-6-5", "Acme 6.5", "max", "acme-6-5", "Acme 6.5", "Acme", True, "acme-7", 45),
+    ("beta-3", "Beta 3", "none", "beta-3", "Beta 3", "Beta", False, None, 30),
+    ("beta-3-high", "Beta 3", "high", "beta-3", "Beta 3", "Beta", False, None, 62),
+    ("beta-2", "Beta 2", "high", "beta-2", "Beta 2", "Beta", False, "beta-3", 20),
+    ("beta-2-low", "Beta 2", "low", "beta-2", "Beta 2", "Beta", True, "beta-3", 15),
+    ("gamma-1", "Gamma 1", None, "gamma-1", "Gamma 1", "Gamma", False, None, None),
+    ("delta-1-preview", "Delta 1 Preview", None, "delta-1", "Delta 1", "Delta", False, None, None),
+    ("omega-1", "Omega 1", None, "omega-1", "Omega 1", "Omega", True, "omega-2", 10),
+    ("omega-0", "Omega 0", None, "omega-0", "Omega 0", "Omega", True, None, 5),
+    ("loop-a", "Loop A", None, "loop-a", "Loop A", "Loop", True, "loop-b", 1),
+    ("loop-b", "Loop B", None, "loop-b", "Loop B", "Loop", True, "loop-a", 1)]
 
 
 def aa(index):
-    """A row's numbers off `page`'s record of `index`: among them FrontierCode 2.0's score as its
-    field holds it and its cost a task as its weighted cost over its weight in the index."""
-    evaluation = "aa.intelligenceIndexEvaluations.frontiercode-2-0"
-    return {"aa.intelligenceIndex": index, "aa.effort.level": index,
-            "aa.frontierCode20": index / 100,
-            "aa.intelligenceIndexCostPerTask.evaluations.frontiercode-2-0.weightedCostPerTask":
-                index / 10,
-            f"{evaluation}.score": index / 100, f"{evaluation}.costPerTask": index / 10 / 0.15}
+    return {} if index is None else {"aa.intelligenceIndex": index}
 
 
-class Catalog(Sandbox):
-    def setUp(self):
-        super().setUp()
-        self.asked = []
-        self.stack.enter_context(patch.object(boards, "fetch_bytes", self.fetch))
+def held_boards(records):
+    return {catalog.BOARD: {"rows": [
+        {"model": model, "effort": effort, "values": aa(index), "slug": slug,
+         "release": {"slug": release, "name": release_name, "deprecatedTo": replaced_by},
+         "maker": maker, "deprecated": deprecated}
+        for slug, model, effort, release, release_name, maker, deprecated, replaced_by, index
+        in records]}}
 
-    def fetch(self, url, headers=None):
-        self.asked.append(url)
-        if not url.startswith(f"{boards.AA_SITE}/models"):
-            raise OSError("refused")
-        return page(RECORDS)
 
-    def aa_asks(self):
-        """How often the board was read: each read asks its list once."""
-        return self.asked.count(f"{boards.AA_SITE}/models")
-
-    def test_each_row_keeps_its_record_s_identity_beside_its_numbers(self):
-        rows = {row["slug"]: row for row in boards.collect(now=10000)[catalog.BOARD]["rows"]}
-        self.assertEqual(rows["acme-6"], {
-            "model": "Acme 6", "effort": "max", "values": aa(40),
-            "slug": "acme-6", "release": {"slug": "acme-6", "name": "Acme 6",
-                                          "deprecatedTo": "acme-6-5"},
-            "maker": "Acme", "deprecated": True})
-        self.assertEqual((rows["gamma-1"]["values"], rows["gamma-1"]["deprecated"]), ({}, False))
-
+class Catalog(unittest.TestCase):
     def test_the_current_releases_strongest_first_each_with_its_efforts(self):
-        held = boards.collect(now=10000)
+        held = held_boards(RECORDS)
         self.assertEqual(catalog.current(held), [
             {"slug": "beta-3", "name": "Beta 3", "maker": "Beta",
              "efforts": [{"effort": "none", "slug": "beta-3", "default": True, "values": aa(30)},
@@ -118,68 +73,66 @@ class Catalog(Sandbox):
         series = [      # a series: one maker's releases of one release name
             # Acme 6.5's chain leaves it for Acme 7, and takes its variant along, with the
             # release Acme 5 replaced by that variant; a retired Acme 7 preview names none
-            ("acme-6-5-fast", "Acme 6.5 (Fast)", "acme-6-5-fast", "Acme 6.5", "Acme", False, None, 44),
-            ("acme-5", "Acme 5", "acme-5", "Acme 5", "Acme", True, "acme-6-5-fast", 30),
-            ("acme-7-preview", "Acme 7 (Preview)", "acme-7-preview", "Acme 7", "Acme", True, None, 55),
+            ("acme-6-5-fast", "Acme 6.5 (Fast)", None, "acme-6-5-fast", "Acme 6.5", "Acme", False, None, 44),
+            ("acme-5", "Acme 5", None, "acme-5", "Acme 5", "Acme", True, "acme-6-5-fast", 30),
+            ("acme-7-preview", "Acme 7 (Preview)", None, "acme-7-preview", "Acme 7", "Acme", True, None, 55),
             # one row naming the successor is enough, whichever row comes first
-            ("kappa-6-max", "Kappa 6 (Max)", "kappa-6", "Kappa 6", "Kappa", True, None, 21),
-            ("kappa-6", "Kappa 6 (High)", "kappa-6", "Kappa 6", "Kappa", True, "kappa-7", 20),
-            ("kappa-6-blue", "Kappa 6 (Blue, max)", "kappa-6-blue", "Kappa 6", "Kappa", False, None, None),
-            ("kappa-7", "Kappa 7", "kappa-7", "Kappa 7", "Kappa", False, None, 25),
+            ("kappa-6-max", "Kappa 6", "max", "kappa-6", "Kappa 6", "Kappa", True, None, 21),
+            ("kappa-6", "Kappa 6", "high", "kappa-6", "Kappa 6", "Kappa", True, "kappa-7", 20),
+            ("kappa-6-blue", "Kappa 6 (Blue)", "max", "kappa-6-blue", "Kappa 6", "Kappa", False, None, None),
+            ("kappa-7", "Kappa 7", None, "kappa-7", "Kappa 7", "Kappa", False, None, 25),
             # a successor named inside the series stays, and takes its siblings
-            ("zeta-1-old", "Zeta 1", "zeta-1-old", "Zeta 1", "Zeta", True, "zeta-1", 8),
-            ("zeta-1", "Zeta 1", "zeta-1", "Zeta 1", "Zeta", False, None, 9),
-            ("zeta-1-fast", "Zeta 1 (Fast)", "zeta-1-fast", "Zeta 1", "Zeta", False, None, 7),
+            ("zeta-1-old", "Zeta 1", None, "zeta-1-old", "Zeta 1", "Zeta", True, "zeta-1", 8),
+            ("zeta-1", "Zeta 1", None, "zeta-1", "Zeta 1", "Zeta", False, None, 9),
+            ("zeta-1-fast", "Zeta 1 (Fast)", None, "zeta-1-fast", "Zeta 1", "Zeta", False, None, 7),
             # but not once another of its releases leads outside it
-            ("nu-6-early", "Nu 6 (Early)", "nu-6-early", "Nu 6", "Nu", True, "nu-6-fast", 11),
-            ("nu-6", "Nu 6", "nu-6", "Nu 6", "Nu", True, "nu-7", 12),
-            ("nu-6-fast", "Nu 6 (Fast)", "nu-6-fast", "Nu 6", "Nu", False, None, 13),
-            ("nu-7", "Nu 7", "nu-7", "Nu 7", "Nu", False, None, 14),
+            ("nu-6-early", "Nu 6 (Early)", None, "nu-6-early", "Nu 6", "Nu", True, "nu-6-fast", 11),
+            ("nu-6", "Nu 6", None, "nu-6", "Nu 6", "Nu", True, "nu-7", 12),
+            ("nu-6-fast", "Nu 6 (Fast)", None, "nu-6-fast", "Nu 6", "Nu", False, None, 13),
+            ("nu-7", "Nu 7", None, "nu-7", "Nu 7", "Nu", False, None, 14),
             # chains ending nowhere and successors that disagree take their series with no successor
-            ("omega-1-fast", "Omega 1 (Fast)", "omega-1-fast", "Omega 1", "Omega", False, None, 6),
-            ("loop-a-fast", "Loop A (Fast)", "loop-a-fast", "Loop A", "Loop", False, None, 2),
-            ("xi-1-a", "Xi 1 (A)", "xi-1-a", "Xi 1", "Xi", True, "xi-2", 3),
-            ("xi-1-b", "Xi 1 (B)", "xi-1-b", "Xi 1", "Xi", True, "xi-3", 3),
-            ("xi-1-fast", "Xi 1 (Fast)", "xi-1-fast", "Xi 1", "Xi", False, None, 3),
-            ("xi-2", "Xi 2", "xi-2", "Xi 2", "Xi", False, None, 4),
-            ("xi-3", "Xi 3", "xi-3", "Xi 3", "Xi", False, None, 5),
+            ("omega-1-fast", "Omega 1 (Fast)", None, "omega-1-fast", "Omega 1", "Omega", False, None, 6),
+            ("loop-a-fast", "Loop A (Fast)", None, "loop-a-fast", "Loop A", "Loop", False, None, 2),
+            ("xi-1-a", "Xi 1 (A)", None, "xi-1-a", "Xi 1", "Xi", True, "xi-2", 3),
+            ("xi-1-b", "Xi 1 (B)", None, "xi-1-b", "Xi 1", "Xi", True, "xi-3", 3),
+            ("xi-1-fast", "Xi 1 (Fast)", None, "xi-1-fast", "Xi 1", "Xi", False, None, 3),
+            ("xi-2", "Xi 2", None, "xi-2", "Xi 2", "Xi", False, None, 4),
+            ("xi-3", "Xi 3", None, "xi-3", "Xi 3", "Xi", False, None, 5),
             # a series naming no successor stays as it is: the board shows a retired model
             # beside its variant as it shows a retired preview beside its model
-            ("omega-0-fast", "Omega 0 (Fast)", "omega-0-fast", "Omega 0", "Omega", False, None, 6),
+            ("omega-0-fast", "Omega 0 (Fast)", None, "omega-0-fast", "Omega 0", "Omega", False, None, 6),
             # another maker's release of the same name is another series
-            ("acme-nova-1", "Nova 1", "acme-nova-1", "Nova 1", "Acme", True, "acme-nova-2", 16),
-            ("acme-nova-2", "Nova 2", "acme-nova-2", "Nova 2", "Acme", False, None, 18),
-            ("beta-nova-1", "Nova 1", "beta-nova-1", "Nova 1", "Beta", False, None, 17),
+            ("acme-nova-1", "Nova 1", None, "acme-nova-1", "Nova 1", "Acme", True, "acme-nova-2", 16),
+            ("acme-nova-2", "Nova 2", None, "acme-nova-2", "Nova 2", "Acme", False, None, 18),
+            ("beta-nova-1", "Nova 1", None, "beta-nova-1", "Nova 1", "Beta", False, None, 17),
             # a release with no name, or one of no letter or digit or no text, is a series alone
-            ("awl-1", "Awl 1", "awl-1", None, "Acme", True, "awl-2", 1),
-            ("chisel-1", "Chisel 1", "chisel-1", 7, "Acme", True, "awl-2", 1),
-            ("awl-2", "Awl 2", "awl-2", "Awl 2", "Acme", False, None, 15),
-            ("bevel-1", "Bevel 1", "bevel-1", None, "Acme", False, None, 10),
-            ("cask-1", "Cask 1", "cask-1", " ... ", "Acme", True, "awl-2", 1),
-            ("dowel-1", "Dowel 1", "dowel-1", " ... ", "Acme", False, None, 19)]
+            ("awl-1", "Awl 1", None, "awl-1", None, "Acme", True, "awl-2", 1),
+            ("chisel-1", "Chisel 1", None, "chisel-1", 7, "Acme", True, "awl-2", 1),
+            ("awl-2", "Awl 2", None, "awl-2", "Awl 2", "Acme", False, None, 15),
+            ("bevel-1", "Bevel 1", None, "bevel-1", None, "Acme", False, None, 10),
+            ("cask-1", "Cask 1", None, "cask-1", " ... ", "Acme", True, "awl-2", 1),
+            ("dowel-1", "Dowel 1", None, "dowel-1", " ... ", "Acme", False, None, 19)]
         for records in (RECORDS + series, RECORDS + series[::-1]):
-            with patch(f"{__name__}.RECORDS", records):
-                held = boards.collect(refresh=True, now=10000)
-            self.assertEqual([release["slug"] for release in catalog.current(held)], [
+            self.assertEqual([release["slug"] for release in catalog.current(held_boards(records))], [
                 "beta-3", "acme-7", "kappa-7", "dowel-1", "acme-nova-2", "beta-nova-1", "awl-2",
                 "nu-7", "bevel-1", "zeta-1", "omega-0-fast", "xi-3", "xi-2", "delta-1", "gamma-1"])
 
-    def test_a_reading_an_older_build_stored_is_asked_again_once(self):
-        boards.collect(now=10000, build="abc1234")
-        cache = json.loads(boards.cache_path().read_text())
-        for row in cache[catalog.BOARD]["rows"]:        # rows as an older reader gave them
-            for field in boards.IDENTITY[catalog.BOARD]:
-                row.pop(field)
-        boards.cache_path().write_text(json.dumps(cache))
-        asked = self.aa_asks()
-        held = boards.collect(now=10001, build="abc1234")   # the build that read it waits
-        self.assertEqual(self.aa_asks(), asked)
+    def test_rows_without_release_identity_stand_for_nothing(self):
+        held = held_boards(RECORDS)
+        for row in held[catalog.BOARD]["rows"]:
+            row.pop("release")
         self.assertEqual(catalog.current(held), [])
-        held = boards.collect(now=10001, build="def5678")
-        self.assertEqual(self.aa_asks(), 2 * asked)
-        self.assertEqual(len(catalog.current(held)), 4)
-        boards.collect(now=10002, build="ghi9012")          # once: its rows carry it now
-        self.assertEqual(self.aa_asks(), 2 * asked)
+
+    def test_boards_cached_reads_legacy_matrix_json_when_boards_json_is_absent(self):
+        held = held_boards(RECORDS)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "matrix.json").write_text(json.dumps({**held, "matrix": {"rows": []}}))
+            with patch.object(config, "STATE", state):
+                self.assertEqual(boards.cached(), held)
+                newer = {catalog.BOARD: {"rows": []}}
+                (state / "boards.json").write_text(json.dumps(newer))
+                self.assertEqual(boards.cached(), newer)
 
 
 if __name__ == "__main__":

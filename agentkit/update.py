@@ -561,13 +561,6 @@ def agentkit_version():
     return date if uncounted else f"{count} · {date}"
 
 
-def agentkit_build():
-    """That checkout's commit, or "" when it is no checkout: what tells one build from the next
-    where ak keeps something per build, as two builds may read one version."""
-    code, commit = _git("rev-parse", "HEAD")
-    return "" if code else commit
-
-
 def behind(timeout=START_WAIT):
     """Whether origin's main has a commit that checkout lacks, as origin itself says.
 

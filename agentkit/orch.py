@@ -4754,14 +4754,25 @@ def role_groups(cfg, selected, providers, **groups):
     """`selected` with `groups` (orchestrator, workers, reviewers) replaced, legacy reviewers
     copied first so the two columns are independent from the first flip; (`selected`, why)
     where the pair could not run (role_refusal) or a group names a model since removed from
-    the config."""
-    changed = {**selected, "reviewers": list(selected.get("reviewers", selected["workers"])),
-               **groups}
+    the config.  Dropping a legacy barred reviewer alone stays allowed once the remaining
+    groups validate cleanly."""
+    before = list(selected.get("reviewers", selected["workers"]))
+    changed = {**selected, "reviewers": before, **groups}
     try:
         note = role_refusal(cfg, changed, providers)
     except config.Error as exc:
-        note = str(exc)
+        return selected, str(exc)
     if note:
+        # Clearing a legacy barred reviewer stays allowed even while another unrunnable mark remains.
+        if list(groups) == ["reviewers"]:
+            after = changed["reviewers"]
+            dropped = [peer for peer in before if peer not in after]
+            if dropped and all(peer in before for peer in after):
+                try:
+                    if all(staffing.barred_reviewer(cfg, peer) for peer in dropped):
+                        return changed, ""
+                except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
+                    pass
         return selected, note
     return changed, ""
 

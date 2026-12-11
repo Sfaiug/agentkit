@@ -1771,13 +1771,6 @@ def family(name, words=None):
                  and name[len(word):len(word) + 1] in ("", "-", " ")), None)
 
 
-def release_label(name):
-    """What every screen calls the release a board names `name`: said as a model's name is
-    (`spoken`), the family words every manifest's, so `Acme Nova 7.1` is `Nova 7.1` however a
-    seat runs it, and a release nobody runs is named too."""
-    return spoken(name, families())
-
-
 def spoken(name, families):
     """`name` as ak says a model's: without its maker's family word, the first of `families`
     it opens with (`family`), unless only numbers follow.  A hyphen is a space, between two

@@ -119,13 +119,12 @@ class TickPasses(unittest.TestCase):
             self.assertIs(self.passes[f"agentkit.watch.{name}"].call_args.kwargs["dry_run"], True)
 
     def test_the_tick_reads_no_board(self):
-        # the owner, 22 Oct 2026: "It should not be a 24/7 running process, but isntead more
-        # like a feature"; the models screen and `ak models` read the boards. A pass named for
-        # them runs here, so one coming back is caught reading.
+        # ak asks no board, and no tick pass is named for boards.
         boards = [name for name, _, _ in watch.local_passes({}, False, print) if "board" in name]
+        self.assertEqual(boards, [])
         out = io.StringIO()
         with only_passes(self.root, *boards), redirect_stdout(out), \
-                patch("agentkit.matrix.refresh", side_effect=AssertionError("the tick read")):
+                patch("urllib.request.urlopen", side_effect=AssertionError("the tick read")):
             self.assertEqual(watch.main([]), 0)
         self.assertNotIn("the tick read", out.getvalue())
 

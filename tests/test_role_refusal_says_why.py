@@ -77,6 +77,61 @@ class RoleRefusalSaysWhy(Sandbox):
             self.assertEqual(menu.continue_mark(self.cfg, "fix-api", seat_sel, "beta", 2, {}), "")
         self.assertEqual(config.load_session(self.cfg, "fix-api")["continue_with"]["reviewers"], [])
 
+    def test_clearing_one_of_two_barred_reviewers_is_allowed(self):
+        cfg, manifests = make_cfg(extra_barred=1)
+        with patch.object(config, "manifest", side_effect=lambda h, *a, **kw: manifests.get(h, {})):
+            selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta", "rev0"]}
+            after, note = orch.role_mark(cfg, selected, "beta", 2, {})
+            self.assertEqual((note, after["reviewers"]), ("", ["rev0"]))
+            self.assertEqual(selected["reviewers"], ["beta", "rev0"])
+            cleared, note = orch.role_mark(cfg, after, "rev0", 2, {})
+            self.assertEqual((note, cleared["reviewers"]), ("", []))
+            # Legacy record without explicit reviewers copies workers before clearing a barred mark.
+            implicit = {"orchestrator": "alpha", "workers": ["beta", "rev0"]}
+            after, note = orch.role_mark(cfg, implicit, "beta", 2, {})
+            self.assertEqual((note, after["workers"], after["reviewers"]),
+                             ("", ["beta", "rev0"], ["rev0"]))
+            # Removing a non-barred reviewer leaving only a barred one stays refused.
+            mixed = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha", "beta"]}
+            kept, note = orch.role_mark(cfg, mixed, "alpha", 2, {})
+            self.assertEqual(kept, mixed)
+            self.assertEqual(note, "Beta Two cannot review: Beacon CLI loads branch rules")
+            # A remaining model removed from config still refuses clearing a barred mark.
+            stale = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["beta", "ghost"]}
+            kept, note = orch.role_mark(cfg, stale, "beta", 2, {})
+            self.assertEqual(kept, stale)
+            self.assertIn("unknown model 'ghost'", note)
+            # Clearing a barred reviewer when the other reviewer is unready works, not vice versa.
+            down = usage.Readings({})
+            down.harnesses = {"cobalt": "cobalt is not logged in"}
+            unready_pair = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["gamma", "beta"]}
+            after, note = orch.role_mark(cfg, unready_pair, "beta", 2, down)
+            self.assertEqual((note, after["reviewers"]), ("", ["gamma"]))
+            kept, note = orch.role_mark(cfg, unready_pair, "gamma", 2, down)
+            self.assertEqual(kept, unready_pair)
+            self.assertEqual(note, "Beta Two cannot review: Beacon CLI loads branch rules")
+            # A stale shown mark whose saved record has implicit reviewers never binds an explicit list.
+            implicit_saved = {"orchestrator": "alpha", "workers": ["rev0"]}
+            kept, note = orch.role_mark(cfg, implicit_saved, "beta", 2, {}, shown=selected)
+            self.assertEqual(kept, implicit_saved)
+            self.assertNotIn("reviewers", kept)
+            self.assertEqual(note, "Model 0 cannot review: Barred Harness 0 loads branch rules")
+        # A malformed workspace type on the removed harness returns the remaining refusal without crashing.
+        bad_removed = {**manifests, "beacon": {"name": "Beacon CLI", "instructions": {"workspace": 17}}}
+        with patch.object(config, "manifest", side_effect=lambda h, *a, **kw: bad_removed.get(h, {})):
+            kept, note = orch.role_mark(cfg, selected, "beta", 2, {})
+            self.assertEqual(kept, selected)
+            self.assertEqual(note, "Model 0 cannot review: Barred Harness 0 loads branch rules")
+        # A manifest validation error on the remaining reviewer is never suppressed by clearing a barred mark.
+        def bad_remaining(h, *a, **kw):
+            if h == "barred0":
+                raise config.Error("barred0.toml: bad syntax")
+            return manifests.get(h, {})
+        with patch.object(config, "manifest", side_effect=bad_remaining):
+            kept, note = orch.role_mark(cfg, selected, "beta", 2, {})
+            self.assertEqual(kept, selected)
+            self.assertEqual(note, "barred0.toml: bad syntax")
+
     def test_role_refusal_names_stuck_model_and_reason(self):
         down = usage.Readings({})
         down.harnesses = {"anvil": "anvil is not logged in"}

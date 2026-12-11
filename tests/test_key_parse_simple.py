@@ -75,7 +75,7 @@ class SimpleVerbsRefuseBadArguments(unittest.TestCase):
         })
 
     def test_models_names_every_argument_it_was_given(self):
-        models = "ak models: usage: ak models [--json] [--refresh]"
+        models = "ak models: usage: ak models [--json]"
         self.assert_refusals({
             ("models", "--bogus"): f"{models}  (got ['--bogus'])",
             ("models", "--json", "x"): f"{models}  (got ['--json', 'x'])",
