@@ -3045,36 +3045,50 @@ def harness_pane(name, server):
     return pane if rc == 0 and re.fullmatch(r"%[0-9]+", pane) else None
 
 
+_TMUX_ESCAPES = {
+    b"\\": b"\\", b'"': b'"', b"$": b"$",
+    b"a": b"\x07", b"b": b"\x08", b"t": b"\x09", b"n": b"\x0a",
+    b"v": b"\x0b", b"f": b"\x0c", b"r": b"\x0d",
+}
+
+
+def _tmux_unquote_bytes(text):
+    """Undo tmux's `args_escape` quoting on `#{pane_start_command}`, as raw command bytes."""
+    if len(text) >= 2 and text[0] == text[-1] == "'":
+        return text[1:-1].encode("utf-8", "surrogateescape")
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        raw = text[1:-1].encode("utf-8", "surrogateescape")
+        return re.sub(
+            rb'\\([\\"$abtnvfr]|[0-3][0-7]{2})',
+            lambda m: _TMUX_ESCAPES.get(m.group(1)) or bytes([int(m.group(1), 8)]),
+            raw,
+        )
+    return text.encode("utf-8", "surrogateescape")
+
+
 def _respawn_started(target, command, launch, had_launch, server):
     """Did `respawn-pane` already start a child in `target`, though a later command failed?
 
     The respawn list cannot carry an extra command before `@ak_input_tty` is cleared (that opens a
     hook window for the new wrapper to publish first, and eats tmux's 16 KiB argv budget).  A
     started launch file unlinks itself on exec; before it runs, tmux already holds a positive
-    `pane_pid` (a refused fork leaves -1) and our unique launch suffix in `pane_start_command`.
-    Tagging the query line ignores extra output or a non-zero exit from an `after-display-message`
-    hook, and matching the ASCII hex suffix survives locale substitution and `args_escape`.
+    `pane_pid` (a refused fork leaves -1) and our exact `pane_start_command`.  Tagging a `utf8`
+    query line and splitting only on `\\n` survives `after-display-message` hooks, `LC_ALL=C`,
+    and Unicode line separators (`U+0085`, `U+2028`, `U+2029`) in the state path.
     """
     if had_launch and not launch.exists():
         return True
     tag = f"ak-check-{uuid.uuid4().hex}"
     _, out = tmux_out("display-message", "-p", "-t", target,
                       f"{tag} #{{pane_pid}} #{{pane_start_command}}",
-                      socket=server, timeout=5)
-    for line in out.splitlines():
+                      socket=server, timeout=5, utf8=True)
+    expected = command.encode("utf-8", "surrogateescape")
+    for line in out.split("\n"):
         if line.startswith(f"{tag} "):
             parts = line.split(" ", 2)
-            if len(parts) == 3 and parts[1].isdigit() and int(parts[1]) > 0:
-                started = parts[2]
-                inner = (started[1:-1] if len(started) >= 2
-                         and started[0] == started[-1] in ('"', "'") else started)
-                if (re.fullmatch(r"\.[0-9a-f]{8}", launch.suffix)
-                        and command.startswith("sh ")
-                        and command.removesuffix("'").endswith(launch.suffix)):
-                    if inner.startswith("sh ") and inner.removesuffix("'").endswith(launch.suffix):
-                        return True
-                elif inner == command:
-                    return True
+            if (len(parts) == 3 and parts[1].isdigit() and int(parts[1]) > 0
+                    and _tmux_unquote_bytes(parts[2]) == expected):
+                return True
             break
     return had_launch and not launch.exists()
 

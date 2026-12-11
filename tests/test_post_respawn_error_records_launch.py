@@ -21,6 +21,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -282,6 +283,9 @@ esac
             ("unicode_c_locale", "state-\u00e9", "C", ""),
             ("control_escape", "state-\x07", "C.UTF-8", ""),
             ("non_utf8_byte", "state-\udcff", "C.UTF-8", ""),
+            ("unicode_nel", "state-\u0085", "C.UTF-8", ""),
+            ("unicode_lsep", "state-\u2028", "C.UTF-8", ""),
+            ("unicode_psep", "state-\u2029", "C.UTF-8", ""),
             ("hook_prints", "state", "C.UTF-8", 'display-message -p "hook output"'),
             ("hook_fails", "state", "C.UTF-8", "select-pane -t %999999"),
         )
@@ -335,6 +339,50 @@ esac
                     self.assertTrue(list(state.glob("launch-acme.*")))
                 finally:
                     tmux("kill-server", check=False)
+
+    def test_shared_launch_suffix_after_rename_does_not_satisfy_refused_respawn(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            prefix = [shutil.which("tmux"), "-S", str(root / "tmux")]
+            ids = iter([
+                uuid.UUID("cafe1234-0000-4000-8000-000000000001"),
+                uuid.UUID("cafe1234-0000-4000-8000-000000000002"),
+                uuid.UUID("beef5678-0000-4000-8000-000000000003"),
+            ])
+
+            def tmux(*args, check=True):
+                return subprocess.run([*prefix, *args], check=check, timeout=10,
+                                      capture_output=True, text=True)
+
+            def expire_freeze(pane):
+                tmux("set-option", "-pu", "-t", pane, orch.FROZEN_OPTION)
+                return True
+
+            started = []
+            try:
+                with patch.object(config, "STATE", root), \
+                        patch.object(orch, "uuid", SimpleNamespace(uuid4=lambda: next(ids))), \
+                        patch.object(orch, "tmux_argv", side_effect=lambda _s, *a: [*prefix, *a]), \
+                        patch.object(orch, "seat_env", return_value={}), \
+                        patch.object(orch, "user_manager", return_value=False), \
+                        patch.object(orch.guard, "install_shim", return_value=root):
+                    earlier, _ = orch.seat_command("earlier", ["sleep", "600"])
+                    tmux("-f", "/dev/null", "new-session", "-ds", "earlier", earlier)
+                    tmux("rename-session", "-t", "earlier", "acme")
+                    before = tmux("list-panes", "-t", "acme", "-F", "#{pane_pid}").stdout.strip()
+                    with self.assertRaises(config.Error):
+                        orch._start_harness(
+                            "acme", "opus", root, ["sleep", "600"],
+                            {"name": "acme", "pane": "%0", "legacy": False},
+                            started=lambda: started.append(True),
+                            still=expire_freeze,
+                        )
+                after = tmux("list-panes", "-t", "acme", "-F", "#{pane_pid}").stdout.strip()
+                self.assertEqual(before, after)
+                self.assertEqual(started, [])
+                self.assertEqual(list(root.glob("launch-acme.*")), [])
+            finally:
+                tmux("kill-server", check=False)
 
 
 if __name__ == "__main__":
