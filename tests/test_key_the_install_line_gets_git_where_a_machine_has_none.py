@@ -1,5 +1,6 @@
 """README.md's install line gets git with apt-get when missing, through sudo or as root by itself, and
-skips both otherwise.
+skips both otherwise.  Where git cannot be installed, an account with no sudo among them, it says how to
+get git with the root password, and nothing else runs.
 
 Black-box: reads the one line of README.md holding `git clone` and `install.sh` (as install.sh
 does) from the checkout `AK_BIN` names and runs it with bash in a temporary HOME on a PATH holding
@@ -24,9 +25,12 @@ def fake(path, name, log, body=""):
     path.write_text(f"#!/bin/sh\nexec {PY} -c {shlex.quote(code)} " + '"$@"\n')
     path.chmod(0o755)
 
+NO_GIT = ["ak could not install git; if this account cannot use sudo, install it with the root password:",
+          '  su -l -c "apt-get update && apt-get install -y git"', "then paste this line again"]
+
 
 class InstallLineGetsGit(unittest.TestCase):
-    def run_line(self, *, has_git=False, apt_fail=None, uid=1000):
+    def run_line(self, *, has_git=False, apt_fail=None, uid=1000, has_sudo=True):
         lines = [line for line in (installer.CHECKOUT / "README.md").read_text().splitlines()
                  if "git clone" in line and "install.sh" in line]
         self.assertEqual(len(lines), 1, lines)
@@ -41,7 +45,7 @@ class InstallLineGetsGit(unittest.TestCase):
             "if sys.argv[1:2] == ['clone']:\n"
             "  d = pathlib.Path(sys.argv[-1]); d.mkdir(parents=True, exist_ok=True)\n"
             f"  shutil.copy2({str(staged_sh)!r}, d / 'install.sh')"))
-        if uid:
+        if uid and has_sudo:
             fake(fake_bin / "sudo", "sudo", log, "os.execvp(sys.argv[1], sys.argv[1:])")
         (fake_bin / "id").write_text(f"#!/bin/sh\n[ \"$1\" = -u ] && echo {uid}\n")
         (fake_bin / "id").chmod(0o755)
@@ -70,11 +74,17 @@ class InstallLineGetsGit(unittest.TestCase):
         self.assertEqual((calls[2][:2], calls[2][-1], calls[-1]),
                          (["git", "clone"], str(home / "agentkit"), ["install.sh"]))
 
+    def test_an_account_with_neither_git_nor_sudo_is_told_how_to_get_git_and_nothing_runs(self):
+        done, home, calls = self.run_line(has_sudo=False)
+        self.assertEqual((done.returncode, done.stdout, calls), (1, "", []), done.stderr)
+        self.assertEqual(done.stderr.splitlines()[-3:], NO_GIT)
+        self.assertFalse((home / "agentkit").exists())
+
     def test_failed_apt_get_does_not_clone_and_exits_nonzero(self):
         for fail in ("update", "install"):
             with self.subTest(fail):
                 done, home, calls = self.run_line(apt_fail=fail)
-                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual((done.returncode, done.stderr.splitlines()[-3:]), (1, NO_GIT))
                 self.assertFalse((home / "agentkit").exists())
                 self.assertIn(["sudo", "apt-get", "update"], calls)
                 self.assertEqual(["sudo", "apt-get", "install", "-y", "git"] in calls, fail == "install")
