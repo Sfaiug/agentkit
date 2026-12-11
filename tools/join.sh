@@ -24,7 +24,7 @@ join() {
     echo "$1" >>"$keys"
   fi
   chmod go-w ~ak ~ak/.ssh "$keys"    # sshd refuses a key that others could have written
-  chown -R ak: ~ak
+  chown -h ak: ~ak ~ak/.ssh "$keys"
   # sshd where the system came without it; docker's client has been a package of its own since
   # Debian 13, and non-apt distros request only missing packages so preinstalled Docker stays put.
   if [ "$mgr" = apt-get ]; then

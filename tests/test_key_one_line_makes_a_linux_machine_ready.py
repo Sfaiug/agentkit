@@ -173,7 +173,8 @@ class OneLineMakesALinuxMachineReady(LinuxMachine, unittest.TestCase):
         self.assertEqual([oct(path.stat().st_mode & 0o022) for path in (
             root / "home/ak", root / "home/ak/.ssh", root / "home/ak/.ssh/authorized_keys")],
             ["0o0"] * 3)     # what sshd's StrictModes asks of them
-        chowned = next(one for one in log if one["run"] == ["chown", "-R", "ak:", "/home/ak"])
+        chowned = next(one for one in log if one["run"] == [
+            "chown", "-h", "ak:", "/home/ak", "/home/ak/.ssh", "/home/ak/.ssh/authorized_keys"])
         self.assertEqual(chowned["keys"], KEY + "\n")
         installed = next(one for one in log if one["run"][:2] == ["apt-get", "install"])
         self.assertEqual((installed["run"], installed["frontend"]), (
