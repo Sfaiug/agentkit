@@ -3885,7 +3885,7 @@ def seat_read(cfg, name, selected):
 
 
 def named(row):
-    """A row's model and its effort.  A board's name or a config's effort may hold control
+    """A row's model and its effort.  A model's name or a config's effort may hold control
     characters: none reaches the terminal (terminal.plain), each made plain on its own, so an
     escape one leaves open cannot take the other."""
     return " ".join(filter(None, (terminal.plain(row[key] or "") for key in ("name", "effort"))))
@@ -3911,7 +3911,7 @@ def your_runs_screen(cfg, session, selected, held):
     `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
     `c` draws, `held` over `selected` (held_over), but the rows own.by_role keeps off a page
     (`opened`), read as `config · limits` reads history
-    (matrix.counted) and asking no board.
+    (matrix.counted) without touching the network.
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
     pointer onto a row's mark that a click acts on (not the orchestrator drawn in use,
     own.same_orchestrator), the pointer off those marks (on that mark, a model's name, numbers,

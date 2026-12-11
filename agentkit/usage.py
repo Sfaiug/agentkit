@@ -25,6 +25,7 @@ an ISO code, says they are money in that currency; `"unlimited"` in place of the
 nothing bounds them.
 """
 
+import contextlib
 import fcntl
 import hashlib
 import itertools
@@ -32,6 +33,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -39,7 +41,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from . import (cap_share, command_help, config, gitcall, history, logins, money, spend,
+from . import (cap_share, command_help, config, gitcall, history, logins, money,
                staffing, terminal, turns, usage_probe, usage_turn, worker)
 from .harness import limited, load as harness_plugin
 
@@ -2326,8 +2328,27 @@ def pick_order(cfg, providers, workers=None, *, role="executor", orchestrator=No
 # month", which `a month` says.
 HEADERS = ("provider", "model(s)", "left", "a month", "resets", "week elapsed",
            "session", "resets held", "headroom", "budget", "outlook")
-SPENT_OVER = 7 * 86400          # what a login's spend is priced over, and its plan's week fitted
 MONTH = 52 / 12 * 7 * 86400     # the weeks a month's price pays for
+# The columns a migration added that a query here reads as `{added[<table>.<column>]}`.
+ADDED = ("meter_readings.scope",)
+
+
+def _select(query, *args):
+    """What `query` finds in history.db; nothing where it cannot answer, as before a table is.
+    Its `{added[<table>.<column>]}` of a column ADDED names is that column, or NULL in a
+    history.db no write has added it to yet, as a read connection adds no column.  Looked for in
+    the query's own read: a write adding it and a row between a look and the query left that
+    row's column unread."""
+    try:
+        with contextlib.closing(history._connect(readonly=True)) as db:
+            db.execute("BEGIN")     # one snapshot for the look and the query; in WAL no write waits
+            added = {name: name.split(".")[1] if db.execute(
+                         "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
+                         name.split(".")).fetchone() else "NULL"
+                     for name in ADDED}
+            return db.execute(query.format(added=added), args).fetchall()
+    except (OSError, sqlite3.Error):
+        return []
 
 
 def _now():
@@ -2408,7 +2429,7 @@ def no_use_read(cfg, provider, account, prov, cost, marked, now):
     if cost is None or not marked or week is None:
         return False
     since = now - MONTH
-    [(old, spent)] = spend._select(
+    [(old, spent)] = _select(
         "SELECT MIN(at) <= ?, MAX(at >= ? AND used > 0) FROM meter_readings WHERE provider = ? "
         "AND account = ? AND meter = ? AND {added[meter_readings.scope]} IS NULL AND at <= ?",
         since, since, provider, account or config.DEFAULT_ACCOUNT, week["name"],
@@ -2728,19 +2749,6 @@ def render(cfg, providers, order, *, repo=None):
                       terminal.wrap(line, width)))
 
 
-def plan_weeks(cfg, providers, now):
-    """{provider: {account: `spend.weeks`'s fit}} of each login of `providers` (`_accounts`), from
-    the readings of its shared week over the SPENT_OVER seconds up to `now`."""
-    fits = _weeks(cfg, providers, [(now - SPENT_OVER, now)])
-    return {name: week for name, [week] in fits.items()}
-
-
-def _weeks(cfg, providers, windows):
-    """{provider: [`plan_weeks`'s {account: fit} of each of `windows`, (since, until) each, from
-    the readings in it]}, every window of every provider priced in one `spend.weeks`."""
-    return spend.weeks(cfg, week_names(cfg, providers), windows)
-
-
 def week_names(cfg, providers):
     """{provider: {account: the name of its login's shared week (`shared_week`), None where it
     has none}} of each login of `providers` (`_accounts`): the meter its readings are of."""
@@ -2748,30 +2756,6 @@ def week_names(cfg, providers):
     for _, name, prov, account in _accounts(cfg, providers):
         meters[name][account] = (shared_week(cfg, name, prov) or {}).get("name")
     return meters
-
-
-def plan_checks(cfg, providers, now):
-    """{provider: {account: [check]}} of each login of `providers` (`_accounts`): oldest first, a
-    check of each of the last seven days, the 24 hours up to `until`, that its plan rose
-    (`plan_weeks` over that day) and had a week in the seven days before -- the points it rose
-    by, `rose`, against those that week foretold for what bought them, `predicted`.  Each is
-    the plan's number as ak knew it then, against a day it had not seen.
-
-    Worked out when asked for, from the readings and receipts ak keeps around the clock: no
-    timer runs them and no notice says a plan's number drifted.  The owner, 17 Nov 2026, asked
-    whether working them out on a look at the why page is enough: "When I look"."""
-    days = [(now - (n + 1) * 86400, now - n * 86400) for n in range(6, -1, -1)]
-    windows = [window for since, until in days
-               for window in ((since - SPENT_OVER, since), (since, until))]
-    checks = {}
-    for name, fits in _weeks(cfg, providers, windows).items():
-        for (_, until), before, day in zip(days, fits[::2], fits[1::2]):
-            for account, (_, _, rose, spent) in day.items():
-                week = before[account][1]
-                found = checks.setdefault(name, {}).setdefault(account, [])
-                if rose and week is not None:
-                    found.append({"until": until, "rose": rose, "predicted": 100 * spent / week})
-    return checks
 
 
 def main(argv):
@@ -2787,18 +2771,14 @@ def main(argv):
     order = pick_order(cfg, providers, quiet=as_json, repo=repo)
     if as_json:
         now = _now()
-        weeks, checks = plan_weeks(cfg, providers, now), plan_checks(cfg, providers, now)
         used = marked_providers(cfg)
         for _, name, prov, account in _accounts(cfg, providers):
-            (prov["plan"], prov["week_listed_usd"], prov["plan_points"],
-             prov["plan_listed_usd"]) = weeks[name][account]
+            prov["plan"] = plan(name, account)
             # the plan it shows priced, not the plan read again: a probe meanwhile may change it
             prov["price"] = _monthly(cfg, name, account, lambda: prov["plan"])
             prov["marked"] = name in used
             prov["no_use_read"] = no_use_read(cfg, name, account, prov, prov["price"],
                                               prov["marked"], now)
-            prov["listed_usd"] = spend.listed(cfg, name, account, now - SPENT_OVER, now)
-            prov["plan_checks"] = checks[name][account]
         json.dump({"providers": providers, "pick_order": order,
                    "review": review_pair(cfg, providers)}, sys.stdout, indent=2)
         print()

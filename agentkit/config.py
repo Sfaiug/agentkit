@@ -1074,9 +1074,9 @@ def shipped():
 
 
 def company(cfg, maker):
-    """The provider a board's `maker` makes the models of: the one whose `maker` names it,
-    the config's own table before the shipped one, else its name in lower case; none for a
-    maker the board leaves unnamed."""
+    """The provider `maker` makes the models of: the one whose `maker` names it,
+    the config's own table before the shipped one, else its name in lower case; none for an
+    unnamed maker."""
     if not maker or not isinstance(maker, str):
         return None
     tables = [*cfg["providers"].items(), *(shipped().get("providers") or {}).items()]
@@ -1750,7 +1750,7 @@ def families():
 
 
 def family_maker(word):
-    """Whose the family `word` is, in the boards' spelling: the `maker` of the first manifest
+    """The lab (`maker`) of the family `word`: the `maker` of the first manifest
     that declares that family, matched under `str.casefold`, and names one; None where none
     does."""
     if not isinstance(word, str) or not word:

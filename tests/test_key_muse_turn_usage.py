@@ -1,4 +1,4 @@
-"""A Muse worker turn's tokens are kept by type, and its login's spend priced from them.
+"""A Muse worker turn's tokens are kept by type.
 
 `muse exec --json` streams no usage: its stream names the session and the run the turn opened,
 and Muse's own session store records a `goal_usage_attribution` for each model request, its
@@ -6,11 +6,10 @@ input holding the cached prefix, which it says apart as `cached_tokens` where it
 output the reasoning.  The turn's `turn_usage` row in history.db holds the sum of its run's
 provider records -- input less what each says it cached, that under cache read, output, no
 cache write -- under the model its entry launched it with; a resumed session's earlier run and a
-tool's usage add nothing, and the turn's one number stays its records' input and output.  `ak
-usage --json` then prices the login's `listed_usd` from that row.  Black-box: AK_BIN runs a task
-through tests/fixtures/akbin.py on a fake harness configured as `muse`, whose turn streams in
-the shape `muse exec --json` writes, with Muse's session store and an invented board in its
-Home, and history.db is read with sqlite3.
+tool's usage add nothing, and the turn's one number stays its records' input and output.
+Black-box: AK_BIN runs a task through tests/fixtures/akbin.py on a fake harness configured as
+`muse`, whose turn streams in the shape `muse exec --json` writes, with Muse's session store in
+its Home, and history.db is read with sqlite3.
 """
 
 import json
@@ -55,17 +54,6 @@ LOG = "".join((usage("run-acme-1", "provider", 9_000_000, 900_000, 8_000_000),
                usage(RUN, "tool", 7, 7, 0),
                usage(RUN, "provider", 1_500_000, 50_000, 1_000_000, 20_000),
                usage(RUN, "provider", 500_000, 10_000)))
-# Orbit 1's prices a million tokens of input, cache write, cache read and output
-PRICES = {"aa.price1mInputTokens": 2, "aa.cacheWritePrice": 2.5, "aa.cacheHitPrice": 0.2,
-          "aa.price1mOutputTokens": 10}
-
-
-def board(now):
-    return {"artificialanalysis.ai": {"asked_at": now, "fetched_at": now, "error": None,
-                                      "build": "", "rows": [{
-        "model": "Orbit 1", "effort": "high", "maker": "Acme", "deprecated": False,
-        "slug": "orbit-1", "values": PRICES,
-        "release": {"slug": "orbit-1", "name": "Orbit 1", "deprecatedTo": None}}]}}
 
 
 class AMuseTurn(unittest.TestCase):
@@ -93,8 +81,6 @@ class AMuseTurn(unittest.TestCase):
             cls.spent = connection.execute("SELECT executor_tokens FROM runs").fetchone()[0]
         finally:
             connection.close()
-        cls.home.write(".agentkit/state/boards.json", board(time.time()))
-        cls.usage = cls.home.ak("usage", "--json")
 
     def test_its_row_holds_its_records_input_cache_read_and_output_under_its_model(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -110,11 +96,6 @@ class AMuseTurn(unittest.TestCase):
 
     def test_its_one_number_stays_its_records_input_and_output(self):
         self.assertEqual(self.spent, 5_260_000)
-
-    def test_its_logins_spend_is_priced_from_it(self):
-        self.assertEqual(self.usage.code, 0, self.usage.out + self.usage.err)
-        login = json.loads(self.usage.out)["providers"]["acme"]["accounts"]["second"]
-        self.assertAlmostEqual(login["listed_usd"], 2 * 2 + 3 * 0.2 + 0.26 * 10)
 
 
 if __name__ == "__main__":

@@ -3,17 +3,19 @@ and what each run's builds and reviews (`run_usage`) and each orchestrator's sea
 took of them: it hides how readings and tokens are paired.  A step is two probe readings of a
 login's shared week next to each other in time, holding the tokens the login ran on its provider's
 harnesses after the first and by the second, so nothing between two readings is kept, cut or
-carried.  A token costs no price here: a meter is what a plan gives, and a listed dollar is not
-what it takes.  `ak models --json` sums the days into `week_meters`, fits each model's rate from
-them, and values every run's and seat's turns at those rates.
+carried.  A token costs no price here: a meter is what a plan gives.  `ak models --json` sums the
+days into `week_meters`, fits each model's rate from them, and values every run's and seat's
+turns at those rates.
 """
 
 from bisect import bisect_right
 from contextlib import closing
 from fractions import Fraction
+import functools
+from pathlib import Path
 import sqlite3
 
-from . import config, history, rates, spend, staffing, usage
+from . import config, history, rates, staffing, usage
 
 DAY = 86400
 
@@ -31,7 +33,7 @@ def days(cfg, since, until, *, meters=None):
     and the second holds no less than the first, rising by the difference, as a step across two
     plans, from or to a reading naming none, or
     down (a week that began again) says nothing of what its tokens took.  It holds the login's
-    rows of its provider's harnesses (`spend._ours`) after its first reading and by its second:
+    rows of its provider's harnesses (`_ours`) after its first reading and by its second:
     a seat row its `tokens`, a turn row its four counts summed, each a whole number or a turn
     row's NULL, summing above zero, any other row no row; one holding a row of no model counts
     for nothing, as what that row ran is unknown.  Read in one transaction of the history, so a
@@ -248,8 +250,26 @@ def _probe_logins(db, since, until):
 
 
 def _ours(cfg):
-    """{provider: harness match (`spend._ours`)} of every configured provider."""
-    return {provider: spend._ours(cfg, provider) for provider in cfg["providers"]}
+    """{provider: harness match} of every configured provider: whether a harness runs models of
+    that provider alone (`config.harness_providers`), so that what ran on it is the provider's."""
+    def match(provider):
+        return functools.cache(lambda harness: config.harness_providers(cfg, harness) == [provider])
+    return {provider: match(provider) for provider in cfg["providers"]}
+
+
+def _receipt(turn, name):
+    """A turn directory's receipt `name` as `worker` wrote it, None once it is gone."""
+    try:
+        return (Path(turn) / name).read_text().strip()
+    except OSError:
+        return None
+
+
+@functools.cache
+def _harness(turn):
+    """The `harness` receipt of a turn that kept a `turn_usage` row, read once in a process: a row
+    is written once its turn has ended, and the receipt changes no more after that."""
+    return _receipt(turn, "harness")
 
 
 def _readings(db, meters, since, until):
@@ -290,7 +310,7 @@ def _turn(ours, turn, counts):
     if tokens <= 0:
         return None
     try:
-        ran_on = spend._harness(turn) if isinstance(turn, str) else None
+        ran_on = _harness(turn) if isinstance(turn, str) else None
     except ValueError:      # bytes no text decodes, or a NUL in its name
         return None
     provider = next((name for name, match in ours.items() if match(ran_on)), None)

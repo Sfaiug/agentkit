@@ -16,7 +16,7 @@ import unittest
 
 from test_key_fixer_dispute_run import start
 from test_key_history_db import OWNERS, read
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 
 FIRST = "the first dispute reason"
 SECOND = "the second dispute reason"
@@ -34,7 +34,6 @@ class TwoDisputesOfOneFinding(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         start(cls, ["fail", CONCEDE], rounds=2, fixer=FIXER, env=OWNERS)
-        cls.home.write(".agentkit/state/boards.json", boards())
         cls.models = cls.home.ak("models", "--json", env=ENV)
 
     def test_both_accepted_disputes_reach_the_review_and_result(self):

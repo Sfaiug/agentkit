@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
-from fixtures.akboards import ENV, lines
+from fixtures.akscreen import ENV, lines
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import TEAMS, home_of

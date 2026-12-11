@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
-from fixtures.akboards import ENV
+from fixtures.akscreen import ENV
 from test_key_models_own_tables import MODELS, NOTE, NOTE_FOLDED, USED_TEAM, WIDE, used_home
 
 ASCII = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}

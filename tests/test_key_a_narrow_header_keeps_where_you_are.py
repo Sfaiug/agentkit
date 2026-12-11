@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from fixtures.akboards import ENV, lines
+from fixtures.akscreen import ENV, lines
 
 RUNS_HEADER = re.compile(r"agentkit · your runs · new seats +\d\d:\d\d$")
 

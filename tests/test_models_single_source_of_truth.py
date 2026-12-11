@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home
-from fixtures.akboards import ENV
+from fixtures.akscreen import ENV
 from test_key_models_single_source_of_truth import GONE, staged
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agentkit import config, matrix, staffing, usage

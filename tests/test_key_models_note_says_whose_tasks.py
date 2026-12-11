@@ -11,7 +11,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akboards import ENV
+from fixtures.akscreen import ENV
 from test_key_models_own_tables import TEAMS, WIDE, home_of
 
 

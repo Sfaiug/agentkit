@@ -28,10 +28,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
-from fixtures.akboards import ENV, NOW, boards
+from fixtures.akscreen import ENV
 from test_key_models_json_week_meters import TABLES as BASE, WeekMeters
 import test_key_models_json_run_usage as run_usage
 from test_key_models_json_run_usage import EMPTY, IDLE, TABLES
+
+NOW = int(time.time())
 
 # a `seat_usage` table from before it named the orchestrator and effort a seat ran as
 METER_TABLES = {**TABLES, "seat_usage": BASE["seat_usage"]}
@@ -140,7 +142,6 @@ def counted(runs, reviews, findings=None, *, readonly=False):
         fakeadapter.install(home, claude="pass")
         akconfig.write(home, {"mid": {"harness": "claude", "model": "acme-mid-5",
                                       "effort": "low"}})
-        home.write(".agentkit/state/boards.json", boards())
         history(home, runs, reviews, findings)
         if readonly:
             (home.path / ".agentkit/history.db").chmod(0o444)

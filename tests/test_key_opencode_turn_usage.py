@@ -1,20 +1,17 @@
-"""An OpenCode worker turn's tokens are kept by type, under the model it was launched with, and
-`ak usage --json` prices its login's spend from them.
+"""An OpenCode worker turn's tokens are kept by type, under the model it was launched with.
 
 An OpenCode turn's events end in the `result` line adapters/opencode.sh appends from the
 session's export: the session's totals so far, whatever model ran each turn of it, its output
 counting the reasoning.  Its `turn_usage` row in history.db holds what each total grew by since
-the same session's earlier turn in the run, under the model its entry launched it with, and the
-login's `listed_usd` is those rows at their models' listed prices.  Black-box: AK_BIN runs a
-task through tests/fixtures/akbin.py on a fake harness configured as `opencode` and a Claude
-reviewer, with an invented board in its Home, and history.db is read with sqlite3.
+the same session's earlier turn in the run, under the model its entry launched it with.
+Black-box: AK_BIN runs a task through tests/fixtures/akbin.py on a fake harness configured as
+`opencode` and a Claude reviewer, and history.db is read with sqlite3.
 """
 
 import json
 from pathlib import Path
 import sqlite3
 import sys
-import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,10 +22,6 @@ from fixtures.gitrig import Rig
 OWNERS = {"AK_NOTIFY_SINK": None}
 SESSION = "ses_acme"
 TYPES = ("input", "cache_write", "cache_read", "output")
-# each release's prices a million tokens of input, cache write, cache read and output
-RELEASES = {"anvil-1": ("Anvil 1", (2, 2.5, 0.2, 10)), "anvil-2": ("Anvil 2", (4, 5, 0.4, 20))}
-COLUMNS = ("aa.price1mInputTokens", "aa.cacheWritePrice", "aa.cacheHitPrice",
-           "aa.price1mOutputTokens")
 
 
 def events(input, cache_write, cache_read, output):
@@ -44,23 +37,12 @@ FIRST = events(300_000, 100_000, 600_000, 40_000)
 SECOND = events(700_000, 150_000, 2_000_000, 100_000)
 
 
-def board():
-    now = time.time()
-    rows = [{"model": name, "effort": "high", "maker": "Acme", "deprecated": False,
-             "slug": slug, "values": dict(zip(COLUMNS, prices)),
-             "release": {"slug": slug, "name": name, "deprecatedTo": None}}
-            for slug, (name, prices) in RELEASES.items()]
-    return {"artificialanalysis.ai": {"asked_at": now, "fetched_at": now, "error": None,
-                                      "build": "", "rows": rows}}
-
-
 class ASessionResumedUnderAnotherModel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         cls.configure("acme/anvil-1")
-        cls.home.write(".agentkit/state/boards.json", board())
         # a finding round 1 spends its only round on, which the fix resuming the session answers
         finding = {"final": "Found one.", "hand_in": [
             ["finding", "retry.txt:1", "fixture defect", "the fixture says so", "--run",
@@ -107,14 +89,6 @@ class ASessionResumedUnderAnotherModel(unittest.TestCase):
               row["model"], *(row[kind] for kind in TYPES)) for row in self.rows],
             [(FIRST, run, "executor", "acme/anvil-1", 300_000, 100_000, 600_000, 40_000),
              (SECOND, run, "executor", "acme/anvil-2", 400_000, 50_000, 1_400_000, 60_000)])
-
-    def test_the_login_spent_its_rows_at_their_models_listed_prices(self):
-        done = self.home.ak("usage", "--json")
-        self.assertEqual(done.code, 0, done.out + done.err)
-        # Anvil 1: 0.3M input at $2, 0.1M written at $2.5, 0.6M read at $0.2, 40k output at $10;
-        # Anvil 2: 0.4M input at $4, 50k written at $5, 1.4M read at $0.4, 60k output at $20
-        self.assertAlmostEqual(json.loads(done.out)["providers"]["acme"]["listed_usd"],
-                               (0.6 + 0.25 + 0.12 + 0.4) + (1.6 + 0.25 + 0.56 + 1.2))
 
 
 if __name__ == "__main__":

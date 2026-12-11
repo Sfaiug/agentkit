@@ -288,10 +288,7 @@ READINGS_KEPT_FOR = 35 * 86400     # five weeks, of meters and of machines (read
 # written with the turn's sum in `runs`: `turn` its directory as `counted_turns` names it,
 # `account` the login it ran on, `model` NULL where it named none, `began` and `at` when it
 # started and ended.  Where its harness totals a session, each count is what that total exceeds
-# the rows the run keeps for the session's earlier turns, never below 0.  `listed_usd` is what
-# the counts cost at the prices the stored boards listed for the model as they were written
-# (`_listed_usd`), NULL where they listed none or on a row from before it: a board drops a
-# model once its maker ships the next, and spend prices a row from the boards only without it.
+# the rows the run keeps for the session's earlier turns, never below 0.
 # `machine` is where the turn ran, as its kept readings name it (`readings.py`: this host's own
 # name or the listed machine name), NULL on a row from before it.
 TURN_USAGE_SCHEMA = """
@@ -309,7 +306,7 @@ CREATE TABLE IF NOT EXISTS turn_usage (
     output INTEGER
 )
 """
-TURN_USAGE_MIGRATIONS = (("listed_usd", "REAL"), ("machine", "TEXT"))
+TURN_USAGE_MIGRATIONS = (("machine", "TEXT"),)
 # In a run's directory: a folder holding one JSON line per turn launch (`log.jsonl`), naming the
 # turn's path inside its run directory and the machine it launched on.  Stored outside `out_dir`
 # in a folder `box.command` masks empty and read-only, so an adapter cannot collide with, corrupt
@@ -900,14 +897,13 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
         return
     counted = set(json.loads(row[0] or "[]"))
     plugin = harness_plugin(harness)
-    priced = _listed_usd()
     values = []
     for out in paths:
         out = Path(out)
         turn = str(out.resolve())
         if turn not in counted:
             value = plugin.tokens(out)
-            usages = _turn_usage(connection, plugin, run_id, out, priced)
+            usages = _turn_usage(connection, plugin, run_id, out)
             if value is None and usages:
                 # a turn killed before its stream showed a usage, its session's transcripts
                 # holding its messages, totals its counts
@@ -918,8 +914,8 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
                 # kept at once, so a later turn of the same session among `paths` sees them
                 connection.executemany(
                     "INSERT INTO turn_usage (turn, run_id, role, account, model, began, at, "
-                    "input, cache_write, cache_read, output, listed_usd, machine) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "input, cache_write, cache_read, output, machine) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     [(turn, run_id, role, *usage) for usage in usages])
     if not values:
         return
@@ -930,10 +926,9 @@ def _add_turn_tokens(connection, run_id, role, paths, harness):
         (int(sum(values)), json.dumps(sorted(counted)), run_id))
 
 
-def _turn_usage(connection, plugin, run_id, out, priced):
-    """(account, model, began, at, input, cache write, cache read, output, listed usd, machine)
-    for each model the turn in `out` reported, as `TURN_USAGE_SCHEMA` keeps them, `priced`
-    (`_listed_usd`) giving `listed_usd`.
+def _turn_usage(connection, plugin, run_id, out):
+    """(account, model, began, at, input, cache write, cache read, output, machine)
+    for each model the turn in `out` reported, as `TURN_USAGE_SCHEMA` keeps them.
 
     It began when its `harness` receipt was written and ended at its last event.  What a
     session's total exceeds is measured against the rows kept for the session's turns that began
@@ -964,12 +959,10 @@ def _turn_usage(connection, plugin, run_id, out, priced):
         if later:
             theirs = {model: tuple(numbers) for turn, _, model, *numbers in rows
                       if turn == later[1]}
-            # only a row whose counts change is priced anew: one the boards dropped since keeps
-            # its dollars
             connection.executemany(
-                "UPDATE turn_usage SET input=?, cache_write=?, cache_read=?, output=?, "
-                "listed_usd=? WHERE turn=? AND model IS ?",
-                [(*numbers, priced(model, numbers), later[1], model)
+                "UPDATE turn_usage SET input=?, cache_write=?, cache_read=?, output=? "
+                "WHERE turn=? AND model IS ?",
+                [(*numbers, later[1], model)
                  for model, numbers in _less(theirs, counts).items() if numbers != theirs[model]])
     try:
         account = (out / "account").read_text()
@@ -977,7 +970,7 @@ def _turn_usage(connection, plugin, run_id, out, priced):
         account = None
     machine = _turn_machine(run_id, out)
     at = _moment(out / "events.jsonl")
-    return [(account, model, began, at, *numbers, priced(model, numbers), machine)
+    return [(account, model, began, at, *numbers, machine)
             for model, numbers in counts.items()]
 
 
@@ -1030,22 +1023,6 @@ def _turn_machine(run_id, out):
                     value = row.get("machine")
                     found = value if isinstance(value, str) and value else None
     return found
-
-
-def _listed_usd():
-    """What a turn's or a seat's usage row's counts cost at the prices the stored boards list for
-    its model, the boards read once at the first row priced (`spend._dollars` of `spend._prices`):
-    None where they list none, and where they cannot be read or priced, as no board fails a
-    row's write."""
-    from . import spend     # here, not at the top: spend reads this module as it loads
-    prices = spend._pricing()
-
-    def priced(model, numbers):
-        try:
-            return spend._dollars(prices(model), numbers)
-        except Exception:   # noqa: BLE001 -- a board ak cannot read prices nothing
-            return None
-    return priced
 
 
 def _less(counts, off):

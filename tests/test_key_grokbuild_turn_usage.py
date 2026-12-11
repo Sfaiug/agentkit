@@ -1,15 +1,13 @@
-"""A Grok Build worker turn's tokens are kept by type, and its login's spend priced from them.
+"""A Grok Build worker turn's tokens are kept by type.
 
 Grok Build's stream closes on a `result` whose `usage` counts the turn's own input, cache write,
 cache read and output, its cached input beside its input, and whose `modelUsage` repeats them
-under a name of Grok's own (`<model>-build`) that no board lists.  The turn's `turn_usage` row in
-history.db holds the `result`'s four counts under the model its entry launched it with, and
-`ak usage --json` prices the login's `listed_usd` from that row; a `result` holding no whole
-count, only tool metrics and a negative one, leaves no row, as zeros would price the turn at
-nothing.  Black-box: AK_BIN runs a task through tests/fixtures/akbin.py on a fake harness
-configured as `grokbuild`, whose events are in the shape `grok --output-format
-streaming-messages-json` writes them, an invented board in its Home, and history.db is read with
-sqlite3.
+under a name of Grok's own (`<model>-build`).  The turn's `turn_usage` row in history.db holds
+the `result`'s four counts under the model its entry launched it with; a `result` holding no
+whole count, only tool metrics and a negative one, leaves no row.  Black-box: AK_BIN runs a
+task through tests/fixtures/akbin.py on a fake harness configured as `grokbuild`, whose events
+are in the shape `grok --output-format streaming-messages-json` writes them, and history.db is
+read with sqlite3.
 """
 
 import json
@@ -57,21 +55,8 @@ def events(counts):
         result))
 
 
-# Acme 4's prices a million tokens of input, cache write, cache read and output
-PRICES = {"aa.price1mInputTokens": 2, "aa.cacheWritePrice": 2.5, "aa.cacheHitPrice": 0.2,
-          "aa.price1mOutputTokens": 10}
-
-
-def board(now):
-    return {"artificialanalysis.ai": {"asked_at": now, "fetched_at": now, "error": None,
-                                      "build": "", "rows": [{
-        "model": "Acme 4", "effort": "high", "maker": "Acme", "deprecated": False,
-        "slug": "acme-4", "values": PRICES,
-        "release": {"slug": "acme-4", "name": "Acme 4", "deprecatedTo": None}}]}}
-
-
 class Turn:
-    """One worker turn whose `result` counts `COUNTS`, then `ak usage --json` on that board."""
+    """One worker turn whose `result` counts `COUNTS`."""
     COUNTS = COUNTS
 
     @classmethod
@@ -95,8 +80,6 @@ class Turn:
             cls.rows = [dict(row) for row in connection.execute("SELECT * FROM turn_usage")]
         finally:
             connection.close()
-        cls.home.write(".agentkit/state/boards.json", board(time.time()))
-        cls.usage = cls.home.ak("usage", "--json")
 
 
 class AGrokBuildTurn(Turn, unittest.TestCase):
@@ -111,21 +94,13 @@ class AGrokBuildTurn(Turn, unittest.TestCase):
                           *(row[kind] for kind in TYPES)),
                          (self.run_dir.name, "executor", "second", "acme-4", *COUNTS))
 
-    def test_its_logins_spend_is_priced_from_it(self):
-        self.assertEqual(self.usage.code, 0, self.usage.out + self.usage.err)
-        login = json.loads(self.usage.out)["providers"]["acme"]["accounts"]["second"]
-        self.assertAlmostEqual(login["listed_usd"], 1 * 2 + 0.2 * 2.5 + 3 * 0.2 + 0.1 * 10)
-
 
 class AResultCountingNoTokens(Turn, unittest.TestCase):
     COUNTS = None
 
-    def test_leaves_no_row_and_no_price(self):
+    def test_leaves_no_row(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
         self.assertEqual(self.rows, [])
-        self.assertEqual(self.usage.code, 0, self.usage.out + self.usage.err)
-        login = json.loads(self.usage.out)["providers"]["acme"]["accounts"]["second"]
-        self.assertIsNone(login["listed_usd"])
 
 
 if __name__ == "__main__":

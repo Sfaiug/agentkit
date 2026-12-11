@@ -32,7 +32,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter, meters
 from fixtures.akbin import Home
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_json_run_usage import EMPTY, IDLE, TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
@@ -90,7 +90,6 @@ def own_of(runs, reviews, findings=None):
                               "dune": {"harness": "codex", "effort": "low"}},
                        orchestrator="nova", workers=["dune", "bolt"],
                        reviewers=["crux", "bolt"])
-        home.write(".agentkit/state/boards.json", boards())
         history(home, runs, reviews, findings)
         return home.ak("models", "--json", env=ENV)
 
@@ -187,7 +186,6 @@ class ModelsJsonOwnRows(unittest.TestCase):
                 orchestrator="nova", workers=["dune", "bolt"], reviewers=["crux", "bolt"],
                 providers={provider: {"mode": "subscription", "accounts": ["default"]}
                            for provider in ("acme", "brine")})
-            home.write(".agentkit/state/boards.json", boards())
             week = {"name": "weekly", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}
             home.write(".agentkit/state/usage.json", {"fetched_at": NOW, "providers": {
                 provider: {"accounts": {"default": {"meters": [week]}}}

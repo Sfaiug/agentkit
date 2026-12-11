@@ -26,7 +26,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, meters
 from fixtures.akbin import Home
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 from test_key_models_json_week_meters import DAY, NOW, TABLES, WeekMeters
 
 LOGINS = {"anthropic": ["default", "second"], "openai": ["default", "second"]}
@@ -42,7 +42,6 @@ class ModelsJsonMoney(WeekMeters):
         meter = meters.install(self.home)
         for harness in ("claude", "codex", "antigravity"):
             shutil.copy2(meter.dir / "echo.sh", meter.dir / f"{harness}.sh")
-        self.home.write(".agentkit/state/boards.json", boards())
         self.logins = dict(LOGINS)
         self.models = {"anvil": "claude", "bolt": "codex"}
         self.plans = dict(PLANS)
