@@ -3922,7 +3922,8 @@ def your_runs_screen(cfg, session, selected, held):
     pass the page, ↑ on the first turns up to the first line and ↓ on the last on to the note's
     last line, the highlight out, the other key turning back before the highlight moves again,
     and keys that change the row doing nothing while turned off it.  Space, or a click on its
-    mark, on a row whose first line the drawn body holds flips the page's own mark of it
+    mark, on a row whose first line the drawn body holds, not turned past it, and so the key
+    line naming `␣ mark` there alone, flips the page's own mark of it
     (own.flip), any row, a model config.toml no longer holds too; the page then counts for the
     team so marked, the history read once, its first line naming them `Marked together` while
     they are not those it opened with, and the highlight stays on its row, kept though no task
@@ -3988,17 +3989,36 @@ def _your_runs(cfg, session, selected, held):
     # row under it.  The owner, 8 Dec 2026: "not a big fan of this view I have to say. and I also
     # dont really like that the page is able to go multiple layers deep."
     # 9 Dec 2026: Your runs is read-only; c -> Models is the single place turning models on/off, so p models was removed.
+    def offered(at):
+        """Whether row `at` is one a press may mark: any but the orchestrator drawn in use
+        (own.same_orchestrator)."""
+        return at is not None and not own.same_orchestrator(at[0], mine[at[0]][at[1]])
+
+    def marks(at, turned, placed):
+        """Whether Space marks row `at`, and so the key line names `␣ mark`: one offered, the page
+        not `turned` past it and its first line (mark and name) in the body `placed` drawn.  The
+        pointer putting the highlight out (terminal.away) changes neither: the next key only
+        brings it back (terminal.unseen), and a key line changing as the pointer moves would slide
+        `esc back` from under it."""
+        return offered(at) and not turned and any(row == at and line == 0
+                                                  for row, _, line in placed.values())
+
+    def keys(mark):
+        """The key line, naming `␣ mark` where `mark`."""
+        return terminal.keys("esc back", space="mark" if mark else None, enter=None,
+                             move=("move",))
+
     here, top, past = rows[0], 0, 0
     while True:
         was = bool(past)
-        fixed = here is not None and own.same_orchestrator(here[0], mine[here[0]][here[1]])
-        keys = terminal.keys("esc back", space=None if fixed else "mark", enter=None,
-                             move=("move",))
+        # laid out with `␣ mark`'s room on a row offered it, named or not: laid out without it,
+        # the row's mark could come onto the page and need the room back
+        room = keys(offered(here))
         lines, places = page(mine, None if terminal.away() or was else here)
-        fits = max(0, page_room((), keys))
+        fits = max(0, page_room((), room))
         # a row both first and last shows the team line, as the page opens
         want = 0 if here == rows[0] else len(lines) if here == rows[-1] else top
-        base = matrix_page(lines, places, here, want, (), keys)[0]
+        base = matrix_page(lines, places, here, want, (), room)[0]
         # the pages ↑ on the first row and ↓ on the last turn to: first line and note's last
         start = 0 if here == rows[0] else base
         end = max(base, len(lines) - fits) if here == rows[-1] else base
@@ -4007,8 +4027,8 @@ def _your_runs(cfg, session, selected, held):
         if bool(past) != was and not terminal.away():
             lines, places = page(mine, None if past else here)
         placed = page_places(places, top, fits)
-        spots = terminal.frame(title, lines[top:top + fits], keys, places=placed,
-                               drawn=lambda: clock.drawn((), None))
+        spots = terminal.frame(title, lines[top:top + fits], keys(marks(here, past, placed)),
+                               places=placed, drawn=lambda: clock.drawn((), None))
         key = terminal.read_key() if clock.wait() is None else moving(clock, timeout=TICK)
         if key is None:
             continue
@@ -4030,10 +4050,9 @@ def _your_runs(cfg, session, selected, held):
         if act in ("esc", "eof", "back"):
             return
         clock.settle()
-        # any other key, Enter too, leaves the page as it was; Space acts only on a highlighted
-        # row whose first line (mark and name) was in the last frame's body
-        if act != "space" or past or not any(row == here and line == 0
-                                             for row, _, line in placed.values()):
+        # any other key, Enter too, leaves the page as it was, as does Space where the key line
+        # names no `␣ mark`
+        if act != "space" or not marks(here, past, placed):
             continue
         role, row = here[0], mine[here[0]][here[1]]
         after = own.flip(marked, role, row)
