@@ -1,8 +1,9 @@
 """A waiting seat's restart on another provider's model it continues with keeps the seat for a
 key its terminal holds unread at the restart's last look, its pane frozen; one holding none
 restarts there, told to go on with the turn its usage cut off.  Its last look lists no seat,
-as a stalled server would outlast the freeze.  In-process on `test_seat_account`'s seat, waiting
-on every login spent, its terminal a real pty."""
+as a stalled server would outlast the freeze, and reads ak's own server: one its name leads to
+on the owner's own server by the move, sharing its pane id, is kept.  In-process on
+`test_seat_account`'s seat, waiting on every login spent, its terminal a real pty."""
 
 import os, select, sys, tty, unittest
 from pathlib import Path
@@ -15,9 +16,10 @@ from test_a_move_held_at_its_last_look_leaves_the_seats_record_as_found import E
 
 
 class RestartElsewhere(unittest.TestCase):
-    def restart(self, key):
+    def restart(self, key=False, renamed=False):
         """(harnesses started, the model its record runs, the lines they open on) once the
-        usage refresh settles the waiting seat, `key` pressed after the tick's look or not."""
+        usage refresh settles the waiting seat, `key` pressed after the tick's look or not, and
+        its name leading to a seat on the owner's own server by the move (`renamed`) or not."""
         case = seat_account.SeatAccount()
         case.setUp()
         self.addCleanup(case.doCleanups)
@@ -45,10 +47,14 @@ class RestartElsewhere(unittest.TestCase):
         def fresh(*_args, line=None, **_kw):
             lines.append(line)
             return ["true"], "beta-thread"
+
+        def plan(*_args, **_kw):
+            case.seat["legacy"] = renamed
+            return "", None
         with patch.object(orch, "tmux_out", side_effect=tmux), \
                 patch.object(orch, "user_manager", return_value=False), \
                 patch.object(orch, "fresh_command", side_effect=fresh), \
-                patch.object(orch, "_switch_plan", return_value=("", None)), \
+                patch.object(orch, "_switch_plan", side_effect=plan), \
                 patch.object(orch, "sessions",
                              side_effect=lambda: listed.append(frozen[0]) or [case.seat]):
             case.tick()
@@ -66,7 +72,11 @@ class RestartElsewhere(unittest.TestCase):
         self.assertEqual((started, model), (0, "opus"))
 
     def test_a_terminal_holding_nothing_restarts_it_told_to_go_on(self):
-        self.assertEqual(self.restart(key=False), (1, "beta", [watch.MOVED_LINE]))
+        self.assertEqual(self.restart(), (1, "beta", [watch.MOVED_LINE]))
+
+    def test_one_its_name_leads_to_on_the_owners_own_server_is_kept(self):
+        started, model, _ = self.restart(renamed=True)
+        self.assertEqual((started, model), (0, "opus"))
 
 
 if __name__ == "__main__":

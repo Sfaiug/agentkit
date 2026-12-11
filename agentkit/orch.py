@@ -2902,10 +2902,14 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     (`watch._send_line`): the owner's messages leave it out.  A launch that then fails leaves
     the receipt, which can only ever match that line of ak's.
     `still`, `_start_harness`'s, keeps a seat gone as it is, touching nothing: no harness is
-    left in it to replace.
+    left in it to replace.  So it keeps one on the owner's own server (`on_own_server`), which
+    its freeze would set an option on, and whose pane ids its last look, reading ak's, can
+    share: one found by a name the seat that was to move no longer holds.
     """
     if still and not session:
         raise Kept(f"{name} closed as its harness was to be replaced; kept closed")
+    if still and not on_own_server(session):
+        raise Kept(f"{name} is on the owner's own tmux server; kept")
     repository = git_dirs(cwd)
     plugin = seat_plugin({"orchestrator": model})
     from . import notify, watch
