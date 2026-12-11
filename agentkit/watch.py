@@ -2447,12 +2447,16 @@ def screen_rule(harness, pane):
     # newest line it hid every question, which then read as answered; 2.1.325 closes a tool's
     # permission prompt with one, its hint one space in, when a background agent asks after the
     # turn's Stop (a seat read working for 16 hours, 15 Nov 2026).  In a renamed session -- every
-    # seat -- that rule carries the session's name, which the adapter's composer pattern knows.
+    # seat -- that rule carries the session's name, which the adapter's composer pattern knows,
+    # and frames the row above it at any indent: 2.1.341 indents each dialog's hint one to three
+    # columns (a question read working for 18 hours, 11 Dec 2026).
     # A draft never sits there: its first row is prompt-marked and the rest are indented farther,
-    # under that mark, or inside a box's edge, so what is typed stays a draft.
+    # under that mark, or inside a box's edge, and its box closes on a bare rule, the session's
+    # name on its top one, so what is typed stays a draft.
     newest = lines[-1]
     if chrome["ruled"] and len(lines) > 1 and drawn_rule(newest):
-        above = strip_sgr(raw_lines[-2]).rstrip().removeprefix(" ")
+        above = strip_sgr(raw_lines[-2]).rstrip()
+        above = above.removeprefix(" ") if re.fullmatch(RULE, newest) else above.lstrip()
         if (above and not above[0].isspace() and above[0] not in "│┃║"
                 and not re.match(rf"[>{PROMPT}]", above) and not drawn_rule(above.strip())):
             newest = lines[-2]
