@@ -15,7 +15,6 @@ from unittest.mock import Mock, patch
 from fixtures.seats import LINE, NOW, REPO, SEAT, Seats
 from fixtures.unread import unread
 from agentkit import config, orch, statusbar, watch
-from agentkit.guard import commands
 from agentkit.pty_relay import Relay
 
 TMUX = r'''#!/usr/bin/env python3
@@ -292,8 +291,8 @@ class WrappedPane(Seats):
         self.assertTrue(watch.pane_unread(self.seat))
         calls = [json.loads(line) for line in (self.root / 'calls.jsonl').read_text().splitlines()]
         respawn = next(call for call in calls if call[0] == 'respawn-pane')
-        self.assertIn(['set-option', '-pu', '-t', '%7', '@ak_input_tty'],
-                      list(commands(respawn))[1:])
+        self.assertEqual(respawn[respawn.index(';') + 1:],
+                         ['set-option', '-pu', '-t', '%7', '@ak_input_tty'])
 
 
 class RelayBacklog(Seats):

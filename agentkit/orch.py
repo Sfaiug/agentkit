@@ -3045,6 +3045,32 @@ def harness_pane(name, server):
     return pane if rc == 0 and re.fullmatch(r"%[0-9]+", pane) else None
 
 
+def _tmux_unquote(text):
+    """Undo tmux's `args_escape` quoting on `#{pane_start_command}`."""
+    if len(text) >= 2 and text[0] == text[-1] == "'":
+        return text[1:-1]
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        escapes = {"\\": "\\", '"': '"', "$": "$", "t": "\t", "n": "\n", "r": "\r"}
+        return re.sub(r'\\([\\"$tnr]|[0-7]{3})',
+                      lambda m: escapes.get(m.group(1)) or chr(int(m.group(1), 8)),
+                      text[1:-1])
+    return text
+
+
+def _respawn_started(target, command, launch, had_launch, server):
+    """Did `respawn-pane` already replace `target`, though a later command in its list failed?
+
+    The respawn list cannot carry an extra command before `@ak_input_tty` is cleared (that opens a
+    hook window for the new wrapper to publish first, and eats tmux's 16 KiB argv budget).  A
+    started launch file unlinks itself on exec, and tmux sets `pane_start_command` synchronously.
+    """
+    if had_launch and not launch.exists():
+        return True
+    rc, ran = tmux_out("display-message", "-p", "-t", target, "#{pane_start_command}",
+                       socket=server, timeout=5)
+    return (rc == 0 and _tmux_unquote(ran) == command) or (had_launch and not launch.exists())
+
+
 def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=None):
     """The harness in the seat: respawned in its pane -- the one `session` is bound to, as the
     one a caller read (`watch._pane`), else its harness's -- or a new session.  `started` is
@@ -3060,6 +3086,7 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
             raise config.Error(f"cannot resume the session {name}: tmux named no pane of it")
         values = seat_env(name, server)
         command, launch = seat_command(name, cmd, server)
+        had_launch = launch.exists()
         thaw = ("set-option", "-pu", "-t", target, FROZEN_OPTION, ";",
                 "select-pane", "-e", "-t", target)
         if still:
@@ -3081,26 +3108,19 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
         # One command list: a failed respawn keeps the old tty, and a new wrapper's
         # publishing client cannot run before the old name is removed.  A frozen pane's list
         # stops at its first command once the freeze has run out: keys may have reached it.
-        # `display-message` right after `respawn-pane` runs iff the respawn succeeded, so a
-        # later command failing in the same list still notifies `started` and keeps the launch
-        # file for the pane that is already running.
         # In `cwd`, the folder `cmd` was built in: with no -c, tmux starts a pane whose own
         # folder is gone in HOME, which its command never named.
-        marker = f"ak-respawned-{uuid.uuid4().hex}"
         rc, out = tmux_out(*(("show-options", "-pv", "-t", target, FROZEN_OPTION, ";")
                              if still else ()),
                            "respawn-pane", "-k", "-c", tmux_folder(cwd), "-t", target,
                            *pane_env(values), command,
-                           ";", "display-message", "-p", "-t", target, marker,
                            ";", "set-option", "-pu", "-t", target, INPUT_TTY_OPTION,
                            *((";", *thaw) if still else ()), socket=server,
                            path_shim=True, timeout=5)
         if rc != 0:
             if still:
                 tmux_out(*thaw, socket=server)
-            lines = out.splitlines()
-            if marker in lines:
-                out = "\n".join(line for line in lines if line != marker)
+            if _respawn_started(target, command, launch, had_launch, server):
                 live_sync.touch_seats_moved()
                 started()
             else:
