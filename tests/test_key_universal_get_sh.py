@@ -107,7 +107,7 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual((self.home / "calls").read_text(), "clone\n")
 
     def test_linux_git_packages(self):
-        (self.home / "git").symlink_to(shutil.which("git"))
+        script(self.home / "git", '[ "$#" = 2 ] && [ "$1" = check-ref-format ] && [ "$2" = refs/heads/main ]')
         self.env["PATH"] = str(self.bin)
         script(self.bin / "uname", "echo Linux")
         self.dir.mkdir()
