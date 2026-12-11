@@ -98,8 +98,8 @@ class RelaunchedPromptReady(Sandbox):
         with patch.object(watch, "look_at", side_effect=lambda *a, **k: (
                 looks.append(self.clock.now) or ("codex", {"state": "asking"}))):
             watch.continue_turns(self.cfg, lambda _line: None, accounts=True)
-        self.assertEqual(looks, [at + watch.INBOX_WARMUP])
-        self.assertEqual([t for args, t in self.calls if args[0] == "capture-pane"], [1.0])
+        self.assertEqual(looks, [at + watch.INBOX_WARMUP + orch.TMUX_CEILING])   # past the look's own capture
+        self.assertEqual([t for args, t in self.calls if args[0] == "capture-pane"], [1.0, None])
 
 
 if __name__ == "__main__":

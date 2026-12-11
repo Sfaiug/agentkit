@@ -1002,8 +1002,11 @@ def continue_turns(cfg, log, accounts=False, names=None):
             # follows the loading screen, a turn the harness began itself or a draft whose words
             # read like one, and typed the old line into the one or erased the line the other
             # still needed.  The owner, 11 Dec 2026, asked whether to drop it or build a watcher
-            # outside the tick: "Drop it".
-            harness, found = look_at(session, cfg=cfg)
+            # outside the tick: "Drop it".  The send reads the screen again before it types
+            # (`type_checked`) and would see what follows too, so it starts only where this
+            # look's pane reads an empty composer.
+            pane = pane_text(session)
+            harness, found = look_at(session, cfg=cfg, pane=pane)
             if accounts and found.get("state") in ("draft", "asking"):
                 continue
             flight, began = _turn_in_flight(harness, found) if harness else (False, None)
@@ -1022,7 +1025,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
                     if line.startswith(ASKED_LINE) and not quiet:
                         quiet.append(quiet_prompt(session, held, cfg))
                     return quiet == [False] or taken(held)
-                sent = type_into(session, line, log, stale, asked=True)
+                sent = (type_into(session, line, log, stale, asked=True)
+                        if harness and composer_draft(harness, pane) == "" else None)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")
