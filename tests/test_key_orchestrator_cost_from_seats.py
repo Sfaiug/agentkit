@@ -1,13 +1,11 @@
-"""`ak models --json` prices the orchestrator's row of a model at an effort (`task_usage`, its
-measured `cost`) at what its seats used a task: the points of a week every `seat_usage` row
-naming that model and effort took, at listed prices, times 100 over each row's login's
-`week_listed_usd` (`ak usage --json`), a subagent's on another model too, over the task runs
-naming them, ended or still running, that started no earlier than the first such row.  The orchestrator's other rows
-are scaled by what those seats paid a board dollar, not by what the worker roles' runs paid.  A
-model and effort no such run names, a row with no listed price or a login with no week leaves no
-share.  A seat row counting no token, in all or of a type, is not read:
-a row of no token costs nothing whatever its model and login, starts no count of runs, and a pair
-with no other row has no share.
+"""`ak models --json` reports the orchestrator's `task_usage` for a model at an effort at what its
+seats used a task: the points of a week every `seat_usage` row naming that model and effort took,
+at listed prices, times 100 over each row's login's `week_listed_usd` (`ak usage --json`), a
+subagent's on another model too, over the task runs naming them, ended or still running, that
+started no earlier than the first such row.  A model and effort no such run names, a row with no
+listed price or a login with no week leaves no share.  A seat row counting no token, in all or of
+a type, is not read: a row of no token costs nothing whatever its model and login, starts no count
+of runs, and a pair with no other row has no share.
 
 Black-box through tests/fixtures/akbin.py on tests/fixtures/meters.py's harness, with
 tests/test_key_role_cost_from_runs.py's boards, plans and readings in its Home and seat rows and
@@ -71,13 +69,13 @@ class Seats(History):
 class OrchestratorCostFromSeats(unittest.TestCase):
     # its Home and readings, read off its module so that its own cases are not run here too
     Runs = from_runs.RoleCostFromRuns
-    answer, points, assertCost = Runs.answer, Runs.points, Runs.assertCost
+    answer, points = Runs.answer, Runs.points
 
     def setUp(self):
         self.Runs.setUp(self)   # its logins' weeks: $20 the usual one's, $10 the second's
         self.history = Seats(self.history)
 
-    def test_its_seats_use_a_task_measures_its_row_and_scales_its_others(self):
+    def test_its_seats_use_a_task_measures_its_row(self):
         own = [("default", "anvil-1", (1_000_000, 0, 2_000_000, 100_000))]
         subagent = [("second", "bloom-1", (100_000, 0, 0, 20_000))]
         self.history.seat(("anvil", "high"), own)
@@ -94,33 +92,10 @@ class OrchestratorCostFromSeats(unittest.TestCase):
         self.history.launch(("anvil", "high"), NOW - 2 * DAY)
         self.history.launch(("anvil", "low"), NOW - DAY)
         self.history.launch(("bloom", "high"), NOW - DAY)
-        # a build that pays a board dollar more than the seats do
-        built = [("default", "anvil-1", (2_000_000, 0, 0, 0))]
-        self.history.run(("anvil", "high"), built=[built])
         weeks, answer = self.answer()
         orchestrator = self.points(weeks, own, subagent) / 3
         self.assertAlmostEqual(answer["task_usage"]["anvil"]["high"]["orchestrator"],
                                orchestrator)
-        self.assertCost(answer, "orchestrate", "anvil-1", "measured", orchestrator)
-        # Crown orchestrated nothing: its board dollars, 40, scaled as Anvil's seats scale its 10
-        self.assertCost(answer, "orchestrate", "crown-1", "provider", 40 * orchestrator / 10)
-        self.assertCost(answer, "execute", "crown-1", "provider",
-                        40 * self.points(weeks, built) / 10)
-
-    def test_seats_measured_where_the_boards_price_no_task_scale_no_other_row(self):
-        held = from_runs.board()
-        for row in held["artificialanalysis.ai"]["rows"]:
-            if row["model"] == "Anvil 1":
-                del row["values"]["aa.intelligenceIndexEvaluations.aa-briefcase.costPerTask"]
-        self.home.write(".agentkit/state/boards.json", held)
-        self.history.seat(("anvil", "high"), [("default", "anvil-1", (1_000_000, 0, 0, 0))])
-        self.history.launch(("anvil", "high"), FIRST)
-        # a build Crown's orchestrating would otherwise be scaled by
-        self.history.run(("bloom", "high"), built=[[("default", "bloom-1", (5_000_000, 0, 0, 0))]])
-        rows = {row["release"]: row for key in ("front", "others")
-                for row in self.answer()[1]["orchestrate"][key]}
-        self.assertEqual((rows["anvil-1"]["cost_rule"], rows["crown-1"]["cost"]),
-                         ("measured", None))
 
     def test_a_pair_with_no_run_since_its_first_row_an_unpriced_row_or_no_week_has_no_share(self):
         priced = [("default", "anvil-1", (1_000_000, 0, 0, 0))]

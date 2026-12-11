@@ -1,12 +1,9 @@
-"""`ak models --json` prices a model's role at an effort (`task_usage`, its row's measured `cost`)
-at the mean over the task runs that ended where it did it of the points of a week its `turn_usage`
-rows took: at listed prices, times 100 over each row's login's `week_listed_usd` (`ak usage
---json`).  A counted turn with no row, or rows counting a token none of which names the model
-its entry runs, or a row with no listed price, leaves its run out of the role, reviews naming
-two efforts out of the reviewer's, as does a run running again (resumed);
-a model with no runs keeps its estimate.  Where the plans its provider's logins are on have list
-prices, the role costs those points of a week of their mean plan in dollars, a week 12/52 of a
-month.
+"""`ak models --json` reports a model's role at an effort (`task_usage`) as the mean over the task
+runs that ended where it did it of the points of a week its `turn_usage` rows took: at listed
+prices, times 100 over each row's login's `week_listed_usd` (`ak usage --json`).  A counted turn
+with no row, or rows counting a token none of which names the model its entry runs, or a row with
+no listed price, leaves its run out of the role, reviews naming two efforts out of the reviewer's,
+as does a run running again (resumed).
 
 Black-box through tests/fixtures/akbin.py on tests/fixtures/meters.py's harness, with invented
 boards, plans, readings, seat spend and finished runs in its Home.  Fails against /bin/false.
@@ -14,9 +11,7 @@ boards, plans, readings, seat spend and finished runs in its Home.  Fails agains
 
 from contextlib import closing
 import json
-import math
 from pathlib import Path
-import shutil
 import sqlite3
 import sys
 import time
@@ -26,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, meters
 from fixtures.akbin import Home
 from fixtures.akboards import ENV, EVALUATIONS, aa, boards
+from test_key_config_save_keeps import UNKNOWN
 
 NOW = time.time()
 DAY = 86400
@@ -37,8 +33,7 @@ TABLES = {"runs": "run_id, executor, executor_effort, reviewer, kind, finished_a
           "seat_usage": "event, at, tokens, account, model, input, cache_write, cache_read, output",
           "meter_readings": "provider, account, meter, used, resets_at, window_secs, at, source, "
                             "plan, PRIMARY KEY (provider, account, meter, at)"}
-# each release's listed price a million input, cache write, cache read and output tokens, its
-# quality share and its board dollars
+# each release's listed price a million input, cache write, cache read and output tokens
 RELEASES = {"anvil-1": ((1, 1.25, .1, 5), .80, 10), "bloom-1": ((2, 2.5, .2, 10), .89, 38),
             "crown-1": ((4, 5, .4, 20), .90, 40)}
 PRICED = ("aa.price1mInputTokens", "aa.cacheWritePrice", "aa.cacheHitPrice",
@@ -46,7 +41,7 @@ PRICED = ("aa.price1mInputTokens", "aa.cacheWritePrice", "aa.cacheHitPrice",
 
 
 def board():
-    """The boards holding `RELEASES` at effort `high`, and the row keeping them from being asked."""
+    """The stored boards holding `RELEASES` at effort `high` for token pricing."""
     held = boards()
     for found in held.values():
         found["rows"] = [row for row in found["rows"] if row["model"] == "Old 1"]
@@ -144,12 +139,7 @@ class RoleCostFromRuns(unittest.TestCase):
                    / 1e6 / weeks[account]
                    for rows in turns for account, model, counts in rows)
 
-    def assertCost(self, answer, role, release, rule, cost):
-        row = next(row for row in answer[role]["front"] if row["release"] == release)
-        self.assertEqual(row["cost_rule"], rule)
-        self.assertAlmostEqual(row["cost"], cost)
-
-    def test_each_role_costs_the_mean_of_its_runs_points_and_a_lower_one_changes_the_pick(self):
+    def test_each_role_costs_the_mean_of_its_runs_points(self):
         one = [("default", "anvil-1", (1_000_000, 0, 2_000_000, 100_000))]
         two = [("default", "anvil-1", (500_000, 200_000, 0, 0))]
         three = [("second", "anvil-1", (100_000, 0, 0, 20_000)),
@@ -161,17 +151,8 @@ class RoleCostFromRuns(unittest.TestCase):
         self.assertEqual(weeks, {"default": 20, "second": 10})
         executor = (self.points(weeks, one) + self.points(weeks, two, three)) / 2
         self.assertAlmostEqual(answer["task_usage"]["anvil"]["high"]["executor"], executor)
-        self.assertCost(answer, "execute", "anvil-1", "measured", executor)
-        self.assertCost(answer, "review", "bloom-1", "measured", self.points(weeks, review))
-        # Crown ran nothing: its board dollars, 40, scaled as Anvil's measured share scales its 10
-        self.assertCost(answer, "execute", "crown-1", "provider", 40 * executor / 10)
-        # ... as every row is, so the boards' dollars pick, until Bloom's run takes what Anvil's
-        # do, where its board dollars said 38 to Anvil's 10
-        pick = lambda answer: next(row["release"] for row in answer["execute"]["front"]
-                                   if "pick" in row["notes"])
-        self.assertEqual(pick(answer), "anvil-1")
-        self.history.run(("bloom", "high"), built=[[("default", "bloom-1", (750_000, 0, 0, 0))]])
-        self.assertEqual(pick(self.answer()[1]), "bloom-1")
+        self.assertAlmostEqual(answer["task_usage"]["bloom"]["high"]["reviewer"],
+                               self.points(weeks, review))
 
     def test_a_turn_without_rows_or_a_row_without_a_price_adds_nothing(self):
         kept = [("default", "anvil-1", (2_000_000, 0, 0, 0))]
@@ -207,40 +188,6 @@ class RoleCostFromRuns(unittest.TestCase):
                                self.points(weeks, beside, beside))
         self.assertAlmostEqual(found["bloom"]["high"]["reviewer"], self.points(weeks, review))
 
-    def test_a_measured_cost_is_in_dollars_of_the_plans_its_providers_logins_hold(self):
-        with open(self.meter.dir / "echo.toml", "a") as toml:
-            toml.write("\n[plans]\nMax = 100\nPro = 20\nTeam = 100\n")
-        # bolt's models run on a copy of it, `chime`, as a harness's spend is a provider's only
-        # where it runs that provider's models alone
-        for suffix in (".sh", ".toml"):
-            shutil.copy2(self.meter.dir / f"echo{suffix}", self.meter.dir / f"chime{suffix}")
-        # bolt has no usual login: its one, named, is on Pro, and its week holds $20
-        akconfig.write(self.home, {"anvil": {"harness": "echo", "model": "anvil-1"},
-                                   "crown": {"harness": "chime", "model": "crown-1",
-                                             "provider": "bolt"}},
-                       providers={"acme": {"mode": "subscription",
-                                           "accounts": ["default", "second", "third"]},
-                                  "bolt": {"mode": "subscription", "accounts": ["work"]}})
-        logins = json.loads((self.home.path / ".agentkit/state/logins.json").read_text())
-        # acme's third login is on Team, a plan no reading has fitted a week of: out of the
-        # mean until one has, as its owner left it (matrix._costs)
-        logins["acme"]["third"] = {"email": "third@acme.test", "ends": None, "plan": "Team",
-                                   "checked_at": NOW}
-        logins["bolt"] = {"work": {"email": "work@bolt.test", "ends": None, "plan": "Pro",
-                                   "checked_at": NOW}}
-        self.home.write(".agentkit/state/logins.json", logins)
-        self.meter.week("bolt", "work", used=50)
-        self.history.week("bolt", "work", "chime", "crown-1", 2.5e6, 50, "Pro")
-        self.history.run(("anvil", "high"), built=[[("default", "anvil-1", (200_000, 0, 0, 0))]])
-        self.history.run(("crown", "high"), built=[[("work", "crown-1", (500_000, 0, 0, 0))]])
-        answer = self.answer()[1]
-        self.assertEqual(answer["execute"]["cost_unit"], "money")
-        share = lambda model: answer["task_usage"][model]["high"]["executor"]
-        # acme's logins with a week are on Max and Pro: $60 a month, though its usual one is on Max
-        for release, model, price in (("anvil-1", "anvil", 60), ("crown-1", "crown", 20)):
-            self.assertCost(answer, "execute", release, "measured",
-                            share(model) / 100 * price * 12 / 52)
-
     def test_oversized_prices_never_crash_or_emit_infinity(self):
         def invalid_constant(value):
             raise ValueError(value)
@@ -252,7 +199,7 @@ class RoleCostFromRuns(unittest.TestCase):
         self.history.run(("anvil", "high"), built=[[("default", "anvil-1", (2_000_000, 0, 0, 0))]])
         self.history.save()
         for source in ("provider", "by_login", "manifest"):
-            for amount, unit in ((large_int, "share"), ("1e308", "money")):
+            for amount in (large_int, "1e308"):
                 with self.subTest(source=source, amount=amount):
                     if source == "manifest":
                         config_path.write_text(base_config)
@@ -268,151 +215,64 @@ class RoleCostFromRuns(unittest.TestCase):
                     json.loads(usage_done.out, parse_constant=invalid_constant)
                     done = self.home.ak("models", "--json", env=ENV)
                     self.assertEqual(done.code, 0, done.out + done.err)
-                    parsed = json.loads(done.out, parse_constant=invalid_constant)
-                    self.assertEqual(parsed["execute"]["cost_unit"], unit)
-                    anvil = next(row for row in parsed["execute"]["front"]
-                                 if row["release"] == "anvil-1")
-                    self.assertEqual(anvil["cost_rule"], "measured")
-                    want = (10 if unit == "share" else 1e308 * (12 / 52) / 100 * 10)
-                    self.assertAlmostEqual(anvil["cost"], want, delta=want * 1e-6)
-        # a run whose weekly share times a huge price overflows a float leaves no Infinity in JSON
-        config_path.write_text(base_config.replace('[providers."acme"]',
-                                                   '[providers."acme"]\nprice = 1e308'))
+                    json.loads(done.out, parse_constant=invalid_constant)
+        # positive and negative out-of-range task shares clamp to +-sys.float_info.max
+        config_path.write_text(base_config)
         manifest_path.write_text(base_manifest)
-        self.history.rows["runs"].clear()
-        self.history.rows["turn_usage"].clear()
-        self.history.run(("anvil", "high"),
-                         built=[[("default", "anvil-1", (2_000_000_000, 0, 0, 0))]])
-        self.history.save()
-        done = self.home.ak("models", "--json", env=ENV)
-        self.assertEqual(done.code, 0, done.out + done.err)
-        parsed = json.loads(done.out, parse_constant=invalid_constant)
-        self.assertEqual(parsed["execute"]["cost_unit"], "money")
-        self.assertEqual(parsed["execute"]["front"], [])
-        self.assertTrue(all(row["cost"] is None for row in parsed["execute"]["others"]))
-        # an out-of-range task share (tiny fitted week) still produces valid JSON without Infinity
-        cached = board()
-        for row in cached["artificialanalysis.ai"]["rows"]:
-            if row["model"] == "Anvil 1":
-                row["values"]["aa.price1mInputTokens"] = 1e-308
-        self.home.write(".agentkit/state/boards.json", cached)
-        self.history.rows["runs"].clear()
-        self.history.rows["turn_usage"].clear()
-        self.history.run(("crown", "high"), built=[[("default", "crown-1", (2_000_000, 0, 0, 0))]])
-        self.history.save()
-        done = self.home.ak("models", "--json", env=ENV)
-        self.assertEqual(done.code, 0, done.out + done.err)
-        parsed = json.loads(done.out, parse_constant=invalid_constant)
-        self.assertEqual(parsed["task_usage"]["crown"]["high"]["executor"], sys.float_info.max)
-
-    def test_exact_share_preserves_finite_dollar_cost_outside_float_range(self):
-        def reject_constant(token):
-            raise ValueError(token)
-
-        for name, monthly, tiny_model, tiny_price, fit_tokens, turn_cost in (
-            ("above", 0.01, "Anvil 1", 1e-308, 4_000_000, 8.0),
-            ("below", 1e308, "Crown 1", 1e-323, 4_000_000_000, 2e-323),
-            ("subnormal", 1e308, "Crown 1", 1e-323, 125_000_000, 2e-323),
-        ):
-            with self.subTest(name):
-                case = RoleCostFromRuns()
-                case.setUp()
-                self.addCleanup(case.doCleanups)
-                config_path = case.home.path / ".agentkit/config.toml"
-                header = '[providers."acme"]'
-                config_path.write_text(config_path.read_text().replace(
-                    header, f"{header}\nprice = {monthly}"))
+        for crown_price, want in ((4, sys.float_info.max), (-4, -sys.float_info.max)):
+            with self.subTest(crown_price=crown_price):
                 cached = board()
                 for row in cached["artificialanalysis.ai"]["rows"]:
-                    if row["model"] == tiny_model:
-                        row["values"]["aa.price1mInputTokens"] = tiny_price
-                case.home.write(".agentkit/state/boards.json", cached)
-                case.history.rows["meter_readings"].clear()
-                case.history.rows["seat_usage"].clear()
-                case.history.week("acme", "default", "echo", "anvil-1", fit_tokens, 20, "Max")
-                case.history.run(("crown", "high"),
+                    if row["model"] == "Anvil 1":
+                        row["values"]["aa.price1mInputTokens"] = 1e-308
+                    elif row["model"] == "Crown 1":
+                        row["values"]["aa.price1mInputTokens"] = crown_price
+                self.home.write(".agentkit/state/boards.json", cached)
+                self.history.rows["runs"].clear()
+                self.history.rows["turn_usage"].clear()
+                self.history.run(("crown", "high"),
                                  built=[[("default", "crown-1", (2_000_000, 0, 0, 0))]])
-                case.history.save()
-                usage = case.home.ak("usage", "--json", env=ENV)
-                self.assertEqual(usage.code, 0, usage.out + usage.err)
-                week = json.loads(usage.out, parse_constant=reject_constant)[
-                    "providers"]["acme"]["accounts"]["default"]["week_listed_usd"]
-                done = case.home.ak("models", "--json", env=ENV)
+                self.history.save()
+                done = self.home.ak("models", "--json", env=ENV)
                 self.assertEqual(done.code, 0, done.out + done.err)
-                execute = json.loads(done.out, parse_constant=reject_constant)["execute"]
-                crown = next(row for row in execute["front"] + execute["others"]
-                             if row["release"] == "crown-1")
-                expected = monthly * (12 / 52) / week * turn_cost
-                self.assertEqual((execute["cost_unit"], crown["cost_rule"]), ("money", "measured"))
-                self.assertTrue(math.isclose(crown["cost"], expected), (crown["cost"], expected))
-        # a negative out-of-range share clamps to -sys.float_info.max instead of decoding to -inf
-        case = RoleCostFromRuns()
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        config_path = case.home.path / ".agentkit/config.toml"
-        header = '[providers."acme"]'
-        config_path.write_text(config_path.read_text().replace(header, f"{header}\nprice = 0.01"))
-        cached = board()
-        for row in cached["artificialanalysis.ai"]["rows"]:
-            if row["model"] in ("Anvil 1", "Crown 1"):
-                row["values"]["aa.price1mInputTokens"] = (
-                    1e-308 if row["model"] == "Anvil 1" else -4)
-        case.home.write(".agentkit/state/boards.json", cached)
-        case.history.run(("crown", "high"), built=[[("default", "crown-1", (2_000_000, 0, 0, 0))]])
-        case.history.save()
-        done = case.home.ak("usage", "--json", env=ENV)
-        self.assertEqual(done.code, 0, done.out + done.err)
-        done = case.home.ak("models", "--json", env=ENV)
-        self.assertEqual(done.code, 0, done.out + done.err)
-        parsed = json.loads(done.out, parse_constant=reject_constant)
-        self.assertEqual(parsed["task_usage"]["crown"]["high"]["executor"], -sys.float_info.max)
+                parsed = json.loads(done.out, parse_constant=invalid_constant)
+                self.assertEqual(parsed["task_usage"]["crown"]["high"]["executor"], want)
 
-    def test_exact_pricing_avoids_intermediate_overflow_in_means(self):
-        # three logins at sys.float_info.max average cleanly in money unit
-        config_path = self.home.path / ".agentkit/config.toml"
-        header = '[providers."acme"]'
-        config_path.write_text(config_path.read_text()
-                               .replace(header, f"{header}\nprice = {sys.float_info.max!r}")
-                               .replace('["default", "second"]', '["default", "second", "third"]'))
-        logins = json.loads((self.home.path / ".agentkit/state/logins.json").read_text())
-        logins["acme"]["third"] = {**logins["acme"]["default"], "email": "third@acme.test"}
-        self.home.write(".agentkit/state/logins.json", logins)
-        self.meter.week("acme", "third", used=50)
-        self.history.week("acme", "third", "echo", "anvil-1", 4e6, 20, "Max")
-        self.history.run(("anvil", "high"), built=[[("default", "anvil-1", (2_000_000, 0, 0, 0))]])
-        _, parsed = self.answer()
-        execute = parsed["execute"]
-        self.assertEqual(execute["cost_unit"], "money")
-        anvil = next(row for row in execute["front"] if row["release"] == "anvil-1")
-        self.assertTrue(math.isclose(anvil["cost"], sys.float_info.max * (12 / 52) / 10))
+    def test_priced_run_without_benchmark_scores_still_measures_task_usage(self):
+        akconfig.write(self.home, {**{name: {"harness": "echo", "model": f"{name}-1"}
+                                      for name in ("anvil", "bloom", "crown")},
+                                   "dune": {"harness": "echo", "model": "dune-1"}},
+                       providers={"acme": {"mode": "subscription",
+                                           "accounts": ["default", "second"]}})
+        held = board()
+        held["artificialanalysis.ai"]["rows"].append(aa("dune-1", "Dune 1", "high", {
+            "aa.price1mInputTokens": 1, "aa.price1mOutputTokens": 1}))
+        self.home.write(".agentkit/state/boards.json", held)
+        # default's week holds $20, so 400k input tokens at $1/M ($0.40) is 2 points of a week
+        self.history.run(("dune", "high"), built=[[("default", "dune-1", (400_000, 0, 0, 0))]])
+        _, answer = self.answer()
+        self.assertAlmostEqual(answer["task_usage"]["dune"]["high"]["executor"], 2)
 
-    def test_exact_pricing_avoids_intermediate_overflow_in_conversions(self):
-        # intermediate conversion overflow still produces finite cross-provider estimates
-        for suffix in (".sh", ".toml"):
-            shutil.copy2(self.meter.dir / f"echo{suffix}", self.meter.dir / f"chime{suffix}")
-        logins = json.loads((self.home.path / ".agentkit/state/logins.json").read_text())
-        logins["bolt"] = {"work": logins["acme"]["second"]}
-        self.home.write(".agentkit/state/logins.json", logins)
-        self.meter.week("bolt", "work", used=50)
-        self.history.week("bolt", "work", "chime", "crown-1", 500_000, 20, "Pro")
-        akconfig.write(self.home, {"anvil": {"harness": "echo", "model": "anvil-1"},
-                                   "crown": {"harness": "chime", "model": "crown-1",
-                                             "provider": "bolt"}},
-                       providers={"acme": {"price": 1e308, "mode": "subscription",
-                                           "accounts": ["default", "second"]},
-                                  "bolt": {"price": 1e308, "mode": "subscription",
-                                           "accounts": ["work"]}})
-        cached = board()
-        for row in cached["artificialanalysis.ai"]["rows"]:
-            if row["model"] in ("Anvil 1", "Crown 1"):
-                for col in EVALUATIONS:
-                    row["values"][f"aa.intelligenceIndexEvaluations.{col}.costPerTask"] = 1e-310
-        self.home.write(".agentkit/state/boards.json", cached)
-        self.history.run(("anvil", "high"), built=[[("default", "anvil-1", (2_000_000, 0, 0, 0))]])
-        _, parsed = self.answer()
-        crown = next(row for row in parsed["execute"]["front"] + parsed["execute"]["others"]
-                     if row["release"] == "crown-1")
-        self.assertTrue(math.isclose(crown["cost"], 1e308 * (12 / 52) * 0.2))
+    def test_pricing_cache_accepts_unrelated_toml_dates_and_times(self):
+        text = ("at = 12:34:56\nstamp = 2026-10-01T12:34:56Z\n" + UNKNOWN).replace(
+            'harness = "claude"', 'harness = "echo"').replace(
+            "custom_flag = true", "custom_when = 2026-10-01").replace(
+                "accounts = []", "accounts = []\ncustom_at = 12:34:56")
+        self.home.write(".agentkit/config.toml", text)
+        self.home.write(".agentkit/state/matrix.json", {"matrix": {"lineup": []}})
+        done = self.home.ak("usage", "--json", env=ENV)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        json.loads(done.out)
+
+    def test_legacy_matrix_cache_supplies_token_prices(self):
+        (self.home.path / ".agentkit/state/boards.json").unlink()
+        self.home.write(".agentkit/state/matrix.json", {**board(), "matrix": {"rows": []}})
+        built = [("default", "anvil-1", (1_000_000, 0, 2_000_000, 100_000))]
+        self.history.run(("anvil", "high"), built=[built])
+        weeks, answer = self.answer()
+        self.assertEqual(weeks, {"default": 20, "second": 10})
+        self.assertAlmostEqual(answer["task_usage"]["anvil"]["high"]["executor"],
+                               self.points(weeks, built))
 
 
 if __name__ == "__main__":

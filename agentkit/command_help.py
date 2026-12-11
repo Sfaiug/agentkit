@@ -17,11 +17,10 @@ HAND_IN_CONCEDE = 'ak hand-in concede PATH:LINE "WHY"'
 # Each entry is (usage, description, example). Model selections remain in config.toml;
 # MODEL in usage/examples stands for one of that file's keys.
 COMMANDS = {
-    "models": ("usage: ak models [--json] [--refresh]",
-               "Print each role's models by the tasks they did with the team now, off no board.\n"
-               "--json prints each role's best and its line of best quality for the money off\n"
-               "Artificial Analysis and Arena, each asked once a day, with ak's own numbers;\n"
-               "--refresh with it asks the boards now.",
+    "models": ("usage: ak models [--json]",
+               "Show each role's models by the tasks they did with the team now.\n"
+               "--json prints ak's own run counts, tasks, role tables, week meters, plan prices\n"
+               "and task usage.",
                "ak models"),
     "usage": ("usage: ak usage [--json]", "Show provider usage and worker pick order.",
               "ak usage --json"),

@@ -9,9 +9,8 @@ each finished review records its reviewer's (`review_effort`, else `effort`) on 
 `ak models --json` then gives a model's own numbers per effort its runs recorded (`opus @ max`,
 the strongest first), the name alone for runs that recorded none.
 
-Offline: a throwaway HOME holds the history and run records, the config is the sandbox's, the
-boards and catalogs are faked (tests/test_model_rows.py), and the loop's save is driven on a
-record without a repository.
+Offline: a throwaway HOME holds the history and run records, the config is the sandbox's, and
+the loop's save is driven on a record without a repository.
 """
 
 from contextlib import redirect_stdout
@@ -28,7 +27,6 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from fixtures.sandbox import Sandbox
 from agentkit import config, hand_in, history, ledger, matrix, record, run, transitions, turns
-import test_model_rows as rows_test
 
 
 class LiveByEffort(Sandbox):
@@ -122,7 +120,6 @@ class LiveByEffort(Sandbox):
                          (False, None, None))
 
     def test_ak_models_splits_a_model_s_own_numbers_by_the_effort_it_ran_at(self):
-        rows_test.prepare(self)
         clock = iter(range(100, 10000))
 
         def ended(run_id, executor="opus", effort=None, rounds=1, reviews=(), **fields):

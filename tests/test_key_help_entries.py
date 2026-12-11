@@ -44,7 +44,7 @@ INTERNAL_PURPOSE = {
 }
 FLAGS = {
     "usage": ("[--json]",),
-    "models": ("[--json]", "[--refresh]"),
+    "models": ("[--json]",),
     "worker": ("--workspace", "--out", "--session", "--role"),
     "run": ("--rounds", "--exec", "--review", "--anyway", "--first", "--no-worktree",
             "--no-merge", "--bg", "--parallel", "--review-pr", "--history", "--why", "--plain",

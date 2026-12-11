@@ -1,15 +1,13 @@
-"""Every current model on the boards, a row per release and effort with the installed harnesses'
-models that are it (`lineup`), answered per role on quality and cost (`answer`), using
-`quality.pick`.  `ak models` prints, off no board, each role's models by the tasks they did with
-the team now (own.py); `--json` carries the answer and beside it ak's own run numbers per
-configured model, the effort its runs recorded and role, with their count, which never rank
-(`live`).
-Attribution: Source: Artificial Analysis (artificialanalysis.ai); arena.ai.
+"""`ak models` and the own-run summaries behind it and the `your runs` screen (`menu.py`).
+
+`ak models` prints each role's models by the tasks they did with the team now (`own.py`);
+`--json` prints ak's own run counts (`live`), task counts (`runs`), role tables (`own`),
+plan week meters (`week_meters`), plan prices (`money`), and per-role task usage (`task_usage`),
+asking nothing over the network and ranking no model.  Also holds the name-matching and float
+helpers `spend.py` still uses while token prices remain.
 """
 
-import contextlib
 import decimal
-import fcntl
 import fractions
 import json
 import math
@@ -17,51 +15,8 @@ import re
 import sys
 import time
 
-from . import catalog, command_help, config, quality, rates, record, terminal
-from .boards import PREFIX, collect, effort_rank
-
-# the config's word for each role ak answers: `config.ROLE_EFFORTS` keys its efforts by these
-CONFIG_ROLES = {"orchestrate": "orchestrator", "execute": "executor", "review": "reviewer"}
-
-
-def cache_path():
-    return config.STATE / "matrix.json"
-
-
-@contextlib.contextmanager
-def _locked():
-    """One writer of `matrix.json`, the matrix as last computed, at a time: `matrix.lock` held
-    while its `.tmp` is written and moved in, so two writers never share the `.tmp`."""
-    cache_path().parent.mkdir(parents=True, exist_ok=True)
-    with cache_path().with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
-def _held():
-    """`matrix.json` as it is, {} where it is not or unreadable."""
-    try:
-        return json.loads(cache_path().read_text())
-    except (OSError, ValueError):
-        return {}
-
-
-def _write(cache):
-    tmp = cache_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(cache))
-    tmp.replace(cache_path())
-
-
-def present():
-    """Every harness present to run a turn, the ones whose models the matrix rows."""
-    return sorted({name for name, _ in config.manifests() if config.harness_present(name)})
-
-
-def config_key(cfg):
-    """What of the config the matrix is computed from: a change here recomputes it."""
-    return sorted([name, cfg["models"][name]["harness"], cfg["models"][name]["model"],
-                   *(config.role_effort(cfg["models"][name], role) for role in config.ROLE_EFFORTS)]
-                  for name in config.offered(cfg))
+from . import command_help, config, rates, record, terminal
+from .boards import effort_rank
 
 
 def normal(text):
@@ -70,14 +25,14 @@ def normal(text):
 
 
 def found(index, model):
-    """A board's rows for one model: under its exact name, else under a board's name naming no
-    version of its own that `model` extends with one (`Acme Pro` for `acme-pro-1.0`, never
+    """A stored board's rows for one model: under its exact name, else under a board's name naming
+    no version of its own that `model` extends with one (`Acme Pro` for `acme-pro-1.0`, never
     `Acme 5` for `acme-5-5`), else under the one board name that is `model` with a qualifier in
     brackets (`Acme 5 (Default Fallback)`; two such names stand for nothing), else under each
     board name that adds a version or date to a `model` naming none (`Acme Flash 1017` for
-    `acme-flash`, `lineup` taking only one release), else the same matches without a trailing
-    `-free` pricing tier; none where the board has nothing for it or `model` holds no letter or
-    digit, which names nothing (`catalog._names`)."""
+    `acme-flash`), else the same matches without a trailing `-free` pricing tier; none where the
+    board has nothing for it or `model` holds no letter or digit, which names nothing
+    (`catalog._names`)."""
     wanted = normal(model)
     if not wanted:
         return []
@@ -111,51 +66,9 @@ def _release_index(releases):
     return index
 
 
-def lineup(boards, offers):
-    """A row per current release (`catalog.current`) and effort, `name` as ak says it
-    (config.release_label), of its slug where that of its name is empty, and `board_name` as
-    the board does, `maker` as the board names it, "" where it names none, with its `values` as
-    the catalog joins them and `yours`: each model of
-    `offers` ({harness: config.catalog(harness)}) that `found` matches to this release alone,
-    as {"harness", "model"}, at each effort it lists and at a row naming no effort, which is
-    the model however it is run, or at the release's default where it lists none but `none`."""
-    releases = catalog.current(boards)
-    index = _release_index(releases)
-    yours = {}
-    for harness, models in offers.items():
-        for model in models:
-            hits = {hit["release"]["slug"]: hit["release"] for hit in found(index, model["id"])}
-            if len(hits) != 1:
-                continue
-            [release] = hits.values()
-            words = (None, *model["efforts"]) if set(model["efforts"]) - {"none"} else None
-            for effort in release["efforts"]:
-                if effort["effort"] in words if words else effort["default"]:
-                    yours.setdefault((release["slug"], effort["effort"]), []).append(
-                        {"harness": harness, "model": model["id"]})
-    return [{"release": release["slug"],
-             "name": (config.release_label(release["name"] or "")
-                      or config.release_label(release["slug"])),
-             "board_name": release["name"], "maker": release["maker"] or "",
-             "effort": effort["effort"], "values": effort["values"],
-             "yours": yours.get((release["slug"], effort["effort"]), [])}
-            for release in releases for effort in release["efforts"]]
-
-
 def _task_usage(cfg):
     from . import spend     # here, not at the top: spend reads this module as it loads
     return spend.roles(cfg)
-
-
-def _rat(value):
-    """Finite float, int or Fraction `value` as an exact Fraction, else None."""
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, fractions.Fraction):
-        return value
-    if isinstance(value, int):
-        return fractions.Fraction(value)
-    return fractions.Fraction(value) if isinstance(value, float) and math.isfinite(value) else None
 
 
 def _to_float(value):
@@ -169,296 +82,9 @@ def _to_float(value):
     return out if math.isfinite(out) else None
 
 
-def _costs(rated, lineup, cfg, logins, shares):
-    """Prices the rows of each role of `rated` ({role: `quality.rated`'s rows}) and returns the
-    one unit every role is in: `board_dollars`, the boards' price of their own task, before any
-    run of yours measured a row of `lineup`; else `money`, dollars a task, where a provider your
-    runs measured has a price a month; else `share`, points of a week.  A provider's price is
-    the mean of its `logins`' that have one, else its usual login's (`usage.price`).  A week
-    of a plan is 100 points, or 12/52 of its price, else of the mean price of the measured
-    providers with one.  Each offered model `found` as one release alone measures its rows at
-    the points of its provider's week and the listed dollars its runs took (`shares`), a point
-    a hundredth of that week.  A measured row costs what the first such model measured; any
-    other, its board price times what a board dollar of every measurement of its role, rated or
-    not, on its provider costs where one is, else times their listed dollars a board dollar at
-    its provider's rate; a role with none, as an orchestrator that launched no task, takes every
-    role's.  A provider's rate, what a listed dollar takes of its plans, is the mean of its
-    `logins`' weeks over what each holds ({provider: [(price, listed dollars)]}), as any of them
-    may pay for the next task; one with none takes the mean of the others'.  Each row keeps its
-    `board_cost`, the `runs` its measured cost is the mean of (0 for none), `cost_rule` says
-    which rule priced it, `provider` the one it is priced on, whose runs measured it, else its
-    own, None on its board price alone, and `points` the points of a week of that provider it
-    takes, None where none of its logins' weeks holds some."""
-    # ak's own runs price a role and never rate it: asked on 5 Nov 2026 what their runs should
-    # decide, the owner answered "Costs only", as quality comes from the boards.
-    from . import usage
-    rows = {(row["release"], row["effort"]): row for row in lineup}
-    # matched as `lineup` matched, on the name the board spells, not the one ak says; a lineup
-    # an earlier build stored has only its `name`, the board's, and the models screen reads it
-    # until it computes it again
-    index = _release_index({row["release"]: {"slug": row["release"],
-                                             "name": row.get("board_name", row.get("name"))}
-                            for row in lineup}.values())
-    providers = {}  # each release's provider: its first offered model's
-    measured = {}   # (role, release, effort): [(provider, points, runs, listed)], a model's each
-    for name in config.offered(cfg):
-        entry = cfg["models"][name]
-        hits = {hit["release"]["slug"] for hit in found(index, entry["model"])}
-        if len(hits) != 1:
-            continue
-        [release] = hits
-        providers.setdefault(release, entry["provider"])
-        for effort, roles in shares.get(name, {}).items():
-            for role, word in CONFIG_ROLES.items():
-                if (release, effort) in rows and roles.get(word) is not None:
-                    measured.setdefault((role, release, effort), []).append(
-                        (entry["provider"], *roles[word]))
-    for each in rated.values():
-        for row in each:
-            row.update(board_cost=row["cost"], cost_rule="board", runs=0, points=None,
-                       provider=None)
-    if not measured:
-        return "board_dollars"
-    # a share is of its logins' weeks, any of which pays the next task: so their mean, never
-    # the price of the login a past task ran on, the owner's choice of 21 Nov 2026.  Of the
-    # logins whose week is fitted (`logins`) alone, so price and week are the same logins': one
-    # with a price and no week yet, on a plan no fitted login shares the name of, joins once it
-    # has one.  The owner, 22 Nov 2026: "Leave it".
-    def price(provider):
-        held = [rat for one, _ in logins.get(provider, ()) if (rat := _rat(one)) is not None]
-        return sum(held) / len(held) if held else _rat(usage.price(cfg, provider))
-    # every provider your runs measured, though no row the boards rate is its measured model
-    prices = {provider: price(provider) for provider in {
-        cfg["models"][name]["provider"] for name in config.offered(cfg) if shares.get(name)}}
-    known = [price for price in prices.values() if price is not None]
-    mean = sum(known) / len(known) if known else None
-
-    def week(price):    # a plan's week in the unit, 12/52 of the month a price pays for
-        if mean is None:
-            return fractions.Fraction(100)
-        month = mean if (rat := _rat(price)) is None else rat
-        return month * fractions.Fraction(12, 52)
-
-    def cost(provider, points):
-        pts = _rat(points)
-        return None if pts is None else week(prices[provider]) / 100 * pts
-
-    def rate(provider, week):   # what a listed dollar takes of its logins' plans, in `week`'s unit
-        each = []
-        for price, listed in logins[provider]:
-            if isinstance(listed, float) and math.isinf(listed):
-                each.append(fractions.Fraction(0))
-            elif (rat := _rat(listed)) is not None and rat:
-                each.append(week(price) / rat)
-            else:
-                return None
-        return sum(each) / len(each)
-    rates = {provider: (rate(provider, week), rate(provider, lambda _: fractions.Fraction(100)))
-             for provider in logins if logins[provider]}    # {provider: (in the unit, in points)}
-    known_rates = [one for one, _ in rates.values() if one is not None]
-    either = sum(known_rates) / len(known_rates) if known_rates else None
-    # (role, provider, cost, board dollars, points, listed dollars)
-    samples = [(role, provider, cost(provider, points), board_rat, _rat(points), _rat(listed))
-               for (role, release, effort), each in measured.items()
-               for provider, points, _, listed in each
-               for board in [rows[release, effort]["values"].get(quality.COSTS[role])]
-               if (board_rat := _rat(board)) is not None and board_rat > 0]
-
-    def per_board_dollar(some, what):   # the cost, with `what` 4 the points, 5 the listed dollars
-        if any(one[what] is None for one in some):
-            return None
-        return sum(one[what] for one in some) / sum(one[3] for one in some)
-    for role, each in rated.items():
-        # its own once a row of it is measured, though no board prices that row: other roles'
-        # runs say nothing of a role its own runs measure
-        pool = ([one for one in samples if one[0] == role]
-                if any(key[0] == role for key in measured) else samples)
-        for row in each:
-            mine = measured.get((role, row["release"], row["effort"]))
-            if mine:
-                provider, points, runs, _ = mine[0]
-                row.update(cost=_to_float(cost(provider, points)), cost_rule="measured", runs=runs,
-                           points=_to_float(_rat(points)), provider=provider)
-                continue
-            provider = providers.get(row["release"]) or config.company(cfg, row.get("maker"))
-            own = [one for one in pool if one[1] == provider]
-            if own:     # its provider's runs paid a board dollar at what its own plans take
-                factors = per_board_dollar(own, 2), per_board_dollar(own, 4)
-            elif pool:  # any other provider's listed dollars take what they take of its plans
-                listed_per = per_board_dollar(pool, 5)
-                factors = [None if one is None or listed_per is None else listed_per * one
-                           for one in rates.get(provider, (either, None))]
-            else:
-                factors = None, None
-            # Without board dollars or a measured conversion, no same-unit estimate exists.
-            board = _rat(row["board_cost"])
-            priced, points = (None if one is None or board is None else _to_float(board * one)
-                              for one in factors)
-            row.update(cost_rule="provider" if own else "global", cost=priced, points=points,
-                       provider=provider)
-    return "share" if mean is None else "money"
-
-
-def answer(lineup, compared=None, *, cfg=None, task_usage=None):
-    """Per role, `rated`: `quality.rated` over every row of `lineup`, so a row's quality never
-    changes with what is compared; then over the rows of the releases in `compared` (slugs, None
-    for every one), `best`: the row of best quality, `pick` by role, `front`: those with a cost,
-    best first, each better than every cheaper one, a row of yours than every cheaper one of
-    yours, as one no harness of yours runs is no reason to leave it out; `take`: the same rule
-    over yours; and `choices` over those with a cost, `others` and `whys` over every one
-    (`_choices`), the choices being rows a take can take (`takes`).  Keep the pick and take
-    visible even if rows outside their eligible pool beat them.  Every role's costs are in one
-    unit (`_costs`), off `task_usage`, (logins, shares) as `spend.roles` measures them."""
-    measures = task_usage if task_usage is not None else _task_usage(cfg) if cfg else ({}, {})
-    cfg = cfg or {"models": {}, "providers": {}}
-    every = {role: quality.rated(lineup, role) for role in quality.ROLES}
-    unit = _costs(every, lineup, cfg, *measures)
-    releases = {row["release"] for row in lineup if compared is None or row["release"] in compared}
-    out = {}
-    for role, rated in every.items():
-        them = [row for row in rated if row["release"] in releases]
-        best = max(them, key=lambda row: row["quality"], default=None)
-        priced = sorted((row for row in them if row["cost"] is not None),
-                        key=lambda row: (row["cost"], -row["quality"]))
-        pick = quality.pick(them, role)
-        take = quality.pick([row for row in them if row["yours"]], role)
-        front = sorted((row for n, row in enumerate(priced) if row is pick or row is take or all(
-            cheaper["quality"] < row["quality"] for cheaper in priced[:n]
-            if cheaper["yours"] or not row["yours"])), key=lambda row: -row["quality"])
-        choices, others, whys = _choices(priced, [row for row in them if row["cost"] is None],
-                                         {id(row) for row in priced if takes(cfg, row)})
-        out[role] = {"cost_unit": unit, "rated": rated, "best": best, "pick": pick,
-                     "front": front, "take": take, "choices": choices, "others": others,
-                     "whys": whys}
-    return out
-
-
-def runner(cfg, row):
-    """The configured model a take of `row` takes: the first of config.offered running it."""
-    return next((name for name in config.offered(cfg) if {
-        "harness": cfg["models"][name]["harness"], "model": cfg["models"][name]["model"]}
-        in row["yours"]), None)
-
-
-def takes(cfg, row):
-    """What a take of `row` takes, the one rule of the rows `answer` chooses among: the
-    configured model running it (`runner`); else, the owner's word of 5 Nov 2026, "Let the
-    question of the model exists from my choices be my concern", the model a take sets up
-    (menu.set_up) beside one of yours, as a seat's harness running a model no entry runs adds
-    one beside the entry it leaves (watch._taken_in): the first of its `yours` on a harness a
-    configured model runs on, on the provider its id names (`<provider>/<model>`) where that
-    harness runs any provider it logs in to (config.provider_hosts), {"harness", "model"} with
-    the first such model's `provider`, and its `mode` where it has one.  None for neither: a
-    model ak holds no login for, on a harness running none of yours or listed by none, stays
-    shaded `not set up` until its company is added on `c`, never set up on a login ak has
-    not seen; the owner, 17 Nov 2026, asked whether one should: "Stay shaded"."""
-    name = runner(cfg, row)
-    if name or not row["yours"]:
-        return name
-    hosts, offered = config.provider_hosts(), [cfg["models"][one] for one in config.offered(cfg)]
-    for one in row["yours"]:
-        named = one["model"].partition("/")[0] if one["harness"] in hosts else None
-        beside = next((entry for entry in offered if entry["harness"] == one["harness"]
-                       and named in (None, entry["provider"])), None)
-        if beside:
-            return {**one, **{key: beside[key] for key in ("provider", "mode") if key in beside}}
-    return None
-
-
-# The models screen's choices, the owner, 5 Nov 2026: none further below the best than WINDOW
-# points, each APART above the one before, PLACES of them at most.
-WINDOW, APART, PLACES = 10, 1, 5
-
-
-def _above(row, other):
-    """The quality points `row` is above `other`, to a millionth, for the `WINDOW` and `APART`
-    lines only: a rating's roundoff never moves a row across one, as 90 is 10 under 100, never
-    10.00000000000001, while a row a millionth better still ranks above."""
-    return round(row["quality"] - other["quality"], 6)
-
-
-def _choices(priced, costless, runs):
-    """Of `priced`, cheapest first and an equal cost better first, and `costless`, the rows with
-    no cost, (`choices`, `others`, `whys`), `runs` holding the ids of the rows a take can take
-    (`takes`): `choices` are theirs (`_chosen`), so a better row none can take moves none.
-    `others`: of each release with no choice its best row with a cost, a cheaper one on a tie,
-    else its best row, best first, those with a cost before those with none: every release
-    compared the role rates is among the choices or them (the owner, 5 Nov 2026).
-    `whys`: by its id, each row no choice's (`_why`), which a role using it draws too
-    (menu.models_bars), kept beside the rows as what is compared never changes a row; one no
-    take can take has the why it would have were it takeable, the same rule over them and it."""
-    def chosen(row=None):     # the rule over the rows `runs` holds and `row`
-        return _chosen([one for one in priced if id(one) in runs or one is row])
-    choices, front = chosen()
-    whys = {id(row): _why(row, *((choices, front) if id(row) in runs else chosen(row)))
-            for row in (*priced, *costless) if not any(one is row for one in choices)}
-
-    def rank(row):            # a release's top: its best row with a cost, else its best
-        return row["cost"] is not None, row["quality"]
-    picked, tops = {row["release"] for row in choices}, {}
-    for row in (*priced, *costless):
-        top = tops.get(row["release"])
-        if row["release"] not in picked and (top is None or rank(row) > rank(top)):
-            tops[row["release"]] = row
-    # a cost of None is never weighed against one: rows with a cost and with none sort apart
-    return choices, sorted(tops.values(), key=lambda row: (
-        row["cost"] is None, -row["quality"], row["cost"])), whys
-
-
-def _chosen(priced):
-    """Of `priced`, cheapest first, (choices, front).  Its front holds each row better than
-    every cheaper one, the best last.  Its choices: the front's rows within `WINDOW` of the
-    best, cheapest first, each kept when `APART` above the last kept, the best taking the place
-    of one less than that below it; the costliest `PLACES` of them."""
-    front = []
-    for row in priced:
-        if not front or row["quality"] > front[-1]["quality"]:
-            front.append(row)
-    kept = []
-    for row in front:
-        if _above(front[-1], row) > WINDOW:
-            continue
-        if kept and _above(row, kept[-1]) < APART:
-            if row is front[-1]:
-                kept[-1] = row
-        else:
-            kept.append(row)
-    return kept[-PLACES:], front
-
-
-def _why(row, choices, front):
-    """(`why`, `by`) of `row` beside `choices` and `front` (`_chosen`): where it has no cost,
-    so is never a bar or a step of ← or → (menu.stands), by None, `no cost` where no board
-    prices it, else `not converted`, as your runs and plans give its board price no cost
-    (`_costs`); `not set up`, by None, among the choices, as a row no take can take is
-    where it would be one (`_choices`); off the front, `beaten` by the cheapest choice, else
-    row of the front, as good and no dearer; on it, `far below`, by None, more than `WINDOW`
-    under the best; else `close` to the nearest choice, less than `APART` from it; else `no
-    room`, by None: `APART` or more under every choice, as the costliest `PLACES` leave it."""
-    if row["cost"] is None:
-        return "no cost" if row["board_cost"] is None else "not converted", None
-    if any(one is row for one in choices):
-        return "not set up", None
-    if not any(one is row for one in front):
-        return "beaten", next(one for one in (*choices, *front)
-                              if one["quality"] >= row["quality"] and one["cost"] <= row["cost"])
-    if _above(front[-1], row) > WINDOW:
-        return "far below", None
-    # the nearer by the qualities as they are: rounded (`_above`), two choices a hair unlike in
-    # distance tie, and the cheaper would be named for the nearer
-    near = min(choices, key=lambda one: abs(one["quality"] - row["quality"]))
-    return ("close", near) if abs(_above(near, row)) < APART else ("no room", None)
-
-
-def _reading(lineup):
-    # an earlier build stored a maker the boards leave unnamed as null, not "" (`lineup`)
-    rows = [{**row, "maker": row["maker"] or ""} for row in lineup]
-    return rows, {row["release"]: row["maker"] for role in quality.ROLES
-                  for row in quality.rated(rows, role)}
-
-
-# the run's column holding the effort the role ran it at (None where it was not recorded); a
-# review's effort is its review row's
+# the roles `live` reports per configured model and effort, and the run column holding each role's
+# effort (None where it was not recorded); a review's effort is its review row's
+ROLES = ("orchestrate", "execute", "review")
 EFFORT_OF = {"orchestrate": "own_orchestrator_effort", "execute": "executor_effort"}
 
 
@@ -472,7 +98,7 @@ def live(cfg, now=None):
     {(name, effort): {role: {"runs", "round_1"} or None}}: a key per effort the model's runs
     recorded, the strongest first, effort None for runs that recorded none and for a model that
     ran nothing."""
-    from . import history     # here, not at the top: the boards and the table need no database
+    from . import history     # here, not at the top: spend reads this module without the database
     now = time.time() if now is None else now
     rows = [row for row in history.ended_runs(0, now) if row.get("final_state") in record.JUDGED]
     first = {row["run_id"] for row in rows
@@ -491,7 +117,7 @@ def live(cfg, now=None):
             counts.setdefault(effort or None, {})["review"] = reviewed
         for effort in sorted(counts, key=lambda word: (word is None, -effort_rank(word))) or [None]:
             found[name, effort] = {
-                role: share(*counts.get(effort, {}).get(role, (0, 0))) for role in quality.ROLES}
+                role: share(*counts.get(effort, {}).get(role, (0, 0))) for role in ROLES}
     return found
 
 
@@ -500,58 +126,12 @@ def share(runs, in_round_1):
     return {"runs": runs, "round_1": round(100 * in_round_1 / runs)} if runs else None
 
 
-def stored():
-    """The matrix as last computed, {"computed_at", "config", "harnesses", "build", "lineup",
-    "fetched_at"} (`lineup` over the boards and harnesses it read, the newest board's
-    `fetched_at`), or {}."""
-    return _held().get("matrix") or {}
-
-
-def needed():
-    """The columns `quality` reads, by board, for `collect`: each role's measures and the cost
-    of its task, the index and what each measure's error cannot be had without.  A board whose
-    cached rows carry none of one is read again by a new build, since its reader changed."""
-    columns = {quality.INTEL, *quality.COSTS.values()} | {
-        name for role in quality.ROLES.values() for column, *_ in role
-        for name in (column, *quality.reads(column))}
-    return {board: {column for column in columns if column.split(".")[0] == prefix}
-            for board, prefix in PREFIX.items()}
-
-
-def refresh(cfg, *, refresh=False, now=None):
-    """The boards (`collect`) and the matrix computed from them and the config, written to
-    `state/matrix.json` so every pick reads one computed truth; computed again
-    only once a board answered anew, the config's models changed, the harnesses installed are
-    not the ones it rowed or ak's own build is not the one that computed it (a matching rule
-    that landed holds at the next reading, not a day later), since the harness catalogs it asks
-    take time.  Asked as the models screen opens and by `ak models --json`, never the tick: the
-    owner wants the assessment as a feature opened, not a process running all day (22 Oct 2026).
-    The matrix is the lineup (`lineup`), so the models screen reads it and asks no catalog.
-    Returns (boards, the lineup)."""
-    from . import update        # here, not at the top: update reaches this module through orch
-    now = time.time() if now is None else now
-    harnesses, build = present(), update.agentkit_build()
-    boards = collect(refresh=refresh, now=now, needs=needed(), build=build)
-    held = stored()
-    fetched = max((board.get("fetched_at") or 0 for board in boards.values()), default=0)
-    if (held.get("lineup") is not None and held.get("computed_at", -1) >= fetched
-            and held.get("config") == config_key(cfg) and held.get("harnesses") == harnesses
-            and held.get("build") == build):
-        return boards, held["lineup"]
-    offers = {harness: config.catalog(harness, cfg) for harness in harnesses}
-    rows = lineup(boards, offers)
-    with _locked():
-        _write({"matrix": {"computed_at": now, "config": config_key(cfg), "harnesses": harnesses,
-                           "build": build, "lineup": rows, "fetched_at": fetched}})
-    return boards, rows
-
-
 def team_now(cfg, record):
     """{role (ledger.ROLES): {(harness, model, effort): whether drawn in use}}: the models seat
     `record`, or [defaults], holds for each role in the order held, each the model its name runs
     (`own.model_of`) at the effort a run launched now records (`config.run_marks`), None for none
-    (`config.launched_effort`), drawn in use (own.by_role) where it records one; off no board."""
-    from . import own       # here, not at the top: the boards and the screen need no database
+    (`config.launched_effort`), drawn in use (own.by_role) where it records one."""
+    from . import own       # here, not at the top: spend reads this module without the database
     marks = config.run_marks(cfg, record)
     return {role: {(*own.model_of({"name": name}, cfg), effort): effort is not None
                    for name in names
@@ -559,14 +139,6 @@ def team_now(cfg, record):
             for role, names in (("orchestrator", [record["orchestrator"]]),
                                 ("executor", record["workers"]),
                                 ("reviewer", record.get("reviewers", record["workers"])))}
-
-
-def notes(row, said):
-    """What `ak models --json` notes beside a row of `said`, `answer`'s for a role."""
-    missing = sum(one["how"] == "missing" for one in row["measures"].values())
-    return [word for word, true in (
-        ("pick", row is said["pick"]),
-        (f"{missing} missing", missing), ("no harness", not row["yours"])) if true]
 
 
 def _printed(value):
@@ -629,7 +201,7 @@ def counted(cfg, until=None, *, with_own=False):
     fitted from them, runs' and seats' usage valued at those rates, the ledger counted with both
     (`ledger.counted`), the plans summed (`by_plan`), and each plan's monthly price
     (`money.month`)."""
-    # here, not at the top: the boards and the screen need no database
+    # here, not at the top: spend reads this module without the database
     from . import ledger, money, week_meters
     until = time.time() if until is None else until
     since = until - ledger.WINDOW
@@ -648,40 +220,18 @@ def main(argv):
     if command_help.show("models", argv):
         return 0
     flags = set(argv)
-    # --refresh asks the boards, which only --json reads
-    if flags - {"--json", "--refresh"} or flags == {"--refresh"}:
-        raise config.Error(f"usage: ak models [--json] [--refresh]  (got {argv!r})")
+    if flags - {"--json"}:
+        raise config.Error(f"usage: ak models [--json]  (got {argv!r})")
     cfg = config.load()
-    if "--json" in flags:
-        # first, as the boards may take a while to answer: the seat and the runs read next are
-        # as they stand once they did
-        _, rows = refresh(cfg, refresh="--refresh" in flags)
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
-    from . import own       # here, not at the top: the boards and the screen need no database
+    from . import own       # here, not at the top: spend reads this module without the database
     runs, plans, paid, own_teams, worked = counted(cfg, with_own=True)
     mine = own.by_role(own_teams, team_now(cfg, seat), worked, cfg)
     if "--json" not in flags:
-        # your own tables alone, off no board: the owner, 24 Nov 2026, "I actually dont want
-        # that we assess our decision on benchmark data at all"
         print("\n".join(own.lines(mine, cfg, terminal.layout_width(), paid)[0]))
         return 0
-    logins, shares = _task_usage(cfg)
-    # answer off the lineup `refresh` returned, never a second read of matrix.json that a
-    # concurrent refresh could replace
-    reading = _reading(rows)
-    found = answer(reading[0], cfg=cfg, task_usage=(logins, shares))
-
-    def drawn(row, said):
-        return {**{key: row[key] for key in ("release", "name", "effort", "quality", "se",
-                                             "cost", "board_cost", "cost_rule")},
-                "notes": notes(row, said)}
-    sys.stdout.write(dumped({**{role: {
-        "best": said["best"] and said["best"]["quality"], "cost_unit": said["cost_unit"],
-        **{key: [drawn(row, said) for row in said[key]] for key in ("front", "choices")},
-        "others": [{**drawn(row, said), "why": why, "by": by and {
-            key: by[key] for key in ("name", "effort")}}
-            for row in said["others"] for why, by in [said["whys"][id(row)]]]}
-        for role, said in found.items()},
+    _, shares = _task_usage(cfg)
+    sys.stdout.write(dumped({
         # `name @ effort`, the name alone for no effort, a name's own @ doubled so that a
         # model named `acme @ max` never takes the key of acme's runs at max
         "live": {name.replace("@", "@@") + (f" @ {effort}" if effort else ""): roles
