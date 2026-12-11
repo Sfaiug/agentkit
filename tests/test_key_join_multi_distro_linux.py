@@ -140,6 +140,13 @@ class JoinMultiDistroLinux(LinuxMachine, unittest.TestCase):
         self.assertIn(["systemctl", "start", "docker"], runs)
         self.assertIn(["systemctl", "reload", "sshd"], runs)
 
+        (root / "bin/getent").unlink()
+        before = self.state(root)
+        ran, log = self.run_on(root, JOIN, KEY)
+        self.assertEqual(self.address(ran), "ak@box-1")
+        self.assertIn(["groupadd", "-f", "docker"], [one["run"] for one in log])
+        self.assertEqual(self.state(root), before)
+
     def test_debian_derivative_uses_apt_get_and_reloads_ssh(self):
         root = self.machine("ID=linuxmint\nID_LIKE=ubuntu\n", "apt-get", preinstalled=("sshd",),
                             active=("ssh",), host_key=True)

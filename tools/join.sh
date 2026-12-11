@@ -52,7 +52,11 @@ join() {
       esac
     fi
   fi
-  getent group docker >/dev/null 2>&1 || groupadd docker
+  if type -P getent >/dev/null; then
+    getent group docker >/dev/null 2>&1 || groupadd docker
+  else
+    groupadd -f docker
+  fi
   usermod -aG docker ak
   # sshd keeps a suite piece's connection, and its penalties off, as 40 connections that never
   # logged in made each ssh from the home exit 255 at once (tried on 2 Nov 2026, the day 247
