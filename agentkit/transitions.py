@@ -234,40 +234,44 @@ def changed_files(state):
     return [found for found in out.split("\0") if found]
 
 
-# Git's default diff past its cost limit on a long file, and the histogram diff among repeated
-# lines, print deletions as lines deleted and added back; the minimal diff never does, so a
-# change that only deletes adds nothing, as the owner's rule says deletions never count.  Its
-# cost grows with a file's length times the lines changed: a 200,000-line lock file regenerated
-# reads in under two seconds.
-SIZE_DIFF = ("--diff-algorithm=minimal",)
-
-
 def diff_lines(repo, base, head="HEAD", added_only=False):
-    """Added plus deleted text lines, excluding files Git marks linguist-generated; with
-    `added_only`, the added lines alone, what a reviewer reads: nothing deleted counts.
+    """Added plus deleted text lines (`_changes`), excluding files Git marks linguist-generated;
+    with `added_only`, the added lines alone, what a reviewer reads: nothing deleted counts.
 
     The diff runs from where `head` left `base`, the target it lands on, and every file reads
     its attributes at `base`, so a change cannot leave its own lines out by marking them
-    generated: a path is marked by a change of its own that lands first.  NUL records
-    preserve unusual filenames and rename pairs.
+    generated: a path is marked by a change of its own that lands first.  A renamed file counts
+    under its new name.
     """
-    total = 0
-    for selector in ("d", *(() if added_only else ("D",))):
-        parts = iter(gitcall.git(repo, "diff", *SIZE_DIFF, "--numstat", "-z", "--find-renames",
-                         f"--diff-filter={selector}", f"{base}...{head}").split("\0"))
-        changes = []
-        for entry in parts:
-            if not entry:
-                continue
-            added, deleted, name = entry.split("\t", 2)
-            if not name:
-                next(parts)  # the old name; a renamed file counts under its new one
-                name = next(parts)
-            if added != "-":
-                changes.append((name, int(added) if added_only else int(added) + int(deleted)))
-        generated = _marked(repo, base, [name for name, _ in changes], "linguist-generated")
-        total += sum(lines for name, lines in changes if name not in generated)
-    return total
+    diff = gitcall.git(repo, *gitcall.patch_args("diff", f"{base}...{head}"))
+    changes = [(new or old, len(added) + (0 if added_only else len(deleted)))
+               for old, new, added, deleted in _changes(diff) if added or deleted]
+    generated = _marked(repo, base, [name for name, _ in changes], "linguist-generated")
+    return sum(lines for name, lines in changes if name not in generated)
+
+
+def _changes(diff):
+    """Each file of `diff` (`gitcall.patch_args`) as (old path, new path, the lines it adds, the
+    lines it deletes), a line the file both deletes and adds in neither: which lines a diff
+    keeps is git's guess -- past its cost limit on a long file, or among repeated lines, it
+    prints a kept line as deleted and added back -- while how often a file holds each text is
+    not, so a change that only deletes adds nothing, however git aligns it."""
+    for old, new, lines in gitcall.patch_files(diff):
+        added = [line[1:] for line in lines if line[:1] == "+"]
+        deleted = [line[1:] for line in lines if line[:1] == "-"]
+        both = Counter(added) & Counter(deleted)
+        yield old, new, _less(added, both), _less(deleted, both)
+
+
+def _less(lines, drop):
+    """`lines` in order, less the first `drop[text]` of each text."""
+    drop, kept = drop.copy(), []
+    for line in lines:
+        if drop[line]:
+            drop[line] -= 1
+        else:
+            kept.append(line)
+    return kept
 
 
 def size_base(state):
@@ -351,13 +355,13 @@ def reviewed_lines(repo, base, head="HEAD"):
     files aside, as `diff_lines` counts them, less the carried ones, so what two pull requests
     share and each one's size are read off the same lines."""
     # a submodule reads as its commit line: diff_lines never counts its insides
-    diff = gitcall.git(repo, *gitcall.patch_args("diff", *SIZE_DIFF, f"{base}...{head}"), check=False)
+    diff = gitcall.git(repo, *gitcall.patch_args("diff", f"{base}...{head}"), check=False)
     added, deleted = {}, {}
-    for old, new, lines in gitcall.patch_files(diff):
+    for old, new, plus, minus in _changes(diff):
         if new:
-            added[new] = [" ".join(line[1:].split()) for line in lines if line[:1] == "+"]
+            added[new] = [" ".join(line.split()) for line in plus]
         if old:
-            deleted[old] = [" ".join(line[1:].split()) for line in lines if line[:1] == "-"]
+            deleted[old] = [" ".join(line.split()) for line in minus]
     skip_new = _marked(repo, base, sorted(added), "linguist-generated")
     skip_old = _marked(repo, base, sorted(deleted), "linguist-generated")
     gone = {name: lines for name, lines in deleted.items() if name not in skip_old}

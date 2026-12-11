@@ -1,6 +1,7 @@
-"""A change that only deletes adds no line to its size, whatever the files it deletes from: git's
-default diff past its cost limit on a long file, and the histogram diff among repeated lines,
-print deletions as lines deleted and added back, so `transitions` counts with the minimal diff."""
+"""A change that only deletes adds no line to its size, however git aligns its lines: each of
+git's diffs prints a kept line as deleted and added back somewhere -- its default past its cost
+limit on a long file, histogram among repeated lines, minimal among separators -- so
+`transitions` counts a line a file both deletes and adds in neither."""
 
 import os
 import random
@@ -28,12 +29,14 @@ class DeletionsAddNothing(Sandbox):
         self.repo = self.root / "widget"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
-        self.git("config", "diff.algorithm", "histogram")   # a user's own choice changes no count
         base = self.commit(files)
         head = self.commit({name: [line for line in lines if kept(line)] for name, lines in files.items()})
-        self.assertEqual(transitions.diff_lines(self.repo, base, head, added_only=True), 0)
-        read, carried = transitions.reviewed_lines(self.repo, base, head)
-        self.assertEqual((sum(read.values()), carried), (0, 0))
+        for algorithm in ("myers", "histogram", "minimal", "patience"):
+            with self.subTest(algorithm):
+                self.git("config", "diff.algorithm", algorithm)
+                self.assertEqual(transitions.diff_lines(self.repo, base, head, added_only=True), 0)
+                read, carried = transitions.reviewed_lines(self.repo, base, head)
+                self.assertEqual((sum(read.values()), carried), (0, 0))
 
     def test_scattered_deletions_from_a_long_file_add_no_line(self):
         blocks = [f"def test_case_{i}():\n    row = make_row({i % 7})\n    assert row.ok\n\n" for i in range(3000)]
@@ -48,6 +51,11 @@ class DeletionsAddNothing(Sandbox):
     def test_a_line_deleted_between_repeated_ones_adds_no_line(self):
         self.assertDeletingAddsNothing({"case.py": ["pass\n", "removed()\n", "pass\n", "pass\n"]},
                                        lambda line: line != "removed()\n")
+
+    def test_the_separators_kept_of_deleted_records_add_no_line(self):
+        records = [line for n in range(48)
+                   for line in (f"id={n}\n", "color=blue\n", "count=2\n", "active=true\n", "---\n")]
+        self.assertDeletingAddsNothing({"records.txt": records}, lambda line: line == "---\n")
 
 
 if __name__ == "__main__":
