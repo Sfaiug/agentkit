@@ -4169,9 +4169,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                   motion.toggled(text, width[number], kind,
                                                  at == ("model", name), first)))
                 # a mark is its whole column, an effort its own text: only cells a press acts on
+                last = first - 1 + (width[number] if number < 3 else terminal.cells(text))
                 if cell_acts(cfg, selected, selected, name, number, levels=levels[name]):
-                    cells.append((first, first - 1 + (width[number] if number < 3
-                                                      else terminal.cells(text)), number))
+                    cells.append((first, last, number))
                 if number >= 3 and moves is not None and len(levels[name]) > 1:
                     moves.append((len(lines) + len(parts), ("effort", name, number),
                                   efforts[name, number],
@@ -4181,15 +4181,13 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                                 first if leads[name, number] and not note
                                                 else None)))
                 first += width[number]
-            # the model a moved seat runs reads continued with (orch.role_texts): say it runs two
-            # cells past its last glyph, wherever the pointer is: a mark keeps up to two blanks
-            # in its colour after it, or its `]` where no colour lights it (terminal.toggle)
-            shown = line.rstrip()
-            said = shown + " " * (terminal.cells(terminal.plain(shown, True).rstrip(" ]")) + 2 - (
-                terminal.cells(shown))) + terminal.styled("in use", "dim")
-            if texts and texts[0] == marks[4] and name == selected["orchestrator"] and (
-                    terminal.cells(said) <= room):     # else unsaid
-                line = said
+            # the model a moved seat runs reads continued with (orch.role_texts): say it runs, two
+            # cells past its last cell as each column sits past the one before
+            if texts and texts[0] == marks[4] and name == selected["orchestrator"]:
+                shown = line.rstrip()
+                said = (shown + " " * (last + 2 - terminal.cells(shown))
+                        + terminal.styled("in use", "dim"))
+                line = said if terminal.cells(said) <= room else line      # else unsaid
             for number, (part, cells) in enumerate([*parts, (line, cells)]):
                 places[len(lines)] = (("model", name), cells)
                 lines.append(terminal.highlight(part.rstrip(), number == 0, band=False)
