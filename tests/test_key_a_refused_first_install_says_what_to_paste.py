@@ -32,8 +32,8 @@ FAKE = ("#!/bin/sh\n{python} -c 'import json, sys; print(json.dumps(sys.argv[1:]
         ' "${{0##*/}}" "$@" >>{log}\n')
 FAKES = {"bin": ("apt-get", "passwd", "su"), "sbin": ("useradd", "usermod")}
 SU = '[ "$1" != -l ] || {{ PATH={root}; shift; }}\n[ "$1" != -c ] || exec {bash} -c "$2"\n'
-ACME = ('#!/bin/sh\ncase "$1" in -un) echo acme ;; -u) echo 1000 ;;'
-        ' *) exec /usr/bin/id "$@" ;; esac\n')
+ID = ('#!/bin/sh\ncase "$1" in -un) printf "%s\\n" {acct} ;; -u) echo 1000 ;;'
+      ' *) exec /usr/bin/id "$@" ;; esac\n')
 GET_SUDO = [["apt-get", "update"], ["apt-get", "install", "-y", "sudo"]]
 BECOME_AK = [["useradd", "-m", "-s", "/bin/bash", "-G", "sudo", "ak"], ["passwd", "ak"],
              ["su", "-", "ak"]]
@@ -85,16 +85,18 @@ class Pasted(unittest.TestCase):
         self.assertEqual(rest, [INSTALL_LINE])
 
     def test_an_account_without_sudo_gets_it_as_root_joins_its_group_and_installs_again(self):
-        home = self.account(1000, "sudo")
-        home.fake("id", ACME)
-        passwd = home.root / "passwd"
-        passwd.write_text(f"acme:x:1000:1000::{home.path}:/bin/sh\n")
-        calls, rest = self.paste(home.run(
-            "bwrap", "--dev-bind", "/", "/", "--ro-bind", str(passwd), "/etc/passwd",
-            "--", "bash", str(installer.INSTALL)), "bin")
-        self.assertEqual(calls[0][:-1], ["su", "-l", "-c"])
-        self.assertEqual(calls[1:], [*GET_SUDO, ["usermod", "-aG", "sudo", "acme"]])
-        self.assertEqual([shlex.split(line) for line in rest], [[str(installer.INSTALL)]])
+        for acct in ("acme", "acme$lab", "acme'lab"):
+            with self.subTest(acct=acct):
+                home = self.account(1000, "sudo")
+                home.fake("id", ID.format(acct=shlex.quote(acct)))
+                passwd = home.root / "passwd"
+                passwd.write_text(f"{acct}:x:1000:1000::{home.path}:/bin/sh\n")
+                calls, rest = self.paste(home.run(
+                    "bwrap", "--dev-bind", "/", "/", "--ro-bind", str(passwd), "/etc/passwd",
+                    "--", "bash", str(installer.INSTALL)), "bin")
+                self.assertEqual(calls[0][:-1], ["su", "-l", "-c"])
+                self.assertEqual(calls[1:], [*GET_SUDO, ["usermod", "-aG", "sudo", acct]])
+                self.assertEqual([shlex.split(line) for line in rest], [[str(installer.INSTALL)]])
 
 
 if __name__ == "__main__":
