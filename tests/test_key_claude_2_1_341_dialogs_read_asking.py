@@ -43,8 +43,8 @@ class Dialogs(unittest.TestCase):
                     done = home.ak("orch", "why", "acme")
                     self.assertEqual(done.code, 0, done.err)
                     self.assertEqual(done.out.splitlines()[0].split(), ["acme", "needs", "you"])
-                    self.assertIn("authority: hook  rule: PermissionRequest" if heard
-                                  else f"authority: screen  rule: {rule}", done.out)
+                    self.assertIn(f"  authority: hook  rule: PermissionRequest/{tool}" if heard
+                                  else f"  authority: screen  rule: {rule}", done.out.splitlines())
 
 
 if __name__ == "__main__":
