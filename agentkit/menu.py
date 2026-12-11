@@ -6907,10 +6907,11 @@ def config_machines(cfg):
             label, said, word = (("becoming the home", "once it is steady · Enter takes that back",
                                   "take back") if cfg.get("home") == found else
                                  ("make this the home",
-                                  # steady stops the home's swaps; that machine's watch takes
-                                  # the lease once it has read it still STILL
-                                  f"home moves here about {lease.STILL // 60} minutes after it"
-                                  " is steady", "pick"))
+                                  # steady stops the home's swaps, and that machine's watch
+                                  # takes the lease once it has read it still STILL, counted
+                                  # from its first read, which may come before
+                                  f"home moves here within about {lease.STILL // 60} minutes"
+                                  " once it is steady", "pick"))
             return (label, "home"), [(said, "dim")], (pick, word)
         return [row(found) for found in takers()]
 
