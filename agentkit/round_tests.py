@@ -79,7 +79,10 @@ def chosen(lp):
     # links), and no project's records held such a name.  Owner, 8 Dec 2026, asked whether to
     # stop there: "Stop here".  ak's own records hold one since its `tests/smoke.sh` got a time
     # (9 Dec 2026, #4822): its blocks are red as `tests/smoke.sh#N`, which in the 14 days before
-    # stopped 2 of 376 runs at landing and never held the target red.
+    # stopped 2 of 376 runs at landing and never held the target red.  A build that counted a
+    # block for its timed script failed five review rounds on 10 Dec 2026, each on telling a
+    # block from a file with a `#` in its name.  Owner, 11 Dec 2026, asked whether to stop there
+    # for blocks among the stoppers too: "Stop here"; the whole suite at landing caught both.
     # A renamed file's old path is matched as git spells it, not normalized, for the same reason:
     # other spellings (`./`, `//`, `..`, links) left unhanded (owner's "Stop here").
     timed = {test.partition("::")[0] for test in times}
