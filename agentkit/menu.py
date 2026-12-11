@@ -7324,8 +7324,9 @@ def apply_defaults(cfg, back, clock=None):
     over it, which names each ticked seat that restarts; one not running [defaults]'s orchestrator
     at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
     way a seat's orchestrator effort changes, so a move refused or failed leaves its record on
-    the one its harness runs, its other changes kept.  Listed: it has a row on the main
-    screen, gone from tmux too.  Each one's bar names what it took at once
+    the one its harness runs, its other changes kept; each runs [defaults]'s orchestrator as its
+    main (`back_to` off), or keeps its own where its move there fails.  Listed: it has a row on
+    the main screen, gone from tmux too.  Each one's bar names what it took at once
     (handback.redress_seat).  Before each is
     changed, `back()` having drawn `c` again, its header counts it and the rule fills by those
     done (terminal.counting), and once the count has gone through the last session, `clock`
@@ -7424,10 +7425,13 @@ def apply_defaults(cfg, back, clock=None):
         terminal.counting("applying", done, len(seats))
         try:
             config.change_efforts(name, given)
-            # reviewers [defaults] does not name follow the executors there and here alike
-            config.update_session(name, workers=defaults["workers"],
-                                  reviewers=defaults.get("reviewers"),
-                                  continue_with=defaults.get("continue_with"))
+            # reviewers [defaults] does not name follow the executors there and here alike; a
+            # seat on its orchestrator takes it as its main, as a move onto it does
+            # (orch.switch_orchestrator)
+            config.update_session(name, lambda record: {
+                "workers": defaults["workers"], "reviewers": defaults.get("reviewers"),
+                "continue_with": defaults.get("continue_with"),
+                **({"back_to": None} if record.get("orchestrator") == lead else {})})
         except (config.Error, OSError) as exc:
             note = str(exc)
         else:

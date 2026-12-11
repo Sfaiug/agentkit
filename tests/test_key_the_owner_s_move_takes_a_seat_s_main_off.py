@@ -7,7 +7,8 @@ main from then on.  To acme-two, of its harness, in place: its pane takes the mo
 record runs acme-two and holds no `back_to`.  To Grok, of another harness, by a restart: its
 record holds no `back_to`; a restart whose respawn fails, tmux having lost the seat's pane while
 the move waited on its record, leaves it on acme-three, its main acme-one.  A step of effort on
-acme-three, in place, picks no main: it keeps acme-one.
+acme-three, in place, picks no main: it keeps acme-one.  `a apply to all sessions` makes
+acme-three, [defaults]'s orchestrator, its main, moving it in place to that entry's effort.
 
 Black-box: `AK_BIN` as the popup over the seat (tests/fixtures/akterm.py), the seat as
 tests/fixtures/akseat.py stages it, its harnesses the fakes of tests/fixtures/fakeadapter.py.  A
@@ -54,7 +55,8 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
         self.fakes = fakeadapter.install(home, claude="pass", grokbuild="pass")
         akconfig.write(home, {"acme-three": "claude", "acme-two": "claude",
                               "acme-one": "claude", "grok": {}}, workers=["acme-one"])
-        self.seat = Seat(home, SEAT, model="acme-three", record={"back_to": "acme-one"})
+        self.seat = Seat(home, SEAT, model="acme-three", record={
+            "back_to": "acme-one", "efforts": {"acme-three": {"effort": "xhigh"}}})
         self.path = home.path / ".agentkit" / "state" / f"session-{SEAT}.json"
         self.term = Terminal(home, "attach", "--overlay", size=(100, 30),
                              env={"NO_COLOR": "1", "AGENTKIT_SESSION": SEAT, **OFFLINE})
@@ -91,11 +93,24 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
 
     def test_a_step_of_effort_keeps_its_main(self):
         self.term.keys("Right", "Space")    # Acme Three's next effort, taken as the page closes
-        self.term.wait(lambda screen: "xhigh" in next(
+        self.term.wait(lambda screen: "max" in next(
             row for row in rows(screen) if row.startswith("› Acme Three")).split())
         self.term.keys("Escape")
-        self.assertEqual(self.seat.wait_lines(1), ["/effort xhigh"])
+        self.assertEqual(self.seat.wait_lines(1), ["/effort max"])
         self.assertEqual(self.state(), ("acme-three", "acme-one"))
+
+    def test_apply_to_all_takes_new_seats_orchestrator_as_its_main(self):
+        term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1", **OFFLINE})
+        self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
+                        server=SERVER)
+        term.wait("c config")
+        term.keys("c")
+        term.wait("a apply to all sessions")
+        term.keys("a", "Enter")
+        term.wait("× Apply")
+        term.keys("Down", "Enter")
+        self.assertEqual(self.seat.wait_lines(1), ["/effort high"])
+        self.assertEqual(self.state(), ("acme-three", None))
 
     def test_a_restart_takes_its_pick_as_its_main(self):
         self.restart()
