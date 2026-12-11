@@ -2673,7 +2673,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     recorded while its provider lists it, else take `listed_login`'s, homed the same way.
     `model`, one of its harness, reopens it on that model instead, which its record takes with
     the login as a tick's move off its main does (`watch.continue_with`): keeping the one it ran
-    in `back_to` where that holds none, and when it moved in `auto_moved_at`.
+    in `back_to` where that holds none, and when it moved in `auto_moved_at`; returning to
+    `back_to` drops `back_to` and makes `account` its `home_account`.
     `still` is `_start_harness`'s.  `line`, such a caller's, is what the conversation, where it
     comes back with its past, opens on.  `give` gives back the terminal a caller holds, before
     the seat is attached to it: once its harness is back, where it had none.
@@ -2751,10 +2752,12 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         print(shlex.join(cmd))
         return 0
     launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line)
-    moved = ({} if orchestrator == selection["orchestrator"] else {
-        "orchestrator": orchestrator, "auto_moved_at": time.time(),
-        "back_to": selection.get("back_to") or selection["orchestrator"]})
-    config.update_session(name, account=account, **homed, **moved)
+    moved = ({} if orchestrator == selection["orchestrator"] else
+             {"orchestrator": orchestrator, "home_account": account, "back_to": None}
+             if orchestrator == selection.get("back_to") else {
+                 "orchestrator": orchestrator, "auto_moved_at": time.time(),
+                 "back_to": selection.get("back_to") or selection["orchestrator"]})
+    config.update_session(name, **{**homed, **moved, "account": account})
     if hand_over:
         return 0           # detached: restarting is neither attaching nor reading the seat
     # an id handed over as one to open (`resume_command`) comes back with no past
