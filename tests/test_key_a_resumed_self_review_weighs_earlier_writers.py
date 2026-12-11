@@ -3,9 +3,8 @@
 When a handover in a shortage leaves the new builder reviewing its own work and the run is
 interrupted and resumed once other labs have usage again:
 
-- before the saved builder has answered, the replacement pair weighs the earlier builder's lab
-  too, so an independent reviewer reviews an independent builder rather than a reviewer of the
-  earlier builder's lab reviewing the first builder in the draw;
+- before the saved builder has answered, reef is drawn first to build, and the reviewer
+  is picked beside reef and the earlier writers;
 - once the saved builder has answered, the builder stays and the replacement reviewer still
   avoids the earlier builder's lab.
 
@@ -42,8 +41,8 @@ MODELS = {
     "reef": {"harness": "muse", "model": "reef-1"},
     "vale": {"harness": "opencode", "provider": "vale", "model": "vale-1"},
 }
-# Executors draw bolt, reef, nova, vale; reviewers draw seat, bolt, vale (`usage.pick_order`).
-DRAW = "20261128-1042"
+# Executors draw reef, bolt, nova, vale; reviewers draw seat, bolt, vale (`usage.pick_order`).
+DRAW = "20261128-1055"
 
 
 # A commit that leaves retry.txt intact so round 2 ends on the earlier finding cleanly.

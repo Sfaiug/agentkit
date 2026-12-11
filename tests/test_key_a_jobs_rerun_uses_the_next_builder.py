@@ -1,21 +1,5 @@
-"""A job reruns a task that failed at its round budget with no review failing it only on an
-executor a marked reviewer of another lab can review, while one of its builders is: with no
-lineup stored, as here, each provider is a lab.
-
-The owner, 18 Nov 2026: "same provider or model for both roles should still be allowed if only
-picked, but if multiple picked then from different."  astra builds a task whose done-when never
-passes in its one round, and its review passes; its record is then the one integration leaves at
-a spent round budget with the review pending (tests/test_task_files_one_job.py's round-shortfall
-test), and a job whose launcher is gone, holding it as its one task, is resumed.  Where opus and
-astra, on another provider, build and opus alone reviews, no rerun starts and no executor turn
-runs on opus's harness: the task fails to the seat as it does with one worker.  Where astra and
-nova, on astra's provider, build and astra alone reviews, the rerun starts on nova.  Black-box,
-on the fixtures of tests/test_key_an_executor_has_another_labs_reviewer.py, the job's receipt
-written by hand where ak keeps it.
-
-The marks read are the failed run's.  Reviewer marks changed before the rerun launches are
-not: the owner left that so on 26 Nov 2026 (the comment at `job_ladder`'s rotation).
-"""
+"""A job reruns a task that fell short at its round budget on the next marked builder.
+The next builder may be its own reviewer or another model of that lab."""
 
 import json
 import subprocess
@@ -60,21 +44,17 @@ def resumed(case, models, workers, reviewers):
     case.task, = json.loads(receipt.read_text())["tasks"]
 
 
-class NoRerunOnABuilderOnlyItsOwnLabReviews(unittest.TestCase):
+class TheRerunStartsOnTheReviewer(unittest.TestCase):
     """opus and astra, on another provider, build; opus alone reviews."""
 
     @classmethod
     def setUpClass(cls):
         resumed(cls, ["opus", "astra"], ["opus", "astra"], ["opus"])
 
-    def test_no_rerun_starts_and_no_executor_turn_runs_on_opus_s_harness(self):
-        self.assertEqual(self.done.code, 1, self.done.out + self.done.err)
-        self.assertEqual(taskfile.runs(self.home), [self.run_dir])
-        self.assertEqual(roles(self.fakes["claude"]), ["reviewer"])
-        self.assertNotIn("rerun_attempted", self.task)
-
-    def test_the_task_fails_to_the_seat_as_with_one_worker(self):
-        self.assertEqual((self.task["state"], self.task["run_id"]), ("failed", self.run_dir.name))
+    def test_the_rerun_starts_on_opus(self):
+        self.assertEqual(self.task["rerun_executor"], "opus")
+        self.assertNotEqual(self.task["run_id"], self.run_dir.name)
+        self.assertIn("executor", roles(self.fakes["claude"]))
 
 
 class TheRerunStartsOnTheReviewersOtherModel(unittest.TestCase):

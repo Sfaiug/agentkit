@@ -1,16 +1,7 @@
-"""A builder replacing one whose provider refused its turn is picked beside every model that
-built before it, so a marked reviewer of another lab than all of them is left where one can be.
+"""The reviewer of a replacement builder is picked beside every model that built before it.
 
-The owner, 18 Nov 2026: "Reviewer and executor should come from different labs. I want this to
-be the case if chosen models allow it."  The models of
-tests/test_key_an_unlisted_model_is_of_its_familys_lab.py, with no lineup stored: nova and dart
-of one lab, bolt of another; reef, on a third harness and opening with no family word, is of its
-provider's.  nova, bolt and reef build, dart and bolt review, and every window has usage left.
-nova builds round one, bolt fails it, and nova's next turn is refused for usage.  In a draw
-whose executors come nova, bolt, reef, bolt beside dart is the first pair of another lab beside
-the new builder alone, though dart is nova's lab: reef takes the build over, bolt reviews it, and
-the run ends PASS, with no executor turn on codex and no reviewer turn on dart's harness.
-Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py.
+Nova builds, bolt fails the review, and nova's next turn is refused. Reef is next in the
+builder draw. Dart is first in the reviewer draw but shares nova's lab, so bolt reviews reef.
 """
 
 import json
@@ -27,9 +18,8 @@ from test_key_an_unlisted_model_is_of_its_familys_lab import MODELS
 from test_key_reviewer_other_provider_first import meters
 from test_key_writer_reviews_only_without_room import OFFLINE, launched, record, roles
 
-# executors drawn nova, bolt, reef (`usage.pick_order`): nova builds first, and bolt is drawn
-# before reef where nova's lab is refused
-DRAW = "20261128-0916"
+# Executors draw nova, reef, bolt. Reviewers draw dart, bolt.
+DRAW = "20261128-1002"
 # what bolt's finding asks (fakeadapter.FAIL): retry.txt gone
 FIX = {"sh": "git rm -q retry.txt", "commit": "remove retry.txt",
        "final": "## Summary\nremoved retry.txt", "hand_in": [["done"]]}

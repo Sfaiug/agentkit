@@ -1,9 +1,9 @@
-"""A resumed pair of two models of one lab steps aside for a pair of two labs.
+"""A resumed pair of two models of one lab steps aside when the new draw yields a better pair.
 
 nova and dart are of one lab and bolt of another, the models of
 tests/test_key_an_unlisted_model_is_of_its_familys_lab.py.  nova and bolt are marked to build and
-dart alone to review; bolt's window is spent at launch, so nova builds and dart reviews.  The
-run is interrupted, every window refills, and `ak run resume` goes on:
+dart alone to review. Bolt comes first in the builder order but its window is spent at launch,
+so nova builds and dart reviews. The run is interrupted, every window refills, and it resumes:
 
 - nova killed before it answers: bolt builds, dart reviews, and the record names the handover
   from nova to bolt as `own-lab`;
@@ -39,7 +39,7 @@ def stage(case, *, answered):
     case.addClassCleanup(home.close)
     home.env.update(OFFLINE)
     rig = Rig(home, "widgets")
-    akconfig.write(home, MODELS, workers=["nova", "bolt"], reviewers=["dart"])
+    akconfig.write(home, MODELS, workers=["bolt", "nova"], reviewers=["dart"])
     if answered:
         # ending without `ak hand-in done`, nova's turn is over before done-when runs; the gate
         # and marker sit in `.git`, which done-when's box binds, so nothing dirties the worktree
