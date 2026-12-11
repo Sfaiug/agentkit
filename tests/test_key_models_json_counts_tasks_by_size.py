@@ -20,7 +20,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 from test_key_models_json_counts_tasks_by_team import FAILED, STOPPED, counted, history, run, took
 from test_key_models_json_week_meters import WeekMeters
 import test_key_models_json_run_usage as run_usage
@@ -53,7 +53,6 @@ class ModelsJsonCountsTasksBySize(unittest.TestCase):
             fakeadapter.install(home, claude="pass")
             akconfig.write(home, {"mid": {"harness": "claude", "model": "acme-mid-5",
                                           "effort": "low"}})
-            home.write(".agentkit/state/boards.json", boards())
             history(home, RUNS, [])
             done = home.ak("models", "--json", env=ENV)
         self.assertEqual(done.code, 0, done.err)

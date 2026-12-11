@@ -18,7 +18,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 from test_key_models_json_counts_turns_and_done_checks import TABLES
 from test_key_models_json_week_meters import HOUR, THEN
 from test_key_models_own_tables import NOVA, WIDE, home_of
@@ -64,7 +64,6 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         with with_seat_work(teams, turns, checks) as home:
             wide = shown(home)
             folded = shown(home, 40)
-            home.write(".agentkit/state/boards.json", boards())
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(as_json.code, 0, as_json.err)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))

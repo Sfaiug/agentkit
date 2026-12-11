@@ -16,7 +16,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
-from fixtures.akboards import ENV
+from fixtures.akscreen import ENV
 import test_key_config_money as config_money
 from test_key_config_money import page, shows
 from test_key_models_names_plans_without_a_price import PROVIDERS

@@ -17,7 +17,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
-from fixtures.akboards import ENV, boards
+from fixtures.akscreen import ENV
 from test_key_models_json_counts_tasks_by_team import history, run
 from test_key_models_own_tables import HEADS, NOTE
 
@@ -47,7 +47,6 @@ class OwnRunsNamed(unittest.TestCase):
             fakeadapter.install(home, claude="pass")
             akconfig.write(home, {"haiku": {**HAIKU, "effort": "max"}, "haiku @ max": HAIKU},
                            orchestrator="haiku @ max", workers=["haiku"])
-            home.write(".agentkit/state/boards.json", boards())
             # a task of the team now, its orchestrator at effort none; then one `haiku @ max`
             # built at an effort not recorded
             team = {"orchestrator": "haiku @ max", "orchestrator_effort": "none",
@@ -70,7 +69,6 @@ class OwnRunsNamed(unittest.TestCase):
         with Home() as home:
             fakeadapter.install(home, claude="pass")
             akconfig.write(home, {"haiku": {**HAIKU, "effort": "max"}, "haiku @ max": HAIKU})
-            home.write(".agentkit/state/boards.json", boards())
             ran(home, {"executor_effort": "max"},
                 {"run_id": "acme-unrecorded", "executor": "haiku @ max", "executor_effort": None})
             done = home.ak("models", "--json", env=ENV)

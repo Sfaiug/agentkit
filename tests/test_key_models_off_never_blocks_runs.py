@@ -6,8 +6,7 @@ orch NAME --model it --dry-run`); Python ak's `matrix` defines no `off`, `OFF` o
 tests/test_models_off_never_blocks_runs.py on the home `staged` builds here.
 
 Black-box: the program `AK_BIN` names (tests/fixtures/akbin.py), its harnesses
-tests/fixtures/fakeadapter.py's, the invented boards of tests/fixtures/akboards.py, where crux
-runs Crux 2.  Offline.
+tests/fixtures/fakeadapter.py's, where crux runs Crux 2.  Offline.
 """
 
 import json
@@ -20,7 +19,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REPO, Home
-from fixtures.akboards import ENV, MODELS, boards_by_maker as boards
+from fixtures.akscreen import ENV
+
+MODELS = {"mid": {"harness": "claude", "model": "acme-mid-5", "effort": "high"},
+          "crux": {"harness": "codex", "model": "crux-2", "effort": "low"}}
 
 
 def staged(home):
@@ -32,7 +34,6 @@ def staged(home):
             "window_secs": 604800}
     for fake in fakes.values():
         fake.answer("usage", json.dumps({"meters": [week], "error": None}))
-    home.write(".agentkit/state/boards.json", boards())
     akconfig.write(home, {name: MODELS[name] for name in ("mid", "crux")},
                    orchestrator="mid", workers=["crux"], reviewers=["crux"],
                    settings={"companies": ["Acme"], "models_off": ["crux-2"]})

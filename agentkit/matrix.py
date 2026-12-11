@@ -2,84 +2,25 @@
 
 `ak models` prints each role's models by the tasks they did with the team now (`own.py`);
 `--json` prints ak's own run counts (`live`), task counts (`runs`), role tables (`own`),
-plan week meters (`week_meters`), plan prices (`money`), and per-role task usage (`task_usage`),
-asking nothing over the network and ranking no model.  Also holds the name-matching and float
-helpers `spend.py` still uses while token prices remain.
+plan week meters (`week_meters`) and plan prices (`money`), asking nothing over the network
+and ranking no model.
 """
 
 import decimal
 import fractions
 import json
-import math
-import re
 import sys
 import time
 
 from . import command_help, config, rates, record, terminal
-from .boards import effort_rank
+
+EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 
-def normal(text):
-    """A model's name as every board and config spells it alike: its letters and digits."""
-    return re.sub(r"[^a-z0-9]", "", text.rsplit("/", 1)[-1].lower())
-
-
-def found(index, model):
-    """A stored board's rows for one model: under its exact name, else under a board's name naming
-    no version of its own that `model` extends with one (`Acme Pro` for `acme-pro-1.0`, never
-    `Acme 5` for `acme-5-5`), else under the one board name that is `model` with a qualifier in
-    brackets (`Acme 5 (Default Fallback)`; two such names stand for nothing), else under each
-    board name that adds a version or date to a `model` naming none (`Acme Flash 1017` for
-    `acme-flash`), else the same matches without a trailing `-free` pricing tier; none where the
-    board has nothing for it or `model` holds no letter or digit, which names nothing
-    (`catalog._names`)."""
-    wanted = normal(model)
-    if not wanted:
-        return []
-    if wanted in index:
-        return index[wanted]
-    stems = [stem for stem in index if stem and not stem[-1].isdigit()
-             and wanted.startswith(stem) and wanted[len(stem):].isdigit()]
-    if stems:
-        return index[max(stems, key=len)]
-    qualified = [stem for stem, hits in index.items()
-                 if normal(re.sub(r"\([^()]*\)", "", hits[0]["model"])) == wanted]
-    if len(qualified) == 1:
-        return index[qualified[0]]
-    extended = [hit for stem, hits in index.items() for hit in hits
-                if not wanted[-1:].isdigit() and stem.startswith(wanted)
-                and stem[len(wanted):].isdigit()]
-    if extended:
-        return extended
-    if model.endswith("-free"):
-        # Free is a pricing tier, so use the underlying model's board rows.
-        return found(index, model.removesuffix("-free"))
-    return []
-
-
-def _release_index(releases):
-    index = {}
-    for release in releases:
-        # the name first: `found` reads the first hit's for a bracketed qualifier; either may lack
-        for name in filter(None, (release["name"], release["slug"])):
-            index.setdefault(normal(name), []).append({"model": name, "release": release})
-    return index
-
-
-def _task_usage(cfg):
-    from . import spend     # here, not at the top: spend reads this module as it loads
-    return spend.roles(cfg)
-
-
-def _to_float(value):
-    """Exact rational or numeric `value` as a finite float, else None."""
-    if value is None:
-        return None
-    try:
-        out = float(value)
-    except OverflowError:
-        return None
-    return out if math.isfinite(out) else None
+def effort_rank(effort):
+    """Where an effort stands among the words ak knows, the highest last; a word ak does not
+    know, or no effort, stands below them all."""
+    return EFFORT_ORDER.index(effort) if effort in EFFORT_ORDER else -1
 
 
 # the roles `live` reports per configured model and effort, and the run column holding each role's
@@ -98,7 +39,7 @@ def live(cfg, now=None):
     {(name, effort): {role: {"runs", "round_1"} or None}}: a key per effort the model's runs
     recorded, the strongest first, effort None for runs that recorded none and for a model that
     ran nothing."""
-    from . import history     # here, not at the top: spend reads this module without the database
+    from . import history
     now = time.time() if now is None else now
     rows = [row for row in history.ended_runs(0, now) if row.get("final_state") in record.JUDGED]
     first = {row["run_id"] for row in rows
@@ -127,11 +68,11 @@ def share(runs, in_round_1):
 
 
 def team_now(cfg, record):
-    """{role (ledger.ROLES): {(harness, model, effort): whether drawn in use}}: the models seat
+    """{role (ledger.ROLES): {(harness, model, name, effort): whether drawn in use}}: the models seat
     `record`, or [defaults], holds for each role in the order held, each the model its name runs
     (`own.model_of`) at the effort a run launched now records (`config.run_marks`), None for none
     (`config.launched_effort`), drawn in use (own.by_role) where it records one."""
-    from . import own       # here, not at the top: spend reads this module without the database
+    from . import own
     marks = config.run_marks(cfg, record)
     return {role: {(*own.model_of({"name": name}, cfg), effort): effort is not None
                    for name in names
@@ -201,7 +142,6 @@ def counted(cfg, until=None, *, with_own=False):
     fitted from them, runs' and seats' usage valued at those rates, the ledger counted with both
     (`ledger.counted`), the plans summed (`by_plan`), and each plan's monthly price
     (`money.month`)."""
-    # here, not at the top: spend reads this module without the database
     from . import ledger, money, week_meters
     until = time.time() if until is None else until
     since = until - ledger.WINDOW
@@ -224,21 +164,17 @@ def main(argv):
         raise config.Error(f"usage: ak models [--json]  (got {argv!r})")
     cfg = config.load()
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
-    from . import own       # here, not at the top: spend reads this module without the database
+    from . import own
     runs, plans, paid, own_teams, worked = counted(cfg, with_own=True)
     mine = own.by_role(own_teams, team_now(cfg, seat), worked, cfg)
     if "--json" not in flags:
         print("\n".join(own.lines(mine, cfg, terminal.layout_width(), paid)[0]))
         return 0
-    _, shares = _task_usage(cfg)
     sys.stdout.write(dumped({
         # `name @ effort`, the name alone for no effort, a name's own @ doubled so that a
         # model named `acme @ max` never takes the key of acme's runs at max
         "live": {name.replace("@", "@@") + (f" @ {effort}" if effort else ""): roles
                  for (name, effort), roles in live(cfg).items()},
-        "task_usage": {name: {effort: {role: share for role, (share, *_) in did.items()}
-                              for effort, did in efforts.items()}
-                       for name, efforts in shares.items()},
         "runs": runs, "own": mine, "week_meters": plans, "money": paid}))
     print()
     return 0

@@ -19,8 +19,7 @@ HAND_IN_CONCEDE = 'ak hand-in concede PATH:LINE "WHY"'
 COMMANDS = {
     "models": ("usage: ak models [--json]",
                "Show each role's models by the tasks they did with the team now.\n"
-               "--json prints ak's own run counts, tasks, role tables, week meters, plan prices\n"
-               "and task usage.",
+               "--json prints ak's own run counts, tasks, role tables, week meters and plan prices.",
                "ak models"),
     "usage": ("usage: ak usage [--json]", "Show provider usage and worker pick order.",
               "ak usage --json"),

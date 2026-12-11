@@ -1,13 +1,12 @@
-"""An Antigravity worker turn's tokens are kept by type, and its login's spend priced from them.
+"""An Antigravity worker turn's tokens are kept by type.
 
 Each model call agy finishes streams its own `usage` in its `step_update`: the thinking inside
 its output, its cached input beside its input.  The turn's `turn_usage` row in history.db holds
 the sum of its calls' input, cache read and output, and no cache write, under the model its
 entry launched it with; the closing `result`, which totals the whole conversation, adds
-nothing.  `ak usage --json` then prices the login's `listed_usd` from that row.  Black-box:
-AK_BIN runs a task through tests/fixtures/akbin.py on a fake harness configured as
-`antigravity`, whose events are in the shape `agy --output-format stream-json` writes them, an
-invented board in its Home, and history.db is read with sqlite3.
+nothing.  Black-box: AK_BIN runs a task through tests/fixtures/akbin.py on a fake harness
+configured as `antigravity`, whose events are in the shape `agy --output-format stream-json`
+writes them, and history.db is read with sqlite3.
 """
 
 import json
@@ -51,17 +50,6 @@ EVENTS = "".join(json.dumps(event) + "\n" for event in (
                                              "thinking_tokens": 400_000,
                                              "cache_read_tokens": 25_000_000,
                                              "total_tokens": 4_600_000}}}))
-# Nimbus 1's prices a million tokens of input, cache write, cache read and output
-PRICES = {"aa.price1mInputTokens": 2, "aa.cacheWritePrice": 2.5, "aa.cacheHitPrice": 0.2,
-          "aa.price1mOutputTokens": 10}
-
-
-def board(now):
-    return {"artificialanalysis.ai": {"asked_at": now, "fetched_at": now, "error": None,
-                                      "build": "", "rows": [{
-        "model": "Nimbus 1", "effort": "high", "maker": "Acme", "deprecated": False,
-        "slug": "nimbus-1", "values": PRICES,
-        "release": {"slug": "nimbus-1", "name": "Nimbus 1", "deprecatedTo": None}}]}}
 
 
 class AnAntigravityTurn(unittest.TestCase):
@@ -86,8 +74,6 @@ class AnAntigravityTurn(unittest.TestCase):
             cls.rows = [dict(row) for row in connection.execute("SELECT * FROM turn_usage")]
         finally:
             connection.close()
-        cls.home.write(".agentkit/state/boards.json", board(time.time()))
-        cls.usage = cls.home.ak("usage", "--json")
 
     def test_its_row_holds_its_calls_input_cache_read_and_output_under_its_model(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -100,11 +86,6 @@ class AnAntigravityTurn(unittest.TestCase):
                           *(row[kind] for kind in TYPES)),
                          (self.run_dir.name, "executor", "second", "nimbus-1",
                           1_500_000, 0, 10_000_000, 250_000))
-
-    def test_its_logins_spend_is_priced_from_it(self):
-        self.assertEqual(self.usage.code, 0, self.usage.out + self.usage.err)
-        login = json.loads(self.usage.out)["providers"]["acme"]["accounts"]["second"]
-        self.assertAlmostEqual(login["listed_usd"], 1.5 * 2 + 10 * 0.2 + 0.25 * 10)
 
 
 if __name__ == "__main__":

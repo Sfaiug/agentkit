@@ -439,12 +439,12 @@ def end_conversation(path, ends):
 def turn_usage(out):
     """The closing `result`'s `usage`, the turn's own, under the model the worker launched it
     with (`launched_model`), as `Harness.turn_usage` gives them: none where no `result` holds a
-    whole count of any kind, as one holding only tool metrics would price the turn at nothing.
+    whole count of any kind, as one holding only tool metrics counts no tokens.
 
     Measured on two turns of one session (1.0.46, 17 Nov 2026): the second's counts were
     smaller than the first's, so they total no session; its cached input is beside its input,
-    not in it; and `modelUsage` names the model with a suffix of Grok's own (`-build`), which no
-    board lists, so a row under it would have no price."""
+    not in it; and `modelUsage` names the model with a suffix of Grok's own (`-build`), not the
+    configured model id."""
     from . import TOKEN_TYPES, last_entry, launched_model, token_counts, whole
     out = Path(out)
     try:

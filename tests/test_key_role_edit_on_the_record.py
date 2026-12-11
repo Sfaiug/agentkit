@@ -24,7 +24,7 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
-from fixtures.akboards import ENV
+from fixtures.akscreen import ENV
 
 SEAT = "acme-fix"
 MODELS = {name: {"harness": "claude", "model": f"acme-{name}-1"}

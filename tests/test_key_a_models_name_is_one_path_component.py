@@ -15,7 +15,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import Home  # noqa: E402
-from fixtures.akboards import ENV, boards  # noqa: E402
+from fixtures.akscreen import ENV  # noqa: E402
 
 ACME = '[providers.acme]\nmode = "subscription"\n'
 BETA = ('[models.beta]\nharness = "claude"\nmodel = "beta"\neffort = "high"\nprovider = "acme"\n\n'
@@ -27,7 +27,6 @@ class OnePathComponent(unittest.TestCase):
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
-        cls.home.write(".agentkit/state/boards.json", boards())
         cls.config = cls.home.path / ".agentkit" / "config.toml"
 
     def models(self, name, provider="acme", beside=BETA):

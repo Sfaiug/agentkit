@@ -10,9 +10,8 @@ from . import config, harness, history
 
 # Each table's columns, in order: a table made before a column was added gets it at its end.
 # A usage row's account is the login of the seat that owned its conversation when the tick read
-# it; its model and counts by type are NULL where its harness does not tell them; its listed_usd
-# is what its counts cost at listed prices as it was written, as a turn's row's
-# (`history.TURN_USAGE_SCHEMA`); its orchestrator and effort are `orchestrating`'s.  A turn row
+# it; its model and counts by type are NULL where its harness does not tell them; its orchestrator
+# and effort are `orchestrating`'s.  A turn row
 # is a seat's turn as its harness timed it, at the moment it ended, its event, repo, account,
 # orchestrator and effort as a usage row read from that file in that tick holds them.
 TABLES = {
@@ -20,8 +19,7 @@ TABLES = {
                      "account TEXT"),
     "seat_usage": ("event TEXT PRIMARY KEY", "repo TEXT", "at REAL", "tokens INTEGER",
                    "account TEXT", "model TEXT", "input INTEGER", "cache_write INTEGER",
-                   "cache_read INTEGER", "output INTEGER", "listed_usd REAL", "orchestrator TEXT",
-                   "effort TEXT"),
+                   "cache_read INTEGER", "output INTEGER", "orchestrator TEXT", "effort TEXT"),
     "seat_turns": ("event TEXT PRIMARY KEY", "repo TEXT", "at REAL", "seconds REAL",
                    "account TEXT", "orchestrator TEXT", "effort TEXT"),
 }
@@ -77,7 +75,7 @@ def read(since, until):
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         db.execute("CREATE INDEX IF NOT EXISTS seat_usage_at ON seat_usage(at)")
         missing, owners, marks = [], {}, {}
-        cfg, priced = orch.loaded(), history._listed_usd()
+        cfg = orch.loaded()
 
         def register(paths, adapter, seat_name, repo, login, mark, owned):
             adapter = _utf8(adapter)
@@ -167,24 +165,26 @@ def read(since, until):
                                 and isinstance(tokens, int) and tokens >= 0):
                             counts = counts or [None] * 4
                             # A repeat counting more replaces all its line set, so the counts,
-                            # model, login, dollars and orchestrating stay those of the line
+                            # model, login and orchestrating stay those of the line
                             # that set the tokens.  A source read whole is met again at every
                             # reading: its entries stay as first filed, as a turn does.
-                            db.execute("INSERT INTO seat_usage VALUES "
-                                       "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                            # Columns are named so an older history.db still carrying `listed_usd`
+                            # takes new rows without writing it.
+                            db.execute("INSERT INTO seat_usage "
+                                       "(event, repo, at, tokens, account, model, input, "
+                                       "cache_write, cache_read, output, orchestrator, effort) "
+                                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                                        "ON CONFLICT(event) DO UPDATE SET "
                                        "tokens = excluded.tokens, account = excluded.account, "
                                        "model = excluded.model, input = excluded.input, "
                                        "cache_write = excluded.cache_write, "
                                        "cache_read = excluded.cache_read, "
                                        "output = excluded.output, "
-                                       "listed_usd = excluded.listed_usd, "
                                        "orchestrator = excluded.orchestrator, "
                                        "effort = excluded.effort "
                                        "WHERE excluded.tokens > tokens AND ?",
                                        (f"{adapter}:{key or place}", repo, at, tokens, account,
-                                        model, *counts, priced(model, counts), orchestrator,
-                                        effort, whole is None))
+                                        model, *counts, orchestrator, effort, whole is None))
                             continue
                     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                         pass
