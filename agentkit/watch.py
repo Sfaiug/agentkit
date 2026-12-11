@@ -874,7 +874,7 @@ def relaunched(name, harness, line, at, boot=None, account=False, launched=None,
 def _wait_prompt(session, harness, wait):
     """Wait for `session` to read at its prompt with an empty composer for half a second
     (SENT_POLL), polling at SENT_POLL, till `wait` seconds have passed after polls that read
-    something drawn or BLANK_WAIT after polls that read its pane blank."""
+    something drawn or BLANK_WAIT after polls that read its pane blank; True where it did."""
     # Go on once the prompt holds empty for half a second rather than sleeping the full
     # INBOX_WARMUP while the harness sits waiting.  Measured on installed ak (2ddb06785),
     # 1 Dec 2026, on the two harnesses whose move types the line: the first read at its prompt
@@ -917,14 +917,15 @@ def _wait_prompt(session, harness, wait):
             if ready_for is None:
                 ready_for = 0.0
             elif ready_for >= SENT_POLL:
-                return
+                return True
         else:
             ready_for = None
         if min(left, blank_left) <= 0:
-            return
+            return False
         step = min(SENT_POLL, blank_left if blank else left)
         time.sleep(step)
         advance(step, after_blank=blank)
+    return False
 
 
 def prompted_at(name):
@@ -993,8 +994,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
             # the same way with ak."
             back = _stamp(mark.get("back"))
             wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
-            if wait > 0:
-                _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
+            ready = wait > 0 and _wait_prompt(
+                session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
             # A pass that comes after that wait's end looks once and waits for nothing: a screen
             # still loading keeps its mark for the next tick.  Measured 10 Dec 2026 with a real
             # 2.4.6 harness in a sealed box (2 runs): the line went in 12.4 and 12.3 s after the
@@ -1003,9 +1004,10 @@ def continue_turns(cfg, log, accounts=False, names=None):
             # read like one, and typed the old line into the one or erased the line the other
             # still needed.  The owner, 11 Dec 2026, asked whether to drop it or build a watcher
             # outside the tick: "Drop it".  The send reads the screen again before it types
-            # (`type_checked`) and would see what follows too, so such a pass starts it only
-            # where this look's pane reads an empty composer.  One that waited sends as ever: a
-            # prompt its wait read ready may read blank at this look.
+            # (`type_checked`) and would see what follows too, so it starts only where this
+            # look's pane reads an empty composer.  A prompt that wait saw hold empty may read
+            # blank here, a redraw: there one more read that finds the seat at its prompt
+            # (`at_prompt`) starts it too.
             pane = pane_text(session)
             harness, found = look_at(session, cfg=cfg, pane=pane)
             if accounts and found.get("state") in ("draft", "asking"):
@@ -1027,7 +1029,8 @@ def continue_turns(cfg, log, accounts=False, names=None):
                         quiet.append(quiet_prompt(session, held, cfg))
                     return quiet == [False] or taken(held)
                 sent = (type_into(session, line, log, stale, asked=True)
-                        if wait > 0 or harness and composer_draft(harness, pane) == "" else None)
+                        if harness and composer_draft(harness, pane) == ""
+                        or ready and not pane.strip() and at_prompt(session, cfg=cfg) else None)
                 if sent:
                     prompted[name] = session
                     log(f"told {name}: {line}")

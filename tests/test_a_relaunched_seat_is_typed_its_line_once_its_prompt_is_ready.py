@@ -15,6 +15,7 @@ from agentkit import config, orch, watch
 
 SEAT = "fix-api"
 CODEX_PROMPT = (REPO / "tests/fixtures/codex-prompt-pane.txt").read_text()
+WORKING = (REPO / "tests/fixtures/codex-working-pane.txt").read_text()
 LOADING = "Resuming thread...\n"
 
 
@@ -89,12 +90,27 @@ class RelaunchedPromptReady(Sandbox):
         self.assertEqual(self.sent(), [("-t", f"={SEAT}:", "-l", watch.ACCOUNT_LINE), ("-t", f"={SEAT}:", "Enter")])
         self.assertIsNone(watch.seat_read(SEAT).get("midturn"))
 
+    def test_turn_begun_behind_a_blank_look_is_typed_nothing_and_keeps_mark(self):
+        self.screens = [CODEX_PROMPT, CODEX_PROMPT, "", WORKING]
+        mark = self.mark_moved()
+        watch.continue_turns(self.cfg, lambda _line: None, accounts=True)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(watch.seat_read(SEAT).get("midturn"), mark)
+
     def test_no_composer_throughout_types_nothing_and_keeps_mark(self):
         self.screens = [LOADING]
         mark = self.mark_moved()
         watch.continue_turns(self.cfg, lambda _line: None, accounts=True)
         self.assertEqual(self.sent(), [])
         self.assertEqual(sum(self.clock.sleeps), watch.INBOX_WARMUP)
+        self.assertEqual(watch.seat_read(SEAT).get("midturn"), mark)
+
+    def test_prompt_drawn_after_a_loading_look_types_nothing_and_keeps_mark(self):
+        mark = self.mark_moved()
+        self.clock.now += watch.INBOX_WARMUP - watch.SENT_POLL     # the wait has one read left
+        self.screens = [LOADING, LOADING, CODEX_PROMPT]            # that read, the look, every later read
+        watch.continue_turns(self.cfg, lambda _line: None, accounts=True)
+        self.assertEqual(self.sent(), [])
         self.assertEqual(watch.seat_read(SEAT).get("midturn"), mark)
 
     def test_stalled_capture_is_bounded_by_remaining_warmup(self):
