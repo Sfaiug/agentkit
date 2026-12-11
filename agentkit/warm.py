@@ -631,6 +631,8 @@ def _menu(conn, latest, names, own, subs=None, read_at=None, latest_stamp=None, 
         head, fds, _, _ = socket.recv_fds(conn, 4, 4)   # the descriptors come with its first
         head += _exactly(conn, 4 - len(head))            # byte, its length in its first four
         fields = _exactly(conn, int.from_bytes(head, "big")).split(b"\0")
+        if len(fds) != 4 and nudge_w is not None:
+            os.close(nudge_w)       # only a popup's menu nudges the reader (`_prime_fresh`)
         if os.fsdecode(fields[0]) != str(config.REPO):
             raise OSError("not this checkout's")
         if not fds and fields[1] in (b"read", b"read_stamped"):
@@ -656,7 +658,6 @@ def _menu(conn, latest, names, own, subs=None, read_at=None, latest_stamp=None, 
                 conn.sendall(b"R")
                 conn.settimeout(None)   # its go or its end: one given up on as it said go is lost
                 if _exactly(conn, 1) == b"G":
-                    os.close(nudge_w)
                     _stop(conn, os.fsdecode(fields[2]), _environ(fields[4:]))
             os._exit(0)
         count = int(fields[1])
@@ -736,28 +737,34 @@ def _prime_fresh(latest, latest_stamp, nudge_w, code):
     where nothing it reads moved since (`live_sync.quick_stamp`); else the first read begun after
     this saw that, the reader nudged on `nudge_w` for one, where it lands within FRESH_WAIT."""
     import pickle
+    import selectors
     from . import live_sync
-    sub = None
     try:
         if latest_stamp is None or live_sync.quick_stamp() == latest_stamp:
             return pickle.loads(latest)
         deadline = time.monotonic() + FRESH_WAIT
         sub = subscribe(code, wait=FRESH_WAIT)    # before the nudge: the read it makes wakes it
         need_after = time.monotonic()             # a read begun later sees what moved
-        os.write(nudge_w, b"!")                   # refused only by a reader gone or stuck
+        try:
+            os.write(nudge_w, b"!")
+        except OSError:
+            pass                # a full pipe holds a nudge already
+    finally:
+        os.close(nudge_w)
+    try:
         while (left := deadline - time.monotonic()) > 0:
             got = latest_stamped(code, wait=left)
-            if got is not None and got[1] >= need_after:
+            if got is not None and need_after <= got[1] <= deadline:   # begun within the wait
                 return got[0]
             if sub is None or (left := deadline - time.monotonic()) <= 0:
                 break
-            sub.settimeout(left)
-            if not sub.recv(4096):                # every wake heard so far, at once
-                break                             # let go: no wake will come
-    except OSError:
-        pass                    # no read to wait for, or none landed in time (TimeoutError)
+            with selectors.DefaultSelector() as waits:   # no FD_SETSIZE cap, as select has
+                waits.register(sub, selectors.EVENT_READ)
+                if waits.select(left) and not sub.recv(4096):   # each wake waiting, unblocked
+                    break                                       # let go: no wake will come
+    except (OSError, ValueError):
+        pass                    # a wait cut short: the last read it is
     finally:
-        os.close(nudge_w)
         if sub is not None:
             sub.close()
     return pickle.loads(latest)

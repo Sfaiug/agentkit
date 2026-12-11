@@ -1,8 +1,6 @@
-"""A warm popup's first frame is fresh (`agentkit/warm.py`, `_prime_fresh`): the last read where
-nothing it reads moved since it began (`live_sync.quick_stamp`), else the first begun after its
-menu saw that, or the last where none lands within FRESH_WAIT.  A server here reads config.toml,
-each read past its first held until the test lets it land; its popup's menu writes its first
-frame to the terminal it was handed, a pipe."""
+"""A warm popup's first frame is fresh (`agentkit/warm.py`, `_prime_fresh`).  A server here reads
+config.toml, each read past its first held until the test lets it land; its popup's menu writes
+its first frame to the terminal it was handed, a pipe."""
 
 import os
 from pathlib import Path
@@ -42,9 +40,8 @@ class Fresh(Sandbox):
         self.assertIsNone(live_sync.quick_stamp(state_dir="x" * 5000))   # no name that long
 
     def serve(self, fresh_wait):
-        """A server here whose popups wait `fresh_wait` at most, once it holds its first read:
-        each read after says it began on `self.began` and lands as `self.gate` lets it; a popup's
-        menu says s on `self.heard` as it subscribes and q as it asks for a read."""
+        """A server here, its popups waiting `fresh_wait` at most, once it holds its first read; a
+        popup's menu says s on `self.heard` as it subscribes and q as it asks for a read."""
         state, base = warm.place(str(config.REPO))
         Path(state).mkdir(parents=True, exist_ok=True)
         self.sock = (state, base + ".sock")
@@ -98,8 +95,7 @@ class Fresh(Sandbox):
             os.close(terminal)
             self.assertEqual(warm._exactly(conn, 5)[:1], b"R")
             if edit:
-                with self.conf.open("a") as conf:
-                    conf.write("# newer\n")
+                self.conf.write_text("# old\n# newer\n")     # in place, its size moved
             conn.sendall(b"G")
             then()
             first = pickle.loads(primed.read())
