@@ -4417,7 +4417,7 @@ def restart_asked(cfg, name, model, ask, effort=None):
         MOVE_MEANS[kept], "Restart"))
 
 
-def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
+def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, stepped=False):
     """`orch.switch_orchestrator` run off the drawing thread so its card (`restart_asked`) and
     its waits (`waited`) all stay on the drawing thread: hides the two-thread handoff so one
     switch runs as before, and the card is answered False if anything ends it without an answer
@@ -4439,7 +4439,8 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
         started.append(True)
         try:
             return orch.switch_orchestrator(cfg, name, model, providers=providers,
-                                            asked=card and bridge, effort=effort)
+                                            asked=card and bridge, effort=effort,
+                                            stepped=stepped)
         finally:
             done.append(True)
             ready.set()
@@ -4481,7 +4482,8 @@ def seat_effort(cfg, name, selected, model, effort, ask, providers=None):
     confirm. As this restarts the session."  The move alone writes the record
     (orch.switch_orchestrator), and `selected` then holds it as it is.  What to say under the
     rows, or ""; None where Restart was not picked."""
-    note = switch_waited(cfg, name, model, providers=providers, ask=ask, effort=effort)
+    note = switch_waited(cfg, name, model, providers=providers, ask=ask, effort=effort,
+                         stepped=True)
     try:
         selected.update(config.load_session(cfg, name, required=False) or {})
     except (config.Error, OSError) as exc:
@@ -7324,9 +7326,8 @@ def apply_defaults(cfg, back, clock=None):
     over it, which names each ticked seat that restarts; one not running [defaults]'s orchestrator
     at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
     way a seat's orchestrator effort changes, so a move refused or failed leaves its record on
-    the one its harness runs, its other changes kept; each runs [defaults]'s orchestrator as its
-    main (`back_to` off), or keeps its own where its move there fails.  Listed: it has a row on
-    the main screen, gone from tmux too.  Each one's bar names what it took at once
+    the one its harness runs, its other changes kept.  Listed: it has a row on the main
+    screen, gone from tmux too.  Each one's bar names what it took at once
     (handback.redress_seat).  Before each is
     changed, `back()` having drawn `c` again, its header counts it and the rule fills by those
     done (terminal.counting), and once the count has gone through the last session, `clock`
@@ -7425,13 +7426,10 @@ def apply_defaults(cfg, back, clock=None):
         terminal.counting("applying", done, len(seats))
         try:
             config.change_efforts(name, given)
-            # reviewers [defaults] does not name follow the executors there and here alike; a
-            # seat on its orchestrator takes it as its main, as a move onto it does
-            # (orch.switch_orchestrator)
-            config.update_session(name, lambda record: {
-                "workers": defaults["workers"], "reviewers": defaults.get("reviewers"),
-                "continue_with": defaults.get("continue_with"),
-                **({"back_to": None} if record.get("orchestrator") == lead else {})})
+            # reviewers [defaults] does not name follow the executors there and here alike
+            config.update_session(name, workers=defaults["workers"],
+                                  reviewers=defaults.get("reviewers"),
+                                  continue_with=defaults.get("continue_with"))
         except (config.Error, OSError) as exc:
             note = str(exc)
         else:
