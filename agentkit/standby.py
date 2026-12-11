@@ -120,7 +120,8 @@ DEEP = 512
 # none crosses from ak's folder, and under ~/code what the home cannot read in one fails the pass.
 # Under `wt` and `work`, it also enters no box's scratch: rsync leaves it out of ak's folder, and
 # a live box makes folders of mode 000 inside it during a pass; under ~/code it still does.
-# It lists, and enters not, each folder more than DEEP below the top it walks from.
+# Nor does it enter or list a folder more than DEEP below the top it walks from: `_too_deep`
+# leaves each out.
 # By whatever python3 the home's ssh finds, which may be older than ak's: so it imports nothing of
 # ak's, comes on its input and is given the folders, LINKED's first.
 ASK = f"""import os, sys
@@ -147,10 +148,10 @@ while folders:
         found = []
     for entry in found:
         if entry.is_dir(follow_symlinks=False):
-            if entry.name == b".git" or (
+            if entry.name == b".git" or depth == {DEEP} or (
                     skip_box and entry.name.startswith({os.fsencode(box.SCRATCH)!r})):
                 continue
-            if depth < {DEEP} and os.access(entry.path, os.R_OK | os.X_OK):
+            if os.access(entry.path, os.R_OK | os.X_OK):
                 folders.append((entry.path, skip_box, depth + 1))
             else:
                 sys.stdout.buffer.write(entry.path + b"\\0")
@@ -251,6 +252,15 @@ def _left_out(unread, top, root):
     folder holding it goes, and the pass after the home reads it again copies it."""
     return [f"--filter=-p /{_literal(path.relative_to(root))}" for path in unread
             if path.is_relative_to(top)]
+
+
+def _too_deep(root):
+    """The rules of a transfer from `root` leaving out each folder more than DEEP below ~/code
+    and ak's wt and work, with all in it, a source given in one too: one rule for each of them,
+    matching by depth alone, as one naming each folder could pass a command's length, or the
+    length of a rule rsync keeps."""
+    return [f"--filter=-p /{_literal(top.relative_to(root))}/{'*/' * DEEP}*/***"
+            for top in (config.CODE, config.WT, config.WORK) if top.is_relative_to(root)]
 
 
 def _cron_word(word):
@@ -377,7 +387,7 @@ def _copy(alias, home, copied):
     # rsync's delete take a checkout or run the home removed, whatever it holds here.  A run is
     # named literally, as any file is: rsync replaces a link here at a run's folder, or deletes
     # it, and never goes past it.  Nor does what the home cannot read in ~/code and its checkouts,
-    # nor what lies past DEEP there, cross (`_left_out`).
+    # nor a folder past DEEP there, cross (`_left_out`, `_too_deep`).
     # rsync tries each rule on each file, on each machine, and the runs' names are thousands, more
     # than one command may be given: they come on its input, in a transfer of the runs' folder
     # alone, which takes all inside a run before a name is tried on it; the rest crosses after.
@@ -388,12 +398,12 @@ def _copy(alias, home, copied):
     pair = (db.name, f"{db.name}-wal")
     rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in kept),
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
-             *_left_out(unread, config.HOME, config.HOME)]
+             *_left_out(unread, config.HOME, config.HOME), *_too_deep(config.HOME)]
     names = b"".join(os.fsencode(f"/{at}/{_literal(run)}") + b"\0" for run in runs)
     base = ["rsync", "-aHz", "--no-D", "--delete", "--modify-window=-1", f"--timeout={TIMEOUT}",
             *(["--info=progress2"] if sys.stdout.isatty() else [])]
     for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args",
-                          *_left_out(unread, config.CODE, home),
+                          *_left_out(unread, config.CODE, home), *_too_deep(home),
                           *(f"--exclude=/{path.relative_to(home)}" for path in kept),
                           *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"], None),
                         ([*rules, f"--filter=-p /{at}/**/tmp*/", f"--filter=+ /{at}/*/**",
