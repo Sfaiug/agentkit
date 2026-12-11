@@ -104,11 +104,15 @@ class FirstIssuesTable(unittest.TestCase):
     def test_left_moves_the_mark_onto_the_row_it_now_reaches_and_off_marks_none(self):
         term = open_at(self, 7)
         term.wait(drawn(ended(TABLE, 4), (f"{HEADING} · last 30 days",)))
-        for arrows, table in ((["Left"], ended(TABLE, 3, 4)),
-                              (["Right"], ended(TABLE, 4)),
-                              (["Left"] * 7, TABLE)):
-            term.keys(*arrows)
+        for key, table in (("Left", ended(TABLE, 3, 4)), ("Right", ended(TABLE, 4))):
+            term.keys(key)
             term.wait(drawn(table, (f"{HEADING} · last 30 days",)))
+        # Each Left saves config.toml, and a save past motion.WAIT drops queued keys
+        # (menu._saving): wait for each step to land before sending the next.
+        for shown in (*(f"◂ {n} ▸" for n in range(6, 0, -1)), "off ▸"):
+            term.keys("Left")
+            term.wait(shown)
+        term.wait(drawn(TABLE, (f"{HEADING} · last 30 days",)))
 
     def test_with_no_task_the_heading_says_none_yet(self):
         shown = open_at(self, 6, rows=[]).wait(
