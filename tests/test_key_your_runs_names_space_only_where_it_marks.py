@@ -4,8 +4,9 @@ off the page (at 40 by 6 on every row the keys reach, at 40 by 7 on a folded row
 and Space there changes nothing; ↑ back onto the row, or sizing back so its mark is drawn,
 brings `␣ mark` back, and Space, a click on `␣ mark` and a click on the row's mark then mark as
 today.  A `␣ mark` left unnamed takes no body line from the orchestrator in use on 24 by 7, and
-the pointer putting the highlight out leaves the key line as the keys' row has it, so a click on
-`esc back` where the pointer rests goes back to `config`.
+the pointer putting the highlight out leaves the key line as the keys' row has it: a click on
+`␣ mark` under the pointer brings the highlight back, one on `esc back` goes back to `config`.
+config.toml is never written.
 
 Black-box: `AK_BIN` in a terminal in every colour over `tests/test_key_your_runs_screen.py`'s
 history, with a dead proxy, pointer moves and clicks typed as `tests/test_key_one_highlight.py`
@@ -44,6 +45,11 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
     def setUp(self):
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
+        self.config = self.home.path / ".agentkit/config.toml"
+        self.written = self.config.read_bytes()
+
+    def tearDown(self):
+        self.assertEqual(self.config.read_bytes(), self.written)
 
     def open_your_runs(self, size):
         """`Your runs` on `c`, drawn in every colour on `size` cells."""
@@ -82,15 +88,23 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         settled(term, AT_100[12:13], AT_100[12:20], KEYS)
         # Clicking `␣ mark` on the key line also marks while it is offered, and clicking the mark
         # restores it again.
-        term.type(click(KEYS.index("␣") + 1, back.index(KEYS) + 1))
+        keys_row = back.index(KEYS) + 1
+        term.type(click(KEYS.index("␣") + 1, keys_row))
         marked = settled(term, [echo_marked], marked_body, KEYS)
         term.type(click(1, marked.index(echo_marked) + 1))
         settled(term, AT_100[12:13], AT_100[12:20], KEYS)
-        # The pointer onto `esc back` puts the highlight out and leaves echo's key line as it was,
-        # so a click where it rests goes back: to `config`, its `Your runs` row under a title that
-        # is not Your runs'.
-        self.point_esc(term, back, AT_100[12:20], KEYS)
-        term.type(click(KEYS.index("esc back") + 1, back.index(KEYS) + 1))
+        # Hovering the key line keeps its targets in place: clicking `␣ mark` stays on Your runs
+        # (restoring the highlight) and clicking `esc back` returns to config, its `Your runs`
+        # row under a title that is not Your runs'.
+        mark_col = KEYS.index("␣") + 2
+        term.type(point(mark_col, keys_row))
+        settled(term, [KEYS], AT_100[12:20], KEYS)
+        term.type(click(mark_col, keys_row))
+        settled(term, AT_100[12:13], AT_100[12:20], KEYS)
+        esc_col = KEYS.index("esc back") + 2
+        term.type(point(esc_col, keys_row))
+        settled(term, [KEYS], AT_100[12:20], KEYS)
+        term.type(click(esc_col, keys_row))
         term.wait(lambda shown: "Your runs" in shown and "your runs" not in lines(shown)[0])
 
     def test_too_small_for_the_mark_drops_space_on_every_row(self):
