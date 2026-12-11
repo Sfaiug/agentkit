@@ -13,13 +13,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
-from test_key_limits_size_table import TABLE, drawn, open_used, over, with_usage
+from test_key_limits_size_table import TABLE, drawn, open_used, over, unbarred, with_usage
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class LimitsUsageShare(unittest.TestCase):
     def test_with_every_plan_priced_a_row_reads_amount_and_share(self):
-        open_used(self, 300).wait(drawn(over(with_usage(TABLE, "$3.69 · 8.0%", last=""))))
+        open_used(self, 300).wait(drawn(over(with_usage(unbarred(TABLE), "$3.69 · 8.0%",
+                                                        last=""))))
 
     def test_with_an_unpriced_plan_the_same_row_reads_its_share_alone(self):
         open_used(self, 300, currency="EUR").wait(drawn(over(with_usage(TABLE, "8.0%", last=""))))

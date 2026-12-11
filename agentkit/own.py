@@ -71,11 +71,11 @@ def likely(part, whole):
     return text
 
 
-def range_bar(row):
-    """`row`'s likely range (`interval`) as a `BAR`-cell bar from 0 to 100%: a dot at the rate,
-    the cells of the range bright (`text`), the rest dim (`border`), as a meter's bar is drawn
-    (menu.usage_lines)."""
-    rate, low, high = interval(row["live"], row["tasks"])
+def range_bar(some, total):
+    """The likely range of `some` among `total` (`interval`) as a `BAR`-cell bar from 0 to 100%:
+    a dot at the rate, the cells of the range bright (`text`), the rest dim (`border`), as a
+    meter's bar is drawn (menu.usage_lines)."""
+    rate, low, high = interval(some, total)
     lo, at, hi = (round(part * (BAR - 1)) for part in (low, rate, high))
     full, dot, empty = "━•─" if terminal.utf8() else "=o-"
     return (terminal.styled(empty * lo, "border")
@@ -320,21 +320,23 @@ def sizes(heading, heads, rows):
             for column in zip((heading, *heads), *((name, *texts) for name, texts in rows))]
 
 
+def aligned(texts, widths):
+    """`texts` each flush right in its column of `widths` cells, two cells apart: ANSI styles
+    inside a cell such as `range_bar` kept, as `widths` already fits every cell."""
+    return "  ".join(" " * max(0, column - terminal.cells(text)) + text
+                     for text, column in zip(texts, widths)).rstrip()
+
+
 def table(heading, heads, rows, room, widths, folded):
     """A table headed `heading` of `rows`, (name, its texts under `heads`) each, on `room` cells
     at `widths`: its head, then each row's lines, folded where `folded`, as `lines` folds one."""
     word, (name, *sized) = terminal.styled(heading, "bold"), widths
-
-    def columns(texts):
-        # keep ANSI styles inside cells such as `range_bar`; `widths` already fits every cell
-        return "  ".join(" " * max(0, column - terminal.cells(text)) + text
-                         for text, column in zip(texts, sized)).rstrip()
     if folded:
         return [word, *([*hung(label, room), *told(zip(heads, texts), room)]
                         for label, texts in rows)]
     return [word + " " * (name + 2 - terminal.cells(heading))
-            + terminal.styled(columns(heads), "muted"),
-            *([f"{terminal.pad(label, name)}  {columns(texts)}".rstrip()]
+            + terminal.styled(aligned(heads, sized), "muted"),
+            *([f"{terminal.pad(label, name)}  {aligned(texts, sized)}".rstrip()]
               for label, texts in rows)]
 
 
@@ -391,7 +393,8 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
             heads = (*heads[:cut], "", *heads[cut:])
             sized = (*sized[:1 + cut], BAR, *sized[1 + cut:])
             rows = [(label, (*texts[:cut],
-                             range_bar(row) if row["tasks"] >= FEW else "",
+                             range_bar(row["live"], row["tasks"]) if row["tasks"] >= FEW
+                             else "",
                              *texts[cut:]))
                     for (label, texts), row in zip(rows, own[role])]
         head, *drawn = table(WORDS[role], heads, rows, room, sized, folded)

@@ -1,7 +1,8 @@
 """Under `review_rounds` on `config · limits`, what your tasks took by the review rounds they went
 through (`ak models --json`'s `runs.rounds`, tests/test_key_models_json_counts_tasks_by_rounds.py):
 a row per number of rounds, fewest first, its cells written as the table under
-`rescope_findings` writes its own (tests/test_key_limits_first_issues_table.py), its `usage`
+`rescope_findings` writes its own (tests/test_key_limits_first_issues_table.py), `went live` with
+its likely range and, where it fits, its bar (tests/test_key_limits_went_live_range.py), its `usage`
 money beside its share of one login's week on its plan (the share alone where a plan has no
 price, `-` with no points) -- ending `over`
 above the rounds held, off marking none, following ← and →: its tasks went on through a
@@ -34,12 +35,13 @@ HEADING = ("What your tasks took, by the review rounds they went through · last
 # (rounds, tasks, tasks live): each task spends RUN's 1 h build, 0.5 h review, 0.25 h checks and
 # 1 h waiting, a review in each of its rounds
 ROWS = [(1, 20, 16), (2, 20, 10), (3, 20, 0), (4, 20, 5), (5, 5, 0)]
-# 1's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
-TABLE = ["rounds  tasks  went live  building  reviewing  own tests  waiting         usage",
-         "1          20        80%     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
-         "2          20        50%     2.0 h      1.0 h      0.5 h    2.0 h             -",
-         "3          20         0%                                                      -",
-         "4          20        25%     4.0 h      2.0 h      1.0 h    4.0 h             -",
+# 1's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%; at
+# 100 cells the bars fit, `over` reaching the last cell
+TABLE = ["rounds  tasks  went live               building  reviewing  own tests  waiting         usage",
+         "1          20  80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
+         "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
+         "3          20    0% 0–16  •━━────────                                                      -",
+         "4          20  25% 11–47  ─━•━━━─────     4.0 h      2.0 h      1.0 h    4.0 h             -",
          "5           5"]
 
 
@@ -85,17 +87,17 @@ class RoundsTable(unittest.TestCase):
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, 3, size=(40, 50))
         shown = term.wait(drawn(["1  20 tasks",
-                                 "  went live 80%  building 1.2 h",
+                                 "  went live 80% 58–92  building 1.2 h",
                                  "  reviewing 0.6 h  own tests 0.3 h",
                                  "  waiting 1.2 h  usage $0.35 · 0.8%",
                                  "2  20 tasks",
-                                 "  went live 50%  building 2.0 h",
+                                 "  went live 50% 30–70  building 2.0 h",
                                  "  reviewing 1.0 h  own tests 0.5 h",
                                  "  waiting 2.0 h  usage -",
                                  "3  20 tasks",
-                                 "  went live 0%  usage -",
+                                 "  went live 0% 0–16  usage -",
                                  "4  20 tasks  over",
-                                 "  went live 25%  building 4.0 h",
+                                 "  went live 25% 11–47  building 4.0 h",
                                  "  reviewing 2.0 h  own tests 1.0 h",
                                  "  waiting 4.0 h  usage -",
                                  "5  5 tasks  over"],

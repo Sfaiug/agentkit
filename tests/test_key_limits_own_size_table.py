@@ -31,10 +31,10 @@ HEADING = ("What your own changes of each size took, for every 100 lines that we
 ROWS = [(25, 20, 16), (50, 20, 10), (75, 20, 0)]
 # 1–25's over 400 lines live: 20 h fixing, 10 h review, 5 h checks (1.25 h, round half to even),
 # 20 h waiting, and pr-25-0's 12 points of ChatGPT Pro ($200): $1.38 and 12 / 4 = 3.0%
-TABLE = ["lines  changes  went live  fixing  reviewing  own tests  waiting         usage",
-         "1–25        20        80%   5.0 h      2.5 h      1.2 h    5.0 h  $1.38 · 3.0%",
-         "26–50       20        50%   4.0 h      2.0 h      1.0 h    4.0 h             -",
-         "51–75       20         0%                                                    -  over"]
+TABLE = ["lines  changes  went live               fixing  reviewing  own tests  waiting         usage",
+         "1–25        20  80% 58–92  ──────━━•━─   5.0 h      2.5 h      1.2 h    5.0 h  $1.38 · 3.0%",
+         "26–50       20  50% 30–70  ───━━•━━───   4.0 h      2.0 h      1.0 h    4.0 h             -",
+         "51–75       20    0% 0–16  •━━────────                                                    -  over"]
 
 
 def open_at(case, rows=ROWS, paid="pr-25-0", size=(100, 40)):
@@ -57,22 +57,22 @@ class OwnSizeTable(unittest.TestCase):
     def test_a_row_of_under_20_changes_shows_its_changes_alone(self):
         # 26–50 has 19 changes, all live and paid, yet shows its changes alone
         open_at(self, rows=[(25, 20, 16), (50, 19, 19)], paid="pr-50-0").wait(drawn(
-            ["lines  changes  went live  fixing  reviewing  own tests  waiting  usage",
-             "1–25        20        80%   5.0 h      2.5 h      1.2 h    5.0 h      -",
+            ["lines  changes  went live               fixing  reviewing  own tests  waiting  usage",
+             "1–25        20  80% 58–92  ──────━━•━─   5.0 h      2.5 h      1.2 h    5.0 h      -",
              "26–50       19"], HEADING))
 
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, size=(40, 50))
         shown = term.wait(drawn(["1–25  20 changes",
-                                 "  went live 80%  fixing 5.0 h",
+                                 "  went live 80% 58–92  fixing 5.0 h",
                                  "  reviewing 2.5 h  own tests 1.2 h",
                                  "  waiting 5.0 h  usage $1.38 · 3.0%",
                                  "26–50  20 changes",
-                                 "  went live 50%  fixing 4.0 h",
+                                 "  went live 50% 30–70  fixing 4.0 h",
                                  "  reviewing 2.0 h  own tests 1.0 h",
                                  "  waiting 4.0 h  usage -",
                                  "51–75  20 changes  over",
-                                 "  went live 0%  usage -"],
+                                 "  went live 0% 0–16  usage -"],
                                 ["What your own changes of each size",
                                  "took, for every 100 lines that went",
                                  "live · last 30 days"]))

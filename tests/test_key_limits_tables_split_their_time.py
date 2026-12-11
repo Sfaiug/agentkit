@@ -23,9 +23,12 @@ class LimitsTablesSplitTheirTime(unittest.TestCase):
                     reviews.append((name, 2, "medium"))
         home = paid_home(self, {}, runs, reviews, "fix-api-1-0")
         # Both groups spent 75 hours across ten tasks live.
-        columns = "  tasks  went live  building  reviewing  own tests  waiting         usage"
-        waited = "          20        50%     2.0 h      1.0 h      0.5 h    4.0 h  $0.55 · 1.2%"
-        reviewed = "          20        50%     1.0 h      4.0 h      0.5 h    2.0 h             -"
+        columns = ("  tasks  went live               building  reviewing  own tests  waiting"
+                   "         usage")
+        waited = ("          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    4.0 h"
+                  "  $0.55 · 1.2%")
+        reviewed = ("          20  50% 30–70  ───━━•━━───     1.0 h      4.0 h      0.5 h    2.0 h"
+                    "             -")
         for row, heading, table in [
                 ("Review rounds", ROUNDS, ["rounds" + columns, "1" + waited, "2" + reviewed]),
                 ("Findings that end a run for rescoping", (f"{ISSUES} · last 30 days",),
