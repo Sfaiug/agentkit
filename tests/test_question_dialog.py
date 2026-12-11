@@ -73,7 +73,8 @@ class QuestionDialog(Sandbox):
         closing = rows[-2]
         rule = "─" * 40
         for pane in ["\n".join(rows[:-2] + [typed, closing]) + "\n"
-                     for typed in ("  Enter to select · ↑/↓ to navigate · Esc to cancel", "  ---")
+                     for typed in ("  Enter to select · ↑/↓ to navigate · Esc to cancel", "  ---",
+                                   "  ↑/↓ to navigate · enter to select · esc to cancel")
                      ] + [DRAFT.rstrip("\n") + "\n" + rule + "\n",
                           DRAFT.rstrip("\n") + "\n" + rule + f" {SEAT} ─\n",
                           # a draft in a box with corners, its continuation inside the box's edge

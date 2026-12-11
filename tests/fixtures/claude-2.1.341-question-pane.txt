@@ -1,0 +1,16 @@
+❯ Ask me which colour I prefer, red or blue, then say it back.
+
+● I'll ask.
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Colour
+
+  Which colour do you prefer, red or blue?
+  ❯ 1. Red
+       A warm, energetic colour that reads as bold, passionate and attention-grabbing.
+    2. Blue
+       A cool, calm colour that reads as steady, trustworthy and open.
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── acme-probe ─

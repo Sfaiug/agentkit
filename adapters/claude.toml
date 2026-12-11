@@ -289,20 +289,23 @@ newest = '(?i)enter to confirm'
 # question navigates with ↑/↓, two or more with Tab/Arrow keys; hints follow before the
 # cancel: a focused "Type something" or an open note adds `ctrl+g to edit in <editor>`,
 # options with previews add `n to add notes` (2.1.289).  So the line's start decides: a
-# hint the next release adds must not hide the question.
+# hint the next release adds must not hide the question.  2.1.341 words it lower case, the
+# navigation first, `←/→ to switch` for two or more questions, `enter to submit` at its
+# `Type something else`.
 [[rule]]
 id = "asking.question"
 state = "asking"
 lines = 1
-newest = '^Enter to select · (?:↑/↓|Tab/Arrow keys) to navigate\b'
+newest = '^(?:Enter to select · (?:↑/↓|Tab/Arrow keys) to navigate|↑/↓ to navigate · (?:←/→ to switch · )?enter to (?:select|submit))\b'
 
 # A tool's permission prompt (2.1.292, manual mode): `Do you want to proceed?` or `Do you want
-# to create hello.txt?`, its options, and this hint as its newest line.
+# to create hello.txt?`, its options, and this hint as its newest line; 2.1.341's is
+# `tab to amend · esc to cancel`.
 [[rule]]
 id = "asking.permission"
 state = "asking"
 lines = 1
-newest = '^Esc to cancel · Tab to amend\b'
+newest = '^(?:Esc to cancel · Tab to amend|tab to amend · esc to cancel)\b'
 
 # ExitPlanMode's approval: its question and its last option, over its editor hint.
 [[rule]]
