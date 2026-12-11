@@ -138,6 +138,19 @@ class PostRespawnCommandError(Sandbox):
                 self.assertTrue(self.thawed)
                 self.assertFalse(launch.exists())
 
+    def test_respawn_started_uses_filesystem_encoding_for_command_comparison(self):
+        launch = self.root / "launch-acme.1234abcd"
+        launch.write_text("exec true\n")
+        command = "sh '/tmp/state-\u00e9/launch-acme.1234abcd'"
+
+        def tmux(*args, **_kw):
+            tag = args[-1].split(" ", 1)[0]
+            return 0, f'{tag} 42 "sh \'/tmp/state-\\351/launch-acme.1234abcd\'"'
+
+        with patch.object(orch, "tmux_out", side_effect=tmux), \
+                patch.object(os, "fsencode", side_effect=lambda s: s.encode("iso8859-1")):
+            self.assertTrue(orch._respawn_started("%7", command, launch, True, ""))
+
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class RealTmuxPostRespawnError(unittest.TestCase):

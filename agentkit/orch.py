@@ -3082,7 +3082,7 @@ def _respawn_started(target, command, launch, had_launch, server):
     _, out = tmux_out("display-message", "-p", "-t", target,
                       f"{tag} #{{pane_pid}} #{{pane_start_command}}",
                       socket=server, timeout=5, utf8=True)
-    expected = command.encode("utf-8", "surrogateescape")
+    expected = os.fsencode(command)
     for line in out.split("\n"):
         if line.startswith(f"{tag} "):
             parts = line.split(" ", 2)
