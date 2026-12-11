@@ -744,7 +744,7 @@ def _prime_fresh(latest, latest_stamp, nudge_w, code):
         deadline = time.monotonic() + FRESH_WAIT
         sub = subscribe(code, wait=FRESH_WAIT)    # before the nudge: the read it makes wakes it
         need_after = time.monotonic()             # a read begun later sees what moved
-        os.write(nudge_w, b"!")                   # refused: the reader is gone or stuck
+        os.write(nudge_w, b"!")                   # refused only by a reader gone or stuck
         while (left := deadline - time.monotonic()) > 0:
             got = latest_stamped(code, wait=left)
             if got is not None and got[1] >= need_after:
