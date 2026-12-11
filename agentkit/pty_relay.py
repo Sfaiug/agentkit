@@ -3,13 +3,19 @@ import errno
 import os
 import re
 import select
+import signal
+import subprocess
+import sys
 import termios
 import time
+import tty
+from pathlib import Path
 
 # A ceiling on queued bytes per direction, not a throughput limit. A slow reader
 # backs up its writer; readiness lets a faster one use the next chunk immediately.
 BUFFER_LIMIT = 64 * 1024
 ESC_WAIT = 0.05
+_LEAD = Path(__file__).resolve().parents[1] / 'tools/pty_lead.py'
 
 _CANCEL_SEQS = (b'\x1b\x1b', b'\x1b[27u', b'\x1b[27;1u', b'\x1b[27;1;27~')
 _PASTE_START, _PASTE_END = b'\x1b[200~', b'\x1b[201~'
@@ -134,7 +140,7 @@ class Relay:
     def reads(fd, wait=0):
         """Each read of what `fd` has ready, after up to `wait` seconds for the first; an empty
         one ends them when `fd` ended (EOF or EIO)."""
-        while select.select([fd], [], [], wait)[0]:
+        while _select_rw([fd], [], wait)[0]:
             wait = 0
             try:
                 data = os.read(fd, BUFFER_LIMIT)
@@ -237,7 +243,7 @@ class Relay:
         if self.esc and self.esc.deadline is not None:
             wait = min(wait, max(0.0, self.esc.deadline - time.monotonic()))
         try:
-            ready, _, _ = select.select(reads, writes, [], wait)
+            ready, _ = _select_rw(reads, writes, wait)
         except InterruptedError:
             return self._tick() or moved
         if self.wake_fd in ready:
@@ -340,7 +346,148 @@ class Relay:
                 if self.cancelled:
                     reads = [self.master] if self.master_open and len(self.to_owner) < BUFFER_LIMIT else []
                     try:
-                        select.select(reads, [self.stdout], [], 0.1)
+                        _select_rw(reads, [self.stdout], 0.1)
                     except InterruptedError:
                         pass
                 self.poll(0.1, input=False)
+
+
+def _select_rw(reads, writes, wait):    # select's readable `reads` and writable `writes`, by poll past its 1024-fd ceiling
+    if all(fd < 1024 for fd in (*reads, *writes)): return select.select(reads, writes, [], wait)[:2]
+    ms = None if wait is None else (0 if wait <= 0 else max(1, int(wait * 1000)))
+    ready = _poll({fd: select.POLLIN * (fd in reads) | select.POLLOUT * (fd in writes) for fd in (*reads, *writes)}.items(), ms)
+    return [fd for fd in reads if ready.get(fd, 0) & ~select.POLLOUT], [fd for fd in writes if ready.get(fd, 0) & ~select.POLLIN]
+
+def _poll(pairs, ms=None):
+    poller = select.poll(); [poller.register(fd, events) for fd, events in pairs]; return dict(poller.poll(ms))
+def _safe(call, *args):
+    try: return call(*args)
+    except (OSError, termios.error): return None
+
+def _encode_env(env):    # tools/pty_lead.py's encode_env, refusing a bad entry before any pipe or terminal is taken
+    pairs = [(os.fsencode(key), os.fsencode(value)) for key, value in env.items()]
+    if any(b'\0' in key + value or not key or b'=' in key for key, value in pairs): raise ValueError('invalid environment entry')
+    return b''.join(key + b'=' + value + b'\0' for key, value in pairs)
+def _group_gone(child, pgid, probe=0):    # asked by sending `probe`
+    child.poll()    # a zombie answers for its group
+    try: os.killpg(pgid, probe)
+    except OSError as exc: return isinstance(exc, ProcessLookupError)
+    return False
+
+def _stop_pgrp(child, pgid, first, pump=None, interrupt=lambda: 0, extra_pgrps=lambda: (), known=None):
+    """Stop group `pgid` and each group `extra_pgrps` names that `known` (the caller's, if given) has not: `first`, SIGTERM,
+    SIGKILL, each once to each group with a grace to go, or at once a signal `interrupt` brings; `pump` runs as it waits."""
+    known, alive, kill, sent = set() if known is None else known, {pgid}, signal.SIGKILL, set()
+    queue = [first] + [sig for sig in (signal.SIGTERM, kill) if first not in (sig, kill)]; known |= alive
+    while queue:
+        if (sig := queue.pop(0)) in sent: continue
+        sent.add(sig); alive |= set(extra_pgrps()) - known; known |= alive; [_safe(os.killpg, group, sig) for group in alive]
+        grace = 0.5 if sig == kill else 1.0; deadline, refreshed = time.monotonic() + grace, 0
+        while True:    # asked with SIGKILL at SIGKILL, so what joins a group as it dies goes too
+            alive = {group for group in alive if not _group_gone(child, group, kill if sig == kill else 0)}
+            if extra := set(extra_pgrps()) - known:
+                known |= extra; alive |= extra; [_safe(os.killpg, group, sig) for group in extra]
+                if refreshed < 3: deadline, refreshed = time.monotonic() + grace, refreshed + 1
+            if not alive: return True
+            if sig != kill and (incoming := interrupt()) and incoming not in sent: queue.insert(0, incoming); break
+            if time.monotonic() >= deadline: break
+            pump() if pump is not None else time.sleep(0.01)
+    return False
+
+def run_cancellable(argv, env=None, *, esc_wait=ESC_WAIT):
+    """(exit code, whether a bare Esc stopped it) of `argv` on a terminal led by tools/pty_lead.py, bytes relayed both ways.
+    Normal exit leaves spawned browsers alive; Esc, hangup or a signal stops its foreground groups, the signal re-raised."""
+    env_buf = memoryview(_encode_env(os.environb if env is None else env))
+    wake_r = wake_w = info_r = info_w = env_r = env_w = master = slave = child = relay = saved_tty = out_blocking = pgid = None
+    info_err = relay_err = None; terminated = resized = hung_up = info_eof = False
+    old_sigs, seen_fgs, info, stdin_is_tty, IN, OUT = {}, set(), bytearray(), os.isatty(0), select.POLLIN, select.POLLOUT
+    hup_mask, tty_in = select.POLLHUP | select.POLLERR | select.POLLNVAL, [(0, 0)] * stdin_is_tty
+    def on_sig(signum, _frame):    # SIGINT's does nothing: ^C is the program's, and a handler, unlike SIG_IGN, is not inherited
+        nonlocal terminated, resized
+        resized, terminated = resized or signum == signal.SIGWINCH, signum if signum in (signal.SIGTERM, signal.SIGHUP) else terminated
+        _safe(os.write, wake_w, b'!')
+    def read_info():    # (the program's pid, its exit code, the group it left in the foreground) as read so far
+        nonlocal info_eof, info_err
+        while not info_eof:
+            try: chunk = os.read(info_r, 4096)
+            except BlockingIOError: break
+            except InterruptedError: continue
+            except OSError as exc: info_err, chunk = exc, b''
+            info_eof = not chunk; info.extend(chunk)
+        lines = info.split(b'\n')[:-1]; code, fg = map(int, lines[1].split()) if len(lines) > 1 else (None, 0)
+        return int(lines[0]) if lines else None, code, fg
+    def extra_pgrps(): return {group for group in (read_info()[0], _safe(os.tcgetpgrp, master), *seen_fgs) if group}
+    def stop(first, pump=None):
+        nonlocal pgid; target, pgid, seen = pgid, None, set()
+        _stop_pgrp(child, target, first, pump, lambda: terminated, extra_pgrps, known=seen)
+        if not info_eof: _poll([(info_r, IN)], 200)
+        adapter, _, fg = read_info()    # what the helper saw in the foreground as the program ended
+        if fg not in (0, child.pid, adapter) and fg not in seen and not _group_gone(child, fg):
+            _stop_pgrp(child, fg, terminated or first, None, lambda: terminated, extra_pgrps, known=seen)
+    def resize(): next((_safe(termios.tcsetwinsize, master, s) for fd in (0, 1, 2) if os.isatty(fd) and (s := _safe(termios.tcgetwinsize, fd))), None)
+    def step(wait, input=True):    # a cancelled or draining relay reads no input: it waits here on all that could end it
+        nonlocal hung_up, relay_err
+        if relay_err: return time.sleep(wait)
+        seen_fgs.add(_safe(os.tcgetpgrp, master))
+        if (relay.cancelled or not input) and wait > 0:
+            ready = _poll([(wake_r, IN), *[(master, IN)] * (relay.master_open and len(relay.to_owner) < BUFFER_LIMIT),
+                           *[(1, OUT)] * bool(relay.to_owner), *tty_in, *[(info_r, IN)] * (not info_eof)], wait * 1000)
+            hung_up, wait = hung_up or bool(ready.get(0, 0) & hup_mask), 0
+            if ready.get(info_r): read_info()
+        try: moved = relay.poll(wait, input=input); hung_up |= input and stdin_is_tty and not relay.input_open; return moved
+        except OSError as exc: hung_up, relay_err = (True, None) if exc.errno == errno.EIO else (hung_up, exc)
+    try:
+        wake_r, wake_w = os.pipe(); info_r, info_w = os.pipe(); env_r, env_w = os.pipe()    # each named once it is open
+        for fd in (wake_r, wake_w, info_r, env_w): os.set_blocking(fd, False)
+        old_sigs = {sig: signal.signal(sig, on_sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH)}
+        out_blocking = os.get_blocking(1); os.set_blocking(1, False)    # a signal ends a flush a stopped terminal holds
+        try:
+            while not (terminated or hung_up):
+                try: sys.stdout.flush(); break
+                except BlockingIOError: hung_up = bool(_poll([(wake_r, IN), (1, OUT), *tty_in]).get(0, 0) & hup_mask); _safe(os.read, wake_r, 64)
+            if stdin_is_tty and _poll([(0, 0)], 0).get(0, 0) & hup_mask or terminated or hung_up: return 1, False
+            master, slave = os.openpty()
+            if stdin_is_tty:    # TCSAFLUSH would drop what was typed ahead
+                saved_tty = termios.tcgetattr(0); termios.tcsetattr(slave, termios.TCSANOW, saved_tty); tty.setraw(0, termios.TCSANOW)
+        except (OSError, termios.error) as exc:
+            if getattr(exc, 'errno', exc.args[0] if exc.args else None) == errno.EIO: return 1, False
+            raise
+        resize()
+        if terminated or hung_up: return 1, False
+        child = subprocess.Popen([sys.executable, '-I', '-S', str(_LEAD), str(info_w), str(env_r), *argv], stdin=slave,
+                                 stdout=slave, stderr=slave, start_new_session=True, pass_fds=(info_w, env_r))
+        # each name is cleared before its own close, so an interrupt never leaks a sibling or double-closes a reused fd
+        pgid, fd, info_w = child.pid, info_w, None; _safe(os.close, fd)
+        fd, env_r = env_r, None; _safe(os.close, fd)
+        fd, slave = slave, None; _safe(os.close, fd)
+        while env_w is not None:    # the helper starts the program once env_w closes: what stops it comes first
+            ready = _poll([(info_r, IN), (wake_r, IN), (env_w, OUT), *tty_in])
+            if ready.get(info_r): read_info()
+            if info_err or info_eof or terminated or hung_up or ready.get(0, 0) & hup_mask: break
+            _safe(os.read, wake_r, 64); env_buf = env_buf[_safe(os.write, env_w, env_buf) or 0:]
+            if not env_buf:
+                hung_up |= stdin_is_tty and bool(_poll([(0, 0)], 0).get(0, 0) & hup_mask)
+                if terminated or hung_up: break
+                fd, env_w = env_w, None; _safe(os.close, fd)
+        if info_err: raise info_err
+        if env_w is not None: return 1, False    # `finally` kills the helper before env_w closes: no program starts
+        relay = Relay(master, 0, 1, lambda _data: None, esc_wait=esc_wait, drop_overflow=stdin_is_tty, keep_input=True, wake_fd=wake_r)
+        while child.poll() is None and not (relay.cancelled or terminated or hung_up or relay_err):
+            step(0.1)
+            if resized: resized = False; resize()
+        if relay.cancelled or terminated or hung_up: stop(terminated or (signal.SIGHUP if hung_up else signal.SIGINT), lambda: step(0.01))
+        relay._cancel()    # the program's unread input is not for what outlives it
+        while not (info_err or relay_err or terminated or hung_up) and (relay.to_owner or step(0, False)):
+            if relay.to_owner: step(0.1, False)
+        adapter, code, _ = read_info()    # a helper that told the pid but no status did not see the program end
+        if relay_err or info_err: raise relay_err or info_err    # `finally` stops what is left, as after a signal
+        if not (terminated or hung_up): pgid = None
+        return (code if code is not None else 1 if adapter or child.returncode is None else child.returncode), relay.cancelled
+    finally:
+        if pgid is not None: stop(signal.SIGKILL if env_w is not None else terminated or (signal.SIGTERM if info_err else signal.SIGHUP))
+        if relay is not None: relay.close()
+        if out_blocking is not None: _safe(os.set_blocking, 1, out_blocking)
+        if saved_tty is not None: _safe(termios.tcsetattr, 0, termios.TCSADRAIN, saved_tty)
+        for sig, old in old_sigs.items(): signal.signal(sig, old)
+        [_safe(os.close, fd) for fd in (wake_r, wake_w, info_r, info_w, env_r, env_w, master, slave) if fd is not None]
+        if terminated: os.kill(os.getpid(), terminated)
