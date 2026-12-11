@@ -1,9 +1,9 @@
 """The warm server's reader (`agentkit/warm.py`): the seats read as the main screen reads them
 (`menu.rows`), each seat's row kept between reads, again within POLL of news -- a file moved
 (`live_sync.ChangeTracker`, every file's stamp each FULL_EVERY) or a feature switch landed -- and
-at least each LIST_EVERY, no sooner than its CPU share allows but for a popup's nudge; each read
-framed onto the server's pipe.  Nothing forks: the reader runs here on a fake clock and fake CPU
-times until its server or its pipe is gone."""
+at least each LIST_EVERY, no sooner than its share unless nudged; each read framed onto the server's
+pipe.  Nothing forks: the reader runs here on a fake clock and fake CPU times until its server or
+its pipe is gone."""
 
 import os
 import pickle

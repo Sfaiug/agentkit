@@ -751,17 +751,20 @@ def _prime_fresh(latest, latest_stamp, nudge_w, code):
             pass                # a full pipe holds a nudge already
     finally:
         os.close(nudge_w)
-    try:
+    try:        # the clock read after each step that can block: none runs past the deadline
         while (left := deadline - time.monotonic()) > 0:
             got = latest_stamped(code, wait=left)
-            if got is not None and need_after <= got[1] <= deadline:   # begun within the wait
+            if time.monotonic() > deadline:
+                break                   # landed too late to draw
+            if got is not None and got[1] >= need_after:
                 return got[0]
-            if sub is None or (left := deadline - time.monotonic()) <= 0:
+            if sub is None:
                 break
             with selectors.DefaultSelector() as waits:   # no FD_SETSIZE cap, as select has
                 waits.register(sub, selectors.EVENT_READ)
-                if waits.select(left) and not sub.recv(4096):   # each wake waiting, unblocked
-                    break                                       # let go: no wake will come
+                woken = waits.select(deadline - time.monotonic())   # none left: a look alone
+            if woken and time.monotonic() < deadline and not sub.recv(4096):
+                break                   # let go: no wake will come
     except (OSError, ValueError):
         pass                    # a wait cut short: the last read it is
     finally:
