@@ -724,12 +724,13 @@ class Phone(Sandbox):
         screen = self.picked(phone, "6 Astra", "●■■")
         phone.keys("Right", "Right")         # past its orch effort to the executor column, then
                                              # every worker added
-        # each by its full name, as much of it as a phone's screen holds
-        for title, steps in (("Fable", ("Up", "Up")), ("Spark", ("Down",) * 3),
-                             ("Grok", ("Down",)), ("4 Hyd", ("Down",)),
-                             ("MiMo", ("Down",))):
+        # each by its full name, as much of it as a phone's screen holds; Grok's and Gemini's
+        # harnesses never review, so their reviews cell is a dim — and no mark
+        for title, steps, want in (("Fable", ("Up", "Up"), "○■□"),
+                                   ("Spark", ("Down",) * 3, "○■□"), ("Grok", ("Down",), "○■"),
+                                   ("4 Hyd", ("Down",), "○■"), ("MiMo", ("Down",), "○■□")):
             phone.keys(*steps, "Space")
-            screen = self.picked(phone, title, "○■□")   # executing, not reviewing
+            screen = self.picked(phone, title, want)   # executing, not reviewing
         self.fits(screen, width, height)
         phone.keys("Escape")                 # the picks back on the row, where Enter starts
         phone.until("tab models", prompt="esc back")
