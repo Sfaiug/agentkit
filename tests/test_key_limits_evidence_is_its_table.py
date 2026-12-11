@@ -40,9 +40,9 @@ LIMITS = {
         "The review rounds a change has before it goes back to its orchestrator to split or "
         "re-scope.", "What your tasks took, by the review rounds they went through",
         "Off: no reviewer, so a change lands when its checks pass.",
-        ["rounds  tasks  went live  time  usage",
+        ["rounds  tasks  went live  building  reviewing  own tests  waiting  usage",
          "1           2",
-         "4           1                          over"]),
+         "4           1                                                             over"]),
     "executor_lines": (
         "Max lines per executor task", 300, "The most added lines a first review reads.",
         "What your tasks of each size took, for every 100 lines that went live",
@@ -62,10 +62,10 @@ LIMITS = {
         "The blocking findings a task's review leaves that end its run for rescoping.",
         "What your tasks took, by the issues their first review found",
         "Off: findings never end a run.",
-        ["issues  tasks  went live  time  usage",
+        ["issues  tasks  went live  building  reviewing  own tests  waiting  usage",
          "0           1",
          "2           1",
-         "7           1                          ends the run"])}
+         "7           1                                                             ends the run"])}
 ROWS = ("Review rounds", "Max lines per executor task", "Max lines per orchestrator task",
         "Extra rounds with one or two findings left", "Findings that end a run for rescoping")
 

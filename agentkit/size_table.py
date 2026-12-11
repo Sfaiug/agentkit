@@ -15,24 +15,21 @@ from fractions import Fraction
 from . import ledger, own, terminal
 
 FEW = 20        # a row of fewer tasks or changes shows its count alone: a few say nothing yet
-# each table's columns of hours, and the parts of `ledger.HOURS` each sums
-BY_SIZE = {"building": ("build",), "reviewing": ("review",), "own tests": ("checks",),
-           "waiting": ("waiting",)}
-# a seat builds its own change in its own turns, so a run's builder only fixes what a review found
-OWN_BY_SIZE = {"fixing" if col == "building" else col: parts for col, parts in BY_SIZE.items()}
-IN_ALL = {"time": tuple(ledger.HOURS)}
+HOUR_COLUMNS = {"build": "building", "review": "reviewing", "checks": "own tests",
+                "waiting": "waiting"}
 
 
 def lines(sizes, limit, width, paid):
     """`sizes`, tasks, at `executor_lines` `limit` (`_by_size`)."""
-    return _by_size("What your tasks of each size took", "tasks", ledger.SIZE, BY_SIZE, sizes,
+    return _by_size("What your tasks of each size took", "tasks", ledger.SIZE, HOUR_COLUMNS, sizes,
                     limit, width, paid)
 
 
 def own_lines(own_sizes, limit, width, paid):
     """`own_sizes`, a seat's own changes, at `orchestrator_lines` `limit` (`_by_size`)."""
+    # A seat builds its own change, so the run's builder only fixes what a review found.
     return _by_size("What your own changes of each size took", "changes", ledger.OWN_SIZE,
-                    OWN_BY_SIZE, own_sizes, limit, width, paid)
+                    {**HOUR_COLUMNS, "build": "fixing"}, own_sizes, limit, width, paid)
 
 
 def _by_size(what, counted, step, hours, sizes, limit, width, paid):
@@ -57,7 +54,7 @@ def issues(first_issues, limit, width, paid):
              "ends the run" if 0 < limit <= row["issues"] else "")
             for row in sorted(first_issues, key=lambda row: row["issues"])]
     return _drawn("What your tasks took, by the issues their first review found", "issues",
-                  "tasks", IN_ALL, rows, width, paid)
+                  "tasks", HOUR_COLUMNS, rows, width, paid)
 
 
 def rounds(went, limit, width, paid):
@@ -67,7 +64,7 @@ def rounds(went, limit, width, paid):
     rows = [(str(row["rounds"]), row, row["live"], "over" if 0 < limit < row["rounds"] else "")
             for row in sorted(went, key=lambda row: row["rounds"])]
     return _drawn("What your tasks took, by the review rounds they went through", "rounds",
-                  "tasks", IN_ALL, rows, width, paid)
+                  "tasks", HOUR_COLUMNS, rows, width, paid)
 
 
 def _drawn(heading, name, counted, hours, rows, width, paid):
@@ -80,7 +77,7 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
     head = ["", *(f"  {part}" for part in terminal.wrap(f"{heading} · {tail}", width - 2))]
     if not rows:
         return head
-    columns = (name, counted, "went live", *hours, "usage")
+    columns = (name, counted, "went live", *hours.values(), "usage")
     rows = [(label, row[counted], _shown(row, row[counted], per, hours, paid), mark)
             for label, row, per, mark in rows]
     marked = any(mark for *_, mark in rows)
@@ -104,7 +101,7 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
 def _shown(row, count, per, hours, paid):
     """The numbers `row` of `count` tasks or changes shows, by column, each written once: none
     for a few or an hour unknown or below zero (`ledger.total`); else the share that went live,
-    a whole percent, with `per` above zero each of `hours`' columns its parts' hours for every
+    a whole percent, with `per` above zero each of `hours`' columns its part's hours for every
     `per`, the exact quotient rounded half to even to a tenth and in plain digits whatever its
     size, and what they took in all three roles together for every `per` as money and its share
     of one login's week on its plan (`own.took`), the share alone where a plan has no price, `-`
@@ -113,8 +110,8 @@ def _shown(row, count, per, hours, paid):
         return {}
     shown = {"went live": f"{round(100 * row['live'] / count)}%"}
     if per > 0:
-        for col, parts in hours.items():
-            tenths = round(sum(row["hours"][part] for part in parts) * 10 / per)
+        for part, col in hours.items():
+            tenths = round(row["hours"][part] * 10 / per)
             shown[col] = f"{tenths // 10}.{tenths % 10} h"
     if cell := own.took(row, ledger.ROLES, paid, per=per):
         shown["usage"] = cell

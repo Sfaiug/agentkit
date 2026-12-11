@@ -34,10 +34,10 @@ HEADING = "What your tasks took, by the issues their first review found"
 # and 1 h waiting
 ROWS = [(0, 20, 16), (2, 20, 10), (6, 20, 0), (8, 5, 0)]
 # 0's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
-TABLE = ["issues  tasks  went live   time         usage",
-         "0          20        80%  3.4 h  $0.35 · 0.8%",
-         "2          20        50%  5.5 h             -",
-         "6          20         0%                    -",
+TABLE = ["issues  tasks  went live  building  reviewing  own tests  waiting         usage",
+         "0          20        80%     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
+         "2          20        50%     2.0 h      1.0 h      0.5 h    2.0 h             -",
+         "6          20         0%                                                      -",
          "8           5"]
 END = "ends the run"
 
@@ -95,11 +95,11 @@ class FirstIssuesTable(unittest.TestCase):
     def test_a_row_of_under_20_tasks_shows_its_tasks_alone_and_rows_stay_apart(self):
         # 7 has 19 tasks, all live and paid, yet shows its tasks alone; 9 stays a row of its own
         term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)], paid="fix-api-7-0")
-        term.wait(drawn(["issues  tasks  went live   time  usage",
-                         "0          20        80%  3.4 h      -",
-                         f"7          19                           {END}",
-                         f"9          20        50%  5.5 h      -  {END}"],
-                        (f"{HEADING} · last 30 days",)))
+        table = ["issues  tasks  went live  building  reviewing  own tests  waiting  usage",
+                 "0          20        80%     1.2 h      0.6 h      0.3 h    1.2 h      -",
+                 "7          19",
+                 "9          20        50%     2.0 h      1.0 h      0.5 h    2.0 h      -"]
+        term.wait(drawn(ended(table, 2, 3), (f"{HEADING} · last 30 days",)))
 
     def test_left_moves_the_mark_onto_the_row_it_now_reaches_and_off_marks_none(self):
         term = open_at(self, 7)
@@ -122,10 +122,13 @@ class FirstIssuesTable(unittest.TestCase):
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, 6, size=(40, 50))
         shown = term.wait(drawn(["0  20 tasks",
-                                 "  went live 80%  time 3.4 h",
-                                 "  usage $0.35 · 0.8%",
+                                 "  went live 80%  building 1.2 h",
+                                 "  reviewing 0.6 h  own tests 0.3 h",
+                                 "  waiting 1.2 h  usage $0.35 · 0.8%",
                                  "2  20 tasks",
-                                 "  went live 50%  time 5.5 h  usage -",
+                                 "  went live 50%  building 2.0 h",
+                                 "  reviewing 1.0 h  own tests 0.5 h",
+                                 "  waiting 2.0 h  usage -",
                                  f"6  20 tasks  {END}",
                                  "  went live 0%  usage -",
                                  f"8  5 tasks  {END}"],

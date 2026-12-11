@@ -35,11 +35,11 @@ HEADING = ("What your tasks took, by the review rounds they went through · last
 # 1 h waiting, a review in each of its rounds
 ROWS = [(1, 20, 16), (2, 20, 10), (3, 20, 0), (4, 20, 5), (5, 5, 0)]
 # 1's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
-TABLE = ["rounds  tasks  went live    time         usage",
-         "1          20        80%   3.4 h  $0.35 · 0.8%",
-         "2          20        50%   5.5 h             -",
-         "3          20         0%                     -",
-         "4          20        25%  11.0 h             -",
+TABLE = ["rounds  tasks  went live  building  reviewing  own tests  waiting         usage",
+         "1          20        80%     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
+         "2          20        50%     2.0 h      1.0 h      0.5 h    2.0 h             -",
+         "3          20         0%                                                      -",
+         "4          20        25%     4.0 h      2.0 h      1.0 h    4.0 h             -",
          "5           5"]
 
 
@@ -85,14 +85,19 @@ class RoundsTable(unittest.TestCase):
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, 3, size=(40, 50))
         shown = term.wait(drawn(["1  20 tasks",
-                                 "  went live 80%  time 3.4 h",
-                                 "  usage $0.35 · 0.8%",
+                                 "  went live 80%  building 1.2 h",
+                                 "  reviewing 0.6 h  own tests 0.3 h",
+                                 "  waiting 1.2 h  usage $0.35 · 0.8%",
                                  "2  20 tasks",
-                                 "  went live 50%  time 5.5 h  usage -",
+                                 "  went live 50%  building 2.0 h",
+                                 "  reviewing 1.0 h  own tests 0.5 h",
+                                 "  waiting 2.0 h  usage -",
                                  "3  20 tasks",
                                  "  went live 0%  usage -",
                                  "4  20 tasks  over",
-                                 "  went live 25%  time 11.0 h  usage -",
+                                 "  went live 25%  building 4.0 h",
+                                 "  reviewing 2.0 h  own tests 1.0 h",
+                                 "  waiting 4.0 h  usage -",
                                  "5  5 tasks  over"],
                                 ["What your tasks took, by the review",
                                  "rounds they went through · last 30",
@@ -125,7 +130,8 @@ class ARunThatMergedInItsFourthRound(unittest.TestCase):
     def test_its_task_shows_over_the_rounds_held(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
         opened(self, self.home, "Review rounds").wait(
-            lambda screen: "rounds tasks went live time usage 4 1 over" in " ".join(screen.split()))
+            lambda screen: "rounds tasks went live building reviewing own tests waiting usage 4 1 over"
+            in " ".join(screen.split()))
 
 
 if __name__ == "__main__":
