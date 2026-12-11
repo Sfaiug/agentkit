@@ -6,7 +6,8 @@ onto acme-three keeps acme-one as its main; the owner moving it on its `c` makes
 main from then on.  To acme-two, of its harness, in place: its pane takes the move's lines, its
 record runs acme-two and holds no `back_to`.  To Grok, of another harness, by a restart: its
 record holds no `back_to`; a restart whose respawn fails, tmux having lost the seat's pane while
-the move waited on its record, leaves it on acme-three, its main acme-one.
+the move waited on its record, leaves it on acme-three, its main acme-one.  A step of effort on
+acme-three, in place, picks no main: it keeps acme-one.
 
 Black-box: `AK_BIN` as the popup over the seat (tests/fixtures/akterm.py), the seat as
 tests/fixtures/akseat.py stages it, its harnesses the fakes of tests/fixtures/fakeadapter.py.  A
@@ -87,6 +88,14 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
         self.term.keys("Down", "Space")     # Acme Two's orchestrator mark
         self.assertEqual(self.seat.wait_lines(2), ["/model acme-two", "/effort high"])
         self.assertEqual(self.state(), ("acme-two", None))
+
+    def test_a_step_of_effort_keeps_its_main(self):
+        self.term.keys("Right", "Space")    # Acme Three's next effort, taken as the page closes
+        self.term.wait(lambda screen: "xhigh" in next(
+            row for row in rows(screen) if row.startswith("› Acme Three")).split())
+        self.term.keys("Escape")
+        self.assertEqual(self.seat.wait_lines(1), ["/effort xhigh"])
+        self.assertEqual(self.state(), ("acme-three", "acme-one"))
 
     def test_a_restart_takes_its_pick_as_its_main(self):
         self.restart()

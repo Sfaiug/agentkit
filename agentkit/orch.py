@@ -5137,7 +5137,9 @@ def take_move(cfg, name, model, effort, chosen, refused=None):
         efforts = (moved.get("efforts") if effort is None
                    else config.orchestrating_at(cfg["models"], moved, model, effort))
         taken[:] = [(held.get("efforts") or {}).get(model), (efforts or {}).get(model)]
-        return {**chosen, "efforts": efforts}
+        # a step of effort on the model it runs picks no main: the one it goes back to stays
+        stays = {"back_to": data.get("back_to")} if data.get("orchestrator") == model else {}
+        return {**chosen, **stays, "efforts": efforts}
     config.update_session(name, take)
     return taken
 
@@ -5248,7 +5250,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     seat moves as a move does even on its own model; the record takes it as the launch does
     and gives it back where that launch fails, so it holds the effort the last launch ran at.
     The record drops the main a tick's move would take it back to (`back_to`,
-    `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
+    `watch.continue_with`) as it takes the move onto another model (take_move): the owner's pick
+    is the main from then on.
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
     (`auto_moved_at`) instead.  Given `still`, a restart's last look at the harness it replaces
     (`launch`'s), the move is made between turns or not at all: it opens on no line but one an
