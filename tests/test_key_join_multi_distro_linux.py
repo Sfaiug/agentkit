@@ -27,9 +27,10 @@ me, words = Path(sys.argv[0]), sys.argv[1:]
 root, name = me.parent.parent, me.name
 world = json.loads((root / "world.json").read_text())
 def sshd_test():
-    if not list(Path("/etc/ssh").glob("ssh_host_*_key")) or not os.path.isdir("/run/sshd"):
-        return 255
-    return 0
+    return 0 if list(Path("/etc/ssh").glob("ssh_host_*_key")) and os.path.isdir("/run/sshd") else 255
+def group_idx(g):
+    return [n for n, l in enumerate(Path("/etc/group").read_text().splitlines())
+            if len(l.split(":")) >= 3 and l.split(":")[0] == g and l.split(":")[2].isdigit()]
 def install(pkgs):
     made = {{"docker.io": ["docker", "dockerd"], "moby-engine": ["docker", "dockerd"],
              "docker": ["docker", "dockerd"], "openssh-server": ["sshd", "ssh-keygen"],
@@ -49,15 +50,12 @@ elif name == "useradd":
     Path("/etc/passwd").open("a").write(f"{{words[3]}}:x:1001:1001::/home/{{words[3]}}:{{words[2]}}\\n")
     os.mkdir(f"/home/{{words[3]}}")
 elif name == "getent" and words[:1] == ["group"]:
-    valid = any(len(p) >= 3 and p[0] == words[1] and p[2].isdigit()
-                for p in (l.split(":") for l in Path("/etc/group").read_text().splitlines()))
-    sys.exit(0 if valid else 2)
+    sys.exit(0 if group_idx(words[1]) else 2)
 elif name == "groupadd":
-    Path("/etc/group").open("a").write(f"{{words[0]}}:x:999:\\n")
+    if not ("-f" in words and group_idx(words[-1])):
+        Path("/etc/group").open("a").write(f"{{words[-1]}}:x:999:\\n")
 elif name == "usermod":
-    groups = Path("/etc/group").read_text().splitlines()
-    mine = [n for n, l in enumerate(groups)
-            if len(l.split(":")) >= 3 and l.split(":")[0] == words[1] and l.split(":")[2].isdigit()]
+    groups, mine = Path("/etc/group").read_text().splitlines(), group_idx(words[1])
     if not mine:
         sys.exit(f"usermod: group '{{words[1]}}' does not exist")
     *g, held = groups[mine[0]].split(":")
@@ -177,6 +175,10 @@ class JoinMultiDistroLinux(unittest.TestCase):
         self.assertNotIn("ssh-keygen", [r[0] for r in runs])
         self.assertIn(["systemctl", "start", "docker"], runs)
         self.assertIn(["systemctl", "reload", "sshd"], runs)
+        (root / "bin/getent").unlink()
+        ran2, log2 = self.run_on(root, KEY)
+        self.assertEqual((ran2.returncode, ["groupadd", "-f", "docker"] in [o["run"] for o in log2]),
+                         (0, True), ran2.stderr)
 
     def test_debian_derivative_uses_apt_get_and_reloads_ssh(self):
         root = self.machine("ID=linuxmint\nID_LIKE=ubuntu\n", "apt-get", preinstalled=("sshd",),

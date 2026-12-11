@@ -51,8 +51,8 @@ join() {
   fi
   if type -P getent >/dev/null; then
     getent group docker >/dev/null 2>&1 || groupadd docker
-  else
-    grep -qsE '^docker:[^:]*:[0-9]+:' /etc/group || groupadd docker
+  elif type -P groupadd >/dev/null; then
+    groupadd -f docker
   fi
   usermod -aG docker ak
   # sshd keeps a suite piece's connection, and its penalties off, as 40 connections that never
