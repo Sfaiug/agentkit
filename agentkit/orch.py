@@ -3045,30 +3045,38 @@ def harness_pane(name, server):
     return pane if rc == 0 and re.fullmatch(r"%[0-9]+", pane) else None
 
 
-def _tmux_unquote(text):
-    """Undo tmux's `args_escape` quoting on `#{pane_start_command}`."""
-    if len(text) >= 2 and text[0] == text[-1] == "'":
-        return text[1:-1]
-    if len(text) >= 2 and text[0] == text[-1] == '"':
-        escapes = {"\\": "\\", '"': '"', "$": "$", "t": "\t", "n": "\n", "r": "\r"}
-        return re.sub(r'\\([\\"$tnr]|[0-7]{3})',
-                      lambda m: escapes.get(m.group(1)) or chr(int(m.group(1), 8)),
-                      text[1:-1])
-    return text
-
-
 def _respawn_started(target, command, launch, had_launch, server):
-    """Did `respawn-pane` already replace `target`, though a later command in its list failed?
+    """Did `respawn-pane` already start a child in `target`, though a later command failed?
 
     The respawn list cannot carry an extra command before `@ak_input_tty` is cleared (that opens a
     hook window for the new wrapper to publish first, and eats tmux's 16 KiB argv budget).  A
-    started launch file unlinks itself on exec, and tmux sets `pane_start_command` synchronously.
+    started launch file unlinks itself on exec; before it runs, tmux already holds a positive
+    `pane_pid` (a refused fork leaves -1) and our unique launch suffix in `pane_start_command`.
+    Tagging the query line ignores extra output or a non-zero exit from an `after-display-message`
+    hook, and matching the ASCII hex suffix survives locale substitution and `args_escape`.
     """
     if had_launch and not launch.exists():
         return True
-    rc, ran = tmux_out("display-message", "-p", "-t", target, "#{pane_start_command}",
-                       socket=server, timeout=5)
-    return (rc == 0 and _tmux_unquote(ran) == command) or (had_launch and not launch.exists())
+    tag = f"ak-check-{uuid.uuid4().hex}"
+    _, out = tmux_out("display-message", "-p", "-t", target,
+                      f"{tag} #{{pane_pid}} #{{pane_start_command}}",
+                      socket=server, timeout=5)
+    for line in out.splitlines():
+        if line.startswith(f"{tag} "):
+            parts = line.split(" ", 2)
+            if len(parts) == 3 and parts[1].isdigit() and int(parts[1]) > 0:
+                started = parts[2]
+                inner = (started[1:-1] if len(started) >= 2
+                         and started[0] == started[-1] in ('"', "'") else started)
+                if (re.fullmatch(r"\.[0-9a-f]{8}", launch.suffix)
+                        and command.startswith("sh ")
+                        and command.removesuffix("'").endswith(launch.suffix)):
+                    if inner.startswith("sh ") and inner.removesuffix("'").endswith(launch.suffix):
+                        return True
+                elif inner == command:
+                    return True
+            break
+    return had_launch and not launch.exists()
 
 
 def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=None):

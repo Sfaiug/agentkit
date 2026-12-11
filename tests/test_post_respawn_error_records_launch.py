@@ -4,11 +4,14 @@
 with no command between `respawn-pane` and clearing `@ak_input_tty`, so a failed respawn keeps the
 old guard and a succeeded respawn clears it before a new wrapper can publish (even under a global
 `after-display-message` hook) without adding to tmux's 16 KiB command limit.  When a later command
-in that list fails after `respawn-pane` succeeded, `_start_harness` still thaws the pane, marks
-seats moved, keeps the launch file for the running pane, and notifies `started` before raising.
+in that list fails after `respawn-pane` forked a child, `_start_harness` still thaws the pane,
+marks seats moved, keeps the launch file for the running pane, and notifies `started` before
+raising; a refused fork (`pane_pid == -1`) or pre-respawn failure is treated as not started.
 """
 
 import json
+import os
+import resource
 import shlex
 import shutil
 import subprocess
@@ -43,8 +46,10 @@ class PostRespawnCommandError(Sandbox):
         self.calls = []
         self.thawed = False
         self.fail_at = None
+        self.pane_pid = "10"
         self.pane_command = '"sleep 600"'
         self.pane_gone_after_respawn = False
+        self.display_hook = None
 
     def tmux(self, *args, **_kw):
         self.calls.append(args)
@@ -58,22 +63,34 @@ class PostRespawnCommandError(Sandbox):
                 if self.fail_at == "respawn-pane":
                     return 1, "can't find pane: %7"
                 self.pane_command = _tmux_quote(cmd[-1])
+                if self.fail_at == "fork":
+                    self.pane_pid = "-1"
+                    return 1, "respawn pane failed: fork failed: Resource temporarily unavailable"
+                self.pane_pid = "42"
                 if self.pane_gone_after_respawn:
                     _, path = shlex.split(cmd[-1])
                     Path(path).unlink(missing_ok=True)
             elif cmd[:2] == ["set-option", "-pu"] and cmd[-1] == orch.INPUT_TTY_OPTION:
                 if self.fail_at == "set-option":
                     return 1, "no such pane: %999999"
-            elif cmd[0] == "display-message" and cmd[-1] == "#{pane_start_command}":
+            elif cmd[0] == "display-message" and "#{pane_start_command}" in cmd[-1]:
                 if self.pane_gone_after_respawn:
                     return 1, "can't find pane: %7"
-                return 0, self.pane_command
+                line = (cmd[-1]
+                        .replace("#{pane_pid}", self.pane_pid)
+                        .replace("#{pane_start_command}", self.pane_command))
+                if self.display_hook == "print":
+                    return 0, f"{line}\nhook output"
+                if self.display_hook == "fail":
+                    return 1, f"{line}\ncan't find pane: %999999"
+                return 0, line
         return 0, ""
 
-    def run_start(self, fail_at, gone=False):
+    def run_start(self, fail_at, gone=False, display_hook=None):
         self.calls, self.thawed, self.fail_at = [], False, fail_at
-        self.pane_command = '"sleep 600"'
+        self.pane_pid, self.pane_command = "10", '"sleep 600"'
         self.pane_gone_after_respawn = gone
+        self.display_hook = display_hook
         started, moved, launch_paths = [], [], []
         real_seat_command = orch.seat_command
 
@@ -95,12 +112,14 @@ class PostRespawnCommandError(Sandbox):
         return raised.exception, started, moved, launch_paths[0]
 
     def test_post_respawn_error_notifies_started_via_pane_start_command_and_keeps_launch(self):
-        exc, started, moved, launch = self.run_start("set-option")
-        self.assertEqual(started, [True])
-        self.assertEqual(moved, [True])
-        self.assertTrue(self.thawed)
-        self.assertTrue(launch.exists())
-        self.assertIn("no such pane: %999999", str(exc))
+        for hook in (None, "print", "fail"):
+            with self.subTest(display_hook=hook):
+                exc, started, moved, launch = self.run_start("set-option", display_hook=hook)
+                self.assertEqual(started, [True])
+                self.assertEqual(moved, [True])
+                self.assertTrue(self.thawed)
+                self.assertTrue(launch.exists())
+                self.assertIn("no such pane: %999999", str(exc))
 
     def test_post_respawn_error_notifies_started_when_launch_already_execed_and_pane_exited(self):
         _exc, started, moved, launch = self.run_start("set-option", gone=True)
@@ -109,22 +128,14 @@ class PostRespawnCommandError(Sandbox):
         self.assertTrue(self.thawed)
         self.assertFalse(launch.exists())
 
-    def test_pre_respawn_or_respawn_error_keeps_old_pane_and_unlinks_launch(self):
-        for fail_at in ("show-options", "respawn-pane"):
+    def test_pre_respawn_respawn_or_fork_error_keeps_old_record_and_unlinks_launch(self):
+        for fail_at in ("show-options", "respawn-pane", "fork"):
             with self.subTest(fail_at=fail_at):
                 _exc, started, moved, launch = self.run_start(fail_at)
                 self.assertEqual(started, [])
                 self.assertEqual(moved, [])
                 self.assertTrue(self.thawed)
                 self.assertFalse(launch.exists())
-
-    def test_tmux_unquote_reverses_tmux_escaping(self):
-        self.assertEqual(orch._tmux_unquote("true"), "true")
-        self.assertEqual(orch._tmux_unquote("'a\"$b'"), 'a"$b')
-        self.assertEqual(
-            orch._tmux_unquote(r'''"sh '/tmp/a \"b\" \$c \\d \t\n\001.1234abcd'"'''),
-            "sh '/tmp/a \"b\" $c \\d \t\n\x01.1234abcd'",
-        )
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -230,6 +241,100 @@ esac
                 self.assertEqual(tty, "/dev/pts/replacement")
             finally:
                 tmux("kill-server", check=False)
+
+    def test_refused_fork_is_not_treated_as_started(self):
+        if not hasattr(resource, "prlimit"):
+            self.skipTest("resource.prlimit unavailable")
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            prefix = [shutil.which("tmux"), "-S", str(root / "tmux")]
+
+            def tmux(*args, check=True):
+                return subprocess.run([*prefix, *args], check=check, timeout=10,
+                                      capture_output=True, text=True)
+
+            try:
+                tmux("-f", "/dev/null", "new-session", "-ds", "acme", "sleep 600")
+                tmux("set-option", "-wg", "remain-on-exit", "on")
+                server_pid = int(tmux("display-message", "-p", "-t", "%0", "#{pid}").stdout)
+                resource.prlimit(server_pid, resource.RLIMIT_NPROC, (1, 1))
+                started = []
+                with patch.object(config, "STATE", root), \
+                        patch.object(orch, "tmux_argv", side_effect=lambda _s, *a: [*prefix, *a]), \
+                        patch.object(orch, "seat_env", return_value={}), \
+                        patch.object(orch, "user_manager", return_value=False), \
+                        patch.object(orch.guard, "install_shim", return_value=root):
+                    with self.assertRaises(config.Error):
+                        orch._start_harness(
+                            "acme", "opus", root, ["sleep", "600"],
+                            {"name": "acme", "pane": "%0", "legacy": False},
+                            started=lambda: started.append(True),
+                        )
+                pane_pid = tmux("list-panes", "-t", "acme", "-F", "#{pane_pid}").stdout.strip()
+                self.assertEqual(pane_pid, "-1")
+                self.assertEqual(started, [])
+                self.assertEqual(list(root.glob("launch-*")), [])
+            finally:
+                tmux("kill-server", check=False)
+
+    def test_post_respawn_lookup_survives_c_locale_escapes_raw_bytes_and_display_hooks(self):
+        cases = (
+            ("unicode_c_locale", "state-\u00e9", "C", ""),
+            ("control_escape", "state-\x07", "C.UTF-8", ""),
+            ("non_utf8_byte", "state-\udcff", "C.UTF-8", ""),
+            ("hook_prints", "state", "C.UTF-8", 'display-message -p "hook output"'),
+            ("hook_fails", "state", "C.UTF-8", "select-pane -t %999999"),
+        )
+        for label, path_part, locale, hook in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                root = Path(tmp)
+                state = root / path_part
+                state.mkdir()
+                shim = root / "shim"
+                shim.mkdir()
+                prefix = [shutil.which("tmux"), "-S", str(root / "tmux")]
+                gate = shim / "sh"
+                gate.write_text("#!/bin/sh\n" + shlex.join([*prefix, "wait-for", "launch-release"])
+                                + ' || exit $?\nexec /bin/sh "$@"\n')
+                gate.chmod(0o755)
+                started = []
+
+                def tmux(*args, check=True):
+                    return subprocess.run([*prefix, *args], check=check, timeout=10,
+                                          capture_output=True, text=True)
+
+                def argv(_socket, *args):
+                    args = list(args)
+                    if "respawn-pane" in args:
+                        at = args.index(orch.INPUT_TTY_OPTION)
+                        args[at - 1] = "%999999"
+                    return [*prefix, *args]
+
+                try:
+                    tmux("-f", "/dev/null", "new-session", "-ds", "acme", "sleep 600")
+                    before = tmux("list-panes", "-t", "acme", "-F", "#{pane_pid}").stdout.strip()
+                    if hook:
+                        tmux("set-hook", "-g", "after-display-message", hook)
+                    with patch.dict(os.environ, {"LC_ALL": locale}), \
+                            patch.object(config, "STATE", state), \
+                            patch.object(orch, "tmux_argv", side_effect=argv), \
+                            patch.object(orch, "seat_env", return_value={}), \
+                            patch.object(orch, "user_manager", return_value=False), \
+                            patch.object(orch.guard, "install_shim", return_value=shim):
+                        with self.assertRaises(config.Error) as raised:
+                            orch._start_harness(
+                                "acme", "opus", root, ["sleep", "600"],
+                                {"name": "acme", "pane": "%0", "legacy": False},
+                                started=lambda: started.append(True),
+                                still=lambda _pane: True,
+                            )
+                    after = tmux("list-panes", "-t", "acme", "-F", "#{pane_pid}").stdout.strip()
+                    self.assertNotEqual(before, after)
+                    self.assertIn("%999999", str(raised.exception))
+                    self.assertEqual(started, [True])
+                    self.assertTrue(list(state.glob("launch-acme.*")))
+                finally:
+                    tmux("kill-server", check=False)
 
 
 if __name__ == "__main__":
