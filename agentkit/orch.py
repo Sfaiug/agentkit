@@ -3045,6 +3045,54 @@ def harness_pane(name, server):
     return pane if rc == 0 and re.fullmatch(r"%[0-9]+", pane) else None
 
 
+_TMUX_ESCAPES = {
+    b"\\": b"\\", b'"': b'"', b"$": b"$",
+    b"a": b"\x07", b"b": b"\x08", b"t": b"\x09", b"n": b"\x0a",
+    b"v": b"\x0b", b"f": b"\x0c", b"r": b"\x0d",
+}
+
+
+def _tmux_unquote_bytes(text):
+    """Undo tmux's `args_escape` quoting on `#{pane_start_command}`, as raw command bytes."""
+    if len(text) >= 2 and text[0] == text[-1] == "'":
+        return text[1:-1].encode("utf-8", "surrogateescape")
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        raw = text[1:-1].encode("utf-8", "surrogateescape")
+        return re.sub(
+            rb'\\([\\"$abtnvfr]|[0-3][0-7]{2})',
+            lambda m: _TMUX_ESCAPES.get(m.group(1)) or bytes([int(m.group(1), 8)]),
+            raw,
+        )
+    return text.encode("utf-8", "surrogateescape")
+
+
+def _respawn_started(target, command, launch, had_launch, server):
+    """Did `respawn-pane` already start a child in `target`, though a later command failed?
+
+    The respawn list cannot carry an extra command before `@ak_input_tty` is cleared (that opens a
+    hook window for the new wrapper to publish first, and eats tmux's 16 KiB argv budget).  A
+    started launch file unlinks itself on exec; before it runs, tmux already holds a positive
+    `pane_pid` (a refused fork leaves -1) and our exact `pane_start_command`.  Tagging a `utf8`
+    query line and splitting only on `\\n` survives `after-display-message` hooks, `LC_ALL=C`,
+    and Unicode line separators (`U+0085`, `U+2028`, `U+2029`) in the state path.
+    """
+    if had_launch and not launch.exists():
+        return True
+    tag = f"ak-check-{uuid.uuid4().hex}"
+    _, out = tmux_out("display-message", "-p", "-t", target,
+                      f"{tag} #{{pane_pid}} #{{pane_start_command}}",
+                      socket=server, timeout=5, utf8=True)
+    expected = os.fsencode(command)
+    for line in out.split("\n"):
+        if line.startswith(f"{tag} "):
+            parts = line.split(" ", 2)
+            if (len(parts) == 3 and parts[1].isdigit() and int(parts[1]) > 0
+                    and _tmux_unquote_bytes(parts[2]) == expected):
+                return True
+            break
+    return had_launch and not launch.exists()
+
+
 def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=None):
     """The harness in the seat: respawned in its pane -- the one `session` is bound to, as the
     one a caller read (`watch._pane`), else its harness's -- or a new session.  `started` is
@@ -3060,6 +3108,7 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
             raise config.Error(f"cannot resume the session {name}: tmux named no pane of it")
         values = seat_env(name, server)
         command, launch = seat_command(name, cmd, server)
+        had_launch = launch.exists()
         thaw = ("set-option", "-pu", "-t", target, FROZEN_OPTION, ";",
                 "select-pane", "-e", "-t", target)
         if still:
@@ -3093,7 +3142,11 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
         if rc != 0:
             if still:
                 tmux_out(*thaw, socket=server)
-            launch.unlink(missing_ok=True)
+            if _respawn_started(target, command, launch, had_launch, server):
+                live_sync.touch_seats_moved()
+                started()
+            else:
+                launch.unlink(missing_ok=True)
             raise config.Error(f"cannot resume the session {name}: {out}")
         live_sync.touch_seats_moved()   # its pane runs again, held up by no setup after
         started()
