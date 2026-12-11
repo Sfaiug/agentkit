@@ -4797,12 +4797,16 @@ def role_texts(selected, name, marks):
     that role moves to once its marks are out of usage (watch._continue_with); one both name
     reads main, decided here so no save has to keep the two apart.  The owner (1 Dec 2026): "be
     an option to say, hey I want the following main models, but if out of usage, then continue
-    with the following model/s", "visually understandable": every cell always shows which."""
+    with the following model/s", "visually understandable": every cell always shows which.
+    A seat a tick moved off its main (`back_to`, watch.continue_with) reads that main marked and
+    the model it runs continued with: the owner, 11 Dec 2026, "Marks stay true", the marks what
+    the owner chose, the words what runs now (menu.config_body)."""
     table = selected.get("continue_with") or {}
+    runs = selected["orchestrator"]
 
-    def text(role, group, on, off):
-        return on if name in group else marks[4] if name in table.get(role, ()) else off
-    return (text("orchestrator", [selected["orchestrator"]], *marks[:2]),
+    def text(role, group, on, off, now=()):
+        return on if name in group else marks[4] if name in (*table.get(role, ()), *now) else off
+    return (text("orchestrator", [selected.get("back_to") or runs], *marks[:2], [runs]),
             text("workers", selected["workers"], *marks[2:4]),
             text("reviewers", selected.get("reviewers", selected["workers"]), *marks[2:4]))
 
