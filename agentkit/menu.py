@@ -4203,12 +4203,18 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                                 first if leads[name, number] and not note
                                                 else None)))
                 first += width[number]
-            # the model a moved seat runs reads continued with (orch.role_texts): say it runs, two
-            # cells past its last cell as each column sits past the one before
+            # a moved seat's marks stay true (orch.role_texts), its words say what runs: the model
+            # it runs `in use`, its main why not, two cells past the row's last cell as each
+            # column sits past the one before
+            said = ""
             if texts and texts[0] == marks[4] and name == selected["orchestrator"]:
+                said = "in use"
+            elif texts and name == selected.get("back_to") != selected["orchestrator"]:
+                said = note
+            if said:
                 shown = line.rstrip()
                 said = (shown + " " * (last + 2 - terminal.cells(shown))
-                        + terminal.styled("in use", "dim"))
+                        + terminal.styled(said, "dim"))
                 line = said if terminal.cells(said) <= room else line      # else unsaid
             for number, (part, cells) in enumerate([*parts, (line, cells)]):
                 places[len(lines)] = (("model", name), cells)
