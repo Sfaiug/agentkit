@@ -64,21 +64,6 @@ def _size(runs):
                 if row.get("first_review_lines") is not None), default=None)
 
 
-def _landing(task):
-    """The task's `first_run`, `live` and `broke` counts."""
-    first = live = broke = False
-    for i, run in enumerate(task):
-        red = _whole(run.get("landing_breaks"), 1)
-        # Older runs recorded breaks before merging. Since flakes are tracked,
-        # history_ending records both counts only on merge, even if recovery lacks a size.
-        flakes = run.get("landing_flakes")
-        landed = _whole(flakes) and (red or flakes > 0)
-        if not live and (landed or history.merged(run)):
-            first, live = i == 0, True
-        broke |= red
-    return first, live, live and broke
-
-
 def _rounds(runs, by_run):
     """Total rounds and the most extra rounds in any one run. Only extras are absent at zero.
     A relaunch starts at round one with its own limit. Three rounds then two under a
@@ -244,7 +229,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     {"name", "effort", "harness", "model"} from its first run (reviewer effort from its first
     review, else the row's where the run never reached a review), and per crew the same of each
     role's {"name", "effort"} alone, each with its tasks, those
-    whose first run merged (`_landing`), those any of whose runs merged (`live`), those
+    whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first run's first review (first written of its lowest round) was round 1 with verdict
     `PASS` (`first_pass`), live tasks with a positive `landing_breaks` on any run (`broke`),
     the `reviews` rows with a round above zero over every run of them
@@ -323,7 +308,9 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         both = [teams.setdefault(repr(roles), _team(roles)),
                 crews.setdefault(repr(named), _team(named)),
                 own_teams.setdefault(own_key, {**_team(own_roles), "outcomes": {}})]
-        first_merged, live, broke = _landing(task)
+        first_merged = history.merged(task[0])
+        live = first_merged or any(map(history.merged, task[1:]))
+        broke = live and any(map(history.broke_at_landing, task))
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
         issues = first_review and first_review.get("blocking")

@@ -1234,11 +1234,22 @@ def reviews():
     return _reviews_read()[0]
 
 
+def broke_at_landing(row):
+    """Whether the run recorded at least one landing break."""
+    breaks = row.get("landing_breaks")
+    return type(breaks) is int and breaks > 0
+
+
 def merged(row):
-    """Whether the run merged: its size (`changed_lines`) survives run cleanup, an older merge
-    needs its record."""
-    return row.get("changed_lines") is not None or bool(
-        (record.saved(config.RUNS / row["run_id"]) or {}).get("merged"))
+    """Whether the run merged, including after its record is gone."""
+    if row.get("changed_lines") is not None:
+        return True
+    # Recovery can omit the size. Since flake tracking began, history_ending records
+    # breaks and flakes only on merge. Older runs recorded breaks before merging.
+    flakes = row.get("landing_flakes")
+    if type(flakes) is int and flakes >= 0 and (flakes > 0 or broke_at_landing(row)):
+        return True
+    return bool((record.saved(config.RUNS / row["run_id"]) or {}).get("merged"))
 
 
 def parks(since, until):

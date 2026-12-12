@@ -31,15 +31,19 @@ class YourRunsSaysBrokeLater(unittest.TestCase):
             self.assertEqual([(row["live"], row["broke"]) for row in reviewers],
                              [(20, 2), (19, 0)])
 
-    def test_a_break_recorded_before_flakes_were_tracked_does_not_prove_a_merge(self):
-        with home_of([("legacy", 1, 0, {"landing_breaks": 1})],
-                     lambda run_id, *_: [(run_id, 1, "medium")]) as home:
-            data = home.ak("models", "--json", env=ENV)
-        self.assertEqual(data.code, 0, data.err)
-        result = json.loads(data.out)
-        self.assertEqual(result["live"]["bolt @ max"]["execute"], {"runs": 1, "round_1": 0})
-        team, = result["runs"]["teams"]
-        self.assertEqual((team["first_run"], team["live"], team["broke"]), (0, 0, 0))
+    def test_a_break_proves_a_merge_only_since_flakes_are_tracked(self):
+        legacy = {"landing_breaks": 1}
+        recovered = {"landing_breaks": 1, "landing_flakes": 0, "changed_lines": None}
+        for fields, merged in ((legacy, 0), (recovered, 1)):
+            with self.subTest(fields=fields), home_of(
+                    [("red", 1, merged, fields)], lambda run_id, *_: [(run_id, 1, "medium")]) as home:
+                data = home.ak("models", "--json", env=ENV)
+                self.assertEqual(data.code, 0, data.err)
+                result = json.loads(data.out)
+                self.assertEqual(result["live"]["bolt @ max"]["execute"],
+                                 {"runs": 1, "round_1": 100 * merged})
+                team, = result["runs"]["teams"]
+                self.assertEqual((team["first_run"], team["live"], team["broke"]), (merged,) * 3)
 
 
 if __name__ == "__main__":
