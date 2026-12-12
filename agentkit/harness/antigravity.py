@@ -18,6 +18,7 @@ import contextlib
 import fcntl
 from fractions import Fraction
 import json
+from operator import eq, ge, gt, le, lt, ne
 import os
 from pathlib import Path
 import re
@@ -310,12 +311,10 @@ def said(record, cwd, conversation):
 
 
 def calls(record, cwd, conversation, after=None):
-    """agy 1.5.27 gives each call its own tool step, even one still running.  Metadata 4
-    holds its id (1), name (2) and JSON arguments (3).  The planner repeats the same call."""
+    """agy 1.5.27 repeats each planner call in metadata 4 of its own tool step."""
     made = []
     for _kind, metadata, _payload in steps(conversation, TOOL) or ():
-        at = timestamp(field(metadata, 1))
-        if after is None or at is not None and at > after:
+        if after is None or (at := timestamp(field(metadata, 1))) is not None and at > after:
             call = field(metadata, 4)
             args = decoded(field(call, 3)) or ""
             with contextlib.suppress(ValueError, RecursionError):
@@ -361,11 +360,13 @@ class Timestamp(float):
     def __init__(self, seconds):
         self.exact = seconds
 
-    def __lt__(self, other):
-        return self.exact < (other.exact if isinstance(other, Timestamp) else other)
+    def __hash__(self):
+        return hash(self.exact)
 
-    def __gt__(self, other):
-        return self.exact > (other.exact if isinstance(other, Timestamp) else other)
+    def _compare(op):
+        return lambda self, other: op(self.exact, other.exact if isinstance(other, Timestamp) else other)
+
+    __lt__, __le__, __eq__, __ne__, __gt__, __ge__ = map(_compare, (lt, le, eq, ne, gt, ge))
 
 
 def timestamp(stamp):

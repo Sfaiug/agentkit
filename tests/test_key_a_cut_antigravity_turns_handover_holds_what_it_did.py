@@ -1,27 +1,20 @@
-"""Move acme mid-turn from Antigravity to Claude through AK_BIN's popup."""
-
 import contextlib, json, sqlite3, unittest
 
-from fixtures import akconfig, fakeadapter
-from fixtures.akbin import REAL_TMUX, Home
-from fixtures.akseat import Seat
-from fixtures.akterm import SERVER, Terminal
+from fixtures import akbin, akconfig, akseat, fakeadapter
+import test_key_a_handover_ends_on_what_its_owner_said as owner
+import test_key_effort_and_apply_switch_in_place as switch
 from test_key_card_answers_antigravity import PICKED, STEPS, card, nested, number
-from test_key_seat_switches_in_place import KEYS, OFFLINE, key_line
 from test_key_a_cut_turn_s_handover_holds_what_was_done_since_the_owner_last_wrote import calls_text
 
-SECOND = 1_798_000_000
-PROMPT = "Check the upload."
-CALLS = [("run_command", {"CommandLine": "python3 test_upload.py"}),
-         ("read_file", '{"Path":'), ("manage_task", "[" * 100_000 + "]" * 100_000),
+EPOCH, SAID = 1_798_000_000, "## Its conversation on gemini\n\n"
+RUN = ("run_command", {"CommandLine": "python3 test_upload.py"})
+CALLS = [RUN, ("read_file", '{"Path":'), ("manage_task", "[" * 100_000 + "]" * 100_000),
          ("edit_file", {"Path": "upload.py", "Target": "send()", "Replacement": "retry()"})]
 
 
-def steps():
-    yield card(PICKED, SECOND - 60, picked=1)  # answered at SECOND + 250,000,000 ns
-    events = [("read_file", {"Path": "old.py"}), PROMPT, *CALLS]
-    for nanos, event in enumerate(events, 250_000_001):
-        at = nested(1, number(1, SECOND) + number(2, nanos))
+def steps(events):
+    for nanos, event in enumerate(events, 250_000_001):  # one ns after card()'s answer
+        at = nested(1, number(1, EPOCH) + number(2, nanos))
         if isinstance(event, str):
             yield 14, at, nested(19, nested(2, event.encode()))
             continue
@@ -32,35 +25,41 @@ def steps():
         yield 132, at + nested(4, call), b""
 
 
-@unittest.skipUnless(REAL_TMUX, "no tmux installed")
+@unittest.skipUnless(akbin.REAL_TMUX, "no tmux installed")
 class ACutAntigravityTurnsHandoverHoldsWhatItDid(unittest.TestCase):
-    def test_only_calls_after_the_newer_prompt_even_when_it_rounds_to_the_card_answer(self):
-        home = Home()
-        self.addCleanup(home.close)
+    ends_on = owner.AHandoverEndsOnWhatItsOwnerSaid.ends_on
+    terminal, record = switch.SwitchInPlace.terminal, switch.SwitchInPlace.record
+
+    def moved(self, *events, prior=()):
+        self.home = home = self.enterContext(akbin.Home())
         fakeadapter.install(home, antigravity="pass", claude="pass")
         akconfig.write(home, ["gemini", "opus"], workers=["gemini"])
-        seat = Seat(home, model="gemini", composer=">", screen="antigravity-1.5-working-pane.txt")
-        conversation = seat.record["conversation"]
-        path = home.write(f".gemini/antigravity-cli/conversations/{conversation}.db", "")
+        seat = akseat.Seat(home, model="gemini", composer=">", screen="antigravity-1.5-working-pane.txt")
+        path = home.write(f".gemini/antigravity-cli/conversations/{seat.record['conversation']}.db", "")
         with contextlib.closing(sqlite3.connect(path)) as db, db:
             db.execute(STEPS)
-            db.executemany("INSERT INTO steps VALUES (NULL, ?, 3, ?, ?)", steps())
+            db.executemany("INSERT INTO steps VALUES (NULL, ?, 3, ?, ?)", [*prior, *steps(events)])
 
-        term = Terminal(home, "attach", "--overlay",
-                        env={"NO_COLOR": "1", "AGENTKIT_SESSION": seat.name, **OFFLINE})
-        self.addCleanup(home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400", server=SERVER)
+        term = self.terminal("attach", "--overlay", AGENTKIT_SESSION=seat.name)
         term.wait("esc leave")
-        term.keys("c")
-        term.wait(lambda screen: key_line(screen) == KEYS and "› 4 Hydrogen" in screen)
-        term.keys("Down", "Space")
+        term.keys("c", "Down", "Space")
         term.wait("  × Restart")
         term.keys("Down", "Enter")
-        state = home.path / ".agentkit/state"
-        term.wait(lambda screen: key_line(screen) == KEYS and
-                  json.loads((state / "session-acme.json").read_text())["orchestrator"] == "opus")
-        handed = (state / "handover-acme.md").read_text()
-        self.assertEqual(handed.partition("## What your owner said")[0],
-                         f"## Its conversation on gemini\n\n**user:** {PROMPT}\n\n{calls_text(*CALLS)}")
+        term.wait(lambda screen: "esc back" in screen and self.record(seat.name)["orchestrator"] == "opus")
+        self.handed = home.path / ".agentkit/state/handover-acme.md"
+
+    def test_calls_one_nanosecond_either_side_of_a_rounded_owner_time(self):
+        self.moved(owner.FIRST, ("read_file", {"Path": "old.py"}), owner.SECOND, *CALLS)
+        self.assertEqual(self.ends_on(owner.FIRST, owner.SECOND), f"{SAID}**user:** {owner.FIRST}\n\n"
+                         f"**user:** {owner.SECOND}\n\n{calls_text(*CALLS)}")
+
+    def test_a_prompt_just_after_a_card_sets_the_cutoff(self):
+        self.moved(RUN, owner.SECOND, *CALLS, prior=[card(PICKED, EPOCH - 60, picked=1)])
+        self.assertIn(calls_text(*CALLS) + "## What your owner said", self.handed.read_text())
+
+    def test_without_an_owner_word_even_identical_calls_are_kept(self):
+        self.moved(RUN, RUN)
+        self.assertEqual(self.handed.read_text(), SAID + calls_text(RUN, RUN))
 
 
 if __name__ == "__main__":
