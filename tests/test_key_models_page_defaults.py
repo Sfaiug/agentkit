@@ -32,9 +32,11 @@ def key_line(screen):
 
 
 def orch_mark(screen, label):
-    """The orchestrator mark on `label`'s row of the matrix, the first mark after its name."""
-    row = next(line for line in lines(screen) if line[2:].startswith(f"{label} "))
-    return row[2 + len(label):].split()[0]
+    """The first mark after `label` on its row, or "" if tmux captured the screen mid-draw."""
+    for row in lines(screen):
+        if row[2:].startswith(f"{label} "):
+            return row[2 + len(label):].split()[0]
+    return ""
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
