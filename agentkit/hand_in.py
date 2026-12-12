@@ -1,5 +1,6 @@
 """One checked worker channel for every harness: append evidence and close turns."""
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 import fcntl
 import json
@@ -541,7 +542,8 @@ def check_workspace(channel, rows):
     if over is not None and turn.get("role") == "executor":
         turn["size_refusals"] = turn.get("size_refusals", 0) + 1
         turn["min_lines_over"] = min(turn.get("min_lines_over", over), over)
-        write(channel, rows)
+        with suppress(OSError):    # A lost measurement must not hide the refusal.
+            write(channel, rows)
     if failure := "\n".join(filter(None, (scope, rules, size))):
         raise config.Error("done refused: " + failure)
 

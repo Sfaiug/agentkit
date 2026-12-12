@@ -1,12 +1,14 @@
 """An executor turn keeps its size refusals through a successful hand-in."""
 
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import hand_in
+from agentkit import config, hand_in
 from fixtures.akbin import Home
 from fixtures.gitrig import Rig
 
@@ -36,6 +38,19 @@ class HandInSizeMeasurements(unittest.TestCase):
             built.unlink()
             done(8, 3, 1)
             done(5, 3, 1, closes=True)
+
+    def test_a_failed_measurement_write_keeps_the_size_refusal(self):
+        with Home() as home:
+            rig = Rig(home)
+            checks = {"base": rig.head(), "lines": 5}
+            path = Path(hand_in.start(home.root, rig.path, role="executor", checks=checks))
+            before = path.read_bytes()
+            (rig.path / "table.txt").write_text("row\n" * 6)
+            with patch.dict(os.environ, {**home.env, hand_in.ENV: str(path)}, clear=True), \
+                    patch.object(hand_in, "write", side_effect=OSError), \
+                    self.assertRaisesRegex(config.Error, "this change adds 6 lines.*at most 5; split it"):
+                hand_in.main(["done"])
+            self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == "__main__":
