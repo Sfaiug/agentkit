@@ -27,17 +27,23 @@ def passed(name, took):
     return f"PASS  {name} ({took:.1f}s)"
 
 
-def _path(cwd):
-    return config.STATE / f"test-times-{gitcall.repository_id(cwd)}.json"
+def _path(project):
+    return config.STATE / f"test-times-{project}.json"
+
+
+def snapshot(cwd):
+    """The repository ID and its test times, shared by every piece of a split."""
+    project = gitcall.repository_id(cwd)
+    try:
+        return project, _path(project).read_text()
+    except OSError:
+        return project, ""
 
 
 def handed(cwd):
     """The record of the repository `cwd` checks out, as the file AK_TIMES names holds it: ""
     before any."""
-    try:
-        return _path(cwd).read_text()
-    except OSError:
-        return ""
+    return snapshot(cwd)[1]
 
 
 def unreported(repo):
@@ -186,10 +192,11 @@ def keep(cwd, log):
     if not found:
         return
     from . import watch
-    path = _path(cwd)
     try:
         with watch.state_lock():
-            times = {name: seconds for name, seconds in (read(handed(cwd)) | found).items()
+            project, previous = snapshot(cwd)
+            path = _path(project)
+            times = {name: seconds for name, seconds in (read(previous) | found).items()
                      if (Path(cwd) / name.partition("::")[0]).is_file()}
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as saved:

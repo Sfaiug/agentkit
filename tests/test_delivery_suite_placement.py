@@ -6,12 +6,13 @@ waiting pieces. The fake ssh records whether the helper got as far as preparing 
 from contextlib import closing, ExitStack
 import io
 import sqlite3
+import subprocess
 import threading
 import unittest
 from unittest.mock import patch
 
 import test_suite_helper as fixture
-from agentkit import config, gate, helper, history, worker
+from agentkit import config, gate, gitcall, helper, history, worker
 
 MAC = "acme-mac"
 SUITE = fixture.SUITE
@@ -23,15 +24,16 @@ class SuitePlacement(unittest.TestCase):
         # 20 seconds in halves is 10 seconds in the four pieces this suite will run.
         self.observed(history.machine_name(), 20, split=2)
 
-    def observed(self, place, seconds, prepare=None, *, split=8, runs=3):
-        history.start_run(place, repo=self.repo)
+    def observed(self, place, seconds, prepare=None, *, split=8, runs=3, repo=None):
+        project = gitcall.repository_id(repo or self.repo)
+        history.start_run(place, repo=repo or self.repo)
         with closing(sqlite3.connect(history.path())) as db, db:
             db.executemany(
                 "INSERT INTO checks (run_id, tree, kind, command, place, requested_at, "
-                "started_at, finished_at, exit, rerun, narrow, prepare_seconds) "
-                "VALUES (?, ?, 'landing', ?, ?, 1, 1000, ?, 0, 0, 0, ?)",
+                "started_at, finished_at, exit, rerun, narrow, prepare_seconds, repository_id, split_id) "
+                "VALUES (?, ?, 'landing', ?, ?, 1, 1000, ?, 0, 0, 0, ?, ?, ?)",
                 [(place, str(tree), f"AK_SHARD={k}/{split} {SUITE}", place, 1000 + seconds,
-                  prepare if k == 1 else None)
+                  prepare if k == 1 else None, project, f"{place}-{tree}")
                  for tree in range(runs) for k in range(1, split + 1)])
         history.finish_run(place, final_state="pass")
 
@@ -116,6 +118,31 @@ class SuitePlacement(unittest.TestCase):
     def test_an_unknown_helper_still_joins(self):
         self.assertEqual(self.dispatch(), 1)
 
+    def test_another_repository_of_the_same_name_cannot_turn_a_helper_away(self):
+        other = self.root / "other" / self.repo.name
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        self.observed(MAC, 30, 60, repo=other)
+        self.assertEqual(self.dispatch(), 1)
+
+    def test_a_retry_on_the_same_commit_cannot_complete_an_interrupted_split(self):
+        self.observed(MAC, 30, 60)
+        # The last share is the only one the second attempt ran for the first time.
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("UPDATE checks SET split_id=split_id||'-again' WHERE place=? "
+                       "AND command LIKE 'AK_SHARD=8/8 %'", (MAC,))
+        self.assertEqual(self.dispatch(), 1)
+
+    def test_the_remaining_vm_cannot_drain_a_piece_its_helper_lost(self):
+        queue = gate._Pieces(range(2))
+        queue.there = 2
+        there = helper.Away(MAC, "first", *[None] * 9)
+        offer = "acme-linux", {MAC: 10, "acme-linux": 15}, {"acme-linux": 5}
+        index, turn, _ = queue.next(lambda: False, there)
+        self.assertFalse(queue.useful(*offer))
+        queue.next(lambda: False, there)
+        queue.done(index, helper.LOST, turn, there)
+        self.assertTrue(queue.useful(*offer))
+
     def test_one_preparation_does_not_count_once_per_piece(self):
         self.observed(MAC, 30, 60, runs=1)
         self.assertEqual(self.dispatch(), 1)
@@ -129,8 +156,8 @@ class SuitePlacement(unittest.TestCase):
                 db.execute(f"UPDATE checks SET {change} WHERE tree=? AND place=?", (tree, MAC))
             db.execute("DELETE FROM checks WHERE place=? AND tree='6' AND prepare_seconds IS NOT NULL",
                        (MAC,))
-            db.execute("UPDATE runs SET repo='another' WHERE run_id=?", (history.machine_name(),))
-        self.assertEqual(history.suite_pace(self.repo.name, SUITE, 4), ({}, {}))
+            db.execute("UPDATE runs SET final_state='stopped' WHERE run_id=?", (history.machine_name(),))
+        self.assertEqual(history.suite_pace(gitcall.repository_id(self.repo), SUITE, 4), ({}, {}))
 
     def test_a_helper_alone_records_one_preparation_apart_from_wait_and_execution(self):
         self.observed(MAC, 30, 60)
@@ -142,15 +169,19 @@ class SuitePlacement(unittest.TestCase):
                 patch.object(worker, "limited", return_value=(0, "", False)), \
                 gate.gate_turn(None, log, None, SUITE, self.repo):
             clock.time.side_effect = (200, 205, 205, 210, 210, 215, 215, 220)
-            for command in (SUITE, SUITE + " # changed"):
+            for _ in range(2):
                 code, text, killed = gate.run_suite(
-                    command, 30, cwd=self.repo, activity=log, output=io.BytesIO(),
+                    SUITE, 30, cwd=self.repo, activity=log, output=io.BytesIO(),
                     checked=(config.RUNS / "fix-api", None, "landing", "tree"), asked=1)
                 self.assertEqual((code, killed, self.turns), (0, False, []), text)
         with closing(sqlite3.connect(history.path())) as db:
             rows = db.execute(
                 "SELECT place, prepare_seconds, finished_at-started_at FROM checks "
                 "WHERE run_id='fix-api' ORDER BY rowid").fetchall()
+            splits = db.execute("SELECT COUNT(DISTINCT split_id), COUNT(*) FROM checks "
+                                "WHERE run_id='fix-api' AND repository_id=?",
+                                (gitcall.repository_id(self.repo),)).fetchone()
+        self.assertEqual(splits, (2, 4))
         self.assertEqual(rows, [(MAC, 3, 5)] + [(MAC, None, 5)] * 3)
 
 

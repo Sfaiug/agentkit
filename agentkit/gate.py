@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -977,6 +978,24 @@ class _Pieces:
             return [] if self.defer and self.there else list(self.waiting)
         return [index for index in self.waiting if there not in self.lost.get(index, ())]
 
+    def useful(self, alias, times, preparations):
+        """Only places free to take any waiting piece can promise to drain the queue.
+        A reservation that lost one cannot take it back, even on another of its VMs."""
+        with self.cond:
+            waiting = len(self.waiting)
+            if not waiting:
+                return False
+            places = [history.machine_name(there and there.alias) for there in self.out.values()
+                      if (there or not self.defer)
+                      and (not self.lost or self.mine(there) == self.waiting)]
+        # Count whole pieces each live place can finish strictly before the first
+        # piece there. A tie still lets the machine pull from the queue.
+        try:
+            first = preparations[alias] + times[alias]
+            return sum(math.ceil(first / times[name]) - 1 for name in places) < waiting
+        except (KeyError, OverflowError):    # missing or unusable timing
+            return True
+
     def next(self, ended, there):
         """(the next piece, its turn here or True, whether a place here took it while each
         place there was taken), or None once none may come for this place."""
@@ -998,7 +1017,7 @@ class _Pieces:
                     mine[:] = self.mine(there)[:1]
                     if mine:
                         self.waiting.remove(mine[0])
-                        self.out[mine[0]] = there.alias if there else None
+                        self.out[mine[0]] = there
                         full = not there and self.there > 0
                         self.cond.notify_all()    # the suite's wait for a turn here may end
                 return mine
@@ -1562,7 +1581,8 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
         _GATE_HELD.hold = _GATE_HELD.home(wait=False) if sharded and _home_tests() else None
         if sharded and not _GATE_HELD.hold:
             cost = suite_cost(command, cwd, run_dir)[1:]
-            line, files = pinned(command, record.enter_context(_record(cwd)))
+            _, times = record.enter_context(_record(cwd))
+            line, files = pinned(command, times)
             def ask(say):
                 _GATE_HELD.away, _GATE_HELD.here = helper.start(
                     *cost, cwd, say, line, files=files, prepared=_GATE_HELD.prepared)
@@ -1596,13 +1616,12 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
 
 @contextmanager
 def _record(cwd):
-    """The test-times record (`suite_times`) every piece of this thread's suite cuts its share
-    from, here and on the suite helper: read once, as the suite starts. A suite run inside
-    another's turn (`gate_turn`) reads that one's, which the parcel of a helper it took holds."""
+    """Read the repository ID and test times once for all pieces. A suite inside another's
+    turn (`gate_turn`) uses the same snapshot already sent to its helper."""
     if getattr(_GATE_HELD, "times", None) is not None:
         yield _GATE_HELD.times
         return
-    _GATE_HELD.times = suite_times.handed(cwd)
+    _GATE_HELD.times = suite_times.snapshot(cwd)
     try:
         yield _GATE_HELD.times
     finally:
@@ -2054,9 +2073,9 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
     reds = {} if confirmed is not None or checked is not None else None
     flakes = [] if flaky is not None or checked is not None else None
     try:
-        with _record(kwargs["cwd"]) as times:
-            return _run_suite(command, limit, times=times, confirmed=reds, flaky=flakes,
-                              checked=checked, known=known, **kwargs)
+        with _record(kwargs["cwd"]) as (project, times):
+            return _run_suite(command, limit, project=project, times=times, confirmed=reds,
+                              flaky=flakes, checked=checked, known=known, **kwargs)
     finally:
         if confirmed is not None:
             confirmed.update(reds)
@@ -2065,7 +2084,7 @@ def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known
         history.test_reds(checked, {} if blamed else reds, flakes, known)
 
 
-def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, log=None,
+def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir=None, log=None,
               on_wait=None, measure=False, shard=None, pieces=None, later=None, only=None,
               confirmed=None, flaky=None, named=None, checked=None, asked=None,
               raw=None, absent=None, lacked=None, seen=None, missing=None, used=None,
@@ -2203,6 +2222,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
         places = (hold.pieces if hold else 0) + (away.most if away else 0)
         count = 2 * places or derived_heavy_limit(running=0, job_cpus=cpu, job_mem_mb=mem,
                                                   unit=True)
+        split_id = secrets.token_hex(12)    # even a retry on the same commit is a new split
         # Each piece here waits for a turn of its own: while none joins or stands idle
         # (`_GateHold.uneven`), its turns are its pieces at once.
         at_once = len(hold.slots) if hold else count
@@ -2324,7 +2344,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                             env=own, abort=abort,
                             on_timeout=stopped, silence=silence if first else later or silence,
                             **here, **kwargs)
-                        ended["exit"] = None if killed else code
+                        ended.update(exit=None if killed else code, repository_id=project,
+                                     split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
                             ended["prepare_seconds"] = prepared.pop(there.key, None)
                     if used is not None:
@@ -2379,23 +2400,10 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
 
             @functools.cache
             def pace():
-                return history.suite_pace(gitcall.main_checkout(cwd).name, command, count)
+                return history.suite_pace(project, command, count)
 
             def useful(alias):
-                times, preparations = pace()    # never hold the queue while reading history
-                with pieces_left.cond:
-                    waiting = len(pieces_left.waiting)
-                    places = [history.machine_name(name) for name in pieces_left.out.values()
-                              if name or not pieces_left.defer]
-                if not waiting:
-                    return False
-                # Count whole pieces each live place can finish strictly before the first
-                # piece there. A tie still lets the machine pull from the queue.
-                try:
-                    first = preparations[alias] + times[alias]
-                    return sum(math.ceil(first / times[name]) - 1 for name in places) < waiting
-                except (KeyError, OverflowError):    # missing or unusable timing
-                    return True
+                return pieces_left.useful(alias, *pace())   # read history with the queue free
 
             def pull(here):
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
