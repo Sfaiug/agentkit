@@ -1538,7 +1538,9 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
 
     # Only a new decision on a dispute gets this preference. Keep the ordinary pick's
     # lab and usage exclusions, even when they leave only the previous reviewer.
+    # A harness default leaves the model that issued the verdict unknown.
     if (record and not pending and not attempt and not pinned and handed_disputes
+            and config.model_id(findings_by)
             and findings_by == staffing.model_identity(config.model(lp.cfg, lp.reviewer))):
         # Don't probe every harness if no other marked model could take the work.
         marks = offered if offered is not None else staffing.run_reviewers(lp.cfg, lp.state)

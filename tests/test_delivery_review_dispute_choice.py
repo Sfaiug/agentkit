@@ -10,6 +10,7 @@ from fixtures.gitrig import Rig
 
 
 MODELS = {"writer": "claude", "colleague": "claude", "first": "codex",
+          "unnamed": {"harness": "codex", "model": "default"},
           "alias": {"harness": "codex", "model": "first", "effort": "low"},
           "paid": {"harness": "muse", "mode": "payg"},
           "second": "muse", "third": "codex"}
@@ -57,6 +58,12 @@ class DisputeChoice(unittest.TestCase):
         self.assertEqual(reviewer, "first")
         self.assertEqual(second, [])
         self.assertEqual(first[1]["argv"][5:], ["sid-codex-1"])
+
+    def test_a_harness_default_leaves_the_previous_model_unknown(self):
+        reviewer, first, second = self.deliver(["unnamed", "second"])
+        self.assertEqual(reviewer, "unnamed")
+        self.assertEqual([call["argv"][0] for call in first], ["default", "default"])
+        self.assertEqual(second, [])
 
     def test_a_different_model_now_under_the_old_name_keeps_the_ordinary_assignment(self):
         reviewer, first, second = self.deliver(
