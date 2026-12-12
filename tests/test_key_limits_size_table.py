@@ -130,8 +130,8 @@ def open_at(case, limit, size=(100, 40), tasks=TASKS):
     return opened(case, home, "Max lines per executor task", size=size)
 
 
-def open_used(case, limit, currency="USD", size=(100, 40)):
-    """A Home of its own holding TASKS with two roles' usage on 1–100: nova orchestrating 59
+def open_used(case, limit, currency="USD", size=(100, 40), tasks=TASKS):
+    """A Home of its own holding `tasks` with two roles' usage on 1–100: nova orchestrating 59
     points of Claude Max 20x ($200, €180) split over the 59 tasks (20 points on 1–100), and
     bolt building 12 points of ChatGPT Pro ($200, no euro price) on fix-api-25-0.  For every
     100 lines live: (20 + 12) / 4 = 8.0%, and in USD (20 + 12) * $200 / 400 * 12 / 52 = $3.69."""
@@ -142,7 +142,7 @@ def open_used(case, limit, currency="USD", size=(100, 40)):
                                            "money": {"currency": currency}},
                    providers={"anthropic": {"mode": "subscription", "accounts": ["default"]},
                               "openai": {"mode": "subscription", "accounts": ["default"]}})
-    history(home, TASKS, [])
+    history(home, tasks, [])
     week = {"name": "weekly", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}
     home.write(".agentkit/state/usage.json", {"fetched_at": NOW, "providers": {
         provider: {"accounts": {"default": {"meters": [week]}}}
@@ -205,9 +205,12 @@ class SizeTable(unittest.TestCase):
         self.assertIn("\n  1–100  20 tasks\n", shown)   # whole, though the wide size is cut
         self.assertFalse(wider(term, 40))
 
-    def test_a_size_holding_a_build_a_sum_overflowed_shows_its_tasks_alone(self):
-        tasks = [{**TASKS[0], "executor_seconds": float("inf")}, *TASKS[1:]]
-        open_at(self, 300, tasks=tasks).wait(drawn(over([TABLE[0], "1–100       20", *TABLE[2:]])))
+    def test_unknown_hours_hide_per_line_numbers_but_keep_the_other_totals(self):
+        tasks = [{**TASKS[0], "executor_seconds": float("inf")}, *TASKS[1:-1],
+                 {**TASKS[-1], "executor_seconds": float("inf"), "done_when_seconds": -18000}]
+        table = [USD[0], "1–100       20", USD[2],
+                 "301–400     20    0% 0–16         -     10.0 h          -   40.0 h  $9.23 · 20.0%  over  in all"]
+        open_used(self, 300, tasks=tasks).wait(drawn(table))
 
     def test_usage_of_two_roles_on_priced_plans_reads_money_and_share_for_every_100_lines_live(self):
         open_used(self, 300).wait(drawn(USD))

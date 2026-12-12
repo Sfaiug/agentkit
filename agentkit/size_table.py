@@ -111,23 +111,25 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
 
 
 def _shown(entry, counted, hours, amounts):
-    """Label, count, numbers by column and mark for one row of `_drawn`. A few tasks or an
-    unknown or negative hour leave the numbers blank. Otherwise show the share live and its
-    range, then each part's hours and all three roles' usage per task or 100 lines live.
-    With none live, show the totals and mark them `in all`."""
+    """Label, count, numbers by column and mark for one row of `_drawn`. With live tasks,
+    a missing or negative hour hides the figures. With none live, show each known total."""
     label, row, per, mark = entry
     count = row[counted]
-    if count < FEW or any(hour is None or hour < 0 for hour in row["hours"].values()):
+    if count < FEW:
         return label, count, {}, mark
     if not row["live"]:
         per = 1
         mark = f"{mark}  in all".lstrip()
     shown = {"went live": own.likely("live", counted)(row, amounts),
              "": own.range_bar(row["live"], count)}
-    if per > 0:
-        for part, col in hours.items():
-            tenths = round(row["hours"][part] * 10 / per)
-            shown[col] = f"{tenths // 10}.{tenths % 10} h"
+    for part, col in hours.items():
+        hour = row["hours"][part]
+        if hour is None or hour < 0:
+            if row["live"]:
+                return label, count, {}, mark
+            shown[col] = "-"
+        elif per > 0:
+            shown[col] = f"{own.fixed(hour / per, 1)} h"
     if cell := amounts.took(row, ledger.ROLES, per=per):
         shown["usage"] = cell
     return label, count, shown, mark
