@@ -35,12 +35,12 @@ def message(text, **more):
     return {"type": "user", "content": [{"type": "text", "text": text}], **more}
 
 
-def history(*summary):      # the file a checkpoint names
+def history(summary):       # the file a checkpoint names
     return json.dumps({"schema_version": 1, "compacted_history": [
         {"type": "system", "content": "You are Grok."},
         message("<user_info>\nShell: /bin/bash\n</user_info>", synthetic_reason="compaction_meta"),
         message(f"<user_query>\n{FIRST}\n</user_query>"),
-        *(message(text, synthetic_reason="compaction_meta") for text in summary),
+        message(summary, synthetic_reason="compaction_meta"),
         message("<system-reminder>", synthetic_reason="system_reminder")]}, indent=2)
 
 
@@ -60,7 +60,7 @@ class AGrokBuildHandoverHoldsWhereItsConversationStood(unittest.TestCase):
                                (f"{grok}/compaction_checkpoints/two", LATER), ("other", LATER)):
             self.home.write(f"{sessions}/{where}.json", history(summary))
         kept = self.home.path / sessions / grok / "compaction_checkpoints"
-        (kept / "bare.json").write_text(history())
+        (kept / "bare.json").write_text(history("\n<user_info>\nShell: /bin/bash\n</user_info>"))
         os.mkfifo(kept / "pipe.json")
         self.home.write(f"{sessions}/{grok}/updates.jsonl", "".join(
             json.dumps({"timestamp": start + 60 * at, "method": method,

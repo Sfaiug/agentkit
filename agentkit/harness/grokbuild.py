@@ -328,7 +328,8 @@ def compacted(record, cwd, conversation):
             text = "\n".join(part["text"] for part in text if part["type"] == "text")
     except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TypeError, ValueError):
         return None     # RuntimeError: a symlink loop, or JSON nested past the parser
-    return ((text, last["at"], since) if text.strip() and not text.startswith("<user_info>")
+    opening = text.lstrip()
+    return ((text, last["at"], since) if opening and not opening.startswith("<user_info>")
             and last["at"] is not None else None)
 
 
