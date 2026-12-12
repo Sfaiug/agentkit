@@ -480,16 +480,15 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         replace_reviewer(state, reviewer, cfg=cfg)
     elif (preset_exec and not opts["--exec"] and not opts["--review"]
           and not usage.unready(cfg, preset_exec, providers)):
-        # the --bg parent already picked and printed this pair: adopt it through the
-        # same resuming validation a resume uses, so the line stays truthful when
-        # usage moved between the two picks.  An explicit pair re-picks, as before.
+        # The --bg parent already printed the pair. Keep its executor and use launch
+        # order if the reviewer needs to be picked again.
         if preset_rev not in order or same_model(cfg, preset_exec, preset_rev):
             # a saved reviewer keeps its identity; a stale one does not, nor a self-review
             # picked in a shortage the slot wait may have outlasted: the pick decides again
             preset_rev = None
         executor, reviewer = pick_models(cfg, providers, preset_exec,
                                          False if run_record.review_off(state) else preset_rev, log,
-                                         resuming=True, repo=repo, workers=workers,
+                                         preset=True, repo=repo, workers=workers,
                                          reviewers=reviewers)
     else:
         try:
@@ -1362,8 +1361,8 @@ def preset_models(cfg, opts, log, run_dir):
     """Pick executor/reviewer in the parent, saving them for the --bg child to adopt.
 
     The seat's terminal can only name the models if they are picked where the
-    terminal is.  The child adopts the pick through the same resuming validation a
-    resume uses, so the line stays truthful when usage moves between the two picks.
+    terminal is. The child validates the saved executor as on resume and uses the
+    launch order if it needs to pick a reviewer again.
     (None, None) when nothing can be picked yet -- spent providers, a stopped probe
     -- and the child then picks exactly as it always did, so a launch that cannot
     be named yet still starts unnamed.  A pick no launch can make is refused here, and

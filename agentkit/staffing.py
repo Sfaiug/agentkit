@@ -226,8 +226,8 @@ def refuse_outside_group(cfg, name, group, role):
                                f"({role}s: {', '.join(group)})")
 
 
-def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, quiet=False,
-                repo=None, workers=None, reviewers=None, draw=None, skip=()):
+def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, preset=False,
+                quiet=False, repo=None, workers=None, reviewers=None, draw=None, skip=()):
     """Pick the executor in draw order. At launch, pick its unnamed reviewer among those
     eligible and not running low (`usage.model_low`), falling back to all eligible reviewers.
     Prefer another lab, then another model of the executor's lab, then the executor itself.
@@ -261,10 +261,11 @@ def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, 
 
     if want_exec:
         config.model(cfg, want_exec)
-        # Legacy callers without a bound list retain the default orchestrator on resume.
+        # A legacy run without a bound list can keep the default orchestrator as its
+        # executor, whether resuming or adopting the background parent's preset.
         admitted = (workers is None and session
                     and session["orchestrator"] == want_exec == cfg["defaults"]["orchestrator"]
-                    and (resuming or want_exec in order))
+                    and (resuming or preset or want_exec in order))
         if allowed is not None and want_exec not in allowed and not admitted:
             raise config.Error(f"{want_exec!r} is not a worker of {_where()}")
         refuse_unready(cfg, providers, want_exec)
