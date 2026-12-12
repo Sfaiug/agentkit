@@ -4889,7 +4889,8 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     (`compacted`), then every word its owner said to it, whole, where those read: moving to
     resume one it had (`resumes`, its harness and id), those said in the ones it had after it
     alone, as it holds the rest.  None where the seat said nothing since it last moved and holds
-    no summary, call or work in ak, as a new seat moved before its first word.
+    no summary, call or work in ak, and its owner said nothing in the conversation it leaves, as
+    a new seat moved before its first word.
     """
     def dated(text, at):        # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
@@ -4919,9 +4920,11 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
             start = next((at + 1 for at, one in enumerate(seats)
                           if (one[0].name, one[3]) == resumes), 0)
             words = done_check.owner_words(name, seats[start:])
+            # in the conversation it leaves: an answer on a card is no turn of `said`
+            spoke = bool(done_check.owner_words(name, [one for one in seats if one[3] == owned]))
         owner = "".join(dated(shown, at) for at, _, shown in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
-        words, owner = [], ""
+        words, owner, spoke = [], "", False
     # The owner, 8 Dec 2026, wanting the new model given "all the relevant data required",
     # approved handing over, "for a cut turn, its commands and edits since the owner's last
     # message": what is done already, which `said` leaves out, for the turn to go on from
@@ -4970,7 +4973,7 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
         where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
         told = (f"Its harness reads none of it back; its raw transcript is at {where}.\n\n"
                 if where else "It cannot be read here.\n\n")
-    elif not said and not stood and not did and not work:
+    elif not (said or stood or did or work or spoke):
         return None
     else:
         told = turns(said)
