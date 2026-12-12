@@ -115,6 +115,8 @@ def dumped(value, at="\n"):
     Decimal as its digits and each Fraction rounded once to six significant digits (`_printed`),
     which json writes of neither; `at` begins each of its lines but the first."""
     inner = at + "  "
+    if isinstance(value, rates.Usage):
+        value = value.as_json()
     if isinstance(value, fractions.Fraction):
         value = _printed(value)
     if isinstance(value, decimal.Decimal):

@@ -20,6 +20,7 @@ from statistics import median
 import time
 
 from . import history, record
+from .rates import Usage
 
 # A release is judged on its recent work, done under the limits in force now; an older run stays
 # in the history, outside every count here.
@@ -93,23 +94,12 @@ def _add_runs(to, runs, usage):
     for row in runs:
         for role in USAGE_ROLES:
             if (used := usage.get((row["run_id"], role))) is not None:
-                _add_usage(to[role], used)
-
-
-def _add_usage(to, used):
-    """Add `used`, `week_meters.run_usage`'s `(points, unrated)`, into one role's
-    `{"points": {provider: {plan: Fraction}}, "unrated": tokens}`."""
-    points, unrated = used
-    to["unrated"] += unrated
-    for (provider, plan), value in points.items():
-        if value:
-            plans = to["points"].setdefault(provider, {})
-            plans[plan] = plans.get(plan, Fraction(0)) + value
+                to[role].add(used)
 
 
 def _unused():
     """A row's `usage`, before its tasks add theirs."""
-    return {role: {"points": {}, "unrated": 0} for role in (*USAGE_ROLES, "orchestrator")}
+    return {role: Usage() for role in (*USAGE_ROLES, "orchestrator")}
 
 
 def _bucket(fields):
@@ -127,17 +117,15 @@ def _team(roles):
 def _orchestrated(team, by_seat, wrote):
     """Add into `team`'s `usage` of its orchestrator's entry of `by_seat` (`_seat`) its tasks over
     those `wrote` counts of that entry, into its `usage_live` the same by its tasks live over its
-    tasks (`_share`), and into each row of its `VIEWS` by that row's tasks over its tasks, turning
-    each view from `{bucket: row}` into its sorted list."""
+    tasks, and into each row of its `VIEWS` by that row's tasks over its tasks, turning each
+    view from `{bucket: row}` into its sorted list."""
     seat = _seat(team["orchestrator"]["name"], team["orchestrator"]["effort"])
-    used = _share(by_seat.get(seat, ({}, 0)), Fraction(team["tasks"], wrote[seat]))
-    _add_usage(team["usage"]["orchestrator"], used)
-    _add_usage(team["usage_live"]["orchestrator"],
-               _share(used, Fraction(team["live"], team["tasks"])))
+    used = by_seat.get(seat, Usage())
+    team["usage"]["orchestrator"].add(used, Fraction(team["tasks"], wrote[seat]))
+    team["usage_live"]["orchestrator"].add(used, Fraction(team["live"], wrote[seat]))
     for view, key, _ in VIEWS:
         for count in team[view].values():
-            _add_usage(count["usage"]["orchestrator"],
-                       _share(used, Fraction(count["tasks"], team["tasks"])))
+            count["usage"]["orchestrator"].add(used, Fraction(count["tasks"], wrote[seat]))
         team[view] = [{key: bucket, **count} for bucket, count in sorted(team[view].items())]
 
 
@@ -155,34 +143,17 @@ def summed(teams):
                 for part in HOURS:
                     acc["hours"][part] = total([acc["hours"][part], row["hours"][part]])
                 for role, to in acc["usage"].items():
-                    used = row["usage"][role]
-                    to["unrated"] += used["unrated"]
-                    for provider, plans in used["points"].items():
-                        for plan, value in plans.items():
-                            if value:
-                                kept = to["points"].setdefault(provider, {})
-                                kept[plan] = kept.get(plan, 0) + value
+                    to.add(row["usage"][role])
     return {view: [{key: bucket, **count} for bucket, count in sorted(grouped[view].items())]
             for view, key, _ in VIEWS}
 
 
-def _share(used, share):
-    """`used`, `(points, unrated)` as `_add_usage` takes it, times `share`, exact."""
-    # Rounded at every share, the same tasks grouped two ways would add up to two totals.  The
-    # owner, 24 Nov 2026: "all spend we do shall flow in the calcualtion and correctly split
-    # across the three roles. No token not taken into account."
-    points, unrated = used
-    return {plan: value * share for plan, value in points.items()}, unrated * share
-
-
 def sum_usage(by_run):
-    """{role: {"points": {provider: {plan: Fraction}}, "unrated": tokens}} for `executor` and
-    `reviewer`, summed exactly from `by_run`, `week_meters.run_usage`'s; a plan with none not
-    named."""
-    out = {role: {"points": {}, "unrated": 0} for role in USAGE_ROLES}
+    """{role: Usage} for `executor` and `reviewer`, summed exactly from `by_run`."""
+    out = {role: Usage() for role in USAGE_ROLES}
     for (_, role), used in by_run.items():
         if role in out:
-            _add_usage(out[role], used)
+            out[role].add(used)
     return out
 
 
@@ -198,27 +169,25 @@ def own_work(seconds=(), gaps=(), tried=0, lived=0):
 
 def sum_seats(by_seat, work, outcomes=None):
     """([{"name", "effort", "points", "unrated", "turns", "turn_seconds", "checks", "gaps",
-    "outcomes", "outcomes_live"}], {"points", "unrated"}) from `by_seat`,
+    "outcomes", "outcomes_live"}], Usage) from `by_seat`,
     `week_meters.seat_usage`'s, `work`, {(orchestrator, effort): ([each own turn's seconds],
     [each done check's gaps])}, and `outcomes`, {(orchestrator, effort): (outcomes,
     outcomes_live)}: one entry per key of any of them, those of usage most points first (all
     plans summed), then name and effort, null last, with its `own_work`; and the usage's exact
     sum."""
     outcomes = outcomes or {}
-    total = {"points": {}, "unrated": 0}
+    total, empty = Usage(), Usage()
     rows = []
     for name, effort in sorted(
             by_seat.keys() | work.keys() | outcomes.keys(),
             key=lambda key: (key not in by_seat,
-                             -sum(by_seat.get(key, ({}, 0))[0].values(), Fraction(0)),
+                             -by_seat.get(key, empty).points.total(),
                              key[0] is None, key[0] or "", key[1] is None, key[1] or "")):
-        used = by_seat.get((name, effort), ({}, 0))
-        row = {"name": name, "effort": effort, "points": {}, "unrated": 0,
-               **own_work(*work.get((name, effort), ((), ())),
-                          *outcomes.get((name, effort), (0, 0)))}
-        _add_usage(row, used)
-        _add_usage(total, used)
-        rows.append(row)
+        used = by_seat.get((name, effort), empty)
+        rows.append({"name": name, "effort": effort, **used.as_json(),
+                     **own_work(*work.get((name, effort), ((), ())),
+                                *outcomes.get((name, effort), (0, 0)))})
+        total.add(used)
     return rows, total
 
 
@@ -248,12 +217,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     (`taken_back`), the hours every run of them spent, exact (`HOURS`), and the `usage`
     (`week_meters.run_usage`'s) every run of them took by role, summed exactly, however it ended
     or while it runs, and of its orchestrator's entry of `seats`' usage (`_seat`) its tasks over
-    those of every crew of that entry (`orchestrator`, `_share`), and, a team's or crew's alone,
-    the same of its tasks live (`usage_live`), its `orchestrator` its own by those over its tasks
-    (`_share`), and its own `sizes`, `first_issues` and `rounds` over its tasks alone: per `SIZE`
+    those of every crew of that entry (`orchestrator`, `Usage.add`), and, a team's or crew's
+    alone, the same of its tasks live (`usage_live`), its `orchestrator` its own by those over
+    its tasks, and its own `sizes`, `first_issues` and `rounds` over its tasks alone: per `SIZE`
     lines, smallest first, the tasks whose size is at most `upto` and over `upto` less SIZE,
-    `lines_live` the sizes of those live summed, `orchestrator` its own by those over its tasks
-    (`_share`); per number of `blocking` issues its first run's first review found, fewest first,
+    `lines_live` the sizes of those live summed, `orchestrator` shared by task count;
+    per number of `blocking` issues its first run's first review found, fewest first,
     the tasks whose first review holds a non-negative whole `blocking`, with `first_run` and no
     `lines_live`, `orchestrator` shared the same way; per number of rounds a task went through,
     the highest round among the reviews `reviews` counts of each run of it summed, fewest first,

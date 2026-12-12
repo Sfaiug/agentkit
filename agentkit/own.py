@@ -34,6 +34,7 @@ import sys
 
 from . import config, menu, terminal, usage
 from .ledger import HOURS, ROLES, own_work, recorded, total
+from .rates import Usage
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
 WORDS = {"orchestrator": "ORCHESTRATOR", "executor": "BUILDER", "reviewer": "REVIEWER"}
@@ -114,10 +115,10 @@ WORK, WAIT = ("build", "review"), ("checks", "waiting")
 def last(role):
     """The columns every table ends in, none said of a row none of whose tasks went live: the
     hours of work (`WORK`) and of wait (`WAIT`) per task live, then what its model took of its
-    plans in `role` (`took`)."""
+    plans in `role` (`UsageAmounts.took`)."""
     return {"work": lambda row, _: per_live(row, WORK) if row["live"] else "",
             "wait": lambda row, _: per_live(row, WAIT) if row["live"] else "",
-            "usage": lambda row, paid: took(row, role, paid) if row["live"] else ""}
+            "usage": lambda row, amounts: amounts.took(row, (role,)) if row["live"] else ""}
 
 
 # Each role's table: each column its heading and its text of a row of FEW tasks or more at what
@@ -151,16 +152,10 @@ MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the m
 
 def usage_of(found):
     """What each role of the ledger's teams `found` took of each plan, together (`summed`)."""
-    out = {role: {"points": {}, "unrated": 0} for role in ROLES}
+    out = {role: Usage() for role in ROLES}
     for team in found:
         for role, to in out.items():
-            used = team["usage"][role]
-            to["unrated"] += used["unrated"]
-            for provider, plans in used["points"].items():
-                for plan, value in plans.items():
-                    if value:
-                        kept = to["points"].setdefault(provider, {})
-                        kept[plan] = kept.get(plan, Fraction(0)) + value
+            to.add(team["usage"][role])
     return out
 
 
@@ -343,8 +338,8 @@ def table(heading, heads, rows, room, widths, folded):
 def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     """`own` (`by_role`) as `ak models` draws it on `room` cells, its plans costing what `paid`
     (`money.month`'s) says: a line on the team now, or with `together` on the models marked
-    together in its stead (`spent` among its clauses), then a table a role of its rows in
-    `own`'s order under its role's COLUMNS, each in use marked as
+    together in its stead (`UsageAmounts.spent` among its clauses), then a table a role of its
+    rows in `own`'s order under its role's COLUMNS, each in use marked as
     docs/cli-design.md marks one (menu.config_audit's `●` for the one orchestrator, `■` for any of
     several), named as every screen names it (`named`), and under the last table a muted note
     saying what the short headings count (for the visible marks where `together` or `marked`) and
@@ -361,19 +356,25 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     on is a spot (terminal.under) and the pointer or a click on that mark, the name, numbers or any
     folded line is as blank space; row `at` is highlighted, every line of it (`highlighted`)."""
     team, tasks = own["team"], own["team"]["tasks"]
+    amounts = UsageAmounts(paid)
     lead = "Marked together" if together else "Your team now"
     said = [f"{team['live']} of {tasks} tasks went live", *(
         [f"{per_live(team, WORK)} of work and {per_live(team, WAIT)} of wait per task live",
-         *spent(team, paid)] if team["live"] else [])] if tasks >= FEW else [
+         *amounts.spent(team)] if team["live"] else [])] if tasks >= FEW else [
         f"{tasks} task{'s' * (tasks > 1)}"]
     # a line too wide breaks between its clauses, each ending in `,` or `:`
     shown = menu.packed(re.split(r"(?<=[,:]) ", f"{lead}: {', '.join(said)}")
                         if tasks else [f"{lead} has no task yet"], " ", room)
+    shown += amounts.note(room)
     marks = ("●○", "■□") if terminal.utf8() else ("*.", "#-")
     places = {}
     # each row its mark, one character, filled where in use, then its model's name
-    tables = {role: [(f"{marks[role != 'orchestrator'][not row['in_use']]} {named(cfg, row)}",
-                      numbers(row, COLUMNS[role], paid)) for row in own[role]] for role in ROLES}
+    tables, notes = {}, {}
+    for role in ROLES:
+        amounts = UsageAmounts(paid)
+        tables[role] = [(f"{marks[role != 'orchestrator'][not row['in_use']]} {named(cfg, row)}",
+                         numbers(row, COLUMNS[role], amounts)) for row in own[role]]
+        notes[role] = amounts.note(room)
     # each table's widths, its names' first; the names' and LEAD's then the widest of the three
     widths = {role: sizes(WORDS[role], COLUMNS[role], rows) for role, rows in tables.items()}
     lead = [max(column) for column in zip(*widths.values())][:1 + len(LEAD)]
@@ -407,6 +408,7 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
             places.update((len(shown) + line, ((role, number), mark if line == 0 else []))
                           for line in range(len(row)))
             shown += [highlighted(line) if at == (role, number) else line for line in row]
+        shown += notes[role]
     shown += ["", *(terminal.styled(line, "muted")
                     for line in menu.packed(note(own, cfg, paid, together or marked),
                                             terminal.separator(), room))]
@@ -467,8 +469,7 @@ def unpriced(own, paid):
         (provider, plan)
         for row, roles in drawn if row["tasks"] >= FEW and row["live"] > 0
         for role in roles
-        for provider, plans in row["usage"][role]["points"].items()
-        for plan in plans
+        for provider, plan in row["usage"][role].points
         if paid["month"].get(provider, {}).get(plan) is None))
 
 
@@ -486,45 +487,57 @@ def per_live(counts, parts):
     return "-" if hours is None else f"{fixed(hours / counts['live'], 1)} h"
 
 
-def spent(team, paid):
-    """[`$0.60 per task live: orchestrating $0.20, building $0.27, reviewing $0.13`]: what the
-    team's tasks took per task live in each role that took points, to the cent as a row's usage
-    cell says it (`took`), after their sum; none where they took none or a plan they took points
-    of has no price at `paid`, as a sum of some roles would read as all."""
-    plans = priced(team, ROLES, paid)
-    if not plans or any(price is None for _, price in plans):
-        return []
-    each = {DOING[role]: Fraction(round(100 * cost(plans, team["live"])), 100)
-            for role in ROLES if (plans := priced(team, role, paid))}
-    return [f"{money(sum(each.values()), paid)} per task live: " + ", ".join(
-        f"{doing} {money(value, paid)}" for doing, value in each.items())]
+class UsageAmounts:
+    """Usage as drawn, keeping only the missing rates of amounts actually shown."""
 
+    MARK = "*"
 
-def took(row, role, paid, *, per=None):
-    """`$0.25 · 0.6%`: what `row` took of its plans in `role` (one role or several, `priced`)
-    per `per` (`row["live"]` when omitted) in money (`cost`), beside the points summed (100 one
-    login's week on a plan), the share alone where a plan has no price, `-` where it took no
-    points, `""` where it would divide by zero: each from its exact value (`fixed`)."""
-    plans = priced(row, role, paid)
-    if not plans:
-        return "-"
-    divisor = row["live"] if per is None else per
-    if divisor <= 0:
-        return ""
-    said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
-    if any(price is None for _, price in plans):
-        return said
-    return f"{money(cost(plans, divisor), paid)}{terminal.separator()}{said}"
+    def __init__(self, paid):
+        self.paid = paid
+        self.missing = set()
 
+    def marked(self, amount, row, roles):
+        missing = {model for role in roles for model in row["usage"][role].unrated}
+        self.missing.update(missing)
+        return amount + self.MARK if missing else amount
 
-def priced(row, role, paid):
-    """[(points, price or None)]: each plan `row` took points of in `role` (one role or several),
-    at its price a month in `paid` (`money.month`'s)."""
-    roles = (role,) if isinstance(role, str) else role
-    return [(points, paid["month"].get(provider, {}).get(plan))
-            for one in roles
-            for provider, plans in row["usage"][one]["points"].items()
-            for plan, points in plans.items()]
+    def note(self, room, indent=""):
+        if not self.missing:
+            return []
+        names = sorted({terminal.plain(config.model_label("", model or "")) or "an unknown model"
+                        for model in self.missing})
+        text = f"{self.MARK} Usage leaves out tokens with no rate yet for {', '.join(names)}."
+        return [indent + terminal.styled(line, "muted")
+                for line in terminal.wrap(text, room - len(indent))]
+
+    def priced(self, row, roles):
+        return [(points, self.paid["month"].get(provider, {}).get(plan))
+                for role in roles for (provider, plan), points in row["usage"][role].points.items()]
+
+    def spent(self, team):
+        """Money per task live in total and by role, when every plan drawn on has a price."""
+        plans = self.priced(team, ROLES)
+        if not plans or any(price is None for _, price in plans):
+            return []
+        each = {role: Fraction(round(100 * cost(plans, team["live"])), 100)
+                for role in ROLES if (plans := self.priced(team, (role,)))}
+        total = self.marked(money(sum(each.values()), self.paid), team, ROLES)
+        parts = [f"{DOING[role]} {self.marked(money(value, self.paid), team, (role,))}"
+                 for role, value in each.items()]
+        return [f"{total} per task live: " + ", ".join(parts)]
+
+    def took(self, row, roles, *, per=None):
+        """Money and week share per task live or per `per`; share alone for unpriced plans."""
+        plans = self.priced(row, roles)
+        if not plans:
+            return self.marked("-", row, roles)
+        divisor = row["live"] if per is None else per
+        if divisor <= 0:
+            return ""
+        said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
+        if all(price is not None for _, price in plans):
+            said = f"{money(cost(plans, divisor), self.paid)}{terminal.separator()}{said}"
+        return self.marked(said, row, roles)
 
 
 def cost(plans, divisor):
@@ -549,12 +562,12 @@ def fixed(value, places):
     return f"{'-' * (units < 0)}{whole}.{part:0{places}d}"
 
 
-def numbers(row, columns, paid):
-    """A row's texts under `columns`, a table of COLUMNS, at `paid`: below FEW tasks, its tasks
+def numbers(row, columns, amounts):
+    """A row's texts under `columns`, a table of COLUMNS, at `amounts`: below FEW tasks, its tasks
     alone."""
     if row["tasks"] < FEW:
         return (str(row["tasks"]), *[""] * (len(columns) - 1))
-    return tuple(text(row, paid) for text in columns.values())
+    return tuple(text(row, amounts) for text in columns.values())
 
 
 def named(cfg, row):
