@@ -16,6 +16,8 @@ from test_a_relaunched_seat_is_typed_its_line_once_its_prompt_is_ready import Fa
 from test_switch_orchestrator import Switch
 
 SEAT = "fix-api"
+READ, CUT = (watch.REOPENED_LINE.format("beta", "handover-fix-api.md", 3, 7, ending)
+             for ending in (watch.REOPENED_READ, watch.REOPENED_CUT))
 
 
 class RelaunchedAgain(Switch):
@@ -31,10 +33,9 @@ class RelaunchedAgain(Switch):
             self.seat["exited"] = False     # its harness is back
         return super().tmux(*args, **kw)
 
-    def typed(self, relaunch, marked=True, launched=False):
-        if marked:
-            watch.relaunched(SEAT, "claude", watch.MIDTURN_LINE, self.clock.time(),
-                             launched=launched)
+    def typed(self, relaunch, line=watch.MIDTURN_LINE, launched=False):
+        if line:
+            watch.relaunched(SEAT, "claude", line, self.clock.time(), launched=launched)
         relaunch()
         for _ in range(2):
             watch.continue_turns(self.cfg, lambda _: None)
@@ -54,11 +55,23 @@ class RelaunchedAgain(Switch):
     def test_reopened_after_its_harness_ended_it_goes_on_with_its_turn(self):
         self.assertEqual(self.typed(self.reopen), [watch.MIDTURN_LINE])
 
+    def test_a_restart_keeping_the_conversation_keeps_its_unread_handover(self):
+        def restart():
+            self.seat["exited"] = True
+            self.assertEqual(orch.switch_orchestrator(self.cfg, SEAT, "fable", {}), "")
+        self.assertEqual(self.typed(restart, READ), [READ])
+
+    def test_an_unread_handover_between_turns_stays_with_its_conversation(self):
+        self.assertEqual(self.typed(self.restart, READ), [])
+
+    def test_a_cut_turn_in_the_handover_moves_with_the_seat(self):
+        self.assertEqual(self.typed(self.restart, CUT), [watch.MOVED_LINE])
+
     def test_with_no_mark_and_no_turn_a_restart_types_nothing(self):
-        self.assertEqual(self.typed(self.restart, marked=False), [])
+        self.assertEqual(self.typed(self.restart, None), [])
 
     def test_with_no_mark_and_no_turn_a_reopen_types_nothing(self):
-        self.assertEqual(self.typed(self.reopen, marked=False), [])
+        self.assertEqual(self.typed(self.reopen, None), [])
 
     # a line its harness took as its first prompt went in, though no prompt hook stamped it
     def test_restarted_after_its_line_went_in_as_its_first_prompt_it_is_given_none(self):

@@ -714,9 +714,9 @@ def cut_off(cfg, name, moved=None):
 
 def marked_line(name):
     """The line a relaunch marked for that seat (`relaunched`) for the tick to type, untyped and
-    no prompt gone in since, else None.  A relaunch made before it is typed cuts that turn again,
-    though the harness it replaces shows none: drawn blank, or at an empty prompt.  A line its
-    harness took as its first prompt (`launched`) went in, stamped or not."""
+    no prompt gone in since, else None. It can ask a reopened conversation just to read its
+    handover between turns. A line its harness took as its first prompt (`launched`) went in,
+    stamped or not."""
     mark = seat_read(name).get("midturn")
     if (isinstance(mark, dict) and not mark.get("launched")
             and not prompted_since(name, _stamp(mark.get("at")) or 0)):
