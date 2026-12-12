@@ -18,7 +18,7 @@ from fixtures.akscreen import ENV
 
 # On 100 cells the three tables fit as columns
 OWN = ["Your team now has no task yet", "",
-       "ORCHESTRATOR      tasks  went live  in the end  answers in  left out  work  wait  usage",
+       "ORCHESTRATOR      tasks  went live  in the end  answers in  missed asks  work  wait  usage",
        "● Acme Mid 5 low      0", "",
        "BUILDER           tasks  went live  passed 1st review  reviews  work  wait  usage",
        "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "",
@@ -29,7 +29,7 @@ OWN = ["Your team now has no task yet", "",
        "both, at no other effort · went live: then its true rate, 95% sure",
        "in the end: what its tasks were for that went live, by any task written for it",
        "answers in: half its turns take no longer",
-       "left out: what you asked for that a finished job lacked, per check · "
+       "missed asks: what you asked for that a finished job lacked, per check · "
        "reviews and issues: per task",
        "work: building and reviewing, wait: the task's own checks and waiting",
        "work, wait and usage: per task that went live, "

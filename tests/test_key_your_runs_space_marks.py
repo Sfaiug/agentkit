@@ -53,12 +53,12 @@ class Opened(unittest.TestCase):
         self.addCleanup(self.home.close)
         self.config = self.home.path / ".agentkit/config.toml"
 
-    def open(self, body=AT_100, lit=None):
-        """`Your runs` on `c`, on 100 by 30 cells, showing `body`, the highlight on `lit` (its
+    def open(self, body=AT_100, lit=None, width=100):
+        """`Your runs` on `c`, on `width` by 30 cells, showing `body`, the highlight on `lit` (its
         first row where omitted): the screen's lines `shown`, and config.toml's bytes `written`,
         as they then are."""
         self.written = self.config.read_bytes()
-        self.term = Terminal(self.home, size=(100, 30), env=COLOURED)
+        self.term = Terminal(self.home, size=(width, 30), env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
@@ -82,7 +82,7 @@ class YourRunsSpaceMarks(Opened):
         rested(self.term, [bolt], [
             "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
             "", AT_100[2],
-            f"● {NOVA} high     44  64% 49–76           -           -         -  2.4 h  2.0 h      -",
+            f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt, *AT_100[8:11],
             f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100], "Space")
@@ -95,7 +95,7 @@ class YourRunsSpaceMarks(Opened):
         rested(self.term, [gale], [
             "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
             "", AT_100[2],
-            f"● {NOVA} high     44  64% 49–76           -           -         -  2.4 h  2.0 h      -",
+            f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:8], gale, "", AT_100[10],
             f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100], "Space")
@@ -149,7 +149,7 @@ class ModelsHeldAtNoEffort(Opened):
         # each row all live, its range by its tasks, passing its one review, in 1.5 h work and
         # 1.2 h wait: 5 cells each
         live = {20: "100% 84–100", 40: "100% 91–100"}
-        said = {"ORCHESTRATOR": "           -           -         -  1.5 h  1.2 h      -",
+        said = {"ORCHESTRATOR": "           -           -            -  1.5 h  1.2 h      -",
                 "BUILDER": "               100%      1.0  1.5 h  1.2 h      -",
                 "REVIEWER": "     0.0             -  1.5 h  1.2 h      -"}
         heads = {heading: head.replace("tasks  ", "tasks    ")
@@ -168,7 +168,7 @@ class ModelsHeldAtNoEffort(Opened):
         nova, bolt, gale, crux = f"{NOVA} high", "Bolt 3 max", "gale high", "Crux 2[ medium"
         opened = body("Your team now", ("○", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
                       ("□", crux, 40))
-        self.open(opened)
+        self.open(opened, width=101)
         # bolt marked alone narrows to bolt's 20 tasks, and clearing it restores the opening 40
         marked = body("Marked together", ("○", nova, 20), [("■", bolt, 20), ("□", gale, 20)],
                       ("□", crux, 20))

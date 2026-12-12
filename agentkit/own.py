@@ -103,7 +103,7 @@ def answers_in(row, _):
     return f"{seconds / 3600:.1f} h"
 
 
-def left_out(row, _):
+def missed_asks(row, _):
     """Asks a row's done checks found missing, per check, to a tenth; `-` below FEW checks."""
     return fixed(Fraction(row["gaps"], row["checks"]), 1) if row["checks"] >= FEW else "-"
 
@@ -128,8 +128,10 @@ def last(role):
 # rounds, and for reviwer the more issues it finds the better, I guess also issues which we act
 # on"; "For orch I think it really mostly is just subjective feeling and how long it takes").
 LEAD = {"tasks": lambda row, _: str(row["tasks"]), "went live": likely("live", "tasks")}
+# The owner, 8 Dec 2026: 'What does "left out" mean?'
+# Asked on 12 Dec 2026 whether to rename it: 'Rename to "missed asks"'.
 COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcomes", FEW),
-                            "answers in": answers_in, "left out": left_out,
+                            "answers in": answers_in, "missed asks": missed_asks,
                             **last("orchestrator")},
            "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
                         "reviews": per_task("reviews"), **last("executor")},
@@ -142,7 +144,7 @@ NOTE = ["tasks: builders with the reviewers you use now, reviewers with the buil
         "went live: then its true rate, 95% sure",
         "in the end: what its tasks were for that went live, by any task written for it",
         "answers in: half its turns take no longer",
-        "left out: what you asked for that a finished job lacked, per check",
+        "missed asks: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
         "work: building and reviewing, wait: the task's own checks and waiting",
         "work, wait and usage: per task that went live, "

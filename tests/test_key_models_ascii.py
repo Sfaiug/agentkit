@@ -43,7 +43,7 @@ class ModelsAscii(unittest.TestCase):
                     "* Acme Nova 7 Plus")).endswith("  EUR 0.15, 0.4%"), shown)
                 self.assertEqual(shown[-4:], [
                     "answers in: half its turns take no longer, "
-                    "left out: what you asked for that a finished job lacked, per check",
+                    "missed asks: what you asked for that a finished job lacked, per check",
                     "reviews and issues: per task, work: building and reviewing, "
                     "wait: the task's own checks and waiting",
                     "work, wait and usage: per task that went live, "

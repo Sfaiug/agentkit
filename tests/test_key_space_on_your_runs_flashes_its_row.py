@@ -24,7 +24,7 @@ import test_key_a_press_that_changes_a_value_flashes as value_flashes
 from test_key_models_own_tables import NOVA, home_of
 from test_key_one_highlight import click
 from test_key_your_runs_highlight import COLOURED
-from test_key_your_runs_screen import AT_100, AT_40, TEAMS
+from test_key_your_runs_screen import AT_100, BOLT_40, TEAMS
 
 RUNS = ((("c",), "Your runs"),     # `Your runs` on `c`, once its first line and keys are drawn
         ((*["Down"] * 20, "Enter"), lambda screen: "Your team now" in screen and "esc back" in screen))
@@ -213,13 +213,13 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         before = self.opened(("Down", banded(f"○ {NOVA}")), ("Down", banded("■ Bolt 3 max")),
                              size=(40, 50))
         bolt = self.row_of(before, "■ Bolt 3 max")
-        self.assertEqual([plain(row).rstrip() for row in before[bolt:bolt + 4]], AT_40[15:19])
+        self.assertEqual([plain(row).rstrip() for row in before[bolt:bolt + 4]], BOLT_40)
         self.term.keys("Space")
         self.blinks_rows(before, range(bolt, bolt + 4), range(40))
         after = self.past(bolt, self.reach_space("□ Bolt 3 max"))
         bolt_after = self.row_of(after, "□ Bolt 3 max")
         self.assertEqual([plain(row).rstrip() for row in after[bolt_after:bolt_after + 4]],
-                         ["□ Bolt 3 max", *AT_40[16:19]])
+                         ["□ Bolt 3 max", *BOLT_40[1:]])
         self.assertTrue(any("Marked together:" in plain(row) for row in after))
         self.assertTrue(any("33 of 64 tasks went live," in plain(row) for row in after))
         # on 130 cells layout_width is 120: only columns 1..120 flash, never 121..130
