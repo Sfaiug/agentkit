@@ -84,6 +84,7 @@ RULEBOOK_DIR_ENV = "AGENTKIT_RULEBOOK_DIR"  # a dry run's: where rulebook.py wri
 RULES_REF = "refs/remotes/origin/HEAD"
 ACCOUNT_ENV = "AGENTKIT_ACCOUNT"           # which of a provider's `accounts` an adapter call is for
 FIRST_PROMPT_ENV = "AGENTKIT_FIRST_PROMPT"  # ... and the line its harness opens on, where it takes one
+LOGIN_MOVE_ENV = "AGENTKIT_LOGIN_MOVE"     # the launch's line to restore if it must copy on this login
 PROVIDER_ENV = "AGENTKIT_PROVIDER"         # ... and which providers, where a harness runs several's
 REMOTE_CONTROL_ENV = "AGENTKIT_REMOTE_CONTROL"  # ... and `on` or `off`, a seat's (remote_control)
 DEFAULT_ACCOUNT = "default"                # ... the login it has when it lists none: the empty name

@@ -2740,6 +2740,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         if recorded:
             cmd, line, resumed = resume_command(held, orchestrator, recorded, ran_in,
                                                 seat=name, account=account, line=line)
+            if resumed:
+                cmd = login_move(cmd, harness, record, account, line)
             conversation = recorded
         else:
             cmd, conversation = fresh_command(held, orchestrator, seat=name, account=account, cwd=cwd)
@@ -2874,6 +2876,14 @@ def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=
                 return fresh, None, False
         return command(cfg, model, conversation, account=account, rulebook=rulebook, line=line,
                        cwd=launch_cwd), line, True
+
+
+def login_move(cmd, harness, before, account, line):
+    # This launch knows it changed logins, so its permission to copy needs no mark in the record.
+    if ((before.get("account") or config.DEFAULT_ACCOUNT) != (account or config.DEFAULT_ACCOUNT)
+            and config.manifest(harness).get("login_move")):
+        return ["env", f"{config.LOGIN_MOVE_ENV}={line or ''}", *cmd]
+    return cmd
 
 
 def name_receipts(name):
@@ -5382,7 +5392,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                                      else {"efforts": config.orchestrating_at(
                                          cfg["models"], record, model, effort)})
             if kept:
-                (cmd, opens_on, _), conversation = resume_command(
+                (cmd, opens_on, resumed), conversation = resume_command(
                     held, model, kept, ran_in, seat=name, account=account, line=line), kept
             elif resumed:
                 conversation, opens_on = again, line
@@ -5398,6 +5408,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
                                                   line=line, cwd=cwd)
                 opens_on = line
+            if resumed:
+                cmd = login_move(cmd, new_harness, record if kept else was, account, opens_on)
         except (config.Error, OSError) as exc:
             unhanded(handed, before)
             return _one_line(exc)

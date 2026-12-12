@@ -3,7 +3,7 @@
 to rest, starts moving, or its harness exits.
 
 ak compacts no seat itself: each harness's own compaction does, and two compactors on one seat
-can only clash.  So nothing is typed here.  The owner's terminal and the harness's are copied
+can only clash. The owner's terminal and the harness's are copied
 both ways (`agentkit.pty_relay`); the harness's terminal is named on the seat's pane before the
 harness starts, so ak's own typing waits while the harness has input it has not read
 (`watch.pane_unread`); and the stream is watched for the moments a seat's word may change.  The
@@ -78,6 +78,7 @@ class Looks:
     def __init__(self, seat, harness, socket, pane, look=None):
         self.seat, self.harness, self.socket, self.pane = seat, harness, socket, pane
         self.look = look or self.start
+        self.move = None
         self.wake = threading.Event()
         threading.Thread(target=self.follow, daemon=True).start()
 
@@ -108,6 +109,8 @@ class Looks:
     def check(self):
         """Read the pane, and look at the seat where its reading differs from the published or
         looked one (`watch.unseen`)."""
+        if self.move and not self.move.advance():
+            self.move = None
         pane = self.read()
         if pane is not None and watch.unseen(self.seat, self.harness, pane):
             self.look()
@@ -143,6 +146,7 @@ def name_input_tty(path):
 
 
 def run(options, command):
+    move, began = os.environ.pop(config.LOGIN_MOVE_ENV, None), time.time()
     child_pid, master_fd = os.forkpty()
     if child_pid == 0:
         try:
@@ -194,6 +198,10 @@ def run(options, command):
         # has the seat looked at again
         drawn_mono, moving = time.monotonic(), False
         looks = seat_looks(options.harness)
+        if looks and move is not None:
+            _, seat = orch.live_seat(looks.seat, looks.socket, looks.pane)
+            if seat and orch.on_own_server(seat):
+                looks.move = watch.LoginMove(dict(seat, pane=looks.pane), options.harness, move, began)
         widest = config.manifest(options.harness).get("terminal", {}).get("widest")
 
         def output(_data):
