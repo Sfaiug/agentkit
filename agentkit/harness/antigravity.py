@@ -312,7 +312,8 @@ def said(record, cwd, conversation):
 def calls(record, cwd, conversation, after=None):
     """agy 1.5.27 gives each call its own tool step, even one still running.  Metadata 4
     holds its id (1), name (2) and JSON arguments (3).  The planner repeats the same call."""
-    cutoff = None if after is None else Fraction(after) * 1_000_000_000
+    seconds = after.raw if isinstance(after, config.ExactFloat) else after
+    cutoff = None if seconds is None else Fraction(seconds) * 1_000_000_000
     made = []
     for _kind, metadata, _payload in steps(conversation, TOOL) or ():
         at = nanoseconds(field(metadata, 1))
@@ -363,7 +364,8 @@ def timestamp(stamp):
     if at is None:
         return None
     seconds, nanos = divmod(at, 1_000_000_000)
-    return seconds + nanos / 1e9
+    # Keep the nanoseconds for `calls` since adjacent steps can round to the same float.
+    return config.ExactFloat(f"{seconds}.{nanos:09d}")
 
 
 def nanoseconds(stamp):

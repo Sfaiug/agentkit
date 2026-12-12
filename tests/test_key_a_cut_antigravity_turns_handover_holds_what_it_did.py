@@ -18,26 +18,24 @@ DEEP = ("manage_task", "[" * 100_000 + "]" * 100_000)
 EDIT = ("edit_file", {"Path": "upload.py", "Target": "send()", "Replacement": "retry()"})
 
 
-def created(nanos):
-    return nested(1, number(1, 1_798_000_000) + number(2, 125_000_000 + nanos))
-
-
-def user(at, text):
-    return 14, created(at), nested(19, nested(2, text.encode()))
-
-
-def tool(at, name, args):
-    text = args if isinstance(args, str) else json.dumps(args)
-    call = nested(1, f"call-{at}".encode()) + nested(2, name.encode()) + nested(3, text.encode())
-    return [(15, created(at - 1), nested(20, nested(7, call))),
-            (132, created(at) + nested(4, call), b"")]
+def steps(events):
+    for nanos, event in events:
+        at = nested(1, number(1, 1_798_000_000) + number(2, nanos))
+        if isinstance(event, str):
+            yield 14, at, nested(19, nested(2, event.encode()))
+            continue
+        name, args = event
+        text = args if isinstance(args, str) else json.dumps(args)
+        call = nested(1, str(nanos).encode()) + nested(2, name.encode()) + nested(3, text.encode())
+        yield 15, at, nested(20, nested(7, call))
+        yield 132, at + nested(4, call), b""
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ACutAntigravityTurnsHandoverHoldsWhatItDid(unittest.TestCase):
     ends_on = owner.AHandoverEndsOnWhatItsOwnerSaid.ends_on
 
-    def moved(self, *steps):
+    def moved(self, *events):
         home = Home()
         self.addCleanup(home.close)
         fakeadapter.install(home, antigravity="pass", claude="pass")
@@ -47,7 +45,7 @@ class ACutAntigravityTurnsHandoverHoldsWhatItDid(unittest.TestCase):
         path = home.write(f".gemini/antigravity-cli/conversations/{conversation}.db", "")
         with contextlib.closing(sqlite3.connect(path)) as db, db:
             db.execute(STEPS)
-            db.executemany("INSERT INTO steps VALUES (NULL, ?, 3, ?, ?)", steps)
+            db.executemany("INSERT INTO steps VALUES (NULL, ?, 3, ?, ?)", steps(events))
 
         term = Terminal(home, "attach", "--overlay",
                         env={"NO_COLOR": "1", "AGENTKIT_SESSION": seat.name, **OFFLINE})
@@ -63,15 +61,14 @@ class ACutAntigravityTurnsHandoverHoldsWhatItDid(unittest.TestCase):
                   json.loads((state / "session-acme.json").read_text())["orchestrator"] == "opus")
         self.handed = state / "handover-acme.md"
 
-    def test_only_calls_after_the_owner_even_one_nanosecond_later(self):
-        self.moved(user(-2000, owner.FIRST), *tool(-1, "run_command", {"CommandLine": "ls"}),
-                   user(0, owner.SECOND), *tool(1, *RUN), *tool(1000, *BROKEN), *tool(2000, *DEEP),
-                   *tool(3000, *EDIT))
+    def test_calls_one_nanosecond_either_side_of_a_rounded_owner_time(self):
+        self.moved((1, owner.FIRST), (999, ("read_file", {"Path": "old.py"})), (1000, owner.SECOND),
+                   (1001, RUN), (2000, BROKEN), (3000, DEEP), (4000, EDIT))
         self.assertEqual(self.ends_on(owner.FIRST, owner.SECOND), f"{SAID}**user:** {owner.FIRST}\n\n"
                          f"**user:** {owner.SECOND}\n\n{calls_text(RUN, BROKEN, DEEP, EDIT)}")
 
     def test_without_an_owner_word_even_identical_calls_are_kept(self):
-        self.moved(*tool(12, *RUN), *tool(14, *RUN))
+        self.moved((12, RUN), (14, RUN))
         self.assertEqual(self.handed.read_text(), SAID + calls_text(RUN, RUN))
 
 
