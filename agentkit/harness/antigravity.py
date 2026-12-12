@@ -300,14 +300,26 @@ def prompt(entry):
 
 def said(record, cwd, conversation):
     found = steps(conversation, *WORDS)
-    if found is None:
-        return None
-    said = []
-    for kind, _metadata, payload in found:
-        text = words(kind, payload)
-        if text:
-            said.append({"who": WORDS[kind][0], "text": text})
-    return said
+    return turns(found) if found is not None else None
+
+
+def turns(found):
+    return [{"who": WORDS[kind][0], "text": text}
+            for kind, _metadata, payload in found if (text := words(kind, payload))]
+
+
+def compacted(record, cwd, conversation):
+    """agy 1.5.27 keeps a summary at payload 30 -> 5.  Even a step stripped of its summary
+    supersedes every earlier compaction."""
+    found = steps(conversation, *WORDS, COMPACTION) or ()
+    for i in reversed(range(len(found))):
+        kind, metadata, payload = found[i]
+        if kind == COMPACTION:
+            text = decoded(field(field(payload, 30), 5))
+            at = timestamp(field(metadata, 1))
+            if text and text.strip() and at is not None:
+                return text, at, turns(found[i + 1:])
+            return None
 
 
 def calls(record, cwd, conversation, after=None):
