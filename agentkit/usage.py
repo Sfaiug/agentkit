@@ -2376,6 +2376,11 @@ def _num(value, places):
 def plan(provider, account=None):
     """The plan `provider`'s login `account` (None, its usual one) is on now: the one `login-end`
     names (state/logins.json), else the one its kept reading holds (`_kept`); or None."""
+    # A login's plan is read, never chosen by hand: every shipped adapter names it at login or in
+    # its usage reading, and a chosen plan would be a second answer to keep in step with the read
+    # one.  The owner, 12 Dec 2026: "On each login the user should be able to chose what the sub
+    # type is, or ak reads it itself if possible even better"; asked whether to still build the
+    # choice: "Don't build it".
     return (logins.whose(provider, account)[1]
             or _text(_cached_provider(provider, account).get("plan")))
 
