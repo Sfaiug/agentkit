@@ -1,5 +1,5 @@
 """The project's own tests a round runs once its reviewer passed it (`roundloop.chosen_tests`):
-those its change edits, and those that stopped the most landings.
+those its change edits, those that stopped the most landings, and up to one linked by a past edit.
 
 It hides which they are.  First each file the change adds or edits (`suite_times.origins`) that
 the project's time record (`suite_times`) times, whole or in parts, handed whole as the record
@@ -13,7 +13,9 @@ recorded time, then by name, as many as their recorded times fit in one piece of
 median piece of the latest landing check that ran it whole, or its slowest entry's time for a
 suite that runs uncut or no landing ran whole in pieces yet.  A test taken by its own name whose
 file is taken too is not handed, as the file runs it; the piece a ceiling, its time goes to no
-other.  Left out are one the record times by neither name, one whose file is gone, and one the
+other.  With the time left, one more can run from the preceding WINDOW, ranked the same way
+by distinct merges sharing a changed path outside the known tests (`landing_history.past_edits`).
+Left out are one the record times by neither name, one whose file is gone, and one the
 target is red on now by its landing line's record (`land.red_tests`), a file by a test of it,
 which no round can fix, an edited one too (a renamed one by its old name): the change's own edits
 to it are checked by the whole suite at landing; one it was red on and repaired runs again.  A
@@ -29,7 +31,7 @@ import os
 from pathlib import Path
 import time
 
-from . import gitcall, history, suite_times
+from . import gitcall, history, landing_history, suite_times
 
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
 # whose landings were red on fewer tests runs fewer.
@@ -41,6 +43,10 @@ def _now():
     seconds; unset, the real clock."""
     clock = os.environ.get("AK_ROUND_CLOCK")
     return float(Path(clock).read_text()) if clock else time.time()
+
+
+def _with_files(tests):
+    return {name for test in tests for name in (test, test.partition("::")[0])}
 
 
 def chosen(lp):
@@ -60,7 +66,8 @@ def chosen(lp):
     if not times:
         return None
     origins = suite_times.origins(lp.wt, lp.base_sha)
-    reds, piece, _ = history.test_audit(Path(lp.state["repo"]).name, _now() - WINDOW)
+    repo, since = Path(lp.state["repo"]).name, _now() - WINDOW
+    reds, piece, _ = history.test_audit(repo, since)
     # A run in the repository itself may aim at a branch origin has none of, which the line holds
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
     # that exact ref, never a tag however named; a git that stopped raises all the same.
@@ -68,7 +75,7 @@ def chosen(lp):
         lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
     tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
     red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
-    held = {name for test in red for name in (test, test.partition("::")[0])}
+    held = _with_files(red)
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
     # target is red on now: "Leave it out".  No round can fix what the target already fails; the
     # change's own edits to it are checked by the whole suite at landing.
@@ -89,29 +96,44 @@ def chosen(lp):
     same = {new for new, old in origins.items() if old in (None, new)}
     renamed = {new: old for new, old in origins.items() if old not in (None, new)}
     moved = set(renamed.values())
-    tests = sorted(
-        {file for file in timed if os.path.normpath(file) in same and file not in held}
-        | {new for new, old in renamed.items() if old in timed and old not in held})
+    edited = {file: path for file in timed if (path := os.path.normpath(file)) in same}
+    moved_tests = {new: old for new, old in renamed.items() if old in timed}
+    tests = sorted((edited.keys() - held)
+                   | {new for new, old in moved_tests.items() if old not in held})
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
     # Decimal keeps decimal-second times (e.g. 10.1 + 30.2 in 40.3) from dropping an exact fit.
     budget = Decimal(str(piece if piece is not None and gate.names_shard(line)
                          else max(times.values())))
-    runs = {}
-    for test, red in reds.items():
-        name = test if test in times else test.partition("::")[0]
-        if red["landings"] and name in times:
-            runs.setdefault(name, set()).update(red["landings"])
-    # Skip `moved` too: a compatibility symlink can leave a renamed file's old path on disk.
+
+    def candidates(failures):
+        stops = {}
+        for test, ids in failures:
+            name = test if test in times else test.partition("::")[0]
+            if ids and name in times:
+                stops.setdefault(name, set()).update(ids)
+        # A file must not displace a case chosen earlier, nor a case repeat a chosen file.
+        skip = held | _with_files(tests)
+        for name in sorted(stops, key=lambda name: (-len(stops[name]), times[name], name)):
+            file = name.partition("::")[0]
+            cost = Decimal(str(times[name]))
+            # A compatibility symlink can leave a renamed file's old path on disk.
+            if (spent + cost <= budget and name not in skip and renamed.get(file) not in held
+                    and file not in tests and file not in moved
+                    and os.path.isfile(os.path.join(lp.wt, file))):
+                yield name, cost
+
     spent, taken = Decimal(0), []
-    for name, _ in sorted(runs.items(), key=lambda item: (-len(item[1]), times[item[0]], item[0])):
-        file = name.partition("::")[0]
-        cost = Decimal(str(times[name]))
-        if (spent + cost <= budget and name not in held and renamed.get(file) not in held
-                and file not in tests and file not in moved
-                and os.path.isfile(os.path.join(lp.wt, file))):
-            taken.append(name)
-            spent += cost
+    for name, cost in candidates((test, red["landings"]) for test, red in reds.items()):
+        taken.append(name)
+        spent += cost
     tests += [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
+    # Exclude the Git paths of known tests even when held. Match the rest literally.
+    paths = origins.keys() - timed
+    paths.difference_update(edited.values(), moved_tests)
+    past = landing_history.past_edits(repo, paths, since - WINDOW, since)
+    for name, _ in candidates(past.items()):
+        tests.append(name)
+        break
     return (line, tests) if tests else None

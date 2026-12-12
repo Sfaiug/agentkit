@@ -6,8 +6,9 @@ Its pieces are the landing checks under `run_id` on `head_sha` (checks.tree) wit
 after_check < rowid <= through_check. Other stacks can run between those bounds.
 """
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -29,6 +30,31 @@ CREATE TABLE IF NOT EXISTS landing_decisions (
     through_check INTEGER
 )
 """
+
+
+def past_edits(repo, paths, since, before):
+    """Distinct merges per test blamed in [since, before) whose run also edited a path.
+    A shared edit suggests a test to run, without attributing the failure to that file.
+    """
+    merges = {}
+    if not paths:
+        return merges
+    try:
+        with closing(history._connect(readonly=True)) as db:
+            for test, sha, files in db.execute(
+                    "SELECT t.test, r.merge_sha, r.task_files FROM test_reds t "
+                    "JOIN runs r USING (run_id) WHERE r.repo=? AND t.kind='landing' "
+                    "AND t.flaky=0 AND t.at>=? AND t.at<? AND r.finished_at IS NOT NULL "
+                    "AND r.merge_sha!='' AND r.task_files IS NOT NULL", (repo, since, before)):
+                try:
+                    changed = json.loads(files)
+                    if isinstance(changed, list) and not paths.isdisjoint(changed):
+                        merges.setdefault(test, set()).add(sha)
+                except (TypeError, ValueError, RecursionError):
+                    continue
+    except (OSError, sqlite3.Error):
+        return {}
+    return merges
 
 
 def _start(line, run_id, tree, batch, decision, head=None):
