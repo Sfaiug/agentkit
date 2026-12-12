@@ -312,18 +312,15 @@ def said(record, cwd, conversation):
 def calls(record, cwd, conversation, after=None):
     """agy 1.5.27 gives each call its own tool step, even one still running.  Metadata 4
     holds its id (1), name (2) and JSON arguments (3).  The planner repeats the same call."""
-    seconds = after.raw if isinstance(after, config.ExactFloat) else after
-    cutoff = None if seconds is None else Fraction(seconds) * 1_000_000_000
     made = []
     for _kind, metadata, _payload in steps(conversation, TOOL) or ():
-        at = nanoseconds(field(metadata, 1))
-        if cutoff is not None and (at is None or at <= cutoff):
-            continue
-        call = field(metadata, 4)
-        args = decoded(field(call, 3)) or ""
-        with contextlib.suppress(ValueError, RecursionError):
-            args = json.loads(args)
-        made.append((decoded(field(call, 2)), args))
+        at = timestamp(field(metadata, 1))
+        if after is None or at is not None and at > after:
+            call = field(metadata, 4)
+            args = decoded(field(call, 3)) or ""
+            with contextlib.suppress(ValueError, RecursionError):
+                args = json.loads(args)
+            made.append((decoded(field(call, 2)), args))
     return made
 
 
@@ -358,14 +355,25 @@ def answers(record, cwd, conversation):
                        "choices": [{"label": label, "description": ""} for _, label in choices]}
 
 
+class Timestamp(float):
+    """Order prompts, card answers and calls even when their seconds round to the same float."""
+
+    def __init__(self, seconds):
+        self.exact = seconds
+
+    def __lt__(self, other):
+        return self.exact < (other.exact if isinstance(other, Timestamp) else other)
+
+    def __gt__(self, other):
+        return self.exact > (other.exact if isinstance(other, Timestamp) else other)
+
+
 def timestamp(stamp):
     """A Timestamp (`nanoseconds`) as seconds, or None."""
     at = nanoseconds(stamp)
     if at is None:
         return None
-    seconds, nanos = divmod(at, 1_000_000_000)
-    # Keep the nanoseconds for `calls` since adjacent steps can round to the same float.
-    return config.ExactFloat(f"{seconds}.{nanos:09d}")
+    return Timestamp(Fraction(at, 1_000_000_000))
 
 
 def nanoseconds(stamp):
