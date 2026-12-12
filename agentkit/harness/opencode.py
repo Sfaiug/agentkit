@@ -29,6 +29,9 @@ from pathlib import Path
 from .. import config
 
 RECEIPT_ENV = "AGENTKIT_OPENCODE_RECEIPT"
+# The owner, 8 Dec 2026: "on the way back the main resumes its own original conversation".
+# OpenCode 2.4.6 reopens it with the rulebook of the new launch.
+REOPENS = True
 SESSION = re.compile(r"ses_[0-9A-Za-z]+")     # OpenCode's own: `ses_` and its id, never a flag
 PLAN_HOST = re.compile(r"token-plan[\w-]*\.xiaomimimo\.com")   # MiMo's token plan, per region
 
@@ -384,6 +387,15 @@ def _query(conversation, columns, where, order, *, pick=False):
     return found
 
 
+def _source(session):
+    return _query(session, *_SESSION_QUERY, pick=True)
+
+
+def opened(cwd, conversation, account=None):
+    """Any login's database can supply the session to carry into this launch."""
+    return _source(conversation) is not None
+
+
 def _read_db(path, sql, *args, missing_ok=False, stream=False):
     """Read `sql` from SQLite file `path` read-only, decoding text as SQLite gives it."""
     try:
@@ -444,7 +456,7 @@ def carry(session, binary, directory=None):
     # subscription is the opt-in; asked the same day whether to build the switch offered on 30 Nov, the owner:
     # "Drop the switch".
     def fail(sid, why): print(f"opencode: could not carry {sid}: {why}", file=sys.stderr); return 1
-    launch, src = database(), _query(session, *_SESSION_QUERY, pick=True)
+    launch, src = database(), _source(session)
     if src is None or _same_file(src, launch): return 0
     tree, err = _read_subtree(src, session)
     if err is not None: return fail(session, err)

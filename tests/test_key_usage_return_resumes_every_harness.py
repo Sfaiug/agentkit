@@ -2,21 +2,31 @@
 
 import json
 import shlex
+import sqlite3
 import sys
 import time
 import unittest
+from contextlib import closing
 from urllib.parse import quote
 
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import FIXTURES, PANE, Seat
 from fixtures.hookdrive import conversation
+from test_key_a_launch_carries_its_opencode_sessions_newest_copy_losing_none import SCHEMA
 from test_key_a_refill_resumes_waiting_seats_in_the_same_tick import reading
 
 MODELS = {"claude": "opus", "codex": "astra", "antigravity": "gemini",
           "opencode": "mimo", "muse": "spark", "grokbuild": "grok"}
 ACCOUNT_LINE = ("Your turn was cut off when its usage ran out, and there is usage again. "
                 "Continue that turn and finish it; do not start over.")
+
+
+def opencode_session(path, sid, cwd):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(SCHEMA)
+        db.execute("INSERT INTO session_v2 VALUES (?, NULL, ?, 1, 2)", (sid, str(cwd)))
 
 
 def parked(home, harness, now, continuing=True):
@@ -46,6 +56,8 @@ def parked(home, harness, now, continuing=True):
         home.write(f".grok/sessions/{quote(str(cwd), safe='')}/{sid}/chat_history.jsonl", "")
     elif harness == "antigravity":
         home.write(f".gemini/antigravity-cli/conversations/{sid}.db", "")
+    elif harness == "opencode":
+        opencode_session(home.path / ".local/share/opencode/opencode.db", sid, cwd)
     usage_wait(home, seat, harness, now, continuing)
     return seat
 
