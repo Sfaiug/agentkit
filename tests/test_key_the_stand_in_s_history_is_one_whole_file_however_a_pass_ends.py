@@ -34,7 +34,7 @@ sys.addaudithook(kill)
 
 
 @unittest.skipUnless(boxable(), "no bwrap able to build a machine here")
-class TheStandInsHistoryIsOneWholeFile(unittest.TestCase):
+class StandbyHistory(unittest.TestCase):
     def setUp(self):
         machines = Machines("acme-mini", "acme-vm")
         self.addCleanup(machines.close)
@@ -46,11 +46,13 @@ class TheStandInsHistoryIsOneWholeFile(unittest.TestCase):
             "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE said (name TEXT);"
             "INSERT INTO said VALUES ('fix-api'); PRAGMA wal_checkpoint(TRUNCATE);"
             "INSERT INTO said VALUES ('add-docs');")
-        here.write("hook/sitecustomize.py", RENAME)
         self.path, self.wal = here.path / DB, here.path / WAL
 
-    def standby(self, ok=True, killed_at_rename=False):
-        env = {"PYTHONPATH": str(Path(self.here.env["HOME"], "hook"))} if killed_at_rename else {}
+    def standby(self, ok=True, hook=None):
+        env = {}
+        if hook:
+            self.here.write("hook/sitecustomize.py", hook)
+            env["PYTHONPATH"] = str(Path(self.here.env["HOME"], "hook"))
         done = self.here.ak("standby", self.home.name, env=env)
         self.assertEqual(done.code == 0, ok, done.out + done.err)
         return done.err
@@ -73,6 +75,8 @@ class TheStandInsHistoryIsOneWholeFile(unittest.TestCase):
         self.path.write_bytes(kept)
         self.wal.write_bytes(written)
 
+
+class TheStandInsHistoryIsOneWholeFile(StandbyHistory):
     def drawn(self):
         return {path for path in self.path.parent.iterdir() if path.is_dir()}
 
@@ -95,11 +99,11 @@ class TheStandInsHistoryIsOneWholeFile(unittest.TestCase):
         (self.home.path / WAL).chmod(0o644)
         cut = self.drawn()
         self.assertEqual(len(cut - before), 1)      # the last kill's; the first's went
-        self.standby(ok=False, killed_at_rename=True)    # the received pair made whole first
+        self.standby(ok=False, hook=RENAME)    # the received pair made whole first
         self.assertEqual([os.listdir(path) for path in self.drawn() - cut], [["history.db"]])
         self.holds(BEFORE)
         self.strand()
-        self.standby(ok=False, killed_at_rename=True)
+        self.standby(ok=False, hook=RENAME)
         self.holds(OWN)
         self.standby()
         self.holds(AFTER)
