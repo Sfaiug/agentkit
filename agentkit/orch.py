@@ -4102,7 +4102,8 @@ def _narrow_table(rows, texts, notes, natural, width, gutter):
             group.append(("  " + "  ".join(tail)).rstrip())
         else:
             group.append(("  " + "  ".join(tail[:2])).rstrip())
-            group.append(("  " + "  ".join(tail[2:])).rstrip())
+            group.extend("  " + line for line in
+                         terminal.wrap("  ".join(tail[2:]), width - gutter, spaced=True))
         room = max(1, width - gutter)
         group.extend("  " + chunk for chunk in _wrap_workers(row[5], room))
         if notes.get(row[0]):
@@ -4140,7 +4141,8 @@ def list_table(found, cfg, tallies, width, selections=None, records=None):
         word = state_word(s, cfg, records)
         rows.append([s["name"], project_name(s.get("repo")), word,
                      menu.tally(tallies.get(s["name"])),
-                     selection["orchestrator"] if selection else "?",
+                     menu.running_for(selection["orchestrator"], menu.stand_in_main(selection))
+                     if selection else "?",
                      ",".join(selection["workers"]) if selection else "?",
                      terminal.format_age(time.time() - s["created"])])
         if s.get("legacy"):
