@@ -155,6 +155,13 @@ class ALimitMenuIsDismissed(LimitSeat, unittest.TestCase):
         self.assertEqual(seat.typed(), "\x1b")
         self.assertEqual(self.word(), "out of usage")
 
+    def test_a_menu_whose_hint_is_in_lower_case_is_dismissed_too(self):
+        seat = self.seat(MENU.replace("Enter to confirm · Esc", "enter to confirm · esc"))
+        self.fire("StopFailure", {"error": "rate_limit"})
+        self.tick()
+        self.assertEqual(seat.typed(), "\x1b")
+        self.assertEqual(self.word(), "out of usage")
+
     def test_a_menu_without_that_row_and_the_trust_dialog_are_left_needing_the_owner(self):
         for screen in (MENU.replace(STOP, "Stop"), WRAPPED, "claude-dialog-pane.txt"):
             with self.subTest(screen=screen[-40:]):
