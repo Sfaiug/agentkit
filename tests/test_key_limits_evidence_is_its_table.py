@@ -1,7 +1,6 @@
-"""Under each limit `config · limits` draws a table for, the pointed limit says what it means and
-draws its table (tests/test_key_limits_rounds_table.py and the tables beside it), and nothing
-else stands above the key line: no sentence after the table on what your runs would have done at
-its value, which counted finished runs where the table counts tasks.  At 0 one sentence after
+"""The pointed limit says what it means and draws its table. Only task tables get a note
+saying whose tasks they count. The old sentences predicting what your runs would have done
+at that limit counted finished runs where the table counts tasks. At 0 one sentence after
 the meaning, before the table, says what off does, and counts no run.
 
 The owner, asked on 1 Dec 2026 whether those sentences stay: "Remove them".  Black-box:
@@ -74,18 +73,22 @@ LIMITS = {
          "2           1",
          "7           1                                                             ends the run"])}
 ROWS = tuple(row[0] for row in LIMITS.values())
+TASK_NOTE = ("tasks: built by Bolt max or Crux medium, reviewed by Bolt max or Crux medium, "
+             "whoever planned")
 
 
 def stands(key, held, runs=True):
     """A test of the screen: `key`'s row pointed at `held`, and under the rows, word for word,
-    its meaning, at 0 what off does, then its table over RUNS where `runs`,
-    else its heading alone, and nothing else above the key line."""
+    its meaning, at 0 what off does, then its table over RUNS where `runs`, else its heading,
+    and only the task tables' note before the key line."""
     name, _, meaning, heading, off, table = LIMITS[key]
     lit = f"› {name:<{max(map(len, ROWS))}}  {'off' if held == 0 else f'◂ {held} ▸'}"
     if held == 0 and key != "extra_rounds":
         table = [line.removesuffix("over").removesuffix("ends the run").rstrip() for line in table]
     said = [meaning, *[off] * (held == 0), "",
             f"{heading} · {'last 30 days' if runs else 'none yet'}", *["", *table] * runs]
+    if key != "orchestrator_lines":
+        said += ["", TASK_NOTE]
 
     def test(screen):
         shown = [line.rstrip() for line in screen.split("\n")]
@@ -123,7 +126,7 @@ class EvidenceIsItsTable(unittest.TestCase):
         term.keys(*["j"] * ROWS.index(LIMITS[key][0]))
         return term
 
-    def test_each_limit_says_what_it_means_then_draws_its_table_and_nothing_after(self):
+    def test_each_limit_says_what_it_means_then_draws_its_table_with_only_the_task_note(self):
         for key, (_, default, *_) in LIMITS.items():
             for held in (default, 0):
                 with self.subTest(key=key, held=held):

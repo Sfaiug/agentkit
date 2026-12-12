@@ -214,6 +214,19 @@ def teamed(teams, now, cfg, opened=None):
             and all(ours(team, role, now, cfg, opened) for role in PAIR)]
 
 
+def model_row(one):
+    """A team mark as the model fields of a `by_role` row."""
+    return {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3]}
+
+
+def task_note(cfg, marked):
+    """Whose tasks `teamed` counts under the marks on `config · limits`."""
+    def models(role):
+        return " or ".join(named(cfg, model_row(one)) for one in marked[role]) or "any model"
+
+    return f"tasks: built by {models('executor')}, reviewed by {models('reviewer')}, whoever planned"
+
+
 def by_role(teams, now, work, cfg, opened=None):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's own teams `teams`, the
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
@@ -285,8 +298,7 @@ def by_role(teams, now, work, cfg, opened=None):
         # its name and its tasks: its mark is what the other tables count by, and a row not
         # drawn cannot be marked.  Asked on 12 Dec 2026 whether it stays or goes, the owner:
         # "Keep name and count".
-        rows = {one: {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3],
-                      "in_use": one in in_use, **summed(found),
+        rows = {one: {**model_row(one), "in_use": one in in_use, **summed(found),
                       **(own_work(*by_seat.get(one, ((), ())), *by_outcomes.get(one, ()))
                          if role == "orchestrator" else {})}
                 for one, found in did.items() if opened is None or one in lead
@@ -596,6 +608,13 @@ def named(cfg, row):
                        "effort": None if row["effort"] == "none" else row["effort"]})
 
 
+def indented(text, room):
+    """Wrap two cells in, giving up indentation before splitting a word that fits."""
+    widest = max((size for size in map(terminal.cells, text.split()) if size <= room), default=0)
+    lead = " " * min(2, room - widest)
+    return [lead + line for line in terminal.wrap(text, room - len(lead))]
+
+
 def told(said, room):
     """A folded row's (column's name, its text) pairs, each text after its name, two cells in and
     as many to a line as fit: the indent gives way before a number is parted from its name, and
@@ -612,10 +631,7 @@ def told(said, room):
             lines.append(" " * min(2, room - terminal.cells(part)) + part)
             joins = lines[-1].startswith("  ")
         else:
-            widest = max((terminal.cells(word) for word in part.split()
-                          if terminal.cells(word) <= room), default=0)
-            lead = " " * min(2, room - widest)
-            lines += [lead + line for line in terminal.wrap(part, room - len(lead))]
+            lines += indented(part, room)
             joins = False
     return lines
 

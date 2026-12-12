@@ -3,14 +3,16 @@
 import unittest
 
 from fixtures.akbin import REAL_TMUX
-from test_key_limits_page import EXTRA_HEADING, NAMES, flat
+from test_key_limits_arrow_steps import KEY_LINE
+from test_key_limits_page import EXTRA_HEADING, NAMES, TASK_NOTE, flat
 from test_key_limits_rounds_table import TABLE, open_at, over
 
 
 def rows(screen):
-    """The table's cells, ignoring column widths now that the widest usage is gone."""
+    """The table's cells once its note and key line follow, ignoring column widths."""
     _, _, body = screen.partition(f"{EXTRA_HEADING} · last 30 days")
-    return [line.split() for line in body.partition("↑↓ limit")[0].splitlines() if line.strip()]
+    shown = [line.split() for line in body.splitlines() if line.strip()]
+    return shown[:-2] if shown[-2:] == [TASK_NOTE.split(), KEY_LINE.split()] else []
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -28,7 +30,8 @@ class ExtraRoundsTable(unittest.TestCase):
             term.keys("Left")  # from two extra rounds to one, then off
             want = [line.split() for line in over(table, *marked)]
             term.wait(lambda screen: rows(screen) == want)
-        self.opened(0).wait(lambda screen: f"{EXTRA_HEADING} · none yet ↑↓ limit" in flat(screen))
+        want = f"{EXTRA_HEADING} · none yet {TASK_NOTE} {flat(KEY_LINE)}"
+        self.opened(0).wait(lambda screen: want in flat(screen))
 
 
 if __name__ == "__main__":
