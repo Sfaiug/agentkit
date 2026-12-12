@@ -979,22 +979,26 @@ class _Pieces:
         return [index for index in self.waiting if there not in self.lost.get(index, ())]
 
     def useful(self, alias, times, preparations):
-        """Only places free to take any waiting piece can promise to drain the queue.
-        A reservation that lost one cannot take it back, even on another of its VMs."""
+        """Estimate the same pull on a snapshot. A reservation that lost a piece skips
+        that one but can still take the next in queue order."""
         with self.cond:
-            waiting = len(self.waiting)
-            if not waiting:
+            if not self.waiting:
                 return False
-            places = [history.machine_name(there and there.alias) for there in self.out.values()
-                      if (there or not self.defer)
-                      and (not self.lost or self.mine(there) == self.waiting)]
-        # Count whole pieces each live place can finish strictly before the first
-        # piece there. A tie still lets the machine pull from the queue.
+            waiting = [tuple(self.lost.get(index, ())) for index in self.waiting]
+            places = [there for there in self.out.values() if there or not self.defer]
         try:
             first = preparations[alias] + times[alias]
-            return sum(math.ceil(first / times[name]) - 1 for name in places) < waiting
-        except (KeyError, OverflowError):    # missing or unusable timing
+            seconds = [times[history.machine_name(there and there.alias)] for there in places]
+        except KeyError:
             return True
+        finishes = seconds.copy()
+        for lost in waiting:
+            when, place = min(((end, i) for i, end in enumerate(finishes) if places[i] not in lost),
+                              default=(first, None))
+            if when >= first:    # no eligible place finishes this piece strictly earlier
+                return True
+            finishes[place] += seconds[place]
+        return False
 
     def next(self, ended, there):
         """(the next piece, its turn here or True, whether a place here took it while each

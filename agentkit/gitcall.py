@@ -753,24 +753,31 @@ def main_checkout(repo):
     cannot read as a checkout -- gone, never one, or a git that never answered -- keys on
     itself: a turn's key is not worth stopping the run over.
     """
+    return _repository_paths(repo)[0]
+
+
+def _repository_paths(repo):
+    """The path used by `main_checkout` and the Git directory if stored separately."""
     from . import update, versions
     try:
         common = common_dir(repo).resolve()
     except config.Error:
-        common = None
+        return Path(repo), None
     if common == versions.repository().resolve():
-        return update.agentkit_dir()     # ak's own: each version of ~/agentkit is a worktree of it
-    return common.parent if common else Path(repo)
+        return update.agentkit_dir(), None     # each version of ~/agentkit is a worktree of it
+    return common.parent, common if common.name != ".git" else None
 
 
 def repository_id(repo):
-    """A short name of the repository at `repo`, for what this host and a machine keep per repository:
-    its main checkout's, or that of the repository a check's clone came from (`clone_borrowing`).
-    """
+    """A short name shared by a repository's worktrees and its check clones (`clone_borrowing`)."""
     code, told, _ = tool_run(["git", "-C", str(repo), "config", "--local", "--get", "ak.repository"])
     if code == 0 and re.fullmatch("[0-9a-f]{12}", told.strip()):     # a checkout's config: only a name
         return told.strip()
-    return hashlib.sha256(os.fsencode(main_checkout(repo))).hexdigest()[:12]
+    checkout, separate = _repository_paths(repo)
+    # Keep ordinary checkout IDs stable. Separate Git directories can be siblings, or
+    # themselves contain a checkout, so name them independently of checkout paths.
+    key = b"gitdir\0" + os.fsencode(separate) if separate else os.fsencode(checkout)
+    return hashlib.sha256(key).hexdigest()[:12]
 
 
 def clone_borrowing(source, target, *how):

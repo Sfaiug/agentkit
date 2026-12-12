@@ -124,6 +124,15 @@ class SuitePlacement(unittest.TestCase):
         self.observed(MAC, 30, 60, repo=other)
         self.assertEqual(self.dispatch(), 1)
 
+    def test_sibling_git_directories_keep_separate_timings(self):
+        other = self.root / "other"
+        for checkout in (self.repo, other):
+            subprocess.run(["git", "init", "-q", "--separate-git-dir",
+                            self.root / f"{checkout.name}.git", checkout], check=True)
+        self.observed(history.machine_name(), 20, split=2)
+        self.observed(MAC, 30, 60, repo=other)
+        self.assertEqual(self.dispatch(), 1)
+
     def test_a_retry_on_the_same_commit_cannot_complete_an_interrupted_split(self):
         self.observed(MAC, 30, 60)
         # The last share is the only one the second attempt ran for the first time.
@@ -142,6 +151,22 @@ class SuitePlacement(unittest.TestCase):
         queue.next(lambda: False, there)
         queue.done(index, helper.LOST, turn, there)
         self.assertTrue(queue.useful(*offer))
+
+    def test_home_can_take_the_lost_piece_while_the_remaining_vm_takes_the_next(self):
+        queue = gate._Pieces(range(4))
+        queue.there = 2
+        there = helper.Away(MAC, "first", *[None] * 9)
+        index, turn, _ = queue.next(lambda: False, there)
+        queue.next(lambda: False, there)
+        queue.next(lambda: False, None)
+        queue.done(index, helper.LOST, turn, there)
+        home, extra = history.machine_name(), "acme-linux"
+        times = {home: 12, MAC: 11, extra: 15}
+        self.assertFalse(queue.useful(extra, times, {extra: 7}))
+        # Even with time for two pieces, the VM cannot cover the one only home can take.
+        times[home], times[MAC] = 24, 10
+        self.assertTrue(queue.useful(extra, times, {extra: 7}))
+        self.assertEqual(queue.waiting, [0, 3])
 
     def test_one_preparation_does_not_count_once_per_piece(self):
         self.observed(MAC, 30, 60, runs=1)
