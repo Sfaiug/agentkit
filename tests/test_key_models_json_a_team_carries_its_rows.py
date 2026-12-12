@@ -43,7 +43,7 @@ class ModelsJsonTeamCarriesItsRows(WeekMeters):
         self.read(40, 20)
         self.seat(35, 5_000, model="anvil-9", orchestrator="nova", effort="high")
         # team max: fix-api (1 round, 60 lines, 0 issues), write-cache + finish-cache (3 rounds,
-        # 240 lines, 2 issues), and fix-plain (no size, no review; its share stays off its rows)
+        # 240 lines, 2 issues), and fix-plain (no size, no review, zero rounds)
         self.turn(35, (100_000, 0, 0, 0), run_id="fix-api", role="executor")
         self.turn(35, (20_000, 0, 0, 0), run_id="fix-api", role="reviewer")
         self.turn(35, (30_000, 0, 0, 0), run_id="write-cache", role="executor")
@@ -79,9 +79,11 @@ class ModelsJsonTeamCarriesItsRows(WeekMeters):
         self.assertEqual(set(by_effort), {"max", "low"})
         api = used(exec_pts=10, rev_pts=2, orch_pts=2, orch_unrated=1_000)
         cache = used(exec_pts=4, rev_unrated=500, orch_pts=2, orch_unrated=1_000)
+        plain = used(exec_pts=5, orch_pts=2, orch_unrated=1_000)
         login = used(exec_pts=6, rev_unrated=1_500, orch_pts=2, orch_unrated=1_000)
         menu = used(exec_pts=2, rev_pts=1, orch_pts=2, orch_unrated=1_000)
         self.assertEqual(by_effort["max"]["rounds"], [
+            rounds_row(0, 1, 0, 0, 1.0, plain),
             rounds_row(1, 1, 1, 1, 1.0, api),
             rounds_row(3, 1, 0, 1, 2.0, cache)])
         self.assertEqual(by_effort["max"]["sizes"], [
@@ -100,6 +102,7 @@ class ModelsJsonTeamCarriesItsRows(WeekMeters):
             issues_row(1, 1, 1, 1, 1.0, menu),
             issues_row(2, 1, 0, 0, 1.0, login)])
         self.assertEqual(found["rounds"], [
+            rounds_row(0, 1, 0, 0, 1.0, plain),
             rounds_row(1, 1, 1, 1, 1.0, api),
             rounds_row(2, 1, 1, 1, 1.0, menu),
             rounds_row(3, 2, 0, 1, 3.0,
@@ -137,10 +140,11 @@ class ModelsJsonTeamCarriesItsRows(WeekMeters):
             for view in views:
                 self.assertEqual(
                     by_key["bolt", effort][view][0]["usage"]["orchestrator"]["unrated"], 0.333333)
-        self.assertEqual([by_key["echo", "max"][view] for view in views], [[], [], []])
+        self.assertEqual([by_key["echo", "max"][view] for view in views],
+                         [[rounds_row(0, 1, 1, 1, 1.0)], [], []])
         for view in views:
-            self.assertEqual((found[view][0]["tasks"],
-                              found[view][0]["usage"]["orchestrator"]["unrated"]), (3, 1))
+            row = found[view][-1]
+            self.assertEqual((row["tasks"], row["usage"]["orchestrator"]["unrated"]), (3, 1))
 
 
 if __name__ == "__main__":

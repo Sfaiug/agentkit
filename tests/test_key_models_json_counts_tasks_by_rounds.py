@@ -3,7 +3,7 @@
 (tests/test_key_models_json_counts_tasks_by_team.py,
 tests/test_key_models_json_counts_tasks_by_first_issues.py): a task's number is the rounds it
 went through, the highest round among the reviews of a round of each run of it summed, as each
-run, a relaunch too, numbers its own from 1; a task with no such review is in no row.  Per row,
+run, a relaunch too, numbers its own from 1; a task with no such review is in row 0.  Per row,
 fewest rounds first, and none for a number with no task: what a row of `runs.first_issues` holds
 of its tasks, its `usage` as that row holds it.
 
@@ -62,7 +62,7 @@ class ModelsJsonCountsTasksByRounds(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         self.assertEqual(json.loads(done.out)["runs"]["rounds"], [row(5, 1, 0, 1, 2.0)])
 
-    def test_a_task_with_no_review_of_a_round_is_in_no_row(self):
+    def test_a_task_with_no_review_of_a_round_is_in_row_zero(self):
         runs = [run("fix-api", 5), run("fix-unreviewed", 4), run("fix-legacy", 3)]
         reviews = [
             ("fix-api", 1, "medium", "PASS", 0),
@@ -72,7 +72,7 @@ class ModelsJsonCountsTasksByRounds(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         found = json.loads(done.out)["runs"]
         self.assertEqual(sum(team["tasks"] for team in found["teams"]), 3)
-        self.assertEqual(found["rounds"], [row(1, 1, 1, 1, 1.0)])
+        self.assertEqual(found["rounds"], [row(0, 2, 2, 2, 2.0), row(1, 1, 1, 1, 1.0)])
 
 
 class ModelsJsonRoundsUsage(WeekMeters):
@@ -80,7 +80,7 @@ class ModelsJsonRoundsUsage(WeekMeters):
 
     def test_each_row_s_usage_sums_its_tasks_builds_reviews_and_orchestrator_share(self):
         # acme/Max: 100 pts/M for anvil-1; nova at high took 8 points and 4,000 unrated tokens
-        # over its four tasks, fix-text's share in no row
+        # over its four tasks, fix-text's share in row 0
         self.read(50, 10)
         self.seat(45, 80_000, orchestrator="nova", effort="high")
         self.read(40, 18)
@@ -108,6 +108,10 @@ class ModelsJsonRoundsUsage(WeekMeters):
             ("fix-menu", 2, "medium", "PASS", 0),
         ])
         self.assertEqual(self.answer(TABLES)["runs"]["rounds"], [
+            row(0, 1, 1, 1, 1.0, {
+                "executor": {"points": {"acme": {"Max": 5}}, "unrated": 0},
+                "reviewer": EMPTY["reviewer"],
+                "orchestrator": {"points": {"acme": {"Max": 2}}, "unrated": 1_000}}),
             row(1, 1, 1, 1, 1.0, {
                 "executor": {"points": {"acme": {"Max": 10}}, "unrated": 0},
                 "reviewer": {"points": {"acme": {"Max": 2}}, "unrated": 0},

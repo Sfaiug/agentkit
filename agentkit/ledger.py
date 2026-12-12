@@ -64,7 +64,7 @@ def _size(runs):
 
 
 def _rounds(runs, by_run):
-    """Total rounds and the most extra rounds in any one run, each absent at zero.
+    """Total rounds and the most extra rounds in any one run. Only extras are absent at zero.
     A relaunch starts at round one with its own limit. Three rounds then two under a
     three-round limit count as five rounds and no extra rounds."""
     went = extra = 0
@@ -80,7 +80,7 @@ def _rounds(runs, by_run):
         limit = policy.get("review_rounds") if isinstance(policy, dict) else None
         if _whole(limit, 1):
             extra = max(extra, rounds - limit)
-    return went or None, extra or None
+    return went, extra or None
 
 
 def _upto(size, step):
@@ -246,7 +246,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     the tasks whose first review holds a non-negative whole `blocking`, with `first_run` and no
     `lines_live`, `orchestrator` shared the same way; per number of rounds a task went through,
     the highest round among the reviews `reviews` counts of each run of it summed, fewest first,
-    the tasks with one, and by the most rounds any run went past its recorded limit
+    including zero, and by the most rounds any run went past its recorded limit
     (`_rounds`) for tasks given extra rounds. At the top level the views are `summed` over
     every team; per `OWN_SIZE` lines, smallest first, the same of the own changes (`changes`,
     `live`, `lines_live`, `hours`, `usage`), `usage.orchestrator` holding nothing; `usage` over
