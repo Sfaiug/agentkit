@@ -92,7 +92,13 @@ class EscLeavesALogin(unittest.TestCase):
         self.assertNotIn("is not added", back())
         account = (self.d / "account").read_text()
         self.assertNotIn(account, ("", "default"))
-        self.assertEqual([call["env"].get("AGENTKIT_ACCOUNT") for call in self.claude.calls("forget")], [account])
+        forgot = lambda: [call["env"].get("AGENTKIT_ACCOUNT") for call in self.claude.calls("forget")]
+        self.assertEqual(forgot(), [account])
+        self.term.keys("Enter")                   # tried again: an account of its own
+        self.term.wait(WAITS)
+        self.term.keys("Escape")
+        back()
+        self.assertEqual(len(set(forgot())), 2)
         self.assertEqual((self.home.path / ".agentkit/config.toml").read_bytes(), config)
 
     def test_esc_at_a_new_session_s_login_is_back_on_its_row(self):

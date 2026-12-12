@@ -132,7 +132,8 @@ class AddSubscription(unittest.TestCase):
         self.assertEqual(offered[:2], ["› Claude II", "  ChatGPT II"])
         mark = len(screen.text())
         os.write(screen.master, DOWN + ENTER)    # no screen until it is read
-        screen.saw("<refused>", after=mark)
+        # read once the sign-in is over and its pause asks for Esc: a key sent before is the sign-in's
+        screen.until(lambda seen: "esc back" in seen[mark:].partition("<refused>")[2], "the pause")
         lines = screen.press(ENTER, lambda lines: title(lines) == PAGE)   # read, then back
         self.assertIn("Codex login did not finish; ChatGPT II is not added", lines[-3])
         self.assertEqual(screen.path.read_bytes(), before)

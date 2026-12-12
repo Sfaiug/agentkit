@@ -2894,16 +2894,16 @@ def born_models(born, keyboard):
 def start_born(born, dry_run, keyboard):
     """Make the born seat and open it, filed under its project: by the name typed, else the
     one the row showed, which its orchestrator replaces (`unnamed`); a dry run only says what it
-    would start.  The name, or None where nothing was made.  The names taken are read
+    would start.  The name, None where nothing was made, or _CANCELLED where a bare Esc stopped
+    its login.  The names taken are read
     again: another menu may have made a seat since the row opened, and `create` would write
     over its record, so a name taken since is another free character's.  Refused first as
     `orch.create` would refuse it, so no login runs for a seat that cannot start; then, where
     the orchestrator's harness says it has no login for the account the seat opens on
     (`seat_auth` False), that harness's `login` runs on this terminal, as `config · add a
     subscription` runs one (_adapter_verbs): one that does not finish makes nothing, and says
-    so under the row (`said`) unless a bare Esc stopped it.  `keyboard` gives the terminal back
-    once the seat is made, for it to open on, or where its harness takes this terminal itself
-    (`orch.create`)."""
+    so under the row (`said`).  `keyboard` gives the terminal back once the seat is made, for
+    it to open on, or where its harness takes this terminal itself (`orch.create`)."""
     born["said"] = ""
     taken = orch.taken_names()
     unnamed = not born["typed"]
@@ -2921,9 +2921,10 @@ def start_born(born, dry_run, keyboard):
         harness, provider = entry["harness"], entry["provider"]
         if (harness_plugin(harness).seat_auth(account, provider)[0] is False
                 and (failed := _adapter_verbs(keyboard, harness, ("login",), model, account, provider))):
-            if failed is not _CANCELLED:
-                born["said"] = (f"{config.harness_name(harness)} login did not finish; "
-                                "no session was started")
+            if failed is _CANCELLED:
+                return failed
+            born["said"] = (f"{config.harness_name(harness)} login did not finish; "
+                            "no session was started")
             return None
         if orch.create(cfg, name, orch.seat_cwd(), prompting=True,
                        selection=(born["providers"], (model, born["reason"]
@@ -5478,8 +5479,9 @@ def config_add_provider(cfg, keyboard):
                 except Back:
                     continue
             return failed
+        fresh = os.urandom(3).hex()   # another each try: a `forget` that failed left the last one's login
         if kind == "more":
-            failed = _add_subscription(cfg, keyboard, name, listed, picked)
+            failed = _add_subscription(cfg, keyboard, name, [*listed[:-1], fresh], picked)
         else:
             try:
                 harness, first = config.provider_harness(shipped, name)
@@ -5491,8 +5493,9 @@ def config_add_provider(cfg, keyboard):
             failed = _adapter_verbs(keyboard, harness, (*verbs, "login"), picked, fresh, name, new=True)
             if not failed:
                 break
-        if failed is not _CANCELLED:  # a bare Esc at its login is back here, its `fresh` forgotten
+        if failed is not _CANCELLED:
             return failed
+        clock.forget()                # the login's screen: the list back from it is as it is
     table, seen = {**shipped["providers"][name], "accounts": [fresh]}, []
     try:              # its models are the ones its new login lists
         models = _offered(harness, "config · add a subscription", provider=name,
@@ -8331,16 +8334,19 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                     made, newborn, back, pointing = newborn, None, True, False   # the seat opens
                     live.away()
                     try:
-                        if (name := start_born(made, dry_run, keyboard)) is None:
-                            newborn = made    # nothing made: back on its row, saying why if it can
+                        name = start_born(made, dry_run, keyboard)
                     except config.Error as exc:
                         name = None
                         if not dry_run:
                             keyboard.take()   # given to a harness that could not take it
                         pause(f"new session: {exc}")
+                    if name is _CANCELLED:
+                        name, newborn = None, made    # back on its row, as it was
                     if name and overlay:
                         return 0          # the popup's client is on the new seat
                     cursor = name or cursor
+                    if made["said"]:
+                        newborn = made    # back on its row, which says why nothing started
                 if act != "gone":
                     continue
                 newborn = None            # a keyboard that is gone leaves, as Esc on the menu
