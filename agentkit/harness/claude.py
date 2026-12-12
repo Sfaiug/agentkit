@@ -160,10 +160,9 @@ def seat_turn(entry):
 def turn_usage(out):
     """The turn's last result's counts, as `Harness.turn_usage` gives them.
 
-    `modelUsage` counts its subagents too, and totals every turn its session holds; a result
-    without it counts this turn's own `usage`, under no model.  A turn with no result, killed
-    before Claude Code wrote one, counts its own messages from its stream and its session's
-    transcripts.
+    `modelUsage` includes subagents and totals the session.  Without it the result counts
+    this turn's own `usage` under no model.  A killed turn or a refusal with no counts
+    keeps the usage of the turn's own messages.
     """
     from . import last_entry, token_counts
     out = Path(out)
@@ -174,12 +173,12 @@ def turn_usage(out):
         return None
     if result is None:
         return None
-    if result.get("type") != "result":
-        return _transcript_usage(out, result)
     own = token_counts(result.get("usage"))
     # A refused resume repeats the previous turn's session totals in `modelUsage`.
-    if zero_is_placeholder(result) and not any(own or ()):
-        return None
+    if (result.get("type") != "result"
+            or own is None and result.get("is_error") is True
+            or zero_is_placeholder(result) and not any(own or ())):
+        return _message_usage(out, result)
     models = result.get("modelUsage")
     if isinstance(models, dict):
         keys = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
@@ -191,8 +190,8 @@ def turn_usage(out):
         return result.get("session_id"), False, {None: own}
 
 
-def _transcript_usage(out, init):
-    """(the session `init` names, None unless its transcripts hold one of them, False,
+def _message_usage(out, entry):
+    """(the session named by the result or holding a message in its transcripts, False,
     {model: counts}) of the turn's own messages, each at the most a line counts it: those its
     stream names, and those the session's transcripts hold from the turn's `harness` receipt to
     its last event, the span history keeps the turn under; None where none is found.
@@ -205,17 +204,19 @@ def _transcript_usage(out, init):
     """
     from . import moment
     events = out / "events.jsonl"
-    try:
-        began, ended = ((out / name).stat().st_mtime for name in ("harness", "events.jsonl"))
-    except OSError:
-        return None
+    session = entry.get("session_id")
     try:
         account = (out / "account").read_text()
     except OSError:
         account = None
-    record = {"account": account, "cwd": init.get("cwd"), "conversation": init.get("session_id")}
-    messages, held = {}, False
-    for path in (events, *seat_token_sources(record)):
+    record = {"account": account, "cwd": entry.get("cwd"), "conversation": session}
+    try:
+        began, ended = ((out / name).stat().st_mtime for name in ("harness", "events.jsonl"))
+        transcripts = seat_token_sources(record)
+    except OSError:
+        transcripts = []    # only the stream's messages are known to be this turn's
+    messages, held = {}, entry.get("type") == "result"
+    for path in (events, *transcripts):
         try:
             with path.open(errors="replace") as stream:
                 for n, line in enumerate(stream):
@@ -240,7 +241,7 @@ def _transcript_usage(out, init):
     totals = {}
     for _, model, counts in messages.values():
         totals[model] = tuple(map(sum, zip(totals.get(model, (0,) * 4), counts)))
-    return init.get("session_id") if held else None, False, totals
+    return session if held else None, False, totals
 
 
 # Lines no one said here: bookkeeping, a compaction's summary, a subagent's, view-only ones.

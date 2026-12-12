@@ -738,16 +738,21 @@ class HistoryTests(unittest.TestCase):
                                "cache_creation_input_tokens"), 0)
         synthetic = {"type": "assistant", "is_api_error_message": True, "api_error_status": 429,
                      "message": {"model": "<synthetic>", "usage": zeros}}
+        call = {"type": "assistant", "message": {"id": "tool-step", "model": "anvil", "usage": zeros}}
+        missing = {"type": "result", "is_error": True, "result": "Usage limit reached"}
         error = {"type": "result", "is_error": True, "terminal_reason": "api_error",
                  "api_error_status": 429, "modelUsage": {}}
+        after_call = {**error, "usage": zeros, "modelUsage": {"anvil": {"inputTokens": 0}}}
         resumed = {**error, "session_id": "session-acme",
                    "modelUsage": {"anvil": {"inputTokens": 8, "outputTokens": 8}}}
         for run_id, events, total, kept in (
-                ("missing", [{"type": "result", "is_error": True, "result": "Usage limit reached"}],
-                 None, {}),
+                ("missing", [missing], None, {}),
+                ("missing-after-call", [call, missing], 0, {"anvil": 0}),
                 ("metrics", [{"type": "result", "usage": {"server_tool_use": {}},
                               "modelUsage": {"m": {"costUSD": 0}}}], None, {}),
                 ("refused", [synthetic, {**error, "usage": zeros}], None, {}),
+                ("after-call", [call, synthetic, after_call], 0, {"anvil": 0}),
+                ("after-resume", [call, synthetic, {**resumed, "usage": zeros}], 0, {"anvil": 0}),
                 ("resumed", [synthetic, {**resumed, "usage": zeros}], None, {}),
                 ("resumed-missing", [resumed], None, {}),
                 ("cut", [{"type": "system", "subtype": "init"}, synthetic], None, {}),
