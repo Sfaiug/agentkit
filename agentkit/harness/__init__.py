@@ -306,8 +306,9 @@ def turns(path, prompt, answer):
 
 
 def rows(path, query, *args):
-    """What `query` reads from that SQLite store, opened read-only: a harness's own database,
-    which ak never writes.  None where there is none, or it cannot be read (`unread`)."""
+    """What `query` (or what it gives, asked of the open store) reads from that SQLite store,
+    opened read-only: a harness's own database, which ak never writes.  None where there is
+    none, or it cannot be read (`unread`)."""
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             unread(OSError(errno.EINVAL, "not a regular file", os.fspath(path)))
@@ -318,7 +319,7 @@ def rows(path, query, *args):
     try:
         with contextlib.closing(sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro",
                                                 uri=True)) as db:
-            return db.execute(query, args).fetchall()
+            return db.execute(query(db) if callable(query) else query, args).fetchall()
     except sqlite3.Error as exc:
         unread(OSError(f"cannot read {path}: {exc}"))
         return None
