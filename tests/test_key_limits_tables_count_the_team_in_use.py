@@ -18,13 +18,13 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from test_key_limits_rounds_table import HEADING
 from test_key_limits_size_table import MODELS, drawn, opened
 from test_key_models_json_counts_tasks_by_team import history, run
 
 # (reviewer, tasks, rounds), each built by bolt: crux's two passed in one round, and echo's
 # three, echo marked nowhere, went four
 TASKS = [("crux", 2, 1), ("echo", 3, 4)]
-HEADING = ("What your tasks took, by the review rounds they went through · last 30 days",)
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

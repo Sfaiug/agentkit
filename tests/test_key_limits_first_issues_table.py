@@ -24,12 +24,13 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
+from test_key_limits_evidence_is_its_table import LIMITS
 from test_key_limits_size_table import MODELS, drawn, marked, opened, unbarred, wider
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_json_run_usage import TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
 
-HEADING = "What your tasks took, by the issues their first review found"
+HEADING = LIMITS["rescope_findings"][3]
 # (issues, tasks, tasks live): each task spends RUN's 1 h build, 0.5 h review, 0.25 h checks
 # and 1 h waiting
 ROWS = [(0, 20, 16), (2, 20, 10), (6, 20, 0), (8, 5, 0)]
@@ -134,9 +135,8 @@ class FirstIssuesTable(unittest.TestCase):
                                  "  reviewing 10.0 h  own tests 5.0 h",
                                  "  waiting 20.0 h  usage -",
                                  f"8  5 tasks  {END}"],
-                                ["What your tasks took, by the issues",
-                                 "their first review found · last 30",
-                                 "days"]))
+                                ["Time and usage per merged task, by",
+                                 "first-review issues · last 30 days"]))
         self.assertNotIn("issues  tasks", shown)
         self.assertFalse(wider(term, 40))
 

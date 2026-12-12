@@ -26,12 +26,14 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
+from test_key_limits_evidence_is_its_table import LIMITS
 from test_key_limits_first_issues_table import paid_home
 from test_key_limits_size_table import drawn, marked, opened, unbarred, wider
 from test_key_models_json_counts_tasks_by_team import FAILED, run
 from test_key_one_finding_left_gets_extra_rounds import DISPUTE, FIX, ONE, WORK
 
-HEADING = ("What your tasks took, by the review rounds they went through · last 30 days",)
+TITLE = LIMITS["review_rounds"][3]
+HEADING = (f"{TITLE} · last 30 days",)
 # (rounds, tasks, tasks live): each task spends RUN's 1 h build, 0.5 h review, 0.25 h checks and
 # 1 h waiting, a review in each of its rounds
 ROWS = [(1, 20, 16), (2, 20, 10), (3, 20, 0), (4, 20, 5), (5, 5, 0)]
@@ -78,9 +80,8 @@ class RoundsTable(unittest.TestCase):
             term.wait(drawn(table, HEADING))
 
     def test_with_no_task_the_heading_says_none_yet(self):
-        shown = open_at(self, 3, rows=[]).wait(lambda screen: (
-            "  What your tasks took, by the review rounds they went through · none yet"
-            in map(str.rstrip, screen.split("\n"))))
+        shown = open_at(self, 3, rows=[]).wait(
+            lambda screen: f"  {TITLE} · none yet" in map(str.rstrip, screen.split("\n")))
         self.assertNotIn("rounds  tasks", shown)
 
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
@@ -102,9 +103,8 @@ class RoundsTable(unittest.TestCase):
                                  "  reviewing 2.0 h  own tests 1.0 h",
                                  "  waiting 4.0 h  usage -",
                                  "5  5 tasks  over"],
-                                ["What your tasks took, by the review",
-                                 "rounds they went through · last 30",
-                                 "days"]))
+                                ["Time and usage per merged task, by",
+                                 "review rounds · last 30 days"]))
         self.assertNotIn("rounds  tasks", shown)
         self.assertFalse(wider(term, 40))
 
