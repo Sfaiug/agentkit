@@ -497,6 +497,11 @@ def prompt(entry):
     return None
 
 
+def zero_is_placeholder(entry):
+    """Whether a harness wrote a zero in this event because usage was unavailable."""
+    return any(module.zero_is_placeholder(entry) for module in _plugins("zero_is_placeholder"))
+
+
 def reported_tokens(out):
     """Kept turn usage, including a plugin's session store when events carry no counters."""
     from .. import history

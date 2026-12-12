@@ -734,15 +734,27 @@ class HistoryTests(unittest.TestCase):
             return dict(db.execute("SELECT model, input FROM turn_usage WHERE turn = ?", (turn,)))
 
     def test_claude_counts_an_explicit_zero_but_leaves_unreported_usage_unknown(self):
-        for run_id, result, total, kept in (
-                ("refused", {"is_error": True, "result": "Usage limit reached"}, None, {}),
-                ("metrics", {"usage": {"server_tool_use": {}}, "modelUsage": {"m": {"costUSD": 0}}},
+        zeros = dict.fromkeys(("input_tokens", "output_tokens", "cache_read_input_tokens",
+                               "cache_creation_input_tokens"), 0)
+        synthetic = {"type": "assistant", "is_api_error_message": True, "api_error_status": 429,
+                     "message": {"model": "<synthetic>", "usage": zeros}}
+        error = {"type": "result", "is_error": True, "terminal_reason": "api_error",
+                 "api_error_status": 429, "modelUsage": {}}
+        for run_id, events, total, kept in (
+                ("missing", [{"type": "result", "is_error": True, "result": "Usage limit reached"}],
                  None, {}),
-                ("zero", {"usage": {"input_tokens": 0}}, 0, {None: 0})):
+                ("metrics", [{"type": "result", "usage": {"server_tool_use": {}},
+                              "modelUsage": {"m": {"costUSD": 0}}}], None, {}),
+                ("refused", [synthetic, {**error, "usage": zeros}], None, {}),
+                ("cut", [{"type": "system", "subtype": "init"}, synthetic], None, {}),
+                ("spent", [synthetic, {**error, "usage": {**zeros, "input_tokens": 9}}], 9, {None: 9}),
+                ("zero", [{"type": "result", "usage": {"input_tokens": 0}}], 0, {None: 0}),
+                ("zeros", [{"type": "result", "usage": zeros}], 0, {None: 0})):
             with self.subTest(run_id=run_id):
                 out = self.home / run_id
                 out.mkdir()
-                (out / "events.jsonl").write_text(json.dumps({"type": "result", **result}))
+                (out / "harness").write_text("claude")
+                (out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
                 history.start_run(run_id)
                 history.add_turn_tokens(run_id, "reviewer", [out], harness="claude")
                 self.assertEqual(history.get(run_id)["reviewer_tokens"], total)

@@ -124,6 +124,15 @@ def seat_token_sources(record, conversation=None):
     return [path, *path.with_suffix("").glob("subagents/**/*.jsonl")]
 
 
+def zero_is_placeholder(entry):
+    """Claude Code (2.1.346) fills in zeros on both the synthetic API error message and
+    the closing result when the API gave no counts."""
+    if entry.get("type") == "result":
+        return entry.get("terminal_reason") == "api_error"
+    return entry.get("type") == "assistant" and (
+        entry.get("is_api_error_message") is True or entry.get("isApiErrorMessage") is True)
+
+
 def seat_token_usage(entry, cursor):
     from . import TOKEN_TYPES
     if entry.get("type") != "assistant":
@@ -132,6 +141,8 @@ def seat_token_usage(entry, cursor):
     usage = message.get("usage") or {}
     counts = [usage.get(key, 0) for key in TOKEN_TYPES]
     if set(TOKEN_TYPES) & set(usage) and all(type(value) is int and value >= 0 for value in counts):
+        if not any(counts) and zero_is_placeholder(entry):
+            return None
         model = message.get("model")
         return (entry.get("timestamp"), message.get("id") or entry.get("uuid"), sum(counts),
                 model if isinstance(model, str) else None, counts)
@@ -173,7 +184,7 @@ def turn_usage(out):
         if by_model:
             return result.get("session_id"), True, by_model
     counts = token_counts(result.get("usage"))
-    if counts is not None:
+    if counts is not None and (any(counts) or not zero_is_placeholder(result)):
         return result.get("session_id"), False, {None: counts}
 
 

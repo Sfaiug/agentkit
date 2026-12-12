@@ -1997,6 +1997,8 @@ def event_tokens(path):
     Without it each message counts once, at its last usage: a stream may carry one message as
     an event per content block, each repeating that message's id and usage.
     """
+    from .harness import zero_is_placeholder
+
     def count(value):
         if not isinstance(value, dict):
             return None
@@ -2047,6 +2049,8 @@ def event_tokens(path):
                 except (ValueError, TypeError):
                     continue
                 for value, cumulative, message_id in usages(event):
+                    if value == 0 and zero_is_placeholder(event):
+                        continue
                     if cumulative:
                         final = value
                     else:
