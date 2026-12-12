@@ -1320,8 +1320,8 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     above 0 and no higher than the processors the host had idle on average since the line's
     kept reading (`_idle_mean`): two lines held 64 hours from 17 to 20 Nov 2026 while their
     suites, using 3.8 and 5.3 processors, would have fitted in idle ones in four of five held
-    minutes. A single sharded suite also starts if its recorded pace here puts the whole
-    check on spare places inside the remaining wait. A turn here asks no helper (`gate_turn`).
+    minutes. A single sharded suite that chooses the turn also starts if its recorded pace
+    on spare places here beats the remaining wait. A turn here asks no helper (`gate_turn`).
     The owner, 24 Nov 2026: landing's speed-up stops at this hold.  A line still checks with its
     whole suite, and a piece still counts `gate.HEAVY_CPUS` at least: only the tests a change can
     reach would find a red late and put several merges back, and more pieces at once fail tests
@@ -1351,8 +1351,7 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
                        for _, _, scratch, tree, *_ in stacks)} & set(checks)
     ends = since + min(BATCH, COMPANY * max(
         (gate.green_seconds(command, cwd) for command in suites), default=0))
-    remaining = ends - time.time()
-    if remaining <= 0:
+    if time.time() >= ends:
         return False
     cramped = [command for command in suites if not gate.fits_whole(command, cwd)]
     mean = _idle_mean(held) if cramped else None
@@ -1360,15 +1359,19 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     if not cramped or mean is not None and all(
             0 < Fraction(str(gate.green_cpus(command, cwd))) <= mean for command in cramped):
         return False
-    if mean and len(suites) == 1 and gate.names_shard(cramped[0]) and gate._home_tests():
-        command = cramped[0]
+    # A sharded `# once` command ahead of the suite chooses the turn for both (`_check`).
+    command = next(filter(gate.names_shard, checks), None)
+    forecast = None
+    if mean and suites == {command} and gate._home_tests():
         _, cpus, mem_mb = gate.suite_cost(command, cwd, None)
         places = min(gate.places(cpus, mem_mb), mean // Fraction(str(cpus)))
         if places:
             _, project = gitcall.repository_ids(cwd)
             pace, _ = history.suite_pace(project, command, places)
-            if pace.get(history.machine_name(), math.inf) < remaining:
-                return False
+            forecast = pace.get(history.machine_name())
+    remaining = ends - time.time()
+    if remaining <= 0 or forecast is not None and forecast < remaining:
+        return False
     # half up, as the float 2.55 is below 51/20
     log(f"no room for all the suite's pieces at once: it runs whole for everyone in line by "
         f"{time.strftime('%H:%M', time.localtime(ends))}" + ("" if mean is None else

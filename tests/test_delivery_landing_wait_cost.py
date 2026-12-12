@@ -36,16 +36,33 @@ class LandingWaitCost(Sandbox):
                 with history.check(checked, f"AK_SHARD={k}/4 {SUITE}", 1, place) as row:
                     row.update(exit=0, repository_id=project, split_id="previous")
 
-    def waits(self, idle=Fraction(22, 10), free_mb=8000):
+    def waits(self, idle=Fraction(22, 10), free_mb=8000, checks=(SUITE,)):
         host.host_readings.return_value = {"cpus": 8, "load": 2, "free_mb": free_mb}
         stacks = [(self.member, {}, self.root, "HEAD")]
         with patch.object(host, "kept_cpu", return_value=None):
             return land._waits_for_company(self.turn, SimpleNamespace(mean=idle), stacks,
-                                           [SUITE], SUITE, lambda _: None)
+                                           checks, SUITE, lambda _: None)
 
     def test_two_spare_places_finish_in_eighty_seconds(self):
         self.measured()
         self.assertFalse(self.waits())
+
+    def test_only_the_first_sharded_command_selects_the_turn(self):
+        self.measured()
+        self.assertFalse(self.waits(checks=("true", SUITE)))
+        self.assertTrue(self.waits(checks=('sh extra.sh "$AK_SHARD"', SUITE)))
+
+    def test_time_left_after_reading_history_decides_the_hold(self):
+        self.measured()
+        pace = history.suite_pace
+
+        def slow_read(*args):
+            time.time.return_value += 50
+            return pace(*args)
+
+        with patch.object(history, "suite_pace", slow_read):
+            self.assertTrue(self.waits())    # 50 seconds left for 80 seconds of work
+            self.assertFalse(self.waits())   # the deadline passed during the second read
 
     def test_a_slower_suite_still_waits(self):
         self.measured(60)
