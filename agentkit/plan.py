@@ -58,12 +58,10 @@ def names(name):
 
 
 def forget(name):
-    """Remove every plan the name reads (`path`), and the pictures kept beside it for its done
-    check (`done_check.look`): a seat that takes a name -- made under it, or renamed into a free
-    one -- starts without the plan and pictures a gone seat left there."""
+    """A seat taking a name inherits none of the previous seat's plan, pictures or done check."""
     for each in names(name):
-        config.plan_path(each).unlink(missing_ok=True)
-        config.seat_file("pictures", each).unlink(missing_ok=True)
+        for kind in ("plan", "pictures", "checked"):
+            config.seat_file(kind, each).unlink(missing_ok=True)
 
 
 def path(name):
