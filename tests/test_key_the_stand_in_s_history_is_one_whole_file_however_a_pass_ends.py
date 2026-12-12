@@ -86,6 +86,28 @@ class TheStandInsHistoryIsOneWholeFile(StandbyHistory):
         self.standby()
         self.holds(BEFORE)
 
+    def test_a_live_local_writer_reads_and_appends_to_the_larger_copy(self):
+        self.standby()
+        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as writer:
+            writer.execute("INSERT INTO said VALUES ('own-notes')")
+            self.db.executescript(NEWER + "CREATE TABLE pad (data BLOB);"
+                                  "INSERT INTO pad VALUES (zeroblob(131072));")
+            self.standby()
+            self.holds(AFTER)
+            writer.execute("INSERT INTO said VALUES ('after-pass')")
+        self.holds([*AFTER, ("after-pass",)])
+
+    def test_a_reader_of_the_database_alone_keeps_the_old_rows_on_a_blocked_pass(self):
+        self.standby()
+        self.db.executescript(NEWER)
+        with contextlib.closing(sqlite3.connect(self.path)) as reader:
+            reader.execute("BEGIN")
+            self.assertEqual(reader.execute("SELECT name FROM said").fetchall(), BEFORE)
+            self.assertIn("a reader holds", self.standby(ok=False))
+            self.holds(BEFORE, whole=False)
+        self.standby()
+        self.holds(AFTER)
+
     def test_a_faulty_or_killed_pass_leaves_the_last_whole_pass_and_a_clean_one_the_homes(self):
         self.standby()
         before = self.drawn()

@@ -418,8 +418,7 @@ def _copy(alias, home, copied):
                           f"{config.HOME}/"], _left_out(unread, config.HOME, config.HOME))):
         if why := _rsync([*base, *args], given):
             return why
-    # history.db is in place as one file, whole by itself, that changes by one rename: two files
-    # cannot change at one moment, and SQLite replays a WAL over the database beside it, its own or
+    # history.db is installed whole: SQLite replays a WAL over the database beside it, its own or
     # not, when `_page` or a takeover opens it.  The home's pair crosses into a fresh folder of a
     # drawn name, the copy in place its basis, so only what changed crosses and rsync writes nothing
     # in place; one a kill leaves goes with the next pass's `--delete`.  None is taken for unchanged
@@ -441,17 +440,17 @@ def _copy(alias, home, copied):
 
 
 def _wal(db):
-    """The bytes of the WAL beside the database at `db`, 0 for none."""
+    """The bytes of the WAL beside the database at `db`, or None if absent."""
     try:
         return os.stat(f"{db}-wal").st_size
     except FileNotFoundError:
-        return 0
+        return None
 
 
 def _fold(db):
-    """Checkpoint a nonempty WAL. A reader can prevent truncation after SQLite has moved pages,
-    leaving the same rows readable across the database and WAL."""
-    if _wal(db):
+    """Checkpoint the WAL. Even an empty WAL is opened so SQLite releases an unused index
+    on close. A reader can prevent truncation, leaving the rows readable across both files."""
+    if _wal(db) is not None:
         with contextlib.closing(sqlite3.connect(f"{db.as_uri()}?mode=rw", uri=True)) as held:
             held.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         if _wal(db):
@@ -468,33 +467,56 @@ def _sync(path):
         os.close(fd)
 
 
-# A writer outside waiter.writing could race the rename (ak has none).
+def _restore(snapshot, db):
+    """Replace the pages through SQLite when waiter._keep still holds the local WAL index."""
+    def checked(status, remaining, total):
+        # Connection.backup retries a busy destination indefinitely by default.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise sqlite3.OperationalError("database is locked")
+
+    with (contextlib.closing(sqlite3.connect(snapshot, uri=True)) as source,
+          contextlib.closing(sqlite3.connect(db)) as local):
+        # A reader of the database alone can outlast an empty checkpoint. Rewriting the
+        # same header value gives the checkpoint a page to move before the copy.
+        version, = local.execute("PRAGMA user_version").fetchone()
+        local.execute(f"PRAGMA user_version={version}")
+        _fold(db)
+        source.backup(local, progress=checked)
+    _fold(db)
+
+
 # Checking for damage beyond the schema would read a gigabyte each pass.
 # The earlier rsync still transfers rollback journals (history.db-journal), a separate follow-up.
 def _put(fresh, db):
     """Put the history received in `fresh` at `db`, made whole, or take `db` away where the home
     has none.  Why it could not be, or None."""
-    got, wal = fresh / db.name, Path(f"{db}-wal")
+    got = fresh / db.name
     try:
         if received := os.path.lexists(got):
             _fold(got)
             # The private, checkpointed file stands alone. immutable avoids creating a fresh WAL.
-            with contextlib.closing(sqlite3.connect(f"{got.as_uri()}?mode=ro&immutable=1",
-                                                    uri=True)) as held:
+            snapshot = f"{got.as_uri()}?mode=ro&immutable=1"
+            with contextlib.closing(sqlite3.connect(snapshot, uri=True)) as held:
                 held.execute("SELECT count(*) FROM sqlite_master").fetchone()
             _sync(got)
         with waiter.writing(db):
-            if received and db.exists():
+            wal, index = Path(f"{db}-wal"), Path(f"{db}-shm")
+            if received and db.exists() and not db.is_symlink():
                 try:
                     _fold(db)
                 except sqlite3.OperationalError:
                     raise
                 except sqlite3.DatabaseError:  # damaged database, no readable history to keep
                     wal.unlink(missing_ok=True)
+                    index.unlink(missing_ok=True)
             else:
-                db.unlink(missing_ok=True)
+                if not received:
+                    db.unlink(missing_ok=True)
                 wal.unlink(missing_ok=True)
-            if received:
+                index.unlink(missing_ok=True)
+            if received and index.exists():
+                _restore(snapshot, db)
+            elif received:
                 os.replace(got, db)
             _sync(db.parent)
     except sqlite3.Error as error:
