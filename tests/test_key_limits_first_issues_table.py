@@ -1,12 +1,12 @@
 """Under `rescope_findings` on `config · limits`, what your tasks took by the issues their first
 review found (`ak models --json`'s `runs.first_issues`,
 tests/test_key_models_json_counts_tasks_by_first_issues.py): a row per number of issues, fewest
-first, none made of several -- its tasks, from 20 of them the share that went live, and with a
-task live the hours its tasks spent and what they took in all three roles as money beside its
+first, none made of several -- its tasks, from 20 of them the share that went live,
+the hours its tasks spent and what they took in all three roles as money beside its
 share of one login's week on its plan (the share alone where a plan has no price, `-` with no
-points), each for every task live, as the size table writes them
-(tests/test_key_limits_size_table.py) -- ending
-`ends the run` at or above the limit, off marking none, following ← and →; fixed columns where
+points), each for every task live or `in all` with none live, as the size table writes them
+(tests/test_key_limits_size_table.py) -- marked
+`ends the run` at or above the limit, off ending none, following ← and →. Fixed columns where
 the table fits, folded rows with named numbers where it does not.
 
 The owner's ask of 24 Nov 2026: "at what point should a task be rewritten or split depending on
@@ -24,7 +24,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
-from test_key_limits_size_table import MODELS, drawn, opened, unbarred, wider
+from test_key_limits_size_table import MODELS, drawn, marked, opened, unbarred, wider
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_json_run_usage import TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
@@ -37,15 +37,13 @@ ROWS = [(0, 20, 16), (2, 20, 10), (6, 20, 0), (8, 5, 0)]
 TABLE = ["issues  tasks  went live               building  reviewing  own tests  waiting         usage",
          "0          20  80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
          "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
-         "6          20    0% 0–16  •━━────────                                                      -",
+         "6          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
          "8           5"]
 END = "ends the run"
 
 
 def ended(table, *rows):
-    """`table` with its rows at `rows` ending `ends the run`."""
-    return [f"{line:<{len(table[0]) + 2}}{END}" if at in rows else line
-            for at, line in enumerate(table)]
+    return marked(table, END, *rows)
 
 
 def open_at(case, limit, rows=ROWS, paid="fix-api-0-0", size=(100, 40)):
@@ -89,9 +87,9 @@ def paid_home(case, settings, runs, reviews, paid):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class FirstIssuesTable(unittest.TestCase):
-    def test_at_100_cells_each_number_shows_its_numbers_for_every_task_live(self):
-        # `ends the run` leaves 100 cells too few for the bars
-        open_at(self, 6).wait(drawn(ended(unbarred(TABLE), 3, 4), (f"{HEADING} · last 30 days",)))
+    def test_at_104_cells_both_marks_fit_without_bars(self):
+        term = open_at(self, 6, size=(104, 40))
+        term.wait(drawn(ended(unbarred(TABLE), 3, 4), (f"{HEADING} · last 30 days",)))
 
     def test_a_row_of_under_20_tasks_shows_its_tasks_alone_and_rows_stay_apart(self):
         # 7 has 19 tasks, all live and paid, yet shows its tasks alone; 9 stays a row of its own
@@ -102,8 +100,8 @@ class FirstIssuesTable(unittest.TestCase):
                  "9          20  50% 30–70     2.0 h      1.0 h      0.5 h    2.0 h      -"]
         term.wait(drawn(ended(table, 2, 3), (f"{HEADING} · last 30 days",)))
 
-    def test_left_moves_the_mark_onto_the_row_it_now_reaches_and_off_marks_none(self):
-        term = open_at(self, 7)
+    def test_left_moves_the_mark_onto_the_row_it_now_reaches_and_off_keeps_in_all(self):
+        term = open_at(self, 7, size=(104, 40))
         term.wait(drawn(ended(unbarred(TABLE), 4), (f"{HEADING} · last 30 days",)))
         for key, table in (("Left", ended(unbarred(TABLE), 3, 4)),
                            ("Right", ended(unbarred(TABLE), 4))):
@@ -131,8 +129,10 @@ class FirstIssuesTable(unittest.TestCase):
                                  "  went live 50% 30–70  building 2.0 h",
                                  "  reviewing 1.0 h  own tests 0.5 h",
                                  "  waiting 2.0 h  usage -",
-                                 f"6  20 tasks  {END}",
-                                 "  went live 0% 0–16  usage -",
+                                 f"6  20 tasks  {END}  in all",
+                                 "  went live 0% 0–16  building 20.0 h",
+                                 "  reviewing 10.0 h  own tests 5.0 h",
+                                 "  waiting 20.0 h  usage -",
                                  f"8  5 tasks  {END}"],
                                 ["What your tasks took, by the issues",
                                  "their first review found · last 30",

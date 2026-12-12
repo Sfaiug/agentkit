@@ -57,7 +57,7 @@ def issues(first_issues, limit, width, paid):
 
 
 def rounds(went, limit, width, paid):
-    """Total rounds across runs. With review off no row is marked."""
+    """Total rounds across runs. With review off no row is over the limit."""
     return _by_rounds("review rounds", went, limit or None, width, paid)
 
 
@@ -87,18 +87,16 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
         return head
     columns = (name, counted, "went live", "", *hours.values(), "usage")    # "": the bar's
     amounts = own.UsageAmounts(paid)
-    rows = [(label, row[counted], _shown(row, counted, per, hours, amounts), mark)
-            for label, row, per, mark in rows]
+    rows = [_shown(entry, counted, hours, amounts) for entry in rows]
     note = amounts.note(width, indent="  ")
-    marked = any(mark for *_, mark in rows)
     # a short width drops the bar first (as `your runs` does), a table with none reserving none
     unbarred = [col for col in columns if col]
     for heads in [columns] * any("" in shown for _, _, shown, _ in rows) + [unbarred]:
-        grid = [[*heads, *[""] * marked],
-                *([label, str(count), *(shown.get(col, "") for col in heads[2:]),
-                   *[mark] * marked] for label, count, shown, mark in rows)]
+        grid = [[*heads, ""],
+                *([label, str(count), *(shown.get(col, "") for col in heads[2:]), mark]
+                  for label, count, shown, mark in rows)]
         wide = [max(map(terminal.cells, column)) for column in zip(*grid)]
-        # a mark is one word in every row of its table, so flush right is flush left
+        wide[-1] = 0  # marks start together, however long each one is
         table = [f"  {terminal.pad(label, wide[0])}  {own.aligned(cells, wide[1:])}".rstrip()
                  for label, *cells in grid]
         if max(map(terminal.cells, table)) <= width:
@@ -112,27 +110,29 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
     return [*head, "", *folded, *note]
 
 
-def _shown(row, counted, per, hours, amounts):
-    """The numbers `row` of its `counted` tasks or changes shows, by column, each written once:
-    none for a few or an hour unknown or below zero (`ledger.total`); else the share that went
-    live and its likely range as `your runs` says them (`own.likely`), under no name that range
-    as its bar (`own.range_bar`), with `per` above zero each of `hours`' columns its part's
-    hours for every `per`, the exact quotient rounded half to even to a tenth and in plain
-    digits whatever its size, and what they took in all three roles together for every `per` as
-    money and its share of one login's week on its plan (`own.UsageAmounts.took`), the share
-    alone where a plan has no price, `-` with no points."""
+def _shown(entry, counted, hours, amounts):
+    """Label, count, numbers by column and mark for one row of `_drawn`. With live tasks,
+    a missing or negative hour hides the figures. With none live, show each known total."""
+    label, row, per, mark = entry
     count = row[counted]
-    if count < FEW or any(hour is None or hour < 0 for hour in row["hours"].values()):
-        return {}
+    if count < FEW:
+        return label, count, {}, mark
+    if not row["live"]:
+        per = 1
+        mark = f"{mark}  in all".lstrip()
     shown = {"went live": own.likely("live", counted)(row, amounts),
              "": own.range_bar(row["live"], count)}
-    if per > 0:
-        for part, col in hours.items():
-            tenths = round(row["hours"][part] * 10 / per)
-            shown[col] = f"{tenths // 10}.{tenths % 10} h"
+    for part, col in hours.items():
+        hour = row["hours"][part]
+        if hour is None or hour < 0:
+            if row["live"]:
+                return label, count, {}, mark
+            shown[col] = "-"
+        elif per > 0:
+            shown[col] = f"{own.fixed(hour / per, 1)} h"
     if cell := amounts.took(row, ledger.ROLES, per=per):
         shown["usage"] = cell
-    return shown
+    return label, count, shown, mark
 
 
 def _packed(items, lead, width):
