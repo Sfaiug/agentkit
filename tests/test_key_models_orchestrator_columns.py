@@ -74,10 +74,12 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             f"○ alto high{' ' * 17}20  100% 84–100  ────────━━•           -       1.5 h          0.4  1.5 h  1.2 h      -",
             f"○ sage high{' ' * 17}20  100% 84–100  ────────━━•           -     4.2 min          0.0  1.5 h  1.2 h      -"])
         # narrow terminal folds the two columns as the others do
-        self.assertIn("  tasks 20  went live 100% 84–100", folded)
-        self.assertIn("  in the end -  answers in 69 s", folded)
-        self.assertIn("  missed asks 3.3  work 1.5 h", folded)
-        self.assertIn("  wait 1.2 h  usage -", folded)
+        at = folded.index(f"● {NOVA} high") + 1
+        self.assertEqual(folded[at:at + 4], [
+            "  tasks 20  went live 100% 84–100",
+            "  in the end -  answers in 69 s",
+            "  missed asks 3.3  work 1.5 h",
+            "  wait 1.2 h  usage -"])
         # `--json` carries the four numbers on each orchestrator row
         orch = {row["model"]: {key: row[key] for key in ("turns", "turn_seconds", "checks", "gaps")}
                 for row in json.loads(as_json.out)["own"]["orchestrator"]}
