@@ -720,9 +720,11 @@ def title_command(name):
     return f"/rename {name}"
 
 
-def inherited_title(title, name, record):
-    """Claude Code 2.1.341 appends this suffix when it copies a conversation."""
-    return any(title == f"{base} (Branch)" for base in (name, record.get("session_title")) if base)
+def inherited_title(title):
+    """Claude Code 2.1.341 titles a conversation it copies itself: the first prompt cut short,
+    then " (Branch)", numbered " (Branch 2)" and up from the second copy on.  The base is never
+    the seat's name, so the ending alone tells it."""
+    return bool(re.search(r" \(Branch(?: (?:[2-9]|[1-9]\d+))?\)\Z", title or ""))
 
 
 def session_title(record):
