@@ -7,9 +7,13 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from test_lander import LanderFixture, ONCE, gate, land, record, run
+from test_lander import LanderFixture, ONCE, gate, land, record, run, worker
 from test_landing_red_on_the_tip_pauses import NAMING
-from agentkit import history
+from agentkit import history, landing_history
+
+PIECES = (" FROM checks c LEFT JOIN landing_decisions d "
+          "ON c.run_id=d.run_id AND c.tree=d.head_sha AND c.rowid>d.after_check "
+          "AND c.rowid<=d.through_check WHERE c.kind='landing' ")
 
 
 class LandingObservations(LanderFixture, unittest.TestCase):
@@ -58,10 +62,7 @@ class LandingObservations(LanderFixture, unittest.TestCase):
                                      [("hold", None), ("check", "pass"), ("check", "pass")]])
         (head,), = self.rows("SELECT DISTINCT head_sha FROM landing_decisions WHERE decision='check'")
         self.assertEqual(run.git(self.repo, "rev-parse", f"{head}^{{tree}}"), tree)
-        pieces = self.rows(
-            "SELECT d.rowid, c.command, c.exit FROM landing_decisions d JOIN checks c "
-            "ON c.kind='landing' AND c.run_id=d.run_id AND c.tree=d.head_sha "
-            "AND c.rowid>d.after_check AND c.rowid<=d.through_check ORDER BY c.rowid")
+        pieces = self.rows("SELECT d.rowid, c.command, c.exit" + PIECES + "ORDER BY c.rowid")
         for attempt in (2, 3):
             checks = [(command, code) for n, command, code in pieces if n == attempt]
             self.assertCountEqual(checks[:3], [(ONCE, 0), (f"AK_SHARD=1/2 {NAMING}", 0),
@@ -76,13 +77,50 @@ class LandingObservations(LanderFixture, unittest.TestCase):
         last = self.member("last", joined=2, **{"b.txt": "b"})
         self.advance(**{"AGENTS.md": f"---\ntests: {NAMING}\n---\n",
                         "test_api.sh": "test ! -f broken.txt\n"})
-        land.check_line(self.turn)
+        with patch.object(gate, "places", return_value=1):
+            land.check_line(self.turn)
         self.assertIn("fix", self.wait(first))
         self.assertIn("land", self.wait(last))
-        self.assertEqual(self.rows("SELECT run_id, batch_size, outcome FROM landing_decisions "
-                                   "ORDER BY rowid"), [("last", 2, "fail"), ("last", 1, "pass")])
+        self.assertEqual(self.rows("SELECT run_id, decision, batch_size, outcome FROM "
+                                   "landing_decisions ORDER BY rowid"),
+                         [("last", "check", 2, "fail"), ("first", "probe", 1, "fail"),
+                          ("first", "narrow", 1, "fail"), ("last", "narrow", 1, "pass"),
+                          ("last", "check", 1, "pass")])
+        self.assertEqual(self.rows("SELECT c.rowid" + PIECES +
+                                   "GROUP BY c.rowid HAVING COUNT(d.rowid)!=1"), [])
         self.assertEqual(self.rows("SELECT run_id, test FROM test_reds WHERE kind='landing'"),
                          [("first", "test_api.sh")])
+
+    def test_identical_stacks_share_one_answer_under_the_run_that_checked(self):
+        self.member("first")
+        self.member("last", joined=2)
+        self.advance()
+        land.check_line(self.turn)
+        self.assertEqual(self.rows("SELECT run_id, members, batch_size FROM landing_decisions"),
+                         [("first", json.dumps(["first", "last"]), 2)])
+
+    def test_another_stacks_check_does_not_split_a_hold(self):
+        self.member("first")
+        self.advance()
+        held = self.turn.name, "last", "tree", (["first", "last"], 1)
+        landing_history.hold(*held)
+        land.check_line(self.turn)
+        landing_history.hold(*held)
+        self.assertEqual(self.rows("SELECT decision FROM landing_decisions ORDER BY rowid"),
+                         [("hold",), ("check",)])
+
+    def test_neither_an_expired_ceiling_nor_a_kill_is_a_returned_failure(self):
+        first = self.member("first")
+        self.advance()
+        waiting = self.wait(first)
+        for limit in (0, 1):
+            with record.record(first) as state:
+                state.update(ceiling_hours=limit, waiting_on=waiting)
+            with patch.object(worker, "boxed", return_value=(worker.TIMEOUT, "", True)):
+                land.check_line(self.turn)
+            self.assertIn("fix", self.wait(first))
+        self.assertEqual(self.rows("SELECT exit FROM checks"), [(None,)])
+        self.assertEqual(self.rows("SELECT outcome FROM landing_decisions"), [(None,), (None,)])
 
     def test_an_interruption_keeps_the_start_and_no_outcome(self):
         self.member("first")
