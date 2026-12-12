@@ -16,7 +16,9 @@ were read off agy 1.2.13's own databases.
 
 import contextlib
 import fcntl
+from fractions import Fraction
 import json
+from operator import eq, ge, gt, le, lt, ne
 import os
 from pathlib import Path
 import re
@@ -31,7 +33,7 @@ from . import LAUNCHER, issued
 # a planner response's answer -- its thinking (3) and tool calls (7) are fields beside that.
 # A question card `ask_question` put up keeps its answer in its own step (`answers`), and a
 # compaction, one more model call, its usage in its own (`seat_token_usage`).
-USER, MODEL, ERROR, CARD, COMPACTION = 14, 15, 17, 132, 23
+USER, MODEL, ERROR, COMPACTION, TOOL = 14, 15, 17, 23, 132
 FAILED = 3                    # `steps.status` of a refusal step (`refused_at`)
 # how `executor_metadata` says an execution ended: completed, in an error, or cancelled
 EXECUTION_ENDED = (4, 1, 2)
@@ -308,6 +310,19 @@ def said(record, cwd, conversation):
     return said
 
 
+def calls(record, cwd, conversation, after=None):
+    """agy 1.5.27 repeats each planner call in metadata 4 of its own tool step."""
+    made = []
+    for _kind, metadata, _payload in steps(conversation, TOOL) or ():
+        if after is None or (at := timestamp(field(metadata, 1))) is not None and at > after:
+            call = field(metadata, 4)
+            args = decoded(field(call, 3)) or ""
+            with contextlib.suppress(ValueError, RecursionError):
+                args = json.loads(args)
+            made.append((decoded(field(call, 2)), args))
+    return made
+
+
 def user_messages(record, cwd, conversation):
     """Each user input, dated by its step's `metadata`: field 1 a Timestamp.  A step dated
     otherwise is nobody's answer."""
@@ -325,7 +340,7 @@ def answers(record, cwd, conversation):
     147 -> 2 -> 22, each question a 1 there holding its words (1), each choice (2: its id 1, its
     label 2), the id of the one picked (4) and the words written in (5).  A question with
     neither, as Esc leaves one, answers nothing."""
-    for _kind, metadata, payload in steps(conversation, CARD) or ():
+    for _kind, metadata, payload in steps(conversation, TOOL) or ():
         at = timestamp(field(metadata, 8))
         if at is None:
             continue
@@ -339,13 +354,27 @@ def answers(record, cwd, conversation):
                        "choices": [{"label": label, "description": ""} for _, label in choices]}
 
 
+class Timestamp(float):
+    """Order prompts, card answers and calls even when their seconds round to the same float."""
+
+    def __init__(self, seconds):
+        self.exact = seconds
+
+    def __hash__(self):
+        return hash(self.exact)
+
+    def _compare(op):
+        return lambda self, other: op(self.exact, other.exact if isinstance(other, Timestamp) else other)
+
+    __lt__, __le__, __eq__, __ne__, __gt__, __ge__ = map(_compare, (lt, le, eq, ne, gt, ge))
+
+
 def timestamp(stamp):
     """A Timestamp (`nanoseconds`) as seconds, or None."""
     at = nanoseconds(stamp)
     if at is None:
         return None
-    seconds, nanos = divmod(at, 1_000_000_000)
-    return seconds + nanos / 1e9
+    return Timestamp(Fraction(at, 1_000_000_000))
 
 
 def nanoseconds(stamp):
