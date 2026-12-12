@@ -1667,13 +1667,14 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         if code != 0:
             lp.log(f"WARN reviewer {turns.killed_word(code) or f'exited {code}'}; "
                    f"see {out / 'stderr.log'}")
+        review_dir = prompts.written_answer(out, text).parent
+        submitted = hand_in.read(review_dir / hand_in.FILE) or hand_in.Review([])
         if dead:
-            prompts.record_findings(lp, out, text)
+            prompts.record_findings(lp, review_dir, submitted)
             lp.save()
             name = fall_back(why, out, ending=ending)
             continue
-        submitted = prompts.review_records(out, text)
-        if submitted is not None and submitted.done:
+        if submitted.done:
             break
         # A missing verdict is a reviewer that has not answered, never an answer: ask the
         # same session once more, same round, no backoff, through the same call as the
@@ -1681,7 +1682,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         # refill. A second silence means the reviewer is gone: no round is recorded,
         # same as a dead reviewer.
         if asked_body == turns.NO_VERDICT_ASK:
-            prompts.record_findings(lp, out, text)
+            prompts.record_findings(lp, review_dir, submitted)
             lp.save()
             name = fall_back("gave no verdict twice", out)
             continue
@@ -1762,7 +1763,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         verdict = "FAIL"
         overridden = "the checkout changed after verification"
         lp.log(f"WARN {overridden}; overriding to FAIL")
-    prompts.record_findings(lp, out, text, submitted=submitted, verdict=verdict)
+    prompts.record_findings(lp, review_dir, submitted, verdict)
     lp.state["notes"] = submitted.notes
     # kept whatever the verdict, every round's; each defect once, as the last review to hand it
     # in put it: its text and command take the earlier one's place, proven on the head nearest
@@ -1810,7 +1811,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         lp.state["reviewed_sha"] = validation["head_sha"]
     lp.save()
     own = hand_in.Review([row for row in submitted.records if not row.get("replayed")])   # ak's replays are no reviewer's catch
-    history.record_review(lp.state.get("run_id"), str(out),
+    history.record_review(lp.state.get("run_id"), str(review_dir.resolve()),
                           harness=review_harness, model=review_model,
                           blocking=len(own.findings), followup=len(own.preexisting),
                           note=len(own.notes), round=lp.rnd, verdict=verdict,

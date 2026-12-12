@@ -1,11 +1,14 @@
 """A delivery counts what each attempt reported and keeps the evidence for individual turns."""
 
 from contextlib import closing
+import os
 import sqlite3
 import unittest
+from unittest.mock import patch
 
+from fixtures.hand_in import submitting
 from fixtures.sandbox import Sandbox
-from agentkit import history
+from agentkit import config, history, roundloop, turns, update, usage, worker
 
 
 class DeliveryUsage(Sandbox):
@@ -55,6 +58,43 @@ class DeliveryUsage(Sandbox):
              "effort": "low", "usage_matched": True},
             {"run_id": "retry", "review_id": "review-2", "harness": "west", "model": "beta",
              "effort": None, "usage_matched": False}])
+
+    def test_a_retried_review_through_a_symlink_matches_the_turn_that_answered(self):
+        self.stack.enter_context(patch.dict(os.environ, {
+            "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
+        linked = self.root / "linked"
+        linked.symlink_to(config.RUNS, target_is_directory=True)
+        directory = linked / "fix-api"
+        directory.mkdir()
+        history.start_run(directory.name, repo="acme")
+        state = {"run_id": directory.name, "title": "Fix API", "state": "running", "scratch": True,
+                 "executor": "astra", "reviewer": "opus", "base": None, "rounds": 2, "round_summaries": []}
+        loop = roundloop.Loop(self.cfg, directory, state, {}, lambda _: None, self.root, "", [], "")
+        loop.rnd = 1
+        loop.save()
+
+        def turn(_cfg, _name, _body, _workspace, out, _role, _session, **_kw):
+            out.mkdir(parents=True)
+            if out.name == "reviewer":
+                (out / "final.md").write_text("HTTP 503")
+                return 1, "HTTP 503", None, False, False
+            (out / "events.jsonl").write_text('{"type":"result","usage":{"input_tokens":7}}\n')
+            return 0, "VERDICT: PASS", "fixture", False, False
+
+        for module, name, value in ((usage, "account", (None, True)), (turns, "transient_wait", None),
+                                    (turns, "note_turn_meters", None), (turns, "memory_cap_note", None),
+                                    (update, "swap_end", None), (worker, "marked_pids", [])):
+            self.stack.enter_context(patch.object(module, name, return_value=value))
+        with patch.object(worker, "turn", side_effect=submitting(turn)):
+            self.assertEqual(roundloop.review(loop, "Fixture", True, ""), "PASS")
+        history.done("seat:a", 10, 1, [directory.name])
+        receipt, = history.delivery_receipts(10, 10)
+        run = receipt["runs"][directory.name]
+        review, = run["reviews"]
+        report, = run["turn_usage"]
+        self.assertEqual(report["turn"], str((loop.round_dir / "reviewer-retry1").resolve()))
+        self.assertEqual(review["review_id"], report["turn"])
+        self.assertTrue(review["usage_matched"])
 
     def test_old_review_without_a_comparable_turn_keeps_its_identity(self):
         history.start_run("old", repo="acme", reviewer="assigned")
