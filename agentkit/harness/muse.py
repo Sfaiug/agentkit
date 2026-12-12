@@ -425,8 +425,13 @@ def conversation(record, cwd=None):
     """The session the seat's own Muse last completed a turn in (`follow`), else the one its
     launch reported (`owned`), or None where neither names one yet: never one the record kept
     from another harness the seat moved here from."""
-    if record.get("id_source") == SOURCE and record.get("conversation"):
-        return record["conversation"]
+    session = record.get("conversation")
+    if session and record.get("id_source") == SOURCE:
+        # Older OpenCode launches kept Muse's hook source. On return, the move has just
+        # recorded whose session that id was in the last entry of `left`.
+        left = record.get("left")
+        if not left or left[-1].get("conversation") != session or left[-1].get("harness") == "muse":
+            return session
     return owned(record)
 
 
@@ -521,16 +526,16 @@ retire = forget   # the receipt is all a seat's launch keeps
 
 
 def launched(name, cwd, conversation):
-    """A resumed session is in this launch's receipt from the start. A fallback can replace
-    the recorded session and leave its old Muse hook source behind. Drop that source so the
-    receipt names the session until this launch's own hook claims one. On resume the recorded
-    id stays in place for the live pane's final check (`watch.between_turns`)."""
+    """A receipt of this launch's own; a resumed session is in it from the start.  A resume
+    opens on the session the seat is in, whichever names it, so the record is left as it is: a
+    launch that replaces a live harness refuses itself on a record changed meanwhile
+    (`watch.between_turns`).  A new session drops the one the record followed to (`follow`)."""
     token = uuid.uuid4().hex
     path = path_for({"muse_launch": token})
     path.mkdir(mode=0o700)
     if conversation:
         (path / "session").write_text(conversation, encoding="utf-8")
-    config.update_session(name, muse_launch=token, id_source=None,
+    config.update_session(name, muse_launch=token,
                           **({} if conversation else {"conversation": None}))
     return {RECEIPT_ENV: str(path)}
 

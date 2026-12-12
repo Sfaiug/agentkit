@@ -8,6 +8,7 @@ import unittest
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
 from fixtures.akseat import Seat
+from test_key_a_refill_resumes_waiting_seats_in_the_same_tick import reading
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "needs tmux and a boxed watch tick")
@@ -29,7 +30,7 @@ class ASeatMovedBackOntoMuseResumesItsConversation(unittest.TestCase):
                           "left": [{"harness": "muse", "conversation": f"muse-{name}",
                                     "cwd": str(cwd), "account": "second"}]}
                 if models[model] == "opencode":
-                    # OpenCode claimed its session after Muse followed /new on the earlier launch.
+                    # Older OpenCode launches kept the source when they claimed their session.
                     record.update(conversation="ses_acme", id_source="muse-hook")
                 seat = Seat(home, name, model=model, cwd=cwd, record=record,
                             screen=f"{models[model]}-prompt-pane.txt")
@@ -40,11 +41,9 @@ class ASeatMovedBackOntoMuseResumesItsConversation(unittest.TestCase):
             for name in logged:
                 home.write(store / f"muse-{name}/session.jsonl", "")
             (store / "muse-empty-folder").mkdir()
-            meter = {"name": "weekly_all", "window_secs": 604800, "resets_at": now + 3 * 86400,
-                     "used": 20}
             home.write(".agentkit/state/usage.json", {
                 "fetched_at": now, "reset_checked_at": now,
-                "providers": {p: {"provider": p, "resets": 0, "meters": [meter]}
+                "providers": {p: {"provider": p, "resets": 0, **reading(now, 20)}
                               for p in map(akconfig.PROVIDER.get, models.values())}})
 
             tick = home.tick()
