@@ -31,7 +31,7 @@ def until(test, what):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class CodexSettingsFollowed(unittest.TestCase):
+class CodexSeat(unittest.TestCase):
     def setUp(self):
         self.home = home = Home()
         self.addCleanup(home.close)
@@ -48,6 +48,8 @@ class CodexSettingsFollowed(unittest.TestCase):
         self.terminal = Terminal(self.home, "orch", "acme", "--model", "astra", "--workers", "astra")
         until(lambda: list(self.home.path.rglob("fake-tui.json")), "opened the seat")
 
+
+class CodexSettingsFollowed(CodexSeat):
     def subscribed(self):
         """The file the fake publishes each subscription in, once one is to the launch's thread,
         with `c` open."""

@@ -1,67 +1,65 @@
-"""A Codex resume owes its thread the whole rulebook on its next prompt."""
+"""A resumed Codex thread receives the whole rulebook in its first prompt hook reply."""
 
 import json
-import os
 import unittest
-from unittest.mock import patch
 
-from fixtures.sandbox import Sandbox
-from agentkit import config, orch
-from agentkit.harness import codex
-
-SEAT = "acme-fix"
+from fixtures.akseat import Seat
+from fixtures.hookdrive import Hooks, conversation
+from test_key_a_seat_moved_back_onto_codex_resumes_its_conversation import MovedBackOntoCodex
+from test_key_codex_settings_followed import CodexSeat, THREAD, until
 
 
-class ReopenedRulebook(Sandbox):
-    def launch(self, model, conversation):
-        orch.write_rulebook(SEAT)
-        with patch.object(orch, "start"):
-            orch.launch(SEAT, model, self.root, ["true"], conversation)
+class CodexResume(CodexSeat):
+    def test_fresh_resumed_and_new_threads(self):
+        self.open()
+        tui, = self.home.path.rglob("fake-tui.json")
+        read = lambda: json.loads(tui.with_name("fake-prompt.json").read_text())
+        self.assertEqual((read()["session_id"], read()["output"]), (THREAD, ""))
 
-    def start_thread(self, thread):
-        record = config.session_records()[SEAT]
-        sessions = codex.seat_conversations(codex.read(record)["remote"]) / "sessions"
-        sessions.mkdir(parents=True, exist_ok=True)
-        path = sessions / f"rollout-{thread}.jsonl"
-        path.write_text(json.dumps({"type": "session_meta", "payload": {
-            "id": thread, "cwd": str(self.root), "thread_source": "user"}}) + "\n")
-        event = {"hook_event_name": "SessionStart", "source": "startup", "session_id": thread,
-                 "transcript_path": str(path), "cwd": str(self.root)}
-        codex.capture(codex.path_for(record), event)
-        with patch.dict(os.environ, {"AK_RUN_ROLE": "orchestrator"}), \
-                patch.object(orch, "find", return_value={"name": SEAT}), \
-                patch.object(orch, "owns_hook", return_value=True):
-            codex.follow(SEAT, event, 1)
-        self.assertEqual(orch.seat_conversation(config.session_records()[SEAT]), thread)
+        self.assertEqual(self.home.tmux("kill-session", "-t", "=acme").code, 0)
+        tui.unlink()
+        done = self.home.ak("orch", "acme")
+        self.assertEqual(done.code, 0, done.err)
+        until(tui.exists, "the Codex thread reopened")
+        rules = (self.home.path / ".agentkit/state/rulebook-acme.md").read_text()
+        self.assertIn(rules, json.loads(read()["output"])["hookSpecificOutput"]["additionalContext"])
 
-    def assert_told_on_resume(self, thread):
-        self.launch("astra", thread)
-        rules = config.seat_rulebook(SEAT)
-        due = orch.rulebook_due(SEAT)
-        self.assertIsNotNone(due)
-        self.assertEqual(due[1:], (thread, rules))
-        self.assertIn(rules, orch.rulebook_news(SEAT, thread))
-        self.assertIsNone(orch.rulebook_due(SEAT))
+        for line in ("Continue.", "/new", "Start here."):
+            self.assertEqual(self.home.tmux("send-keys", "-t", "=acme:", line, "Enter").code, 0)
+            if line != "/new":
+                until(lambda: read()["prompt"] == line, line)
+                self.assertEqual(read()["output"], "")
+                self.assertEqual(read()["session_id"] == THREAD, line == "Continue.")
+        record = json.loads((self.home.path / ".agentkit/state/session-acme.json").read_text())
+        self.assertEqual(record["conversation"], read()["session_id"])
 
-    def test_codex_resume_and_new(self):
-        config.save_session(self.cfg, SEAT, "astra", ["opus"], {"cwd": str(self.root)})
-        self.launch("astra", None)
-        self.start_thread("first")
-        self.assertIsNone(orch.rulebook_due(SEAT))
-        self.assert_told_on_resume("first")
-        (config.HOME / "rules.md").write_text("Use the new rule.\n")
-        self.assert_told_on_resume("first")
-        self.start_thread("second")  # /new inside that launch
-        self.assertIsNone(orch.rulebook_due(SEAT))
-        self.assert_told_on_resume("first")  # the seat's record names the second thread
+
+class ReturnedSeat(MovedBackOntoCodex):
+    cases = ("resumes",)
+
+    def prompt(self, seat, harness, thread):
+        fired = Hooks(self.home, harness).fire("UserPromptSubmit", {"prompt": "Go.", "session_id": thread},
+                                               seat=seat)
+        self.assertEqual(fired.code, 0, fired.err)
+        return [reply["hookSpecificOutput"]["additionalContext"] for reply in fired.said]
+
+    def test_launch_resuming_a_thread_left_by_the_seat(self):
+        thread = self.left["resumes"]
+        rules = (self.home.path / ".agentkit/state/rulebook-resumes.md").read_text()
+        news, = self.prompt("resumes", "codex", thread)
+        self.assertIn(rules, news)
+        self.assertEqual(self.prompt("resumes", "codex", thread), [])
 
     def test_claude_resume_holds_the_changed_rules(self):
-        config.save_session(self.cfg, SEAT, "opus", ["astra"], {"cwd": str(self.root)})
-        self.launch("opus", "first")
-        (config.HOME / "rules.md").write_text("Use the new rule.\n")
-        self.assertIsNotNone(orch.rulebook_due(SEAT))
-        self.launch("opus", "first")
-        self.assertIsNone(orch.rulebook_due(SEAT))
+        seat = Seat(self.home, "claude-seat", model="acme-one", alive=False)
+        self.home.write(conversation(self.home, seat), '{"type":"user","message":{"content":"Go."}}\n')
+        self.addCleanup((self.home.path / ".agentkit/rules.md").unlink, missing_ok=True)
+        for rule in ("First rule.", "Updated rule."):
+            self.home.write(".agentkit/rules.md", rule)
+            done = self.home.ak("orch", seat.name)
+            self.assertEqual(done.code, 0, done.err)
+            self.assertEqual(self.prompt(seat.name, "claude", seat.record["conversation"]), [])
+            self.assertEqual(self.home.tmux("kill-session", "-t", f"={seat.name}").code, 0)
 
 
 if __name__ == "__main__":
