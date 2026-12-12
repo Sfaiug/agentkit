@@ -620,13 +620,40 @@ def said(record, cwd, conversation):
     return turns(session_log(conversation), asked, shown)
 
 
-def user_messages(record, cwd, conversation):
-    """What `typed` reads, dated when Muse recorded it, in microseconds as `seat_token_usage`
-    reads them; a line dated otherwise is nobody's answer."""
-    from . import entries, user_message
+def _dated(record, cwd, conversation):
+    """Session entries in log order, with Muse's integer microseconds in epoch seconds."""
+    from . import entries
     for entry in entries(read_by(record, cwd, conversation)):
         at = entry.get("recorded_at")
-        kept = type(at) is int and user_message(at / 1_000_000, typed(entry))
+        if type(at) is int:
+            yield at / 1_000_000, entry
+
+
+def calls(record, cwd, conversation, after=None):
+    """Only the committed batch holds the calls' inputs. Later events report their results."""
+    made = []
+    for at, entry in _dated(record, cwd, conversation):
+        if after is not None and at <= after:
+            continue
+        batch = run_event(entry, "assistant_tool_calls_committed").get("tool_calls")
+        if not isinstance(batch, list):
+            continue
+        for call in batch:
+            if not isinstance(call, dict):
+                continue
+            name, args = call.get("name"), call.get("args")
+            if isinstance(name, str) and isinstance(args, str):
+                with contextlib.suppress(ValueError):
+                    args = json.loads(args)
+                made.append((name, args))
+    return made
+
+
+def user_messages(record, cwd, conversation):
+    """What `typed` reads, dated when Muse recorded it."""
+    from . import user_message
+    for at, entry in _dated(record, cwd, conversation):
+        kept = user_message(at, typed(entry))
         if kept:
             yield kept
 
