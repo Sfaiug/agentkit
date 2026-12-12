@@ -275,6 +275,12 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
         # the reviewer it was assigned without counting as a review at an effort never run
         own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": reviewed_effort}}
+        # A name alone cannot identify yesterday's worker model. Keep it distinct from a role
+        # nobody was assigned, which can match a team configured without that role.
+        for role in USAGE_ROLES:
+            did = own_roles[role]
+            if did["name"] is not None and not (did["harness"] or did["model"]):
+                own_roles[role] = None
         own_key = repr(own_roles)
         # a task counts in its team, in its crew of names and efforts alone, and in its own team
         both = [teams.setdefault(repr(roles), _team(roles)),

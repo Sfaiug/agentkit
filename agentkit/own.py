@@ -6,7 +6,8 @@ has a role of the team now's where its model there is one the team now holds for
 the effort held or at none recorded: an effort ak did not record (none, or a blank, as
 config.launched_effort reads one) is no other effort; where the team now holds none for a role,
 as no reviewers, it has that role where no model did it, while on `your runs` (`opened` given)
-a role with no model marked constrains nothing and any team matches it, whichever model did it.
+a role with no model marked matches any recorded model or an unassigned role. A named worker
+whose run recorded neither harness nor model matches no mark or row.
 Only the marked builders and reviewers constrain what is counted, never the orchestrator: a
 builder's row sums the teams one of the marked reviewers reviewed in, whoever orchestrated; a
 reviewer's row sums the teams one of the marked builders built in, whoever orchestrated; an
@@ -188,14 +189,14 @@ def model_of(did, cfg):
 def ours(team, role, now, cfg, opened=None):
     """Whether the ledger's team `team` has `role` of the team or marks `now` (by_role's): the
     model it ran (`model_of`) one `now` holds for that role, at the effort held or at none
-    recorded; where `now` holds none, where no model did it when `opened` is omitted (a team
-    configured without that role) and always when `opened` is given (a role with no model marked
-    on `your runs`)."""
-    # On `your runs` a role with no model marked constrains nothing, so unmarking everything
-    # never empties the page.  The owner, 8 Dec 2026: "when I ahve unselected all, I cant seem
-    # to reselct them, THis seems like a proper bug we need fixed. Once in this state I cant
-    # manualyl ever go back."
+    recorded. An unknown worker model matches no marks. Where `now` holds none, an unassigned
+    role matches, as does any recorded model when `opened` is given (`your runs`)."""
     did = team[role]
+    if did is None:
+        return False
+    # Unmarking a whole role on `your runs` admits every known model. The owner, 8 Dec 2026:
+    # "when I ahve unselected all, I cant seem to reselct them, THis seems like a proper bug
+    # we need fixed. Once in this state I cant manualyl ever go back."
     if not now[role]:
         return opened is not None or did["name"] is None
     ran = model_of(did, cfg)
@@ -266,9 +267,10 @@ def by_role(teams, now, work, cfg, opened=None):
         did = {held: [] for held in [*first[role], *now[role]]}
         total = {}
         for team in teams:     # a role no model did, as a run launched from no seat, no row
-            if team[role]["name"] is None:
+            member = team[role]
+            if member is None or member["name"] is None:
                 continue
-            one = (*model_of(team[role], cfg), recorded(team[role]["effort"]))
+            one = (*model_of(member, cfg), recorded(member["effort"]))
             total[one] = total.get(one, 0) + team["tasks"]
             did.setdefault(one, [])
             if all(ours(team, other, now, cfg, opened) for other in PAIR if other != role):

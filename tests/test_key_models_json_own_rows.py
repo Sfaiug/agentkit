@@ -2,9 +2,8 @@
 reviewers now (`own`).
 The team now: each role's models [defaults] holds, in the order held, each at the effort a run
 launched now records.  A team of the last 30 days (`runs`, tests/
-test_key_models_json_counts_tasks_by_team.py) has a role of the team now's where its model there
-(recorded, else config.toml's entry for its name, else the name) is one held for that role, at
-the effort held or at none recorded, a blank being none.  A role's
+test_key_models_json_counts_tasks_by_team.py) has a role of the team now's where its model is
+one held for that role, at the effort held or at none recorded, a blank being none.  A role's
 rows: every model held (at its effort now, in use) and every model at an effort that did that
 role in the last 30 days, each carrying its `harness`, `model` and `name` (the name standing in
 for a model, none for a model's id) and summing the teams it did that role in whose builder and
