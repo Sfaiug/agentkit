@@ -594,12 +594,6 @@ class Harness:
         facts["none"] = bool(facts.get("none"))
         return facts
 
-    @property
-    def plans(self):
-        """Its `[plans]` table: each plan its `login-end` names, in those words, at its list
-        price in US dollars a month."""
-        return self._section("plans", {})
-
     def plan_name(self, plan):
         """What a screen calls `plan`, one its `login-end` names: its `[plan_names]` word for
         it, else those words."""

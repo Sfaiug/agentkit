@@ -9,9 +9,9 @@ A plan's price is first what config.toml keeps for it in that currency
 the config where that is one number (no boolean) from 0 to 1,000,000, as written, the owner's own
 word in what they pay in; else the harness's list price for that plan before tax in that
 currency with `[money] vat` percent added, null where it lists none, as no price is converted
-from another currency.  A `price` by login is not read: usage is kept by plan.  Claude's Pro is
-$20 or 18 euros, Max 5x $100 or 90 euros, Max 20x $200 or 180 euros; ChatGPT's Pro is $200 and no
-euro price, the $500 plan a login names `promax` $500 or 429 euros; Google's AI Pro is $19.99.
+from another currency.  Claude's Pro is $20 or 18 euros, Max 5x $100 or 90 euros, Max 20x $200
+or 180 euros.  ChatGPT's Pro is $200 with no euro price, `promax` $500 or 429 euros.  Google's
+AI Pro is $19.99.
 
 Black-box: the program `AK_BIN` names, the `claude`, `codex` and `antigravity` harnesses being
 tests/fixtures/meters.py's script beside their shipped manifests, each login's readings written
@@ -84,11 +84,10 @@ class ModelsJsonMoney(WeekMeters):
         self.assertEqual(self.money("EUR"), {"currency": "EUR", "month": {
             "anthropic": {"max 20x": 180, "team": None}, "openai": {"pro": None}}})
 
-    def test_a_price_of_one_number_wins_in_either_currency_and_one_by_login_changes_nothing(self):
+    def test_a_price_of_one_number_wins_in_either_currency(self):
         for currency, pro in (("USD", 200), ("EUR", None)):
             with self.subTest(currency):
-                self.assertEqual(self.money(currency, anthropic={"price": 175.5},
-                                            openai={"price": {"default": 100, "second": 100}}),
+                self.assertEqual(self.money(currency, anthropic={"price": 175.5}),
                                  {"currency": currency, "month": {
                                      "anthropic": {"max 20x": 175.5, "team": 175.5},
                                      "openai": {"pro": pro}}})
@@ -208,14 +207,13 @@ class ModelsJsonMoney(WeekMeters):
         config_path = self.home.path / ".agentkit/config.toml"
         manifest_path = self.meter.dir / "echo.toml"
         base_config, base_manifest = config_path.read_text(), manifest_path.read_text()
-        for source in ("provider", "by_login", "manifest"):
+        for source in ("provider", "manifest"):
             for amount in ("0x1" + "0" * 256, "1e308"):
                 with self.subTest(source=source, amount=amount):
                     manifest_path.write_text(
                         base_manifest + (f"\n[plans]\nMax = {amount}\n" if source == "manifest" else ""))
-                    price = amount if source == "provider" else f"{{ default = {amount} }}"
                     config_path.write_text(base_config if source == "manifest" else base_config.replace(
-                        '[providers."acme"]', f'[providers."acme"]\nprice = {price}'))
+                        '[providers."acme"]', f'[providers."acme"]\nprice = {amount}'))
                     usage_done = self.home.ak("usage", "--json", env=ENV)
                     self.assertEqual(usage_done.code, 0, usage_done.out + usage_done.err)
                     json.loads(usage_done.out, parse_constant=invalid_constant)

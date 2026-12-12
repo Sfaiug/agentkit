@@ -2380,27 +2380,6 @@ def plan(provider, account=None):
             or _text(_cached_provider(provider, account).get("plan")))
 
 
-def price(cfg, provider, account=None):
-    """What `provider`'s login `account` (None, its usual one) costs a month, on its `plan`
-    (`_monthly`)."""
-    return _monthly(cfg, provider, account, lambda: plan(provider, account))
-
-
-def _monthly(cfg, provider, account, plan):
-    """What `provider`'s login `account` (None, its usual one) costs a month: the `price` on the
-    provider's table, in whatever its owner pays in, or, where that is a table by login, the
-    one it gives `account`; else the list price of the plan `plan()` gives on the `[plans]` of
-    the harness that asks it; or None.  The plan is asked only where the table names no price:
-    a login's files decide nothing there, so none that cannot be read stops it."""
-    own = ((cfg.get("providers") or {}).get(provider) or {}).get("price")
-    if isinstance(own, dict):
-        own = own.get(account or config.DEFAULT_ACCOUNT)
-    own = _number(own)
-    if own is not None:
-        return own
-    return _number(harness_plugin(logins.harness(cfg, provider)).plans.get(plan()))
-
-
 def marked_providers(cfg):
     """The providers that have a model marked for a role:
     as `[defaults]`'s orchestrator, a worker or a reviewer, or as a seat record's own.
@@ -2767,10 +2746,11 @@ def main(argv):
     if as_json:
         now = _now()
         used = marked_providers(cfg)
+        code = money.currency(cfg)
         for _, name, prov, account in _accounts(cfg, providers):
             prov["plan"] = plan(name, account)
             # the plan it shows priced, not the plan read again: a probe meanwhile may change it
-            prov["price"] = _monthly(cfg, name, account, lambda: prov["plan"])
+            prov["price"] = money.price(cfg, name, prov["plan"], code)
             prov["marked"] = name in used
             prov["no_use_read"] = no_use_read(cfg, name, account, prov, prov["price"],
                                               prov["marked"], now)
