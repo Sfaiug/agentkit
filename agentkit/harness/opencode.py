@@ -299,10 +299,10 @@ def database(env=None):
 
 
 # OpenCode 2.4 keeps an assistant row's parts as rows of `session_part`, its `content` left `[]`:
-# a row each, its JSON and its message's seq as bytes: sqlite3 fails a read on a text no UTF-8 decodes.
+# read a row each by its message's rowid, an integer no two share, as bytes no bad UTF-8 can fail.
 _PARTS = "LEFT JOIN session_part p ON p.message_id = m.id"
-_SESSION_QUERY = ("CAST(m.seq AS BLOB), m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
-                  "m.type IN ('user', 'assistant')", "m.seq, p.ordinal", _PARTS)
+_SESSION_QUERY = ("m.rowid, m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
+                  "m.type IN ('user', 'assistant')", "m.seq, m.rowid, p.ordinal", _PARTS)
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
 def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
