@@ -4919,14 +4919,13 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
             seats = notify.conversations_of(name)
             start = next((at + 1 for at, one in enumerate(seats)
                           if (one[0].name, one[3]) == resumes), 0)
-            # In the conversation it leaves, the last, an answer on a card is no turn of `said`:
-            # its words are read apart, not again, as a second read could fail and lose them all.
-            spoke = done_check.owner_words(name, seats[start:][-1:])
-            words = sorted(done_check.owner_words(name, seats[start:-1]) + spoke,
-                           key=lambda word: word[0])
-        owner = "".join(dated(shown, at) for at, _, shown in words)
+            words = done_check.owner_words(name, seats[start:])
+        owner = "".join(dated(shown, at) for at, _, shown, _ in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
-        words, owner, spoke = [], "", []
+        words, owner = [], ""
+    # Whether they said any in the conversation it leaves, where an answer on a card is no turn
+    # of `said`: told among the words read, as a read of its own could fail or find other ones.
+    spoke = plugin and any((one[0].name, one[3]) == (plugin.name, owned) for *_, one in words)
     # The owner, 8 Dec 2026, wanting the new model given "all the relevant data required",
     # approved handing over, "for a cut turn, its commands and edits since the owner's last
     # message": what is done already, which `said` leaves out, for the turn to go on from
