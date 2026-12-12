@@ -21,6 +21,8 @@ class DoneCheckMeasurements(unittest.TestCase):
         fixture.OwnerWords.setUp(self)
         self.db = sqlite3.connect(history.path())
         self.addCleanup(self.db.close)
+        self.setting = config.HOME / config.CONFIG_NAME
+        self.setting.write_text('[done_check]\nmodel = "astra"\n')
 
     def check(self, *, gap=False, meanwhile=None):
         """Return the models that took a turn, advancing only the check's monotonic clock."""
@@ -50,8 +52,6 @@ class DoneCheckMeasurements(unittest.TestCase):
             db.execute("CREATE TABLE done_checks (session TEXT, model TEXT, effort TEXT, at REAL, gaps INTEGER)")
             db.execute("INSERT INTO done_checks VALUES ('acme', 'lead', 'low', 1, 3)")
 
-        setting = config.HOME / config.CONFIG_NAME
-        setting.write_text('[done_check]\nmodel = "astra"\n')
         self.append(fixture.prompt(20, ASK))
         planned = plan.path("lagoon")
         planned.write_text(STEP)
@@ -61,7 +61,7 @@ class DoneCheckMeasurements(unittest.TestCase):
         self.assertEqual(checked.read_text().strip(), first)
 
         def change():
-            setting.write_text('[done_check]\nmodel = "opus"\n')
+            self.setting.write_text('[done_check]\nmodel = "opus"\n')
             planned.write_text(STEP + " by email")
 
         self.assertEqual(self.check(gap=True, meanwhile=change), ["astra"])
@@ -88,6 +88,18 @@ class DoneCheckMeasurements(unittest.TestCase):
         saved = "\n".join(self.db.iterdump())
         self.assertNotIn(ASK, saved)
         self.assertNotIn(STEP, saved)
+
+    def test_a_missing_plan_has_no_fingerprint_but_an_empty_one_does(self):
+        self.append(fixture.prompt(20, ASK))
+        planned = plan.path("lagoon")
+        self.check()
+        self.check(gap=True, meanwhile=planned.touch)
+        self.check()
+        self.check(gap=True, meanwhile=planned.unlink)
+        empty = done_check.fingerprint([(20.0, ASK, ASK)], [])
+        rows = self.db.execute("SELECT checker, gaps, fingerprint FROM done_checks ORDER BY rowid").fetchall()
+        self.assertEqual(rows, [("astra", 0, None), ("astra", 1, None),
+                                ("astra", 0, empty), ("astra", 1, empty)])
 
     def test_no_owner_words_means_no_checker_or_fingerprint(self):
         self.assertEqual(self.check(), [])

@@ -277,7 +277,9 @@ def gaps(cfg, name):
         said = [words for _, words, _ in owner]
         if not said:
             return [], None, None       # asked nothing, so no checking turn
-        planned = plan.lines(name)
+        # A missing plan counts as empty for the turn and its invalidation, unknown for history.
+        saved = plan.saved_lines(name)
+        planned = saved or []
         model = checker(cfg, name)
         print(f"ak orch check: {model} reads what {name} was asked and did", file=sys.stderr)
         config.ensure_dirs()
@@ -332,7 +334,7 @@ def gaps(cfg, name):
         digest = fingerprint(owner, planned)
         if not found:
             clean = digest
-        return found, identity, digest
+        return found, identity, digest if saved is not None else None
     finally:
         keep(name, clean)
 
