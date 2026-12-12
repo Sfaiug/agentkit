@@ -176,13 +176,14 @@ def answered(path, read):
 
 def owner_words(name, seats):
     """The owner's words to seat `name` in its conversations `seats`, oldest first, as (when, the
-    words, the file showing them): each message they wrote it and each answer they gave on its
-    question cards.  A message that replies to a card (`replies`) counts only as those answers:
-    its text repeats the seat's question as if the owner had said it."""
-    return sorted([*((message["at"], message["text"], message["text"])
+    words, the file showing them, the one of `seats` they were said in): each message they wrote
+    it and each answer they gave on its question cards.  A message that replies to a card
+    (`replies`) counts only as those answers: its text repeats the seat's question as if the
+    owner had said it."""
+    return sorted([*((message["at"], message["text"], message["text"], seat)
                      for seat in seats for message in notify.owner_messages(name, seat)
                      if "replies" not in message),
-                   *((answer["at"], answer["answer"], card(answer))
+                   *((answer["at"], answer["answer"], card(answer), seat)
                      for seat in seats for answer in seat[0].answers(*seat[1:]))],
                   key=lambda said: said[0])
 
@@ -193,7 +194,7 @@ def fingerprint(owner, text):
     proof stamp a renewed one changes."""
     lines = [plan.undone(line.strip(), found) if (found := plan.LINE.match(line.strip()))
              else line.strip() for line in text if plan.BOX.match(line)]
-    read = [[[at, words] for at, words, _ in owner], lines]
+    read = [[[at, words] for at, words, *_ in owner], lines]
     return hashlib.sha256(json.dumps(read).encode()).hexdigest()
 
 
@@ -287,7 +288,7 @@ def gaps(cfg, name):
         with tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp:
             workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
             files, said = {}, {}
-            for n, (_, words, text) in enumerate(owner, 1):
+            for n, (_, words, text, *_) in enumerate(owner, 1):
                 path = f"owner/{n}.md"
                 files[path] = text
                 said[path] = words
