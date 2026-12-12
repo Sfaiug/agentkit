@@ -1,7 +1,7 @@
 """`c` shows `review_rounds`, `executor_lines`, `orchestrator_lines` and `extra_rounds` on one
 `Limits` row, at a glance, and Enter there opens `config · limits`: a row each under a plain
 name, its value and `default N` where that is not ak's default, and under the rows the pointed
-one's meaning, at 0 what off does, then its table and nothing more
+one's meaning, at 0 what off does, then its table and whose tasks it counts
 (tests/test_key_limits_evidence_is_its_table.py).  ← and →
 move the pointed one a step (tests/test_key_limits_arrow_steps.py), saved to config.toml at
 once, every other key kept; both line limits end with `no limit`, and a save that fails changes
@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_limits_evidence_is_its_table import LIMITS, MODELS, ROWS, stands
+from test_key_limits_evidence_is_its_table import LIMITS, MODELS, ROWS, TASK_NOTE, stands
 
 NAMES = ROWS[:4]
 EXTRA, EXTRA_HEADING = LIMITS["extra_rounds"][2:4]
@@ -102,7 +102,7 @@ class LimitsPage(unittest.TestCase):
         self.point(term, NAMES[3])
         # the rescoping row under it (tests/test_key_limits_sets_rescope_findings.py)
         want = (f"› {NAMES[3]} ◂ 1 ▸ default 2 Findings that end a run for rescoping 6 "
-                f"{EXTRA} {EXTRA_HEADING} · none yet ↑↓ limit")
+                f"{EXTRA} {EXTRA_HEADING} · none yet {TASK_NOTE} ↑↓ limit")
         term.wait(lambda screen: want in flat(screen))
 
     def test_c_shows_one_limits_row_with_the_four_values(self):

@@ -4684,9 +4684,9 @@ def page_places(places, top, room, over=0):
             for line, (row, cells) in places.items() if top <= line < top + room}
 
 
-def note_lines(note):
-    """A matrix screen's `note`, dim lines of its own under a blank one; none for no note."""
-    return ["", *(terminal.styled("  " + part, "dim") for line in note.splitlines()
+def note_lines(note, colour="dim"):
+    """A matrix screen's `note`, lines of its own under a blank one; none for no note."""
+    return ["", *(terminal.styled("  " + part, colour) for line in note.splitlines()
                   for part in terminal.wrap(line, terminal.layout_width() - 2))] if note else []
 
 
@@ -7145,14 +7145,20 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
     # back=False: a read left running would go on reading cfg while c changes it
     runs, _, paid, teams, _ = waited(lambda: matrix.counted(fresh, with_own=True),
                                      "config · limits", doing=RUNS_DID, back=False)
-    tasks = ledger.summed(own.teamed(teams, team[1], fresh, team[0]) if team else [])
+    if team:
+        now, marked = team
+        tasks = ledger.summed(own.teamed(teams, marked, fresh, now))
+        whose = own.task_note(fresh, marked)
+    else:
+        tasks = ledger.summed([])
+        whose = "tasks: cannot read the seat's marks"
 
-    def under(key, held, table):
+    def under(key, held, table, note):
         _, _, meaning, off = config.POLICY[key]
         said = [f"{meaning[0].upper()}{meaning[1:]}.", *[off] * (held == 0)]
         return ["", *("  " + part for text in said
                       for part in terminal.wrap(text, terminal.layout_width() - 2)),
-                *table]
+                *table, *([] if key == "orchestrator_lines" else note)]
 
     def take(key, value):
         try:
@@ -7168,6 +7174,7 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
         cfg = _reread(cfg)
         numbers = config.host_policy(cfg)
         width = terminal.layout_width()
+        note = note_lines(whose, "muted")
         tables = {"review_rounds": size_table.rounds(
                       tasks["rounds"], numbers["review_rounds"], width, paid),
                   "executor_lines": size_table.lines(
@@ -7183,7 +7190,7 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
                   *([] if numbers[key] == default else [(f"default {default}", "dim")])],
                  ("step", lambda step, key=key: limit_step(key, numbers[key], step),
                   lambda value, key=key: take(key, value)),
-                 "", under(key, numbers[key], tables[key]))
+                 "", under(key, numbers[key], tables[key], note))
                 for key, (default, *_) in config.POLICY.items()], ""
     config_page("limits", page, move=("limit", "value"))
 

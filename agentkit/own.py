@@ -214,6 +214,19 @@ def teamed(teams, now, cfg, opened=None):
             and all(ours(team, role, now, cfg, opened) for role in PAIR)]
 
 
+def model_row(one):
+    """A team mark as the model fields of a `by_role` row."""
+    return {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3]}
+
+
+def task_note(cfg, marked):
+    """Whose tasks `teamed` counts under the marks on `config · limits`."""
+    def models(role):
+        return " or ".join(named(cfg, model_row(one)) for one in marked[role]) or "any model"
+
+    return f"tasks: built by {models('executor')}, reviewed by {models('reviewer')}, whoever planned"
+
+
 def by_role(teams, now, work, cfg, opened=None):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's own teams `teams`, the
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
@@ -285,8 +298,7 @@ def by_role(teams, now, work, cfg, opened=None):
         # its name and its tasks: its mark is what the other tables count by, and a row not
         # drawn cannot be marked.  Asked on 12 Dec 2026 whether it stays or goes, the owner:
         # "Keep name and count".
-        rows = {one: {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3],
-                      "in_use": one in in_use, **summed(found),
+        rows = {one: {**model_row(one), "in_use": one in in_use, **summed(found),
                       **(own_work(*by_seat.get(one, ((), ())), *by_outcomes.get(one, ()))
                          if role == "orchestrator" else {})}
                 for one, found in did.items() if opened is None or one in lead

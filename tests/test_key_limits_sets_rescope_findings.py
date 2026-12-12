@@ -73,7 +73,7 @@ class RescopeFindings(unittest.TestCase):
         self.assertEqual(names, [EXTRA, NAME])
         # under it, its table of no task yet (tests/test_key_limits_first_issues_table.py)
         self.assertIn(f"› {NAME} ◂ 6 ▸ {MEANING} What your tasks took, by the issues their first "
-                      "review found · none yet ↑↓ limit", flat("\n".join(shown)))
+                      "review found · none yet tasks:", flat("\n".join(shown)))
         self.assertNotIn("rescope_findings", akconfig.read(self.home))
 
     def test_right_saves_7(self):
