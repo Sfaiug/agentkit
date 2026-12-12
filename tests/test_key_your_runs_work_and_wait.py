@@ -42,7 +42,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
 
-    def open_your_runs(self, size=(100, 30)):
+    def open_your_runs(self, size=(101, 30)):
         term = Terminal(self.home, size=size, env=ENV)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
@@ -69,7 +69,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         # Each role's live rows carry work and wait per task live; echo (0 live) says neither
         self.assertEqual(
             [line for line in body if line.startswith(("●", "○", "■", "□"))],
-            [f"● {NOVA} high     20    50% 30–70           -           -         -  3.2 h  3.0 h      -",
+            [f"● {NOVA} high     20    50% 30–70           -           -            -  3.2 h  3.0 h      -",
              f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  3.2 h  3.0 h      -",
              f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  1.1 h  3.7 h      -",
              f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3            0%  3.2 h  3.0 h      -",
@@ -85,7 +85,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
             marked[0],
             "Marked together: 30 of 40 tasks went live, 1.8 h of work and 3.5 h of wait per task live")
         self.assertIn(
-            f"● {NOVA} high     40    75% 60–86           -           -         -  1.8 h  3.5 h      -",
+            f"● {NOVA} high     40    75% 60–86           -           -            -  1.8 h  3.5 h      -",
             marked)
         self.assertIn(
             f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4            0%  1.8 h  3.5 h      -",

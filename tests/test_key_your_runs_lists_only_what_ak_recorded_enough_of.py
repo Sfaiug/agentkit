@@ -38,9 +38,9 @@ def page(team, tasks, builders, note=NOTE_100):
     crux marked, `builders` the builders' rows, then `note`."""
     said, nova, hours, crux = BOLTS[tasks]
     return [f"{team}: {said}", "",
-            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  missed asks   work   wait"
             "  usage",
-            f"● {NOVA} high     {nova}           -           -         -  {hours}      -", "",
+            f"● {NOVA} high     {nova}           -           -            -  {hours}      -", "",
             f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
             *builders, "",
             f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",

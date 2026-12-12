@@ -11,8 +11,8 @@ own checks and waiting in wait), and usage (per task
 live, what its model took of its plans in that role over all its tasks, in money and as a share
 of a week — the share alone where a plan it took points of has no price, a dash where it holds
 no points): an orchestrator's share of what its tasks were for that went live (`in the end`, a
-dash below 20 of them), median turn time (`answers in`) and missing asks per done check (`left
-out`, each a dash below 20 turns or checks), a builder's share that passed its first review
+dash below 20 of them), median turn time (`answers in`) and `missed asks` per done check
+(each a dash below 20 turns or checks), a builder's share that passed its first review
 and reviews per task, a reviewer's issues per task and the share of them it took back (false
 alarms, a dash where it counts none).
 A row of fewer than 20 tasks shows its tasks alone, one with none live neither work, wait nor usage.
@@ -59,7 +59,7 @@ TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None
          ("gale", 19, 10, {"executor": "gale", "executor_effort": "high"}),
          ("echo", 30, 0, {"reviewer": "echo"})]
 NOVA = "Acme Nova 7 Plus"
-HEADS = {"ORCHESTRATOR": "tasks  went live  in the end  answers in  left out  work  wait  usage",
+HEADS = {"ORCHESTRATOR": "tasks  went live  in the end  answers in  missed asks  work  wait  usage",
          "BUILDER": "tasks  went live  passed 1st review  reviews  work  wait  usage",
          "REVIEWER": "tasks  went live  issues  false alarms  work  wait  usage"}
 # The team now: the first two teams, 23 of 44 live, 66 h of work and 55 h of wait
@@ -71,7 +71,7 @@ TASKS = ("tasks: builders with the reviewers you use now, reviewers with the bui
 WENT_LIVE = "went live: then its true rate, 95% sure"
 IN_THE_END = "in the end: what its tasks were for that went live, by any task written for it"
 NOTE = [TASKS, f"{WENT_LIVE} · {IN_THE_END}", "answers in: half its turns take no longer · "
-        "left out: what you asked for that a finished job lacked, per check",
+        "missed asks: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task · work: building and reviewing, "
         "wait: the task's own checks and waiting",
         "work, wait and usage: per task that went live, "
@@ -79,7 +79,7 @@ NOTE = [TASKS, f"{WENT_LIVE} · {IN_THE_END}", "answers in: half its turns take 
 NOTE_100 = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
             "orchestrators with", f"both, at no other effort · {WENT_LIVE}",
             IN_THE_END, "answers in: half its turns take no longer",
-            "left out: what you asked for that a finished job lacked, per check · "
+            "missed asks: what you asked for that a finished job lacked, per check · "
             "reviews and issues: per task",
             "work: building and reviewing, wait: the task's own checks and waiting",
             "work, wait and usage: per task that went live, "
@@ -91,7 +91,7 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "in the end: what its tasks were for that",
                "went live, by any task written for it",
                "answers in: half its turns take no", "longer",
-               "left out: what you asked for that a", "finished job lacked, per check",
+               "missed asks: what you asked for that a", "finished job lacked, per check",
                "reviews and issues: per task",
                "work: building and reviewing, wait: the",
                "task's own checks and waiting",
@@ -101,9 +101,9 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
 # `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120
 OWN = [" ".join(TEAM), "",
-       f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait  usage",
-       f"● {NOVA} high     24  75% 55–88           -           -         -  2.0 h  1.7 h      -",
-       f"○ {NOVA}          20  25% 11–47           -           -         -  6.0 h  5.0 h      -",
+       f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  missed asks   work   wait  usage",
+       f"● {NOVA} high     24  75% 55–88           -           -            -  2.0 h  1.7 h      -",
+       f"○ {NOVA}          20  25% 11–47           -           -            -  6.0 h  5.0 h      -",
        "",
        f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
        f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  2.9 h  2.4 h      -",
@@ -114,9 +114,9 @@ OWN = [" ".join(TEAM), "",
        f"□ echo medium{' ' * 15}30    0% 0–11     4.0            0%",
        "", *NOTE]
 OWN_WIDE = [" ".join(TEAM), "",
-            f"ORCHESTRATOR{' ' * 13}tasks  went live{' ' * 15}in the end  answers in  left out   work   wait  usage",
-            f"● {NOVA} high     24  75% 55–88  ──────━━•━─           -           -         -  2.0 h  1.7 h      -",
-            f"○ {NOVA}          20  25% 11–47  ─━•━━━─────           -           -         -  6.0 h  5.0 h      -",
+            f"ORCHESTRATOR{' ' * 13}tasks  went live{' ' * 15}in the end  answers in  missed asks   work   wait  usage",
+            f"● {NOVA} high     24  75% 55–88  ──────━━•━─           -           -            -  2.0 h  1.7 h      -",
+            f"○ {NOVA}          20  25% 11–47  ─━•━━━─────           -           -            -  6.0 h  5.0 h      -",
             "",
             f"BUILDER{' ' * 18}tasks  went live{' ' * 15}passed 1st review  reviews   work   wait  usage",
             f"■ Bolt 3 max{' ' * 16}44  52% 38–66  ────━•━━───                36%      2.1  2.9 h  2.4 h      -",
@@ -129,10 +129,10 @@ OWN_WIDE = [" ".join(TEAM), "",
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  went live 75% 55–88", "  in the end -  answers in -  left out -",
-          "  work 2.0 h  wait 1.7 h  usage -", f"○ {NOVA}",
-          "  tasks 20  went live 25% 11–47", "  in the end -  answers in -  left out -",
-          "  work 6.0 h  wait 5.0 h  usage -",
+          "  tasks 24  went live 75% 55–88", "  in the end -  answers in -",
+          "  missed asks -  work 2.0 h  wait 1.7 h", "  usage -", f"○ {NOVA}",
+          "  tasks 20  went live 25% 11–47", "  in the end -  answers in -",
+          "  missed asks -  work 6.0 h  wait 5.0 h", "  usage -",
           "", "BUILDER", "■ Bolt 3 max",
           "  tasks 44  went live 52% 38–66", "  passed 1st review 36%  reviews 2.1",
           "  work 2.9 h  wait 2.4 h  usage -",

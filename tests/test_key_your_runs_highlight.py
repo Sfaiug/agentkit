@@ -19,6 +19,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
 from test_key_models_own_tables import home_of
 from test_key_your_runs_screen import AT_100, AT_40, ORCH_KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import BOLT_40, NOVA_40
 
 SELECTION = tuple(bytes.fromhex(BLACK[2]))      # the highlight at rest, (r, g, b)
 COLOURED = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
@@ -100,9 +101,9 @@ class YourRunsHighlight(unittest.TestCase):
             self.page(rows[:1], body)
 
     def test_on_40_cells_every_line_of_the_highlighted_row_is_lit(self):
-        self.open((40, 57))
-        self.page(AT_40[5:9], AT_40)
-        self.page(AT_40[15:19], AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
+        self.open((40, 58))
+        self.page(NOVA_40, AT_40)
+        self.page(BOLT_40, AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
 
 
 if __name__ == "__main__":

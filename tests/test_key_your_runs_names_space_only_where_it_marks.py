@@ -24,7 +24,8 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
 from test_key_one_highlight import click, point
 from test_key_your_runs_highlight import COLOURED, read
-from test_key_your_runs_screen import AT_100, AT_40, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import CRUX_40, ECHO_40
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 
@@ -131,15 +132,15 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
         # 40 by 7 holds 1 body line: on echo and Crux, whose last folded line alone shows, the mark
         # is off the page so the key line names no `␣` and Space changes nothing.
         term.resize(40, 7)
-        echo_last = settled(term, AT_40[31:32], AT_40[31:32], ORCH_KEYS)
+        echo_last = settled(term, ECHO_40[-1:], ECHO_40[-1:], ORCH_KEYS)
         self.assertNotIn("␣", last_line(echo_last))
         term.keys("Space")
-        self.point_esc(term, echo_last, AT_40[31:32])
+        self.point_esc(term, echo_last, ECHO_40[-1:])
         # Up moves to Crux (last folded line alone shown).
-        crux_last = settled(term, AT_40[28:29], AT_40[28:29], ORCH_KEYS, "Up")
+        crux_last = settled(term, CRUX_40[-1:], CRUX_40[-1:], ORCH_KEYS, "Up")
         self.assertNotIn("␣", last_line(crux_last))
         term.keys("Space")
-        self.point_esc(term, crux_last, AT_40[28:29])
+        self.point_esc(term, crux_last, CRUX_40[-1:])
         # Resizing back brings Crux's mark and `␣ mark` back; Space wakes Crux, then unmarks it.
         term.resize(100, 30)
         crux_back = settled(term, AT_100[11:12], AT_100, KEYS, "Space")
