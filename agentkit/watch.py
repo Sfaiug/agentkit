@@ -4826,7 +4826,7 @@ def follow_title(session, log=lambda _: None):
         inherited = getattr(plugin.module, "inherited_title", None)
         if inherited:
             title = plugin.session_title(record)
-            if inherited(title, name, record):
+            if inherited(title):
                 return False
         record = title_record(name, record)
         if not inherited:
