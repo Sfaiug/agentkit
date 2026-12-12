@@ -1,13 +1,12 @@
 """Each role's models by the tasks they did with the builders and reviewers now, off the ledger's
 own teams by the model each role ran (`model_of`) and its effort: `ak models --json`'s `own`, and
 the lines `ak models` draws of it (`lines`).
-It hides which teams a row sums, and when a row says nothing yet.  A ledger team
-has a role of the team now's where its model there is one the team now holds for that role, at
-the effort held or at none recorded: an effort ak did not record (none, or a blank, as
-config.launched_effort reads one) is no other effort; where the team now holds none for a role,
-as no reviewers, it has that role where no model did it, while on `your runs` (`opened` given)
-a role with no model marked matches any recorded model or an unassigned role. A named worker
-whose run recorded neither harness nor model matches no mark or row.
+It hides which teams a row sums, and when a row says nothing yet.  A builder matches a mark
+for its model at the same effort.  An unrecorded effort (none or blank) matches only a mark
+with no effort for a builder, but any effort for a reviewer.  Where the team now holds no
+model for a role, only an unassigned role matches.  On `your runs` (`opened` given) a role
+with no model marked matches any recorded model or an unassigned role. A named worker whose
+run recorded neither harness nor model matches no mark or row.
 Only the marked builders and reviewers constrain what is counted, never the orchestrator: a
 builder's row sums the teams one of the marked reviewers reviewed in, whoever orchestrated; a
 reviewer's row sums the teams one of the marked builders built in, whoever orchestrated; an
@@ -195,10 +194,11 @@ def model_of(did, cfg):
 
 
 def ours(team, role, now, cfg, opened=None):
-    """Whether the ledger's team `team` has `role` of the team or marks `now` (by_role's): the
-    model it ran (`model_of`) one `now` holds for that role, at the effort held or at none
-    recorded. An unknown worker model matches no marks. Where `now` holds none, an unassigned
-    role matches, as does any recorded model when `opened` is given (`your runs`)."""
+    """Whether `team` matches `now`'s marks for `role` by model and effort. A builder with no
+    recorded effort matches only a mark with no effort. A reviewer with no recorded effort
+    matches any effort for that model so a task whose first run never reached review stays
+    in its builder's row. An unknown worker model matches no marks. Where `now` holds none,
+    an unassigned role matches, as does any recorded model on `your runs` (`opened` given)."""
     did = team[role]
     if did is None:
         return False
@@ -207,9 +207,10 @@ def ours(team, role, now, cfg, opened=None):
     # we need fixed. Once in this state I cant manualyl ever go back."
     if not now[role]:
         return opened is not None or did["name"] is None
-    ran = model_of(did, cfg)
-    return any(ran == (harness, model, name) and recorded(did["effort"]) in (None, effort)
-               for harness, model, name, effort in now[role])
+    ran, effort = model_of(did, cfg), recorded(did["effort"])
+    if role == "reviewer" and effort is None:
+        return any(mark[:3] == ran for mark in now[role])
+    return (*ran, effort) in now[role]
 
 
 def teamed(teams, now, cfg, opened=None, roles=PAIR):
