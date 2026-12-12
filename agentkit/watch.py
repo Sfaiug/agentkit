@@ -717,6 +717,10 @@ def marked_line(name):
     no prompt gone in since, else None. It can ask a reopened conversation just to read its
     handover between turns. A line its harness took as its first prompt (`launched`) went in,
     stamped or not."""
+    # A harness that dies between its launch and reading that first prompt is not given the
+    # line again: its rulebook still names the handover.  The owner, 12 Dec 2026, asked whether
+    # to close that gap of seconds, which needs a mark a harness without prompt hooks never
+    # clears: "Accept it".
     mark = seat_read(name).get("midturn")
     if (isinstance(mark, dict) and not mark.get("launched")
             and not prompted_since(name, _stamp(mark.get("at")) or 0)):
@@ -6253,6 +6257,10 @@ class LoginMove:
             choices = [i for i, row in enumerate(rows)
                        if row.removeprefix(self.cursor).strip() == want]
             if len(selected) != 1 or len(choices) != 1:
+                # A card without its copy row (an organization's policy can forbid the copy)
+                # is left as drawn: the seat waits at it on this login and reads needs you.
+                # The owner, 12 Dec 2026, asked whether ak should move such a seat back to
+                # its first login by itself: "Good enough"; no login of theirs draws that card.
                 return False
             if card[0] == self.last or pane_unread(self.session):
                 return True
