@@ -1,5 +1,6 @@
 """One checked worker channel for every harness: append evidence and close turns."""
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 import fcntl
 import json
@@ -505,36 +506,46 @@ def check_fixer_proofs(turn, records):
 
 
 def oversize(wt, base, tree, limit):
-    """The refusal of a first build adding more than `limit` lines, counted as the gate after
+    """The refusal and lines over `limit` for a first build, counted as the gate after
     the turn counts the commit the loop makes of this workspace's `tree`
     (`roundloop.first_review_ceiling`), so the builder learns it with its work in front of it."""
     from . import gitcall, transitions
     if limit == "no limit":
-        return None
+        return None, None
     head = gitcall.git(wt, "commit-tree", tree, "-p", "HEAD", "-m", "hand-in", env=gitcall.STAMP)
-    why = transitions.first_review_refusal("this change", transitions.diff_lines(wt, base, head, added_only=True),
-                                           limit, transitions.carried_lines(wt, base, head))
+    lines = transitions.diff_lines(wt, base, head, added_only=True)
+    carried = transitions.carried_lines(wt, base, head)
+    why = transitions.first_review_refusal("this change", lines, limit, carried)
+    if not why:
+        return None, None
     # A cut that drops asked-for behaviour fails review or the checks later, at more cost than a split.
     # So does packing code denser: a real executor told its limit (5 Nov 2026) wrote each function
     # on one line to fit, which a reviewer reads no faster than the lines it saved.
-    return why and (why + "\nMake the same change in fewer lines, every asked-for behaviour kept and "
-                    "every line formatted as the project formats code (a denser line is no smaller a change), "
-                    'or hand in `ak hand-in blocked "why"` naming the pieces it splits into.')
+    why += ("\nMake the same change in fewer lines, every asked-for behaviour kept and "
+            "every line formatted as the project formats code (a denser line is no smaller a change), "
+            'or hand in `ak hand-in blocked "why"` naming the pieces it splits into.')
+    return why, lines - carried - limit
 
 
-def check_workspace(turn):
+def check_workspace(channel, rows):
     from . import change_rules, gitcall
+    turn = rows[0]
     checks = turn.get("checks", {})
     if not checks.get("base") or checks.get("scratch"):
         return
     wt, base = turn["workspace"], checks["base"]
     base = gitcall.integrated_base(wt, base, checks.get("upstream"))
-    with gitcall.leftover_tree(wt, checks.get("artifacts", ()), Path(os.environ[ENV]).parent) as (head, index):
-        failures = (change_rules.files_scope(wt, base, checks.get("files", ()), head=head),
-                    change_rules.rules_check(wt, base, head=head, env=index),
-                    oversize(wt, base, head, checks.get("lines", "no limit")))
-    if any(failures):
-        raise config.Error("done refused: " + "\n".join(filter(None, failures)))
+    with gitcall.leftover_tree(wt, checks.get("artifacts", ()), channel.parent) as (head, index):
+        scope = change_rules.files_scope(wt, base, checks.get("files", ()), head=head)
+        rules = change_rules.rules_check(wt, base, head=head, env=index)
+        size, over = oversize(wt, base, head, checks.get("lines", "no limit"))
+    if over is not None and turn.get("role") == "executor":
+        turn["size_refusals"] = turn.get("size_refusals", 0) + 1
+        turn["min_lines_over"] = min(turn.get("min_lines_over", over), over)
+        with suppress(OSError):    # A lost measurement must not hide the refusal.
+            write(channel, rows)
+    if failure := "\n".join(filter(None, (scope, rules, size))):
+        raise config.Error("done refused: " + failure)
 
 
 def main(argv):
@@ -558,7 +569,7 @@ def main(argv):
             if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):
                 check_disputes(rows[0], rows[1:])
             if row["kind"] == "done" and not rows[0].get("role", "reviewer").startswith("reviewer"):
-                check_workspace(rows[0])
+                check_workspace(channel, rows)
                 failed = failed_checks(rows[0], [(f"$ {cmd}", cmd)
                                                for cmd in rows[0].get("checks", {}).get("commands", [])])
                 if failed:
