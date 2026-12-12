@@ -4,8 +4,8 @@ rows), the owner's asks of 24 Nov 2026: under `executor_lines` tasks by size (`l
 issues their first review found (`issues`), under `review_rounds` tasks by the review rounds they
 went through (`rounds`).  Each is its rows, columns of hours and mark given to one drawing,
 rather than a module of its own writing the fold and the usage cell again: each number written
-once -- `usage` as `own.took` gives it across all three roles, amount and share of one login's
-week on its plan, the share alone where a plan has no price, `-` where it took no points -- then
+once -- `usage` as `own.UsageAmounts` gives it across all three roles, amount and share of one
+login's week on its plan, the share alone where a plan has no price, `-` with no points -- then
 fixed columns where every row fits the page, with `went live`'s bar after it as `your runs` draws
 one where that fits too, else every row folded with its numbers named, so no width loses or
 rewrites a number another width shows.
@@ -80,8 +80,10 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
     if not rows:
         return head
     columns = (name, counted, "went live", "", *hours.values(), "usage")    # "": the bar's
-    rows = [(label, row[counted], _shown(row, counted, per, hours, paid), mark)
+    amounts = own.UsageAmounts(paid)
+    rows = [(label, row[counted], _shown(row, counted, per, hours, amounts), mark)
             for label, row, per, mark in rows]
+    note = amounts.note(width, indent="  ")
     marked = any(mark for *_, mark in rows)
     # a short width drops the bar first (as `your runs` does), a table with none reserving none
     unbarred = [col for col in columns if col]
@@ -94,35 +96,35 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
         table = [f"  {terminal.pad(label, wide[0])}  {own.aligned(cells, wide[1:])}".rstrip()
                  for label, *cells in grid]
         if max(map(terminal.cells, table)) <= width:
-            return [*head, "", terminal.styled(table[0], "muted"), *table[1:]]
+            return [*head, "", terminal.styled(table[0], "muted"), *table[1:], *note]
     folded = []
     for label, count, shown, mark in rows:
         folded += [*_packed([label, f"{count} {counted[:-1]}{'s' * (count != 1)}",
                              *[mark] * bool(mark)], "  ", width),
                    *_packed([f"{col} {text}" for col, text in shown.items() if col], "    ",
                             width)]
-    return [*head, "", *folded]
+    return [*head, "", *folded, *note]
 
 
-def _shown(row, counted, per, hours, paid):
+def _shown(row, counted, per, hours, amounts):
     """The numbers `row` of its `counted` tasks or changes shows, by column, each written once:
     none for a few or an hour unknown or below zero (`ledger.total`); else the share that went
     live and its likely range as `your runs` says them (`own.likely`), under no name that range
     as its bar (`own.range_bar`), with `per` above zero each of `hours`' columns its part's
     hours for every `per`, the exact quotient rounded half to even to a tenth and in plain
     digits whatever its size, and what they took in all three roles together for every `per` as
-    money and its share of one login's week on its plan (`own.took`), the share alone where a
-    plan has no price, `-` with no points."""
+    money and its share of one login's week on its plan (`own.UsageAmounts.took`), the share
+    alone where a plan has no price, `-` with no points."""
     count = row[counted]
     if count < FEW or any(hour is None or hour < 0 for hour in row["hours"].values()):
         return {}
-    shown = {"went live": own.likely("live", counted)(row, paid),
+    shown = {"went live": own.likely("live", counted)(row, amounts),
              "": own.range_bar(row["live"], count)}
     if per > 0:
         for part, col in hours.items():
             tenths = round(row["hours"][part] * 10 / per)
             shown[col] = f"{tenths // 10}.{tenths % 10} h"
-    if cell := own.took(row, ledger.ROLES, paid, per=per):
+    if cell := amounts.took(row, ledger.ROLES, per=per):
         shown["usage"] = cell
     return shown
 
