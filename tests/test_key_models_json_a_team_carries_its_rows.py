@@ -140,11 +140,12 @@ class ModelsJsonTeamCarriesItsRows(WeekMeters):
             for view in views:
                 self.assertEqual(
                     by_key["bolt", effort][view][0]["usage"]["orchestrator"]["unrated"], 0.333333)
-        self.assertEqual([by_key["echo", "max"][view] for view in views],
-                         [[rounds_row(0, 1, 1, 1, 1.0)], [], []])
-        for view in views:
-            row = found[view][-1]
-            self.assertEqual((row["tasks"], row["usage"]["orchestrator"]["unrated"]), (3, 1))
+        bare = rounds_row(0, 1, 1, 1, 1.0)
+        self.assertEqual([by_key["echo", "max"][view] for view in views], [[bare], [], []])
+        self.assertEqual(found["rounds"], [bare, rounds_row(1, 3, 3, 3, 3.0, used(orch_unrated=1))])
+        for view in ("sizes", "first_issues"):
+            self.assertEqual((found[view][0]["tasks"],
+                              found[view][0]["usage"]["orchestrator"]["unrated"]), (3, 1))
 
 
 if __name__ == "__main__":

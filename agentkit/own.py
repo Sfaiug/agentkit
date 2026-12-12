@@ -206,14 +206,21 @@ def ours(team, role, now, cfg, opened=None):
                for harness, model, name, effort in now[role])
 
 
-def teamed(teams, now, cfg, opened=None):
-    """The ledger's teams of `teams` that by_role's `team` sums, the tasks the first line of
-    `your runs` counts and `config · limits` draws (size_table): those with an orchestrator
-    whose builder and reviewer are `now`'s (`ours`), whoever orchestrated.  A run launched from
-    no seat (orchestrator None) gets no orchestrator row to share its tasks out, so it is in
-    none."""
+def teamed(teams, now, cfg, opened=None, roles=PAIR):
+    """Teams matching the marks for `roles`, whoever orchestrated. A run launched from no seat
+    has no orchestrator row to share its tasks out, so it is in none."""
     return [team for team in teams if team["orchestrator"]["name"] is not None
-            and all(ours(team, role, now, cfg, opened) for role in PAIR)]
+            and all(ours(team, role, now, cfg, opened) for role in roles)]
+
+
+def limit_views(teams, marked, cfg, opened):
+    """The marked teams' tables plus round zero for builders who ran without a reviewer."""
+    for team in teamed(teams, marked, cfg, opened, roles=("executor",)):
+        if ours(team, "reviewer", marked, cfg, opened):
+            yield team
+        elif team["reviewer"] and team["reviewer"]["name"] is None:
+            # A relaunch can reach review even when the first run had no reviewer.
+            yield {"rounds": [row for row in team["rounds"] if row["rounds"] == 0]}
 
 
 def model_row(one):
@@ -221,12 +228,14 @@ def model_row(one):
     return {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3]}
 
 
-def task_note(cfg, marked):
-    """Whose tasks `teamed` counts under the marks on `config · limits`."""
+def task_note(cfg, marked, unreviewed):
+    """Whose tasks `limit_views` counts on `config · limits`."""
     def models(role):
         return " or ".join(named(cfg, model_row(one)) for one in marked[role]) or "any model"
 
-    return f"tasks: built by {models('executor')}, reviewed by {models('reviewer')}, whoever planned"
+    reviewers = models("reviewer")
+    review = f"reviewer {reviewers} or none" if unreviewed else f"reviewed by {reviewers}"
+    return f"tasks: built by {models('executor')}, {review}, whoever planned"
 
 
 def by_role(teams, now, work, cfg, opened=None):
