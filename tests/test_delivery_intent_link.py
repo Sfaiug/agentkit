@@ -88,24 +88,36 @@ class DeliveryIntentLink(Sandbox):
         self.done(60)
         self.assertEqual(self.receipts(), ([("claude:b", 60, None)], []))
 
+    def done_during_change(self, at, **fields):
+        read = notify.conversation_of
+
+        def change(name, **kwargs):
+            seat = read(name, **kwargs)
+            if seat[3] == "a":
+                config.update_session(name, **fields)
+            return seat
+
+        with patch.object(notify, "conversation_of", change):
+            self.done(at)
+
     def test_a_clear_during_done_keeps_the_boundary_on_the_finishing_conversation(self):
         first = self.said("a", 10)
         self.ended("before", owner="fix-api", started_at=15)
-        read = notify.conversation_of
-
-        def clear(name, **kwargs):
-            seat = read(name, **kwargs)
-            if seat[3] == "a":
-                config.update_session(name, conversation="b", left=[first])
-            return seat
-
-        with patch.object(notify, "conversation_of", clear):
-            self.done(20)
+        self.done_during_change(20, conversation="b", left=[first])
         self.said("b", 30)
         self.ended("after", owner="fix-api", started_at=35, merged=True)
         self.done(40)
         self.assertEqual(self.receipts(), ([("claude:a", 20, None), ("claude:b", 40, 30)],
                                            [("claude:b", 40, "after")]))
+
+    def test_losing_the_finishing_conversation_leaves_a_boundary_even_with_no_others(self):
+        self.said("a", 50)
+        self.ended("earlier", owner="fix-api", started_at=15)
+        config.update_session("fix-api", left=[self.said("prior", 10)])
+        self.done_during_change(60, conversation=None)
+        config.update_session("fix-api", conversation="a", left=[])
+        self.done_during_change(70, conversation=None)
+        self.assertEqual(self.receipts(), ([("claude:a", 60, None), ("claude:a", 70, None)], []))
 
     def test_no_current_conversation_leaves_no_receipt_on_an_old_one(self):
         first = self.said("a", 10)

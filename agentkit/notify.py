@@ -1730,29 +1730,33 @@ def _intent(name, done_at):
     current = conversation_of(name)
     if current is None or not current[3]:
         return
-    # A /clear can change the sample even under the seat lock. The done still belongs here.
+    # The sample can change even under the seat lock. Losing the finishing conversation
+    # costs us the start, but the done still belongs to it.
     receipt = key(current)
-    seats = conversations_of(name)
-    known = [history.last_done(key(seat)) for seat in seats]
-    if not known or None in known:
-        return
-    last, since, then = max(known, key=lambda row: (row[0] is not None, row[0]))
+    asked = {key(seat): [at for at in owner_said(name, seat) if at <= done_at]
+             for seat in conversations_of(name)}
     records = menu.run_records()
     merged = sorted(directory.name for directory, state in records
                     if state.get("merged") and transitions.launched_session(state) == name)
     # every line ticked, a fix run's too, as each done's `work` has been read
     ticked = plan.outcomes(name, runs=False)
     work = hashlib.sha256(json.dumps([ticked, merged]).encode()).hexdigest()
-    asked = [[at for at in owner_said(name, seat) if at <= done_at] for seat in seats]
-    began = min((at for times in asked for at in times if last is None or at > last), default=None)
-    if not all(asked) or began is None or (last is None and began < since) or work == then:
-        history.done(receipt, done_at, None, work=work)
-        return
+    began = None
+    if receipt in asked and all(asked.values()):
+        known = [history.last_done(conversation) for conversation in asked]
+        if None in known:
+            return
+        last, since, then = max(known, key=lambda row: (row[0] is not None, row[0]))
+        times = itertools.chain.from_iterable(asked.values())
+        began = min((at for at in times if last is None or at > last), default=None)
+        if work == then or (last is None and began < since):
+            began = None
     # the runs the seat started for it, whose going live is the intent's
-    history.done(receipt, done_at, began,
-                 [directory.name for directory, state in records
-                  if transitions.launched_session(state) == name
-                  and began <= (state.get("started_at") or 0) <= done_at], work=work)
+    runs = [] if began is None else [
+        directory.name for directory, state in records
+        if transitions.launched_session(state) == name
+        and began <= (state.get("started_at") or 0) <= done_at]
+    history.done(receipt, done_at, began, runs, work=work)
 
 
 def ask_kept(name, ended=False):
