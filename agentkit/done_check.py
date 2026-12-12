@@ -22,8 +22,10 @@ follow-up questions alone leave the finished plan done.
 
 import base64
 import hashlib
+import itertools
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -136,24 +138,68 @@ def owed(name, text):
 
 def covered(kept, owner, text, seats):
     """Only look past answered questions. The earlier words and plan must match exactly."""
+    if not kept:
+        return False
+    questions = set()
+    while fingerprint(owner, text) != kept:
+        at, message, shown = owner[-1]
+        if len(owner) == 1 or message != shown or not follow_up(message):
+            return False
+        questions.add((at, message))
+        owner = owner[:-1]
+    return not questions or replied(seats, questions)
+
+
+def follow_up(message):
+    """A single factual question can lack its question mark. Leave requests such as
+    'Can you ...?' and messages mixing a question and an instruction to the checker."""
+    return re.fullmatch(r"(?:who|what|which|where|when|why|how|is|are|was|were|does|did|has|even"
+                        r"|(?:can|could|would|will|should)(?!\s+(?:you|we)\b)"
+                        r"|(?:do|have) (?:i|they|these|those)) +[^.?!;\n]+\??",
+                        message.strip().strip("*_`"), re.I)
+
+
+def direct_answer(question, reply):
+    """Look for a direct answer or a statement about the subject of the question.
+    A promise to investigate it leaves it open."""
     from .turn_end import trails_question
-    if not kept or fingerprint(owner, text) == kept:
-        return bool(kept)
-    for plugin, *seat in reversed(seats):
-        replied = False
-        for turn in reversed(plugin.said(*seat) or []):
-            if turn["who"] == "model":
-                replied = True
+    text = reply.strip().lstrip("*_`").casefold()
+    if trails_question(text) or re.search(r"\b(?:(?:i|we)(?:['’]ll| will| can)|let me)\b", text):
+        return False
+    if re.match(r"(?:yes|no|because|it|they)\b", text):
+        return True
+    subject = set(re.findall(r"\b\w{4,}\b", question.casefold().partition(" ")[2]))
+    return not subject.isdisjoint(re.findall(r"\w+", text))
+
+
+def replied(seats, questions):
+    """Match the dated owner prompts to their own conversation. Both unfiltered readers
+    include ak's lines, so these take their place without ever becoming questions."""
+    found = set()
+    for plugin, *seat in seats:
+        prompts = [(m["at"], m["text"]) for m in plugin.user_messages(*seat)]
+        if questions.isdisjoint(prompts):
+            continue
+        reply = ""
+        turns = reversed(plugin.said(*seat) or [])
+        for who, block in itertools.groupby(turns, lambda turn: turn["who"]):
+            if who == "model":
+                reply = next(block)["text"]     # the last visible reply, past progress notes
                 continue
-            _, message, shown = owner[-1]
-            if (not replied or len(owner) == 1 or message != shown
-                    or turn["text"] != message or not trails_question(message)):
-                return False
-            owner = owner[:-1]
-            if fingerprint(owner, text) == kept:
-                return True
-            replied = False
-    return False
+            # Consecutive prompts can be queued for the same reply.
+            for turn in block:
+                if not prompts or prompts[-1][1] != turn["text"]:
+                    return False
+                prompt = prompts.pop()
+                if prompt not in questions:
+                    reply = ""
+                elif not direct_answer(turn["text"], reply):
+                    return False
+                else:
+                    found.add(prompt)
+        if prompts:
+            return False
+    return found == questions
 
 
 def asked(name, seats, proof, text, kept):

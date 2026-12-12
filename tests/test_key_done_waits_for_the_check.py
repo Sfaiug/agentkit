@@ -31,6 +31,8 @@ from fixtures.hookdrive import ROOT
 CONVERSATION = "7e1c9a42-5d3b-4f80-a6e2-1b9d4c7f0a53"
 FIRST = "Add a retry button to the upload page."
 SECOND = "Also email me a receipt after every upload."
+QUESTION = "Does the retry button work on mobile?"
+ANSWER = "Yes, the retry button works on mobile."
 DROP = "Forget the receipt email; the retry button is enough."
 PLANNED = "The upload page has a retry button"
 DONE = "acme  done"
@@ -75,16 +77,21 @@ class DoneWaitsForTheCheck(unittest.TestCase):
                                                   + ("" if on else "\non = false"))
 
     def converse(self, *asked):
-        """The seat's conversation: each of the owner's messages in `asked`, a minute apart,
-        each answered."""
-        turns = []
-        for text in asked:
-            turns += [{"type": "user", "message": {"role": "user", "content": text}},
-                      {"type": "assistant", "message": {"role": "assistant", "content": [
-                          {"type": "text", "text": "Done."}]}}]
-        self.transcript.write_text("".join(
-            json.dumps({**turn, "timestamp": f"2026-11-05T10:{n:02d}:00Z"}) + "\n"
-            for n, turn in enumerate(turns)))
+        self.transcript.write_text("")
+        for n, text in enumerate(asked):
+            self.exchange(2 * n, text, "Done.")
+
+    def exchange(self, minute, prompt, reply=None, *, queued=None, path=None):
+        turns = [{"type": "user", "message": {"role": "user", "content": prompt}}]
+        if queued:
+            turns.append({"type": "attachment", "attachment": {"type": "queued_command",
+                          "origin": {"kind": "human"}, "prompt": queued}})
+        if reply:
+            turns.append({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": reply}]}})
+        with (path or self.transcript).open("a") as out:
+            for n, turn in enumerate(turns, minute):
+                out.write(json.dumps({**turn, "timestamp": f"2026-11-05T10:{n:02d}:00Z"}) + "\n")
 
     def why(self, name="acme", home=None):
         done = (home or self.home).ak("orch", "why", name)
@@ -132,27 +139,84 @@ class DoneWaitsForTheCheck(unittest.TestCase):
         self.plan()
         self.assertEqual(self.fake.n, 2)
 
-    def test_answered_followups_leave_a_checked_plan_done_until_it_changes(self):
+    def checked_button(self):
         self.configure()
         self.converse(FIRST)
         self.plan(NONE)
-        questions = ("Does that include every upload?", "Even on mobile?")
-        self.converse(FIRST, questions[0])
-        self.assertEqual(self.stop(), "")
-        self.converse(FIRST, *questions)
-        self.assertEqual(self.stop(), "")
-        self.assertEqual(self.why(), DONE)
-        self.plan()
         self.assertEqual(self.fake.n, 1)
-        self.converse(FIRST, *questions, SECOND)
-        self.assertNotEqual(self.stop(), "")
-        self.converse(FIRST, *questions, "Can you also email me a receipt?")
+
+    def assert_checked(self, done, checks):
+        stop, status = self.stop(), self.why()
+        self.plan(NONE)
+        self.assertEqual((not stop, status == DONE, self.fake.n), (done, done, checks),
+                         (stop, status, self.fake.n))
+
+    def test_answered_followups_leave_a_checked_plan_done_until_it_changes(self):
+        self.checked_button()
+        self.exchange(2, "Does that include every upload?", "Yes, every upload.")
+        self.assertEqual(self.stop(), "")
+        self.exchange(4, "Even on mobile?", "The retry button works on mobile too.")
+        self.assert_checked(True, 1)
         plan = self.home.path / ".agentkit/state/plan-acme.md"
         original = plan.read_text()
         plan.write_text(original + "- [ ] Send a receipt\n")
         self.assertNotEqual(self.stop(), "")
         plan.write_text(original + "- [x] Send a receipt\n")
         self.assertNotEqual(self.stop(), "")
+
+    def test_a_request_phrased_as_a_question_still_owes_a_check(self):
+        self.checked_button()
+        self.exchange(2, "Could you send a receipt?", "Yes.")
+        self.assertNotEqual(self.stop(), "")
+        self.converse(FIRST)
+        self.exchange(2, "Can you also email me a receipt after every upload?", "I can add that.")
+        self.assert_checked(False, 2)
+
+    def test_a_promise_to_answer_is_not_an_answer(self):
+        self.checked_button()
+        self.exchange(2, QUESTION, "I'll check mobile support.")
+        self.assertNotEqual(self.stop(), "")
+        self.converse(FIRST)
+        self.exchange(2, QUESTION, "I will look into that.")
+        self.assert_checked(False, 2)
+
+    def test_an_answered_question_needs_no_question_mark(self):
+        self.checked_button()
+        self.exchange(2, QUESTION.rstrip("?"), ANSWER)
+        self.assert_checked(True, 1)
+        self.exchange(4, SECOND, "Done.")
+        self.assert_checked(False, 2)
+
+    def test_an_earlier_conversation_cannot_answer_a_repeated_question(self):
+        self.checked_button()
+        earlier = "9c2871b1-dc33-41b9-9bca-fd672a918625"
+        path = self.home.path / ".agentkit/state/session-acme.json"
+        state = json.loads(path.read_text())
+        state["left"] = [{"harness": "claude", "conversation": earlier, "cwd": state["cwd"]}]
+        path.write_text(json.dumps(state) + "\n")
+        self.exchange(2, QUESTION, ANSWER)
+        self.fake.behave(NONE)
+        check = self.home.ak("orch", "check", "acme")
+        self.assertEqual(check.code, 0, check.out + check.err)
+        self.assertEqual(self.fake.n, 2)
+        self.exchange(4, QUESTION, path=self.transcript.with_name(earlier + ".jsonl"))
+        self.assert_checked(False, 3)
+
+    def test_one_reply_can_answer_a_queued_question_too(self):
+        self.checked_button()
+        self.exchange(2, QUESTION, ANSWER + " It needs a network connection.",
+                      queued="Does it work offline?")
+        self.assert_checked(True, 1)
+
+    def test_ak_s_own_delivery_after_the_reply_leaves_the_plan_done(self):
+        self.checked_button()
+        self.exchange(2, QUESTION, ANSWER)
+        note = "The acme-docs run passed. Your wait is over."
+        self.home.write(".agentkit/state/input-acme.jsonl", json.dumps({
+            "at": 1793873040, "source": "ak", "harness": "claude",
+            "conversation": CONVERSATION, "after": 2, "text": note}) + "\n")
+        self.exchange(4, note, "Thanks for the update.")
+        self.assert_checked(True, 1)
 
     def test_a_check_that_could_not_be_made_counts_for_nothing(self):
         self.configure()
