@@ -37,7 +37,7 @@ LIMITS = {
     "review_rounds": (
         "Review rounds", 3,
         "The review rounds a change has before it goes back to its orchestrator to split or "
-        "re-scope.", "What your tasks took, by the review rounds they went through",
+        "re-scope.", "Time and usage per merged task, by review rounds",
         "Off: no reviewer, so a change lands when its checks pass.",
         ["rounds  tasks  merged  building  reviewing  own tests  waiting  usage",
          "1           2",
@@ -59,14 +59,14 @@ LIMITS = {
     "extra_rounds": (
         "Extra rounds with one or two findings left", 2,
         "The further review rounds a change has while its last review left one or two blocking "
-        "findings.", "What your tasks took, by the extra review rounds they went through",
+        "findings.", "Time and usage per merged task, by extra review rounds",
         "Off: a change has no further round, however few findings are left.",
         ["rounds  tasks  merged  building  reviewing  own tests  waiting  usage",
          "3           1                                                          over"]),
     "rescope_findings": (
         "Findings that end a run for rescoping", 6,
         "The blocking findings a task's review leaves that end its run for rescoping.",
-        "What your tasks took, by the issues their first review found",
+        "Time and usage per merged task, by first-review issues",
         "Off: findings never end a run.",
         ["issues  tasks  merged  building  reviewing  own tests  waiting  usage",
          "0           1",

@@ -16,6 +16,7 @@ from . import ledger, own, terminal
 FEW = 20        # a row of fewer tasks or changes shows its count alone: a few say nothing yet
 HOUR_COLUMNS = {"build": "building", "review": "reviewing", "checks": "own tests",
                 "waiting": "waiting"}
+PER_TASK = "Time and usage per merged task"
 
 
 def lines(sizes, limit, width, paid):
@@ -50,7 +51,7 @@ def issues(first_issues, limit, width, paid):
     rows = [(str(row["issues"]), row, row["live"],
              "ends the run" if 0 < limit <= row["issues"] else "")
             for row in sorted(first_issues, key=lambda row: row["issues"])]
-    return _drawn("What your tasks took, by the issues their first review found", "issues",
+    return _drawn(f"{PER_TASK}, by first-review issues", "issues",
                   "tasks", HOUR_COLUMNS, rows, width, paid)
 
 
@@ -68,7 +69,7 @@ def _by_rounds(what, went, limit, width, paid):
     rows = [(str(row["rounds"]), row, row["live"],
              "over" if limit is not None and row["rounds"] > limit else "")
             for row in sorted(went, key=lambda row: row["rounds"])]
-    return _drawn(f"What your tasks took, by the {what} they went through", "rounds",
+    return _drawn(f"{PER_TASK}, by {what}", "rounds",
                   "tasks", HOUR_COLUMNS, rows, width, paid)
 
 
