@@ -16,7 +16,9 @@ were read off agy 1.2.13's own databases.
 
 import contextlib
 import fcntl
+from fractions import Fraction
 import json
+from operator import eq, ge, gt, le, lt, ne
 import os
 from pathlib import Path
 import re
@@ -31,7 +33,7 @@ from . import LAUNCHER, issued
 # a planner response's answer -- its thinking (3) and tool calls (7) are fields beside that.
 # A question card `ask_question` put up keeps its answer in its own step (`answers`), and a
 # compaction, one more model call, its usage in its own (`seat_token_usage`).
-USER, MODEL, ERROR, CARD, COMPACTION = 14, 15, 17, 132, 23
+USER, MODEL, ERROR, COMPACTION, TOOL = 14, 15, 17, 23, 132
 FAILED = 3                    # `steps.status` of a refusal step (`refused_at`)
 # how `executor_metadata` says an execution ended: completed, in an error, or cancelled
 EXECUTION_ENDED = (4, 1, 2)
@@ -298,14 +300,39 @@ def prompt(entry):
 
 def said(record, cwd, conversation):
     found = steps(conversation, *WORDS)
-    if found is None:
-        return None
-    said = []
-    for kind, _metadata, payload in found:
-        text = words(kind, payload)
-        if text:
-            said.append({"who": WORDS[kind][0], "text": text})
-    return said
+    return turns(found) if found is not None else None
+
+
+def turns(found):
+    return [{"who": WORDS[kind][0], "text": text}
+            for kind, _metadata, payload in found if (text := words(kind, payload))]
+
+
+def compacted(record, cwd, conversation):
+    """agy 1.5.27 keeps a summary at payload 30 -> 5.  Even a step stripped of its summary
+    supersedes every earlier compaction."""
+    found = steps(conversation, *WORDS, COMPACTION) or ()
+    for i in reversed(range(len(found))):
+        kind, metadata, payload = found[i]
+        if kind == COMPACTION:
+            text = decoded(field(field(payload, 30), 5))
+            at = timestamp(field(metadata, 1))
+            if text and text.strip() and at is not None:
+                return text, at, turns(found[i + 1:])
+            return None
+
+
+def calls(record, cwd, conversation, after=None):
+    """agy 1.5.27 repeats each planner call in metadata 4 of its own tool step."""
+    made = []
+    for _kind, metadata, _payload in steps(conversation, TOOL) or ():
+        if after is None or (at := timestamp(field(metadata, 1))) is not None and at > after:
+            call = field(metadata, 4)
+            args = decoded(field(call, 3)) or ""
+            with contextlib.suppress(ValueError, RecursionError):
+                args = json.loads(args)
+            made.append((decoded(field(call, 2)), args))
+    return made
 
 
 def user_messages(record, cwd, conversation):
@@ -325,7 +352,7 @@ def answers(record, cwd, conversation):
     147 -> 2 -> 22, each question a 1 there holding its words (1), each choice (2: its id 1, its
     label 2), the id of the one picked (4) and the words written in (5).  A question with
     neither, as Esc leaves one, answers nothing."""
-    for _kind, metadata, payload in steps(conversation, CARD) or ():
+    for _kind, metadata, payload in steps(conversation, TOOL) or ():
         at = timestamp(field(metadata, 8))
         if at is None:
             continue
@@ -339,13 +366,27 @@ def answers(record, cwd, conversation):
                        "choices": [{"label": label, "description": ""} for _, label in choices]}
 
 
+class Timestamp(float):
+    """Order prompts, card answers and calls even when their seconds round to the same float."""
+
+    def __init__(self, seconds):
+        self.exact = seconds
+
+    def __hash__(self):
+        return hash(self.exact)
+
+    def _compare(op):
+        return lambda self, other: op(self.exact, other.exact if isinstance(other, Timestamp) else other)
+
+    __lt__, __le__, __eq__, __ne__, __gt__, __ge__ = map(_compare, (lt, le, eq, ne, gt, ge))
+
+
 def timestamp(stamp):
     """A Timestamp (`nanoseconds`) as seconds, or None."""
     at = nanoseconds(stamp)
     if at is None:
         return None
-    seconds, nanos = divmod(at, 1_000_000_000)
-    return seconds + nanos / 1e9
+    return Timestamp(Fraction(at, 1_000_000_000))
 
 
 def nanoseconds(stamp):

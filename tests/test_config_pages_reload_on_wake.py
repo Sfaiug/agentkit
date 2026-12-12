@@ -134,8 +134,8 @@ class ReloadOnWake(Sandbox):
 
     def test_a_field_whose_row_the_read_renames_stays_under_it_and_saves_nothing(self):
         self.cfg["providers"].update(
-            acme={"name": "Acme Old", "mode": "subscription", "price": 20},
-            beta={"name": "Beta Old", "mode": "subscription", "price": 30})
+            acme={"name": "Acme Old", "mode": "subscription"},
+            beta={"name": "Beta Old", "mode": "subscription"})
         config.save(self.cfg, self.cfg["defaults"])
         at = []
 

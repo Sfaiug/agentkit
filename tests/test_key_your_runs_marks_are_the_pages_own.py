@@ -21,9 +21,9 @@ from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 # echo marked beside crux: its 30 tasks, none live, join the team's and nova's and bolt's
 ECHO = "■" + AT_100[12][1:]
-MARKED = ["Marked together: 23 of 74 tasks went live, 4.8 h of work and 4.0 h of wait per task live",
+MARKED = ["Marked together: 23 of 74 tasks merged, 4.8 h of work and 4.0 h of wait per merged task",
           *AT_100[1:3],
-          f"● {NOVA} high     54  33% 22–47           -           -         -  4.5 h  3.8 h      -",
+          f"● {NOVA} high     54  33% 22–47           -           -            -  4.5 h  3.8 h      -",
           *AT_100[4:7],
           f"■ Bolt 3 max{' ' * 16}74  31% 22–42                22%      2.5  4.8 h  4.0 h      -",
           *AT_100[8:12], ECHO, "", *MARKED_NOTE_100]

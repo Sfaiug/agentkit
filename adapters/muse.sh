@@ -527,10 +527,10 @@ print(json.dumps(muse.background(event["session_id"]) if event["hook_event_name"
     | if $held == null then . else .background_tasks = $held end' <<<"$payload" |
     bash "$REPO/hooks/seat-state.sh" ;;
 call)
-  # One model call of a seat's muse, on stdin: the model it runs and the effort it runs at, the
-  # level `/effort` set a moment before, kept as its session's report where that session has a
-  # log of its own -- the reminders Muse runs around a turn call under sessions of their own, at
-  # efforts of their own.  Muse goes on with the call while this runs, so the hooks of two calls
+  # Keep the seat's model and effort where its session has a log. Muse 1.4.28's reminder
+  # observer shares that session id but runs Spark at minimal with one tool and options for
+  # all four other providers. Skip it so only the seat's calls can move its model or effort.
+  # Muse goes on with the call while this runs, so the hooks of two calls
   # can finish in either order: each report is a file of its own, named by the moment its hook
   # began (agentkit/harness/muse.py `called` reads the latest), and one finding a later call's
   # leaves it.  A call that keeps the report as it was dates it anew all the same: the seat may
@@ -541,6 +541,10 @@ call)
   at=$(jq -nr 'now * 1e6 | floor') || exit 0     # before the call is read, however long that takes
   report=$(jq -er 'select(.session_id | strings | test("^[A-Za-z0-9_-]+$"))
       | select(.model | strings | length > 0)
+      | select((.tool_count == 1 and .model == "muse-spark-1.3"
+          and .options["meta.reasoning.effort"] == "minimal"
+          and (["anthropic", "openai", "local", "openrouter"] -
+               (.options | keys | map(split(".")[0])) == [])) | not)
       | .session_id, ({model, effort: .options["meta.reasoning.effort"]} | tojson)' 2>/dev/null) ||
     exit 0
   sid=${report%%$'\n'*} report=${report#*$'\n'}

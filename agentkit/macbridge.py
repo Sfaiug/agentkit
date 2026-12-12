@@ -1,6 +1,9 @@
 """Files requested on the VM, delivered over a connection initiated by the Mac."""
 
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import fcntl
+from itertools import count
 import json
 import logging
 import math
@@ -74,11 +77,47 @@ def extension(path):
     return Path(basename(path)).suffix
 
 
-def fetch_one(path, timeout):
-    check_path(path)
-    if Path(path).exists():
-        return str(Path(path).absolute())
-    root = directories()
+def connection_lock(root, number):
+    return root / f"serve-{number}.lock"
+
+
+def try_lock(file, operation):
+    try:
+        os.lockf(file.fileno(), operation, 0)
+    except (BlockingIOError, PermissionError):
+        return False
+    return True
+
+
+@contextmanager
+def serve_connection(root):
+    for number in count():
+        with connection_lock(root, number).open("a") as lock:
+            if try_lock(lock, os.F_TLOCK):
+                yield number
+                return
+
+
+def connected(root, number):
+    lock = connection_lock(root, number)
+    if not lock.exists():
+        return False
+    with lock.open() as file:
+        # A fetch must be able to check a number without reserving it from a new Mac.
+        return not try_lock(file, os.F_TEST)
+
+
+@dataclass
+class Answer:
+    dest: Path
+    missing: Path
+    ready: Path
+    error: Path
+    delivered: bool = False
+
+
+@contextmanager
+def ask(root, path, connection):
     ident = secrets.token_hex(8)
     request = root / "requests" / ident
     temp = request.with_name(f".{ident}.tmp")
@@ -86,36 +125,51 @@ def fetch_one(path, timeout):
     missing = root / "inbox" / f"{ident}.missing"
     ready = root / "inbox" / f".{ident}.ready"
     error = root / "inbox" / f".{ident}.error"
-    delivered = None
+    answer = Answer(dest, missing, ready, error)
     try:
-        temp.write_text(json.dumps({"path": path, "basename": basename(path)}) + "\n")
+        data = {"path": path, "basename": basename(path), "connection": connection}
+        temp.write_text(json.dumps(data) + "\n")
         temp.replace(request)
+        yield answer
+    finally:
+        for file in (temp, request, ready, error, missing, dest):
+            if not (answer.delivered and file == dest):
+                file.unlink(missing_ok=True)
+
+
+def fetch_one(path, timeout):
+    check_path(path)
+    if Path(path).exists():
+        return str(Path(path).absolute())
+    root = directories()
+    answers = []
+    with ExitStack() as cleanup:
         deadline = time.monotonic() + timeout
         while True:
-            if error.exists():
-                text = error.read_text().strip() or "the Mac could not send that file"
-                raise config.Error(f"{path}: {text}")
-            # .missing is also a legal file extension. The Mac publishes a receipt first
-            # for that case, so even an empty file can be distinguished from a failure.
-            if dest.is_file() and (dest != missing or ready.exists()):
-                delivered = dest
-                return str(dest)
-            if missing.exists():
-                raise config.Error(f"the Mac no longer has that file: {path}")
+            # Locks are created in order and never removed. Always queue for the first Mac.
+            while not answers or connection_lock(root, len(answers)).exists():
+                answers.append(cleanup.enter_context(ask(root, path, len(answers))))
+            missing = {n for n, answer in enumerate(answers) if answer.missing.exists()}
+            # Check for deliveries after liveness: a Mac may send its file and then hang up.
+            finished = missing and not any(connected(root, n) for n in range(len(answers))
+                                           if n not in missing)
+            for answer in answers:
+                if answer.error.exists():
+                    text = answer.error.read_text().strip() or "the Mac could not send that file"
+                    raise config.Error(f"{path}: {text}")
+            for answer in answers:
+                # The receipt distinguishes a delivered .missing file from a missing answer.
+                if answer.dest.is_file() and (answer.dest != answer.missing or answer.ready.exists()):
+                    answer.delivered = True
+                    return str(answer.dest)
+            if finished and not connection_lock(root, len(answers)).exists():
+                raise config.Error(f"no connected Mac has that file: {path}")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise config.Error(f"{path}: no answer from the Mac bridge in {timeout:g}s; "
                                    "the Mac may be asleep or offline, or ak macbridge is not "
                                    "running there (open ak on the Mac)")
             time.sleep(min(POLL, remaining))
-    finally:
-        temp.unlink(missing_ok=True)
-        request.unlink(missing_ok=True)
-        ready.unlink(missing_ok=True)
-        error.unlink(missing_ok=True)
-        # A delivered file may itself be named <ident>.missing.
-        if missing != delivered:
-            missing.unlink(missing_ok=True)
 
 
 def pasted_context(said):
@@ -150,14 +204,7 @@ def pasted_context(said):
 
 def serve():
     root = directories()
-    # One connection owns the queue for its entire lifetime. A reconnect retries
-    # until the old connection closes or its heartbeat expires, even if sshd lives on.
-    with (root / "serve.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("ak fetch --serve: another connection holds serve.lock; exiting", file=sys.stderr)
-            return 0
+    with serve_connection(root) as connection:
         deadline = time.monotonic() + HEARTBEAT_TIMEOUT
         heartbeat = b""
         connected = False
@@ -202,6 +249,8 @@ def serve():
                             continue
                         try:
                             data = json.loads(candidate.read_text())
+                            if isinstance(data, dict) and data.get("connection", 0) != connection:
+                                continue
                             path = data["path"]
                             if not isinstance(path, str) or any(c in path for c in "\0\r\n\t"):
                                 raise ValueError("invalid request path")

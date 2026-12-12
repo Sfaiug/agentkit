@@ -5,6 +5,7 @@ import errno
 import json
 import math
 import os
+import re
 import socket
 import sqlite3
 import threading
@@ -123,7 +124,9 @@ PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 # 1 where the command, or a list holding it, already ran on this tree in this run.  Since
 # `CHECK_MIGRATIONS`, a command reaped here keeps what it used (`box.reaped`): `cpu_seconds` and
 # `peak_mb`, NULL for one run elsewhere, run in ak's own process, or never reaped, and `narrow`,
-# 1 for a narrowed re-run that hands back to the whole set if it passes.
+# 1 for a narrowed re-run that hands back to the whole set if it passes. A helper's first
+# passing piece keeps its prepare_seconds, separate from both the queue wait and execution.
+# Pieces share a repository_id across worktrees and a split_id only within one invocation.
 CHECKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (
     run_id TEXT,
@@ -139,7 +142,8 @@ CREATE TABLE IF NOT EXISTS checks (
     rerun INTEGER
 )
 """
-CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"))
+CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"),
+                    ("prepare_seconds", "REAL"), ("repository_id", "TEXT"), ("split_id", "TEXT"))
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
 TEST_REDS_SCHEMA = """
@@ -257,6 +261,10 @@ CREATE TABLE IF NOT EXISTS done_checks (
     gaps INTEGER
 )
 """
+# As for a run's roles, keep the checker's name and the harness and model id it ran.
+# The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
+DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
+                         ("seconds", "REAL"), ("fingerprint", "TEXT"))
 # Each meter of every fresh reading a probe or a worker turn took (`usage._keep`), as read and
 # at the moment it was measured: state/usage.json keeps only the latest reading, and setting a
 # plan's meter against the tokens spent on it takes the readings over time.  `account` is
@@ -358,6 +366,7 @@ def _connect(*, readonly=False):
                               ("reviews", REVIEW_MIGRATIONS), ("findings", FINDING_MIGRATIONS),
                               ("owner", OWNER_MIGRATIONS),
                               ("dones", DONE_MIGRATIONS),
+                              ("done_checks", DONE_CHECK_MIGRATIONS),
                               ("meter_readings", METER_READING_MIGRATIONS),
                               ("turn_usage", TURN_USAGE_MIGRATIONS)):
         have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
@@ -691,8 +700,11 @@ def check(checked, command, requested_at, place=None, narrow=False):
     finally:
         if row:
             _write(lambda connection: connection.execute(
-                "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, finished_at=? WHERE rowid=?",
-                (*map(ended.get, ("exit", "cpu_seconds", "peak_mb")), time.time(), row)))
+                "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
+                "repository_id=?, split_id=?, finished_at=? WHERE rowid=?",
+                (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds",
+                                  "repository_id", "split_id")),
+                 time.time(), row)))
 
 
 def _started(connection, values):
@@ -811,6 +823,46 @@ def test_audit(repo, since=0):
                 if at is not None]
     days = (max(moments) - min(moments)) / 86400 if moments else 0
     return reds, median(end - start for start, end in pieces) if pieces else None, days
+
+
+def suite_pace(project, suite, pieces):
+    """Median seconds by machine for one of `pieces` and for preparing the tree once.
+    Only whole green splits count. A missing sibling could be a piece still running, leaving
+    only the fastest in the sample. Three observations let the median discard an outlier.
+    Look back at most 100 runs of this project as REAL_WORK opens each run's record."""
+    splits, times, preparations = {}, {}, {}
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            for attempt, command, place, took, prep in db.execute(
+                    "WITH recent AS (SELECT DISTINCT run_id FROM checks WHERE repository_id=?1 "
+                    "ORDER BY rowid DESC LIMIT 100) "
+                    "SELECT split_id, command, place, finished_at-started_at, prepare_seconds "
+                    "FROM checks WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
+                    f"(SELECT run_id FROM recent JOIN runs USING (run_id) WHERE {REAL_WORK}) "
+                    "AND kind IN ('landing','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
+                    "AND typeof(started_at) IN ('integer','real') AND finished_at>started_at "
+                    "AND typeof(finished_at) IN ('integer','real') AND command GLOB 'AK_SHARD=*' "
+                    "AND substr(command, instr(command, ' ')+1)=?2", (project, suite)):
+                share = re.match(r"AK_SHARD=([1-9][0-9]*)/([1-9][0-9]*) ", command)
+                if not share or not place:
+                    continue
+                index, count = map(int, share.groups())
+                seconds = took * count / pieces
+                if index <= count and count > 1 and 0 < seconds < math.inf:
+                    split = splits.setdefault((attempt, count), {})
+                    split[index] = place, seconds, prep
+    except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
+        return {}, {}
+    for (_, count), split in splits.items():
+        if len(split) == count:
+            for place, seconds, prep in split.values():
+                times.setdefault(place, []).append(seconds)
+                if isinstance(prep, (int, float)) and math.isfinite(prep) and prep >= 0:
+                    preparations.setdefault(place, []).append(prep)
+
+    def measured(samples):
+        return {name: median(values) for name, values in samples.items() if len(values) >= 3}
+    return measured(times), measured(preparations)
 
 
 def landing_checks(repo):
@@ -1245,7 +1297,10 @@ def last_done(conversation):
 
 def done(conversation, at, began, runs=(), *, work=None, log=None):
     """A seat's done in that conversation, the owner's first message since its previous one, the
-    runs the seat started in between and the seat's finished work."""
+    runs the seat started in between and the seat's finished work.
+
+    To read back the attempts, match `conversation` in `delivery_receipts(at, at)`.
+    Two seats can finish at the same instant."""
     def insert(connection):
         connection.execute("INSERT INTO dones (conversation, at, began, work) VALUES (?, ?, ?, ?)",
                            (conversation, at, began, work))
@@ -1254,7 +1309,7 @@ def done(conversation, at, began, runs=(), *, work=None, log=None):
     _write(insert, log)
 
 
-def done_check(session, at, gaps):
+def done_check(session, at, gaps, *, checker, seconds, fingerprint):
     """A done check of seat `session` that ended `at`, finding `gaps` of its owner's asks not in
     the work, under the orchestrator and effort the record it leads to names then: read before
     the write waits for the history, so a switch meanwhile goes to the next check."""
@@ -1264,16 +1319,18 @@ def done_check(session, at, gaps):
         record = {}     # a chain of renames that cannot be followed names no orchestrator
     model = record.get("orchestrator") if isinstance(record.get("orchestrator"), str) else None
     effort = config.launched_effort(record, model, "orchestrator")
+    name, harness, model_id = checker or (None, None, None)
     _write(lambda connection: connection.execute(
-        "INSERT INTO done_checks (session, model, effort, at, gaps) VALUES (?, ?, ?, ?, ?)",
-        (session, model, effort, at, gaps)))
+        "INSERT INTO done_checks (session, model, effort, at, gaps, checker, checker_harness, "
+        "checker_model, seconds, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (session, model, effort, at, gaps, name, harness, model_id, seconds, fingerprint)))
 
 
 def dones(since, until):
-    """The dones in the inclusive range, `(at, began, live, answered)`: `live` once each run has
-    ended and each that passed is live, the last of them; None while one runs, where one passed
-    without going live (no merge, or no `health:` to prove it), a run has no row, or none
-    passed. `answered` sums that conversation's answered waits between began and done, zero
+    """The dones in the inclusive range as `(at, began, live, answered)`.
+    `live` is the last confirmation once every run has a known ending, at least one passed
+    and every pass is live. Otherwise it is None.
+    `answered` sums that conversation's answered waits between began and done, zero
     with none, None before owner rows named conversations. None where the database cannot answer."""
     try:
         with _LOCK:
@@ -1281,8 +1338,9 @@ def dones(since, until):
             try:
                 # a read connection makes no table: a history no write has met since done_runs
                 # came still shows its dones, none of them known live
-                live = ("(SELECT CASE WHEN SUM(runs.finished_at IS NULL) "
-                        "OR SUM(runs.final_state = 'pass' AND runs.live_at IS NULL) THEN NULL "
+                live = ("(SELECT CASE WHEN SUM(runs.finished_at IS NULL "
+                        f"OR runs.final_state = '{UNKNOWN}' "
+                        "OR (runs.final_state = 'pass' AND runs.live_at IS NULL)) THEN NULL "
                         "ELSE MAX(CASE WHEN runs.final_state = 'pass' THEN runs.live_at END) END "
                         "FROM done_runs LEFT JOIN runs USING (run_id) "
                         "WHERE done_runs.conversation = dones.conversation AND done_runs.at = dones.at)"
@@ -1299,6 +1357,84 @@ def dones(since, until):
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return None
+
+
+def _receipt_evidence(connection, since, until):
+    def linked(table, fields):
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        rows = {}
+        if "run_id" in columns:
+            select = ", ".join(field if field in columns else "NULL" for field in fields)
+            for values in connection.execute(
+                    f"SELECT {select} FROM {table} WHERE run_id IN "
+                    "(SELECT run_id FROM done_runs WHERE at BETWEEN ? AND ?)", (since, until)):
+                row = dict(zip(fields, values))
+                rows.setdefault(row["run_id"], []).append(row)
+        return rows, columns
+
+    turns, columns = linked("turn_usage", ("run_id", "turn", "role", "model",
+                                           "input", "cache_write", "cache_read", "output"))
+    reviews, _ = linked("reviews", ("run_id", "review_id", "harness", "model", "effort"))
+    comparable = {"run_id", "turn", "role"} <= columns
+    for run_id, records in reviews.items():
+        paths = {row["turn"] for row in turns.get(run_id, ()) if row["role"] == "reviewer"}
+        for review in records:
+            path = review["review_id"]
+            known = comparable and isinstance(path, str) and path.strip()
+            review["usage_matched"] = path in paths if known else None
+    return turns, reviews
+
+
+def delivery_receipts(since, until):
+    """Each done in the inclusive range with its recorded attempts keyed by run ID.
+
+    A receipt with a conversation and a measured start gets the last confirmation of
+    its passes once every attempt has a known ending and every pass is live.
+    Usage sums each role's reported run totals once, including failures. A reporting
+    run can still lack turn reports. Each review's usage_matched compares its recorded
+    path against that run's reviewer turns, or is None where comparison is unavailable.
+    None if the database cannot answer.
+    """
+    by_done = {}
+    try:
+        with contextlib.closing(_connect(readonly=True)) as connection:
+            connection.execute("BEGIN")
+            rows = connection.execute(
+                "SELECT conversation, began, at FROM dones WHERE at BETWEEN ? AND ? ORDER BY at",
+                (since, until)).fetchall()
+            if rows and connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone():
+                turns, reviews = _receipt_evidence(connection, since, until)
+                attempts = connection.execute(
+                    "SELECT conversation, at, run_id, final_state, finished_at, change, "
+                    "merge_sha, changed_lines, live_at, executor_tokens, reviewer_tokens "
+                    "FROM done_runs LEFT JOIN runs USING (run_id) WHERE at BETWEEN ? AND ?", (since, until))
+                for conversation, at, run_id, state, finished, change, sha, lines, live, build, review in attempts:
+                    by_done.setdefault((conversation, at), {})[run_id] = {
+                        "final_state": state, "finished_at": finished, "change": change or run_id,
+                        "merge_sha": sha, "changed_lines": lines, "live_at": live,
+                        "merged": bool(sha) or lines is not None or live is not None,
+                        "executor_tokens": build, "reviewer_tokens": review,
+                        "turn_usage": turns.get(run_id, []), "reviews": reviews.get(run_id, [])}
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return None
+
+    receipts = []
+    for conversation, began, at in rows:
+        runs = by_done.get((conversation, at), {})
+        live = None
+        if (conversation or "").strip() and began is not None and all(
+                run["finished_at"] is not None and run["final_state"] in record.ENDED for run in runs.values()):
+            passed = [run["live_at"] for run in runs.values() if run["final_state"] == "pass"]
+            if passed and None not in passed:
+                live = max(passed)
+        usage = {}
+        for role in ("executor", "reviewer"):
+            values = [value for run in runs.values() if isinstance(value := run[f"{role}_tokens"], int)]
+            usage[role] = {"reported_tokens": sum(values) if values else None,
+                           "reporting_runs": len(values), "linked_runs": len(runs)}
+        receipts.append({"conversation": conversation, "began": began, "at": at,
+                         "runs": runs, "live_at": live, "usage": usage})
+    return receipts
 
 
 def rewrites(since, until):

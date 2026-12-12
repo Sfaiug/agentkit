@@ -1,7 +1,7 @@
 """A history transfer that rsync ends with an error (including exit 24 for a vanished file) leaves
-`history.db` and `history.db-wal` on the stand-in as they were before the pass (same bytes and
-inodes, or absent), removes the transfer folders, and keeps the last whole pass's rows intact;
-once the fault clears, the next pass brings the home's rows.  Black-box, through
+`history.db` on the stand-in as it was before the pass (same bytes and inode), with no
+`history.db-wal` with bytes beside it, removes the transfer folder, and keeps the last whole pass's
+rows intact; once the fault clears, the next pass brings the home's rows.  Black-box, through
 tests/fixtures/twohomes.py with the real rsync.
 """
 
@@ -77,12 +77,12 @@ class AFailedHistoryStepLeavesTheLastWholeHistory(unittest.TestCase):
     def snapshot(self, path):
         return (path.read_bytes(), path.stat().st_ino) if os.path.lexists(path) else None
 
-    def fail_and_recover(self, fake, expect_wal=True):
+    def fail_and_recover(self, fake):
         db_file, wal_file = self.here.path / DB, self.here.path / WAL
         ak = self.here.path / ".agentkit"
         before_db, before_wal = self.snapshot(db_file), self.snapshot(wal_file)
         self.assertIsNotNone(before_db)
-        self.assertEqual(before_wal is not None, expect_wal)
+        self.assertFalse(before_wal and before_wal[0])     # one whole file
         before_dirs = {p.name for p in ak.iterdir() if p.is_dir()}
         self.db.executescript(
             "INSERT INTO said VALUES ('fix-cli'); PRAGMA wal_checkpoint(TRUNCATE);"
@@ -95,7 +95,7 @@ class AFailedHistoryStepLeavesTheLastWholeHistory(unittest.TestCase):
         self.check_db(BEFORE)
         (self.home.bin / "rsync").unlink(); self.pass_ok(); self.check_db(AFTER)
 
-    def test_unreadable_wal_leaves_prior_database_and_wal_intact(self):
+    def test_unreadable_wal_leaves_the_prior_database_whole(self):
         self.pass_ok()
         self.fail_and_recover(UNREADABLE % WAL)
 
@@ -104,9 +104,9 @@ class AFailedHistoryStepLeavesTheLastWholeHistory(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.home.path / WAL))
         self.pass_ok()
         self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
-        self.fail_and_recover(UNREADABLE % DB, expect_wal=False)
+        self.fail_and_recover(UNREADABLE % DB)
 
-    def test_vanished_wal_leaves_prior_database_and_wal_intact(self):
+    def test_vanished_wal_leaves_the_prior_database_whole(self):
         self.pass_ok()
         self.db.execute("CREATE TABLE pad (data BLOB)")
         self.db.executemany("INSERT INTO pad VALUES (randomblob(8192))", [()] * 128)

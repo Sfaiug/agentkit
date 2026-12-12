@@ -9,6 +9,7 @@ turns at those rates.
 """
 
 from bisect import bisect_right
+from collections import defaultdict
 from contextlib import closing
 from fractions import Fraction
 import functools
@@ -103,7 +104,7 @@ def _days(cfg, since, until, *, meters=None, unnamed_only=False):
 
 
 def run_usage(cfg, since, until, fitted, *, meters=None):
-    """{(run_id, role): ({(provider, plan): points}, unrated)} of the `turn_usage` rows in
+    """{(run_id, role): rates.Usage} of the `turn_usage` rows in
     (since, until] naming a run and a role, valued at `fitted`, `rates.fitted`'s exact rates.
 
     A row is chosen as `days` chooses one (`_turn`), and valued under its login's plan at its
@@ -131,7 +132,7 @@ def run_usage(cfg, since, until, fitted, *, meters=None):
 def seat_usage(cfg, since, until, fitted, *, meters=None):
     """`(by_seat, turns, checks)` of the seats in (since, until], from one snapshot, so a turn
     and the usage a tick kept with it count together: `by_seat`, {(orchestrator, effort):
-    ({(provider, plan): points}, unrated)} of the `seat_usage` rows, valued at `fitted`,
+    rates.Usage} of the `seat_usage` rows, valued at `fitted`,
     `rates.fitted`'s exact rates; each `seat_turns` row's `(orchestrator, effort, seconds)` whose
     seconds are a number; and each `done_checks` row's `(model, effort, gaps)`.
 
@@ -178,13 +179,13 @@ def _readable(db, query, since, until):
 
 
 def _valued(logins, fitted, rows):
-    """{key: ({(provider, plan): points}, unrated)} of `(key, provider, account, model, at,
+    """{key: rates.Usage} of `(key, provider, account, model, at,
     tokens)` rows: each row's plan is the one its login's reading (`logins`) last at or before
     `at` names, else its first reading after; where that names a plan with a rate in `fitted`
     for its model, its tokens take `tokens * rate / MILLION` points under `(provider, plan)`,
     summed exactly (a plan taking none not named), else its tokens are `unrated`."""
     times = {login: [at for at, *_ in readings] for login, readings in logins.items()}
-    used = {}       # {key: [{(provider, plan): Fraction}, unrated]}
+    used = defaultdict(rates.Usage)
     for key, provider, account, model, at, tokens in rows:
         readings = logins.get((provider, account))
         plan = (readings[max(0, bisect_right(times[provider, account], at) - 1)][2]
@@ -192,13 +193,12 @@ def _valued(logins, fitted, rows):
         model = usage._text(model)
         rate = (fitted.get((provider, plan), {}).get(model)
                 if plan is not None and model is not None else None)
-        points, unrated = used.setdefault(key, [{}, 0])
+        entry = used[key]
         if rate is None:
-            used[key][1] = unrated + tokens
+            entry.unrated[model] += tokens
         elif rate:
-            points[provider, plan] = (points.get((provider, plan), Fraction(0))
-                                      + tokens * rate / rates.MILLION)
-    return {key: (points, unrated) for key, (points, unrated) in used.items()}
+            entry.points[provider, plan] += tokens * rate / rates.MILLION
+    return used
 
 
 def shared_weeks(cfg, since, until, *, db=None, newest=None):

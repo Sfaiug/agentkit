@@ -52,6 +52,14 @@ class HandIn(unittest.TestCase):
         self.assertEqual(self.rows()[1]["path"], "api.py")
         self.assertEqual(self.rows()[1]["line"], 2)
 
+    def test_multiline_quotes_require_exact_line_endings(self):
+        quote = "Email a receipt\r\nand archive a copy."
+        (self.workspace / "ask.md").write_bytes(quote.encode())
+        finding = ["finding", "ask.md:1", "No receipt", "Needed for expenses", "--quote"]
+        self.assertEqual(self.cli(*finding, quote.replace("\r\n", "\n")).returncode, 2)
+        self.assertEqual(self.cli(*finding, quote).returncode, 0)
+        self.assertEqual(self.rows()[1]["evidence"]["quote"], quote)
+
     def test_malformed_calls_leave_no_record_and_explain_the_fix_in_one_line(self):
         cases = [
             (("finding", "missing.py:1", "what", "why", "--quote", "line"), "checkout"),

@@ -1319,6 +1319,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # what a later round replays, kept on the pending record so no dying attempt overwrites them
     delta_from = lp.state.get("delta_from")
     earlier = prompts.earlier_findings(lp)
+    findings_by = lp.state.pop("findings_by", None)
     # who could not finish this round's review, and whether another reviewer took it over
     # (`staffing.replace_reviewer`), kept across parks as `since` is: none is asked again in
     # this round, and a new round starts with nobody failed or handed
@@ -1460,7 +1461,8 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     # A reviewer that took the review over writes in its own, so the attempt it continues
     # is only ever one it ran itself, never its predecessor's conversation.
     # The round is read off `dir`, which is what free_dir writes through.
-    name = f"reviewer-{lp.reviewer}" if handed else turns.open_review(rd, skip=prior_set)[0] or "reviewer"
+    attempt = f"reviewer-{lp.reviewer}" if handed else turns.open_review(rd, skip=prior_set)[0]
+    name = attempt or "reviewer"
 
     def meters():
         try:
@@ -1469,15 +1471,16 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             lp.log(f"WARN could not read the meters: {exc}")
             return {}       # meters nobody could read withhold no reviewer from a dead review
 
-    def ready_reviewers(writers=None, providers=None, log=lp.log):
-        """The run's marked reviewers with room, as `providers` read them, else as the meters
-        read now, in pick order beside everyone who wrote part of the head (`reviewer_order`);
-        those that already failed this round are skipped before any rule reads the list.
+    def ready_reviewers(writers=None, marks=None, log=lp.log):
+        """The run's marked reviewers with room now, in pick order beside everyone who
+        wrote part of the head (`reviewer_order`). Those that already failed this round
+        are skipped before any rule reads the list.
         `writers` narrow the pick as `ready_order`'s do; `log`, None for a check that gives
         nobody the role, hears why each is left out."""
         failed = lp.state["review_pending"].get("failed", [])
-        ready = staffing.ready_order(lp.cfg, meters() if providers is None else providers,
-                                     staffing.run_reviewers(lp.cfg, lp.state), log,
+        if marks is None:
+            marks = staffing.run_reviewers(lp.cfg, lp.state)
+        ready = staffing.ready_order(lp.cfg, meters(), marks, log,
                                      role="reviewer", repo=lp.state.get("repo"), writers=writers,
                                      skip=failed, quiet=log is None)
         return staffing.reviewer_order(lp.cfg, staffing.head_writers(lp.state), ready)
@@ -1500,7 +1503,8 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
 
     # read as the review is entered, before the writer gives way below: a round begun on the
     # reviewer the launch named begins as on main, and one a handover picked in its place not
-    named = lp.reviewer == (lp.state.get("launch_opts") or {}).get("--review")
+    pinned = (lp.state.get("launch_opts") or {}).get("--review")
+    named = lp.reviewer == pinned
     if not independent([lp.reviewer]):
         # a writer reviews its own work only while no other marked reviewer has room: a
         # self-review picked in a shortage, at launch or on a resume, ends with the shortage
@@ -1510,6 +1514,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             name = replace_reviewer(offered[0])
 
     writers = staffing.review_writers(lp.state)
+    offered = None
     if not named and any(staffing.pair_tier(lp.cfg, wrote, lp.reviewer) for wrote in writers):
         # A review begins, and is entered again, as a fallback picks: one of a writer's lab
         # gives way while a marked reviewer of another can run here with usage left.  One
@@ -1526,10 +1531,27 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         # the fallback picks the same.  A top-up of another lab's reviewer ahead of its reset
         # goes unseen until its harness's next usage probe (`usage`'s `probe_every`), as the
         # owner chose on 1 Dec 2026 ("Leave it").
-        offered = ready_reviewers(writers, meters(), log=None)
+        offered = ready_reviewers(writers, log=None)
         if offered and not any(staffing.pair_tier(lp.cfg, wrote, offered[0]) for wrote in writers):
             lp.log(f"reviewer {offered[0]} reviews this round: the pick left out {lp.reviewer}")
             name = replace_reviewer(offered[0])
+
+    # Only a new decision on a dispute gets this preference. Keep the ordinary pick's
+    # lab and usage exclusions, even when they leave only the previous reviewer.
+    # A harness default leaves the model that issued the verdict unknown.
+    if (record and not pending and not attempt and not pinned and handed_disputes
+            and config.model_id(findings_by)
+            and findings_by == staffing.model_identity(config.model(lp.cfg, lp.reviewer))):
+        # Don't probe every harness if no other marked model could take the work.
+        marks = offered if offered is not None else staffing.run_reviewers(lp.cfg, lp.state)
+        if marks is None:
+            marks = config.reviewers(lp.cfg)
+        others = [n for n in independent(marks) if not staffing.same_model(lp.cfg, lp.reviewer, n)]
+        if others and offered is None:
+            offered = ready_reviewers(writers, marks, log=None)
+        if reviewer := next((n for n in offered or () if n in others), None):
+            lp.log(f"reviewer {reviewer} takes the dispute over {lp.reviewer}'s findings")
+            name = replace_reviewer(reviewer)
 
     def fall_back(reason, out, allow_self=True, ending=turns.Exhausted):
         """The path a dry, twice-silent or twice-transient reviewer takes: next one, else Exhausted.
@@ -1645,13 +1667,14 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         if code != 0:
             lp.log(f"WARN reviewer {turns.killed_word(code) or f'exited {code}'}; "
                    f"see {out / 'stderr.log'}")
+        review_dir = prompts.written_answer(out, text).parent
+        submitted = hand_in.read(review_dir / hand_in.FILE) or hand_in.Review([])
         if dead:
-            prompts.record_findings(lp, out, text)
+            prompts.record_findings(lp, review_dir, submitted)
             lp.save()
             name = fall_back(why, out, ending=ending)
             continue
-        submitted = prompts.review_records(out, text)
-        if submitted is not None and submitted.done:
+        if submitted.done:
             break
         # A missing verdict is a reviewer that has not answered, never an answer: ask the
         # same session once more, same round, no backoff, through the same call as the
@@ -1659,7 +1682,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         # refill. A second silence means the reviewer is gone: no round is recorded,
         # same as a dead reviewer.
         if asked_body == turns.NO_VERDICT_ASK:
-            prompts.record_findings(lp, out, text)
+            prompts.record_findings(lp, review_dir, submitted)
             lp.save()
             name = fall_back("gave no verdict twice", out)
             continue
@@ -1740,7 +1763,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         verdict = "FAIL"
         overridden = "the checkout changed after verification"
         lp.log(f"WARN {overridden}; overriding to FAIL")
-    prompts.record_findings(lp, out, text, submitted=submitted, verdict=verdict)
+    prompts.record_findings(lp, review_dir, submitted, verdict)
     lp.state["notes"] = submitted.notes
     # kept whatever the verdict, every round's; each defect once, as the last review to hand it
     # in put it: its text and command take the earlier one's place, proven on the head nearest
@@ -1771,6 +1794,9 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             lp.rounds = lp.state["rounds"] = len(lp.state["round_summaries"])
     lp.log(f"round {lp.rnd} verdict: {verdict}")
     lp.state["verdict"] = verdict
+    if verdict == "FAIL":
+        # A fixer clears the review and a handover can change who holds the role.
+        lp.state["findings_by"] = staffing.model_identity(reviewed)
     lp.state["review"] = {"executor": lp.executor, "executor_provider": exec_provider,
                           "reviewer": lp.reviewer, "reviewer_provider": review_provider,
                           "returncode": code, "verdict": verdict, "done_when": ok, **validation, **passed,
@@ -1785,7 +1811,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         lp.state["reviewed_sha"] = validation["head_sha"]
     lp.save()
     own = hand_in.Review([row for row in submitted.records if not row.get("replayed")])   # ak's replays are no reviewer's catch
-    history.record_review(lp.state.get("run_id"), str(out),
+    history.record_review(lp.state.get("run_id"), str(review_dir.resolve()),
                           harness=review_harness, model=review_model,
                           blocking=len(own.findings), followup=len(own.preexisting),
                           note=len(own.notes), round=lp.rnd, verdict=verdict,

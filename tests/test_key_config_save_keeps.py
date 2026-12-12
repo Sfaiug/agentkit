@@ -50,7 +50,7 @@ on = false
 '''
 UNKNOWN = ('"odd key" = 1\nmystery = [1, 2]\nwhen = 2026-10-01\n' + DEFAULTS +
            TABLES.format(one='live_host = "acme.example"\ncolour = "teal"\ncustom_flag = true\n',
-                         provider="price = 20.5\naccounts = []\n") + '''
+                         provider="weight = 20.5\naccounts = []\n") + '''
 [[hooks_list]]
 x = 1
 

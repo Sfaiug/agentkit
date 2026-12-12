@@ -1,7 +1,7 @@
-"""Each table of `config · your runs` shows `work` and `wait` per task that went live where `time`
+"""Each table of `config · your runs` shows `work` and `wait` per merged task where `time`
 stood (building and reviewing in `work`, the task's own checks and waiting in `wait`, neither for
 a row with none live, no `time` column on any table), the first line says the team's hours as
-`<work> of work and <wait> of wait per task live`, and the note under the tables says what work
+`<work> of work and <wait> of wait per merged task`, and the note under the tables says what work
 and wait hold in one line.
 Black-box: `AK_BIN` in a terminal over a history whose tasks have known hours of each of the four
 parts, with a dead proxy; fails against /bin/false."""
@@ -42,7 +42,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         self.home = home_of(TEAMS)
         self.addCleanup(self.home.close)
 
-    def open_your_runs(self, size=(100, 30)):
+    def open_your_runs(self, size=(101, 30)):
         term = Terminal(self.home, size=size, env=ENV)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
@@ -56,24 +56,24 @@ class YourRunsWorkAndWait(unittest.TestCase):
         self.assertEqual(last_line(shown), ORCH_KEYS)
         return term, body_lines(shown)
 
-    def test_each_table_and_the_team_line_say_work_and_wait_per_task_live(self):
+    def test_each_table_and_the_team_line_say_work_and_wait_per_merged_task(self):
         term, body = self.open_your_runs()
         self.assertEqual(
             body[0],
-            "Your team now: 10 of 20 tasks went live, 3.2 h of work and 3.0 h of wait per task live")
+            "Your team now: 10 of 20 tasks merged, 3.2 h of work and 3.0 h of wait per merged task")
         headings = [line for line in body if line.startswith(("ORCHESTRATOR", "BUILDER", "REVIEWER"))]
         self.assertEqual(len(headings), 3, body)
         for heading in headings:
             self.assertNotIn("time", heading.split())
             self.assertEqual(heading.split()[-3:], ["work", "wait", "usage"])
-        # Each role's live rows carry work and wait per task live; echo (0 live) says neither
+        # Each role's live rows carry work and wait per merged task; echo (0 live) says neither
         self.assertEqual(
             [line for line in body if line.startswith(("●", "○", "■", "□"))],
-            [f"● {NOVA} high     20    50% 30–70           -           -         -  3.2 h  3.0 h      -",
+            [f"● {NOVA} high     20    50% 30–70           -           -            -  3.2 h  3.0 h      -",
              f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  3.2 h  3.0 h      -",
              f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  1.1 h  3.7 h      -",
-             f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3            0%  3.2 h  3.0 h      -",
-             f"□ echo medium{' ' * 15}20      0% 0–16     4.0            0%"])
+             f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -  3.2 h  3.0 h      -",
+             f"□ echo medium{' ' * 15}20      0% 0–16     4.0           -"])
         # The note explains what work and wait hold, in one line, with no `time`
         note = body[len(body) - list(reversed(body)).index(""):]
         self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", note)
@@ -83,15 +83,15 @@ class YourRunsWorkAndWait(unittest.TestCase):
         marked = body_lines(lines(term.wait(lambda s: "■ gale high" in s and "Marked together:" in s)))
         self.assertEqual(
             marked[0],
-            "Marked together: 30 of 40 tasks went live, 1.8 h of work and 3.5 h of wait per task live")
+            "Marked together: 30 of 40 tasks merged, 1.8 h of work and 3.5 h of wait per merged task")
         self.assertIn(
-            f"● {NOVA} high     40    75% 60–86           -           -         -  1.8 h  3.5 h      -",
+            f"● {NOVA} high     40    75% 60–86           -           -            -  1.8 h  3.5 h      -",
             marked)
         self.assertIn(
-            f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4            0%  1.8 h  3.5 h      -",
+            f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -  1.8 h  3.5 h      -",
             marked)
         # On 80 cells too, work and wait stay together on one line of the note
-        term.resize(80, 40)
+        term.resize(80, 41)
         narrow = body_lines(lines(term.wait(lambda s: "  tasks 40" in s and "week on its plan" in s)))
         self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", narrow)
 
@@ -103,8 +103,8 @@ class YourRunsWorkAndWait(unittest.TestCase):
         echo_at = body.index("□ echo medium")
         echo_lines = body[echo_at:body.index("", echo_at)]
         self.assertEqual(echo_lines, ["□ echo medium",
-                                      "  tasks 20  went live 0% 0–16",
-                                      "  issues 4.0  false alarms 0%"])
+                                      "  tasks 20  merged 0% 0–16  issues 4.0",
+                                      "  taken back -"])
 
 
 if __name__ == "__main__":

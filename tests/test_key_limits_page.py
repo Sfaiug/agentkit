@@ -1,8 +1,8 @@
 """`c` shows `review_rounds`, `executor_lines`, `orchestrator_lines` and `extra_rounds` on one
 `Limits` row, at a glance, and Enter there opens `config · limits`: a row each under a plain
 name, its value and `default N` where that is not ak's default, and under the rows the pointed
-one's meaning, at 0 what off does, then its table and nothing more
-(tests/test_key_limits_evidence_is_its_table.py), `extra_rounds` its meaning alone.  ← and →
+one's meaning, at 0 what off does, then its table and whose tasks it counts
+(tests/test_key_limits_evidence_is_its_table.py).  ← and →
 move the pointed one a step (tests/test_key_limits_arrow_steps.py), saved to config.toml at
 once, every other key kept; both line limits end with `no limit`, and a save that fails changes
 nothing and says why.
@@ -21,12 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_limits_evidence_is_its_table import MODELS, stands
+from test_key_limits_evidence_is_its_table import LIMITS, MODELS, ROWS, TASK_NOTE, stands
 
-NAMES = ("Review rounds", "Max lines per executor task", "Max lines per orchestrator task",
-         "Extra rounds with one or two findings left")
-EXTRA = ("The further review rounds a change has while its last review left one or two blocking "
-         "findings.")
+NAMES = ROWS[:4]
+EXTRA, EXTRA_HEADING = LIMITS["extra_rounds"][2:4]
 WIDE = max(map(len, NAMES))
 
 
@@ -98,13 +96,13 @@ class LimitsPage(unittest.TestCase):
             target = row(name, value, on=True)
             term.wait(lambda screen, target=target: target in lines(screen))
 
-    def test_extra_rounds_says_what_it_means_and_shows_no_chart(self):
+    def test_extra_rounds_says_what_it_means_then_none_yet_with_no_tasks(self):
         term = self.c({"extra_rounds": 1})
         self.limits(term)
-        term.keys(*["j"] * NAMES.index(NAMES[3]))
+        self.point(term, NAMES[3])
         # the rescoping row under it (tests/test_key_limits_sets_rescope_findings.py)
         want = (f"› {NAMES[3]} ◂ 1 ▸ default 2 Findings that end a run for rescoping 6 "
-                f"{EXTRA} ↑↓ limit")
+                f"{EXTRA} {EXTRA_HEADING} · none yet {TASK_NOTE} ↑↓ limit")
         term.wait(lambda screen: want in flat(screen))
 
     def test_c_shows_one_limits_row_with_the_four_values(self):

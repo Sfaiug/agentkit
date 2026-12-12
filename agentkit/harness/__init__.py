@@ -281,7 +281,7 @@ def objects(path):
         for line in fh:
             try:
                 entry = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(entry, dict):
                 yield entry
@@ -305,9 +305,25 @@ def turns(path, prompt, answer):
     return [one for entry in entries(path) if (one := turn(entry, prompt, answer))]
 
 
+def last_compaction(path, prompt, answer, summary):
+    """`Harness.compacted` of that JSON-lines record: `summary` gives a compaction's line as
+    (text, when), None for any other line, and `prompt` and `answer` read the turns `turns`
+    does -- every line's, as what one shows can rest on a line before the compaction."""
+    last, since = None, []
+    for entry in entries(path):
+        one, found = turn(entry, prompt, answer), summary(entry)
+        if found:
+            last, since = found, []
+        elif last and one:
+            since.append(one)
+    text, at = last or (None, None)
+    return (text, at, since) if isinstance(text, str) and text.strip() and at is not None else None
+
+
 def rows(path, query, *args):
-    """What `query` reads from that SQLite store, opened read-only: a harness's own database,
-    which ak never writes.  None where there is none, or it cannot be read (`unread`)."""
+    """What `query` (or what it gives, asked of the open store) reads from that SQLite store,
+    opened read-only: a harness's own database, which ak never writes.  None where there is
+    none, or it cannot be read (`unread`)."""
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             unread(OSError(errno.EINVAL, "not a regular file", os.fspath(path)))
@@ -318,7 +334,7 @@ def rows(path, query, *args):
     try:
         with contextlib.closing(sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro",
                                                 uri=True)) as db:
-            return db.execute(query, args).fetchall()
+            return db.execute(query(db) if callable(query) else query, args).fetchall()
     except sqlite3.Error as exc:
         unread(OSError(f"cannot read {path}: {exc}"))
         return None
@@ -593,12 +609,6 @@ class Harness:
         facts["none"] = bool(facts.get("none"))
         return facts
 
-    @property
-    def plans(self):
-        """Its `[plans]` table: each plan its `login-end` names, in those words, at its list
-        price in US dollars a month."""
-        return self._section("plans", {})
-
     def plan_name(self, plan):
         """What a screen calls `plan`, one its `login-end` names: its `[plan_names]` word for
         it, else those words."""
@@ -752,12 +762,24 @@ class Harness:
         issued(name, conversation)
         return {}
 
+    @property
+    def first_turn_rulebook(self):
+        """Whether the harness hands its launch rulebook only to a thread's first turn."""
+        return self._hook("FIRST_TURN_RULEBOOK") is True
+
     def follow(self, launched, payload, pid):
         """The seat goes on in the conversation its own process went to, as that hook's payload
         says (`claim`); by default it stays on the one it was launched on."""
         hook = self._hook("follow")
         if hook:
             hook(launched, payload, pid)
+
+    def follow_prompt(self, launched, payload, pid, owner, after_news):
+        """Recover a missed session change after this prompt's usual output, or follow its owner."""
+        if recover := self._hook("recover_prompt"):
+            after_news.callback(recover, launched, payload, pid)
+        elif owner:
+            self.follow(launched, payload, pid)
 
     def title_command(self, name):
         """The line that changes a seat's launch title, or None for a harness without one."""

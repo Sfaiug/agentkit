@@ -31,14 +31,14 @@ def _line_release(label):
 
 
 def _best(models):
-    """`{line: highest release}` across `models` (each holding `label`)."""
+    """Each line's highest release and the first label listing it."""
     best = {}
     for model in models:
         entry = _line_release(model["label"])
         if entry is not None:
             line, release = entry
-            if line not in best or release > best[line]:
-                best[line] = release
+            if line not in best or release > best[line][0]:
+                best[line] = release, model["label"]
     return best
 
 
@@ -49,7 +49,24 @@ def newest(models, extras=()):
     kept."""
     best, extra_best = _best(models), _best(extras)
     return [model for model in models
-            if (entry := _line_release(model["label"])) is None or entry[1] == best[entry[0]]] + [
+            if (entry := _line_release(model["label"])) is None or entry[1] == best[entry[0]][0]] + [
         model for model in extras
         if (entry := _line_release(model["label"])) is None
-        or (entry[0] not in best and entry[1] == extra_best[entry[0]])]
+        or (entry[0] not in best and entry[1] == extra_best[entry[0]][0])]
+
+
+def newer(models, running):
+    """{id: (current label, newest listed label)} for releases behind on this harness.
+
+    The listing names both releases, unless the running id is unlisted, when its config
+    label stands in just as it does on Models. Only a listed release can be news.
+    """
+    best = _best(models)
+    labels = {model["id"]: model["label"] for model in models}
+    found = {}
+    for model, label in running.items():
+        label = labels.get(model, label)
+        entry = _line_release(label)
+        if entry and (top := best.get(entry[0])) and top[0] > entry[1]:
+            found[model] = label, top[1]
+    return found

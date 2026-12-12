@@ -190,15 +190,14 @@ class WorkerList(unittest.TestCase):
         run.review_providers(self.cfg, state["executor"], state["reviewer"])
 
     def test_a_stall_handover_reads_a_renamed_mark_as_the_run_recorded_it(self):
-        # old, alpha's lab, can review beta: renamed since launch, it still does, so beta may
-        # take the stalled build over
         self.cfg["models"]["old"] = {**self.cfg["models"]["alpha"], "model": "old"}
         state = {"executor": "alpha", "reviewer": "beta", "workers": ["alpha", "beta"],
-                 "reviewers": ["beta", "old"], "models": dict(self.cfg["models"])}
+                 "reviewers": ["old"], "models": dict(self.cfg["models"])}
         self.cfg["models"]["renamed"] = self.cfg["models"].pop("old")
         with patch.object(staffing, "collect_usage", return_value=self.providers()), \
                 redirect_stderr(io.StringIO()):
             self.assertEqual(staffing.handover_executor(state, self.cfg, "stalled"), "beta")
+        self.assertEqual(state["reviewer"], "old")
 
     def test_a_review_off_stall_handover_reads_the_config_of_now(self):
         # with no review to pair, the handover is main's: beta, renamed since, is no worker

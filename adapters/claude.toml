@@ -33,8 +33,8 @@ off = ["CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"]
 [switch]
 model = "/model {model}"
 effort = "/effort {effort}"
-# 2.1.333 draws its hint under the options; 2.1.322 drew none
-asks = '^ +(?:Switch model|Change effort level)\?\n(?:.*\n)*? *❯? *1\. .+\n *❯? *2\. .+(?:\n+ *Enter to confirm · Esc to cancel)?'
+# 2.1.333 draws its hint under the options, 2.1.346 in lower case; 2.1.322 drew none
+asks = '^ +(?:Switch model|Change effort level)\?\n(?:.*\n)*? *❯? *1\. .+\n *❯? *2\. .+(?:\n+ *(?i:enter to confirm · esc to cancel))?'
 yes = ["1"]
 midturn = true
 
@@ -237,12 +237,35 @@ tray = '[●◯] \S.*'
 # messages`, and over a question `Waiting for your answer`.
 away = '(?:Jump to bottom|Waiting for your answer|\d+ new messages?) \(ctrl\+End\) ↓'
 
+# Claude Code 2.1.341 offers these in order on a cross-account resume.
+[login_move]
+cards = [{id = "asking.copy", choose = "Copy to {login} and continue"},
+         {id = "asking.confirm-copy", choose = "Continue"}]
+cursor = "❯ "
+
+[[rule]]
+id = "asking.copy"
+state = "asking"
+rows = '''^ *This session belongs to another account
+ *Started as +[^\n]+
+ *Logged in as +(?P<login>\S+)
+(?P<options>(?: +\S[^\n]*\n)+) *enter to confirm · esc to exit\Z'''
+
+[[rule]]
+id = "asking.confirm-copy"
+state = "asking"
+lines = 15
+rows = '''^ *Copy this session to (?P<login>\S+)\?
+ *Continuing\s+this\s+conversation\s+in\s+a\s+new\s+account\s+shares\s+its\s+history,\s+including\s+the\s+files\s+that\s+Claude\s+read,\s+with\s+that\s+account\.
+(?P<options>(?: *(?:❯ +)?(?:Continue|Go Back)\n)+) *enter to confirm · esc to cancel\Z'''
+
 # Read in file order, first match wins: the dialog before the spinner, the spinner before the
 # prompt, because the composer is still drawn while a turn runs.
 # The menu a spent window draws in the composer's place where Claude Code arms no wait of its own,
 # a reset more than a day away among others (2.1.328, 2.1.329): its row `Stop and wait for limit
 # to reset` among its numbered rows, from 1 right down to its hint, the pane's last row, so a row
-# that wraps is no such menu; before the trust dialog, whose hint it shares.  `answer` is the key the tick and a failed turn's hook send it
+# that wraps is no such menu; before the trust dialog, whose hint it shares, in either case as
+# that dialog's rule reads it (2.1.346 writes the switch card's in lower case).  `answer` is the key the tick and a failed turn's hook send it
 # before they look (`watch.dismiss`): Esc runs that row's own cancel, whatever order a plan gives
 # the rows and wherever the cursor stands, and leaves the composer empty over the refusal (20 Nov
 # 2026).  The owner, 19 Nov 2026: "Should always pick stop and wait for limit to reset".
@@ -250,7 +273,7 @@ away = '(?:Jump to bottom|Waiting for your answer|\d+ new messages?) \(ctrl\+End
 id = "asking.limit"
 state = "asking"
 lines = 6
-rows = '^(?= *(?:❯ +)?1\. )(?: *(?:❯ +)?\d+\. .+\n)*? *(?:❯ +)?\d+\. Stop and wait for limit to reset\n(?: *(?:❯ +)?\d+\. .+\n)* *Enter to confirm · Esc to cancel\Z'
+rows = '^(?= *(?:❯ +)?1\. )(?: *(?:❯ +)?\d+\. .+\n)*? *(?:❯ +)?\d+\. Stop and wait for limit to reset\n(?: *(?:❯ +)?\d+\. .+\n)* *(?i:enter to confirm · esc to cancel)\Z'
 answer = "Escape"
 
 # 2.1.332 draws the survey above the empty composer. Its shortcut digits have their own
@@ -289,20 +312,23 @@ newest = '(?i)enter to confirm'
 # question navigates with ↑/↓, two or more with Tab/Arrow keys; hints follow before the
 # cancel: a focused "Type something" or an open note adds `ctrl+g to edit in <editor>`,
 # options with previews add `n to add notes` (2.1.289).  So the line's start decides: a
-# hint the next release adds must not hide the question.
+# hint the next release adds must not hide the question.  2.1.341 words it lower case, the
+# navigation first, `←/→ to switch` for two or more questions, `enter to submit` at its
+# `Type something else`.
 [[rule]]
 id = "asking.question"
 state = "asking"
 lines = 1
-newest = '^Enter to select · (?:↑/↓|Tab/Arrow keys) to navigate\b'
+newest = '^(?:Enter to select · (?:↑/↓|Tab/Arrow keys) to navigate|↑/↓ to navigate · (?:←/→ to switch · )?enter to (?:select|submit))\b'
 
 # A tool's permission prompt (2.1.292, manual mode): `Do you want to proceed?` or `Do you want
-# to create hello.txt?`, its options, and this hint as its newest line.
+# to create hello.txt?`, its options, and this hint as its newest line; 2.1.341's is
+# `tab to amend · esc to cancel`.
 [[rule]]
 id = "asking.permission"
 state = "asking"
 lines = 1
-newest = '^Esc to cancel · Tab to amend\b'
+newest = '^(?:Esc to cancel · Tab to amend|tab to amend · esc to cancel)\b'
 
 # ExitPlanMode's approval: its question and its last option, over its editor hint.
 [[rule]]

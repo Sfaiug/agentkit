@@ -2491,7 +2491,7 @@ fi
 fixture 52 -34.3  94 7.7  63 18.2
 UT="$WORK/usage-words.txt"
 # 140 columns so the full headings are what is checked; `a month` is the
-# subscription's price, `-` with no price on the provider; `resets` is when the shared week opens
+# subscription's price, `-` with no priced plan; `resets` is when the shared week opens
 # again, the same answer the menu row gives, and `resets held` is the credits in hand.
 HOME="$PHOME" COLUMNS=140 ak usage >"$UT" 2>&1
 WHEN='(-|[A-Za-z]+ [0-9][0-9]:[0-9][0-9])'

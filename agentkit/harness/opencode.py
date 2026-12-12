@@ -22,13 +22,16 @@ whatever mode agentkit's config was given, and anything short of a plain token-p
 A worker turn's tokens by type are its session's totals, which history counts the growth of.
 """
 
-import collections, contextlib, json, math, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile, urllib.parse, uuid
+import collections, contextlib, itertools, json, math, os, re, shutil, sqlite3, stat, subprocess, sys, tempfile, urllib.parse, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config
 
 RECEIPT_ENV = "AGENTKIT_OPENCODE_RECEIPT"
+# The owner, 8 Dec 2026: "on the way back the main resumes its own original conversation".
+# OpenCode 2.4.6 reopens it with the rulebook of the new launch.
+REOPENS = True
 SESSION = re.compile(r"ses_[0-9A-Za-z]+")     # OpenCode's own: `ses_` and its id, never a flag
 PLAN_HOST = re.compile(r"token-plan[\w-]*\.xiaomimimo\.com")   # MiMo's token plan, per region
 
@@ -174,7 +177,7 @@ def launched(name, cwd, conversation):
 
     A resumed session is in it from the start, so a seat that dies again before its next
     turn still comes back to it.  A resume opens on the session the seat is in, whichever
-    names it, so the record is left as it is: a launch that replaces a live harness refuses
+    names it, so its recorded id stays in place: a launch that replaces a live harness refuses
     itself on a record changed meanwhile (`watch.between_turns`).  A new session drops the
     one the record followed to (`follow`).  The receipt of the launch before stays until this
     one starts.
@@ -184,7 +187,7 @@ def launched(name, cwd, conversation):
     path.mkdir(mode=0o700)
     if conversation:
         (path / "session").write_text(conversation, encoding="utf-8")
-    config.update_session(name, opencode_launch=token, session_title=None,
+    config.update_session(name, opencode_launch=token, session_title=None, id_source=None,
                           **({} if conversation else {"conversation": None}))
     sync_title(name, {"opencode_launch": token})
     return {RECEIPT_ENV: str(path)}
@@ -295,7 +298,11 @@ def database(env=None):
     return _norm(os.path.join(_data_dir(env), env.get("OPENCODE_DB", "opencode.db")))
 
 
-_SESSION_QUERY = ("m.type, m.time_created, m.data", "m.type IN ('user', 'assistant')", "m.seq")
+# OpenCode 2.4 keeps an assistant row's parts as rows of `session_part`, its `content` left `[]`:
+# read a row each by its message's rowid, an integer no two share, as bytes no bad UTF-8 can fail.
+_PARTS = "LEFT JOIN session_part p ON p.message_id = m.id"
+_SESSION_QUERY = ("m.rowid, m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
+                  "m.type IN ('user', 'assistant')", "m.seq, m.rowid, p.ordinal", _PARTS)
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
 def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
@@ -306,7 +313,17 @@ def _same_file(a, b):
         except (OSError, RuntimeError): return False
 
 
-def _query(conversation, columns, where, order, *, pick=False):
+def _held(sql):
+    """`sql` as the store it is asked of can answer it, looked at in the transaction it is read in
+    so neither sees a store changed after the other: one from before 2.4 has no `session_part`."""
+    def held(db):
+        db.execute("BEGIN")
+        kept = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_part'").fetchone()
+        return sql if kept else sql.replace(_PARTS, "LEFT JOIN (SELECT NULL AS data, NULL AS ordinal) p ON 0")
+    return held
+
+
+def _query(conversation, columns, where, order, joins="", *, pick=False):
     """Read `columns` of `conversation`'s `session_message` rows from the readable database holding
     its copy updated last (`session_v2.time_updated`), among every `*.db` file in OpenCode's data
     folder and the one `$OPENCODE_DB` names, in one query per database so no delete splits lookup
@@ -330,7 +347,7 @@ def _query(conversation, columns, where, order, *, pick=False):
     # couple readers to the adapter's database naming.
     from . import rows, unread
     named, extra, failed = database(), [], None
-    plain = f"SELECT {columns} FROM session_message m WHERE m.session_id = ? AND {where} ORDER BY {order}"
+    plain = _held(f"SELECT {columns} FROM session_message m {joins} WHERE m.session_id = ? AND {where} ORDER BY {order}")
     try:
         with os.scandir(_data_dir()) as entries:
             for entry in entries:
@@ -354,13 +371,13 @@ def _query(conversation, columns, where, order, *, pick=False):
     candidates = list(dict.fromkeys([named, *sorted(extra)]))
     if not pick and len(candidates) == 1 and failed is None:
         return rows(named, plain, conversation)
-    joined = (f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
-              f" LEFT JOIN session_message m ON m.session_id = s.id AND {where}"
-              f" WHERE s.id = ? ORDER BY {order}")
+    joined = _held(f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
+                   f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins}"
+                   f" WHERE s.id = ? ORDER BY {order}")
     best = None
     for path in candidates:
         if pick:
-            updated, _ = _read_updated(path, conversation, columns, where)
+            updated, _ = _read_updated(path, conversation, columns, where, joins)
             if _finite(updated) and (best is None or updated > best[0]): best = (updated, path, None)
             continue
         try:
@@ -384,21 +401,30 @@ def _query(conversation, columns, where, order, *, pick=False):
     return found
 
 
+def _source(session):
+    return _query(session, *_SESSION_QUERY, pick=True)
+
+
+def opened(cwd, conversation, account=None):
+    """Any login's database can supply the session to carry into this launch."""
+    return _source(conversation) is not None
+
+
 def _read_db(path, sql, *args, missing_ok=False, stream=False):
     """Read `sql` from SQLite file `path` read-only, decoding text as SQLite gives it."""
     try:
         if not stat.S_ISREG(os.stat(path).st_mode): return None, f"{path} is not a regular file"
         with contextlib.closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as db:
-            cur = db.execute(sql, args)
+            cur = db.execute(sql(db) if callable(sql) else sql, args)
             if not stream: return cur.fetchall(), None
             first = cur.fetchone()
             for _ in cur: pass
             return (first[0] if first is not None else None), None
     except FileNotFoundError: return ([] if not stream else None, None) if missing_ok else (None, f"{path} not found")
     except (OSError, sqlite3.Error) as exc: return None, str(exc)
-def _read_updated(path, session, columns=_SESSION_QUERY[0], where=_SESSION_QUERY[1]):
-    return _read_db(path, f"SELECT s.time_updated, m.session_id, {columns}, m.seq IS NULL FROM session_v2 s"
-                    f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} WHERE s.id = ?", session, stream=True)
+def _read_updated(path, session, columns=_SESSION_QUERY[0], where=_SESSION_QUERY[1], joins=_SESSION_QUERY[3]):
+    return _read_db(path, _held(f"SELECT s.time_updated, m.session_id, {columns}, m.seq IS NULL FROM session_v2 s"
+                    f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins} WHERE s.id = ?"), session, stream=True)
 def _read_subtree(path, session, missing_ok=False):
     found, err = _read_db(path, _SUBTREE, session, missing_ok=missing_ok)
     if err is not None: return None, f"could not read {path.name}: {err}"
@@ -444,7 +470,7 @@ def carry(session, binary, directory=None):
     # subscription is the opt-in; asked the same day whether to build the switch offered on 30 Nov, the owner:
     # "Drop the switch".
     def fail(sid, why): print(f"opencode: could not carry {sid}: {why}", file=sys.stderr); return 1
-    launch, src = database(), _query(session, *_SESSION_QUERY, pick=True)
+    launch, src = database(), _source(session)
     if src is None or _same_file(src, launch): return 0
     tree, err = _read_subtree(src, session)
     if err is not None: return fail(session, err)
@@ -625,22 +651,31 @@ def end_conversation(session, ends):
 def _session_rows(conversation):
     """opencode.db keeps a session's messages as rows in order, a subagent's in its own session:
     each user and assistant row as (its type, when it was written in milliseconds, its data, and
-    an assistant row's parts beside it -- text, reasoning, tool calls).  None where there is
-    none."""
+    an assistant row's parts beside it -- text, reasoning, tool calls -- its `content` where that
+    holds any, else its rows of `session_part`).  None where there is none."""
     found = _query(conversation, *_SESSION_QUERY)
     if found is None:
         return None
     read = []
-    for kind, created, data in found:
+    for _, held in itertools.groupby(found, lambda row: row[0]):    # a row per part of a message
+        _, kind, created, data, _ = (held := list(held))[0]
         try:
             message = json.loads(data)
         except (TypeError, ValueError):
             continue
         message = message if isinstance(message, dict) else {}
-        parts = message.get("content") if kind == "assistant" else None
+        parts = (message.get("content") or [_part(row[4]) for row in held]) if kind == "assistant" else None
         read.append((kind, created, message, [part for part in parts if isinstance(part, dict)]
                      if isinstance(parts, list) else []))
     return read
+
+
+def _part(stored):
+    """That part as `session_part` keeps it, else None: none kept, no UTF-8, nested too deep."""
+    try:
+        return json.loads(stored)
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def messages(conversation):
@@ -664,6 +699,26 @@ def messages(conversation):
 def said(record, cwd, conversation):
     found = messages(conversation)
     return None if found is None else [{"who": who, "text": text} for who, _, text in found]
+
+
+def calls(record, cwd, conversation, after=None):
+    """Each tool part of the model's rows, its input a string while OpenCode still streams it.  Its
+    time, its row's where it has none, says both whether it follows the owner's last word and its
+    place: a step the owner wrote in the middle of goes on in its row, before theirs.  One of their
+    very millisecond, or that nothing dates, is kept: one too many harms less than one missing."""
+    from . import seconds
+    made = []
+    for _, written, _, parts in _session_rows(conversation) or ():
+        for part in parts:
+            if part.get("type") != "tool":
+                continue
+            state, time = (held if isinstance(held := part.get(key), dict) else {}
+                           for key in ("state", "time"))
+            at = next((at for ms in (time.get("created"), written)
+                       if (at := seconds(ms)) is not None), math.inf)
+            if after is None or at >= after:
+                made.append((at, (part.get("name"), state.get("input"))))
+    return [call for _, call in sorted(made, key=lambda dated: dated[0])]
 
 
 def user_messages(record, cwd, conversation):

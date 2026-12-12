@@ -1,13 +1,4 @@
-"""A run's own pick of both roles takes its executor among those a marked reviewer of another lab
-can review, while one of them can run here: with no lineup stored, as here, each provider is a lab.
-
-The owner, 18 Nov 2026: "same provider or model for both roles should still be allowed if only
-picked, but if multiple picked then from different."  opus alone reviews.  Where opus and astra,
-on another provider, build and astra's window is spent from before the launch, the owner, 22 Nov
-2026: "Own lab reviews when spent": opus builds and reviews its own work.  So does it where the
-one spent so is fable, on opus's provider.  Black-box, on the fixtures of
-tests/test_key_a_review_waits_for_another_provider.py.
-"""
+"""When one builder is spent and the remaining builder alone reviews, it builds and reviews."""
 
 import sys
 import time

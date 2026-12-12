@@ -34,10 +34,9 @@ def rows(screen):
     return [line.rstrip() for line in screen.split("\n")]
 
 
-def under(screen, heading):
-    """The line below `heading` on the screen."""
-    shown = rows(screen)
-    return shown[shown.index(heading) + 1]
+def under(shown, heading):
+    """The line below `heading`, once both have been drawn."""
+    return next((line for above, line in zip(shown, shown[1:]) if above == heading), None)
 
 
 def seat_home(case):
@@ -117,18 +116,21 @@ class NewRow(unittest.TestCase):
             self.back_on_the_menu("fix-api", "2  fix-api  Fable 5.1 xhigh  ○ idle")
 
     def test_tab_opens_the_model_picker_and_esc_comes_back_to_the_row(self):
+        fable = "› Fable 5.1  [●] ━━━━─   xhigh    ■  ━━━━─   xhigh    ■  ━━━━─   xhigh"
+        astra = "  6 Astra     ○                   ■  ━━━───  high     ■  ━━━───  high"
+
+        def picker(screen):
+            shown = rows(screen)
+            return (shown[0].startswith("agentkit · new session") and PICKER_KEYS in shown
+                    and "             orch                builds              reviews" in shown
+                    and under(shown, "Claude Code") == fable and under(shown, "Codex") == astra)
+
         self.menu.keys("Tab")
-        screen = self.menu.wait(PICKER_KEYS)
-        self.assertTrue(rows(screen)[0].startswith("agentkit · new session"), screen)
-        self.assertIn("             orch                builds              reviews",
-                      rows(screen))
-        self.assertEqual(under(screen, "Claude Code"), "› Fable 5.1  [●] ━━━━─   xhigh"
-                         "    ■  ━━━━─   xhigh    ■  ━━━━─   xhigh")
-        self.assertEqual(under(screen, "Codex"), "  6 Astra     ○                 "
-                         "  ■  ━━━───  high     ■  ━━━───  high")
+        self.menu.wait(picker)
         self.menu.keys("Escape")
-        screen = self.menu.wait(ROW_KEYS)
-        self.assertTrue(any(BORN.fullmatch(line) for line in rows(screen)), screen)
+        # A capture mid-redraw can still have the previous screen's key line at the bottom.
+        self.menu.wait(lambda screen: ROW_KEYS in rows(screen)
+                       and any(BORN.fullmatch(line) for line in rows(screen)))
         records = (self.home.path / ".agentkit/state").glob("session-*.json")
         self.assertEqual([path.name for path in records], ["session-acme.json"])
 
@@ -137,14 +139,13 @@ class NewRow(unittest.TestCase):
         self.menu.keys("Tab")
         self.menu.wait(PICKER_KEYS)
         self.menu.keys("Down", "Right", "Space")    # astra no longer builds
-        screen = self.menu.wait("[□]")
-        self.assertEqual(under(screen, "Codex"),
-                         "› 6 Astra     ○                  [□]                  ■  ━━━───  high")
+        unmarked = "› 6 Astra     ○                  [□]                  ■  ━━━───  high"
+        self.menu.wait(lambda screen: under(rows(screen), "Codex") == unmarked)
         self.menu.keys("Escape")
-        screen = self.menu.wait(ROW_KEYS)
         # the row's line names the picks: astra only reviews
-        self.assertEqual(under(screen, "› 2  fix-api▏  Fable 5.1 xhigh  new"),
-                         "     build: Fable 5.1 xhigh   review: Fable 5.1 xhigh, 6 Astra high")
+        name = "› 2  fix-api▏  Fable 5.1 xhigh  new"
+        crew = "     build: Fable 5.1 xhigh   review: Fable 5.1 xhigh, 6 Astra high"
+        self.menu.wait(lambda screen: ROW_KEYS in rows(screen) and under(rows(screen), name) == crew)
         self.menu.keys("Enter")
         record = self.opened("fix-api")
         self.assertEqual((record["orchestrator"], record["workers"], record["reviewers"]),

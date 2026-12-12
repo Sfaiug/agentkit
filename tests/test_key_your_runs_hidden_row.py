@@ -15,7 +15,8 @@ from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_own_tables import NOVA, home_of
 from test_key_your_runs_highlight import COLOURED, read, rested
-from test_key_your_runs_screen import AT_100, AT_40, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import CRUX_40, ECHO_40
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
 
@@ -50,23 +51,23 @@ class YourRunsHiddenRow(unittest.TestCase):
     def space_ignored(self, shown, body):
         """Space on `shown`, then the pointer onto `esc back` so Space has been read without
         clearing any note it might have printed: neither the page nor config.toml's bytes change."""
-        written, tail = self.config.read_bytes(), KEYS
+        written, tail = self.config.read_bytes(), ORCH_KEYS
         self.term.keys("Space")
         self.term.type(f"\x1b[<35;{tail.index('esc back') + 1};{shown.index(tail) + 1}M")
-        settled(self.term, [tail], body)
+        settled(self.term, [tail], body, tail=tail)
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_on_40_by_6_space_does_nothing_and_back_on_100_by_30_it_unmarks(self):
         rested(self.term, AT_100[11:12], AT_100, *["Down"] * 4)
         self.term.resize(40, 6)
-        self.space_ignored(settled(self.term, [], []), [])
+        self.space_ignored(settled(self.term, [], [], tail=ORCH_KEYS), [])
         self.term.resize(100, 30)
         settled(self.term, AT_100[11:12], AT_100)
         crux = "□" + AT_100[11][1:]
         rested(self.term, [crux], [
-            "Marked together: 23 of 74 tasks went live, 4.8 h of work and 4.0 h of wait per task live",
+            "Marked together: 23 of 74 tasks merged, 4.8 h of work and 4.0 h of wait per merged task",
             *AT_100[1:3],
-            f"● {NOVA} high     54  33% 22–47           -           -         -  4.5 h  3.8 h      -",
+            f"● {NOVA} high     54  33% 22–47           -           -            -  4.5 h  3.8 h      -",
             *AT_100[4:7],
             f"■ Bolt 3 max{' ' * 16}74  31% 22–42                22%      2.5  4.8 h  4.0 h      -",
             *AT_100[8:11], crux, AT_100[12], "", *MARKED_NOTE_100], "Space")
@@ -74,9 +75,9 @@ class YourRunsHiddenRow(unittest.TestCase):
     def test_on_40_by_7_showing_only_a_rows_last_line_space_does_nothing(self):
         rested(self.term, AT_100[12:13], AT_100, *["Down"] * 5)
         self.term.resize(40, 7)
-        settled(self.term, AT_40[31:32], AT_40[31:32])
-        shown = settled(self.term, AT_40[28:29], AT_40[28:29], "Up")
-        self.space_ignored(shown, AT_40[28:29])
+        settled(self.term, ECHO_40[-1:], ECHO_40[-1:], tail=ORCH_KEYS)
+        shown = settled(self.term, CRUX_40[-1:], CRUX_40[-1:], "Up", tail=ORCH_KEYS)
+        self.space_ignored(shown, CRUX_40[-1:])
 
 
 if __name__ == "__main__":

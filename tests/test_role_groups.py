@@ -146,19 +146,11 @@ class RoleGroups(unittest.TestCase):
         # The executor's own model is the one reviewer that comes last: beta reviews alpha.
         self.wide["reviewers"] = ["alpha", "beta"]
         self.assertEqual(self.pick(), ("alpha", "beta"))
-        # A reviewer on another provider beats the executors' order: alpha executes, though beta
-        # is marked first, so gamma, on beta's provider, reviews another provider's work.
+        # A single marked reviewer reviews the first builder, even on the same provider.
         self.wide.update(workers=["beta", "alpha"], reviewers=["gamma"])
-        self.assertEqual(self.pick(), ("alpha", "gamma"))
+        self.assertEqual(self.pick(), ("beta", "gamma"))
         self.cfg["models"]["gamma"]["reviews_own_provider"] = False
-        self.assertEqual(self.pick(), ("alpha", "gamma"))
-
-    def test_overlapping_groups_prefer_another_company_over_self_review(self):
-        self.groups(workers=("beta", "alpha"), reviewers=("beta",))
-        self.assertEqual(self.pick(), ("alpha", "beta"))
-        self.assertEqual(self.pick(reviewer="beta"), ("alpha", "beta"))
-        self.cfg["models"]["alpha"].update(provider="b", model="beta")
-        self.assertEqual(self.pick(), ("beta", "beta"))
+        self.assertEqual(self.pick(), ("beta", "gamma"))
 
     def test_explicit_models_stay_in_their_groups_even_on_resume_or_without_a_seat(self):
         self.groups()
@@ -237,10 +229,10 @@ class RoleGroups(unittest.TestCase):
             self.assertNotIn("workers", state)
             self.assertNotIn("reviewers", state)
 
-    def test_legacy_review_flag_alone_steps_past_its_own_model(self):
+    def test_legacy_review_flag_alone_keeps_the_first_builder(self):
         self.cfg["defaults"]["workers"] = ["delta", "alpha", "beta", "gamma"]
         with patch.object(config, "active_session", return_value=None):
-            self.assertEqual(self.pick(reviewer="delta"), ("alpha", "delta"))
+            self.assertEqual(self.pick(reviewer="delta"), ("delta", "delta"))
 
     def test_legacy_task_review_override_names_the_sessions_workers(self):
         self.wide["workers"] = ["alpha", "beta"]
@@ -374,7 +366,7 @@ class RoleGroups(unittest.TestCase):
         saved = run_record.read_state(directory)
         self.assertEqual((saved["executor"], saved["reviewer"]), ("seat", "gamma"))
 
-    def test_tick_handover_prefers_a_better_tier_over_a_self_marked_first(self):
+    def test_tick_handover_takes_the_first_builder_even_if_it_reviews_itself(self):
         directory = config.RUNS / "20260928-0000-recovery-tier"
         directory.mkdir()
         state = {"run_id": directory.name, "state": "exhausted", "executor": "delta",
@@ -387,39 +379,21 @@ class RoleGroups(unittest.TestCase):
                                    log=self.logs.append, now=self.now)
         spawn.assert_called_once()
         saved = run_record.read_state(directory)
-        self.assertEqual((saved["executor"], saved["reviewer"]), ("alpha", "beta"))
-
-    def test_resume_steps_aside_from_self_review_when_a_better_pair_is_ready(self):
-        lp = self.loop("beta", "beta", ["beta", "alpha"])
-        lp.state["reviewers"] = ["beta"]
-        lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None)
-        task = lp.run_dir / "task.md"
-        task.write_text("---\nrepo: none\nrounds: 1\n---\n# Resume\n\n"
-                        "## Done when\n```bash\ntrue\n```\n")
-        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
-                "--no-merge": True, "--no-worktree": True, "--bg": False}
-        with patch.object(run, "rounds"), \
-                patch.object(gc, "disk_pressure", return_value=False), \
-                patched_on_both(run, staffing, "collect_usage",
-                             return_value=self.providers(a=30, b=10, c=0)), \
-                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            run_record.save_state(lp.run_dir, lp.state)
-            state = run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
-                             prior=dict(lp.state))
-        self.assertEqual((state["executor"], state["reviewer"]), ("alpha", "beta"))
+        self.assertEqual((saved["executor"], saved["reviewer"]), ("beta", "beta"))
 
     def test_best_pair_beats_than_only_below_its_tier(self):
-        def pick(than):
-            return staffing.best_pair(self.cfg, ["alpha", "beta"], ["seat"], than=than)
+        def pick(than, executors=("beta", "alpha")):
+            return staffing.best_pair(self.cfg, executors, ["seat"], than=than)
         self.assertEqual(pick(("alpha", "seat")), ("beta", "seat"))
         self.assertIsNone(pick(("beta", "seat")))
+        self.assertIsNone(pick(("alpha", "seat"), ["alpha", "beta"]))
 
     def test_resume_weighs_a_pair_of_one_lab_only_where_no_handover_left_it(self):
         opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
                 "--no-merge": True, "--no-worktree": True, "--bg": False}
 
         def resumed(history):
-            lp = self.loop("alpha", "seat", ["alpha", "beta"])
+            lp = self.loop("alpha", "seat", ["beta", "alpha"])
             lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
                             reviewers=["seat"], executor_history=history)
             task = lp.run_dir / "task.md"
@@ -549,7 +523,7 @@ class RoleGroups(unittest.TestCase):
                 "--no-merge": True, "--no-worktree": True, "--bg": False}
 
         def resumed(setup):
-            lp = self.loop("beta", "beta", ["beta", "alpha"])
+            lp = self.loop("beta", "beta", ["alpha", "beta"])
             lp.state["reviewers"] = ["beta"]
             lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None)
             shutil.rmtree(lp.round_dir)
@@ -607,7 +581,7 @@ class RoleGroups(unittest.TestCase):
                 "--no-merge": True, "--no-worktree": True, "--bg": False}
         for with_markers in (True, False):
             with self.subTest(with_markers=with_markers):
-                lp = self.loop("beta", "beta", ["beta", "alpha"])
+                lp = self.loop("beta", "beta", ["alpha", "beta"])
                 lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
                                 reviewers=["beta"], step="executor", step_round=1)
                 shutil.rmtree(lp.round_dir)
@@ -674,7 +648,7 @@ class RoleGroups(unittest.TestCase):
         class Interrupted(Exception):
             pass
 
-        lp = self.loop("beta", "beta", ["beta", "alpha", "gamma"])
+        lp = self.loop("beta", "beta", ["alpha", "beta", "gamma"])
         entry = self.cfg["models"]["alpha"]
         self.cfg["models"]["gamma"].update(provider="c", model=entry["model"])
         lp.state.update(title="Resume", no_merge=True, branch=None, base_sha=None,
@@ -736,7 +710,7 @@ class RoleGroups(unittest.TestCase):
                 "--no-merge": True, "--no-worktree": True, "--bg": False}
 
         def resumed(answered, *, payg_beta=False, failed=(),
-                    workers=("beta", "delta", "extra", "alpha")):
+                    workers=("delta", "beta", "extra", "alpha")):
             if payg_beta:
                 self.cfg["models"]["beta"]["mode"] = "payg"
             else:
@@ -769,7 +743,7 @@ class RoleGroups(unittest.TestCase):
 
         self.assertEqual(resumed(False), ("delta", "beta"))
         self.assertEqual(resumed(False, payg_beta=True,
-                                 workers=("gamma", "delta", "extra", "alpha")), ("delta", "beta"))
+                                 workers=("delta", "gamma", "extra", "alpha")), ("delta", "beta"))
         self.assertEqual(resumed(True), ("extra", "beta"))
         self.assertEqual(resumed(True, payg_beta=True), ("extra", "beta"))
         self.assertEqual(resumed(True, failed=["beta"]), ("extra", "seat"))

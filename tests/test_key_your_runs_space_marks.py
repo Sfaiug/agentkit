@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, WENT_LIVE, home_of
+from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, MERGED, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, last_line
 
@@ -29,7 +29,7 @@ HIGH, LOW = AT_100[3][1:], AT_100[4][1:]
 MARKED_NOTE_100 = [
     "tasks: builders with the marked reviewers, reviewers with the marked builders, "
     "orchestrators with",
-    f"both (any if none), at no other effort · {WENT_LIVE}",
+    f"both (any if none), at no other effort · {MERGED}",
     *NOTE_100[2:]]
 
 
@@ -53,12 +53,12 @@ class Opened(unittest.TestCase):
         self.addCleanup(self.home.close)
         self.config = self.home.path / ".agentkit/config.toml"
 
-    def open(self, body=AT_100, lit=None):
-        """`Your runs` on `c`, on 100 by 30 cells, showing `body`, the highlight on `lit` (its
+    def open(self, body=AT_100, lit=None, width=100):
+        """`Your runs` on `c`, on `width` by 30 cells, showing `body`, the highlight on `lit` (its
         first row where omitted): the screen's lines `shown`, and config.toml's bytes `written`,
         as they then are."""
         self.written = self.config.read_bytes()
-        self.term = Terminal(self.home, size=(100, 30), env=COLOURED)
+        self.term = Terminal(self.home, size=(width, 30), env=COLOURED)
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.wait("esc leave")
@@ -66,7 +66,7 @@ class Opened(unittest.TestCase):
         self.term.wait("agentkit · config")
         self.term.keys(*["Down"] * 20, "Enter")
         self.shown = rested(self.term, body[3:4] if lit is None else lit, body)
-        want = ORCH_KEYS if lit is None and body[3].startswith("● ") else KEYS
+        want = ORCH_KEYS if lit == [] or lit is None and body[3].startswith("● ") else KEYS
         self.assertEqual(last_line(self.shown), want)
 
     def tearDown(self):
@@ -80,11 +80,11 @@ class YourRunsSpaceMarks(Opened):
         # no builder marked constrains nothing: nova and crux count gale's 20 tasks beside bolt's
         bolt = "□" + AT_100[7][1:]
         rested(self.term, [bolt], [
-            "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
+            "Marked together: 33 of 64 tasks merged, 2.9 h of work and 2.4 h of wait per merged task",
             "", AT_100[2],
-            f"● {NOVA} high     44  64% 49–76           -           -         -  2.4 h  2.0 h      -",
+            f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt, *AT_100[8:11],
-            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -",
+            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
@@ -93,11 +93,11 @@ class YourRunsSpaceMarks(Opened):
         # gale's 20 tasks at high, 10 live, join the team's beside bolt's
         gale = "■" + AT_100[8][1:]
         rested(self.term, [gale], [
-            "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
+            "Marked together: 33 of 64 tasks merged, 2.9 h of work and 2.4 h of wait per merged task",
             "", AT_100[2],
-            f"● {NOVA} high     44  64% 49–76           -           -         -  2.4 h  2.0 h      -",
+            f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:8], gale, "", AT_100[10],
-            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -",
+            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_another_orchestrators_row_takes_the_mark(self):
@@ -149,17 +149,17 @@ class ModelsHeldAtNoEffort(Opened):
         # each row all live, its range by its tasks, passing its one review, in 1.5 h work and
         # 1.2 h wait: 5 cells each
         live = {20: "100% 84–100", 40: "100% 91–100"}
-        said = {"ORCHESTRATOR": "           -           -         -  1.5 h  1.2 h      -",
+        said = {"ORCHESTRATOR": "           -           -            -  1.5 h  1.2 h      -",
                 "BUILDER": "               100%      1.0  1.5 h  1.2 h      -",
-                "REVIEWER": "     0.0             -  1.5 h  1.2 h      -"}
-        heads = {heading: head.replace("tasks  ", "tasks    ")
+                "REVIEWER": "     0.0           -  1.5 h  1.2 h      -"}
+        heads = {heading: head.replace("tasks  ", "tasks       ")
                  .replace("  work  wait", "   work   wait") for heading, head in HEADS.items()}
 
         def body(team, nova, builders, crux):
             """The page, its first line `team` over `crux`'s tasks, its rows (mark, name, tasks),
             each saying `live` of its tasks and what `said` does after."""
-            return [f"{team}: {crux[2]} of {crux[2]} tasks went live, 1.5 h of work and 1.2 h "
-                    "of wait per task live", "", *[line for heading, rows in (
+            return [f"{team}: {crux[2]} of {crux[2]} tasks merged, 1.5 h of work and 1.2 h "
+                    "of wait per merged task", "", *[line for heading, rows in (
                         ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
                         for line in [f"{heading:<25}{heads[heading]}",
                                      *(f"{mark} {name:<21}{tasks:>7}  {live[tasks]}{said[heading]}"
@@ -168,7 +168,7 @@ class ModelsHeldAtNoEffort(Opened):
         nova, bolt, gale, crux = f"{NOVA} high", "Bolt 3 max", "gale high", "Crux 2[ medium"
         opened = body("Your team now", ("○", nova, 40), [("□", bolt, 20), ("□", gale, 20)],
                       ("□", crux, 40))
-        self.open(opened)
+        self.open(opened, width=101)
         # bolt marked alone narrows to bolt's 20 tasks, and clearing it restores the opening 40
         marked = body("Marked together", ("○", nova, 20), [("■", bolt, 20), ("□", gale, 20)],
                       ("□", crux, 20))
@@ -200,8 +200,8 @@ class NoRowToList(Opened):
         self.open(opened, lit=[])
         self.term.keys("Down", "Space")
         # the pointer onto `esc back` lights it: once it is lit, ↓ and Space were read
-        self.term.type(f"\x1b[<35;{KEYS.index('esc back') + 1};{self.shown.index(KEYS) + 1}M")
-        rested(self.term, [KEYS], opened)
+        self.term.type(f"\x1b[<35;{ORCH_KEYS.index('esc back') + 1};{self.shown.index(ORCH_KEYS) + 1}M")
+        rested(self.term, [ORCH_KEYS], opened)
 
 
 if __name__ == "__main__":

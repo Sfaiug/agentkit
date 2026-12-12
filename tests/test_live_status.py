@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import select
 import shutil
@@ -60,6 +61,14 @@ exit 0
 def drawn(value):
     """A bar option's text as tmux draws it: no styles, `#` single again."""
     return re.sub(r"#\[[^\]]*\]", "", value).replace("##", "#")
+
+
+def menu_row(out):
+    """Take herdr's row from the frame just drawn."""
+    row, = (line for line in out.getvalue().splitlines() if " herdr " in line)
+    out.seek(0)
+    out.truncate()
+    return terminal.plain(row)
 
 
 def looks(home):
@@ -162,6 +171,40 @@ class LiveStatus(unittest.TestCase):
                                   menu.run_records(), {}, {}, time.time())
         return info, terminal.plain(menu.v5o_seat_blocks([info], 100)[0][0])
 
+    def menu_rounds(self, *seats):
+        """Advance the menu watcher's actual wait one round at a time."""
+        live = menu.Live(self.cfg)
+        advance = threading.Semaphore(0)
+        waits, results = queue.Queue(), queue.Queue()
+        poll = live.poll
+
+        def wait(timeout):
+            waits.put(timeout)
+            advance.acquire()
+            return live.asked.is_set()
+
+        def polled():
+            changed = poll()
+            results.put(changed)
+            return changed
+
+        def step():
+            self.assertLess(waits.get(timeout=30), 2)
+            advance.release()
+            return results.get(timeout=30)
+
+        self.addCleanup(advance.release)   # let the watcher see that the menu closed
+        self.addCleanup(live.close)
+        live.asked.wait = wait
+        live.poll = polled
+        self.stack.enter_context(patch.object(menu, "Live", return_value=live))
+        self.stack.enter_context(patch.object(live, "probe", return_value=False))
+        self.stack.enter_context(patch.object(orch, "job_notices", return_value=[]))
+        seats = seats or (dict(self.seat, repo=self.repo),)
+        self.stack.enter_context(patch.object(orch, "listing",
+                                              side_effect=lambda **_kw: [dict(s) for s in seats]))
+        return live, step
+
     # --- one answer, fast --------------------------------------------------------
 
     def test_a_hook_event_rewrites_the_bar_with_no_menu_open(self):
@@ -245,27 +288,19 @@ class LiveStatus(unittest.TestCase):
     # [14, 20 Oct 2026]
     def test_an_open_menu_draws_again_within_two_seconds_of_a_record_changing(self):
         # The menu's watcher makes a round every LOOK_EVERY: each change below is drawn by the
-        # next round, which the test makes itself, each answer a draw.
-        self.assertLess(menu.LOOK_EVERY, 2)
+        # next round, which the test lets through, each answer a draw.
         self.hook("Stop")
         watch.hook_look("herdr")                       # at its prompt, and recorded so
-        screens, woken, out, handed = [], [], io.StringIO(), []
-        watch_ = menu.Live.watch
-
-        def watching(live, last):
-            live.watcher = threading.current_thread()   # one in place: `watch` starts none, and
-            handed.append(live)                         # each round is the test's
-            return watch_(live, last)
+        live, step = self.menu_rounds()
+        rows, woken, out = [], [], io.StringIO()
 
         def answers():
-            live, = handed
-
             def captured():
                 live.looker.join()                     # any look a round started, over
                 return self.pane.call_count
 
             live.looker.join()                         # the first frame's own look ...
-            self.assertTrue(live.poll())               # ... drawn by the round it asked for
+            self.assertTrue(step())                    # ... drawn by the round it asked for
             first = captured()
             yield None
             # another process's look: the seat's record and its bar move under the open menu, a
@@ -276,18 +311,18 @@ class LiveStatus(unittest.TestCase):
             def seen(name, **fields):
                 written = write(name, **fields)
                 if "word" not in fields:
-                    self.assertTrue(live.poll())
+                    self.assertTrue(step())
                 return written
             with patch.object(watch, "seat_write", seen):
                 watch.hook_look("herdr")
             yield None
-            self.assertTrue(live.poll())               # the round after its word
+            self.assertTrue(step())                    # the round after its word
             yield None
             # ... or its record changes where no row looks
             watch.seat_write("herdr", evidence="something new on its screen")
-            self.assertTrue(live.poll())
+            self.assertTrue(step())
             yield None
-            self.assertFalse(live.poll())              # nothing changed
+            self.assertFalse(step())                   # nothing changed
             # the flip's own look captured the one pane; the rounds, none
             self.assertEqual(captured(), first + 1)
             yield ""
@@ -296,9 +331,7 @@ class LiveStatus(unittest.TestCase):
 
         def wait_key(prompt, timeout=None, wake=None):
             self.assertEqual(timeout, menu.TICK)
-            screens.append(terminal.plain(out.getvalue()))
-            out.seek(0)
-            out.truncate()
+            rows.append(menu_row(out))
             answer = next(steps)
             # the draws its rounds asked for: whether this wait would wake, and on how many bytes,
             # left unread for the menu's own drain
@@ -306,17 +339,9 @@ class LiveStatus(unittest.TestCase):
                           struct.unpack("i", fcntl.ioctl(wake, termios.FIONREAD, bytes(4)))[0]))
             return answer
 
-        with patch.object(orch, "listing",
-                          side_effect=lambda *a, **k: [dict(self.seat, repo=self.repo)]), \
-                patch.object(orch, "job_notices", return_value=[]), \
-                patch.object(menu.Live, "probe", return_value=False), \
-                patch.object(menu.Live, "watch", watching), \
-                patch.object(menu, "wait_key", side_effect=wait_key), \
-                redirect_stdout(out):
+        with patch.object(menu, "wait_key", side_effect=wait_key), redirect_stdout(out):
             self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
         self.assertEqual(woken, [(True, 1)] * 4 + [(False, 0)])
-        rows = [[line for line in screen.splitlines() if " herdr " in line][0]
-                for screen in screens]
         self.assertEqual(len(rows), 5)
         for row, word in zip(rows, ["○ idle", "○ idle", "○ idle", "● working", "● working"]):
             self.assertIn(word, row)    # the recorded word: a round amid a look draws the old one
@@ -336,40 +361,28 @@ class LiveStatus(unittest.TestCase):
                  "launched_session": "herdr", "task_file": str(self.root / "gh2-going.md"),
                  "executor": "opus", "reviewer": "astra"}
         record.save_state(run_dir, state)
-        screens, out, woke = [], io.StringIO(), []
+        live, step = self.menu_rounds()
+        rows, out = [], io.StringIO()
 
         def review(wake):
-            time.sleep(menu.STIR + 0.2)                 # whatever the last draw stirred has landed
-            try:
-                os.read(wake, 4096)
-            except BlockingIOError:
-                pass
+            live.looker.join()
+            self.assertTrue(step())
+            self.assertTrue(live.drain())               # only the run's step can wake the next draw
             record.save_state(run_dir, dict(state, step="reviewer", step_at=time.time()))
             run.redress_seat("herdr")                   # what the run's step does, and no more
-            began = time.monotonic()
-            woke.append((bool(select.select([wake], [], [], 2)[0]), time.monotonic() - began))
+            self.assertTrue(step())
+            self.assertEqual(select.select([wake], [], [], 0)[0], [wake])
             return None
 
         answers = iter([review, lambda wake: ""])
 
         def wait_key(prompt, timeout=None, wake=None):
-            screens.append(terminal.plain(out.getvalue()))
-            out.seek(0)
-            out.truncate()
+            rows.append(menu_row(out))
             return next(answers)(wake)
 
-        with patch.object(orch, "listing",
-                          side_effect=lambda *a, **k: [dict(self.seat, repo=self.repo)]), \
-                patch.object(orch, "job_notices", return_value=[]), \
-                patch.object(menu.Live, "probe", return_value=False), \
-                patch.object(menu, "wait_key", side_effect=wait_key), \
-                redirect_stdout(out):
+        with patch.object(menu, "wait_key", side_effect=wait_key), redirect_stdout(out):
             self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
-        [(ready, waited)] = woke
-        self.assertTrue(ready, "the menu was never woken")
-        self.assertLess(waited, 2.0)
-        building, reviewing = ([line for line in screen.splitlines() if " herdr " in line][0]
-                               for screen in screens)
+        building, reviewing = rows
         self.assertIn("● working", reviewing)
         # the row's line is how much of the plan is done, which a step does not change
         self.assertIn(" 4 of 8", building)
@@ -445,57 +458,53 @@ class LiveStatus(unittest.TestCase):
         # again within two seconds of the first seat's word moving, with the look at it going on
         config.save_session(self.cfg, "tern", "opus", ["astra"],
                             {"repo": self.repo, "cwd": self.repo})
-        seats = [dict(self.seat, repo=self.repo), dict(self.seat, name="tern", repo=self.repo)]
-        release = threading.Event()
+        live, step = self.menu_rounds(dict(self.seat, repo=self.repo),
+                                      dict(self.seat, name="tern", repo=self.repo))
+        started, release, finished = (threading.Event() for _ in range(3))
+        self.addCleanup(release.set)
 
         def capture(session):
             if session["name"] == "tern":
-                release.wait(10)
+                self.assertIsNot(threading.current_thread(), threading.main_thread(),
+                                 "the draw captured tern synchronously")
+                started.set()
+                release.wait(10)       # a draw that joins this look must reach its assertion
+                finished.set()
             return "$ "
 
         self.pane.side_effect = capture
         self.hook("Stop")
-        began, drawn, woke, screens, out = time.monotonic(), [], [], [], io.StringIO()
-
-        def flip(wake):
-            self.hook("UserPromptSubmit")
-            watch.hook_look("herdr")
-            at = time.monotonic()
-            woke.append((bool(select.select([wake], [], [], 2)[0]), time.monotonic() - at))
-            return None
-
-        def leave(wake):
-            release.set()
-            return ""
-
-        answers = iter([flip, leave])
+        rows, out = [], io.StringIO()
 
         def wait_key(prompt, timeout=None, wake=None):
-            drawn.append(time.monotonic() - began)
-            screens.append(terminal.plain(out.getvalue()))
-            out.seek(0)
-            out.truncate()
-            return next(answers)(wake)
+            rows.append(menu_row(out))
+            self.assertTrue(started.wait(30), "tern's capture never started")
+            self.assertFalse(finished.is_set(), f"draw {len(rows)} waited for tern's capture")
+            if len(rows) == 2:
+                release.set()
+                return ""
+            self.assertTrue(step())                     # herdr's first look already recorded idle
+            self.assertTrue(live.drain())
+            self.hook("UserPromptSubmit")
+            watch.hook_look("herdr")
+            self.assertTrue(step())                     # first round after the hook published
+            self.assertEqual(select.select([wake], [], [], 0)[0], [wake])
+            return None
 
-        with patch.object(orch, "listing", side_effect=lambda *a, **k: [dict(s) for s in seats]), \
-                patch.object(orch, "job_notices", return_value=[]), \
-                patch.object(menu.Live, "probe", return_value=False), \
-                patch.object(menu, "wait_key", side_effect=wait_key), \
-                redirect_stdout(out):
+        with patch.object(menu, "wait_key", side_effect=wait_key), redirect_stdout(out):
             self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
-        self.assertLess(drawn[0], 2.0)                  # the first draw waits on no look
-        self.assertEqual([ready for ready, _ in woke], [True])
-        self.assertLess(woke[0][1], 2.0)
-        rows = [[line for line in screen.splitlines() if " herdr " in line] for screen in screens]
-        self.assertIn("○ idle", rows[0][0])
-        self.assertIn("● working", rows[1][0])
+        first, second = rows
+        self.assertIn("○ idle", first)
+        self.assertIn("● working", second)
 
     def test_the_menu_s_looks_use_the_config_the_c_screen_saved(self):
         # a model added on `c` and a seat started with it: the next background look resolves
         # that model, and keeps the seat's word and its workers on the record and the bar
+        live, step = self.menu_rounds()
         captures = []
 
         def add(wake):
+            live.looker.join()
             cfg = config.load()
             cfg["models"]["sonnet"] = dict(cfg["models"]["opus"])
             config.save(cfg)
@@ -506,29 +515,22 @@ class LiveStatus(unittest.TestCase):
                                 {"repo": self.repo, "cwd": self.repo})
             self.hook("UserPromptSubmit")
             self.assertEqual(watch.hook_look("herdr")["word"], "working")
-            time.sleep(menu.STIR + 0.2)                 # the record's news has landed ...
-            try:
-                os.read(wake, 4096)                     # ... and is taken, so the clock looks
-            except BlockingIOError:
-                pass
+            self.assertTrue(step())                     # the look asked for after c
+            live.looker.join()
+            self.assertTrue(step())                     # the record's news has landed ...
+            self.assertTrue(live.drain())               # ... and is taken, so the clock looks
             captures.append(self.pane.call_count)
             return None
 
         def leave(wake):
-            until = time.monotonic() + 10
-            while self.pane.call_count == captures[0] and time.monotonic() < until:
-                time.sleep(0.05)                        # the clock's look, off the draw
+            self.assertTrue(step())
+            live.looker.join()                          # the clock's look, off the draw
             captures.append(self.pane.call_count)
             return ""
 
         answers = iter([add, start, leave])
-        with patch.object(orch, "listing",
-                          side_effect=lambda *a, **k: [dict(self.seat, repo=self.repo)]), \
-                patch.object(orch, "job_notices", return_value=[]), \
-                patch.object(menu.Live, "probe", return_value=False), \
-                patch.object(menu, "wait_key",
-                             side_effect=lambda prompt, timeout=None, wake=None:
-                             next(answers)(wake)), \
+        with patch.object(menu, "wait_key",
+                          side_effect=lambda prompt, timeout=None, wake=None: next(answers)(wake)), \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(menu.loop(self.cfg, dry_run=True), 0)
         self.assertEqual(watch.seat_read("herdr")["word"], "working")

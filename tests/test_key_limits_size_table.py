@@ -1,12 +1,10 @@
-"""Under `executor_lines` on `config · limits`, what your tasks of each size took (`ak models
---json`'s `runs.sizes`, tests/test_key_models_json_counts_tasks_by_size.py): a row per hundred
-lines, smallest first -- its tasks, from 20 of them the share that went live, and with a line
-live each part's hours for every 100 lines live, rounded half to even to a tenth in plain digits
-whatever its size, and what its tasks took in all three roles together for every 100 lines live
-as money in the config's currency beside its share of one login's week on its plan (the share
-alone where a plan has no price, `-` with no points) -- marked `over`
-wholly above the limit, off and `no limit` marking none, following → as it raises the limit;
-fixed columns where the table fits, folded rows with named numbers where it does not.
+"""Under `executor_lines`, the Limits table groups tasks by size in 100-line steps
+(`ak models --json`'s `runs.sizes`, tests/test_key_models_json_counts_tasks_by_size.py).
+From 20 tasks it shows the merge rate and likely range (tests/test_key_limits_went_live_range.py).
+Hours and usage across all three roles are per 100 lines in merged tasks. Hours round half to
+even to a tenth. Usage shows money when priced and the share of one login's week on its plan,
+or `-` with no points. With no merges, hours and usage are totals marked `in all`.
+Rows wholly above the limit read `over` unless off or unlimited. Rows fold to fit.
 
 The owner's ask of 24 Nov 2026.  Black-box: history.db rows in the Home, `AK_BIN` in a person's
 terminal (tests/fixtures/akterm.py), judged by the screen without colour; it fails against
@@ -38,37 +36,53 @@ SIZES = [(25, 16, 20), (150, 19, 19), (350, 0, 20)]
 TASKS = [run(f"fix-api-{lines}-{n}", 1 + n / 10, first_review_lines=lines,
              lander_wait_seconds=5040, **({} if n < live else FAILED))
          for lines, live, tasks in SIZES for n in range(tasks)]
-HEADING = "What your tasks of each size took, for every 100 lines that went live · last 30 days"
-# 1–100's hours over 400 lines live: 20 h build, 10 h review, 5 h checks, 40 h waiting; its
-# own tests, 1.25 h, round half to even
-TABLE = ["lines    tasks  went live  building  reviewing  own tests  waiting  usage",
-         "1–100       20        80%     5.0 h      2.5 h      1.2 h   10.0 h      -",
-         "101–200     19",
-         "301–400     20         0%                                               -"]
-FOLDED_HEADING = ["What your tasks of each size took, for",
-                  "every 100 lines that went live · last",
-                  "30 days"]
+HEADING = "Time and usage per 100 lines in merged tasks · last 30 days"
+
+
+def sizes(first="-", last="-"):
+    """1–100's hours over 400 lines in merged tasks (1.25 h of own tests rounds half to even),
+    301–400's in all. `first` and `last` give their usage."""
+    wide = max(5, len(first), len(last))
+    return [f"lines    tasks     merged               building  reviewing  own tests  waiting  {'usage':>{wide}}",
+            f"1–100       20  80% 58–92  ──────━━•━─     5.0 h      2.5 h      1.2 h   10.0 h  {first:>{wide}}",
+            "101–200     19",
+            f"301–400     20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   40.0 h  {last:>{wide}}  in all"]
+
+
+TABLE = sizes()
+FOLDED_HEADING = ["Time and usage per 100 lines in merged", "tasks · last 30 days"]
 FOLDED = ["1–100  20 tasks",
-          "  went live 80%  building 5.0 h",
+          "  merged 80% 58–92  building 5.0 h",
           "  reviewing 2.5 h  own tests 1.2 h",
           "  waiting 10.0 h  usage -",
           "101–200  19 tasks",
-          "301–400  20 tasks  over",
-          "  went live 0%  usage -"]
+          "301–400  20 tasks  over  in all",
+          "  merged 0% 0–16  building 20.0 h",
+          "  reviewing 10.0 h  own tests 5.0 h",
+          "  waiting 40.0 h  usage -"]
+
+
+def marked(table, mark, *rows):
+    """Put the limit mark after the last column, before any `in all`."""
+    end = len(table[0])
+    return [f"{line[:end]:<{end}}  {mark}{line[end:]}" if at in rows else line
+            for at, line in enumerate(table)]
+
+
+def unbarred(table):
+    """`table` on a width too short for `merged`'s bars beside every column: their column and
+    its gutter gone."""
+    at = table[0].index("merged") + len("merged")
+    return [(line[:at] + line[at + 13:]).rstrip() for line in table]
 
 
 def over(table):
-    """`table` with its last row marked `over`."""
-    return [*table[:3], f"{table[3]:<{len(table[0]) + 2}}over"]
+    """At 100 cells, `over  in all` leaves no room for the bars."""
+    return marked(unbarred(table), "over", 3)
 
 
-def with_usage(table, text, last=None):
-    """`table` with 1–100's `usage` cell reading `text`, and 301–400's `last` when given."""
-    wide = max(5, len(text), len(last or ""))
-    row3 = (table[3].rstrip(" -") if last == ""
-            else table[3][:-5] + f"{'-' if last is None else last:>{wide}}")
-    return [table[0][:-5] + f"{'usage':>{wide}}", table[1][:-5] + f"{text:>{wide}}", table[2],
-            row3]
+USD = over(sizes("$3.69 · 8.0%", "$9.23 · 20.0%"))
+EUR = over(sizes("8.0%", "€8.31 · 20.0%"))
 
 
 def drawn(body, heading=(HEADING,)):
@@ -110,11 +124,11 @@ def open_at(case, limit, size=(100, 40), tasks=TASKS):
     return opened(case, home, "Max lines per executor task", size=size)
 
 
-def open_used(case, limit, currency="USD", size=(100, 40)):
-    """A Home of its own holding TASKS with two roles' usage on 1–100: nova orchestrating 59
+def open_used(case, limit, currency="USD", size=(100, 40), tasks=TASKS):
+    """A Home of its own holding `tasks` with two roles' usage on 1–100: nova orchestrating 59
     points of Claude Max 20x ($200, €180) split over the 59 tasks (20 points on 1–100), and
     bolt building 12 points of ChatGPT Pro ($200, no euro price) on fix-api-25-0.  For every
-    100 lines live: (20 + 12) / 4 = 8.0%, and in USD (20 + 12) * $200 / 400 * 12 / 52 = $3.69."""
+    100 lines in merged tasks: (20 + 12) / 4 = 8.0%, or (20 + 12) * $200 / 400 * 12 / 52 = $3.69."""
     home = Home()
     case.addCleanup(home.close)
     fakeadapter.install(home, claude="pass", codex="pass")
@@ -122,7 +136,7 @@ def open_used(case, limit, currency="USD", size=(100, 40)):
                                            "money": {"currency": currency}},
                    providers={"anthropic": {"mode": "subscription", "accounts": ["default"]},
                               "openai": {"mode": "subscription", "accounts": ["default"]}})
-    history(home, TASKS, [])
+    history(home, tasks, [])
     week = {"name": "weekly", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}
     home.write(".agentkit/state/usage.json", {"fetched_at": NOW, "providers": {
         provider: {"accounts": {"default": {"meters": [week]}}}
@@ -163,7 +177,7 @@ class SizeTable(unittest.TestCase):
         term.keys("Right")            # 300 to 400: 301–400 is no longer wholly above it
         term.wait(drawn(TABLE))
 
-    def test_off_and_no_limit_mark_no_row(self):
+    def test_off_and_no_limit_mark_no_row_over(self):
         for limit in (0, "no limit"):
             with self.subTest(limit=limit):
                 open_at(self, limit).wait(drawn(TABLE))
@@ -185,20 +199,24 @@ class SizeTable(unittest.TestCase):
         self.assertIn("\n  1–100  20 tasks\n", shown)   # whole, though the wide size is cut
         self.assertFalse(wider(term, 40))
 
-    def test_a_size_holding_a_build_a_sum_overflowed_shows_its_tasks_alone(self):
-        tasks = [{**TASKS[0], "executor_seconds": float("inf")}, *TASKS[1:]]
-        open_at(self, 300, tasks=tasks).wait(drawn(over([TABLE[0], "1–100       20", *TABLE[2:]])))
+    def test_unknown_hours_hide_per_line_numbers_but_keep_the_other_totals(self):
+        tasks = [{**TASKS[0], "executor_seconds": float("inf")}, *TASKS[1:-1],
+                 {**TASKS[-1], "executor_seconds": float("inf"), "done_when_seconds": -18000}]
+        # The only visible rate is 0%, so the merged column is two cells narrower.
+        table = [USD[0].replace("     merged", "   merged"), "1–100       20", USD[2],
+                 "301–400     20  0% 0–16         -     10.0 h          -   40.0 h  $9.23 · 20.0%  over  in all"]
+        open_used(self, 300, tasks=tasks).wait(drawn(table))
 
-    def test_usage_of_two_roles_on_priced_plans_reads_money_and_share_for_every_100_lines_live(self):
-        open_used(self, 300).wait(drawn(over(with_usage(TABLE, "$3.69 · 8.0%", last=""))))
+    def test_usage_of_two_roles_shows_money_and_share_per_100_lines_in_merged_tasks(self):
+        open_used(self, 300).wait(drawn(USD))
 
     def test_a_plan_with_no_price_reads_its_share_alone(self):
         # ChatGPT Pro has no euro price, so 1–100's usage reads its share alone beside priced Max 20x
-        open_used(self, 300, currency="EUR").wait(drawn(over(with_usage(TABLE, "8.0%", last=""))))
+        open_used(self, 300, currency="EUR").wait(drawn(EUR))
 
     def test_the_folded_layout_names_usage(self):
-        folded = [*FOLDED[:3], "  waiting 10.0 h  usage $3.69 · 8.0%", *FOLDED[4:6],
-                  "  went live 0%"]
+        folded = [*FOLDED[:3], "  waiting 10.0 h  usage $3.69 · 8.0%", *FOLDED[4:-1],
+                  "  waiting 40.0 h  usage $9.23 · 20.0%"]
         term = open_used(self, 200, size=(40, 50))
         term.wait(drawn(folded, FOLDED_HEADING))
         self.assertFalse(wider(term, 40))

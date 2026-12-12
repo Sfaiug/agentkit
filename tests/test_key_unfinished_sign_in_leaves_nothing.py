@@ -174,6 +174,7 @@ class UnfinishedSignInLeavesNothing(unittest.TestCase):
         self.term.wait(f"{KEYS}⏎ log in again")           # first on its line, lit as it opens
         self.term.keys("Enter")
         self.term.wait(QUIT)
+        self.term.wait("esc back")      # the sign-in over: a key before is its own, gone with it
         self.term.keys("Enter")                           # what it said read
         self.term.wait(lambda screen: on_page(screen)
                        and "Claude II's sign-in did not finish" in screen)

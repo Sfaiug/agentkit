@@ -23,6 +23,7 @@ import shlex
 import subprocess
 import tarfile
 import tempfile
+import time
 
 from . import config, gitcall, machines, orch
 
@@ -198,7 +199,8 @@ def _parcel(cwd, default, known, files, parcel, turn=None):
             tar.addfile(tar.gettarinfo(arcname="repo.bundle", fileobj=bundle), bundle)
 
 
-def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, files=None):
+def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, files=None,
+          prepared=None, useful=None):
     """(the suite sent to a helper that takes it, reason): an Away, or (None, why it runs here).
     `command` is what each of its pieces runs there (`piece`): one whose line is longer than one
     argument holds keeps the suite here; `files`, {variable: text}, go in the parcel, of any
@@ -206,7 +208,9 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     model turn's (agentkit/machine_turn.py), it goes to a machine that takes turns, holding
     `piece_cpus` of it until it starts, not half, `turn(tar)` adding its own files to the parcel.
     With `one`, a probe of a red stack's narrowing (land._probe), it holds only the CPUs its one
-    piece gets, so the probes of its round started beside it find the rest (`places`)."""
+    piece gets, so the probes of its round started beside it find the rest (`places`).
+    A running suite asks `useful(alias)` after probing, just before sending its tree.
+    `prepared` gets the seconds to send and prepare it, by the key all its pieces share."""
     try:
         aliases = _takers("turns" if turn else "tests")
         caps = {alias: machines.max_runs(alias) for alias in aliases} if turn else {}
@@ -244,8 +248,11 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
     # two hours then ran here on a host out of CPU (30 Oct 2026).
     for alias in sorted(filter(lambda alias: rooms[alias][0], aliases),
                         key=lambda alias: rooms[alias][0][0] * (1 if turn else -1)):
+        if useful and not useful(alias):
+            continue
         fit = rooms[alias][0]
         away = away._replace(alias=alias, count=fit[0], cpus=fit[1], memory_mb=fit[2], most=fit[3])
+        began = time.monotonic()
         sent, known = LOST, _known(alias, repo)
         try:
             while known is not None:
@@ -262,6 +269,8 @@ def start(piece_cpus, piece_mem_mb, cwd, log, command, turn=None, one=False, fil
         except (OSError, subprocess.SubprocessError):
             sent = LOST
         if not sent:
+            if prepared is not None:
+                prepared[away.key] = time.monotonic() - began
             log(f"suite on {alias}: {fit[0]} pieces, {fit[1]} CPUs and {fit[2]} MiB each")
             return away, ""
         finish(away)

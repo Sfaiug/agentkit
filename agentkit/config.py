@@ -84,6 +84,7 @@ RULEBOOK_DIR_ENV = "AGENTKIT_RULEBOOK_DIR"  # a dry run's: where rulebook.py wri
 RULES_REF = "refs/remotes/origin/HEAD"
 ACCOUNT_ENV = "AGENTKIT_ACCOUNT"           # which of a provider's `accounts` an adapter call is for
 FIRST_PROMPT_ENV = "AGENTKIT_FIRST_PROMPT"  # ... and the line its harness opens on, where it takes one
+LOGIN_MOVE_ENV = "AGENTKIT_LOGIN_MOVE"     # the launch's line to restore if it must copy on this login
 PROVIDER_ENV = "AGENTKIT_PROVIDER"         # ... and which providers, where a harness runs several's
 REMOTE_CONTROL_ENV = "AGENTKIT_REMOTE_CONTROL"  # ... and `on` or `off`, a seat's (remote_control)
 DEFAULT_ACCOUNT = "default"                # ... the login it has when it lists none: the empty name
@@ -685,6 +686,7 @@ def said_policy(table=None):
 def in_force(text, table=None):
     """ak's own text with POLICY numbers. `$Review_rounds` starts a budget line, replaced
     whole when review is off. Owner and project text stays theirs, dollars included."""
+    from . import task
     numbers = said_policy(table)
     rounds = numbers["review_rounds"]
     opening = ROUNDS_SAID.get(rounds, rounds)
@@ -710,7 +712,7 @@ def in_force(text, table=None):
                f"a task over {rounds} round{'' if rounds == 1 else 's'} is refused regardless.")
     resume_budget = (no_review if rounds == 0 else
                      f"--rounds raises the round limit, at most {rounds}.")
-    return Template(text).safe_substitute(numbers, Review_rounds=opening,
+    return Template(text).safe_substitute(numbers, Review_rounds=opening, max_checks=task.MAX_CHECKS,
                                           executor_size=executor_size, orchestrator_size=orchestrator_size,
                                           run_budget=run_budget, rounds_refusal=refusal, resume_budget=resume_budget,
                                           resume_example="" if rounds == 0 else f" --rounds {rounds}",
@@ -753,6 +755,15 @@ def load():
     for key in ("models", "providers"):
         if not isinstance(cfg.get(key), dict):
             raise Error(f"{path}: missing [{key}] table")
+    for name, entry in cfg["providers"].items():
+        if isinstance(entry, dict) and "price" in entry:
+            sep = "·"
+            try:
+                sep.encode(getattr(sys.stderr, "encoding", None) or "utf-8")
+            except UnicodeEncodeError:
+                sep = ">"
+            raise Error(f"{path}: remove price from [providers.{_toml_key(name)}]. "
+                        f"A price is kept per plan on config {sep} money.")
     drop_bare_free(cfg)     # one an older removal of its last model left behind
     # each table of [models], offered or not, as adding its provider's table offers one that was
     # not; the name's repr, as a quoted key may hold a line break
@@ -810,6 +821,8 @@ def load():
                         f"(got {reviewers!r})")
     if "continue_with" in defaults:
         _check_continue_with(f"{path}: [defaults].continue_with", defaults["continue_with"])
+    # a main to go back to is a moved seat's alone (orch.role_texts): new seats start on theirs
+    defaults.pop("back_to", None)
     # [defaults] may name a model removed since by hand: passed over here, as a default nobody
     # named is, and the first model takes a place it empties, so a seat can still start with
     # Enter.
@@ -869,6 +882,26 @@ def offered(cfg):
     harnesses = dict.fromkeys(cfg["models"][name]["harness"] for name in names)
     return [name for harness in harnesses for name in names
             if cfg["models"][name]["harness"] == harness]
+
+
+def marked_models(cfg, *, continued=True):
+    """Names marked for a role in defaults or a seat, including fallback marks when requested."""
+    marked = set()
+    for record in (cfg.get("defaults") or {}, *session_records().values()):
+        if not isinstance(record, dict):
+            continue
+        names = [record.get("orchestrator")]
+        groups = [record.get("workers"), record.get("reviewers")]
+        if continued:
+            names.append(record.get("back_to"))
+            later = record.get("continue_with")
+            if isinstance(later, dict):
+                groups.extend(later.get(role) for role in _DEFAULTS_ORDER)
+        for group in groups:
+            if isinstance(group, list):
+                names.extend(group)
+        marked.update(name for name in names if isinstance(name, str))
+    return marked
 
 
 def remove_provider(cfg, name):
@@ -1268,13 +1301,18 @@ def catalog_held_by_login(harness, cfg=None, first=None):
     return [_held_models(harness, account) for account in accounts]
 
 
-def catalog_held(harness, cfg=None):
+def catalog_held(harness, cfg=None, *, after_read=False):
     """catalog(harness, cfg) as its logins last listed it, however long ago and in whichever
     process, its manifest's table standing in for each never listed: for a draw, which asks no
-    harness and waits on none.  Each model is labelled as every screen names it (model_label)."""
-    table, models = catalog_table(harness), {}
+    harness and waits on none. With `after_read`, an unasked catalog has no release news.
+    Each model is labelled as every screen names it (model_label)."""
     # a draw reads no config for a harness never listed
-    for account in _logins(cfg, harness) if _kept(harness).is_dir() else [DEFAULT_ACCOUNT]:
+    kept = _kept(harness)
+    accounts = _logins(cfg, harness) if kept.is_dir() else [DEFAULT_ACCOUNT]
+    if after_read and not any((kept / f"{account}.json").is_file() for account in accounts):
+        return []
+    table, models = catalog_table(harness), {}
+    for account in accounts:
         for model in _held_models(harness, account) or table:
             models.setdefault(model["id"], model)
     return [{**model,

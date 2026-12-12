@@ -39,7 +39,7 @@ REFUSED = {"type": "assistant", "isApiErrorMessage": True, "apiError": "usage_li
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
-class AWaitingSeatContinuesOnAnotherLogin(unittest.TestCase):
+class WaitingSeats(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = home = Home()
@@ -68,8 +68,6 @@ class AWaitingSeatContinuesOnAnotherLogin(unittest.TestCase):
         home.write(".agentkit/state/usage.json", {
             "fetched_at": now, "reset_checked_at": now, "providers": {"anthropic": {
                 **accounts["default"], "accounts": accounts}}})
-        done = home.tick()
-        assert done.code == 0, done.out + done.err
 
     @classmethod
     def seat(cls, name, held, now):
@@ -86,6 +84,14 @@ class AWaitingSeatContinuesOnAnotherLogin(unittest.TestCase):
             "reason": "anthropic out of usage", "since": now - 600, "until": now + 3 * 86400,
             "continue": True}})
         return seat
+
+
+class AWaitingSeatContinuesOnAnotherLogin(WaitingSeats):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        done = cls.home.tick()
+        assert done.code == 0, done.out + done.err
 
     def state(self, name):
         """(the model its record runs, its login, the model it keeps to go back to, whether it

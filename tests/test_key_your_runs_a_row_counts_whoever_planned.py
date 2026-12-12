@@ -37,16 +37,16 @@ TEAMS = [
 # sums the 44 reviewed (the 1 unreviewed at no effort recorded, which has no row), Nova sums its 24
 # and Sage its 21.
 AT_100 = [
-    "Your team now: 28 of 45 tasks went live, 2.4 h of work and 2.0 h of wait per task live", "",
-    f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  left out   work   wait  usage",
-    f"● {NOVA} high     24  75% 55–88           -           -         -  2.0 h  1.7 h      -",
-    f"○ {SAGE} high          21  48% 28–68           -           -         -  3.1 h  2.6 h      -",
+    "Your team now: 28 of 45 tasks merged, 2.4 h of work and 2.0 h of wait per merged task", "",
+    f"ORCHESTRATOR{' ' * 13}tasks     merged  plan lines  answers in  missed asks   work   wait  usage",
+    f"● {NOVA} high     24  75% 55–88           -           -            -  2.0 h  1.7 h      -",
+    f"○ {SAGE} high          21  48% 28–68           -           -            -  3.1 h  2.6 h      -",
     "",
-    f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
+    f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   work   wait  usage",
     f"■ Bolt 3 max{' ' * 16}45  62% 48–75                44%      1.9  2.4 h  2.0 h      -",
     "",
-    f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",
-    f"■ Crux 2[ medium{' ' * 12}44  64% 49–76     1.8            0%  2.4 h  2.0 h      -",
+    f"REVIEWER{' ' * 17}tasks     merged  issues  taken back   work   wait  usage",
+    f"■ Crux 2[ medium{' ' * 12}44  64% 49–76     1.8           -  2.4 h  2.0 h      -",
     "", *NOTE_100,
 ]
 

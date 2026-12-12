@@ -70,7 +70,7 @@ class Screens(Menu):
             return ""
         for target, name, fake in (
                 # `c`'s catalog however read, build, meters and seat, none asked of a harness
-                *((config, read, lambda harness, cfg=None: [
+                *((config, read, lambda harness, cfg=None, **_kw: [
                     {"id": model, "label": config.model_label(harness, model), "efforts": efforts}
                     for model, efforts in CATALOG.items() if harness == "claude"])
                   for read in ("catalog", "catalog_now", "catalog_held")),

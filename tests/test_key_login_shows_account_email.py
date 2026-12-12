@@ -48,10 +48,13 @@ class LoginShowsAccountEmail(unittest.TestCase):
         term.wait(lambda s: s.startswith("agentkit · config · subscriptions") and "[→ log in again]" in s)
         return term
 
-    def _opening_line(self, term):
+    def _opening_line(self, term, refused="<refused>"):
+        # read once the sign-in is over and its pause asks for Esc: a key sent before is the
+        # sign-in's (pty_relay), let go as it ends
         term.keys("Enter")
-        lines = [line.rstrip() for line in term.wait("<refused>").split("\n") if line.strip()]
-        return lines[lines.index("<refused>") - 1]
+        lines = [line.rstrip() for line in term.wait(lambda s: refused in s and "esc back" in s)
+                 .split("\n") if line.strip()]
+        return lines[lines.index(refused) - 1]
 
     def test_main_ak_shows_account_email_for_single_account(self):
         now = time.time()
@@ -70,12 +73,16 @@ class LoginShowsAccountEmail(unittest.TestCase):
                  "two": {"email": "second@acme.test", "ends": now + 86400, "checked_at": now}},
                 providers={"anthropic": {"mode": "subscription", "accounts": ["default", "two"]}},
             )
+            # its own refusal: the screen a sign-in is given shows the last one's until ak clears it
+            fakeadapter.Adapter(Path(home.env["AGENTKIT_ADAPTER_DIR"]), "claude").answer(
+                "login", "<two refused>", 1, account="two")
             self.assertEqual(self._opening_line(term), "Opening Claude Code to log in as owner@acme.test…")
             term.keys("Escape")
             term.wait(lambda s: s.startswith("agentkit · config · subscriptions") and "Claude II" in s)
             term.keys("Down")
             term.wait(lambda s: "second@acme.test" in s and "[→ log in again]" in s)
-            self.assertEqual(self._opening_line(term), "Opening Claude Code to log in as second@acme.test…")
+            self.assertEqual(self._opening_line(term, "<two refused>"),
+                             "Opening Claude Code to log in as second@acme.test…")
 
     def test_ctrl_b_m_popup_shows_account_email(self):
         with Home() as home:
