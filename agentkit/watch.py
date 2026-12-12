@@ -6218,6 +6218,63 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
         return True
 
 
+class LoginMove:
+    """Follow this launch's copy cards through their redraws, until its first prompt."""
+
+    def __init__(self, session, harness, line, began):
+        name = session["name"]
+        self.harness = harness
+        self.session = pinned(session)
+        self.stale = _respawned(self.session, lambda held: held != name or prompted_since(held, began))
+        menu = config.manifest(harness)["login_move"]
+        self.cards, self.cursor = list(menu["cards"]), menu["cursor"]
+        self.previous = self.login = self.last = None
+        self.lines = [s for s in (orch.harness_plugin(harness).title_command(name), line) if s]
+
+    def advance(self):
+        """Read and act under the seat's send lock. True waits for another redraw."""
+        with notify.session_lock(self.session["name"]) as held:
+            if not self.session.get("pid") or self.stale(held):
+                return False
+            return self._answer(pane_text(self.session))
+
+    def _answer(self, pane):
+        rule, _ = screen_rule(self.harness, pane)
+        if not rule or rule["id"] == self.previous:
+            return True     # the next screen has yet to draw
+        if self.cards and rule["id"] == self.cards[0]["id"]:
+            region = pane_tail(strip_sgr(pane)).splitlines()[-rule["lines"]:]
+            card = rule["rows"].search("\n".join(region))
+            if not card or self.login and self.login != card["login"]:
+                return False
+            want = self.cards[0]["choose"].format(login=card["login"])
+            rows = [r.strip() for r in card["options"].splitlines()]
+            selected = [i for i, row in enumerate(rows) if row.startswith(self.cursor)]
+            choices = [i for i, row in enumerate(rows)
+                       if row.removeprefix(self.cursor).strip() == want]
+            if len(selected) != 1 or len(choices) != 1:
+                return False
+            if card[0] == self.last or pane_unread(self.session):
+                return True
+            delta = choices[0] - selected[0]
+            key = "Down" if delta > 0 else "Up" if delta < 0 else "Enter"
+            if orch.tmux_out("send-keys", "-t", _pane(self.session), key,
+                             socket=orch.seat_socket(self.session))[0]:
+                return False
+            self.last, self.login = card[0], card["login"]
+            if key == "Enter":
+                self.previous = self.cards.pop(0)["id"]
+            return True
+        if not self.cards and self.lines and rule["state"] == "at_prompt":
+            # The copy opens without the original launch's first prompt and with a branch title.
+            entered = []
+            if type_at_prompt(self.session, self.lines[0], note, stale=self.stale,
+                              entered=lambda: entered.append(True)) or entered:
+                self.lines.pop(0)
+            return bool(self.lines)
+        return not self.cards and rule["state"] == "working"  # still opening the confirmed copy
+
+
 def _resume_on(cfg, name, log, account, continuing, still=None, model=None, home=False):
     """Resume that seat's conversation on `account` (and `model`, where moving to one it
     continues with), told what the move cut (`cut_off`), as its first prompt where its harness

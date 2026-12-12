@@ -2708,7 +2708,6 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     harness = config.model(cfg, orchestrator)["harness"]
     recorded = seat_conversation(record, harness)
     provider = config.model(cfg, orchestrator)["provider"]
-    moving_login = account is not None
     if account is None and config.lists(cfg, provider, record.get("account")):
         account, homed = record.get("account"), {}
     else:
@@ -2741,6 +2740,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         if recorded:
             cmd, line, resumed = resume_command(held, orchestrator, recorded, ran_in,
                                                 seat=name, account=account, line=line)
+            if resumed:
+                cmd = login_move(cmd, harness, record, account, line)
             conversation = recorded
         else:
             cmd, conversation = fresh_command(held, orchestrator, seat=name, account=account, cwd=cwd)
@@ -2758,8 +2759,6 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
                  "back_to": selection.get("back_to") or selection["orchestrator"]})
     saved = []
     save = lambda: saved or (saved.append(1), config.update_session(name, **{**homed, **moved, "account": account}))
-    if resumed and moving_login:
-        cmd = login_move(cmd, harness, record, account, line)
     launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save)
     save()
     if hand_over:
@@ -5410,7 +5409,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
                                                   line=line, cwd=cwd)
                 opens_on = line
-            if resumed and still:
+            if resumed:
                 cmd = login_move(cmd, new_harness, record if kept else was, account, opens_on)
         except (config.Error, OSError) as exc:
             unhanded(handed, before)
