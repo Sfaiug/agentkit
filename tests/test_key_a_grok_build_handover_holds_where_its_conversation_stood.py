@@ -1,10 +1,11 @@
 """A seat on a Grok Build model moved to another harness's model finds, in its handover file, the
 summary its conversation's last compaction left, dated, and the turns said since, as
 test_key_a_handover_holds_where_the_conversation_stood.py checks for Claude; a checkpoint whose
-file is missing or outside its session's folder hands on none, nor an older one.  Black-box:
-`AK_BIN`'s popup moves a seat, its store as Grok Build 1.0.106 writes one."""
+file is missing, unreadable, outside its session's folder or without a summary hands on none, nor
+an older one.  Black-box: `AK_BIN`'s popup moves a seat, its store as Grok Build 1.0.106 writes
+one."""
 
-import json, time, unittest
+import json, os, time, unittest
 from urllib.parse import quote
 
 from fixtures.akbin import REAL_TMUX
@@ -34,12 +35,12 @@ def message(text, **more):
     return {"type": "user", "content": [{"type": "text", "text": text}], **more}
 
 
-def history(summary):       # the file a checkpoint names
+def history(*summary):      # the file a checkpoint names
     return json.dumps({"schema_version": 1, "compacted_history": [
         {"type": "system", "content": "You are Grok."},
         message("<user_info>\nShell: /bin/bash\n</user_info>", synthetic_reason="compaction_meta"),
         message(f"<user_query>\n{FIRST}\n</user_query>"),
-        message(summary, synthetic_reason="compaction_meta"),
+        *(message(text, synthetic_reason="compaction_meta") for text in summary),
         message("<system-reminder>", synthetic_reason="system_reminder")]}, indent=2)
 
 
@@ -58,6 +59,9 @@ class AGrokBuildHandoverHoldsWhereItsConversationStood(unittest.TestCase):
         for where, summary in ((f"{grok}/compaction_checkpoints/one", SUMMARY),
                                (f"{grok}/compaction_checkpoints/two", LATER), ("other", LATER)):
             self.home.write(f"{sessions}/{where}.json", history(summary))
+        kept = self.home.path / sessions / grok / "compaction_checkpoints"
+        (kept / "bare.json").write_text(history())
+        os.mkfifo(kept / "pipe.json")
         self.home.write(f"{sessions}/{grok}/updates.jsonl", "".join(
             json.dumps({"timestamp": start + 60 * at, "method": method,
                         "params": {"sessionId": grok, "update": update}}) + "\n"
@@ -75,6 +79,12 @@ class AGrokBuildHandoverHoldsWhereItsConversationStood(unittest.TestCase):
 
     def test_a_last_checkpoint_whose_file_is_missing_hands_on_no_summary(self):
         self.assertEqual(self.said_on_grok(checkpoint("gone"))[0], SAID)
+
+    def test_a_last_checkpoint_whose_file_is_a_pipe_hands_on_no_summary(self):
+        self.assertEqual(self.said_on_grok(checkpoint("pipe"))[0], SAID)
+
+    def test_a_last_checkpoint_holding_its_user_info_alone_hands_on_no_summary(self):
+        self.assertEqual(self.said_on_grok(checkpoint("bare"))[0], SAID)
 
     def test_a_last_checkpoint_outside_its_sessions_folder_hands_on_no_summary(self):
         self.assertEqual(self.said_on_grok(checkpoint("two", "../other.json"))[0], SAID)

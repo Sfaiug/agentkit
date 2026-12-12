@@ -307,7 +307,7 @@ def said(record, cwd, conversation):
 
 def compacted(record, cwd, conversation):
     """The summary is in the file the last checkpoint names, beside the record: the last message
-    there marked `compaction_meta`, an earlier one holding `<user_info>` (1.0.106)."""
+    there marked `compaction_meta`, unless it is the `<user_info>` marked so before it (1.0.106)."""
     last, since = None, []
     for who, message in messages(record, cwd, conversation):
         if who == "checkpoint":
@@ -321,14 +321,15 @@ def compacted(record, cwd, conversation):
         path = (folder / last["file"]).resolve()
         if not path.is_relative_to(folder):
             return None
-        history = json.loads(path.read_text(encoding="utf-8"))["compacted_history"]
+        history = json.loads(config.read_regular(path))["compacted_history"]
         text = [message["content"] for message in history
                 if message.get("synthetic_reason") == "compaction_meta"][-1]
         if not isinstance(text, str):
             text = "\n".join(part["text"] for part in text if part["type"] == "text")
-    except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
-        return None
-    return (text, last["at"], since) if text.strip() and last["at"] is not None else None
+    except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return None     # RuntimeError: a symlink loop, or JSON nested past the parser
+    return ((text, last["at"], since) if text.strip() and not text.startswith("<user_info>")
+            and last["at"] is not None else None)
 
 
 def error(record, cwd, conversation):
