@@ -4880,7 +4880,7 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
         peer for peer in group if peer != name]})
 
 
-def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
+def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
@@ -4891,9 +4891,6 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     alone, as it holds the rest.  None where the seat said nothing since it last moved and holds
     no summary, call or work in ak, as a new seat moved before its first word.
     """
-    plugin = harness_plugin(old_harness) if old_harness else None
-    said = plugin.said(record, record.get("cwd"), owned) if plugin and owned else None
-
     def dated(text, at):        # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
 
@@ -5266,7 +5263,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
     (`auto_moved_at`) instead; `stepped`, a step of the effort it runs `model` at, picks no
-    main and keeps the one it has.  Given `still`, a restart's last look at the harness it
+    main and keeps the one it has.  Given `still(pane, said)`, a restart's last look at the harness it
     replaces (`launch`'s), the move is made between turns or not at all: it goes on with no turn but
     one an earlier relaunch left owed (`watch.marked_line`) or its usage cut off, and a refusal
     ends it as a launch that failed.  Given `resumes`, the tick's move back onto the seat's main,
@@ -5382,8 +5379,12 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")
             # read once: whether it resumes the one it left decides its launch and its handover
             resumed = not kept and again and opened(new_harness, ran_in, again, account)
+            # The frozen look must compare against the very conversation the handover holds.
+            plugin = harness_plugin(old_harness) if old_harness else None
+            said = (plugin.said(record, record.get("cwd"), owned)
+                    if owned and (not kept or still and line) else None)
             given = None if kept else handover(
-                name, record, old_model, old_harness, owned, bool(line),
+                name, record, old_model, plugin, owned, said, bool(line),
                 (new_harness, again) if resumed else None)
             if given:
                 replace_file(handed, (before or b"") + given.encode())
@@ -5414,8 +5415,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         except (config.Error, OSError) as exc:
             unhanded(handed, before)
             return _one_line(exc)
-        # a seat showing nothing holds no text to keep; one tmux gave no capture of may
-        if pane != "" and not watch.carry_draft(session, old_harness, pane, new_harness, cfg):
+        # A tick's move leaves the field untouched for its frozen look (`still`).
+        if not still and pane != "" and not watch.carry_draft(
+                session, old_harness, pane, new_harness, cfg):
             unhanded(handed, before)
             return f"{name} stays on {old_model}: the text in its input field could not be kept"
         # Under what every redress and look reads the record under, till the new harness is up: a
@@ -5431,7 +5433,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             note, up = "", []   # `up` holds True once the new harness runs, on the move
             try:
                 launch(name, model, cwd, cmd, conversation, session, line=opens_on,
-                       started=lambda: up.append(True), still=still)
+                       started=lambda: up.append(True),
+                       still=still and (lambda pane: still(pane, said if line else None)))
                 failed = False
             except (config.Error, OSError) as exc:
                 note, failed = _one_line(exc), not up
@@ -5454,8 +5457,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             pass    # the note below already says the restart failed
         return note
     if not kept:
-        if old_harness:
-            harness_plugin(old_harness).forget(record)
+        if plugin:
+            plugin.forget(record)
         watch.forget(name, acknowledge=False)    # no latch of the old conversation survives it
     return note
 

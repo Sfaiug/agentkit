@@ -6287,22 +6287,28 @@ def _resume_on(cfg, name, log, account, continuing, still=None, model=None, home
         relaunched(name, harness, line, at, account=True, launched=takes)
 
 
-def field_empty(harness, pane):
-    """Whether that screen's input field, read whole, holds nothing: the only one a subscription
-    move respawns a live harness over, as the respawn ends whatever it holds."""
+def field_clear(harness, pane, last_prompt=None):
+    """Whether the field is empty or holds only the prompt the handover keeps, read whole."""
     # The owner, 5 Nov 2026: "the text in the input field should never be deleted ... Have the
     # change happen as soon as the input field is empty again, then we never risk that the
     # input gets lost."  A screen's rules can read a tall draft as an empty prompt.
-    return composer_draft(harness, pane) == ""
+    rule = last_prompt and screen_rule(harness, pane)[0]
+    if rule and (rule["picker"] or rule["state"] == "asking"):
+        return False    # a picker can hide a draft
+    if composer_draft(harness, pane) == "":
+        return True
+    rows = last_prompt and _composer_rows(harness, pane, exact=True)
+    return bool(rows and re.sub(r"\s+", "", "".join(rows))
+                == re.sub(r"\s+", "", last_prompt() or ""))
 
 
-def nothing_to_lose(seat, harness):
+def nothing_to_lose(seat, harness, last_prompt=None):
     """A respawn's last look at that seat's pane, its keys frozen (`orch.launch`'s `still`): its
-    field empty, and no keys its terminals hold unread (`pane_unread`, as between turns) before
+    field empty or holding only the prompt handed over, and no keys its terminals hold unread before
     its screen is read or after: one is taken off a terminal, or handed on to its harness's by
     its wrapper, meanwhile.  One no terminal holds either time, not yet drawn, shows nowhere:
     lost, the owner's choice of 21 Oct 2026."""
-    return (not pane_unread(seat) and field_empty(harness, pane_text(seat))
+    return (not pane_unread(seat) and field_clear(harness, pane_text(seat), last_prompt)
             and not pane_unread(seat))
 
 
@@ -6332,7 +6338,7 @@ def between_turns(name, harness, record, opened_at, pane=None, moving=False):
         return False
     pane = pane_text(seat)
     fresh = observed(name, harness, pane, seat_read(name), time.time(), record=record)
-    return (quiet and fresh["state"] == "at_prompt" and field_empty(harness, pane)
+    return (quiet and fresh["state"] == "at_prompt" and field_clear(harness, pane)
             and not fresh.get("holds")
             and not _turn_in_flight(harness, fresh)[0] and not pane_unread(seat))
 
@@ -6350,9 +6356,12 @@ def _last_user_prompt(name):
     if not seat or not seat[3]:
         return None
     try:
-        turns_said = seat[0].said(*seat[1:])
+        return _last_prompt(seat[0].said(*seat[1:]))
     except (OSError, ValueError, config.Error):
         return None
+
+
+def _last_prompt(turns_said):
     last = next((turn.get("text") for turn in reversed(turns_said or ())
                  if isinstance(turn, dict) and turn.get("who") == "user"), None)
     return last if isinstance(last, str) and last.strip() else None
@@ -6881,8 +6890,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         seat_write(name, usage_wait={**wait, "reason": reason, "until": until})
         # Said here, under every look above, as a restart elsewhere respawns the pane: its own
         # conversation (a handover reads it), a turn to go on and none the owner began since,
-        # its field empty and no question of its own open (the restart would answer it).
-        return "spent" if (owned and continuing and not own_turn and field_empty(harness, pane)
+        # no text outside the handover and no question of its own open (the restart would answer it).
+        return "spent" if (owned and continuing and not own_turn
+                           and field_clear(harness, pane, lambda: _last_user_prompt(name))
                            and not owner_question(notify.last(name))) else True
 
 
@@ -7218,8 +7228,11 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     # a waiting one's last look reads its frozen pane on ak's own server, the only one a launch
     # replaces a harness on unasked (`orch.launch`), listing no server: a stalled one would
     # outlast the freeze (FROZEN_MOST), refusing the respawn
-    still = paused if not waiting else (
-        lambda at: nothing_to_lose({"name": name, "pane": at}, harness))
+    def still(at, said):
+        if not waiting:
+            return paused(at)
+        return nothing_to_lose({"name": name, "pane": at}, harness, lambda: _last_prompt(said))
+
     for mark, home in continue_marks(record, waiting):
         try:
             other = config.model(cfg, mark)["provider"]
