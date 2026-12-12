@@ -237,6 +237,28 @@ tray = '[●◯] \S.*'
 # messages`, and over a question `Waiting for your answer`.
 away = '(?:Jump to bottom|Waiting for your answer|\d+ new messages?) \(ctrl\+End\) ↓'
 
+# Claude Code 2.1.341 offers these in order on a cross-account resume.
+[login_move]
+cards = [{id = "asking.copy", choose = "Copy to {login} and continue"},
+         {id = "asking.confirm-copy", choose = "Continue"}]
+cursor = "❯ "
+
+[[rule]]
+id = "asking.copy"
+state = "asking"
+rows = '''^ *This session belongs to another account
+ *Started as +[^\n]+
+ *Logged in as +(?P<login>\S+)
+(?P<options>(?: +\S[^\n]*\n)+) *enter to confirm · esc to exit\Z'''
+
+[[rule]]
+id = "asking.confirm-copy"
+state = "asking"
+lines = 15
+rows = '''^ *Copy this session to (?P<login>\S+)\?
+ *Continuing\s+this\s+conversation\s+in\s+a\s+new\s+account\s+shares\s+its\s+history,\s+including\s+the\s+files\s+that\s+Claude\s+read,\s+with\s+that\s+account\.
+(?P<options>(?: *(?:❯ +)?(?:Continue|Go Back)\n)+) *enter to confirm · esc to cancel\Z'''
+
 # Read in file order, first match wins: the dialog before the spinner, the spinner before the
 # prompt, because the composer is still drawn while a turn runs.
 # The menu a spent window draws in the composer's place where Claude Code arms no wait of its own,

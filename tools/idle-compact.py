@@ -2,15 +2,15 @@
 """Run a seat's harness in a terminal of its own, and look at the seat whenever its screen comes
 to rest, starts moving, or its harness exits.
 
-ak compacts no seat itself: each harness's own compaction does, and two compactors on one seat
-can only clash.  So nothing is typed here.  The owner's terminal and the harness's are copied
-both ways (`agentkit.pty_relay`); the harness's terminal is named on the seat's pane before the
+The owner's terminal and the harness's are copied both ways (`agentkit.pty_relay`).
+The harness's terminal is named on the seat's pane before the
 harness starts, so ak's own typing waits while the harness has input it has not read
 (`watch.pane_unread`); and the stream is watched for the moments a seat's word may change.  The
 name is from when ak compacted idle seats through this: the panes of seats running now name it.
 """
 
 import argparse
+from contextlib import nullcontext
 import errno
 import fcntl
 import os
@@ -25,7 +25,7 @@ import tty
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentkit import config, orch, watch
+from agentkit import config, notify, orch, watch
 from agentkit.pty_relay import Relay
 
 DEFAULT_HARNESS = "claude"
@@ -78,6 +78,7 @@ class Looks:
     def __init__(self, seat, harness, socket, pane, look=None):
         self.seat, self.harness, self.socket, self.pane = seat, harness, socket, pane
         self.look = look or self.start
+        self.move = None
         self.wake = threading.Event()
         threading.Thread(target=self.follow, daemon=True).start()
 
@@ -108,9 +109,65 @@ class Looks:
     def check(self):
         """Read the pane, and look at the seat where its reading differs from the published or
         looked one (`watch.unseen`)."""
-        pane = self.read()
+        with notify.session_lock(self.seat) if self.move else nullcontext() as name:
+            pane = self.read()
+            if self.move and pane is not None and not self.move.advance(name, pane):
+                self.move = None
         if pane is not None and watch.unseen(self.seat, self.harness, pane):
             self.look()
+
+
+class LoginMove:
+    """Follow this launch's copy cards through their redraws, until its first prompt."""
+
+    def __init__(self, looks, line, began):
+        self.harness = looks.harness
+        self.session = watch.pinned({"name": looks.seat, "pane": looks.pane})
+        self.stale = watch._respawned(self.session, lambda name: name != looks.seat
+                                      or watch.prompted_since(name, began))
+        menu = config.manifest(self.harness)["login_move"]
+        self.cards, self.cursor = list(menu["cards"]), menu["cursor"]
+        self.previous = self.login = self.last = None
+        self.lines = [s for s in (orch.harness_plugin(self.harness).title_command(looks.seat), line) if s]
+
+    def advance(self, name, pane):
+        if not self.session.get("pid") or self.stale(name):
+            return False
+        rule, _ = watch.screen_rule(self.harness, pane)
+        if not rule:
+            return True     # the harness is still drawing
+        if rule["id"] == self.previous:
+            return True     # Enter went in, the next card has yet to draw
+        if self.cards and rule["id"] == self.cards[0]["id"]:
+            region = watch.pane_tail(watch.strip_sgr(pane)).splitlines()[-rule["lines"]:]
+            card = rule["rows"].search("\n".join(region))
+            if not card or self.login and self.login != card["login"]:
+                return False
+            want = self.cards[0]["choose"].format(login=card["login"])
+            rows = [r.strip() for r in card["options"].splitlines()]
+            selected = [i for i, row in enumerate(rows) if row.startswith(self.cursor)]
+            choices = [i for i, row in enumerate(rows)
+                       if row.removeprefix(self.cursor).strip() == want]
+            if len(selected) != 1 or len(choices) != 1:
+                return False
+            if card[0] == self.last or watch.pane_unread(self.session):
+                return True
+            delta = choices[0] - selected[0]
+            key = "Down" if delta > 0 else "Up" if delta < 0 else "Enter"
+            if orch.tmux_out("send-keys", "-t", self.session["pane"], key)[0]:
+                return False
+            self.last, self.login = card[0], card["login"]
+            if key == "Enter":
+                self.previous = self.cards.pop(0)["id"]
+            return True
+        if not self.cards and self.lines and rule["state"] == "at_prompt":
+            # The copy opens without the original launch's first prompt and with a branch title.
+            entered = []
+            if watch.type_at_prompt(self.session, self.lines[0], watch.note, stale=self.stale,
+                                    entered=lambda: entered.append(True)) or entered:
+                self.lines.pop(0)
+            return bool(self.lines)
+        return not self.cards and rule["state"] == "working"  # still opening the confirmed copy
 
 
 def seat_looks(harness):
@@ -143,6 +200,7 @@ def name_input_tty(path):
 
 
 def run(options, command):
+    move, began = os.environ.pop(config.LOGIN_MOVE_ENV, None), time.time()
     child_pid, master_fd = os.forkpty()
     if child_pid == 0:
         try:
@@ -194,6 +252,8 @@ def run(options, command):
         # has the seat looked at again
         drawn_mono, moving = time.monotonic(), False
         looks = seat_looks(options.harness)
+        if looks and move is not None:
+            looks.move = LoginMove(looks, move, began)
         widest = config.manifest(options.harness).get("terminal", {}).get("widest")
 
         def output(_data):

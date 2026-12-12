@@ -2708,6 +2708,7 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
     harness = config.model(cfg, orchestrator)["harness"]
     recorded = seat_conversation(record, harness)
     provider = config.model(cfg, orchestrator)["provider"]
+    moving_login = account is not None
     if account is None and config.lists(cfg, provider, record.get("account")):
         account, homed = record.get("account"), {}
     else:
@@ -2757,6 +2758,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
                  "back_to": selection.get("back_to") or selection["orchestrator"]})
     saved = []
     save = lambda: saved or (saved.append(1), config.update_session(name, **{**homed, **moved, "account": account}))
+    if resumed and moving_login:
+        cmd = login_move(cmd, harness, record, account, line)
     launch(name, orchestrator, cwd, cmd, conversation, session, still, line=line, started=save)
     save()
     if hand_over:
@@ -2874,6 +2877,15 @@ def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=
                 return fresh, None, False
         return command(cfg, model, conversation, account=account, rulebook=rulebook, line=line,
                        cwd=launch_cwd), line, True
+
+
+def login_move(cmd, harness, before, account, line):
+    # Only this launch knows it moved the conversation. Its pane reader can answer until
+    # the first turn without leaving permission for a later tick or launch in the record.
+    if ((before.get("account") or config.DEFAULT_ACCOUNT) != (account or config.DEFAULT_ACCOUNT)
+            and config.manifest(harness).get("login_move")):
+        return ["env", f"{config.LOGIN_MOVE_ENV}={line or ''}", *cmd]
+    return cmd
 
 
 def name_receipts(name):
@@ -5382,7 +5394,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                                      else {"efforts": config.orchestrating_at(
                                          cfg["models"], record, model, effort)})
             if kept:
-                (cmd, opens_on, _), conversation = resume_command(
+                (cmd, opens_on, resumed), conversation = resume_command(
                     held, model, kept, ran_in, seat=name, account=account, line=line), kept
             elif resumed:
                 conversation, opens_on = again, line
@@ -5398,6 +5410,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
                                                   line=line, cwd=cwd)
                 opens_on = line
+            if resumed and still:
+                cmd = login_move(cmd, new_harness, record if kept else was, account, opens_on)
         except (config.Error, OSError) as exc:
             unhanded(handed, before)
             return _one_line(exc)
