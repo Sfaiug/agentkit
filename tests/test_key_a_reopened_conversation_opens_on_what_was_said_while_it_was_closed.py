@@ -5,14 +5,14 @@ main: acme-one (claude), or cody-one (codex), which takes no first prompt.  They
 tests/test_key_a_seat_moved_back_resumes_the_conversation_it_left.py stages its seats, moved off it.
 """
 
-import json, re, shlex, sys, time, unittest, uuid
+import json, re, sys, time, unittest, uuid
 from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
-from fixtures.akseat import FIXTURES, PANE, Seat
+from fixtures.akseat import Seat
 import test_key_a_seat_on_another_provider_s_model_restarts_back_between_turns as back
 
 EARLIER = "## Its conversation on {}\n\n**user:** Add a retry button.\n\n"
@@ -52,8 +52,7 @@ class AReopenedConversationOpensOnWhatWasSaidWhileItWasClosed(unittest.TestCase)
             cls.untouched(seat)
             if name == "codex":
                 cls.codex = seat
-                cls.fakes[harness].answer("interactive", shlex.join([
-                    sys.executable, str(PANE), str(FIXTURES / "codex-prompt-pane.txt"), str(seat.typed_file), "›"]))
+                cls.fakes[harness].answer("interactive", seat.pane_command("codex-prompt-pane.txt", "›"))
         cls.read(20)
         cls.tick()
         home.write(cls.kept / "seat-cut.json", {"usage_wait": {

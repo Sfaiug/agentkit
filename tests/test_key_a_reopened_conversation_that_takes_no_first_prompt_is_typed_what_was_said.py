@@ -2,14 +2,12 @@
 
 import json
 import os
-import shlex
-import sys
 import time
 import unittest
 
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home, boxable
-from fixtures.akseat import FIXTURES, PANE, Seat
+from fixtures.akseat import Seat
 from fixtures.hookdrive import conversation
 from test_key_a_refill_resumes_waiting_seats_in_the_same_tick import reading
 from test_key_usage_return_resumes_every_harness import usage_wait
@@ -43,9 +41,8 @@ class ReopenedConversation(unittest.TestCase):
                                         "continue_with": {"orchestrator": ["beta-one"]}})
         home.write(".local/share/muse/sessions/2026/12/08/muse-acme/session.jsonl", json.dumps({
             "payload": {"kind": "run", "event": {"kind": "started", "prompt": "The depot is DX-40."}}}) + "\n")
-        for harness, screen in (("claude", seat.screen_file), ("muse", FIXTURES / "muse-prompt-pane.txt")):
-            self.fakes[harness].answer("interactive", shlex.join(
-                [sys.executable, str(PANE), str(screen), str(seat.typed_file)]))
+        self.fakes["claude"].answer("interactive", seat.pane_command())
+        self.fakes["muse"].answer("interactive", seat.pane_command("muse-prompt-pane.txt"))
         self.tick(spent="muse")
         self.session = home.path / ".agentkit/state/session-acme.json"
         seat.record = json.loads(self.session.read_text())

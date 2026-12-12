@@ -84,17 +84,20 @@ class Seat:
         if alive:
             self.start()
 
+    def pane_command(self, screen=None, composer=None):
+        """The pane's command, also for an adapter reopening this seat on another screen."""
+        return shlex.join([sys.executable, str(self.program), *(["--editor"] if self.editor else []),
+                           str(FIXTURES / screen if screen else self.screen_file),
+                           str(self.typed_file), composer or self.composer, *self.asks])
+
     def start(self):
         """Open the seat's session, as ak's launch does, and wait for its screen."""
         width, height = _size(self.screen)
-        command = shlex.join([sys.executable, str(self.program),
-                              *(["--editor"] if self.editor else []), str(self.screen_file),
-                              str(self.typed_file), self.composer, *self.asks])
         done = self.home.tmux("-f", "/dev/null", "new-session", "-d", "-s", self.name,
                               "-x", str(width), "-y", str(height), "-c", str(self.cwd),
                               "-e", f"AGENTKIT_SESSION={self.name}",
                               "-e", f"AGENTKIT_TMUX_SOCKET={SOCKET}",
-                              "-P", "-F", "#{pane_id}", command)
+                              "-P", "-F", "#{pane_id}", self.pane_command())
         assert done.code == 0, done.err
         self.pane = done.out.strip()
         target = f"={self.name}:"
