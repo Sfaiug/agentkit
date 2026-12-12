@@ -148,7 +148,9 @@ def takers(cfg, providers, workers=None, role="executor", reviewers=None, writer
     of lab. The owner, 11 Dec 2026: "50/50 draw wins".
 
     A reviewer's pick given `writers` leaves out reviewers sharing a lab with any writer
-    while another runnable, unbarred reviewer shares none. The owner, 18 Nov 2026: "same
+    while another runnable, unbarred reviewer shares none; while one is not running low, only
+    such a one counts, as one running low stands behind the rest whatever its lab
+    (`running_low`). The owner, 18 Nov 2026: "same
     provider or model for both roles should still be allowed if only picked, but if multiple
     picked then from different." A subscription of a writer's lab therefore keeps no payg
     reviewer of another lab out. If the preferred reviewers are spent, `ready_order` tries
@@ -167,7 +169,8 @@ def takers(cfg, providers, workers=None, role="executor", reviewers=None, writer
         if writers:
             workers = usage.marked(cfg, workers, role, reviewers)
             ready = [name for name in workers if name in offered and name not in skip]
-            far = [name for name in ready
+            roomy = [name for name in ready if not usage.model_low(cfg, name, providers)] or ready
+            far = [name for name in roomy
                    if all(pair_tier(cfg, writer, name) == 0 for writer in writers)]
             if far:
                 by_lab = [name for name in ready if name not in far]
@@ -228,10 +231,7 @@ def refuse_outside_group(cfg, name, group, role):
 
 def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, preset=False,
                 quiet=False, repo=None, workers=None, reviewers=None, draw=None, skip=()):
-    """Pick the executor in draw order. At launch, pick its unnamed reviewer among those
-    eligible and not running low (`usage.model_low`), falling back to all eligible reviewers.
-    Prefer another lab, then another model of the executor's lab, then the executor itself.
-    Draw order breaks ties.
+    """Pick the executor in draw order, then its unnamed reviewer first in `reviewer_order`.
 
     The owner, 24 Nov 2026: "exec if multiple, then choose randomly 50/50 no preferance, and
     reviewer also randomly 50/50 no preferance, prefering a model from a different company
@@ -242,7 +242,6 @@ def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, 
     A named role uses that model. want_review=False switches review off. `skip` names
     executors to leave out before the draw.
     """
-    from . import usage
     workers, reviewers = config.role_groups(cfg, workers, reviewers)
     if reviewers is not None:
         refuse_outside_group(cfg, want_review, reviewers, "reviewer")
@@ -290,10 +289,6 @@ def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, 
             raise turns.QuotaDry("no eligible reviewer: no worker with budget is left to review"
                            f"{where}; waiting for review")
         reviewer = candidates[0]
-        if not resuming:
-            reads = getattr(review_order, "reads", {})
-            reviewer = next((name for name in candidates
-                             if not usage.model_low(cfg, name, reads.get(name, providers))), reviewer)
     transitions.review_providers(cfg, executor, reviewer)
     return executor, reviewer
 
@@ -394,14 +389,25 @@ def known(cfg, names):
             if name and model(name)]
 
 
+def running_low(cfg, order):
+    """The names of a `ready_order` pick running low (`usage.model_low`) on the readings it
+    picked them on; none of a list that carries no readings.  Every reviewer ranking puts
+    these behind the rest before it weighs labs (`reviewer_order`, `best_pair`).  The owner,
+    24 Nov 2026: "when 1% remaining, pick the other, unless the other also 1%"."""
+    from . import usage  # here, not at the top: usage imports staffing
+    reads = getattr(order, "reads", {})
+    return {name for name in reads if name in order and usage.model_low(cfg, name, reads[name])}
+
+
 def reviewer_order(cfg, writers, order):
-    """The order given, by each reviewer's worst `pair_tier` beside the writers.  `writers`
+    """The order given, every reviewer `running_low` behind the rest, then by each one's worst
+    `pair_tier` beside the writers.  `writers`
     is the model that wrote the work, or every model that wrote part of it: a PR's
     orchestrator and the fixer its fix was handed to.  A model tends to miss the mistakes it
     makes, so its own review is the last choice -- but only a choice, never a refusal: one
     worker reviews itself."""
-    names = known(cfg, writers)
-    tiered = [(max((pair_tier(cfg, each, name) for each in names), default=0), name)
+    names, low = known(cfg, writers), running_low(cfg, order)
+    tiered = [((name in low, max((pair_tier(cfg, each, name) for each in names), default=0)), name)
               for name in known(cfg, order)]
     return [name for _, name in sorted(tiered, key=lambda each: each[0])]
 
@@ -495,8 +501,9 @@ def pair_tier(cfg, executor, reviewer):
 
 def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None):
     """Take the first executor in draw order that forms a pair. The owner, 11 Dec 2026:
-    "50/50 draw wins". For that executor, prefer another lab, then another model of its
-    lab, then its own model (21 Oct and 18 Nov 2026). Reviewer draw order breaks ties.
+    "50/50 draw wins". For that executor, prefer a reviewer not `running_low`, then another
+    lab, then another model of its lab, then its own model (21 Oct and 18 Nov 2026).
+    Reviewer draw order breaks ties.
 
     A replacement builder's reviewer also reviews the work of earlier `writers`. Rank
     reviewers by their worst tier beside all writers and the builder, then by their tier
@@ -505,7 +512,7 @@ def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None)
     Return None if no pair forms. When a resume supplies its saved pair (`than`), return
     the drawn pair only if its own `pair_tier` improves on the saved pair's.
     """
-    earlier = known(cfg, writers)
+    earlier, low = known(cfg, writers), running_low(cfg, reviewers or ())
     for executor in executors or ():
         best, key = None, None
         for reviewer in reviewers or ():
@@ -515,10 +522,10 @@ def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None)
             tier = max([own, *(pair_tier(cfg, one, reviewer) for one in earlier)])
             if tier == 2 and not allow_self:
                 continue
-            if key is None or (tier, own) < key:
-                key, best = (tier, own), reviewer
+            if key is None or (reviewer in low, tier, own) < key:
+                key, best = (reviewer in low, tier, own), reviewer
         if key is not None:
-            if than is not None and ((bar := pair_tier(cfg, *than)) is None or key[1] >= bar):
+            if than is not None and ((bar := pair_tier(cfg, *than)) is None or key[2] >= bar):
                 return None
             return executor, best
     return None

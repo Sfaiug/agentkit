@@ -6,7 +6,10 @@ picked, but if multiple picked then from different."  `staffing.ready_order` nar
 before `usage.pick_order` reads it, so the pick is the one a run marked with only the reviewers
 on other providers gets, so a subscription on the writer's provider keeps no payg reviewer on
 another out.  22 Nov: "Own lab reviews when spent": a pick that comes back empty is made again
-of the reviewers it left out alone, so it never names one on another provider.  A reviewer that
+of the reviewers it left out alone, so it never names one on another provider.  Before any
+lab, a reviewer running low stands behind the rest (`staffing.running_low`), so it keeps
+none of a writer's lab out, and a resume never hands the review to it from one that is not.
+24 Nov: "when 1% remaining, pick the other, unless the other also 1%".  A reviewer that
 is unready or barred, a list on the writer's provider alone, or a writer the config does
 not know leaves the pick as it is without writers.  A handover picks both roles from providers
 that have not refused the work (`staffing.next_executor`), so a refused subscription keeps no payg one out of either,
@@ -67,6 +70,43 @@ class ReviewersBesideWriters(Sandbox):
         self.assertEqual(self.pick(["astra"]), [])
         self.assertEqual(self.pick(None, ["opus"], self.logs.append), ["opus", "fable"])
         self.assertEqual(self.logs, [])     # neither is left out of the pick returned
+
+    def test_one_running_low_stands_behind_the_rest_unless_they_run_low_too(self):
+        for used, ranked in ((40, ["fable", "opus", "astra"]), (97, ["astra"])):
+            with self.subTest(acme=used):
+                self.providers = meters(acme=used, beta=97)
+                order = self.pick(None, ["opus"])
+                self.assertEqual(staffing.reviewer_order(self.cfg, ["opus"], order), ranked)
+
+    def test_a_resume_handing_the_build_over_pairs_it_with_one_not_running_low(self):
+        self.providers = meters(acme=40, beta=97)
+        self.cfg["models"]["wren"] = {**self.cfg["models"]["opus"], "model": "wren-1"}
+        state = {"step": "executor", "executor": "opus", "reviewer": "fable",
+                 "workers": ["opus", "wren"], "reviewers": ["astra", "fable"]}
+        self.assertEqual(staffing.resume_models(self.cfg, self.providers, state, skip=("opus",)),
+                         ("wren", "fable"))
+
+    def test_a_resume_keeps_its_reviewer_from_one_running_low(self):
+        self.providers = meters(acme=40, beta=97)
+        directory = config.RUNS / "low-probe"
+        directory.mkdir()
+        task = directory / "task.md"
+        task.write_text("---\nrepo: none\nrounds: 1\n---\n# Acme build\n\n"
+                        "## Done when\n```bash\ntrue\n```\n")
+        state = {"run_id": directory.name, "task": str(task), "title": "Acme build",
+                 "state": "interrupted", "step": "executor", "executor": "opus",
+                 "reviewer": "fable", "workers": ["opus"], "reviewers": ["astra", "fable"],
+                 "round_summaries": [], "rounds": 1, "no_merge": True, "scratch": True,
+                 "worktree": str(self.root), "repo": None, "base": None, "branch": None,
+                 "base_sha": None, "verdict": None}
+        record.save_state(directory, state)
+        opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
+                "--no-merge": True, "--no-worktree": True, "--bg": False}
+        with patch.object(run, "collect_usage", return_value=self.providers), \
+                patch.object(run, "rounds"), patch.object(run, "write_result"), \
+                patch.object(run.worktrees, "settle_run"):
+            result = run.loop(self.cfg, directory, task, opts, lambda _: None, prior=state)
+        self.assertEqual((result["executor"], result["reviewer"]), ("opus", "fable"))
 
     def at_two_moments(self, listed):
         """The pick of `listed` beside opus with astra refused until 10001, and how many picks
