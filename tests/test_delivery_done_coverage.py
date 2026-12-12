@@ -17,7 +17,7 @@ class DeliveryDoneCoverage(unittest.TestCase):
             akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
             seat = Seat(home, alive=False)
             ask = "Email a receipt and archive a copy."
-            repeated = f"{ask}\n{ask}"
+            repeated = "\n".join([ask] * 4)
             other = "Include the total."
             home.write(conversation(home, seat), "".join(
                 json.dumps({"type": "user", "timestamp": f"2026-11-05T10:0{n}:00Z",
@@ -29,7 +29,9 @@ class DeliveryDoneCoverage(unittest.TestCase):
 
             kept = [finding("owner/1.md:1"),
                     finding("owner/1.md:1", what="No archive copy"),
-                    finding("owner/1.md:1", why="Needed for returns"),
+                    finding("owner/1.md:1", why="Needed for audits"),
+                    finding("owner/1.md:2", what="No email"),
+                    finding("owner/1.md:3", why="Needed for returns"),
                     finding("owner/1.md:1", quote="a receipt"),
                     finding("owner/2.md:1"),
                     finding("conversation.md:1"), finding("conversation.md:2"),
@@ -37,7 +39,7 @@ class DeliveryDoneCoverage(unittest.TestCase):
             # The scratch edit passes hand-in, but only the third message asked for the total.
             fake = fakeadapter.install(home, claude={
                 "write": {"owner/1.md": repeated + "\n" + other, "notes.md": repeated},
-                "hand_in": [*kept, finding("owner/1.md:2"), finding("owner/1.md:3", quote=other),
+                "hand_in": [*kept, finding("owner/1.md:4"), finding("owner/1.md:5", quote=other),
                             finding("owner/1.md:1"), finding("notes.md:1", what="No email"), ["done"]],
                 "final": "Checked."})["claude"]
             done = home.ak("orch", "check", seat.name)
