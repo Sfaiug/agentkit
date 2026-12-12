@@ -318,9 +318,8 @@ def _held(sql):
     so neither sees a store changed after the other: one from before 2.4 has no `session_part`."""
     def held(db):
         db.execute("BEGIN")
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_part'").fetchone():
-            return sql
-        return sql.replace(_PARTS, "LEFT JOIN (SELECT NULL AS data, NULL AS ordinal) p ON 0")
+        kept = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_part'").fetchone()
+        return sql if kept else sql.replace(_PARTS, "LEFT JOIN (SELECT NULL AS data, NULL AS ordinal) p ON 0")
     return held
 
 
@@ -423,7 +422,7 @@ def _read_db(path, sql, *args, missing_ok=False, stream=False):
             return (first[0] if first is not None else None), None
     except FileNotFoundError: return ([] if not stream else None, None) if missing_ok else (None, f"{path} not found")
     except (OSError, sqlite3.Error) as exc: return None, str(exc)
-def _read_updated(path, session, columns=_SESSION_QUERY[0], where=_SESSION_QUERY[1], joins=_PARTS):
+def _read_updated(path, session, columns=_SESSION_QUERY[0], where=_SESSION_QUERY[1], joins=_SESSION_QUERY[3]):
     return _read_db(path, _held(f"SELECT s.time_updated, m.session_id, {columns}, m.seq IS NULL FROM session_v2 s"
                     f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} {joins} WHERE s.id = ?"), session, stream=True)
 def _read_subtree(path, session, missing_ok=False):
@@ -659,7 +658,7 @@ def _session_rows(conversation):
         return None
     read = []
     for _, held in itertools.groupby(found, lambda row: row[0]):    # a row per part of a message
-        (_, kind, created, data, _), *_ = held = list(held)
+        _, kind, created, data, _ = (held := list(held))[0]
         try:
             message = json.loads(data)
         except (TypeError, ValueError):
@@ -672,8 +671,7 @@ def _session_rows(conversation):
 
 
 def _part(stored):
-    """That part as `session_part` keeps it, or None where Python cannot read it (none kept, no
-    UTF-8, nested past its recursion limit), so one costs only itself."""
+    """That part as `session_part` keeps it, else None: none kept, no UTF-8, nested too deep."""
     try:
         return json.loads(stored)
     except (TypeError, ValueError, RecursionError):

@@ -1,16 +1,10 @@
 """A seat moved off an OpenCode model hands over every answer of its session, those OpenCode 2.4
-keeps as rows of `session_part` beside the ones held in their own row.  Black-box: `AK_BIN`'s
-popup moves a seat on its `c` page to Grok, its session written as OpenCode 2.4.6 writes one; a
-store from before 2.4 has no such table."""
+keeps as rows of `session_part` too.  Black-box: `AK_BIN`'s popup moves a seat on its `c` page to
+Grok, its session as OpenCode 2.4.6 writes one, or one from before 2.4 without that table."""
 
 from contextlib import closing
-import json
-import shlex
-import sqlite3
-import sys
-import time
+import json, shlex, sqlite3, sys, time, unittest
 from pathlib import Path
-import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
