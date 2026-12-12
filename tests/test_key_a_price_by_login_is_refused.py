@@ -14,6 +14,8 @@ class PriceByLogin(unittest.TestCase):
         with Home() as home:
             home.write(".agentkit/config.toml", BASE + "price = { default = 100 }\n")
             for env, page in (({}, "config · money"),
+                              ({"PYTHONIOENCODING": "cp932"}, "config > money"),
+                              ({"PYTHONIOENCODING": "iso8859-5"}, "config > money"),
                               ({"LC_ALL": "C", "PYTHONUTF8": "0"}, "config > money")):
                 done = home.ak("models", "--json", env=env)
                 self.assertEqual(done.code, 2, done.err)

@@ -757,7 +757,11 @@ def load():
             raise Error(f"{path}: missing [{key}] table")
     for name, entry in cfg["providers"].items():
         if isinstance(entry, dict) and isinstance(entry.get("price"), dict):
-            sep = ">" if getattr(sys.stderr, "encoding", None) == "ascii" else "·"
+            sep = "·"
+            try:
+                sep.encode(getattr(sys.stderr, "encoding", None) or "utf-8")
+            except UnicodeEncodeError:
+                sep = ">"
             raise Error(f"{path}: remove the price table from [providers.{_toml_key(name)}]. "
                         f"A price is kept per plan on config {sep} money.")
     drop_bare_free(cfg)     # one an older removal of its last model left behind
