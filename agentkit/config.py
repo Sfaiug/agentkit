@@ -755,6 +755,10 @@ def load():
     for key in ("models", "providers"):
         if not isinstance(cfg.get(key), dict):
             raise Error(f"{path}: missing [{key}] table")
+    for name, entry in cfg["providers"].items():
+        if isinstance(entry, dict) and isinstance(entry.get("price"), dict):
+            raise Error(f"{path}: remove the price table from [providers.{_toml_key(name)}]. "
+                        "A price is kept per plan on config · money.")
     drop_bare_free(cfg)     # one an older removal of its last model left behind
     # each table of [models], offered or not, as adding its provider's table offers one that was
     # not; the name's repr, as a quoted key may hold a line break

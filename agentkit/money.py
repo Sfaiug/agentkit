@@ -56,12 +56,13 @@ def parse(text, most=MAX_PRICE):
     return int(value) if value == value.to_integral_value() else float(value)
 
 
+# The owner, 12 Dec 2026, on a price by login: "Drop it",
+# "price is per sub type, whcih can differ between logins".
 def price(cfg, provider, plan, paid="USD"):
     """What one login of `provider` on `plan` costs a month in `paid`, or None: the price kept
-    for it in `paid` (`typed`), else the provider's own numeric `price` in `cfg` (never a `price`
-    table by login, as usage is kept by plan), else the plan's list price in `paid` on the
-    manifest of the harness that asks its logins, with `[money] vat` percent added to the cent, a
-    half cent up."""
+    for it in `paid` (`typed`), else the provider's own numeric `price` in `cfg`, else the plan's
+    list price in `paid` on the manifest of the harness that asks its logins, with `[money] vat`
+    percent added to the cent, a half cent up."""
     given = typed(cfg, provider, plan, paid)
     if given is not None:
         return given
