@@ -1,5 +1,6 @@
 """Move acme from OpenCode to Claude mid-turn through the popup.  Its handover keeps each call
-OpenCode dates no earlier than the owner's last message, wherever its session holds the call."""
+OpenCode dates no earlier than the owner's last message, oldest first, wherever its session holds
+the call."""
 
 from contextlib import closing
 import json, sqlite3, time, unittest
@@ -71,8 +72,10 @@ class ACutOpencodeTurnsHandoverHoldsWhatItDid(unittest.TestCase):
     def test_only_calls_since_the_owners_last_message(self):
         self.moved(
             ("user", 0, {"text": FIRST}),
-            # the owner wrote while this step ran: one call before their message, one after it
-            ("assistant", 10, {"content": [call("shell", LIST, 99), call("shell", READ, 101)]}),
+            # the owner wrote while this step ran: its last call alone was made after their message
+            ("assistant", 10, {"content": [
+                {**call("shell", LIST), "time": {"created": None}}, call("shell", LIST, 99),
+                call("shell", READ, 101)]}),
             ("user", 100, {"text": STEER}),
             ("assistant", 100, {"content": [call("shell", GREP, 100)]}),   # their millisecond
             ("shell", 110, {"command": "git status"}),
@@ -81,7 +84,7 @@ class ACutOpencodeTurnsHandoverHoldsWhatItDid(unittest.TestCase):
         self.assertEqual(
             self.ends_on(FIRST, STEER), f"## Its conversation on mimo\n\n**user:** {FIRST}\n\n"
             f"**user:** {STEER}\n\n**mimo:** Now its tests.\n\n" + calls_text(
-                ("shell", READ), ("shell", GREP), ("shell", TEST), ("read", STREAMED)))
+                ("shell", GREP), ("shell", READ), ("shell", TEST), ("read", STREAMED)))
 
     def test_with_no_message_of_the_owners_every_call(self):
         self.moved(("assistant", 0, {"content": [call("shell", LIST, 1)]}),
