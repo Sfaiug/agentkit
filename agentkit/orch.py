@@ -2879,8 +2879,7 @@ def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=
 
 
 def login_move(cmd, harness, before, account, line):
-    # Only this launch knows it moved the conversation. Its pane reader can answer until
-    # the first turn without leaving permission for a later tick or launch in the record.
+    # This launch knows it changed logins, so its permission to copy needs no mark in the record.
     if ((before.get("account") or config.DEFAULT_ACCOUNT) != (account or config.DEFAULT_ACCOUNT)
             and config.manifest(harness).get("login_move")):
         return ["env", f"{config.LOGIN_MOVE_ENV}={line or ''}", *cmd]

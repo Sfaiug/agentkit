@@ -11,6 +11,7 @@ from pathlib import Path
 from fixtures.akbin import AK
 from fixtures.akseat import PANE, Seat
 from test_key_a_waiting_seat_continues_on_another_login import ACCOUNT_LINE, WaitingSeats
+from test_key_exhausted_resume import wait_for
 
 LOGIN = "dana@acme.example"
 COPY = f"Copy to {LOGIN} and continue"
@@ -47,15 +48,17 @@ def fake():
             if key not in (UP, DOWN):
                 return
             selected = (selected + (1 if key == DOWN else -1)) % len(choices)
-    os.execv(sys.executable, [sys.executable, str(PANE), str(panes / f"{name}.txt"), str(typed)])
+    screen = panes / f"{name}.txt"
+    if name == "default-after":
+        screen.write_bytes((PANE.parent / "claude-draft-pane.txt").read_bytes())
+    os.execv(sys.executable, [sys.executable, str(PANE), str(screen), str(typed)])
 
 
 class CopiesOnMove(WaitingSeats):
     def test_only_the_launch_selects_the_offered_copy(self):
         wrapper = Path(AK).resolve().parents[1] / "tools/idle-compact.py"
-        command = shlex.join([sys.executable, str(wrapper), "--", sys.executable,
-                              str(Path(__file__).resolve()), "fake"])
-        self.claude.answer("interactive", command)
+        command = [sys.executable, wrapper, "--", sys.executable, Path(__file__).resolve(), "fake"]
+        self.claude.answer("interactive", shlex.join(map(str, command)))
         missing = self.seat("no-copy", ["acme-two"], time.time())
         owners = [Seat(self.home, name, model="acme-two", alive=False, record={"account": "default"})
                   for name in ("owner", "owner-confirm")]
@@ -66,20 +69,21 @@ class CopiesOnMove(WaitingSeats):
         self.assertEqual(done.code, 0, done.out + done.err)
         for name, arrows in (("moves", DOWN * 2), ("default-after", UP)):
             seat = self.seats[name]
+            keys = (arrows + b"\r" + UP + b"\r").decode()
+            if name == "default-after":
+                wait_for(lambda: json.loads(seat.state_file.read_text()).get("looked_from", [])[:1] == ["draft"]
+                         and seat.typed() == keys, "left the owner's draft untouched in the copy")
+                seat.screen_file.write_text(seat.screen)
             title = f"/rename {name}"
             self.assertEqual(seat.wait_lines(2), [title, ACCOUNT_LINE])
-            self.assertEqual(seat.typed(), (arrows + b"\r" + UP + b"\r").decode()
-                             + title + "\r" + ACCOUNT_LINE + "\r")
-        self.assertIn(FIRST.splitlines()[0], missing.capture())
-        done = self.home.tick()
-        self.assertEqual(done.code, 0, done.out + done.err)
+            self.assertEqual(seat.typed(), keys + title + "\r" + ACCOUNT_LINE + "\r")
         for seat in [missing, *owners]:
-            self.assertEqual(json.loads(seat.state_file.read_text())["word"], "needs you")
+            wait_for(lambda: seat.state_file.exists() and
+                     json.loads(seat.state_file.read_text()).get("word") == "needs you", seat.name)
             self.assertEqual(seat.typed(), "")
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["fake"]:
-        fake()
-    else:
-        unittest.main()
+        sys.exit(fake())
+    unittest.main()

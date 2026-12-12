@@ -2,8 +2,9 @@
 """Run a seat's harness in a terminal of its own, and look at the seat whenever its screen comes
 to rest, starts moving, or its harness exits.
 
-The owner's terminal and the harness's are copied both ways (`agentkit.pty_relay`).
-The harness's terminal is named on the seat's pane before the
+ak compacts no seat itself: each harness's own compaction does, and two compactors on one seat
+can only clash. The owner's terminal and the harness's are copied
+both ways (`agentkit.pty_relay`); the harness's terminal is named on the seat's pane before the
 harness starts, so ak's own typing waits while the harness has input it has not read
 (`watch.pane_unread`); and the stream is watched for the moments a seat's word may change.  The
 name is from when ak compacted idle seats through this: the panes of seats running now name it.

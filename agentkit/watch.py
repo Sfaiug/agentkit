@@ -6219,7 +6219,7 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
 
 
 class LoginMove:
-    """Follow this launch's copy cards through their redraws, until its first prompt."""
+    """Answer this launch's copy cards, then restore the seat's title and interrupted turn."""
 
     def __init__(self, session, harness, line, began):
         name = session["name"]
@@ -6266,13 +6266,12 @@ class LoginMove:
                 self.previous = self.cards.pop(0)["id"]
             return True
         if not self.cards and self.lines and rule["state"] == "at_prompt":
-            # The copy opens without the original launch's first prompt and with a branch title.
             entered = []
             if type_at_prompt(self.session, self.lines[0], note, stale=self.stale,
                               entered=lambda: entered.append(True)) or entered:
                 self.lines.pop(0)
             return bool(self.lines)
-        return not self.cards and rule["state"] == "working"  # still opening the confirmed copy
+        return not self.cards and rule["state"] in ("working", "draft")
 
 
 def _resume_on(cfg, name, log, account, continuing, still=None, model=None, home=False):
