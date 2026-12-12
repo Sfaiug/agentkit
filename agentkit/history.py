@@ -1250,7 +1250,10 @@ def last_done(conversation):
 
 def done(conversation, at, began, runs=(), *, work=None, log=None):
     """A seat's done in that conversation, the owner's first message since its previous one, the
-    runs the seat started in between and the seat's finished work."""
+    runs the seat started in between and the seat's finished work.
+
+    To read back the attempts, match `conversation` in `delivery_receipts(at, at)`.
+    Two seats can finish at the same instant."""
     def insert(connection):
         connection.execute("INSERT INTO dones (conversation, at, began, work) VALUES (?, ?, ?, ?)",
                            (conversation, at, began, work))
