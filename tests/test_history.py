@@ -740,12 +740,16 @@ class HistoryTests(unittest.TestCase):
                      "message": {"model": "<synthetic>", "usage": zeros}}
         error = {"type": "result", "is_error": True, "terminal_reason": "api_error",
                  "api_error_status": 429, "modelUsage": {}}
+        resumed = {**error, "session_id": "session-acme",
+                   "modelUsage": {"anvil": {"inputTokens": 8, "outputTokens": 8}}}
         for run_id, events, total, kept in (
                 ("missing", [{"type": "result", "is_error": True, "result": "Usage limit reached"}],
                  None, {}),
                 ("metrics", [{"type": "result", "usage": {"server_tool_use": {}},
                               "modelUsage": {"m": {"costUSD": 0}}}], None, {}),
                 ("refused", [synthetic, {**error, "usage": zeros}], None, {}),
+                ("resumed", [synthetic, {**resumed, "usage": zeros}], None, {}),
+                ("resumed-missing", [resumed], None, {}),
                 ("cut", [{"type": "system", "subtype": "init"}, synthetic], None, {}),
                 ("spent", [synthetic, {**error, "usage": {**zeros, "input_tokens": 9}}], 9, {None: 9}),
                 ("zero", [{"type": "result", "usage": {"input_tokens": 0}}], 0, {None: 0}),

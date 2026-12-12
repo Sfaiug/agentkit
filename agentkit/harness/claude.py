@@ -176,6 +176,10 @@ def turn_usage(out):
         return None
     if result.get("type") != "result":
         return _transcript_usage(out, result)
+    own = token_counts(result.get("usage"))
+    # A refused resume repeats the previous turn's session totals in `modelUsage`.
+    if zero_is_placeholder(result) and not any(own or ()):
+        return None
     models = result.get("modelUsage")
     if isinstance(models, dict):
         keys = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
@@ -183,9 +187,8 @@ def turn_usage(out):
                     if (counts := token_counts(usage, keys)) is not None}
         if by_model:
             return result.get("session_id"), True, by_model
-    counts = token_counts(result.get("usage"))
-    if counts is not None and (any(counts) or not zero_is_placeholder(result)):
-        return result.get("session_id"), False, {None: counts}
+    if own is not None:
+        return result.get("session_id"), False, {None: own}
 
 
 def _transcript_usage(out, init):
