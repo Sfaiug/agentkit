@@ -567,7 +567,8 @@ def reconcile(record):
 def follow(launched, payload, pid):
     """Only the seat's interactive process can report its replacement conversation: a new one
     after /clear, or an earlier one of its directory after /resume, which Claude Code (2.1.319)
-    goes on appending to in place.
+    goes on appending to in place. Claude Code reports a fork when it copies a resumed
+    conversation to another account and continues in the copy.
 
     Run while the hook's parent is still alive: an inherited seat name and pane alone
     cannot distinguish a nested Claude from the one the owner is talking to (`claim`).
@@ -575,7 +576,7 @@ def follow(launched, payload, pid):
     from . import claim
     if (isinstance(payload, dict) and not payload.get("agent_id")
             and not payload.get("agent_type") and payload.get("hook_event_name") == "SessionStart"
-            and payload.get("source") in ("clear", "resume")):
+            and payload.get("source") in ("clear", "resume", "fork")):
         claim(launched, "claude", payload.get("session_id"), payload.get("transcript_path"),
               transcript_path, pid, is_process, id_source=SOURCE)
 
