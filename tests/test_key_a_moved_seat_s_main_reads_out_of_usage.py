@@ -27,16 +27,17 @@ class AMovedSeatsMainReadsOutOfUsage(unittest.TestCase):
     def fable(self, model, used, resets=True, **record):
         """Fable 5.1's row on `SEAT`'s own `c`, `model` orchestrating it, Fable's own week
         (config.default.toml's `meter`) `used`% spent as read just now, so no probe reads it
-        again while `c` is open, resetting in a day where it `resets`."""
+        again while `c` is open, resetting in two days where it `resets`: a weekday however
+        near midnight the screen draws."""
         home = Home()
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass", codex="pass")
         akconfig.write(home, MODELS)
         now = time.time()
         # menu.back_at's `Fri 19:20` for a moment within the week past today, in the seat's UTC
-        self.back = time.strftime("%a %H:%M", time.gmtime(now + 86400)).split()
+        self.back = time.strftime("%a %H:%M", time.gmtime(now + 2 * 86400)).split()
         week = {"name": "weekly_scoped", "used": used, "window_secs": 604800,
-                **({"resets_at": now + 86400} if resets else {})}
+                **({"resets_at": now + 2 * 86400} if resets else {})}
         home.write(".agentkit/state/usage.json", {"fetched_at": now, "providers": {
             "anthropic": {"meters": [week]}, "openai": {"meters": [], "error": "unknown: fake"}}})
         Seat(home, SEAT, model=model, record={

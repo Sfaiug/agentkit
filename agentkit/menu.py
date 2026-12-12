@@ -1966,11 +1966,15 @@ def _styled_cell(plain_text, width, kind=None, right=False):
 
 def back_at(when, now=None):
     """When a seat out of usage comes back, in the reader's own time: `19:20` today, `Fri 19:20`
-    within the week, `23 Oct` past it; "" for no moment."""
+    within the week, `23 Oct` past it; "" for no moment, or one the clock cannot hold, so a bad
+    reading never stops a screen drawing."""
     now = time.time() if now is None else now
     if not isinstance(when, (int, float)) or isinstance(when, bool):
         return ""
-    at, today = time.localtime(when), time.localtime(now)
+    try:
+        at, today = time.localtime(when), time.localtime(now)
+    except (OverflowError, OSError, ValueError):
+        return ""
     if when - now > 6 * 86400:
         return f"{at.tm_mday} {time.strftime('%b', at)}"
     return time.strftime("%H:%M" if at[:3] == today[:3] else "%a %H:%M", at)
