@@ -106,7 +106,7 @@ class ModelsOrchestratorColumns(unittest.TestCase):
 
     def test_the_note_explains_answers_in_and_missed_asks(self):
         with with_seat_work([("nova", 20, 20, {})]) as home:
-            note = "\n".join(shown(home)[-3:])
+            note = "\n".join(shown(home)).rsplit("\n\n", 1)[-1]
         self.assertIn("answers in: half its turns take no longer", note)
         self.assertIn("missed asks: what you asked for that a finished job lacked, per check", note)
 

@@ -108,6 +108,11 @@ def missed_asks(row, _):
     return fixed(Fraction(row["gaps"], row["checks"]), 1) if row["checks"] >= FEW else "-"
 
 
+def taken_back(row, _):
+    """Disputes the reviewer conceded or dropped out of those decided, `-` if none were decided."""
+    return f"{row['taken_back']}/{row['disputed']}" if row["disputed"] else "-"
+
+
 # Models are compared on work (building and reviewing) and wait (the task's own checks and
 # waiting), ledger.HOURS' four parts two and two (the owner, 1 Dec 2026: "Work and wait").
 WORK, WAIT = ("build", "review"), ("checks", "waiting")
@@ -136,7 +141,7 @@ COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcom
            "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
                         "reviews": per_task("reviews"), **last("executor")},
            "reviewer": {**LEAD, "issues": per_task("issues"),
-                        "false alarms": share("taken_back", "issues"), **last("reviewer")}}
+                        "taken back": taken_back, **last("reviewer")}}
 # What COLUMNS' short headings count, said once under the tables, set apart as parts of a line
 # are (terminal.separator)
 NOTE = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
@@ -146,6 +151,7 @@ NOTE = ["tasks: builders with the reviewers you use now, reviewers with the buil
         "answers in: half its turns take no longer",
         "missed asks: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
+        "taken back: conceded or dropped, out of all decided disputes",
         "work: building and reviewing, wait: the task's own checks and waiting",
         "work, wait and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]

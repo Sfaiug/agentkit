@@ -28,9 +28,9 @@ TEAMS = [("max", 30, 20, {}), ("none", 30, 10, {"executor_effort": None}),
 BOLT = f"Bolt 3 max{' ' * 16}30  67% 49–81                50%      1.8  2.2 h  1.9 h      -"
 # bolt's 60 tasks, 30 live, and with gale's 65, 35 live
 BOLTS = {60: ("30 of 60 tasks went live, 3.0 h of work and 2.5 h of wait per task live",
-              "60  50% 38–62", "3.0 h  2.5 h", "60  50% 38–62     2.3            0%  3.0 h  2.5 h"),
+              "60  50% 38–62", "3.0 h  2.5 h", "60  50% 38–62     2.3           -  3.0 h  2.5 h"),
          65: ("35 of 65 tasks went live, 2.8 h of work and 2.3 h of wait per task live",
-              "65  54% 42–65", "2.8 h  2.3 h", "65  54% 42–65     2.2            0%  2.8 h  2.3 h")}
+              "65  54% 42–65", "2.8 h  2.3 h", "65  54% 42–65     2.2           -  2.8 h  2.3 h")}
 
 
 def page(team, tasks, builders, note=NOTE_100):
@@ -43,7 +43,7 @@ def page(team, tasks, builders, note=NOTE_100):
             f"● {NOVA} high     {nova}           -           -            -  {hours}      -", "",
             f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
             *builders, "",
-            f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",
+            f"REVIEWER{' ' * 17}tasks  went live  issues  taken back   work   wait  usage",
             f"■ Crux 2[ medium{' ' * 12}{crux}      -", "", *note]
 
 
