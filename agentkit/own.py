@@ -608,6 +608,13 @@ def named(cfg, row):
                        "effort": None if row["effort"] == "none" else row["effort"]})
 
 
+def indented(text, room):
+    """Wrap two cells in, giving up indentation before splitting a word that fits."""
+    widest = max((size for size in map(terminal.cells, text.split()) if size <= room), default=0)
+    lead = " " * min(2, room - widest)
+    return [lead + line for line in terminal.wrap(text, room - len(lead))]
+
+
 def told(said, room):
     """A folded row's (column's name, its text) pairs, each text after its name, two cells in and
     as many to a line as fit: the indent gives way before a number is parted from its name, and
@@ -624,10 +631,7 @@ def told(said, room):
             lines.append(" " * min(2, room - terminal.cells(part)) + part)
             joins = lines[-1].startswith("  ")
         else:
-            widest = max((terminal.cells(word) for word in part.split()
-                          if terminal.cells(word) <= room), default=0)
-            lead = " " * min(2, room - widest)
-            lines += [lead + line for line in terminal.wrap(part, room - len(lead))]
+            lines += indented(part, room)
             joins = False
     return lines
 

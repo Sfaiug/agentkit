@@ -4684,9 +4684,9 @@ def page_places(places, top, room, over=0):
             for line, (row, cells) in places.items() if top <= line < top + room}
 
 
-def note_lines(note, colour="dim"):
-    """A matrix screen's `note`, lines of its own under a blank one; none for no note."""
-    return ["", *(terminal.styled("  " + part, colour) for line in note.splitlines()
+def note_lines(note):
+    """A matrix screen's `note`, dim lines of its own under a blank one; none for no note."""
+    return ["", *(terminal.styled("  " + part, "dim") for line in note.splitlines()
                   for part in terminal.wrap(line, terminal.layout_width() - 2))] if note else []
 
 
@@ -7174,7 +7174,7 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
         cfg = _reread(cfg)
         numbers = config.host_policy(cfg)
         width = terminal.layout_width()
-        note = note_lines(whose, "muted")
+        note = ["", *(terminal.styled(line, "muted") for line in own.indented(whose, width))]
         tables = {"review_rounds": size_table.rounds(
                       tasks["rounds"], numbers["review_rounds"], width, paid),
                   "executor_lines": size_table.lines(

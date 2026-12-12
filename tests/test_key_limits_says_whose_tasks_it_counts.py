@@ -13,12 +13,17 @@ class LimitsSaysWhoseTasksItCounts(unittest.TestCase):
         home = Home()
         self.addCleanup(home.close)
         fakeadapter.install(home, claude="pass", codex="pass")
-        akconfig.write(home, MODELS, workers=["bolt"], reviewers=["crux"])
+        builder = "BoltExperimentalLongContextPreviewModel"  # 39 cells leave one for indentation
+        models = {**MODELS, "bolt": {**MODELS["bolt"], "label": builder}}
+        akconfig.write(home, models, workers=["bolt"], reviewers=["crux"])
         history(home, [run("fix-api", 1)], [("fix-api", 1, "medium")])
-        term = opened(self, home, "Review rounds")
+        term = opened(self, home, "Review rounds", size=(120, 40))
         shown = term.wait("←→ value")
-        self.assertIn("  tasks: built by Bolt max, reviewed by Crux medium, whoever planned",
-                      shown.partition(HEADING[0])[2].splitlines())
+        note = f"tasks: built by {builder} max, reviewed by Crux medium, whoever planned"
+        self.assertIn(f"  {note}", shown.partition(HEADING[0])[2].splitlines())
+        term.resize(40, 50)
+        term.wait(lambda screen: builder in map(str.strip, screen.splitlines())
+                  and note in " ".join(screen.split()))
 
 
 if __name__ == "__main__":
