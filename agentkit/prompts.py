@@ -126,22 +126,15 @@ def written_answer(out, text):
     return out / "final.md"
 
 
-def review_records(out, text):
-    return hand_in.read(written_answer(out, text).parent / hand_in.FILE)
-
-
-def record_findings(lp, out, text, submitted=None, verdict=None):
+def record_findings(lp, review_dir, submitted, verdict=None):
     """What the reviewer said, and where the whole of it is.
 
     Written together everywhere, because a `findings_file` left pointing at another answer
     would hand the next fixer the wrong review -- worse than the tail it replaces.
     """
-    source = written_answer(out, text)
-    if submitted is None:
-        submitted = hand_in.read(source.parent / hand_in.FILE) or hand_in.Review([])
     text = submitted.text(verdict)
-    source = source.parent / hand_in.REPORT
-    source.parent.mkdir(parents=True, exist_ok=True)
+    source = review_dir / hand_in.REPORT
+    review_dir.mkdir(parents=True, exist_ok=True)
     source.write_text(text)
     source.with_name(hand_in.FINDINGS_FILE).write_text(json.dumps(submitted.findings))
     lp.findings = text

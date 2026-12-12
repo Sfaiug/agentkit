@@ -25,7 +25,9 @@ class DeliveryReceipts(Sandbox):
         self.assertEqual(runs["first"]["final_state"], "fail")
         self.assertEqual(runs["first"]["change"], runs["retry"]["change"])
         self.assertEqual(runs["retry"], {"final_state": "pass", "finished_at": 5, "change": "api",
-                                         "merge_sha": None, "changed_lines": None, "merged": True, "live_at": 25})
+                                         "merge_sha": None, "changed_lines": None, "merged": True, "live_at": 25,
+                                         "executor_tokens": None, "reviewer_tokens": None,
+                                         "turn_usage": [], "reviews": []})
         self.assertEqual(runs["parser"]["change"], "parser")
         self.assertEqual(receipt["live_at"], 25)
 
@@ -90,7 +92,9 @@ class DeliveryReceipts(Sandbox):
             db.execute(history.DONES_SCHEMA)
             db.execute("INSERT INTO dones VALUES ('seat:a', 10, 1)")
             db.commit()
-            old = {"conversation": "seat:a", "began": 1, "at": 10, "runs": {}, "live_at": None}
+            old = {"conversation": "seat:a", "began": 1, "at": 10, "runs": {}, "live_at": None,
+                   "usage": {role: {"reported_tokens": None, "reporting_runs": 0, "linked_runs": 0}
+                             for role in ("executor", "reviewer")}}
             self.assertEqual(history.delivery_receipts(0, 20), [old])
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='done_runs'").fetchone())
         self.attempt("live", live_at=15)
@@ -113,7 +117,9 @@ class DeliveryReceipts(Sandbox):
                     if reads == 2:
                         with writer:
                             writer.execute("UPDATE dones SET began=2")
-                            writer.execute("UPDATE runs SET live_at=12")
+                            writer.execute("UPDATE runs SET live_at=12, reviewer_tokens=3")
+                            writer.execute("INSERT INTO turn_usage (run_id, turn, role, input) "
+                                           "VALUES ('live', 'review', 'reviewer', 3)")
 
             reader.set_trace_callback(commit_between_reads)
             with patch.object(history, "_connect", return_value=reader) as connect:
@@ -122,6 +128,10 @@ class DeliveryReceipts(Sandbox):
         after, = history.delivery_receipts(0, 10)
         self.assertEqual((during["began"], during["live_at"]), (1, 9))
         self.assertEqual((after["began"], after["live_at"]), (2, 12))
+        self.assertIsNone(during["usage"]["reviewer"]["reported_tokens"])
+        self.assertEqual(during["runs"]["live"]["turn_usage"], [])
+        self.assertEqual(after["usage"]["reviewer"]["reported_tokens"], 3)
+        self.assertEqual(after["runs"]["live"]["turn_usage"][0]["input"], 3)
 
 
 if __name__ == "__main__":

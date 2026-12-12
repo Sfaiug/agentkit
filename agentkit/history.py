@@ -1359,11 +1359,40 @@ def dones(since, until):
         return None
 
 
+def _receipt_evidence(connection, since, until):
+    def linked(table, fields):
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        rows = {}
+        if "run_id" in columns:
+            select = ", ".join(field if field in columns else "NULL" for field in fields)
+            for values in connection.execute(
+                    f"SELECT {select} FROM {table} WHERE run_id IN "
+                    "(SELECT run_id FROM done_runs WHERE at BETWEEN ? AND ?)", (since, until)):
+                row = dict(zip(fields, values))
+                rows.setdefault(row["run_id"], []).append(row)
+        return rows, columns
+
+    turns, columns = linked("turn_usage", ("run_id", "turn", "role", "model",
+                                           "input", "cache_write", "cache_read", "output"))
+    reviews, _ = linked("reviews", ("run_id", "review_id", "harness", "model", "effort"))
+    comparable = {"run_id", "turn", "role"} <= columns
+    for run_id, records in reviews.items():
+        paths = {row["turn"] for row in turns.get(run_id, ()) if row["role"] == "reviewer"}
+        for review in records:
+            path = review["review_id"]
+            known = comparable and isinstance(path, str) and path.strip()
+            review["usage_matched"] = path in paths if known else None
+    return turns, reviews
+
+
 def delivery_receipts(since, until):
     """Each done in the inclusive range with its recorded attempts keyed by run ID.
 
     A receipt with a conversation and a measured start gets the last confirmation of
     its passes once every attempt has a known ending and every pass is live.
+    Usage sums each role's reported run totals once, including failures. A reporting
+    run can still lack turn reports. Each review's usage_matched compares its recorded
+    path against that run's reviewer turns, or is None where comparison is unavailable.
     None if the database cannot answer.
     """
     by_done = {}
@@ -1374,14 +1403,18 @@ def delivery_receipts(since, until):
                 "SELECT conversation, began, at FROM dones WHERE at BETWEEN ? AND ? ORDER BY at",
                 (since, until)).fetchall()
             if rows and connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone():
-                for conversation, at, run_id, state, finished, change, sha, lines, live in connection.execute(
-                        "SELECT conversation, at, run_id, final_state, finished_at, change, "
-                        "merge_sha, changed_lines, live_at FROM done_runs LEFT JOIN runs USING (run_id) "
-                        "WHERE at BETWEEN ? AND ?", (since, until)):
+                turns, reviews = _receipt_evidence(connection, since, until)
+                attempts = connection.execute(
+                    "SELECT conversation, at, run_id, final_state, finished_at, change, "
+                    "merge_sha, changed_lines, live_at, executor_tokens, reviewer_tokens "
+                    "FROM done_runs LEFT JOIN runs USING (run_id) WHERE at BETWEEN ? AND ?", (since, until))
+                for conversation, at, run_id, state, finished, change, sha, lines, live, build, review in attempts:
                     by_done.setdefault((conversation, at), {})[run_id] = {
                         "final_state": state, "finished_at": finished, "change": change or run_id,
                         "merge_sha": sha, "changed_lines": lines, "live_at": live,
-                        "merged": bool(sha) or lines is not None or live is not None}
+                        "merged": bool(sha) or lines is not None or live is not None,
+                        "executor_tokens": build, "reviewer_tokens": review,
+                        "turn_usage": turns.get(run_id, []), "reviews": reviews.get(run_id, [])}
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return None
 
@@ -1394,8 +1427,13 @@ def delivery_receipts(since, until):
             passed = [run["live_at"] for run in runs.values() if run["final_state"] == "pass"]
             if passed and None not in passed:
                 live = max(passed)
+        usage = {}
+        for role in ("executor", "reviewer"):
+            values = [value for run in runs.values() if isinstance(value := run[f"{role}_tokens"], int)]
+            usage[role] = {"reported_tokens": sum(values) if values else None,
+                           "reporting_runs": len(values), "linked_runs": len(runs)}
         receipts.append({"conversation": conversation, "began": began, "at": at,
-                         "runs": runs, "live_at": live})
+                         "runs": runs, "live_at": live, "usage": usage})
     return receipts
 
 
