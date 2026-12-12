@@ -299,9 +299,9 @@ def database(env=None):
 
 
 # OpenCode 2.4 keeps an assistant row's parts as rows of `session_part`, its `content` left `[]`:
-# a row each, its JSON as bytes, since sqlite3 fails a whole read on one text no UTF-8 decodes.
+# a row each, its JSON and its message's seq as bytes: sqlite3 fails a read on a text no UTF-8 decodes.
 _PARTS = "LEFT JOIN session_part p ON p.message_id = m.id"
-_SESSION_QUERY = ("m.seq, m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
+_SESSION_QUERY = ("CAST(m.seq AS BLOB), m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
                   "m.type IN ('user', 'assistant')", "m.seq, p.ordinal", _PARTS)
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
