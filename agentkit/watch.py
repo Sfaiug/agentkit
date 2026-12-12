@@ -87,6 +87,12 @@ HELD_LINE = ("Your process was ended, not by you, while it held background work:
 # ... and one moved mid-turn to a model of another harness: its rulebook hands the turn on
 MOVED_LINE = ("This seat moved to you in the middle of a turn. Continue that turn from where "
               "the conversation your instructions point you to leaves it; do not start over.")
+# ... and one moved back onto the conversation it left, which trusts its own history: told only by
+# its rules, it answered (11 Dec 2026) that it was never given what was said while it was closed
+REOPENED_LINE = ("This conversation was closed while its seat ran on {}. What happened there is in "
+                 "{}, lines {} to {}: read all of those lines now. Then {}")
+REOPENED_CUT = "continue the turn cut off there from where they leave it; do not start over."
+REOPENED_READ = "answer only that you have read them."
 CONTINUE_LINE = "continue"
 MIDTURN_TRIES = 3       # passes that may type it before a seat is left at its prompt
 MARKER = "agentkit review of"
