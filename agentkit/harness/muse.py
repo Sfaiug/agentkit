@@ -631,6 +631,9 @@ def _dated(record, cwd, conversation):
 
 def calls(record, cwd, conversation, after=None):
     """Only the committed batch holds the calls' inputs. Later events report their results."""
+    def reject_constant(value):
+        raise ValueError(value)
+
     made = []
     for at, entry in _dated(record, cwd, conversation):
         if after is not None and at <= after:
@@ -643,8 +646,8 @@ def calls(record, cwd, conversation, after=None):
                 continue
             name, args = call.get("name"), call.get("args")
             if isinstance(name, str) and isinstance(args, str):
-                with contextlib.suppress(ValueError):
-                    args = json.loads(args)
+                with contextlib.suppress(ValueError, RecursionError):
+                    args = json.loads(args, parse_constant=reject_constant)
                 made.append((name, args))
     return made
 

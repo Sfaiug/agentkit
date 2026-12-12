@@ -27,6 +27,8 @@ class ACutMuseTurnsHandoverHoldsWhatItDid(unittest.TestCase):
              record={"id_source": "muse-hook", "conversation": SESSION})
         first, steer = "Find the upload page.", "Run its tests too."
         committed = "assistant_tool_calls_committed"
+        nonstandard = '{"command":NaN}'
+        unfinished = '{"command":' + "[" * 1200
         events = [
             {"kind": "started", "prompt": first},
             {"kind": committed, "tool_calls": [
@@ -38,6 +40,8 @@ class ACutMuseTurnsHandoverHoldsWhatItDid(unittest.TestCase):
                 {"name": "bash", "call_id": "broken", "args": "echo missing braces"}]},
             {"kind": "tool_result_batch_committed", "results": [{"call_id": "page"}]},
             {"kind": committed, "tool_calls": [
+                {"name": "bash", "call_id": "nan", "args": nonstandard},
+                {"name": "bash", "call_id": "nested", "args": unfinished},
                 {"name": "bash", "call_id": "tests", "args": '{"command":"python3 test_upload.py"}'}]}]
         home.write(f".local/share/muse/sessions/2026/11/19/{SESSION}/session.jsonl", "".join(
             json.dumps(line(SESSION, n / 10, event)) + "\n" for n, event in enumerate(events)))
@@ -59,6 +63,7 @@ class ACutMuseTurnsHandoverHoldsWhatItDid(unittest.TestCase):
                          f"## Its conversation on spark\n\n**user:** {first}\n\n**user:** {steer}\n\n"
                          + calls_text(("read_file", {"path": "templates/upload.html"}),
                                       ("bash", "echo missing braces"),
+                                      ("bash", nonstandard), ("bash", unfinished),
                                       ("bash", {"command": "python3 test_upload.py"})))
 
 
