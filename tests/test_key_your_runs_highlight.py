@@ -83,13 +83,13 @@ class YourRunsHighlight(unittest.TestCase):
         self.page(AT_100[4:5], AT_100, "Down")
 
     def test_on_a_short_page_the_last_row_shows_the_note_and_the_first_the_team(self):
-        # 12 of the 22 lines on 18 rows, 10 on 16, 8 on 14, 2 on 8: the first row is line 3, the
+        # 12 of the 23 lines on 18 rows, 11 on 17, 8 on 14, 2 on 8: the first row is line 3, the
         # last 12
         self.open((100, 18))
         rows = [line for line in AT_100 if line.startswith(("●", "○", "■", "□"))]
         self.page(rows[:1], AT_100[:12])
         self.page(rows[-1:], AT_100[-12:], *["Down"] * (len(rows) - 1))
-        self.term.resize(100, 16)
+        self.term.resize(100, 17)
         self.page(rows[-1:], AT_100[12:])
         self.term.resize(100, 14)
         self.page(rows[-1:], AT_100[12:20])
@@ -101,7 +101,7 @@ class YourRunsHighlight(unittest.TestCase):
             self.page(rows[:1], body)
 
     def test_on_40_cells_every_line_of_the_highlighted_row_is_lit(self):
-        self.open((40, 60))
+        self.open((40, 62))
         self.page(NOVA_40, AT_40)
         self.page(BOLT_40, AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
 

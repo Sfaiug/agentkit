@@ -1,10 +1,10 @@
 """Under `rescope_findings` on `config · limits`, what your tasks took by the issues their first
 review found (`ak models --json`'s `runs.first_issues`,
 tests/test_key_models_json_counts_tasks_by_first_issues.py): a row per number of issues, fewest
-first, none made of several -- its tasks, from 20 of them the share that went live,
+first, none made of several -- its tasks, from 20 of them the share that merged,
 the hours its tasks spent and what they took in all three roles as money beside its
 share of one login's week on its plan (the share alone where a plan has no price, `-` with no
-points), each for every task live or `in all` with none live, as the size table writes them
+points), each per merged task or `in all` with no merges, as the size table writes them
 (tests/test_key_limits_size_table.py) -- marked
 `ends the run` at or above the limit, off ending none, following ← and →. Fixed columns where
 the table fits, folded rows with named numbers where it does not.
@@ -34,7 +34,7 @@ HEADING = "What your tasks took, by the issues their first review found"
 # and 1 h waiting
 ROWS = [(0, 20, 16), (2, 20, 10), (6, 20, 0), (8, 5, 0)]
 # 0's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
-TABLE = ["issues  tasks  went live               building  reviewing  own tests  waiting         usage",
+TABLE = ["issues  tasks     merged               building  reviewing  own tests  waiting         usage",
          "0          20  80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
          "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
          "6          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
@@ -94,7 +94,7 @@ class FirstIssuesTable(unittest.TestCase):
     def test_a_row_of_under_20_tasks_shows_its_tasks_alone_and_rows_stay_apart(self):
         # 7 has 19 tasks, all live and paid, yet shows its tasks alone; 9 stays a row of its own
         term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)], paid="fix-api-7-0")
-        table = ["issues  tasks  went live  building  reviewing  own tests  waiting  usage",
+        table = ["issues  tasks     merged  building  reviewing  own tests  waiting  usage",
                  "0          20  80% 58–92     1.2 h      0.6 h      0.3 h    1.2 h      -",
                  "7          19",
                  "9          20  50% 30–70     2.0 h      1.0 h      0.5 h    2.0 h      -"]
@@ -122,15 +122,15 @@ class FirstIssuesTable(unittest.TestCase):
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, 6, size=(40, 50))
         shown = term.wait(drawn(["0  20 tasks",
-                                 "  went live 80% 58–92  building 1.2 h",
+                                 "  merged 80% 58–92  building 1.2 h",
                                  "  reviewing 0.6 h  own tests 0.3 h",
                                  "  waiting 1.2 h  usage $0.35 · 0.8%",
                                  "2  20 tasks",
-                                 "  went live 50% 30–70  building 2.0 h",
+                                 "  merged 50% 30–70  building 2.0 h",
                                  "  reviewing 1.0 h  own tests 0.5 h",
                                  "  waiting 2.0 h  usage -",
                                  f"6  20 tasks  {END}  in all",
-                                 "  went live 0% 0–16  building 20.0 h",
+                                 "  merged 0% 0–16  building 20.0 h",
                                  "  reviewing 10.0 h  own tests 5.0 h",
                                  "  waiting 20.0 h  usage -",
                                  f"8  5 tasks  {END}"],

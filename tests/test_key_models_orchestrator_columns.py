@@ -1,4 +1,4 @@
-"""`ak models`'s ORCHESTRATOR table shows `answers in` and `missed asks` between `in the end` and
+"""`ak models`'s ORCHESTRATOR table shows `answers in` and `missed asks` between `plan lines` and
 `work`, from `runs.seats`, and each orchestrator row of `ak models --json`'s `own` carries the
 four counts (`turns`, `turn_seconds`, `checks`, `gaps`): `answers in` is the median of its turns
 (`69 s` below two minutes, `4.2 min` from there, `1.5 h` from an hour), `missed asks` the asks its
@@ -68,7 +68,7 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         self.assertEqual(as_json.code, 0, as_json.err)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         self.assertEqual(wide[at:at + 4], [
-            f"ORCHESTRATOR{' ' * 13}tasks    went live{' ' * 15}in the end  answers in  missed asks   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}plan lines  answers in  missed asks   work   wait"
             "  usage",
             f"● {NOVA} high     20  100% 84–100  ────────━━•           -        69 s          3.3  1.5 h  1.2 h      -",
             f"○ alto high{' ' * 17}20  100% 84–100  ────────━━•           -       1.5 h          0.4  1.5 h  1.2 h      -",
@@ -76,8 +76,8 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         # narrow terminal folds the two columns as the others do
         at = folded.index(f"● {NOVA} high") + 1
         self.assertEqual(folded[at:at + 4], [
-            "  tasks 20  went live 100% 84–100",
-            "  in the end -  answers in 69 s",
+            "  tasks 20  merged 100% 84–100",
+            "  plan lines -  answers in 69 s",
             "  missed asks 3.3  work 1.5 h",
             "  wait 1.2 h  usage -"])
         # `--json` carries the four numbers on each orchestrator row
@@ -99,7 +99,7 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             wide = shown(home)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))
         self.assertEqual(wide[at:at + 3], [
-            f"ORCHESTRATOR{' ' * 13}tasks    went live{' ' * 15}in the end  answers in  missed asks   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}plan lines  answers in  missed asks   work   wait"
             "  usage",
             f"● {NOVA} high     20  100% 84–100  ────────━━•           -           -            -  1.5 h  1.2 h      -",
             f"○ sage high{' ' * 17}19"])

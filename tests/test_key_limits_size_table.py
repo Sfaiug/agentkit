@@ -1,14 +1,10 @@
-"""Under `executor_lines` on `config · limits`, what your tasks of each size took (`ak models
---json`'s `runs.sizes`, tests/test_key_models_json_counts_tasks_by_size.py): a row per hundred
-lines, smallest first -- its tasks, from 20 of them the share that went live with its likely range
-(and its bar where it fits, tests/test_key_limits_went_live_range.py), and with a line
-live each part's hours for every 100 lines live, rounded half to even to a tenth in plain digits
-whatever its size, and what its tasks took in all three roles together for every 100 lines live
-as money in the config's currency beside its share of one login's week on its plan (the share
-alone where a plan has no price, `-` with no points). With no task live, hours and usage are
-`in all`. Rows wholly above the limit read `over` as → raises it. With `off` or `no limit`,
-no row reads `over`.
-Fixed columns where the table fits, folded rows with named numbers where it does not.
+"""Under `executor_lines`, the Limits table groups tasks by size in 100-line steps
+(`ak models --json`'s `runs.sizes`, tests/test_key_models_json_counts_tasks_by_size.py).
+From 20 tasks it shows the merge rate and likely range (tests/test_key_limits_went_live_range.py).
+Hours and usage across all three roles are per 100 lines in merged tasks. Hours round half to
+even to a tenth. Usage shows money when priced and the share of one login's week on its plan,
+or `-` with no points. With no merges, hours and usage are totals marked `in all`.
+Rows wholly above the limit read `over` unless off or unlimited. Rows fold to fit.
 
 The owner's ask of 24 Nov 2026.  Black-box: history.db rows in the Home, `AK_BIN` in a person's
 terminal (tests/fixtures/akterm.py), judged by the screen without colour; it fails against
@@ -40,30 +36,28 @@ SIZES = [(25, 16, 20), (150, 19, 19), (350, 0, 20)]
 TASKS = [run(f"fix-api-{lines}-{n}", 1 + n / 10, first_review_lines=lines,
              lander_wait_seconds=5040, **({} if n < live else FAILED))
          for lines, live, tasks in SIZES for n in range(tasks)]
-HEADING = "What your tasks of each size took, for every 100 lines that went live · last 30 days"
+HEADING = "Time and usage per 100 lines in merged tasks · last 30 days"
 
 
 def sizes(first="-", last="-"):
-    """1–100's hours over 400 lines live (1.25 h of own tests rounds half to even),
+    """1–100's hours over 400 lines in merged tasks (1.25 h of own tests rounds half to even),
     301–400's in all. `first` and `last` give their usage."""
     wide = max(5, len(first), len(last))
-    return [f"lines    tasks  went live               building  reviewing  own tests  waiting  {'usage':>{wide}}",
+    return [f"lines    tasks     merged               building  reviewing  own tests  waiting  {'usage':>{wide}}",
             f"1–100       20  80% 58–92  ──────━━•━─     5.0 h      2.5 h      1.2 h   10.0 h  {first:>{wide}}",
             "101–200     19",
             f"301–400     20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   40.0 h  {last:>{wide}}  in all"]
 
 
 TABLE = sizes()
-FOLDED_HEADING = ["What your tasks of each size took, for",
-                  "every 100 lines that went live · last",
-                  "30 days"]
+FOLDED_HEADING = ["Time and usage per 100 lines in merged", "tasks · last 30 days"]
 FOLDED = ["1–100  20 tasks",
-          "  went live 80% 58–92  building 5.0 h",
+          "  merged 80% 58–92  building 5.0 h",
           "  reviewing 2.5 h  own tests 1.2 h",
           "  waiting 10.0 h  usage -",
           "101–200  19 tasks",
           "301–400  20 tasks  over  in all",
-          "  went live 0% 0–16  building 20.0 h",
+          "  merged 0% 0–16  building 20.0 h",
           "  reviewing 10.0 h  own tests 5.0 h",
           "  waiting 40.0 h  usage -"]
 
@@ -76,9 +70,9 @@ def marked(table, mark, *rows):
 
 
 def unbarred(table):
-    """`table` on a width too short for `went live`'s bars beside every column: their column and
+    """`table` on a width too short for `merged`'s bars beside every column: their column and
     its gutter gone."""
-    at = table[0].index("went live") + len("went live")
+    at = table[0].index("merged") + len("merged")
     return [(line[:at] + line[at + 13:]).rstrip() for line in table]
 
 
@@ -134,7 +128,7 @@ def open_used(case, limit, currency="USD", size=(100, 40), tasks=TASKS):
     """A Home of its own holding `tasks` with two roles' usage on 1–100: nova orchestrating 59
     points of Claude Max 20x ($200, €180) split over the 59 tasks (20 points on 1–100), and
     bolt building 12 points of ChatGPT Pro ($200, no euro price) on fix-api-25-0.  For every
-    100 lines live: (20 + 12) / 4 = 8.0%, and in USD (20 + 12) * $200 / 400 * 12 / 52 = $3.69."""
+    100 lines in merged tasks: (20 + 12) / 4 = 8.0%, or (20 + 12) * $200 / 400 * 12 / 52 = $3.69."""
     home = Home()
     case.addCleanup(home.close)
     fakeadapter.install(home, claude="pass", codex="pass")
@@ -208,11 +202,12 @@ class SizeTable(unittest.TestCase):
     def test_unknown_hours_hide_per_line_numbers_but_keep_the_other_totals(self):
         tasks = [{**TASKS[0], "executor_seconds": float("inf")}, *TASKS[1:-1],
                  {**TASKS[-1], "executor_seconds": float("inf"), "done_when_seconds": -18000}]
-        table = [USD[0], "1–100       20", USD[2],
-                 "301–400     20    0% 0–16         -     10.0 h          -   40.0 h  $9.23 · 20.0%  over  in all"]
+        # The only visible rate is 0%, so the merged column is two cells narrower.
+        table = [USD[0].replace("     merged", "   merged"), "1–100       20", USD[2],
+                 "301–400     20  0% 0–16         -     10.0 h          -   40.0 h  $9.23 · 20.0%  over  in all"]
         open_used(self, 300, tasks=tasks).wait(drawn(table))
 
-    def test_usage_of_two_roles_on_priced_plans_reads_money_and_share_for_every_100_lines_live(self):
+    def test_usage_of_two_roles_shows_money_and_share_per_100_lines_in_merged_tasks(self):
         open_used(self, 300).wait(drawn(USD))
 
     def test_a_plan_with_no_price_reads_its_share_alone(self):

@@ -1,4 +1,4 @@
-"""The Limits tables by rounds and by first-review findings split each row's hours per task live."""
+"""The Limits tables by rounds and by first-review findings split each row's hours per merged task."""
 
 import unittest
 
@@ -23,7 +23,7 @@ class LimitsTablesSplitTheirTime(unittest.TestCase):
                     reviews.append((name, 2, "medium"))
         home = paid_home(self, {}, runs, reviews, "fix-api-1-0")
         # Both groups spent 75 hours across ten tasks live.
-        columns = ("  tasks  went live               building  reviewing  own tests  waiting"
+        columns = ("  tasks     merged               building  reviewing  own tests  waiting"
                    "         usage")
         waited = ("          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    4.0 h"
                   "  $0.55 · 1.2%")

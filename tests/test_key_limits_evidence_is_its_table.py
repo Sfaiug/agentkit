@@ -39,39 +39,39 @@ LIMITS = {
         "The review rounds a change has before it goes back to its orchestrator to split or "
         "re-scope.", "What your tasks took, by the review rounds they went through",
         "Off: no reviewer, so a change lands when its checks pass.",
-        ["rounds  tasks  went live  building  reviewing  own tests  waiting  usage",
+        ["rounds  tasks  merged  building  reviewing  own tests  waiting  usage",
          "1           2",
-         "4           1                                                             over"]),
+         "4           1                                                          over"]),
     "executor_lines": (
         "Max lines per executor task", 300, "The most added lines a first review reads.",
-        "What your tasks of each size took, for every 100 lines that went live",
+        "Time and usage per 100 lines in merged tasks",
         "Off: executors build nothing.",
-        ["lines    tasks  went live  building  reviewing  own tests  waiting  usage",
+        ["lines    tasks  merged  building  reviewing  own tests  waiting  usage",
          "1–100        1",
          "101–200      1",
-         "301–400      1                                                             over"]),
+         "301–400      1                                                          over"]),
     "orchestrator_lines": (
         "Max lines per orchestrator task", 50, "The most added lines an orchestrator builds.",
-        "What your own changes of each size took, for every 100 lines that went live",
+        "Time and usage per 100 lines in your own merged changes",
         "Off: orchestrators build nothing themselves.",
-        ["lines  changes  went live  fixing  reviewing  own tests  waiting  usage",
-         "51–75        1                                                           over"]),
+        ["lines  changes  merged  fixing  reviewing  own tests  waiting  usage",
+         "51–75        1                                                        over"]),
     "extra_rounds": (
         "Extra rounds with one or two findings left", 2,
         "The further review rounds a change has while its last review left one or two blocking "
         "findings.", "What your tasks took, by the extra review rounds they went through",
         "Off: a change has no further round, however few findings are left.",
-        ["rounds  tasks  went live  building  reviewing  own tests  waiting  usage",
-         "3           1                                                             over"]),
+        ["rounds  tasks  merged  building  reviewing  own tests  waiting  usage",
+         "3           1                                                          over"]),
     "rescope_findings": (
         "Findings that end a run for rescoping", 6,
         "The blocking findings a task's review leaves that end its run for rescoping.",
         "What your tasks took, by the issues their first review found",
         "Off: findings never end a run.",
-        ["issues  tasks  went live  building  reviewing  own tests  waiting  usage",
+        ["issues  tasks  merged  building  reviewing  own tests  waiting  usage",
          "0           1",
          "2           1",
-         "7           1                                                             ends the run"])}
+         "7           1                                                          ends the run"])}
 ROWS = tuple(row[0] for row in LIMITS.values())
 TASK_NOTE = ("tasks: built by Bolt max or Crux medium, reviewed by Bolt max or Crux medium, "
              "whoever planned")

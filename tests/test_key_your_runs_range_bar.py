@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import REAL_TMUX
 from fixtures.aklooks import ink, plain, settled
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import NOVA, WENT_LIVE, home_of
+from test_key_models_own_tables import NOVA, MERGED, home_of
 from test_key_your_runs_highlight import COLOURED
 from test_key_your_runs_likely_range import TEAMS
 
@@ -28,7 +28,7 @@ def fg(shown):
 
 
 def bar_of(line, name):
-    """`(column, cells)` of the bar token immediately after `name`'s `went live` range on `line`
+    """`(column, cells)` of the bar token immediately after `name`'s `merged` range on `line`
     (a row of `looks`), or None where that token holds no bar glyph."""
     text = plain(line).rstrip()
     after = text.index(name) + len(name)
@@ -66,9 +66,9 @@ class YourRunsRangeBar(unittest.TestCase):
             return text[2 + len(name):].split()
 
         # The first line and the note stay as they are
-        self.assertTrue(any(line.startswith("Your team now: 20 of 40 tasks went live,")
+        self.assertTrue(any(line.startswith("Your team now: 20 of 40 tasks merged,")
                             for line in wide_text), wide_text)
-        self.assertTrue(any(WENT_LIVE in line for line in wide_text), wide_text)
+        self.assertTrue(any(MERGED in line for line in wide_text), wide_text)
 
         # The frame's rule carries `border` (dim), and a row's numbers carry `text` (bright)
         dim_fg = fg(wide[1][0][1])

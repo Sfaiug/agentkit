@@ -64,7 +64,7 @@ class ModelsNamesPlansWithoutAPrice(unittest.TestCase):
         builder = next(line for line in wide if line.startswith("■ Bolt 3 max"))
         self.assertTrue(builder.endswith("  €0.25 · 0.6%"), builder)
         self.assertEqual(wide[:2], [
-            f"{USED_TEAM}, €0.60 per task live:",
+            f"{USED_TEAM}, €0.60 per merged task:",
             "orchestrating €0.15, building €0.25, reviewing €0.20"])
         self.assertEqual(wide[wide.index(NOTE[0]) - 1:], ["", *NOTE])
 

@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akbin import REAL_TMUX
 from fixtures.akterm import SERVER, Terminal
-from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, WENT_LIVE, home_of
+from test_key_models_own_tables import HEADS, MODELS, NOTE_100, NOVA, MERGED, home_of
 from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, last_line
 
@@ -29,7 +29,7 @@ HIGH, LOW = AT_100[3][1:], AT_100[4][1:]
 MARKED_NOTE_100 = [
     "tasks: builders with the marked reviewers, reviewers with the marked builders, "
     "orchestrators with",
-    f"both (any if none), at no other effort · {WENT_LIVE}",
+    f"both (any if none), at no other effort · {MERGED}",
     *NOTE_100[2:]]
 
 
@@ -80,7 +80,7 @@ class YourRunsSpaceMarks(Opened):
         # no builder marked constrains nothing: nova and crux count gale's 20 tasks beside bolt's
         bolt = "□" + AT_100[7][1:]
         rested(self.term, [bolt], [
-            "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
+            "Marked together: 33 of 64 tasks merged, 2.9 h of work and 2.4 h of wait per merged task",
             "", AT_100[2],
             f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt, *AT_100[8:11],
@@ -93,7 +93,7 @@ class YourRunsSpaceMarks(Opened):
         # gale's 20 tasks at high, 10 live, join the team's beside bolt's
         gale = "■" + AT_100[8][1:]
         rested(self.term, [gale], [
-            "Marked together: 33 of 64 tasks went live, 2.9 h of work and 2.4 h of wait per task live",
+            "Marked together: 33 of 64 tasks merged, 2.9 h of work and 2.4 h of wait per merged task",
             "", AT_100[2],
             f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:8], gale, "", AT_100[10],
@@ -152,14 +152,14 @@ class ModelsHeldAtNoEffort(Opened):
         said = {"ORCHESTRATOR": "           -           -            -  1.5 h  1.2 h      -",
                 "BUILDER": "               100%      1.0  1.5 h  1.2 h      -",
                 "REVIEWER": "     0.0           -  1.5 h  1.2 h      -"}
-        heads = {heading: head.replace("tasks  ", "tasks    ")
+        heads = {heading: head.replace("tasks  ", "tasks       ")
                  .replace("  work  wait", "   work   wait") for heading, head in HEADS.items()}
 
         def body(team, nova, builders, crux):
             """The page, its first line `team` over `crux`'s tasks, its rows (mark, name, tasks),
             each saying `live` of its tasks and what `said` does after."""
-            return [f"{team}: {crux[2]} of {crux[2]} tasks went live, 1.5 h of work and 1.2 h "
-                    "of wait per task live", "", *[line for heading, rows in (
+            return [f"{team}: {crux[2]} of {crux[2]} tasks merged, 1.5 h of work and 1.2 h "
+                    "of wait per merged task", "", *[line for heading, rows in (
                         ("ORCHESTRATOR", [nova]), ("BUILDER", builders), ("REVIEWER", [crux]))
                         for line in [f"{heading:<25}{heads[heading]}",
                                      *(f"{mark} {name:<21}{tasks:>7}  {live[tasks]}{said[heading]}"
