@@ -109,7 +109,7 @@ def transcript(record, cwd, conversation):
     if not conversation or not record.get("cwd"):
         return None
     path = transcript_path(record, conversation)
-    return str(path) if path.exists() else None
+    return str(path) if path.is_file() else None
 
 
 def seat_token_sources(record, conversation=None):
@@ -568,17 +568,24 @@ def follow(launched, payload, pid):
     """Only the seat's interactive process can report its replacement conversation: a new one
     after /clear, or an earlier one of its directory after /resume, which Claude Code (2.1.319)
     goes on appending to in place. Claude Code reports a fork when it copies a resumed
-    conversation to another account and continues in the copy.
+    conversation to another account. A prompt in the copy can recover a missed SessionStart.
 
     Run while the hook's parent is still alive: an inherited seat name and pane alone
     cannot distinguish a nested Claude from the one the owner is talking to (`claim`).
     """
     from . import claim
-    if (isinstance(payload, dict) and not payload.get("agent_id")
-            and not payload.get("agent_type") and payload.get("hook_event_name") == "SessionStart"
-            and payload.get("source") in ("clear", "resume", "fork")):
+    if not isinstance(payload, dict) or payload.get("agent_id") or payload.get("agent_type"):
+        return
+    event = payload.get("hook_event_name")
+    if event == "UserPromptSubmit" or (event == "SessionStart"
+                                       and payload.get("source") in ("clear", "resume", "fork")):
+        filed = (transcript_path if event == "SessionStart" else
+                 lambda record, sid: transcript(record, record["cwd"], sid))
         claim(launched, "claude", payload.get("session_id"), payload.get("transcript_path"),
-              transcript_path, pid, is_process, id_source=SOURCE)
+              filed, pid, is_process, id_source=SOURCE)
+
+
+recover_prompt = follow
 
 
 def is_process(words):
