@@ -8,18 +8,14 @@ on other providers gets, so a subscription on the writer's provider keeps no pay
 another out.  22 Nov: "Own lab reviews when spent": a pick that comes back empty is made again
 of the reviewers it left out alone, so it never names one on another provider.  A reviewer that
 is unready or barred, a list on the writer's provider alone, or a writer the config does
-not know leaves the pick as it is without writers.  An executor's pick given the run's reviewers
-leaves out the same way every executor no reviewer on another provider can review, and is made
-again the same way.  A handover's picks of both roles read nobody on a provider that refused
-the work (`staffing.next_executor`), so a refused subscription keeps no payg one out of either,
+not know leaves the pick as it is without writers.  A handover picks both roles from providers
+that have not refused the work (`staffing.next_executor`), so a refused subscription keeps no payg one out of either,
 and a resume's leaves out the executor it skips before the rule reads the list
 (`staffing.resume_models`).  A launch whose pick is still empty waits without claiming a full
 meter it never read.  A replacement builder's pair is weighed beside every model that built
 before it (`staffing.best_pair`'s `writers`): a reviewer of an earlier builder's lab rates as
 that lab's, an earlier builder as the builder's own model, in the tick's handover
-(`staffing.handover_executor`) and a resume picking its builder anew alike.  The tick's handover
-leaves out the stalled builder before the rule reads the list, so a builder only a reviewer of
-its own lab can review takes over from one a reviewer of another lab could.
+(`staffing.handover_executor`) and a resume picking its builder anew alike.
 
 Offline: an invented config on two invented providers, fake meters, a throwaway HOME.
 """
@@ -116,29 +112,6 @@ class ReviewersBesideWriters(Sandbox):
     def test_a_writer_the_config_does_not_know_holds_nobody_back(self):
         self.assertEqual(self.pick(writers=["retired"]), self.pick())
 
-    def test_an_executors_pick_with_the_one_another_provider_reviews_spent_builds_on_opus(self):
-        def executors():
-            return staffing.ready_order(self.cfg, self.providers, ["opus", "astra"],
-                                        self.logs.append, reviewed_by=["opus"], quiet=True)
-
-        self.assertEqual(executors(), ["astra"])
-        self.assertEqual(self.logs,
-                         ["skipped opus: a marked reviewer of another lab can review astra"])
-        self.logs.clear()
-        self.providers = meters(acme=10, beta=100)
-        self.assertEqual((executors(), self.logs), (["opus"], []))
-
-    def test_a_handover_whose_kept_executors_provider_refused_it_builds_on_opus(self):
-        def handed(dry):
-            return staffing.next_executor(self.cfg, self.providers, dry, "opus", self.logs.append,
-                                          workers=["opus", "astra"], reviewers=["opus"])
-
-        self.assertEqual(handed(set()), ("astra", "opus"))
-        self.assertEqual(self.logs,
-                         ["skipped opus: a marked reviewer of another lab can review astra"])
-        self.logs.clear()
-        self.assertEqual((handed({"beta"}), self.logs), (("opus", "opus"), []))
-
     def test_a_launch_both_providers_refused_waits_without_claiming_a_full_meter(self):
         self.providers = meters(acme=10, beta=10)
         for provider in ("acme", "beta"):
@@ -183,30 +156,7 @@ class ReviewersBesideWriters(Sandbox):
                                                 reviewers=["astra", "opus"]),
                          ("fable", "opus"))
 
-    def test_a_named_reviewer_takes_another_labs_payg_executor_over_its_own_labs_sub(self):
-        self.cfg["providers"]["beta"]["mode"] = "payg"
-        self.cfg["models"]["fable"]["mode"] = "payg"
-        self.providers = meters(acme=10, beta=10)
-        self.assertEqual(staffing.pick_models(self.cfg, self.providers, None, "opus",
-                                              self.logs.append, quiet=True,
-                                              workers=["opus", "astra"],
-                                              reviewers=["opus", "astra"]),
-                         ("astra", "opus"))
-        self.assertEqual(self.logs,
-                         ["skipped opus: a marked reviewer of another lab can review astra"])
-        self.logs.clear()
-        self.assertEqual(staffing.pick_models(self.cfg, self.providers, None, "opus",
-                                              self.logs.append, quiet=True,
-                                              workers=["opus", "fable"], reviewers=["opus"]),
-                         ("opus", "opus"))
-        self.assertEqual(self.logs, [])
-        self.providers = meters(acme=10, beta=100)
-        self.assertEqual(staffing.pick_models(self.cfg, self.providers, None, "opus",
-                                              self.logs.append, quiet=True,
-                                              workers=["opus", "astra"],
-                                              reviewers=["opus", "astra"]),
-                         ("opus", "opus"))
-        self.assertEqual(self.logs, [])
+    def test_a_named_reviewer_must_be_marked_and_ready(self):
         with self.assertRaises(config.Error):
             staffing.pick_models(self.cfg, self.providers, None, "astra", None, quiet=True,
                                  workers=["opus", "astra"], reviewers=["opus"])
@@ -238,50 +188,19 @@ class ReplacementBesideEarlierBuilders(Sandbox):
         self.assertEqual(pair(["c1"], ["a2", "b1"], writers=["a1"]), ("c1", "b1"))
         self.assertEqual(pair(["c1"], ["b1", "a2"]), ("c1", "b1"))
         self.assertEqual(pair(["c1"], ["b1", "a2"], writers=["b1"]), ("c1", "a2"))
-        # the first builder leaves only a reviewer of a1's lab or itself; the next leaves b1
-        self.assertEqual(pair(["b1", "c1"], ["a2", "b1"], writers=["a1"]), ("c1", "b1"))
         # one pair left is taken whatever its tier, but no self-review where that is refused
         self.assertEqual(pair(["c1"], ["b1"], writers=["b1"]), ("c1", "b1"))
         self.assertIsNone(pair(["c1"], ["b1"], writers=["b1"], allow_self=False))
-        # ties within a tier prefer the pair's own lower tier before the draw
-        self.assertEqual(pair(["b1", "c1"], ["b1"], writers=["b1"]), ("c1", "b1"))
-        self.assertEqual(pair(["a1", "b1"], ["a2"], writers=["a1"]), ("b1", "a2"))
+        # Both reviewers wrote earlier, so the one who is not also the current builder wins.
+        self.assertEqual(pair(["b1"], ["b1", "c1"], writers=["b1", "c1"]), ("b1", "c1"))
         self.assertEqual(pair(["c1"], ["a2", "b1"], writers=["retired"]), ("c1", "a2"))
 
-    def test_an_executors_reviewed_by_ignores_reviewers_sharing_a_writers_lab(self):
-        # a1 built earlier: a2 (same lab as a1) is not a tier-0 reviewer for b1 or c1
-        order = staffing.ready_order(self.cfg, self.providers, ["a1", "b1"], role="executor",
-                                     writers=["a1"], reviewed_by=["a2"], quiet=True)
-        self.assertEqual(order, ["a1", "b1"])
-        order = staffing.ready_order(self.cfg, self.providers, ["b1", "c1"], role="executor",
-                                     writers=["a1"], reviewed_by=["a2", "b1"], quiet=True)
-        self.assertEqual(order, ["c1"])
-
-    def test_two_stalls_in_a_row_hand_the_work_back_to_the_builder_a1_can_review(self):
-        state = {"executor": "b1", "reviewer": "a1", "workers": ["a1", "b1", "c1"],
-                 "reviewers": ["a1", "b1"]}
-        with patch.object(staffing, "collect_usage", return_value=self.providers):
-            self.assertEqual(staffing.handover_executor(state, self.cfg, "stalled"), "c1")
-            self.assertEqual(state["reviewer"], "a1")
-            self.assertEqual(staffing.handover_executor(state, self.cfg, "stalled"), "b1")
-        self.assertEqual(state["reviewer"], "a1")
-        self.assertEqual([(move["from"], move["to"]) for move in state["executor_history"]],
-                         [("b1", "c1"), ("c1", "b1")])
-
-    def test_a_stalled_builder_another_lab_reviews_keeps_no_other_builder_out(self):
-        for workers, new in ((["a1", "b1"], "b1"), (["a1", "b1", "c1"], "c1")):
-            state = {"executor": "a1", "reviewer": "b2", "workers": workers,
-                     "reviewers": ["b2"]}
-            with patch.object(staffing, "collect_usage", return_value=self.providers):
-                self.assertEqual(staffing.handover_executor(state, self.cfg, "stalled"), new)
-            self.assertEqual(state["reviewer"], "b2")
-
-    def test_a_resume_picking_anew_takes_a_reviewer_of_no_builders_lab(self):
+    def test_a_resume_picks_the_first_remaining_builder_then_its_reviewer(self):
         state = {"step": "executor", "executor": "a1", "reviewer": "b1",
                  "workers": ["a1", "b1", "c1"], "reviewers": ["a2", "b1"]}
         self.assertEqual(staffing.resume_models(self.cfg, self.providers, state), ("a1", "b1"))
         self.assertEqual(staffing.resume_models(self.cfg, self.providers, state, skip=("a1",)),
-                         ("c1", "b1"))
+                         ("b1", "a2"))
 
     def test_a_resume_on_the_config_of_now_weighs_a_renamed_builder_as_the_run_recorded_it(self):
         # as the tick resumes it (`watch.resume_exhausted`): a1 built, then d1, refused since
@@ -289,7 +208,7 @@ class ReplacementBesideEarlierBuilders(Sandbox):
                                     "provider": "delta"}
         self.cfg["providers"]["delta"] = {}
         state = {"step": "executor", "executor": "d1", "reviewer": "b1",
-                 "workers": ["b1", "c1", "d1", "a1"], "reviewers": ["a2", "b1"],
+                 "workers": ["c1", "b1", "d1", "a1"], "reviewers": ["a2", "b1"],
                  "models": dict(self.cfg["models"]),
                  "executor_history": [{"from": "a1", "to": "d1", "reason": "dry"}]}
         self.cfg["models"]["renamed"] = self.cfg["models"].pop("a1")

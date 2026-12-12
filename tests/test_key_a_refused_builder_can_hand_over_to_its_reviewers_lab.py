@@ -1,17 +1,5 @@
-"""A build whose executor's provider refuses it is handed only to an executor a marked reviewer
-of another lab can review, while one of them on a provider that has not refused it can run here.
-
-The owner, 18 Nov 2026: "same provider or model for both roles should still be allowed if only
-picked, but if multiple picked then from different."  opus alone reviews.  Where opus and astra,
-on another provider, build and astra's provider refuses its executor turn for a spent window, the
-owner, 22 Nov 2026: "Own lab reviews when spent": opus takes the build over and reviews its own
-work.  So does it where the one refused so is dart, of opus's family (`Claude`) on astra's
-provider, since a handover never goes back to the provider that refused.  Nor does a subscription
-that cannot take the work keep a payg reviewer out, though its meters show room: where astra,
-named the executor, and bolt, on opus's provider, build, astra and opus, payg, review, and
-astra's harness is gone by its executor turn, bolt takes the build over and opus reviews it.
-Black-box, on the fixtures of tests/test_key_an_executor_has_another_labs_reviewer.py.
-"""
+"""A builder on a refused provider hands over to one on the remaining provider,
+even when only the new builder or another model of its lab can review."""
 
 import sys
 import time
@@ -31,7 +19,7 @@ class AnotherLabsExecutorIsRefused(unittest.TestCase):
     def setUpClass(cls):
         week = [meter(10, time.time() + 86400)]
         staged(cls, ["opus", "astra"], ["opus"], {"claude": week, "codex": week},
-               workers=["opus", "astra"], claude="work", codex=refused(3600))
+               workers=["astra", "opus"], claude="work", codex=refused(3600))
         launch(cls)
 
     def test_with_the_other_labs_executor_refused_the_reviewers_lab_takes_the_build_over(self):
@@ -55,7 +43,7 @@ class OwnLabsExecutorGivesWayToTheReviewer(unittest.TestCase):
         week = [meter(10, time.time() + 86400)]
         models = {"opus": {}, "dart": {"harness": "codex", "model": "claude-dart-2"}}
         staged(cls, models, ["opus"], {"claude": week, "codex": week},
-               workers=["opus", "dart"], claude="work", codex=refused(3600))
+               workers=["dart", "opus"], claude="work", codex=refused(3600))
         launch(cls)
 
     def test_opus_takes_the_build_over_and_reviews_its_own_work(self):

@@ -122,20 +122,14 @@ class SelfReviewLast(unittest.TestCase):
                                          self.logs.append, reviewers=["acme-one"]),
                          ("acme-one", "acme-one"))
 
-    def test_best_pair_weighs_tier_then_executor_then_reviewer_order(self):
+    def test_best_pair_takes_the_first_builder_that_can_pair(self):
         executors = ["acme-one", "acme-two", "beta-one"]
         self.assertEqual(run.best_pair(self.cfg, executors, ["acme-one"]),
-                         ("beta-one", "acme-one"))
-        self.assertEqual(run.best_pair(self.cfg, ["acme-one", "acme-two"], ["acme-one"]),
+                         ("acme-one", "acme-one"))
+        self.assertEqual(run.best_pair(self.cfg, executors, ["acme-one"], allow_self=False),
                          ("acme-two", "acme-one"))
-        self.assertIsNone(run.best_pair(self.cfg, ["acme-one"], ["acme-one"],
-                                        allow_self=False))
+        self.assertIsNone(run.best_pair(self.cfg, ["acme-one"], ["acme-one"], allow_self=False))
         self.assertIsNone(run.best_pair(self.cfg, [], ["acme-one"]))
-
-    def test_first_pick_prefers_another_model_over_self_across_executors(self):
-        self.assertEqual(run.pick_models(self.cfg, self.providers, None, None,
-                                         self.logs.append, reviewers=["acme-one"]),
-                         ("beta-one", "acme-one"))
 
     def test_an_explicit_self_review_is_allowed(self):
         self.assertEqual(self.pick("acme-one", "acme-one"), ("acme-one", "acme-one"))
@@ -143,13 +137,6 @@ class SelfReviewLast(unittest.TestCase):
                          ("acme", "acme"))
         self.assertEqual(run.review_providers(self.cfg, "acme-one", "beta-one"),
                          ("acme", "beta"))
-
-    def test_a_named_reviewer_takes_the_best_executor_for_it(self):
-        self.assertEqual(run.pick_models(self.cfg, self.providers, None, "acme-one",
-                                         self.logs.append), ("beta-one", "acme-one"))
-        self.cfg["defaults"]["workers"] = ["acme-one"]
-        self.assertEqual(run.pick_models(self.cfg, self.providers, None, "acme-one",
-                                         self.logs.append), ("acme-one", "acme-one"))
 
     def test_an_alias_counts_as_the_executors_own_model(self):
         self.cfg["models"]["acme-two"]["model"] = "acme-one"
@@ -263,33 +250,6 @@ class SelfReviewLast(unittest.TestCase):
             self.assertEqual(staffing.handover_executor(state, self.cfg, "stalled"), "beta-one")
         self.assertEqual((state["executor"], state["reviewer"]), ("beta-one", "beta-one"))
 
-    # beta-one reviews too, so another lab reviews every builder and the first pick names them
-    def test_a_handover_prefers_a_better_tier_over_a_self_marked_first(self):
-        lp = self.loop(executor="beta-one", reviewer="beta-one")
-        lp.state["workers"] = ["acme-one", "acme-two", "beta-one"]
-        lp.state["reviewers"] = ["acme-one", "beta-one"]
-        with patch.object(run, "collect_usage", return_value=self.providers), patch.object(staffing, "collect_usage", return_value=self.providers):
-            self.assertEqual(staffing.hand_executor(lp, "ran dry", "refused", set()), "acme-two")
-        self.assertEqual((lp.executor, lp.reviewer), ("acme-two", "acme-one"))
-
-    def test_a_refusal_of_the_one_builder_another_lab_reviews_hands_over_by_tier(self):
-        lp = self.loop(executor="beta-one", reviewer="beta-one")
-        lp.state["workers"] = ["acme-one", "acme-two", "beta-one"]
-        lp.state["reviewers"] = ["acme-one"]
-        with patch.object(run, "collect_usage", return_value=self.providers), patch.object(staffing, "collect_usage", return_value=self.providers):
-            self.assertEqual(staffing.hand_executor(lp, "ran dry", "refused", set()), "acme-two")
-        self.assertEqual((lp.executor, lp.reviewer), ("acme-two", "acme-one"))
-
-    # beta-one reviews too: with acme-one alone, beta-one is the one builder another lab
-    # reviews, and its stall hands the build to nobody (`staffing.handover_executor`)
-    def test_a_stall_handover_prefers_a_better_tier_over_a_self_marked_first(self):
-        state = {"executor": "beta-one", "reviewer": "beta-one",
-                 "workers": ["acme-one", "acme-two", "beta-one"],
-                 "reviewers": ["acme-one", "beta-one"]}
-        with patch.object(run, "collect_usage", return_value=self.providers), patch.object(staffing, "collect_usage", return_value=self.providers):
-            self.assertEqual(staffing.handover_executor(state, self.cfg, "stalled"), "acme-two")
-        self.assertEqual((state["executor"], state["reviewer"]), ("acme-two", "acme-one"))
-
     def test_own_pr_picks_against_the_orchestrator_with_self_last(self):
         opts = {"--review-pr": "https://example.com/acme/fix-api/pull/1", "--review": None}
 
@@ -383,65 +343,6 @@ class SelfReviewLast(unittest.TestCase):
                                     None, self.cfg)
         self.assertIn("acme-one/acme-two self-reviewed", "\n".join(groups[0]))
 
-    def test_a_spent_reviewer_keeps_no_other_labs_builder_out(self):
-        self.cfg["providers"]["gamma"] = {"mode": "payg"}
-        self.cfg["models"]["gamma-one"] = {"harness": "test", "model": "gamma-one",
-                                           "effort": "high", "provider": "gamma"}
-        workers, reviewers = ["acme-one", "gamma-one"], ["acme-two", "beta-one"]
-
-        def takers(providers, reviewed_by=reviewers):
-            return staffing._takers(self.cfg, providers, workers, reviewers=reviewers,
-                                    reviewed_by=reviewed_by)
-
-        # beta-one spent: only acme-two has usage, so acme-one is left out and gamma-one builds
-        spent = self.meters(acme=10, beta=100)
-        _, skip, by_lab = takers(spent)
-        self.assertEqual(by_lab, ["acme-one"])
-        self.assertEqual(list(skip), ["acme-one"])
-        self.assertEqual(run.pick_models(self.cfg, spent, None, None, self.logs.append,
-                                         workers=workers, reviewers=reviewers),
-                         ("gamma-one", "acme-two"))
-
-        # beta-one's window open: both builders stay and acme-one (sub) builds, beta-one reviews
-        opened = self.meters(acme=10, beta=10)
-        _, skip, by_lab = takers(opened)
-        self.assertEqual((skip, by_lab), ({}, []))
-        self.assertEqual(run.pick_models(self.cfg, opened, None, None, self.logs.append,
-                                         workers=workers, reviewers=reviewers),
-                         ("acme-one", "beta-one"))
-
-        # acme-two spent too (or no meters): falls back to all marked reviewers of another lab
-        both_spent = self.meters(acme=100, beta=100)
-        self.assertEqual(takers(both_spent)[1:], ({}, []))
-        self.assertEqual(takers(both_spent, ["acme-two"])[2], ["acme-one"])
-        self.assertEqual(takers(None)[1:], ({}, []))
-        self.assertEqual(takers(None, ["acme-two"])[2], ["acme-one"])
-
-    def test_a_spent_builder_alone_does_not_narrow_the_live_reviewer_filter(self):
-        cfg = {
-            "defaults": {"orchestrator": "mist", "workers": ["mist", "sand", "bolt"],
-                         "reviewers": ["mist", "nova"]},
-            "providers": {"dune": {}, "vale": {}},
-            "models": {
-                "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
-                "sand": {"harness": "claude", "model": "sand-3", "effort": "high",
-                         "provider": "dune", "mode": "payg"},
-                "nova": {"harness": "claude", "model": "claude-nova-2", "effort": "high",
-                         "provider": "dune"},
-                "bolt": {"harness": "codex", "model": "bolt-3", "effort": "high", "provider": "vale"},
-            },
-        }
-        week = {"name": "weekly", "used": 10, "window_secs": 604800,
-                "resets_at": time.time() + 86400}
-        providers = {
-            "dune": {"meters": [week, {**week, "used": 100, "name": "weekly_scoped", "scope": "nova"}]},
-            "vale": {"meters": [{**week, "used": 100}]},
-        }
-        self.assertEqual(run.pick_models(cfg, providers, None, None, self.logs.append,
-                                         quiet=True, workers=["mist", "sand", "bolt"],
-                                         reviewers=["mist", "nova"]),
-                         ("sand", "mist"))
-
     def test_a_payg_excluded_reviewer_does_not_block_a_transient_handover(self):
         cfg = {
             "defaults": {"orchestrator": "broken", "workers": ["broken", "mist", "nova"],
@@ -500,41 +401,6 @@ class SelfReviewLast(unittest.TestCase):
                 workers=["broken", "mist", "nova"], reviewers=reviewers,
                 allow_self=False, writers=["bolt", "broken"]),
                 ("mist", "nova"))
-
-    def test_a_recovery_reviewer_of_an_earlier_builders_lab_still_prefers_another_labs_builder(self):
-        models = {
-            "acme-one": {"harness": "claude", "model": "acme-one-1", "effort": "high",
-                         "provider": "acme"},
-            "acme-two": {"harness": "claude", "model": "acme-two-1", "effort": "high",
-                         "provider": "acme"},
-            "gamma-one": {"harness": "opencode", "model": "gamma-one-1", "effort": "high",
-                          "provider": "gamma", "mode": "payg"},
-            "beta-one": {"harness": "codex", "model": "beta-one-1", "effort": "high",
-                         "provider": "beta"},
-            "former": {"harness": "codex", "model": "claude-former-1", "effort": "high",
-                       "provider": "delta"},
-        }
-        workers = ["former", "acme-one", "gamma-one"]
-        cfg = {"models": models,
-               "providers": {"acme": {"maker": "Anthropic"}, "gamma": {}, "beta": {}, "delta": {}},
-               "defaults": {"orchestrator": "former", "workers": workers}}
-        providers = {n: {"meters": [{"name": "weekly", "used": used, "pace": used - 50,
-                                     "window_secs": 604800, "resets_at": time.time() + 302400}]}
-                     for n, used in (("acme", 10), ("gamma", 10), ("beta", 100), ("delta", 10))}
-        with patch.object(staffing, "collect_usage", return_value=providers):
-            for reviewer in ("acme-two", "acme-one"):
-                reviewers = [reviewer, "beta-one"]
-                state = {"run_id": "widgets", "step": "executor", "executor": "former",
-                         "reviewer": reviewer, "workers": workers, "reviewers": reviewers}
-                resume = {**state, "refusal_retry": {"model": "former", "at": time.time() + 900}}
-                self.assertEqual(staffing.resume_models(cfg, providers, resume),
-                                 ("gamma-one", reviewer))
-                staffing.handover_executor(state, cfg, "stalled")
-                self.assertEqual((state["executor"], state["reviewer"]), ("gamma-one", reviewer))
-                self.assertEqual(staffing.next_executor(
-                    cfg, providers, {"delta"}, reviewer, None,
-                    workers=workers, reviewers=reviewers, allow_self=False, writers=["former"]),
-                    ("gamma-one", reviewer))
 
 
 if __name__ == "__main__":

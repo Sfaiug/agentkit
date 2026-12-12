@@ -431,9 +431,9 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                            if answered else same_model(cfg, executor, reviewer))
                 reason = "self-review" if is_self else "own-lab"
                 if reason == "self-review" or not state.get("executor_history"):
-                    # A saved self-review, or the launch's pair, steps aside when a better pair
-                    # is ready: its own model, then its own lab, reviews only as the last
-                    # choice (the owner, 18 and 22 Nov 2026).  A pair a handover left stays:
+                    # A saved self-review, or the launch's pair, steps aside when the drawn
+                    # builder has a better reviewer (the owner, 18 and 22 Nov 2026).
+                    # A pair a handover left stays:
                     # that handover kept out the builder it took the work from, and weighing
                     # the pair anew would hand the work straight back.  The owner, 1 Dec 2026,
                     # asked whether to leave that pair of one lab where a pair of two could run
@@ -458,7 +458,6 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                         else:
                             exec_order = ready_order(as_launched, providers, workers, None,
                                                      repo=repo, reviewers=reviewers,
-                                                     writers=writers, reviewed_by=review_order,
                                                      quiet=True, skip=backoff)
                             better = best_pair(as_launched, exec_order, review_order,
                                                writers=writers, than=(executor, reviewer))
