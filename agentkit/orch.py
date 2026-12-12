@@ -5256,11 +5256,12 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
     (`auto_moved_at`) instead; `stepped`, a step of the effort it runs `model` at, picks no
     main and keeps the one it has.  Given `still`, a restart's last look at the harness it
-    replaces (`launch`'s), the move is made between turns or not at all: it opens on no line but
+    replaces (`launch`'s), the move is made between turns or not at all: it goes on with no turn but
     one an earlier relaunch left owed (`watch.marked_line`) or its usage cut off, and a refusal
     ends it as a launch that failed.  Given `resumes`, the tick's move back onto the seat's main,
     a new conversation is instead the one it last left on that harness, where that harness opens
-    it again (`Harness.reopens`) in the seat's directory and `opened` finds it.
+    it again (`Harness.reopens`) in the seat's directory and `opened` finds it, opening, where
+    it takes a first prompt, on the lines this move handed over (`watch.REOPENED_LINE`).
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5384,9 +5385,15 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                 (cmd, opens_on, _), conversation = resume_command(
                     held, model, kept, ran_in, seat=name, account=account, line=line), kept
             elif resumed:
-                with for_seat(name):
-                    cmd = command(held, model, again, account=account, line=line, cwd=cwd)
                 conversation, opens_on = again, line
+                if given and takes_line(new_harness):
+                    above = (before or b"").count(b"\n")
+                    opens_on = watch.REOPENED_LINE.format(
+                        old_model, handed, above + 1, above + given.count("\n"),
+                        watch.REOPENED_CUT if line else watch.REOPENED_READ)
+                    line = line and opens_on    # marked below only where the move cut a turn
+                with for_seat(name):
+                    cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd)
             else:
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
                                                   line=line, cwd=cwd)
