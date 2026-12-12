@@ -24,10 +24,9 @@ class LiveClaudeSeat(unittest.TestCase):
         with Home() as home:
             akconfig.write(home, ["opus"], providers={"anthropic": {"accounts": ["second"]}})
             adapter = fakeadapter.install(home, claude="pass")["claude"]
-            home.write(".agentkit/state/gc.json", {"started_at": time.time()})
+            state = home.write(".agentkit/state/gc.json", {"started_at": time.time()}).parent
             home.write("claude", "read -r line\n")
             path, live, copy = client(home, "acme", "A", "B")
-            state = home.path / ".agentkit/state"
 
             def tick(expected, contents=None):
                 if contents is not None:
@@ -45,12 +44,13 @@ class LiveClaudeSeat(unittest.TestCase):
             path.mkdir()
             tick("A")
             path.rmdir()
-            for bad in (dict(live, procStart="0"), dict(live, kind="worker"), dict(live, pid=0),
+            for bad in ("{", dict(live, procStart="0"), dict(live, kind="worker"), dict(live, pid=0),
                         dict(live, cwd=float("nan")), json.dumps(live).ljust(65536) + "x"):
                 tick("A", bad)
             _, _, other = client(home, "beta", "C", "D")
             home.write(other, "{}\n")
-            tick("A", "{")
+            path.write_bytes(json.dumps(live).encode()[:-1] + b', "cwd": "/tmp/\xed\xa0\x80"}')
+            tick("A")
             self.assertEqual(json.loads((state / "session-beta.json").read_text())["conversation"], "D")
             self.assertEqual(tick("B", live)["id_source"], "claude-hook")
             tick("A", dict(live, sessionId="A"))

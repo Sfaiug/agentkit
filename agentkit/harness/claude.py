@@ -597,7 +597,7 @@ def _clients(directory):
                         or entry.stat().st_size > limit):
                     continue
                 # parse_constant sees only NaN and signed or unsigned Infinity. int rejects all three.
-                data = json.loads(config.read_regular(entry, limit), parse_constant=int)
+                data = json.loads(config.read_regular(entry, limit).decode("utf-8"), parse_constant=int)
                 if not isinstance(data, dict) or data.get("kind") != "interactive":
                     continue
                 pid = data.get("pid")
