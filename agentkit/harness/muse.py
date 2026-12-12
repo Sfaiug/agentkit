@@ -782,12 +782,14 @@ def last_request(record, cwd, conversation):
 
 
 def running(record, cwd, conversation):
-    """The model and effort of that session's latest model call, at its time (`called`); or,
-    where none was kept, or the latest answer or completed /model change (Muse 1.4.14) is newer
-    and a /model change or an answer on another model, that one's model at its own time.  Neither
-    records effort: `reminder_roster`'s are its reminder subagents', and settings.json holds
-    whatever any session picked last, so the seat keeps the effort its record holds -- and a
-    newer answer on the reported model leaves the report standing, its effort with it."""
+    """The model of that session's latest completed answer or completed /model change (Muse
+    1.4.14), at its time: only the seat's own calls are logged as its answers, while its
+    PreLLMCall hook also fires under its session id for Muse's side calls, as a memory reminder
+    child's on Spark at high (1.4.28).  Neither records effort: `reminder_roster`'s are its
+    reminder subagents', and settings.json holds whatever any session picked last, so the seat
+    keeps the effort its record holds -- unless the latest call's report (`called`) names that
+    same model, which then gives its effort and time.  That report stands alone only while the
+    log holds neither."""
     from . import last_entry
     reconfigured = "runtime.model_reconfigure.completed"
 
@@ -802,13 +804,11 @@ def running(record, cwd, conversation):
     path = session_log(conversation)
     entry = path and last_entry(path, lambda each: isinstance(model(each), str)
                                and type(each.get("recorded_at")) is int)
-    effort = ((record.get("efforts") or {}).get(record.get("orchestrator")) or {}).get("effort")
-    latest = entry and (model(entry), effort, entry["recorded_at"] / 1_000_000)
     report = called(conversation)
-    if report and not (latest and latest[2] > report[2]
-                       and (entry.get("payload_type") == reconfigured or latest[0] != report[0])):
+    if not entry or report and report[0] == model(entry):
         return report
-    return latest
+    effort = ((record.get("efforts") or {}).get(record.get("orchestrator")) or {}).get("effort")
+    return model(entry), effort, entry["recorded_at"] / 1_000_000
 
 
 def read_by(record, cwd, conversation):
