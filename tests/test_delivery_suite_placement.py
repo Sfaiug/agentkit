@@ -25,7 +25,7 @@ class SuitePlacement(unittest.TestCase):
         self.observed(history.machine_name(), 20, split=2)
 
     def observed(self, place, seconds, prepare=None, *, split=8, runs=3, repo=None):
-        project = gitcall.repository_id(repo or self.repo)
+        _, project = gitcall.repository_ids(repo or self.repo)
         history.start_run(place, repo=repo or self.repo)
         with closing(sqlite3.connect(history.path())) as db, db:
             db.executemany(
@@ -133,6 +133,20 @@ class SuitePlacement(unittest.TestCase):
         self.observed(MAC, 30, 60, repo=other)
         self.assertEqual(self.dispatch(), 1)
 
+    def test_separate_git_directory_preserves_the_helper_memory_key(self):
+        # A Git directory under the same parent has always used the same VM memory floor.
+        key = gitcall.repository_id(self.repo)
+        (config.STATE / f"helper-memory-{key}").write_text("8192\n")
+        subprocess.run([*self.git, "init", "-q", "--separate-git-dir", self.repo / "acme.git"],
+                       check=True)
+        clone = self.root / "check"
+        gitcall.clone_borrowing(self.repo, clone)
+        for checkout in (self.repo, clone):
+            self.assertEqual(helper._least(gitcall.repository_id(checkout)), 8192)
+        self.observed(history.machine_name(), 20, split=2, repo=clone)
+        self.observed(MAC, 30, 60, repo=clone)
+        self.assertEqual(self.dispatch(), 0)
+
     def test_a_retry_on_the_same_commit_cannot_complete_an_interrupted_split(self):
         self.observed(MAC, 30, 60)
         # The last share is the only one the second attempt ran for the first time.
@@ -163,10 +177,16 @@ class SuitePlacement(unittest.TestCase):
         home, extra = history.machine_name(), "acme-linux"
         times = {home: 12, MAC: 11, extra: 15}
         self.assertFalse(queue.useful(extra, times, {extra: 7}))
+        unknown = {home: 12, extra: 15}
+        self.assertTrue(queue.useful(extra, unknown, {extra: 7}))
         # Even with time for two pieces, the VM cannot cover the one only home can take.
         times[home], times[MAC] = 24, 10
         self.assertTrue(queue.useful(extra, times, {extra: 7}))
         self.assertEqual(queue.waiting, [0, 3])
+        queue.done(1, False, True, there)
+        queue.next(lambda: False, there)
+        # With only the lost piece waiting, the VM's missing time no longer matters.
+        self.assertFalse(queue.useful(extra, unknown, {extra: 7}))
 
     def test_one_preparation_does_not_count_once_per_piece(self):
         self.observed(MAC, 30, 60, runs=1)

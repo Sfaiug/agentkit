@@ -770,14 +770,24 @@ def _repository_paths(repo):
 
 def repository_id(repo):
     """A short name shared by a repository's worktrees and its check clones (`clone_borrowing`)."""
-    code, told, _ = tool_run(["git", "-C", str(repo), "config", "--local", "--get", "ak.repository"])
-    if code == 0 and re.fullmatch("[0-9a-f]{12}", told.strip()):     # a checkout's config: only a name
-        return told.strip()
+    return repository_ids(repo)[0]
+
+
+def repository_ids(repo):
+    """The existing helper key and the key for suite timings. Separate Git directories can
+    share a parent, but changing the helper key would lose its saved VM memory floor."""
+    def configured(name):
+        code, told, _ = tool_run(["git", "-C", str(repo), "config", "--local", "--get", name])
+        if code == 0 and re.fullmatch("[0-9a-f]{12}", told.strip()):
+            return told.strip()
+
+    if key := configured("ak.repository"):
+        return key, configured("ak.suiteRepository") or key
     checkout, separate = _repository_paths(repo)
-    # Keep ordinary checkout IDs stable. Separate Git directories can be siblings, or
-    # themselves contain a checkout, so name them independently of checkout paths.
-    key = b"gitdir\0" + os.fsencode(separate) if separate else os.fsencode(checkout)
-    return hashlib.sha256(key).hexdigest()[:12]
+    key = hashlib.sha256(os.fsencode(checkout)).hexdigest()[:12]
+    if separate:
+        return key, hashlib.sha256(b"gitdir\0" + os.fsencode(separate)).hexdigest()[:12]
+    return key, key
 
 
 def clone_borrowing(source, target, *how):
@@ -785,7 +795,10 @@ def clone_borrowing(source, target, *how):
     it is, as nothing else about it does: under names of their own, 169 clones each sent one machine
     the whole history until its memory was full (2 Nov 2026), and measured their suites afresh."""
     git(source, "clone", "--quiet", "--shared", *how, str(source), str(target))
-    git(target, "config", "ak.repository", repository_id(source))
+    key, suite = repository_ids(source)
+    git(target, "config", "ak.repository", key)
+    if suite != key:
+        git(target, "config", "ak.suiteRepository", suite)
 
 
 def leftover_junk(wt, path):

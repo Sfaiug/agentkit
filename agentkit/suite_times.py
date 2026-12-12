@@ -33,7 +33,7 @@ def _path(project):
 
 def snapshot(cwd):
     """The repository ID and its test times, shared by every piece of a split."""
-    project = gitcall.repository_id(cwd)
+    _, project = gitcall.repository_ids(cwd)
     try:
         return project, _path(project).read_text()
     except OSError:

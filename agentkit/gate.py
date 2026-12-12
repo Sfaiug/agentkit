@@ -984,17 +984,18 @@ class _Pieces:
         with self.cond:
             if not self.waiting:
                 return False
-            waiting = [tuple(self.lost.get(index, ())) for index in self.waiting]
-            places = [there for there in self.out.values() if there or not self.defer]
+            waiting = self.waiting.copy()
+            places = [(there, set(mine)) for there in self.out.values()
+                      if (there or not self.defer) and (mine := self.mine(there))]
         try:
             first = preparations[alias] + times[alias]
-            seconds = [times[history.machine_name(there and there.alias)] for there in places]
+            seconds = [times[history.machine_name(there and there.alias)] for there, _ in places]
         except KeyError:
             return True
         finishes = seconds.copy()
-        for lost in waiting:
-            when, place = min(((end, i) for i, end in enumerate(finishes) if places[i] not in lost),
-                              default=(first, None))
+        for index in waiting:
+            when, place = min(((finishes[i], i) for i, (_, mine) in enumerate(places)
+                               if index in mine), default=(first, None))
             if when >= first:    # no eligible place finishes this piece strictly earlier
                 return True
             finishes[place] += seconds[place]
