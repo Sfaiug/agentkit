@@ -5,9 +5,9 @@ written as the table of tasks by size under `executor_lines` writes its own
 lines, smallest first -- its changes, from 20 of them the share that went live, and with a line
 live each part's hours for every 100 lines live, `fixing` a run's builder's, and what they took
 in all three roles together for every 100 lines live as money beside its share of one login's
-week on its plan (the share alone where a plan has no price, `-` with no points) -- marked
-`over` wholly above the limit; fixed columns where the table fits, folded rows with named
-numbers where it does not.
+week on its plan (the share alone where a plan has no price, `-` with no points). With no
+change live, hours and usage are `in all`. Rows wholly above the limit read `over`.
+Fixed columns where the table fits, folded rows with named numbers where it does not.
 
 The owner's ask of 24 Nov 2026: "this hides the cost of own tests and time".  Black-box:
 history.db rows in the Home, `AK_BIN` in a person's terminal (tests/fixtures/akterm.py), judged
@@ -31,10 +31,10 @@ HEADING = ("What your own changes of each size took, for every 100 lines that we
 ROWS = [(25, 20, 16), (50, 20, 10), (75, 20, 0)]
 # 1–25's over 400 lines live: 20 h fixing, 10 h review, 5 h checks (1.25 h, round half to even),
 # 20 h waiting, and pr-25-0's 12 points of ChatGPT Pro ($200): $1.38 and 12 / 4 = 3.0%
-TABLE = ["lines  changes  went live               fixing  reviewing  own tests  waiting         usage",
-         "1–25        20  80% 58–92  ──────━━•━─   5.0 h      2.5 h      1.2 h    5.0 h  $1.38 · 3.0%",
-         "26–50       20  50% 30–70  ───━━•━━───   4.0 h      2.0 h      1.0 h    4.0 h             -",
-         "51–75       20    0% 0–16  •━━────────                                                    -  over"]
+TABLE = ["lines  changes  went live  fixing  reviewing  own tests  waiting         usage",
+         "1–25        20  80% 58–92   5.0 h      2.5 h      1.2 h    5.0 h  $1.38 · 3.0%",
+         "26–50       20  50% 30–70   4.0 h      2.0 h      1.0 h    4.0 h             -",
+         "51–75       20    0% 0–16  20.0 h     10.0 h      5.0 h   20.0 h             -  over  in all"]
 
 
 def open_at(case, rows=ROWS, paid="pr-25-0", size=(100, 40)):
@@ -71,8 +71,10 @@ class OwnSizeTable(unittest.TestCase):
                                  "  went live 50% 30–70  fixing 4.0 h",
                                  "  reviewing 2.0 h  own tests 1.0 h",
                                  "  waiting 4.0 h  usage -",
-                                 "51–75  20 changes  over",
-                                 "  went live 0% 0–16  usage -"],
+                                 "51–75  20 changes  over  in all",
+                                 "  went live 0% 0–16  fixing 20.0 h",
+                                 "  reviewing 10.0 h  own tests 5.0 h",
+                                 "  waiting 20.0 h  usage -"],
                                 ["What your own changes of each size",
                                  "took, for every 100 lines that went",
                                  "live · last 30 days"]))
