@@ -1481,6 +1481,24 @@ def squares(tasks, room=float("inf"), tmux=False, most=None):
     return "  ".join(drawn + ([_paint(f"+{rest}", "dim", tmux)] if rest else []))
 
 
+def stand_in_main(selection, cfg=None):
+    """The main a seat will return to, named in full on the menu and by key in orch list."""
+    main = selection and selection.get("back_to")
+    if not isinstance(main, str) or not main or main == selection["orchestrator"]:
+        return ""
+    return config.model_name(cfg, main) if cfg is not None else main
+
+
+def running_for(runs, main, room=None):
+    if not main:
+        return runs
+    lead = f"{runs} {ROLE_MARKS[not terminal.utf8()][4]} for "
+    if room is None:
+        return lead + main
+    left = room - terminal.cells(lead)
+    return lead + terminal.cut(main, left) if left > 0 else runs
+
+
 def seat_crew(cfg, selection):
     """(who builds, who reviews) a seat's work, from its saved selection: its workers; its
     reviewers, else its workers, each named at the effort it runs that role at
@@ -1654,6 +1672,7 @@ def v5o_seat_info(cfg, number, session, records, silent_map, jobs_cache, now, in
             "tasks": own_tasks(own, now),
             "count": word, "orchestrator": shown, "worker": shown,
             "model": config.model_name(cfg, orchestrator),
+            "main": stand_in_main(selection, cfg),
             "unsent": found.get("unsent"), "bar": bar,
             "word": word, "since": found["since"], "repo": session.get("repo")}
 
@@ -2048,7 +2067,7 @@ def v5o_column_widths(infos, term_width):
     state_w = 2 + count_w
     if 2 + num_w + 2 + min(name_w, 8) + 2 + min(orch_w, 8) + state_w > room:
         count_w = state_w = 0
-    # an effort gives way, whole, before any name is cut (`_orchestrator`)
+    # The return-to name gives way first, then the running model's effort (`_orchestrator`).
     fits = room - (2 + num_w + 2 + name_w + 2 + state_w)
     orch_w = max([terminal.cells(_orchestrator(info, fits)) for info in infos] + [0])
     while 2 + num_w + 2 + name_w + 2 + orch_w + state_w > room and max(name_w, orch_w) > 1:
@@ -2068,10 +2087,11 @@ def v5o_column_widths(infos, term_width):
 
 
 def _orchestrator(info, room):
-    """What a row's orchestrator column says in `room` cells: its model at its effort
-    (`config.model_at`) where that fits, else the model alone, which the column may cut."""
+    """Keep the running model at its effort where it fits, with its main in the space left."""
     said = info.get("orchestrator") or info.get("worker") or ""
-    return said if terminal.cells(said) <= room else info.get("model", said)
+    if terminal.cells(said) > room:
+        return info.get("model", said)
+    return running_for(said, info.get("main"), room)
 
 
 def _head(info, widths):
