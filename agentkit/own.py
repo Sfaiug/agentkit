@@ -495,6 +495,12 @@ def per_live(counts, parts):
 class UsageAmounts:
     """Usage as drawn, keeping only the missing rates of amounts actually shown."""
 
+    # Usage is drawn as money and as a share of one login's week, never as a count of tokens:
+    # a million tokens of one model take another share of a week than a million of the next, so
+    # counts do not compare across rows.  The owner, 24 Nov 2026, wanted to know "how many tokens
+    # did this task take, and how much usage is that of the week"; asked on 12 Dec 2026 whether
+    # the count is shown as well: "Money and share only".
+
     MARK = "*"
 
     def __init__(self, paid):
