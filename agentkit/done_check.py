@@ -325,10 +325,12 @@ def gaps(cfg, name):
                 entry = config.model(cfg, model)
                 identity = model, entry["harness"], config.model_id(entry)
                 account = usage.account(cfg, entry["provider"], model=model)[0]
+                env = {} if account is None else config.account_env(account)
+                # One line of the owner's can ask for several things.
+                env[hand_in.CHECKS_ENV] = json.dumps({"shared_quote_dir": "owner"})
                 worker.turn(cfg, model, ASK.format(name=name, workspace=workspace,
                                                    pictures="\n".join(shown) or "  none kept"),
-                            workspace, out, role="reviewer-scratch",
-                            env=None if account is None else config.account_env(account))
+                            workspace, out, role="reviewer-scratch", env=env)
             except worker.LoginExpired as expired:
                 raise config.Error(str(expired)) from None
             review = hand_in.read(out / hand_in.FILE)

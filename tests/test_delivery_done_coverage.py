@@ -16,7 +16,7 @@ class DeliveryDoneCoverage(unittest.TestCase):
         with Home() as home:
             akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
             seat = Seat(home, alive=False)
-            ask = "Email a receipt."
+            ask = "Email a receipt and archive a copy."
             repeated = "\n".join([ask] * 4)
             other = "Include the total."
             home.write(conversation(home, seat), "".join(
@@ -28,6 +28,8 @@ class DeliveryDoneCoverage(unittest.TestCase):
                 return ["finding", site, what, why, "--quote", quote]
 
             kept = [finding("owner/1.md:1"),
+                    finding("owner/1.md:1", what="No archive copy"),
+                    finding("owner/1.md:1", why="Needed for audits"),
                     finding("owner/1.md:2", what="No email"),
                     finding("owner/1.md:3", why="Needed for returns"),
                     finding("owner/1.md:1", quote="a receipt"),
@@ -38,12 +40,12 @@ class DeliveryDoneCoverage(unittest.TestCase):
             fake = fakeadapter.install(home, claude={
                 "write": {"owner/1.md": repeated + "\n" + other, "notes.md": repeated},
                 "hand_in": [*kept, finding("owner/1.md:4"), finding("owner/1.md:5", quote=other),
-                            ["done"]],
+                            finding("owner/1.md:1"), finding("notes.md:1", what="No email"), ["done"]],
                 "final": "Checked."})["claude"]
             done = home.ak("orch", "check", seat.name)
             self.assertEqual(done.code, 1, done.out + done.err)
-            for report in fake.runs()[0]["hand_ins"]:
-                self.assertEqual(report["code"], 0, report)
+            codes = [report["code"] for report in fake.runs()[0]["hand_ins"]]
+            self.assertEqual(codes, [0] * (len(kept) + 2) + [2, 2, 0])
             expected = "".join(f'- {what}\n  the owner: "{quote}"\n'
                                for _, _, what, _, _, quote in kept)
             self.assertEqual(done.out, f"{seat.name}: {len(kept)} things its owner asked "
