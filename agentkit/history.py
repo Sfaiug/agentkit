@@ -1250,7 +1250,10 @@ def last_done(conversation):
 
 def done(conversation, at, began, runs=(), *, work=None, log=None):
     """A seat's done in that conversation, the owner's first message since its previous one, the
-    runs the seat started in between and the seat's finished work."""
+    runs the seat started in between and the seat's finished work.
+
+    To read back the attempts, match `conversation` in `delivery_receipts(at, at)`.
+    Two seats can finish at the same instant."""
     def insert(connection):
         connection.execute("INSERT INTO dones (conversation, at, began, work) VALUES (?, ?, ?, ?)",
                            (conversation, at, began, work))
@@ -1306,6 +1309,46 @@ def dones(since, until):
                 connection.close()
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return None
+
+
+def delivery_receipts(since, until):
+    """Each done in the inclusive range with its recorded attempts keyed by run ID.
+
+    A receipt with a conversation and a measured start gets the last confirmation of
+    its passes once every attempt has a known ending and every pass is live.
+    None if the database cannot answer.
+    """
+    by_done = {}
+    try:
+        with contextlib.closing(_connect(readonly=True)) as connection:
+            connection.execute("BEGIN")
+            rows = connection.execute(
+                "SELECT conversation, began, at FROM dones WHERE at BETWEEN ? AND ? ORDER BY at",
+                (since, until)).fetchall()
+            if rows and connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'done_runs'").fetchone():
+                for conversation, at, run_id, state, finished, change, sha, lines, live in connection.execute(
+                        "SELECT conversation, at, run_id, final_state, finished_at, change, "
+                        "merge_sha, changed_lines, live_at FROM done_runs LEFT JOIN runs USING (run_id) "
+                        "WHERE at BETWEEN ? AND ?", (since, until)):
+                    by_done.setdefault((conversation, at), {})[run_id] = {
+                        "final_state": state, "finished_at": finished, "change": change or run_id,
+                        "merge_sha": sha, "changed_lines": lines, "live_at": live,
+                        "merged": bool(sha) or lines is not None or live is not None}
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return None
+
+    receipts = []
+    for conversation, began, at in rows:
+        runs = by_done.get((conversation, at), {})
+        live = None
+        if (conversation or "").strip() and began is not None and all(
+                run["finished_at"] is not None and run["final_state"] in record.ENDED for run in runs.values()):
+            passed = [run["live_at"] for run in runs.values() if run["final_state"] == "pass"]
+            if passed and None not in passed:
+                live = max(passed)
+        receipts.append({"conversation": conversation, "began": began, "at": at,
+                         "runs": runs, "live_at": live})
+    return receipts
 
 
 def rewrites(since, until):
