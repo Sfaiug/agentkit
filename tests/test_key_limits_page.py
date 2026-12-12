@@ -21,13 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_limits_evidence_is_its_table import MODELS, stands
+from test_key_limits_evidence_is_its_table import LIMITS, MODELS, ROWS, stands
 
-NAMES = ("Review rounds", "Max lines per executor task", "Max lines per orchestrator task",
-         "Extra rounds with one or two findings left")
-EXTRA = ("The further review rounds a change has while its last review left one or two blocking "
-         "findings.")
-EXTRA_HEADING = "What your tasks took, by the extra review rounds they went through"
+NAMES = ROWS[:4]
+EXTRA, EXTRA_HEADING = LIMITS["extra_rounds"][2:4]
 WIDE = max(map(len, NAMES))
 
 

@@ -1,4 +1,4 @@
-"""Extra rounds shows the Review rounds rows past the regular limit, numbered from one."""
+"""Extra rounds marks rows past the chosen limit, including every row when off."""
 
 import unittest
 

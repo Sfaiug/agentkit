@@ -16,6 +16,7 @@ person's terminal (tests/fixtures/akterm.py), judged by the screen without colou
 against `/bin/false`.
 """
 
+import json
 import sys
 from pathlib import Path
 import unittest
@@ -56,8 +57,10 @@ def open_at(case, limit, rows=ROWS, size=(100, 40)):
     Pro, and `review_rounds = limit`, opened on that row."""
     names = [(rounds, f"fix-api-{rounds}-{n}", n < live)
              for rounds, tasks, live in rows for n in range(tasks)]
-    home = paid_home(case, {"review_rounds": limit},
-                     [run(name, 1 + at / 10, rounds_used=rounds, **({} if live else FAILED))
+    settings = {"review_rounds": limit}
+    home = paid_home(case, settings,
+                     [run(name, 1 + at / 10, rounds_used=rounds, policy=json.dumps(settings),
+                          **({} if live else FAILED))
                       for at, (rounds, name, live) in enumerate(names)],
                      [(name, at, "medium") for rounds, name, _ in names
                       for at in range(1, rounds + 1)], "fix-api-1-0")

@@ -57,22 +57,20 @@ def issues(first_issues, limit, width, paid):
 
 
 def rounds(went, limit, width, paid):
-    """`went` at `review_rounds` `limit` (`_drawn`): a row of each number of review rounds, fewest
-    first, its numbers for every task live, marked `over` above a limit on: its tasks went on
-    through a relaunch or an extra round."""
-    rows = [(str(row["rounds"]), row, row["live"], "over" if 0 < limit < row["rounds"] else "")
+    """Total rounds across runs. With review off no row is marked."""
+    return _by_rounds("review rounds", went, limit or None, width, paid)
+
+
+def extra_rounds(went, limit, width, paid):
+    """Most extra rounds in one run. With extra rounds off every row is over the limit."""
+    return _by_rounds("extra review rounds", went, limit, width, paid)
+
+
+def _by_rounds(what, went, limit, width, paid):
+    rows = [(str(row["rounds"]), row, row["live"],
+             "over" if limit is not None and row["rounds"] > limit else "")
             for row in sorted(went, key=lambda row: row["rounds"])]
-    return _drawn("What your tasks took, by the review rounds they went through", "rounds",
-                  "tasks", HOUR_COLUMNS, rows, width, paid)
-
-
-def extra_rounds(went, review_rounds, limit, width, paid):
-    """The rows past `review_rounds`, numbered from one.  With review off there are no extra
-    rounds.  With extra rounds off every row is over the limit."""
-    rows = [(str(extra), row, row["live"], "over" if extra > limit else "")
-            for row in sorted(went, key=lambda row: row["rounds"])
-            if review_rounds and (extra := row["rounds"] - review_rounds) > 0]
-    return _drawn("What your tasks took, by the extra review rounds they went through", "rounds",
+    return _drawn(f"What your tasks took, by the {what} they went through", "rounds",
                   "tasks", HOUR_COLUMNS, rows, width, paid)
 
 

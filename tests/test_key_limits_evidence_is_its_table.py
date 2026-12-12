@@ -22,11 +22,11 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_limits_size_table import MODELS
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 
-# Three tasks and an orchestrator's own change of the last days, each in every table that
-# counts its kind, and each task's reviews with the blocking issues they found: fix-cache
-# merged in its fourth round
+# Three tasks and an orchestrator's own change. Only fix-cache took extra rounds, three
+# past its recorded limit of one.
 RUNS = [run("fix-api", 1, first_review_lines=40),
-        run("fix-cache", 2, first_review_lines=350, rounds_used=4),
+        run("fix-cache", 2, first_review_lines=350, rounds_used=4,
+            policy='{"review_rounds": 1, "extra_rounds": 3}'),
         run("fix-docs", 3, first_review_lines=120, **FAILED),
         run("pr-api", 1, kind="seat PR", change="acme/api#1", first_review_lines=60)]
 REVIEWS = [("fix-api", 1, "medium"), ("fix-cache", 1, "medium", "FAIL", 2),
@@ -57,6 +57,13 @@ LIMITS = {
         "Off: orchestrators build nothing themselves.",
         ["lines  changes  went live  fixing  reviewing  own tests  waiting  usage",
          "51–75        1                                                           over"]),
+    "extra_rounds": (
+        "Extra rounds with one or two findings left", 2,
+        "The further review rounds a change has while its last review left one or two blocking "
+        "findings.", "What your tasks took, by the extra review rounds they went through",
+        "Off: a change has no further round, however few findings are left.",
+        ["rounds  tasks  went live  building  reviewing  own tests  waiting  usage",
+         "3           1                                                             over"]),
     "rescope_findings": (
         "Findings that end a run for rescoping", 6,
         "The blocking findings a task's review leaves that end its run for rescoping.",
@@ -66,20 +73,19 @@ LIMITS = {
          "0           1",
          "2           1",
          "7           1                                                             ends the run"])}
-ROWS = ("Review rounds", "Max lines per executor task", "Max lines per orchestrator task",
-        "Extra rounds with one or two findings left", "Findings that end a run for rescoping")
+ROWS = tuple(row[0] for row in LIMITS.values())
 
 
 def stands(key, held, runs=True):
     """A test of the screen: `key`'s row pointed at `held`, and under the rows, word for word,
-    its meaning, at 0 what off does, then its table over RUNS where `runs`, at 0 no row marked,
+    its meaning, at 0 what off does, then its table over RUNS where `runs`,
     else its heading alone, and nothing else above the key line."""
     name, _, meaning, heading, off, table = LIMITS[key]
     lit = f"› {name:<{max(map(len, ROWS))}}  {'off' if held == 0 else f'◂ {held} ▸'}"
-    table = [line.removesuffix("over").removesuffix("ends the run").rstrip() if held == 0
-             else line for line in table] if runs else []
+    if held == 0 and key != "extra_rounds":
+        table = [line.removesuffix("over").removesuffix("ends the run").rstrip() for line in table]
     said = [meaning, *[off] * (held == 0), "",
-            f"{heading} · {'last 30 days' if runs else 'none yet'}", *[""] * runs, *table]
+            f"{heading} · {'last 30 days' if runs else 'none yet'}", *["", *table] * runs]
 
     def test(screen):
         shown = [line.rstrip() for line in screen.split("\n")]

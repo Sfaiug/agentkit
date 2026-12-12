@@ -7166,14 +7166,14 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
         cfg = _reread(cfg)
         numbers = config.host_policy(cfg)
         width = terminal.layout_width()
-        review = numbers["review_rounds"]
-        tables = {"review_rounds": size_table.rounds(tasks["rounds"], review, width, paid),
+        tables = {"review_rounds": size_table.rounds(
+                      tasks["rounds"], numbers["review_rounds"], width, paid),
                   "executor_lines": size_table.lines(
                       tasks["sizes"], numbers["executor_lines"], width, paid),
                   "orchestrator_lines": size_table.own_lines(
                       runs["own_sizes"], numbers["orchestrator_lines"], width, paid),
                   "extra_rounds": size_table.extra_rounds(
-                      tasks["rounds"], review, numbers["extra_rounds"], width, paid),
+                      tasks["extra_rounds"], numbers["extra_rounds"], width, paid),
                   "rescope_findings": size_table.issues(
                       tasks["first_issues"], numbers["rescope_findings"], width, paid)}
         return [(LIMIT_NAMES[key][0],
