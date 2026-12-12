@@ -1,6 +1,6 @@
 """A seat whose plan has every line done owes a done check of its work against what its owner
 said, `ak orch check`'s, which `ak plan` makes: until one finds no gap the seat does not read
-done and its stop goes back, and one that does counts until the owner says more.
+done and its stop goes back. Answered questions alone leave the checked plan done.
 
 The owner asks for a retry button and a receipt email; the plan holds the button alone.  The
 first check names the email, quoting the owner; once the owner drops it, the next finds no gap.
@@ -131,6 +131,28 @@ class DoneWaitsForTheCheck(unittest.TestCase):
         self.assertEqual(self.stop(), "")
         self.plan()
         self.assertEqual(self.fake.n, 2)
+
+    def test_answered_followups_leave_a_checked_plan_done_until_it_changes(self):
+        self.configure()
+        self.converse(FIRST)
+        self.plan(NONE)
+        questions = ("Does that include every upload?", "Even on mobile?")
+        self.converse(FIRST, questions[0])
+        self.assertEqual(self.stop(), "")
+        self.converse(FIRST, *questions)
+        self.assertEqual(self.stop(), "")
+        self.assertEqual(self.why(), DONE)
+        self.plan()
+        self.assertEqual(self.fake.n, 1)
+        self.converse(FIRST, *questions, SECOND)
+        self.assertNotEqual(self.stop(), "")
+        self.converse(FIRST, *questions, "Can you also email me a receipt?")
+        plan = self.home.path / ".agentkit/state/plan-acme.md"
+        original = plan.read_text()
+        plan.write_text(original + "- [ ] Send a receipt\n")
+        self.assertNotEqual(self.stop(), "")
+        plan.write_text(original + "- [x] Send a receipt\n")
+        self.assertNotEqual(self.stop(), "")
 
     def test_a_check_that_could_not_be_made_counts_for_nothing(self):
         self.configure()

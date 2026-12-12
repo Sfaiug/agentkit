@@ -16,8 +16,8 @@ gap, 0 with none, and 2 (an Error) where nothing could be checked; each exit 0 o
 of the history's `done_checks`, for the owner to compare orchestrators by.
 
 A check that finds no gap keeps what it read (`keep`), and one that finds a gap forgets it: a
-seat whose plan has every line done owes a check (`owed`) until one read what its owner has said
-and its plan holds now.
+seat whose plan has every line done owes a check (`owed`) until one covers that work. Answered
+follow-up questions alone leave the finished plan done.
 """
 
 import base64
@@ -96,8 +96,8 @@ def setting(cfg):
 def owed(name, text):
     """Whether the seat, its plan `text` holding lines and every one done, owes a done check:
     one is on, the owner wrote a message or answered a question card in one of its
-    conversations, and no check that found no gap read what they have said and what the plan
-    holds now (`fingerprint`).  A record ak cannot read holds the seat.  Their words are read, and
+    conversations, and no clean check covers the plan (`covered`).
+    A record ak cannot read holds the seat.  Their words are read, and
     the seat's conversation proven its, only for such a plan, and only where what an answer was
     kept from changed since (`asked`): ak asks for every seat it draws.  Nothing here makes a
     check."""
@@ -118,9 +118,9 @@ def owed(name, text):
                 return was
             seats = notify.conversations_of(name)
             owner = owner_words(name, seats)
+            answer = bool(owner) and not covered(kept, owner, text, seats)
     except (OSError, ValueError, config.Error):
         return True
-    answer = bool(owner) and fingerprint(owner, text) != kept      # none with no conversation
     # kept only for the seats `read` claimed: a record, or a conversation not proven its, that
     # differs from those read now is no input the key holds, and its answer no kept one
     if read and seats == claimed:
@@ -132,6 +132,28 @@ def owed(name, text):
         except OSError:
             pass        # a state ak cannot write here: the next ask reads again
     return answer
+
+
+def covered(kept, owner, text, seats):
+    """Only look past answered questions. The earlier words and plan must match exactly."""
+    from .turn_end import trails_question
+    if not kept or fingerprint(owner, text) == kept:
+        return bool(kept)
+    for plugin, *seat in reversed(seats):
+        replied = False
+        for turn in reversed(plugin.said(*seat) or []):
+            if turn["who"] == "model":
+                replied = True
+                continue
+            _, message, shown = owner[-1]
+            if (not replied or len(owner) == 1 or message != shown
+                    or turn["text"] != message or not trails_question(message)):
+                return False
+            owner = owner[:-1]
+            if fingerprint(owner, text) == kept:
+                return True
+            replied = False
+    return False
 
 
 def asked(name, seats, proof, text, kept):
