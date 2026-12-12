@@ -1327,10 +1327,10 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint):
 
 
 def dones(since, until):
-    """The dones in the inclusive range, `(at, began, live, answered)`: `live` once each run has
-    ended and each that passed is live, the last of them; None while one runs, where one passed
-    without going live (no merge, or no `health:` to prove it), a run has no row, or none
-    passed. `answered` sums that conversation's answered waits between began and done, zero
+    """The dones in the inclusive range as `(at, began, live, answered)`.
+    `live` is the last confirmation once every run has a known ending, at least one passed
+    and every pass is live. Otherwise it is None.
+    `answered` sums that conversation's answered waits between began and done, zero
     with none, None before owner rows named conversations. None where the database cannot answer."""
     try:
         with _LOCK:
@@ -1338,8 +1338,9 @@ def dones(since, until):
             try:
                 # a read connection makes no table: a history no write has met since done_runs
                 # came still shows its dones, none of them known live
-                live = ("(SELECT CASE WHEN SUM(runs.finished_at IS NULL) "
-                        "OR SUM(runs.final_state = 'pass' AND runs.live_at IS NULL) THEN NULL "
+                live = ("(SELECT CASE WHEN SUM(runs.finished_at IS NULL "
+                        f"OR runs.final_state = '{UNKNOWN}' "
+                        "OR (runs.final_state = 'pass' AND runs.live_at IS NULL)) THEN NULL "
                         "ELSE MAX(CASE WHEN runs.final_state = 'pass' THEN runs.live_at END) END "
                         "FROM done_runs LEFT JOIN runs USING (run_id) "
                         "WHERE done_runs.conversation = dones.conversation AND done_runs.at = dones.at)"
