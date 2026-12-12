@@ -74,10 +74,9 @@ def check(directory, state, identity, decision, batch):
     finally:
         if row:
             finished = time.time()
-            # A stopped check can send a member to its fixer. Only the final command
-            # marks tell us it ran to completion, including after a successful retry.
-            returned = result.marks and all(map(gate.ran_to_end, result.marks))
-            if not returned and result.outcome != "short":
+            # A stopped command leaves a None mark even if its deadline expired
+            # before it started. An empty command list returns with no marks.
+            if result.outcome != "short" and not all(map(gate.ran_to_end, result.marks)):
                 result.outcome = None
             history._write(lambda db: db.execute(
                 "UPDATE landing_decisions SET finished_at=?, outcome=?, "

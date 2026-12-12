@@ -109,6 +109,15 @@ class LandingObservations(LanderFixture, unittest.TestCase):
         self.assertEqual(self.rows("SELECT decision FROM landing_decisions ORDER BY rowid"),
                          [("hold",), ("check",)])
 
+    def test_a_stack_with_no_landing_commands_can_pass_without_a_piece(self):
+        first = self.member("first", once="")
+        self.advance(**{"AGENTS.md": "# acme\n"})
+        land.check_line(self.turn)
+        self.assertIn("land", self.wait(first))
+        self.assertEqual(self.rows("SELECT * FROM checks"), [])
+        self.assertEqual(self.rows("SELECT decision, outcome FROM landing_decisions"),
+                         [("check", "pass")])
+
     def test_neither_an_expired_ceiling_nor_a_kill_is_a_returned_failure(self):
         first = self.member("first")
         self.advance()
