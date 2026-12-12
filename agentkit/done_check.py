@@ -276,8 +276,7 @@ def gaps(cfg, name):
                 raise config.Error(f"no seat named {name} whose conversation ak can read")
             owner = owner_words(name, seats)
             pictures = [*harness.entries(config.seat_file("pictures", name))]
-        said = [words for _, words, _ in owner]
-        if not said:
+        if not owner:
             return [], None, None       # asked nothing, so no checking turn
         # A missing plan counts as empty for the turn and its invalidation, unknown for history.
         saved = plan.saved_lines(name)
@@ -287,7 +286,11 @@ def gaps(cfg, name):
         config.ensure_dirs()
         with tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp:
             workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
-            files = {f"owner/{n}.md": shown for n, (_, _, shown) in enumerate(owner, 1)}
+            files, said = {}, {}
+            for n, (_, words, text) in enumerate(owner, 1):
+                path = f"owner/{n}.md"
+                files[path] = text
+                said[path] = words
             files["conversation.md"] = "---\n\n".join(
                 "".join(f"**{turn['who']}:** {turn['text']}\n\n"
                         for turn in seat[0].said(*seat[1:]) or []) for seat in seats)
@@ -331,9 +334,20 @@ def gaps(cfg, name):
         if not review or not review.done:
             raise config.Error(f"{model} could not check {name}: its turn did not end in "
                                "`ak hand-in done`")
-        found = [row for row in review.findings
-                 if (quote := row["evidence"].get("quote", "")).strip()
-                 and any(quote in text for text in said)]
+        found, seen = [], set()
+        for row in review.findings:
+            path, quote = row["path"], row["evidence"].get("quote", "")
+            if not quote.strip():
+                continue
+            # Only an owner file identifies one message or answer, whatever line was cited.
+            if path in said:
+                key = path, quote, row["what"], row["why"]
+                if quote not in said[path] or key in seen:
+                    continue
+                seen.add(key)
+            elif not any(quote in words for words in said.values()):
+                continue
+            found.append(row)
         digest = fingerprint(owner, planned)
         if not found:
             clean = digest
