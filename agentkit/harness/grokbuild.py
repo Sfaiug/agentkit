@@ -168,8 +168,9 @@ def read_by(record, cwd, conversation):
 
 def messages(record, cwd, conversation):
     """The durable UI record's messages, oldest first, as (who, {at, text}), chunks joined and
-    host turns, shell commands and other updates left out; it outlives model-context compaction."""
-    from . import entries, user_message
+    host turns, shell commands and other updates left out; it outlives model-context compaction,
+    each given in its place as ("checkpoint", {at, file}) (`compacted`)."""
+    from . import entries, moment, user_message
     current, key = None, None
     for entry in entries(read_by(record, cwd, conversation)):
         params = entry.get("params")
@@ -189,6 +190,10 @@ def messages(record, cwd, conversation):
         if current and (not spoken or chunk_key != key or meta.get("interjection")):
             yield key[0], current
             current = None
+        if (update.get("sessionUpdate") == "compaction_checkpoint"
+                and params.get("sessionId") == conversation):
+            yield "checkpoint", {"at": moment(entry.get("timestamp")),
+                                 "file": update.get("checkpoint_file")}
         if not spoken or content.get("type") != "text":
             continue
         content_meta = content.get("_meta")
@@ -297,7 +302,35 @@ def said(record, cwd, conversation):
             or not session_dir(where, conversation, record.get("account")).is_dir()):
         return None
     return [{"who": who, "text": message["text"]}
-            for who, message in messages(record, cwd, conversation)]
+            for who, message in messages(record, cwd, conversation) if who != "checkpoint"]
+
+
+def compacted(record, cwd, conversation):
+    """The summary is in the file the last checkpoint names, beside the record: the last message
+    there marked `compaction_meta`, unless it is the `<user_info>` marked so before it (1.0.106)."""
+    last, since = None, []
+    for who, message in messages(record, cwd, conversation):
+        if who == "checkpoint":
+            last, since = message, []
+        elif last:
+            since.append({"who": who, "text": message["text"]})
+    if not last:
+        return None
+    try:    # a file that is not there, not the session's own or of any other shape left none
+        folder = read_by(record, cwd, conversation).parent.resolve()
+        path = (folder / last["file"]).resolve()
+        if not path.is_relative_to(folder):
+            return None
+        history = json.loads(config.read_regular(path))["compacted_history"]
+        text = [message["content"] for message in history
+                if message.get("synthetic_reason") == "compaction_meta"][-1]
+        if not isinstance(text, str):
+            text = "\n".join(part["text"] for part in text if part["type"] == "text")
+    except (AttributeError, IndexError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return None     # RuntimeError: a symlink loop, or JSON nested past the parser
+    opening = text.lstrip()
+    return ((text, last["at"], since) if opening and not opening.startswith("<user_info>")
+            and last["at"] is not None else None)
 
 
 def error(record, cwd, conversation):
