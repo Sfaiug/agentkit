@@ -10,6 +10,7 @@ from test_key_models_own_tables import WIDE, home_of
 class YourRunsSaysBrokeLater(unittest.TestCase):
     def test_two_of_twenty_live_broke_after_review(self):
         teams = [("red", 2, 2, {"landing_breaks": 1}),
+                 ("recovered", 1, 1, {"landing_breaks": 1, "changed_lines": None}),
                  ("rest", 23, 18, {"orchestrator_effort": "low"}),
                  ("few", 20, 19, {"reviewer": "echo"})]
         with home_of(teams) as home:

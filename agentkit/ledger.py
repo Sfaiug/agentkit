@@ -231,7 +231,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     role's {"name", "effort"} alone, each with its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first run's first review (first written of its lowest round) was round 1 with verdict
-    `PASS` (`first_pass`), those with a positive `landing_breaks` on any run (`broke`),
+    `PASS` (`first_pass`), live tasks with a positive `landing_breaks` on any run (`broke`),
     the `reviews` rows with a round above zero over every run of them
     (`reviews`), their non-negative `blocking` summed (`issues`), the `findings` rows of those
     runs whose `outcome` is a text (`disputed`) and of them those `conceded` or `dropped`
@@ -310,7 +310,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                 own_teams.setdefault(own_key, {**_team(own_roles), "outcomes": {}})]
         first_merged = history.merged(task[0])
         live = first_merged or any(map(history.merged, task[1:]))
-        broke = any(_whole(run.get("landing_breaks"), 1) for run in task)
+        # Recovery can save landing_breaks without changed_lines, and run.json can be gone.
+        broke = live and any(_whole(run.get("landing_breaks"), 1) for run in task)
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
         issues = first_review and first_review.get("blocking")
