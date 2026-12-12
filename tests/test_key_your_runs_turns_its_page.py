@@ -118,7 +118,7 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         # mark another orchestrator so the opening folded row becomes ○ (actionable) and stays first
         self.open((40, 10), teams=[("low", 20, 0, {"orchestrator_effort": "low"})])
         settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], ORCH_KEYS)
-        marked = ["Marked together: 0 of 20 tasks went live", "", "ORCHESTRATOR",
+        marked = ["Marked together: 0 of 20 tasks merged", "", "ORCHESTRATOR",
                   f"○ {NOVA} high", "  tasks 0"]
         self.term.keys("Down", "Space")
         settled(self.term, marked[3:5], marked[1:5], KEYS, "Up")

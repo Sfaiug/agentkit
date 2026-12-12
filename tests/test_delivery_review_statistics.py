@@ -23,7 +23,10 @@ class DeliveryReviewStatistics(unittest.TestCase):
         term.keys("c")
         term.wait("Your runs")
         term.keys(*["Down"] * 20, "Enter")
-        shown = lines(term.wait(lambda s: "esc back" in s and "REVIEWER" in s))
+        screen = term.wait(lambda s: "esc back" in s and "REVIEWER" in s)
+        # Keep each pair together whether the row folds before or after its issue count.
+        shown = lines(screen.replace("  issues ", "\n  issues ")
+                      .replace("\n  taken back ", "  taken back "))
         self.assertEqual([line for line in shown if line.startswith("  issues ")], [
             "  issues 4.0  taken back 3/7",
             "  issues 4.0  taken back 0/7",

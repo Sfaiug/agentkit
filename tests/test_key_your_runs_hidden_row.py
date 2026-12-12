@@ -65,7 +65,7 @@ class YourRunsHiddenRow(unittest.TestCase):
         settled(self.term, AT_100[11:12], AT_100)
         crux = "□" + AT_100[11][1:]
         rested(self.term, [crux], [
-            "Marked together: 23 of 74 tasks went live, 4.8 h of work and 4.0 h of wait per task live",
+            "Marked together: 23 of 74 tasks merged, 4.8 h of work and 4.0 h of wait per merged task",
             *AT_100[1:3],
             f"● {NOVA} high     54  33% 22–47           -           -            -  4.5 h  3.8 h      -",
             *AT_100[4:7],

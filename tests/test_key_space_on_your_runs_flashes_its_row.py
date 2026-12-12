@@ -130,7 +130,7 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.term.keys("Space")
         self.blinks(before, bolt, range(100))
         unmarked = self.past(bolt, self.reach_space("□ Bolt 3 max"))
-        self.assertTrue(any("Marked together: 33 of 64 tasks went live" in plain(row)
+        self.assertTrue(any("Marked together: 33 of 64 tasks merged" in plain(row)
                             for row in unmarked))
         bolt_after = self.row_of(unmarked, "□ Bolt 3 max")
         # unmarked builder -> marked again: flashes and restores `Your team now`
@@ -145,7 +145,7 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.term.keys("Space")
         self.blinks(before_gale, gale, range(100))
         with_gale = self.past(gale, self.reach_space("■ gale high"))
-        self.assertTrue(any("Marked together: 33 of 64 tasks went live" in plain(row)
+        self.assertTrue(any("Marked together: 33 of 64 tasks merged" in plain(row)
                             for row in with_gale))
         # restore gale before moving to the reviewers so `past` compares cleanly
         self.term.keys("Space")
@@ -170,7 +170,7 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.blinks(before_echo, echo, range(100))
         after_echo = self.past(echo, self.reach_space("■ echo medium"))
         self.assertTrue(plain(after_echo[echo]).startswith("■ echo medium"))
-        self.assertTrue(any("Marked together: 23 of 74 tasks went live" in plain(row)
+        self.assertTrue(any("Marked together: 23 of 74 tasks merged" in plain(row)
                             for row in after_echo))
 
     def test_space_on_an_orchestrator_flashes_only_when_it_takes_the_mark(self):
@@ -187,7 +187,7 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.term.keys("Space")
         self.blinks(before_low, low, range(100))
         after = self.past(low, self.reach_space(f"● {NOVA} low"))
-        self.assertTrue(any("Marked together: 23 of 44 tasks went live" in plain(row)
+        self.assertTrue(any("Marked together: 23 of 44 tasks merged" in plain(row)
                             for row in after))
         self.assertTrue(any(plain(row).startswith(f"○ {NOVA} high") for row in after))
 
@@ -221,7 +221,7 @@ class SpaceOnYourRunsFlashesItsRow(unittest.TestCase):
         self.assertEqual([plain(row).rstrip() for row in after[bolt_after:bolt_after + 4]],
                          ["□ Bolt 3 max", *BOLT_40[1:]])
         self.assertTrue(any("Marked together:" in plain(row) for row in after))
-        self.assertTrue(any("33 of 64 tasks went live," in plain(row) for row in after))
+        self.assertTrue(any("33 of 64 tasks merged," in plain(row) for row in after))
         # on 130 cells layout_width is 120: only columns 1..120 flash, never 121..130
         wide = self.opened(("Down", banded(f"○ {NOVA}")), ("Down", banded("■ Bolt 3 max")),
                            size=(130, 30))

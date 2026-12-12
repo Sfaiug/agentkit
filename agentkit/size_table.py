@@ -5,7 +5,7 @@ issues their first review found (`issues`), under `review_rounds` and `extra_rou
 review rounds and extra rounds they went through.  Each gives its rows, hour columns and marks
 to `_drawn`, which writes each number once.  `usage` across all three roles gives the amount and
 share of one login's week on its plan, the share alone where a plan has no price, `-` with no
-points.  Rows use fixed columns where they fit, with the same `went live` bar as `your runs`
+points.  Rows use fixed columns where they fit, with the same `merged` bar as `your runs`
 where that fits too.  Otherwise every row folds with its numbers named.
 """
 
@@ -20,35 +20,33 @@ HOUR_COLUMNS = {"build": "building", "review": "reviewing", "checks": "own tests
 
 def lines(sizes, limit, width, paid):
     """`sizes`, tasks, at `executor_lines` `limit` (`_by_size`)."""
-    return _by_size("What your tasks of each size took", "tasks", ledger.SIZE, HOUR_COLUMNS, sizes,
-                    limit, width, paid)
+    return _by_size("merged tasks", "tasks", ledger.SIZE, HOUR_COLUMNS, sizes, limit, width, paid)
 
 
 def own_lines(own_sizes, limit, width, paid):
     """`own_sizes`, a seat's own changes, at `orchestrator_lines` `limit` (`_by_size`)."""
     # A seat builds its own change, so the run's builder only fixes what a review found.
-    return _by_size("What your own changes of each size took", "changes", ledger.OWN_SIZE,
+    return _by_size("your own merged changes", "changes", ledger.OWN_SIZE,
                     {**HOUR_COLUMNS, "build": "fixing"}, own_sizes, limit, width, paid)
 
 
 def _by_size(what, counted, step, hours, sizes, limit, width, paid):
     """`sizes`, rows of `step` lines each counting `counted`, at `limit` (`_drawn`): a row of each
-    size, smallest first, its numbers for every 100 lines live, so a line reads the same in
-    either table, marked `over` wholly above a limit on."""
+    size, smallest first, marked `over` wholly above a limit on. Both tables use the same
+    unit of 100 lines in merged work."""
     dash = "–" if terminal.utf8() else "-"
     rows = []
     for row in sorted(sizes, key=lambda row: row["upto"]):
         low = row["upto"] - step + 1
         rows.append((f"{low}{dash}{row['upto']}", row, Fraction(row["lines_live"], 100),
                      "over" if type(limit) is int and 0 < limit < low else ""))
-    return _drawn(f"{what}, for every 100 lines that went live", "lines", counted, hours, rows,
+    return _drawn(f"Time and usage per 100 lines in {what}", "lines", counted, hours, rows,
                   width, paid)
 
 
 def issues(first_issues, limit, width, paid):
     """`first_issues` at `rescope_findings` `limit` (`_drawn`): a row of each number of issues,
-    fewest first, its numbers for every task live, marked `ends the run` at or above a limit
-    on."""
+    fewest first, its numbers per merged task, marked `ends the run` at or above a limit on."""
     rows = [(str(row["issues"]), row, row["live"],
              "ends the run" if 0 < limit <= row["issues"] else "")
             for row in sorted(first_issues, key=lambda row: row["issues"])]
@@ -78,14 +76,14 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
     """The lines of `rows`, each `(label, row, per, mark)`, at `paid` (`money.month`'s) held on
     `width` cells: `heading`, ending `· none yet` with no row, then a row of each under its
     `name`, its `counted` (`tasks`, `changes`), its numbers for every `per` (`_shown`), as fixed
-    columns with two-space gutters, `went live`'s bar after it, where every row fits with the
+    columns with two-space gutters, `merged`'s bar after it, where every row fits with the
     bar, else without it, else each folded: its label, count and mark, then, indented, each
     number it shows after its column's name."""
     tail = "last 30 days" if rows else "none yet"
     head = ["", *(f"  {part}" for part in terminal.wrap(f"{heading} · {tail}", width - 2))]
     if not rows:
         return head
-    columns = (name, counted, "went live", "", *hours.values(), "usage")    # "": the bar's
+    columns = (name, counted, own.MERGED, "", *hours.values(), "usage")    # "": the bar's
     amounts = own.UsageAmounts(paid)
     rows = [_shown(entry, counted, hours, amounts) for entry in rows]
     note = amounts.note(width, indent="  ")
@@ -111,8 +109,8 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
 
 
 def _shown(entry, counted, hours, amounts):
-    """Label, count, numbers by column and mark for one row of `_drawn`. With live tasks,
-    a missing or negative hour hides the figures. With none live, show each known total."""
+    """Label, count, numbers by column and mark for one row of `_drawn`. With merges,
+    a missing or negative hour hides the figures. With no merges, show each known total."""
     label, row, per, mark = entry
     count = row[counted]
     if count < FEW:
@@ -120,7 +118,7 @@ def _shown(entry, counted, hours, amounts):
     if not row["live"]:
         per = 1
         mark = f"{mark}  in all".lstrip()
-    shown = {"went live": own.likely("live", counted)(row, amounts),
+    shown = {own.MERGED: own.likely("live", counted)(row, amounts),
              "": own.range_bar(row["live"], count)}
     for part, col in hours.items():
         hour = row["hours"][part]

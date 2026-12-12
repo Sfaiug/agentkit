@@ -110,7 +110,7 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         self.assertEqual(lit_rows(cells), {crux: list(range(1, 101))})
 
     def test_folded_lines_are_as_blank_space_under_the_pointer(self):
-        term = self.open((40, 60))
+        term = self.open((40, 62))
         shown, _ = self.settled(term, NOVA_40, body=AT_40, width=40, tail=ORCH_KEYS)
         bolt = shown.index(BOLT_40[0]) + 1
         # pointer on a folded row's name: blank space, nothing lit
@@ -126,7 +126,7 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         # click on a folded line changes nothing; Space brings the highlight back on Bolt
         term.type(click(1, bolt + 1))
         self.settled(term, BOLT_40, "Space", body=AT_40, width=40)
-        # click on its mark flips it (the wrapped team line grows by one row, moving Bolt down)
+        # click on its mark flips it
         term.type(click(1, bolt))
         flipped = []
         term.wait(lambda _: flipped.append(read(term.screen(colours=True)))
@@ -136,11 +136,11 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
         self.settled(term, BOLT_40, body=AT_40, width=40)
 
     def test_pointing_at_a_mark_turning_a_folded_page_never_fades_onto_another_model(self):
-        # 40 by 44 on a held motion clock: pointing at echo's mark turns the page so Gale's
+        # 40 by 46 on a held motion clock: pointing at echo's mark turns the page so Gale's
         # folded lines land where Nova's stood; Nova's fading highlight never bleeds onto Gale
         clock, next_clock = self.home.root / "clock", self.home.root / "clock.next"
         clock.write_text("1000")
-        term = self.open((40, 44), env={"AK_MOTION_CLOCK": str(clock)})
+        term = self.open((40, 46), env={"AK_MOTION_CLOCK": str(clock)})
         opening = term.wait(lambda screen: ECHO_40[0] in screen and AT_40[0] in screen)
         nova = opening.splitlines().index(NOVA_40[0])
         echo = opening.splitlines().index(ECHO_40[0])

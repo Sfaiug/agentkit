@@ -119,9 +119,7 @@ WORK, WAIT = ("build", "review"), ("checks", "waiting")
 
 
 def last(role):
-    """The columns every table ends in, none said of a row none of whose tasks went live: the
-    hours of work (`WORK`) and of wait (`WAIT`) per task live, then what its model took of its
-    plans in `role` (`UsageAmounts.took`)."""
+    """Work, wait and the model's usage in `role` per merged task, blank without a merge."""
     return {"work": lambda row, _: per_live(row, WORK) if row["live"] else "",
             "wait": lambda row, _: per_live(row, WAIT) if row["live"] else "",
             "usage": lambda row, amounts: amounts.took(row, (role,)) if row["live"] else ""}
@@ -132,10 +130,11 @@ def last(role):
 # (the owner, 24 Nov 2026: "for exec how fast and it goes through without any extra findings and
 # rounds, and for reviwer the more issues it finds the better, I guess also issues which we act
 # on"; "For orch I think it really mostly is just subjective feeling and how long it takes").
-LEAD = {"tasks": lambda row, _: str(row["tasks"]), "went live": likely("live", "tasks")}
+MERGED = "merged"
+LEAD = {"tasks": lambda row, _: str(row["tasks"]), MERGED: likely("live", "tasks")}
 # The owner, 8 Dec 2026: 'What does "left out" mean?'
 # Asked on 12 Dec 2026 whether to rename it: 'Rename to "missed asks"'.
-COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcomes", FEW),
+COLUMNS = {"orchestrator": {**LEAD, "plan lines": share("outcomes_live", "outcomes", FEW),
                             "answers in": answers_in, "missed asks": missed_asks,
                             **last("orchestrator")},
            "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
@@ -146,15 +145,16 @@ COLUMNS = {"orchestrator": {**LEAD, "in the end": share("outcomes_live", "outcom
 # are (terminal.separator)
 NOTE = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
         "orchestrators with both, at no other effort",
-        "went live: then its true rate, 95% sure",
-        "in the end: what its tasks were for that went live, by any task written for it",
+        "merged: % of tasks, then 95% range",
+        "plan lines: of those with counted tasks, % where any task merged, even on retry",
         "answers in: half its turns take no longer",
         "missed asks: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
         "taken back: conceded or dropped, out of all decided disputes",
         "work: building and reviewing, wait: the task's own checks and waiting",
-        "work, wait and usage: per task that went live, "
-        "usage also as a share of one login's week on its plan"]
+        "work, wait and usage: all rounds and attempts in a row, including failures, "
+        "divided by merged tasks",
+        "usage: cost when priced and share of one login's week on its plan"]
 MARKED_TASKS = ("tasks: builders with the marked reviewers, reviewers with the marked builders, "
                 "orchestrators with both (any if none), at no other effort")
 
@@ -277,7 +277,7 @@ def by_role(teams, now, work, cfg, opened=None):
     chosen = teamed(teams, now, cfg, opened)
     # Each plan line belongs to the orchestrator row of its earliest task overall (never moved to
     # another orchestrator by builder or reviewer marks), counted once where that row has a task
-    # in `chosen` for it, and live where any task written for it went live.
+    # in `chosen` for it, and credited if any task for it merged.
     claimed = {}    # {(session, line): (orchestrator row, lived)}
     for team in chosen:
         row = (*model_of(team["orchestrator"], cfg), recorded(team["orchestrator"]["effort"]))
@@ -380,7 +380,7 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     any drawn plan without a price (`note`).  The name
     and LEAD's columns are sized once for the
     three tables, to stand under each other, with a `BAR`-cell range bar (`range_bar`) after
-    `went live` where any row has a range and every table fits with it (dropped first when the
+    `merged` where any row has a range and every table fits with it (dropped first when the
     width is short), each other column for its own; where a table passes
     the edge every row folds, no column headed: its model's line, then its numbers indented, each
     after its column's name, wrapped between two of them.  The lines, and each row's as
@@ -392,8 +392,8 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     team, tasks = own["team"], own["team"]["tasks"]
     amounts = UsageAmounts(paid)
     lead = "Marked together" if together else "Your team now"
-    said = [f"{team['live']} of {tasks} tasks went live", *(
-        [f"{per_live(team, WORK)} of work and {per_live(team, WAIT)} of wait per task live",
+    said = [f"{team['live']} of {tasks} tasks merged", *(
+        [f"{per_live(team, WORK)} of work and {per_live(team, WAIT)} of wait per merged task",
          *amounts.spent(team)] if team["live"] else [])] if tasks >= FEW else [
         f"{tasks} task{'s' * (tasks > 1)}"]
     # a line too wide breaks between its clauses, each ending in `,` or `:`
@@ -413,7 +413,7 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     widths = {role: sizes(WORDS[role], COLUMNS[role], rows) for role, rows in tables.items()}
     lead = [max(column) for column in zip(*widths.values())][:1 + len(LEAD)]
     widths = {role: [*lead, *sized[len(lead):]] for role, sized in widths.items()}
-    # where a table has a row with a likely range, give it a bar cell after `went live` if every
+    # where a table has a row with a likely range, give it a bar cell after `merged` if every
     # table still fits (a table with no range reserves none); drop all bars first when width is short
     ranged = {role: any(row["tasks"] >= FEW for row in own[role]) for role in ROLES}
     barred = (any(ranged.values())
@@ -515,7 +515,7 @@ def highlighted(line):
 
 
 def per_live(counts, parts):
-    """`2.7 h`: the hours a row's or the team's tasks spent on `parts` per task that went live,
+    """`2.7 h`: the hours a row's or the team's tasks spent on `parts` per merged task,
     exact to a tenth (`fixed`); `-` where one is unknown (`ledger.total`)."""
     hours = total(counts["hours"][part] for part in parts)
     return "-" if hours is None else f"{fixed(hours / counts['live'], 1)} h"
@@ -555,7 +555,7 @@ class UsageAmounts:
                 for role in roles for (provider, plan), points in row["usage"][role].points.items()]
 
     def spent(self, team):
-        """Money per task live in total and by role, when every plan drawn on has a price."""
+        """Money per merged task in total and by role, when every plan drawn on has a price."""
         plans = self.priced(team, ROLES)
         if not plans or any(price is None for _, price in plans):
             return []
@@ -564,10 +564,10 @@ class UsageAmounts:
         total = self.marked(money(sum(each.values()), self.paid), team, ROLES)
         parts = [f"{DOING[role]} {self.marked(money(value, self.paid), team, (role,))}"
                  for role, value in each.items()]
-        return [f"{total} per task live: " + ", ".join(parts)]
+        return [f"{total} per merged task: " + ", ".join(parts)]
 
     def took(self, row, roles, *, per=None):
-        """Money and week share per task live or per `per`; share alone for unpriced plans."""
+        """Money and week share per merged task or per `per`; share alone for unpriced plans."""
         plans = self.priced(row, roles)
         if not plans:
             return self.marked("-", row, roles)

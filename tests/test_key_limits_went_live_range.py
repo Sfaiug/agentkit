@@ -1,4 +1,4 @@
-"""Every Limits table says `went live` as `your runs` does (tests/test_key_your_runs_range_bar.py):
+"""Every Limits table says `merged` as `your runs` does (tests/test_key_your_runs_range_bar.py):
 the rate, then the range its true rate likely lies in, and where the screen has room for every
 column and more, that range as a bar from 0 to 100% after it, its dot at the rate.  A width too
 short drops the bar first, the rate and range staying; a row of fewer than 20 tasks shows its
@@ -28,7 +28,7 @@ def rows(screen):
     """{rounds: the words after it} of the table under `Review rounds` on `screen`."""
     lines = [line.split() for line in screen.split("\n")]
     at = next((at for at, words in enumerate(lines)
-               if words[:4] == ["rounds", "tasks", "went", "live"]), len(lines))
+               if words[:3] == ["rounds", "tasks", "merged"]), len(lines))
     return {words[0]: words[1:] for words in lines[at + 1:at + 6] if words}
 
 
@@ -45,7 +45,7 @@ def shows(barred):
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
-class WentLiveRange(unittest.TestCase):
+class MergeRange(unittest.TestCase):
     def test_a_wide_terminal_draws_each_rows_range_as_a_bar(self):
         open_at(self, 3, size=(120, 40)).wait(shows(barred=True))
 

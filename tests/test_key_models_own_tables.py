@@ -1,24 +1,24 @@
 """`ak models` prints a line on the team now, a table a role of `own`, as `--json` gives it
 (tests/test_key_models_json_own_rows.py), and one muted line under the last table saying what
 their short headings count, and nothing over them: it asks no board and needs none held.  The
-line on the team now: the team now's tasks, those that went live and per task live the hours
+line on the team now: the team now's tasks, those that merged and per merged task the hours
 of work and of wait and, where every plan they took points of has a price, what they
-took per task live in money, in all and by role, a role that took none left out; then each
-role's rows in `own`'s order, those in use marked, each with its tasks, the share that went live
+took per merged task in money, in all and by role, a role that took none left out; then each
+role's rows in `own`'s order, those in use marked, each with its tasks, the share that merged
 then the range its true rate lies in, 95% sure (the Wilson score interval, in whole percents),
-its role's own numbers, work and wait (per task live, building and reviewing in work, the task's
-own checks and waiting in wait), and usage (per task
-live, what its model took of its plans in that role over all its tasks, in money and as a share
+its role's own numbers, work and wait (per merged task, building and reviewing in work, the task's
+own checks and waiting in wait), and usage (per merged task,
+what its model took of its plans in that role over all its tasks, in money and as a share
 of a week — the share alone where a plan it took points of has no price, a dash where it holds
-no points): an orchestrator's share of what its tasks were for that went live (`in the end`, a
+no points): an orchestrator's share of plan lines with a merged task (`plan lines`, a
 dash below 20 of them), median turn time (`answers in`) and `missed asks` per done check
 (each a dash below 20 turns or checks), a builder's share that passed its first review
 and reviews per task, a reviewer's issues per task and how many disputes it took back out of
 those decided (a dash where none were decided).
-A row of fewer than 20 tasks shows its tasks alone, one with none live neither work, wait nor usage.
+A row of fewer than 20 tasks shows its tasks alone, one with no merges omits work, wait and usage.
 A model is named as every screen names it at its effort, plain whatever its label holds, by the
 name its runs kept once no longer configured or where its label drawn plain is empty.  All three
-tables print, a history of one role's former model alone too, the names, tasks and went live
+tables print, a history of one role's former model alone too, the names, tasks and merged
 standing under each other; where a table's columns pass the edge every row folds, no column
 headed: its model's line, then each number it shows after its column's name, indented, an
 over-wide pair wrapping onto indented lines, no line passing the edge and no word that fits cut.
@@ -59,97 +59,97 @@ TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None
          ("gale", 19, 10, {"executor": "gale", "executor_effort": "high"}),
          ("echo", 30, 0, {"reviewer": "echo"})]
 NOVA = "Acme Nova 7 Plus"
-HEADS = {"ORCHESTRATOR": "tasks  went live  in the end  answers in  missed asks  work  wait  usage",
-         "BUILDER": "tasks  went live  passed 1st review  reviews  work  wait  usage",
-         "REVIEWER": "tasks  went live  issues  taken back  work  wait  usage"}
+HEADS = {"ORCHESTRATOR": "tasks  merged  plan lines  answers in  missed asks  work  wait  usage",
+         "BUILDER": "tasks  merged  passed 1st review  reviews  work  wait  usage",
+         "REVIEWER": "tasks  merged  issues  taken back  work  wait  usage"}
 # The team now: the first two teams, 23 of 44 live, 66 h of work and 55 h of wait
-TEAM = ["Your team now: 23 of 44 tasks went live,", "2.9 h of work and 2.4 h of wait per task",
-        "live"]
+TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h of work and 2.4 h of wait per",
+        "merged task"]
 # Under the last table: what the short headings count, wide, on 100 cells and on 40
 TASKS = ("tasks: builders with the reviewers you use now, reviewers with the builders, "
          "orchestrators with both, at no other effort")
-WENT_LIVE = "went live: then its true rate, 95% sure"
-IN_THE_END = "in the end: what its tasks were for that went live, by any task written for it"
+MERGED = "merged: % of tasks, then 95% range"
+PLAN_LINES = "plan lines: of those with counted tasks, % where any task merged, even on retry"
+COSTS = ["work: building and reviewing, wait: the task's own checks and waiting",
+         "work, wait and usage: all rounds and attempts in a row, including failures, "
+         "divided by merged tasks",
+         "usage: cost when priced and share of one login's week on its plan"]
 TAKEN_BACK = "taken back: conceded or dropped, out of all decided disputes"
-NOTE = [TASKS, f"{WENT_LIVE} · {IN_THE_END}", "answers in: half its turns take no longer · "
+NOTE = [TASKS, f"{MERGED} · {PLAN_LINES}", "answers in: half its turns take no longer · "
         "missed asks: what you asked for that a finished job lacked, per check",
-        f"reviews and issues: per task · {TAKEN_BACK}",
-        "work: building and reviewing, wait: the task's own checks and waiting",
-        "work, wait and usage: per task that went live, "
-        "usage also as a share of one login's week on its plan"]
+        f"reviews and issues: per task · {TAKEN_BACK}", *COSTS]
 NOTE_100 = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
-            "orchestrators with", f"both, at no other effort · {WENT_LIVE}",
-            IN_THE_END, "answers in: half its turns take no longer",
+            "orchestrators with", f"both, at no other effort · {MERGED}",
+            PLAN_LINES, "answers in: half its turns take no longer",
             "missed asks: what you asked for that a finished job lacked, per check · "
-            "reviews and issues: per task", TAKEN_BACK,
-            "work: building and reviewing, wait: the task's own checks and waiting",
-            "work, wait and usage: per task that went live, "
-            "usage also as a share of one login's week on its plan"]
+            "reviews and issues: per task", TAKEN_BACK, *COSTS]
 NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "use now, reviewers with the builders,",
                "orchestrators with both, at no other", "effort",
-               WENT_LIVE,
-               "in the end: what its tasks were for that",
-               "went live, by any task written for it",
+               MERGED,
+               "plan lines: of those with counted tasks,",
+               "% where any task merged, even on retry",
                "answers in: half its turns take no", "longer",
                "missed asks: what you asked for that a", "finished job lacked, per check",
                "reviews and issues: per task",
                "taken back: conceded or dropped, out of", "all decided disputes",
                "work: building and reviewing, wait: the",
                "task's own checks and waiting",
-               "work, wait and usage: per task that went",
-               "live, usage also as a share of one", "login's week on its plan"]
+               "work, wait and usage: all rounds and",
+               "attempts in a row, including failures,",
+               "divided by merged tasks",
+               "usage: cost when priced and share of one", "login's week on its plan"]
 # The widest page ak draws, on which the three tables fit as columns with each row's range bar;
 # `OWN` is the same tables without the bar, as on 100 cells (and `tests/test_key_your_runs_screen.py`)
 WIDE = 120
 OWN = [" ".join(TEAM), "",
-       f"ORCHESTRATOR{' ' * 13}tasks  went live  in the end  answers in  missed asks   work   wait  usage",
+       f"ORCHESTRATOR{' ' * 13}tasks     merged  plan lines  answers in  missed asks   work   wait  usage",
        f"● {NOVA} high     24  75% 55–88           -           -            -  2.0 h  1.7 h      -",
        f"○ {NOVA}          20  25% 11–47           -           -            -  6.0 h  5.0 h      -",
        "",
-       f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
+       f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   work   wait  usage",
        f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  2.9 h  2.4 h      -",
        f"□ gale high{' ' * 17}19",
        "",
-       f"REVIEWER{' ' * 17}tasks  went live  issues  taken back   work   wait  usage",
+       f"REVIEWER{' ' * 17}tasks     merged  issues  taken back   work   wait  usage",
        f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -  2.9 h  2.4 h      -",
        f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -",
        "", *NOTE]
 OWN_WIDE = [" ".join(TEAM), "",
-            f"ORCHESTRATOR{' ' * 13}tasks  went live{' ' * 15}in the end  answers in  missed asks   work   wait  usage",
+            f"ORCHESTRATOR{' ' * 13}tasks     merged{' ' * 15}plan lines  answers in  missed asks   work   wait  usage",
             f"● {NOVA} high     24  75% 55–88  ──────━━•━─           -           -            -  2.0 h  1.7 h      -",
             f"○ {NOVA}          20  25% 11–47  ─━•━━━─────           -           -            -  6.0 h  5.0 h      -",
             "",
-            f"BUILDER{' ' * 18}tasks  went live{' ' * 15}passed 1st review  reviews   work   wait  usage",
+            f"BUILDER{' ' * 18}tasks     merged{' ' * 15}passed 1st review  reviews   work   wait  usage",
             f"■ Bolt 3 max{' ' * 16}44  52% 38–66  ────━•━━───                36%      2.1  2.9 h  2.4 h      -",
             f"□ gale high{' ' * 17}19",
             "",
-            f"REVIEWER{' ' * 17}tasks  went live{' ' * 15}issues  taken back   work   wait  usage",
+            f"REVIEWER{' ' * 17}tasks     merged{' ' * 15}issues  taken back   work   wait  usage",
             f"■ Crux 2[ medium{' ' * 12}44  52% 38–66  ────━•━━───     2.2           -  2.9 h  2.4 h      -",
             f"□ echo medium{' ' * 15}30    0% 0–11  •━─────────     4.0           -",
             "", *NOTE]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
-          "  tasks 24  went live 75% 55–88", "  in the end -  answers in -",
+          "  tasks 24  merged 75% 55–88", "  plan lines -  answers in -",
           "  missed asks -  work 2.0 h  wait 1.7 h", "  usage -", f"○ {NOVA}",
-          "  tasks 20  went live 25% 11–47", "  in the end -  answers in -",
+          "  tasks 20  merged 25% 11–47", "  plan lines -  answers in -",
           "  missed asks -  work 6.0 h  wait 5.0 h", "  usage -",
           "", "BUILDER", "■ Bolt 3 max",
-          "  tasks 44  went live 52% 38–66", "  passed 1st review 36%  reviews 2.1",
+          "  tasks 44  merged 52% 38–66", "  passed 1st review 36%  reviews 2.1",
           "  work 2.9 h  wait 2.4 h  usage -",
           "□ gale high", "  tasks 19",
           "", "REVIEWER", "■ Crux 2[ medium",
-          "  tasks 44  went live 52% 38–66", "  issues 2.2  taken back -  work 2.9 h",
-          "  wait 2.4 h  usage -",
+          "  tasks 44  merged 52% 38–66  issues 2.2",
+          "  taken back -  work 2.9 h  wait 2.4 h", "  usage -",
           "□ echo medium",
-          "  tasks 30  went live 0% 0–11", "  issues 4.0  taken back -",
+          "  tasks 30  merged 0% 0–11  issues 4.0", "  taken back -",
           "", *NOTE_FOLDED]
 
 
 def reviews(run_id, n, live):
     """Task `n`'s reviews: a live one's first passes but every fourth's; a failed first finds two
-    issues, then one more round passes where the task went live, two fail one each where not."""
+    issues, then one more round passes where the task merged, two fail one each where not."""
     if live and n % 4:
         return [(run_id, 1, "medium")]
     return [(run_id, 1, "medium", "FAIL", 2), *([(run_id, 2, "medium")] if live else [
@@ -170,7 +170,7 @@ def home_of(teams, reviewed=reviews, findings=None):
 
 
 def used_home(*second):
-    """A Home of MODELS whose team now's 20 tasks all went live, having taken, on plans priced as
+    """A Home of MODELS whose team now's 20 tasks all merged, having taken, on plans priced as
     tests/test_key_models_json_money.py prices them and recorded as
     tests/test_key_models_json_run_usage.py records them: nova orchestrating 7 points of Max 20x
     ($200, 180 euros), bolt building 12 of ChatGPT's Pro ($200, no euro price) and 4 of its $500
@@ -207,8 +207,8 @@ def used_home(*second):
 
 
 # used_home's team now, before what it took
-USED_TEAM = ("Your team now: 20 of 20 tasks went live, "
-             "1.5 h of work and 1.2 h of wait per task live")
+USED_TEAM = ("Your team now: 20 of 20 tasks merged, "
+             "1.5 h of work and 1.2 h of wait per merged task")
 
 
 class ModelsOwnTables(unittest.TestCase):
@@ -239,7 +239,7 @@ class ModelsOwnTables(unittest.TestCase):
         return self.own(columns, home)
 
     def took(self, currency="USD"):
-        """Each row in use's usage per task live in `self.used`, wide, in `currency`, by its
+        """Each row in use's usage per merged task in `self.used`, wide, in `currency`, by its
         model's name's first word."""
         return {line.split()[1]: line.split("1.2 h")[1].strip()
                 for line in self.priced(currency) if line.startswith(("●", "■"))}
@@ -248,10 +248,10 @@ class ModelsOwnTables(unittest.TestCase):
         shown = self.own(WIDE)
         self.assertEqual(shown, OWN_WIDE)
         self.assertEqual(self.own(100), [*OWN[:-len(NOTE)], *NOTE_100])
-        # each table's own columns after the name, tasks and went live, which stand under each
+        # each table's own columns after the name, tasks and merged, which stand under each
         # other in all three
-        self.assertEqual({line.index("went live") for line in shown
-                          if line.startswith(tuple(HEADS))}, {32})
+        self.assertEqual({line.index("merged") for line in shown
+                          if line.startswith(tuple(HEADS))}, {35})
 
     def test_it_asks_no_board(self):
         self.own(WIDE)
@@ -269,13 +269,13 @@ class ModelsOwnTables(unittest.TestCase):
                                             "  tasks 24"])
         at = shown.index("BUILDER")
         self.assertEqual(shown[at:at + 5], ["BUILDER", "■ Bolt 3 max", "  tasks 44",
-                                            "  went live 52% 38–66", " passed 1st review 36%"])
+                                            "  merged 52% 38–66", " passed 1st review 36%"])
 
     def test_an_over_wide_folded_pair_s_second_line_starts_under_its_first(self):
         shown = self.own(20)
         at = shown.index("BUILDER")
         self.assertEqual(shown[at:at + 10], [
-            "BUILDER", "■ Bolt 3 max", "  tasks 44", " went live 52% 38–66",
+            "BUILDER", "■ Bolt 3 max", "  tasks 44", "  merged 52% 38–66",
             "  passed 1st review", "  36%", "  reviews 2.1", "  work 2.9 h", "  wait 2.4 h",
             "  usage -"])
         # a number wider than the screen is cut, its lines kept under its row's: 2**200 h of
@@ -297,8 +297,8 @@ class ModelsOwnTables(unittest.TestCase):
                 ({"executor_seconds": -5760}, "-1.1 h of work and 1.2 h")):
             with home_of([("now", 20, 20, fields)]) as home:
                 shown = self.own(WIDE, home)
-            self.assertEqual(shown[0], f"Your team now: 20 of 20 tasks went live, {said} of wait "
-                                       "per task live")
+            self.assertEqual(shown[0], f"Your team now: 20 of 20 tasks merged, {said} of wait "
+                                       "per merged task")
 
     def test_taken_back_counts_conceded_and_dropped_out_of_decided_disputes(self):
         # crux's 20 tasks each fail once on 2 issues, of the 40 one conceded, one dropped and
@@ -310,8 +310,8 @@ class ModelsOwnTables(unittest.TestCase):
         with home_of([("now", 20, 20, {}), ("echo", 20, 20, {"reviewer": "echo"})], reviewed,
                      findings) as home:
             shown = self.own(WIDE, home)
-        # `went live` heads its wider cells, with each row's range bar beside it
-        head = f"REVIEWER{' ' * 17}tasks    went live{' ' * 15}issues  taken back   work   wait  usage"
+        # `merged` heads its wider cells, with each row's range bar beside it
+        head = f"REVIEWER{' ' * 17}tasks       merged{' ' * 15}issues  taken back   work   wait  usage"
         self.assertEqual(shown[shown.index(head):], [
             head,
             f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0         2/3  1.5 h  1.2 h      -",
@@ -355,22 +355,22 @@ class ModelsOwnTables(unittest.TestCase):
     def test_euros_read_with_the_euro_sign(self):
         self.assertEqual(self.took("EUR")["Acme"], "€0.15 · 0.4%")
 
-    def test_the_team_s_line_says_what_a_task_live_took_in_all_and_by_role(self):
+    def test_the_team_s_line_says_what_a_merged_task_took_in_all_and_by_role(self):
         # crux reviewing 3 of the $500 plan's 4 points: 3 * $500 / 20 tasks / 100 * 12 / 52 to
         # the cent; the sum is the cents shown, though all of it, $0.669..., would read $0.67
-        spent = ["$0.66 per task live:", "orchestrating $0.16,", "building $0.33,",
+        spent = ["$0.66 per merged task:", "orchestrating $0.16,", "building $0.33,",
                  "reviewing $0.17"]
         with used_home("executor", *["reviewer"] * 3) as home:
             self.assertEqual(self.priced(home=home)[:2], [f"{USED_TEAM}, {spent[0]}",
                                                           " ".join(spent[1:])])
             # on 40 cells it breaks between its clauses
             self.assertEqual(self.priced(columns=40, home=home)[:5], [
-                "Your team now: 20 of 20 tasks went live,",
-                "1.5 h of work and 1.2 h of wait per task", f"live, {spent[0]}",
+                "Your team now: 20 of 20 tasks merged,",
+                "1.5 h of work and 1.2 h of wait per", f"merged task, {spent[0]}",
                 " ".join(spent[1:3]), spent[3]])
 
     def test_a_role_that_took_no_points_is_left_out_of_the_team_s_line(self):
-        self.assertEqual(self.priced()[:2], [f"{USED_TEAM}, $0.67 per task live:",
+        self.assertEqual(self.priced()[:2], [f"{USED_TEAM}, $0.67 per merged task:",
                                              "orchestrating $0.16, building $0.51"])
 
     def test_a_plan_with_no_price_leaves_the_team_s_line_its_hours(self):
