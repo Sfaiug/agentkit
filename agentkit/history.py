@@ -1235,12 +1235,10 @@ def reviews():
 
 
 def merged(row):
-    """Whether the run merged. A recovered ending can lack a size, but only a merge records
-    positive landing counts (`transitions.history_ending`), which survive run cleanup too."""
-    return (row.get("changed_lines") is not None
-            or any(type(n) is int and n > 0
-                   for n in (row.get("landing_breaks"), row.get("landing_flakes")))
-            or bool((record.saved(config.RUNS / row["run_id"]) or {}).get("merged")))
+    """Whether the run merged: its size (`changed_lines`) survives run cleanup, an older merge
+    needs its record."""
+    return row.get("changed_lines") is not None or bool(
+        (record.saved(config.RUNS / row["run_id"]) or {}).get("merged"))
 
 
 def parks(since, until):

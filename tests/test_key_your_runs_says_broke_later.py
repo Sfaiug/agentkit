@@ -10,8 +10,8 @@ from test_key_models_own_tables import WIDE, home_of
 class YourRunsSaysBrokeLater(unittest.TestCase):
     def test_two_of_twenty_live_broke_after_review(self):
         teams = [("red", 1, 1, {"landing_breaks": 1}),
-                 ("recovered", 1, 1, {"landing_breaks": 1, "changed_lines": None}),
-                 ("flake", 1, 1, {"landing_flakes": 1, "changed_lines": None}),
+                 ("recovered", 1, 1, {"landing_breaks": 1, "landing_flakes": 0, "changed_lines": None}),
+                 ("flake", 1, 1, {"landing_breaks": 0, "landing_flakes": 1, "changed_lines": None}),
                  ("rest", 22, 17, {"orchestrator_effort": "low", "landing_breaks": 0}),
                  ("few", 20, 19, {"reviewer": "echo"})]
         with home_of(teams) as home:
@@ -30,6 +30,16 @@ class YourRunsSaysBrokeLater(unittest.TestCase):
             reviewers = json.loads(data.out)["own"]["reviewer"]
             self.assertEqual([(row["live"], row["broke"]) for row in reviewers],
                              [(20, 2), (19, 0)])
+
+    def test_a_break_recorded_before_flakes_were_tracked_does_not_prove_a_merge(self):
+        with home_of([("legacy", 1, 0, {"landing_breaks": 1})],
+                     lambda run_id, *_: [(run_id, 1, "medium")]) as home:
+            data = home.ak("models", "--json", env=ENV)
+        self.assertEqual(data.code, 0, data.err)
+        result = json.loads(data.out)
+        self.assertEqual(result["live"]["bolt @ max"]["execute"], {"runs": 1, "round_1": 0})
+        team, = result["runs"]["teams"]
+        self.assertEqual((team["first_run"], team["live"], team["broke"]), (0, 0, 0))
 
 
 if __name__ == "__main__":
