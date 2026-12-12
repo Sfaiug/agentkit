@@ -80,6 +80,7 @@ import selectors
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -157,7 +158,7 @@ while folders:
         elif entry.is_file(follow_symlinks=False) and not os.access(entry.path, os.R_OK):
             sys.stdout.buffer.write(entry.path + b"\\0")
 """.encode()
-# The home's sender of the rest of ak's folder, started by these lines (`--rsync-path`), given
+# The home's sender of the history pair, started by these lines (`--rsync-path`), given
 # history.db's path and rsync's words.  history.db is in WAL mode and the home's tick alone
 # checkpoints it (`waiter.checkpoint`), on the minutes a pass runs too, while rsync reads it and
 # its WAL moments apart: a checkpoint ending as it reads the database, then a commit beginning the
@@ -165,12 +166,9 @@ while folders:
 # connection holds a read transaction, SQLite neither begins the WAL anew past it nor closes as
 # the last connection, so every frame a checkpoint moves into the database during the transfer is
 # still in the WAL the copy gets, and opening the copy replays it; a reader that reads the
-# database alone stops the checkpoint itself.  A pass cut between the two files landing is as any
-# cut pass.  Only a database in WAL mode is held: in another, the empty file a first write leaves
-# before it turns WAL among them, a read transaction is the lock every write waits on, and there
-# is no WAL to keep.  Where any of it fails, history.db no file or one it cannot reach, a python3
-# without SQLite or SQLite unable to read it, rsync runs all the same.  By whatever python3 the
-# home's ssh finds, as ASK is.
+# database alone stops the checkpoint itself.  Only a database in WAL mode is held. In another
+# mode a read transaction would block writers and there is no WAL to keep. If the python3
+# the home's ssh finds lacks SQLite or cannot read the history, rsync still runs.
 READ = """import pathlib, subprocess, sys
 try:
     import sqlite3
@@ -351,8 +349,8 @@ def _rsync(cmd, given, *, ok=(0, move.VANISHED)):
 
 def _copy(alias, home, copied):
     """One pass from `alias`: `copied` under `home`, then each run of the home's or this
-    machine's, then the rest of ak's folder, then history.db and its WAL.  Why it failed, or
-    None."""
+    machine's, then the rest of ak's folder, then history.db, made one whole file here.  Why it
+    failed, or None."""
     # The home's runs and what it cannot read first, so one whose runs' folder or ~/code is a link
     # fails the pass before it copies anything.
     try:
@@ -395,6 +393,8 @@ def _copy(alias, home, copied):
     # the runs, as a package cache links one into each checkout, crosses as two of the same bytes.
     at, kept = config.PLACES["RUNS"], _kept()
     db = history.path()
+    # history.db and its WAL cross in a step of their own, last.  SQLite's index of the WAL, `-shm`,
+    # never crosses: the readers here hold their locks in this machine's own.
     pair = (db.name, f"{db.name}-wal")
     rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in kept),
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
@@ -411,42 +411,93 @@ def _copy(alias, home, copied):
                           "--from0", "--include-from=-",
                           f"--filter=- /{at}/*", f"--filter=+ /{at}/", "--filter=- /*",
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], names),
-                        ([f"--exclude=/{at}", *(f"--exclude=/{name}" for name in pair), *rules,
+                        ([f"--exclude=/{at}", f"--exclude=/{db.name}-shm",
+                          *(f"--exclude=/{name}" for name in pair), *rules,
                           "--from0", "--filter=. -", f"{alias}:{config.HOME}/",
                           f"{config.HOME}/"], _left_out(unread, config.HOME, config.HOME))):
         if why := _rsync([*base, *args], given):
             return why
-    # history.db and its WAL cross last, held until the transfer's end and deleted only after: a
-    # pass cut between the two landing leaves the new database beside the old WAL, which SQLite
-    # replays over it when `_page` or a takeover opens it, corrupting the database.  `--ignore-times`
-    # holds metadata-only changes (such as mode) there too rather than applying them in place; the
-    # drawn bare name avoids colliding with anything here, and rsync makes it beside each file.
-    # A transfer rsync ends itself with an error (such as exit 23 when the home cannot open one of
-    # the two, or exit 24 when one vanishes) still puts in place each file it received, leaving the
-    # pair mismatched on every later pass while the fault lasts.  `--backup` with a second drawn
-    # bare `--backup-dir` has rsync move aside whatever it replaces or deletes, so any non-zero
-    # transfer puts each kept file back and removes one that was absent before.  The owner, 9 Dec
-    # 2026, asked whether to close this and told that a fault stopping one of the two history files
-    # stops it at every pass: "Build it".
-    held, aside = (f".standby-{secrets.token_hex(16)}" for _ in range(2))
-    absent = {name for name in pair if not os.path.lexists(config.HOME / name)}
+    # history.db is in place as one file, whole by itself, that changes by one rename: two files
+    # cannot change at one moment, and SQLite replays a WAL over the database beside it, its own or
+    # not, when `_page` or a takeover opens it.  The home's pair crosses into a fresh folder of a
+    # drawn name, the copy in place its basis, so only what changed crosses and rsync writes nothing
+    # in place; one a kill leaves goes with the next pass's `--delete`.  None is taken for unchanged
+    # by its size and time (`--ignore-times`): the copy in place is the home's no longer byte for
+    # byte, yet may have both, as a filesystem stamps a time by its clock's tick.  A transfer rsync
+    # ends with an error (23 when the home cannot open one of the two, 24 when one vanishes), a pair
+    # SQLite cannot make whole and a kill before the rename leave the previous rows readable.  The
+    # owner, 9 Dec 2026, asked whether to close this and told that a fault stopping one of the two
+    # history files stops it at every pass: "Build it".
+    fresh = config.HOME / f".standby-{secrets.token_hex(16)}"
     try:
-        why = _rsync([*base, "--delay-updates", "--delete-after", "--ignore-times",
-                      "--backup", f"--backup-dir={aside}", f"--partial-dir={held}", *rules,
-                      *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
-                      "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
-                      f"{alias}:{config.HOME}/", f"{config.HOME}/"], None, ok=(0,))
-        if why:
-            for name in pair:
-                with contextlib.suppress(OSError):
-                    if name in absent:
-                        (config.HOME / name).unlink(missing_ok=True)
-                    else:
-                        os.replace(config.HOME / aside / name, config.HOME / name)
-        return why
+        return _rsync([*base, "--ignore-times", "--copy-dest=..",
+                       *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
+                       "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
+                       f"{alias}:{config.HOME}/", f"{fresh}/"], None, ok=(0,)) or _put(fresh, db)
     finally:
-        shutil.rmtree(config.HOME / held, ignore_errors=True)
-        shutil.rmtree(config.HOME / aside, ignore_errors=True)
+        shutil.rmtree(fresh, ignore_errors=True)
+
+
+def _wal(db):
+    """The bytes of the WAL beside the database at `db`, 0 for none."""
+    try:
+        return os.stat(f"{db}-wal").st_size
+    except FileNotFoundError:
+        return 0
+
+
+def _fold(db):
+    """Checkpoint a nonempty WAL. A reader can prevent truncation after SQLite has moved pages,
+    leaving the same rows readable across the database and WAL."""
+    if _wal(db):
+        with contextlib.closing(sqlite3.connect(f"{db.as_uri()}?mode=rw", uri=True)) as held:
+            held.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if _wal(db):
+            raise sqlite3.OperationalError(f"a reader holds {config.tilde(db)}-wal, "
+                                           "so the history cannot be made one file")
+
+
+def _sync(path):
+    """Have what `path`, a file or folder, holds on disk, so a power cut leaves it."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+# An ak writer can commit between the local WAL check and the rename until the next task adds
+# the writers' lock. Checking for damage beyond the schema would read a gigabyte each pass.
+# The earlier rsync still transfers rollback journals (history.db-journal), a separate follow-up.
+def _put(fresh, db):
+    """Put the history received in `fresh` at `db`, made whole, or take `db` away where the home
+    has none.  Why it could not be, or None."""
+    got, wal = fresh / db.name, Path(f"{db}-wal")
+    try:
+        if received := os.path.lexists(got):
+            _fold(got)
+            # The private, checkpointed file stands alone. immutable avoids creating a fresh WAL.
+            with contextlib.closing(sqlite3.connect(f"{got.as_uri()}?mode=ro&immutable=1",
+                                                    uri=True)) as held:
+                held.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            _sync(got)
+        if received and db.exists():
+            try:
+                _fold(db)
+            except sqlite3.OperationalError:
+                raise
+            except sqlite3.DatabaseError:  # damaged database, no readable history to keep
+                wal.unlink(missing_ok=True)
+        else:
+            db.unlink(missing_ok=True)
+            wal.unlink(missing_ok=True)
+        if received:
+            os.replace(got, db)
+        _sync(db.parent)
+    except sqlite3.Error as error:
+        return f"SQLite could not make the history whole: {error}"
+    except OSError as error:
+        return f"the history could not be put in place: {error.strerror}"
 
 
 def _fits(words, grammar):
