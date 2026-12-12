@@ -281,7 +281,10 @@ def by_role(teams, now, work, cfg, opened=None):
         # at one, and a row of a few tasks says only how many; a row marked at opening stays, to
         # say what the team now does.  The owner, 8 Dec 2026: "I dont want to dispaly models where
         # we did not collect needed data which we collect now, such as effort."; "If numbers are
-        # not suffiecint I dont want the model and data to be shown."
+        # not suffiecint I dont want the model and data to be shown."  Such a row still says
+        # its name and its tasks: its mark is what the other tables count by, and a row not
+        # drawn cannot be marked.  Asked on 12 Dec 2026 whether it stays or goes, the owner:
+        # "Keep name and count".
         rows = {one: {"harness": one[0], "model": one[1], "name": one[2], "effort": one[3],
                       "in_use": one in in_use, **summed(found),
                       **(own_work(*by_seat.get(one, ((), ())), *by_outcomes.get(one, ()))
