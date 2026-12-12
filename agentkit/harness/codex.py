@@ -480,6 +480,32 @@ def read_by(record, cwd, conversation):
     return transcript(record, cwd, conversation)
 
 
+def calls(record, cwd, conversation, after=None):
+    """Calls in rollout order, including those in the owner's millisecond even if written
+    before the message. Missing a call could lead the next model to repeat an edit."""
+    from . import moment
+    made, path = [], read_by(record, cwd, conversation)
+    with contextlib.suppress(FileNotFoundError), open(path or os.devnull, "rb") as rollout:
+        for line in rollout:    # a line nested past the parser would stop `entries`
+            with contextlib.suppress(KeyError, TypeError, ValueError, RecursionError):
+                entry = json.loads(line)
+                if entry["type"] != "response_item" or (
+                        after is not None and moment(entry["timestamp"]) < after):
+                    continue
+                call = entry["payload"]
+                if call["type"] == "custom_tool_call":
+                    made.append((call["name"], call["input"]))
+                elif call["type"] == "function_call":
+                    given = call["arguments"]
+                    with contextlib.suppress(TypeError, ValueError, RecursionError):
+                        parsed = json.loads(given)
+                        # Match handover's encoding depth. One unwritable call would lose them all.
+                        "".join(map(json.JSONEncoder().encode, [parsed]))
+                        given = parsed
+                    made.append((call["name"], given))
+    return made
+
+
 def lines(record, cwd, conversation):
     """Each rollout line, beside the card calls asked up to it, by (tool, call id); the owner
     message it holds, or None; and the (call, index, question asked, answer) of each card
