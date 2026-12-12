@@ -733,6 +733,18 @@ class HistoryTests(unittest.TestCase):
         with closing(sqlite3.connect(history.path())) as db:
             return dict(db.execute("SELECT model, input FROM turn_usage WHERE turn = ?", (turn,)))
 
+    def record_claude_turn(self, run_id, events):
+        out = self.home / run_id
+        out.mkdir()
+        (out / "harness").write_text("claude")
+        (out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        os.utime(out / "harness", (100, 100))
+        os.utime(out / "events.jsonl", (200, 200))
+        history.start_run(run_id)
+        with patch.dict(os.environ, HOME=str(self.home)):
+            history.add_turn_tokens(run_id, "reviewer", [out], harness="claude")
+        return str(out.resolve())
+
     def test_claude_counts_an_explicit_zero_but_leaves_unreported_usage_unknown(self):
         zeros = dict.fromkeys(("input_tokens", "output_tokens", "cache_read_input_tokens",
                                "cache_creation_input_tokens"), 0)
@@ -760,14 +772,29 @@ class HistoryTests(unittest.TestCase):
                 ("zero", [{"type": "result", "usage": {"input_tokens": 0}}], 0, {None: 0}),
                 ("zeros", [{"type": "result", "usage": zeros}], 0, {None: 0})):
             with self.subTest(run_id=run_id):
-                out = self.home / run_id
-                out.mkdir()
-                (out / "harness").write_text("claude")
-                (out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
-                history.start_run(run_id)
-                history.add_turn_tokens(run_id, "reviewer", [out], harness="claude")
+                turn = self.record_claude_turn(run_id, events)
                 self.assertEqual(history.get(run_id)["reviewer_tokens"], total)
-                self.assertEqual(self.kept(str(out.resolve())), kept)
+                self.assertEqual(self.kept(turn), kept)
+
+    def test_claude_refusal_keeps_only_the_current_turns_subagent_counts(self):
+        transcript = self.home / ".claude/projects/-acme/session-acme/subagents/agent-a.jsonl"
+        transcript.parent.mkdir(parents=True)
+        child = {"model": "chisel", "usage": {"input_tokens": 13, "output_tokens": 17}}
+        transcript.write_text("".join(json.dumps({
+            "type": "assistant", "timestamp": at, "message": {**child, "id": str(at)}
+        }) + "\n" for at in (50, 150)))
+        zeros = {"input_tokens": 0, "output_tokens": 0}
+        self.record_claude_turn("r1", [
+            {"type": "system", "subtype": "init", "cwd": "/acme", "session_id": "session-acme"},
+            {"type": "assistant", "message": {"id": "call", "model": "anvil", "usage": zeros}},
+            {"type": "system", "subtype": "task_notification", "usage": {"total_tokens": 30}},
+            {"type": "result", "session_id": "session-acme", "terminal_reason": "api_error",
+             "is_error": True, "usage": zeros, "modelUsage": {
+                 "anvil": {"inputTokens": 0}, "chisel": {"inputTokens": 26, "outputTokens": 34}}}])
+        self.assertEqual(history.get("r1")["reviewer_tokens"], 30)
+        with closing(sqlite3.connect(history.path())) as db:
+            rows = db.execute("SELECT model, input, output FROM turn_usage ORDER BY model").fetchall()
+        self.assertEqual(rows, [("anvil", 0, 0), ("chisel", 13, 17)])
 
     def test_an_earlier_turn_counted_late_trims_only_its_models_counts_from_the_later_turn(self):
         def turn(name, began, models):

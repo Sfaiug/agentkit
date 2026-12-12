@@ -157,6 +157,10 @@ def seat_turn(entry):
         return entry.get("timestamp"), entry.get("uuid"), length
 
 
+def _is_init(entry):
+    return (entry.get("type"), entry.get("subtype")) == ("system", "init")
+
+
 def turn_usage(out):
     """The turn's last result's counts, as `Harness.turn_usage` gives them.
 
@@ -168,7 +172,7 @@ def turn_usage(out):
     out = Path(out)
     try:
         result = last_entry(out / "events.jsonl", lambda entry: entry.get("type") == "result"
-                            or (entry.get("type"), entry.get("subtype")) == ("system", "init"))
+                            or _is_init(entry))
     except OSError:
         return None
     if result is None:
@@ -202,20 +206,26 @@ def _message_usage(out, entry):
     ends with its session reported, so one killed there keeps its stream's counts, and this
     host's conversation, which a later turn resumes, holds none of them.
     """
-    from . import moment
+    from . import entries, moment
     events = out / "events.jsonl"
     session = entry.get("session_id")
+    held = entry.get("type") == "result"
     try:
         account = (out / "account").read_text()
     except OSError:
         account = None
-    record = {"account": account, "cwd": entry.get("cwd"), "conversation": session}
     try:
         began, ended = ((out / name).stat().st_mtime for name in ("harness", "events.jsonl"))
-        transcripts = seat_token_sources(record)
+        # Only the opening init names the working directory that locates the transcripts.
+        init = entry
+        if held:
+            init = next((e for e in entries(events) if _is_init(e)
+                         and (not session or e.get("session_id") == session)), entry)
+            session = session or init.get("session_id")
+        transcripts = seat_token_sources({"account": account, "cwd": init.get("cwd")}, session)
     except OSError:
         transcripts = []    # only the stream's messages are known to be this turn's
-    messages, held = {}, entry.get("type") == "result"
+    messages = {}
     for path in (events, *transcripts):
         try:
             with path.open(errors="replace") as stream:
