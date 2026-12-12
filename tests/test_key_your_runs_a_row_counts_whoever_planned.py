@@ -45,8 +45,8 @@ AT_100 = [
     f"BUILDER{' ' * 18}tasks  went live  passed 1st review  reviews   work   wait  usage",
     f"■ Bolt 3 max{' ' * 16}45  62% 48–75                44%      1.9  2.4 h  2.0 h      -",
     "",
-    f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",
-    f"■ Crux 2[ medium{' ' * 12}44  64% 49–76     1.8            0%  2.4 h  2.0 h      -",
+    f"REVIEWER{' ' * 17}tasks  went live  issues  taken back   work   wait  usage",
+    f"■ Crux 2[ medium{' ' * 12}44  64% 49–76     1.8           -  2.4 h  2.0 h      -",
     "", *NOTE_100,
 ]
 

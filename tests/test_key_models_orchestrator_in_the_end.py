@@ -137,7 +137,7 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
 
     def test_the_note_names_in_the_end(self):
         with with_lines(20, 20, lambda n: None) as home:
-            note = "\n".join(shown(home)[-4:])
+            note = "\n".join(shown(home)).rsplit("\n\n", 1)[-1]
         self.assertIn("in the end: what its tasks were for that went live, by any task written "
                       "for it", note)
 

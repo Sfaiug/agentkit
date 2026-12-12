@@ -29,14 +29,14 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             "", AT_100[2],
             f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt_open, *AT_100[8:11],
-            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -",
+            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -  2.9 h  2.4 h      -",
             AT_100[12], "", *MARKED_NOTE_100]
         rested(self.term, [bolt_open], no_builder, "Space")
         # unmark the only reviewer too: every opening row stays and nova high counts all 74 tasks
         rested(self.term, no_builder[11:12], no_builder, "Down", "Down")
         bolt_all = (f"□ Bolt 3 max{' ' * 16}74  31% 22–42                22%      2.5  "
                     "4.8 h  4.0 h      -")
-        crux_all = f"□ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -"
+        crux_all = f"□ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -  2.9 h  2.4 h      -"
         neither = [
             "Marked together: 33 of 94 tasks went live, 4.3 h of work and 3.6 h of wait per task live",
             "", AT_100[2],
@@ -85,7 +85,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
         rested(self.term, echo_only[8:9], echo_only, "Up")
         gale_marked = f"■ gale high{' ' * 18}0"
         both = [*echo_only[:8], gale_marked, "", AT_100[10],
-                f"□ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2            0%  2.9 h  2.4 h      -",
+                f"□ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -  2.9 h  2.4 h      -",
                 echo_marked, "", *MARKED_NOTE_100]
         rested(self.term, [gale_marked], both, "Space")
         rested(self.term, both[7:8], both, "Up")
@@ -95,7 +95,7 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}",
             f"● {NOVA} high      0", f"○ {NOVA} low       0", "",
             both[6], bolt_unmarked, gale_marked, "", AT_100[10],
-            f"□ Crux 2[ medium{' ' * 12}20  50% 30–70     2.3            0%  3.0 h  2.5 h      -",
+            f"□ Crux 2[ medium{' ' * 12}20  50% 30–70     2.3           -  3.0 h  2.5 h      -",
             f"■ echo medium{' ' * 16}0", "",
             *MARKED_NOTE_100], "Space")
 

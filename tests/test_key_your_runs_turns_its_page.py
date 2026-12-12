@@ -91,12 +91,14 @@ class YourRunsTurnsItsPage(unittest.TestCase):
         settled(self.term, WHOLE[6:7], WHOLE[4:7], KEYS, "Down", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Down", head=HEAD)
         settled(self.term, [], WHOLE[12:15], ORCH_KEYS, "Down", head=HEAD)
-        shown = settled(self.term, [], WHOLE[15:], ORCH_KEYS, "Down", head=HEAD)
+        settled(self.term, [], WHOLE[15:18], ORCH_KEYS, "Down", head=HEAD)
+        shown = settled(self.term, [], WHOLE[-3:], ORCH_KEYS, "Down", head=HEAD)
         written = self.config.read_bytes()
-        self.point_esc(shown, WHOLE[15:], ORCH_KEYS)
-        settled(self.term, [], WHOLE[15:], ORCH_KEYS, "Space", head=HEAD)
+        self.point_esc(shown, WHOLE[-3:], ORCH_KEYS)
+        settled(self.term, [], WHOLE[-3:], ORCH_KEYS, "Space", head=HEAD)
         self.assertEqual(self.config.read_bytes(), written)
-        settled(self.term, [], WHOLE[12:15], ORCH_KEYS, "Up", head=HEAD)
+        settled(self.term, [], WHOLE[-6:-3], ORCH_KEYS, "Up", head=HEAD)
+        settled(self.term, [], WHOLE[-9:-6], ORCH_KEYS, "Up", head=HEAD)
         settled(self.term, WHOLE[9:10], WHOLE[9:12], KEYS, "Up", head=HEAD)
 
     def test_on_a_pane_holding_the_page_up_on_the_first_and_down_on_the_last_change_nothing(self):

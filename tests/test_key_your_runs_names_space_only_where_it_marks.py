@@ -70,16 +70,16 @@ class YourRunsNamesSpaceOnlyWhereItMarks(unittest.TestCase):
 
     def test_turned_past_the_last_row_drops_space_until_up_returns_to_it(self):
         # 100 by 14 holds 8 body lines: the last row (echo, line 12) opens with lines 12..19 and
-        # ↓ turns on to lines 13..20 (the note's last line), hiding echo with the highlight out.
+        # ↓ turns on to the last 8 lines, hiding echo with the highlight out.
         term = self.open_your_runs((100, 14))
         settled(term, AT_100[3:4], AT_100[:8], ORCH_KEYS)
         settled(term, AT_100[12:13], AT_100[12:20], KEYS, *["Down"] * 5)
-        turned = settled(term, [], AT_100[13:], ORCH_KEYS, "Down")
+        turned = settled(term, [], AT_100[-8:], ORCH_KEYS, "Down")
         self.assertNotIn("␣", last_line(turned))
         # No row is in the body, so pointing at `esc back` lights it without setting `away`; Space
         # then reaches _your_runs directly, puts that light out and leaves marks and note as they are.
-        self.point_esc(term, turned, AT_100[13:])
-        settled(term, [], AT_100[13:], ORCH_KEYS, "Space")
+        self.point_esc(term, turned, AT_100[-8:])
+        settled(term, [], AT_100[-8:], ORCH_KEYS, "Space")
         # ↑ back onto echo restores `␣ mark`; Space then marks it, and clicking its mark unmarks it.
         back = settled(term, AT_100[12:13], AT_100[12:20], KEYS, "Up")
         echo_marked = "■" + AT_100[12][1:]

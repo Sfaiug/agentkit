@@ -84,12 +84,12 @@ class YourRunsIsOnePage(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
-        # 40 by 42 cells: 36 folded lines, Bolt lit and echo, the last row, near their foot;
+        # 40 by 44 cells: 38 folded lines, Bolt lit and echo, the last row, near their foot;
         # the pointer onto echo's mark turns the page on to the note's last line, so a click read
         # with it at Bolt's mark is answered on echo's last line, blank space outside its mark
-        term, title = self.open((40, 42)), "agentkit · your runs · new seats"
-        settled(term, NOVA_40, body=AT_40[:36], title=title, tail=ORCH_KEYS)
-        shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:36], title=title)
+        term, title = self.open((40, 44)), "agentkit · your runs · new seats"
+        settled(term, NOVA_40, body=AT_40[:38], title=title, tail=ORCH_KEYS)
+        shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:38], title=title)
         bolt, echo = (shown.index(row[0]) + 1 for row in (BOLT_40, ECHO_40))
         term.type(point(1, echo) + click(1, bolt))
         settled(term, [], body=AT_40[16:], title=title)

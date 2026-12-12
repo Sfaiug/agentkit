@@ -13,8 +13,8 @@ of a week — the share alone where a plan it took points of has no price, a das
 no points): an orchestrator's share of what its tasks were for that went live (`in the end`, a
 dash below 20 of them), median turn time (`answers in`) and `missed asks` per done check
 (each a dash below 20 turns or checks), a builder's share that passed its first review
-and reviews per task, a reviewer's issues per task and the share of them it took back (false
-alarms, a dash where it counts none).
+and reviews per task, a reviewer's issues per task and how many disputes it took back out of
+those decided (a dash where none were decided).
 A row of fewer than 20 tasks shows its tasks alone, one with none live neither work, wait nor usage.
 A model is named as every screen names it at its effort, plain whatever its label holds, by the
 name its runs kept once no longer configured or where its label drawn plain is empty.  All three
@@ -61,7 +61,7 @@ TEAMS = [("now", 24, 18, {}), ("unrecorded", 20, 5, {"orchestrator_effort": None
 NOVA = "Acme Nova 7 Plus"
 HEADS = {"ORCHESTRATOR": "tasks  went live  in the end  answers in  missed asks  work  wait  usage",
          "BUILDER": "tasks  went live  passed 1st review  reviews  work  wait  usage",
-         "REVIEWER": "tasks  went live  issues  false alarms  work  wait  usage"}
+         "REVIEWER": "tasks  went live  issues  taken back  work  wait  usage"}
 # The team now: the first two teams, 23 of 44 live, 66 h of work and 55 h of wait
 TEAM = ["Your team now: 23 of 44 tasks went live,", "2.9 h of work and 2.4 h of wait per task",
         "live"]
@@ -70,17 +70,18 @@ TASKS = ("tasks: builders with the reviewers you use now, reviewers with the bui
          "orchestrators with both, at no other effort")
 WENT_LIVE = "went live: then its true rate, 95% sure"
 IN_THE_END = "in the end: what its tasks were for that went live, by any task written for it"
+TAKEN_BACK = "taken back: conceded or dropped, out of all decided disputes"
 NOTE = [TASKS, f"{WENT_LIVE} · {IN_THE_END}", "answers in: half its turns take no longer · "
         "missed asks: what you asked for that a finished job lacked, per check",
-        "reviews and issues: per task · work: building and reviewing, "
-        "wait: the task's own checks and waiting",
+        f"reviews and issues: per task · {TAKEN_BACK}",
+        "work: building and reviewing, wait: the task's own checks and waiting",
         "work, wait and usage: per task that went live, "
         "usage also as a share of one login's week on its plan"]
 NOTE_100 = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
             "orchestrators with", f"both, at no other effort · {WENT_LIVE}",
             IN_THE_END, "answers in: half its turns take no longer",
             "missed asks: what you asked for that a finished job lacked, per check · "
-            "reviews and issues: per task",
+            "reviews and issues: per task", TAKEN_BACK,
             "work: building and reviewing, wait: the task's own checks and waiting",
             "work, wait and usage: per task that went live, "
             "usage also as a share of one login's week on its plan"]
@@ -93,6 +94,7 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "answers in: half its turns take no", "longer",
                "missed asks: what you asked for that a", "finished job lacked, per check",
                "reviews and issues: per task",
+               "taken back: conceded or dropped, out of", "all decided disputes",
                "work: building and reviewing, wait: the",
                "task's own checks and waiting",
                "work, wait and usage: per task that went",
@@ -109,9 +111,9 @@ OWN = [" ".join(TEAM), "",
        f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  2.9 h  2.4 h      -",
        f"□ gale high{' ' * 17}19",
        "",
-       f"REVIEWER{' ' * 17}tasks  went live  issues  false alarms   work   wait  usage",
-       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2            0%  2.9 h  2.4 h      -",
-       f"□ echo medium{' ' * 15}30    0% 0–11     4.0            0%",
+       f"REVIEWER{' ' * 17}tasks  went live  issues  taken back   work   wait  usage",
+       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -  2.9 h  2.4 h      -",
+       f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -",
        "", *NOTE]
 OWN_WIDE = [" ".join(TEAM), "",
             f"ORCHESTRATOR{' ' * 13}tasks  went live{' ' * 15}in the end  answers in  missed asks   work   wait  usage",
@@ -122,9 +124,9 @@ OWN_WIDE = [" ".join(TEAM), "",
             f"■ Bolt 3 max{' ' * 16}44  52% 38–66  ────━•━━───                36%      2.1  2.9 h  2.4 h      -",
             f"□ gale high{' ' * 17}19",
             "",
-            f"REVIEWER{' ' * 17}tasks  went live{' ' * 15}issues  false alarms   work   wait  usage",
-            f"■ Crux 2[ medium{' ' * 12}44  52% 38–66  ────━•━━───     2.2            0%  2.9 h  2.4 h      -",
-            f"□ echo medium{' ' * 15}30    0% 0–11  •━─────────     4.0            0%",
+            f"REVIEWER{' ' * 17}tasks  went live{' ' * 15}issues  taken back   work   wait  usage",
+            f"■ Crux 2[ medium{' ' * 12}44  52% 38–66  ────━•━━───     2.2           -  2.9 h  2.4 h      -",
+            f"□ echo medium{' ' * 15}30    0% 0–11  •━─────────     4.0           -",
             "", *NOTE]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
@@ -138,10 +140,10 @@ FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
           "  work 2.9 h  wait 2.4 h  usage -",
           "□ gale high", "  tasks 19",
           "", "REVIEWER", "■ Crux 2[ medium",
-          "  tasks 44  went live 52% 38–66", "  issues 2.2  false alarms 0%",
-          "  work 2.9 h  wait 2.4 h  usage -",
+          "  tasks 44  went live 52% 38–66", "  issues 2.2  taken back -  work 2.9 h",
+          "  wait 2.4 h  usage -",
           "□ echo medium",
-          "  tasks 30  went live 0% 0–11", "  issues 4.0  false alarms 0%",
+          "  tasks 30  went live 0% 0–11", "  issues 4.0  taken back -",
           "", *NOTE_FOLDED]
 
 
@@ -298,7 +300,7 @@ class ModelsOwnTables(unittest.TestCase):
             self.assertEqual(shown[0], f"Your team now: 20 of 20 tasks went live, {said} of wait "
                                        "per task live")
 
-    def test_false_alarms_are_the_share_of_a_reviewer_s_issues_it_took_back(self):
+    def test_taken_back_counts_conceded_and_dropped_out_of_decided_disputes(self):
         # crux's 20 tasks each fail once on 2 issues, of the 40 one conceded, one dropped and
         # one upheld; echo's 20 pass at once on none
         def reviewed(run_id, n, live):
@@ -309,11 +311,11 @@ class ModelsOwnTables(unittest.TestCase):
                      findings) as home:
             shown = self.own(WIDE, home)
         # `went live` heads its wider cells, with each row's range bar beside it
-        head = f"REVIEWER{' ' * 17}tasks    went live{' ' * 15}issues  false alarms   work   wait  usage"
+        head = f"REVIEWER{' ' * 17}tasks    went live{' ' * 15}issues  taken back   work   wait  usage"
         self.assertEqual(shown[shown.index(head):], [
             head,
-            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0            5%  1.5 h  1.2 h      -",
-            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0             -  1.5 h  1.2 h      -",
+            f"■ Crux 2[ medium{' ' * 12}20  100% 84–100  ────────━━•     2.0         2/3  1.5 h  1.2 h      -",
+            f"□ echo medium{' ' * 15}20  100% 84–100  ────────━━•     0.0           -  1.5 h  1.2 h      -",
             "", *NOTE])
 
     def test_a_history_of_a_former_builder_alone_prints_all_three_tables(self):
