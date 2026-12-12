@@ -177,7 +177,7 @@ def launched(name, cwd, conversation):
 
     A resumed session is in it from the start, so a seat that dies again before its next
     turn still comes back to it.  A resume opens on the session the seat is in, whichever
-    names it, so the record is left as it is: a launch that replaces a live harness refuses
+    names it, so its recorded id stays in place: a launch that replaces a live harness refuses
     itself on a record changed meanwhile (`watch.between_turns`).  A new session drops the
     one the record followed to (`follow`).  The receipt of the launch before stays until this
     one starts.
@@ -187,7 +187,7 @@ def launched(name, cwd, conversation):
     path.mkdir(mode=0o700)
     if conversation:
         (path / "session").write_text(conversation, encoding="utf-8")
-    config.update_session(name, opencode_launch=token, session_title=None,
+    config.update_session(name, opencode_launch=token, session_title=None, id_source=None,
                           **({} if conversation else {"conversation": None}))
     sync_title(name, {"opencode_launch": token})
     return {RECEIPT_ENV: str(path)}

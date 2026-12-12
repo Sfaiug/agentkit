@@ -47,6 +47,7 @@ def parked(home, harness, now, continuing=True):
                    json.dumps({"id": sid, "thread_name": name}) + "\n")
     elif harness == "muse":
         record["id_source"] = "muse-hook"
+        home.write(f".local/share/muse/sessions/2026/12/08/{sid}/session.jsonl", "")
     screen = "grok" if harness == "grokbuild" else harness
     seat = Seat(home, name, model=MODELS[harness], screen=f"{screen}-prompt-pane.txt", record=record)
     if harness == "claude":

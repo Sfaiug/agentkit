@@ -40,6 +40,9 @@ from .. import config
 RECEIPT_ENV = "AGENTKIT_MUSE_RECEIPT"
 SESSION = re.compile(r"[\w-]+")     # a session's folder name, never a path
 SOURCE = "muse-hook"    # `id_source`: a session the seat's own Muse completed a turn in (`follow`)
+# The owner, 8 Dec 2026: "on the way back the main resumes its own original conversation".
+# `muse resume <id>` opens the logged session with the current launch's rulebook.
+REOPENS = True
 
 
 def identity(text, argv):
@@ -422,8 +425,13 @@ def conversation(record, cwd=None):
     """The session the seat's own Muse last completed a turn in (`follow`), else the one its
     launch reported (`owned`), or None where neither names one yet: never one the record kept
     from another harness the seat moved here from."""
-    if record.get("id_source") == SOURCE and record.get("conversation"):
-        return record["conversation"]
+    session = record.get("conversation")
+    if session and record.get("id_source") == SOURCE:
+        # Older OpenCode launches kept Muse's hook source. On return, the move has just
+        # recorded whose session that id was in the last entry of `left`.
+        left = record.get("left")
+        if not left or left[-1].get("conversation") != session or left[-1].get("harness") == "muse":
+            return session
     return owned(record)
 
 
@@ -759,6 +767,12 @@ def session_log(conversation):
         return None
     logs = session_logs(conversation)
     return logs[0] if logs else None
+
+
+def opened(cwd, conversation, account=None):
+    """Muse shares one session store across directories and logins."""
+    path = session_log(conversation)
+    return path is not None and path.is_file()
 
 
 BACKGROUND = {"tool.bash": "shell", "workflow.agent.native": "subagent",
