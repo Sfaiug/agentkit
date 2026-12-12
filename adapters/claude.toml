@@ -33,8 +33,8 @@ off = ["CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"]
 [switch]
 model = "/model {model}"
 effort = "/effort {effort}"
-# 2.1.333 draws its hint under the options; 2.1.322 drew none
-asks = '^ +(?:Switch model|Change effort level)\?\n(?:.*\n)*? *❯? *1\. .+\n *❯? *2\. .+(?:\n+ *Enter to confirm · Esc to cancel)?'
+# 2.1.333 draws its hint under the options, 2.1.346 in lower case; 2.1.322 drew none
+asks = '^ +(?:Switch model|Change effort level)\?\n(?:.*\n)*? *❯? *1\. .+\n *❯? *2\. .+(?:\n+ *(?i:enter to confirm · esc to cancel))?'
 yes = ["1"]
 midturn = true
 
@@ -264,7 +264,8 @@ rows = '''^ *Copy this session to (?P<login>\S+)\?
 # The menu a spent window draws in the composer's place where Claude Code arms no wait of its own,
 # a reset more than a day away among others (2.1.328, 2.1.329): its row `Stop and wait for limit
 # to reset` among its numbered rows, from 1 right down to its hint, the pane's last row, so a row
-# that wraps is no such menu; before the trust dialog, whose hint it shares.  `answer` is the key the tick and a failed turn's hook send it
+# that wraps is no such menu; before the trust dialog, whose hint it shares, in either case as
+# that dialog's rule reads it (2.1.346 writes the switch card's in lower case).  `answer` is the key the tick and a failed turn's hook send it
 # before they look (`watch.dismiss`): Esc runs that row's own cancel, whatever order a plan gives
 # the rows and wherever the cursor stands, and leaves the composer empty over the refusal (20 Nov
 # 2026).  The owner, 19 Nov 2026: "Should always pick stop and wait for limit to reset".
@@ -272,7 +273,7 @@ rows = '''^ *Copy this session to (?P<login>\S+)\?
 id = "asking.limit"
 state = "asking"
 lines = 6
-rows = '^(?= *(?:❯ +)?1\. )(?: *(?:❯ +)?\d+\. .+\n)*? *(?:❯ +)?\d+\. Stop and wait for limit to reset\n(?: *(?:❯ +)?\d+\. .+\n)* *Enter to confirm · Esc to cancel\Z'
+rows = '^(?= *(?:❯ +)?1\. )(?: *(?:❯ +)?\d+\. .+\n)*? *(?:❯ +)?\d+\. Stop and wait for limit to reset\n(?: *(?:❯ +)?\d+\. .+\n)* *(?i:enter to confirm · esc to cancel)\Z'
 answer = "Escape"
 
 # 2.1.332 draws the survey above the empty composer. Its shortcut digits have their own
