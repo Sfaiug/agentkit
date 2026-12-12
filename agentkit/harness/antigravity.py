@@ -16,6 +16,7 @@ were read off agy 1.2.13's own databases.
 
 import contextlib
 import fcntl
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -311,10 +312,11 @@ def said(record, cwd, conversation):
 def calls(record, cwd, conversation, after=None):
     """agy 1.5.27 gives each call its own tool step, even one still running.  Metadata 4
     holds its id (1), name (2) and JSON arguments (3).  The planner repeats the same call."""
+    cutoff = None if after is None else Fraction(after) * 1_000_000_000
     made = []
     for _kind, metadata, _payload in steps(conversation, TOOL) or ():
-        at = timestamp(field(metadata, 1))
-        if after is not None and (at is None or at <= after):
+        at = nanoseconds(field(metadata, 1))
+        if cutoff is not None and (at is None or at <= cutoff):
             continue
         call = field(metadata, 4)
         args = decoded(field(call, 3)) or ""

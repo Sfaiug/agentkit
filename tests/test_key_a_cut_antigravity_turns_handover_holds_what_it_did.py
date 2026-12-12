@@ -1,15 +1,12 @@
 """Move acme mid-turn from Antigravity to Claude through AK_BIN's popup."""
 
-from contextlib import closing
-import json
-import sqlite3
-import unittest
+import contextlib, json, sqlite3, unittest
 
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
-from test_key_card_answers_antigravity import STEPS, nested, stamp
+from test_key_card_answers_antigravity import STEPS, nested, number
 from test_key_seat_switches_in_place import KEYS, OFFLINE, key_line
 import test_key_a_handover_ends_on_what_its_owner_said as owner
 from test_key_a_cut_turn_s_handover_holds_what_was_done_since_the_owner_last_wrote import calls_text
@@ -21,15 +18,19 @@ DEEP = ("manage_task", "[" * 100_000 + "]" * 100_000)
 EDIT = ("edit_file", {"Path": "upload.py", "Target": "send()", "Replacement": "retry()"})
 
 
+def created(nanos):
+    return nested(1, number(1, 1_798_000_000) + number(2, 125_000_000 + nanos))
+
+
 def user(at, text):
-    return 14, nested(1, stamp(at)), nested(19, nested(2, text.encode()))
+    return 14, created(at), nested(19, nested(2, text.encode()))
 
 
 def tool(at, name, args):
     text = args if isinstance(args, str) else json.dumps(args)
     call = nested(1, f"call-{at}".encode()) + nested(2, name.encode()) + nested(3, text.encode())
-    return [(15, nested(1, stamp(at - 1)), nested(20, nested(7, call))),
-            (132, nested(1, stamp(at)) + nested(4, call), b"")]
+    return [(15, created(at - 1), nested(20, nested(7, call))),
+            (132, created(at) + nested(4, call), b"")]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -44,10 +45,9 @@ class ACutAntigravityTurnsHandoverHoldsWhatItDid(unittest.TestCase):
         seat = Seat(home, model="gemini", composer=">", screen="antigravity-1.5-working-pane.txt")
         conversation = seat.record["conversation"]
         path = home.write(f".gemini/antigravity-cli/conversations/{conversation}.db", "")
-        with closing(sqlite3.connect(path)) as db, db:
+        with contextlib.closing(sqlite3.connect(path)) as db, db:
             db.execute(STEPS)
-            db.executemany("INSERT INTO steps (step_type, metadata, step_payload) VALUES (?, ?, ?)",
-                           steps)
+            db.executemany("INSERT INTO steps VALUES (NULL, ?, 3, ?, ?)", steps)
 
         term = Terminal(home, "attach", "--overlay",
                         env={"NO_COLOR": "1", "AGENTKIT_SESSION": seat.name, **OFFLINE})
@@ -63,10 +63,10 @@ class ACutAntigravityTurnsHandoverHoldsWhatItDid(unittest.TestCase):
                   json.loads((state / "session-acme.json").read_text())["orchestrator"] == "opus")
         self.handed = state / "handover-acme.md"
 
-    def test_only_calls_since_the_owner_last_wrote_in_order(self):
-        self.moved(user(10, owner.FIRST), *tool(12, "run_command", {"CommandLine": "ls"}),
-                   user(13, owner.SECOND), *tool(15, *RUN), *tool(17, *BROKEN), *tool(19, *DEEP),
-                   *tool(21, *EDIT))
+    def test_only_calls_after_the_owner_even_one_nanosecond_later(self):
+        self.moved(user(-2000, owner.FIRST), *tool(-1, "run_command", {"CommandLine": "ls"}),
+                   user(0, owner.SECOND), *tool(1, *RUN), *tool(1000, *BROKEN), *tool(2000, *DEEP),
+                   *tool(3000, *EDIT))
         self.assertEqual(self.ends_on(owner.FIRST, owner.SECOND), f"{SAID}**user:** {owner.FIRST}\n\n"
                          f"**user:** {owner.SECOND}\n\n{calls_text(RUN, BROKEN, DEEP, EDIT)}")
 
