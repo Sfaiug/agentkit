@@ -744,6 +744,9 @@ def opened(cwd, thread, account=None):
     """Has Codex that thread to resume: one a seat's `left` names in a live seat store's
     `sessions/` (`_left_thread`), or one the launched seat holds now (`resume_command`)?  The
     login is not asked."""
+    # A thread ak cannot prove the seat's, or whose file is gone, is not one to resume: a move
+    # back then starts a new thread, handed the whole handover.  The owner, 12 Dec 2026, asked
+    # whether to reopen such threads anyway: "Accept it".
     records = config.session_records()
     if _left_thread(records.values(), cwd, thread):
         return True
