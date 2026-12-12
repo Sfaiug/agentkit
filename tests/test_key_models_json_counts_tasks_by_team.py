@@ -146,10 +146,10 @@ def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, iss
 
 
 def without_rows(teams):
-    """`teams` without each team's per-size, per-first-issues and per-rounds breakdowns
+    """`teams` without each team's breakdowns
     (tests/test_key_models_json_a_team_carries_its_rows.py)."""
     return [{key: value for key, value in row.items()
-             if key not in ("sizes", "first_issues", "rounds")} for row in teams]
+             if key not in ("sizes", "first_issues", "rounds", "extra_rounds")} for row in teams]
 
 
 def counted(runs, reviews, findings=None, *, readonly=False):
