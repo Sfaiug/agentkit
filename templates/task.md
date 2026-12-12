@@ -2,9 +2,7 @@
 
 <!-- One behaviour per task, at most $max_checks checks per round. Allow $executor_size. -->
 ## Goal
-The outcome.
-1. First checkable point.
-2. Second checkable point.
+One checkable outcome.
 
 ## Constraints
 - Boundaries the work must respect.
