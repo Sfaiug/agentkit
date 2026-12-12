@@ -69,7 +69,7 @@ TEAM = ["Your team now: 23 of 44 tasks merged,", "2.9 h of work and 2.4 h of wai
 TASKS = ("tasks: builders with the reviewers you use now, reviewers with the builders, "
          "orchestrators with both, at no other effort")
 MERGED = "merged: % of tasks, then 95% range"
-PLAN_LINES = "plan lines: % with at least one merged task across attempts, even if unfinished"
+PLAN_LINES = "plan lines: of those with counted tasks, % where any task merged, even on retry"
 COSTS = ["work: building and reviewing, wait: the task's own checks and waiting",
          "work, wait and usage: all rounds and attempts in a row, including failures, "
          "divided by merged tasks",
@@ -87,8 +87,8 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "use now, reviewers with the builders,",
                "orchestrators with both, at no other", "effort",
                MERGED,
-               "plan lines: % with at least one merged",
-               "task across attempts, even if unfinished",
+               "plan lines: of those with counted tasks,",
+               "% where any task merged, even on retry",
                "answers in: half its turns take no", "longer",
                "missed asks: what you asked for that a", "finished job lacked, per check",
                "reviews and issues: per task",

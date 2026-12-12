@@ -146,7 +146,7 @@ COLUMNS = {"orchestrator": {**LEAD, "plan lines": share("outcomes_live", "outcom
 NOTE = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
         "orchestrators with both, at no other effort",
         "merged: % of tasks, then 95% range",
-        "plan lines: % with at least one merged task across attempts, even if unfinished",
+        "plan lines: of those with counted tasks, % where any task merged, even on retry",
         "answers in: half its turns take no longer",
         "missed asks: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
