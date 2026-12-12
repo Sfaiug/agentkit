@@ -40,6 +40,9 @@ from .. import config
 RECEIPT_ENV = "AGENTKIT_MUSE_RECEIPT"
 SESSION = re.compile(r"[\w-]+")     # a session's folder name, never a path
 SOURCE = "muse-hook"    # `id_source`: a session the seat's own Muse completed a turn in (`follow`)
+# The owner, 8 Dec 2026: "on the way back the main resumes its own original conversation".
+# `muse resume <id>` opens the logged session with the current launch's rulebook.
+REOPENS = True
 
 
 def identity(text, argv):
@@ -759,6 +762,12 @@ def session_log(conversation):
         return None
     logs = session_logs(conversation)
     return logs[0] if logs else None
+
+
+def opened(cwd, conversation, account=None):
+    """Muse shares one session store across directories and logins."""
+    path = session_log(conversation)
+    return path is not None and path.is_file()
 
 
 BACKGROUND = {"tool.bash": "shell", "workflow.agent.native": "subagent",
