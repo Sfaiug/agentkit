@@ -45,10 +45,14 @@ class AReopenedConversationOpensOnWhatWasSaidWhileItWasClosed(unittest.TestCase)
                 "method": "session/update", "timestamp": "2026-12-11T10:00:00Z", "params": {"sessionId": beta,
                     "update": {"sessionUpdate": "user_message_chunk", "_meta": {"promptIndex": 0},
                                "content": {"type": "text", "text": MEANWHILE}}}}) + "\n")
-            cls.untouched(Seat(home, name, model="beta-one", screen="grok-prompt-pane.txt", record={
+            seat = Seat(home, name, model="beta-one", screen="grok-prompt-pane.txt", record={
                 "conversation": beta, "back_to": main, "continue_with": {"orchestrator": ["beta-one"]},
                 "auto_moved_at": now if name == "cut" else now - 3660,      # only its cut turn moves it
-                "left": [{"harness": harness, "conversation": left, "cwd": cwd, "transcript": str(home.path / path)}]}))
+                "left": [{"harness": harness, "conversation": left, "cwd": cwd, "transcript": str(home.path / path)}]})
+            cls.untouched(seat)
+            if name == "codex":
+                cls.codex = seat
+                cls.fakes[harness].answer("interactive", seat.pane_command("codex-prompt-pane.txt", "›"))
         cls.read(20)
         cls.tick()
         home.write(cls.kept / "seat-cut.json", {"usage_wait": {
@@ -72,9 +76,12 @@ class AReopenedConversationOpensOnWhatWasSaidWhileItWasClosed(unittest.TestCase)
             self.assertEqual(handed.read_text(), EARLIER.format("acme-one") + block)
             self.assertEqual((again, self.marked(name)), ([], line) if name == "cut" else ([""], None))
 
-    def test_a_new_conversation_a_relaunch_and_codex_open_as_ever(self):
+    def test_a_new_conversation_and_a_relaunch_open_on_no_line(self):
         self.assertEqual((self.launched("new"), self.marked("new")), (["", ""], None))
+
+    def test_codex_is_typed_its_line_once(self):
         self.assertEqual((self.launched("codex", "codex"), self.marked("codex")), ([""], None))
+        self.assertEqual(sum("handover-codex.md, lines " in line for line in self.codex.lines()), 1)
         self.assertIn(MEANWHILE, (self.kept / "handover-codex.md").read_text())
 
 

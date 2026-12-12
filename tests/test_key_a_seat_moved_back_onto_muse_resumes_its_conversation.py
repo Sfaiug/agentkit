@@ -34,6 +34,8 @@ class ASeatMovedBackOntoMuseResumesItsConversation(unittest.TestCase):
                     record.update(conversation="ses_acme", id_source="muse-hook")
                 seat = Seat(home, name, model=model, cwd=cwd, record=record,
                             screen=f"{models[model]}-prompt-pane.txt")
+                muse.answer("interactive", seat.pane_command("muse-prompt-pane.txt"),
+                            given=[f"muse-{name}"])
                 tty = home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_tty}").out.strip()
                 os.utime(tty, (now - 600,) * 2)
 

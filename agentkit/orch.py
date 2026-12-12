@@ -5268,8 +5268,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     one an earlier relaunch left owed (`watch.marked_line`) or its usage cut off, and a refusal
     ends it as a launch that failed.  Given `resumes`, the tick's move back onto the seat's main,
     a new conversation is instead the one it last left on that harness, where that harness opens
-    it again (`Harness.reopens`) in the seat's directory and `opened` finds it, opening, where
-    it takes a first prompt, on the lines this move handed over (`watch.REOPENED_LINE`).
+    it again (`Harness.reopens`) in the seat's directory and `opened` finds it. Its first prompt
+    points to the lines this move handed over (`watch.REOPENED_LINE`). The tick types it where
+    the harness takes no prompt at launch.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5365,11 +5366,16 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
         waited = watch.seat_read(name).get("usage_wait")
-        # a turn its usage or an earlier relaunch cut, its line untyped, goes on however this
-        # move is made; one in flight only where no last look holds it to between turns
-        going = (watch.marked_line(name) or (waited or {}).get("continue")
-                 or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
-        line = (watch.MIDTURN_LINE if kept else watch.MOVED_LINE) if going else None
+        # A pending line belongs to the conversation. Reading a handover between turns
+        # leaves nothing for another conversation to continue.
+        pending = watch.marked_line(name)
+        cut = (pending and not pending.endswith(watch.REOPENED_READ)
+               or (waited or {}).get("continue")
+               or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
+        if kept:
+            line = pending or (watch.MIDTURN_LINE if cut else None)
+        else:
+            line = watch.MOVED_LINE if cut else None
         handed = config.seat_file("handover", name)
         try:
             before = handed.read_bytes()
@@ -5382,9 +5388,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             # The frozen look must compare against the very conversation the handover holds.
             plugin = harness_plugin(old_harness) if old_harness else None
             said = (plugin.said(record, record.get("cwd"), owned)
-                    if owned and (not kept or still and line) else None)
+                    if owned and (not kept or still and cut) else None)
             given = None if kept else handover(
-                name, record, old_model, plugin, owned, said, bool(line),
+                name, record, old_model, plugin, owned, said, bool(cut),
                 (new_harness, again) if resumed else None)
             if given:
                 replace_file(handed, (before or b"") + given.encode())
@@ -5398,12 +5404,13 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     held, model, kept, ran_in, seat=name, account=account, line=line), kept
             elif resumed:
                 conversation, opens_on = again, line
-                if given and takes_line(new_harness):
+                if given:
                     above = (before or b"").count(b"\n")
                     opens_on = watch.REOPENED_LINE.format(
                         old_model, handed, above + 1, above + given.count("\n"),
-                        watch.REOPENED_CUT if line else watch.REOPENED_READ)
-                    line = line and opens_on    # marked below only where the move cut a turn
+                        watch.REOPENED_CUT if cut else watch.REOPENED_READ)
+                    if cut or not takes_line(new_harness):
+                        line = opens_on
                 with for_seat(name):
                     cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd)
             else:
@@ -5434,7 +5441,7 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             try:
                 launch(name, model, cwd, cmd, conversation, session, line=opens_on,
                        started=lambda: up.append(True),
-                       still=still and (lambda pane: still(pane, said if line else None)))
+                       still=still and (lambda pane: still(pane, said if cut else None)))
                 failed = False
             except (config.Error, OSError) as exc:
                 note, failed = _one_line(exc), not up
