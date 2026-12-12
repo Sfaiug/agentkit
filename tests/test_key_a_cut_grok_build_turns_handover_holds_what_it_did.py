@@ -17,13 +17,13 @@ from test_key_a_handover_holds_what_a_cut_turn_was_doing import LISTED, RUN
 WRITE = {"file_path": "templates/upload.html", "content": "<form><button>Retry</button></form>\n"}
 
 
-def call(at, ident, name, given):       # (second, update) of a tool call
-    return at, {"sessionUpdate": "tool_call", "toolCallId": ident, "title": name,
+def call(at, ident, name, given, kind="tool_call"):     # (second, update) of a tool call
+    return at, {"sessionUpdate": kind, "toolCallId": ident, "title": name,
                 "rawInput": given, "_meta": {"x.ai/tool": {"name": name}}}
 
 
-def update(at, ident, status, **more):  # (second, update) of a line repeating or completing one
-    return at, {"sessionUpdate": "tool_call_update", "toolCallId": ident, "status": status, **more}
+def update(at, ident, status):      # (second, update) of a line on how that call goes
+    return at, {"sessionUpdate": "tool_call_update", "toolCallId": ident, "status": status}
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -41,7 +41,7 @@ class ACutGrokBuildTurnsHandoverHoldsWhatItDid(unittest.TestCase):
                  (now, {"sessionUpdate": "user_message_chunk", "_meta": {"promptIndex": 0},
                         "content": {"type": "text", "text": FIRST}}),
                  call(now + 1, "call-2", "write", WRITE),
-                 update(now + 1, "call-2", "in_progress", rawInput=WRITE),
+                 call(now + 1, "call-2", "write", WRITE, "tool_call_update"),   # it, repeated whole
                  update(now + 1, "call-2", "completed"),
                  call(now + 2, "call-3", "run_terminal_command", LISTED),
                  update(now + 2, "call-3", "in_progress")]      # cut before it completed
