@@ -1,4 +1,4 @@
-"""One watch tick returns three Claude seats to Muse. Only the logged session resumes."""
+"""One watch tick returns Claude and OpenCode seats to the sessions Muse still logs."""
 
 import json
 import os
@@ -14,30 +14,38 @@ from fixtures.akseat import Seat
 class ASeatMovedBackOntoMuseResumesItsConversation(unittest.TestCase):
     def test_return_to_muse(self):
         with Home() as home:
-            akconfig.write(home, {"beta-one": "muse", "acme-one": "claude"}, workers=["beta-one"])
-            muse = fakeadapter.install(home, muse="pass", claude="pass")["muse"]
+            models = {"beta-one": "muse", "acme-one": "claude", "acme-two": "opencode"}
+            akconfig.write(home, models, workers=["beta-one"])
+            muse = fakeadapter.install(home, **dict.fromkeys(models.values(), "pass"))["muse"]
             muse.answer("interactive", "", 3, given=["new"])  # Muse cannot take a caller's new id
             now = time.time()
-            seats = ("logged", "no-folder", "empty-folder")
-            for name in seats:
+            logged = ("logged", "from-opencode")
+            seats = {"logged": "acme-one", "no-folder": "acme-one", "empty-folder": "acme-one",
+                     "from-opencode": "acme-two"}
+            for name, model in seats.items():
                 cwd = home.path / "code" / name
-                seat = Seat(home, name, model="acme-one", cwd=cwd, record={
-                    "back_to": "beta-one", "auto_moved_at": now - 3660,
-                    "continue_with": {"orchestrator": ["acme-one"]},
-                    "left": [{"harness": "muse", "conversation": f"muse-{name}",
-                              "cwd": str(cwd), "account": "second"}]})
+                record = {"back_to": "beta-one", "auto_moved_at": now - 3660,
+                          "continue_with": {"orchestrator": [model]},
+                          "left": [{"harness": "muse", "conversation": f"muse-{name}",
+                                    "cwd": str(cwd), "account": "second"}]}
+                if models[model] == "opencode":
+                    # OpenCode claimed its session after Muse followed /new on the earlier launch.
+                    record.update(conversation="ses_acme", id_source="muse-hook")
+                seat = Seat(home, name, model=model, cwd=cwd, record=record,
+                            screen=f"{models[model]}-prompt-pane.txt")
                 tty = home.tmux("display-message", "-p", "-t", seat.pane, "#{pane_tty}").out.strip()
                 os.utime(tty, (now - 600,) * 2)
 
             store = home.path / ".local/share/muse/sessions/2026/12/08"
-            home.write(store / "muse-logged/session.jsonl", "")
+            for name in logged:
+                home.write(store / f"muse-{name}/session.jsonl", "")
             (store / "muse-empty-folder").mkdir()
             meter = {"name": "weekly_all", "window_secs": 604800, "resets_at": now + 3 * 86400,
                      "used": 20}
             home.write(".agentkit/state/usage.json", {
                 "fetched_at": now, "reset_checked_at": now,
                 "providers": {p: {"provider": p, "resets": 0, "meters": [meter]}
-                              for p in ("anthropic", "meta")}})
+                              for p in map(akconfig.PROVIDER.get, models.values())}})
 
             tick = home.tick()
             self.assertEqual(tick.code, 0, tick.out + tick.err)
@@ -48,16 +56,17 @@ class ASeatMovedBackOntoMuseResumesItsConversation(unittest.TestCase):
                     launches = [call["argv"][2:] for call in muse.calls("interactive")
                                 if call["env"].get("AGENTKIT_SESSION") == name
                                 and call["argv"][-1] != "new"]
-                    self.assertEqual(launches, [["muse-logged"]] if name == "logged" else [[]])
+                    self.assertEqual(launches, [[f"muse-{name}"]] if name in logged else [[]])
 
             # Before any Muse hook runs, the next launch must find the session in the receipt.
-            closed = home.tmux("kill-session", "-t", "=logged")
-            self.assertEqual(closed.code, 0, closed.err)
-            before = len(muse.calls("interactive"))
-            resumed = home.ak("orch", "logged", "--dry-run")
-            self.assertEqual(resumed.code, 0, resumed.err)
-            self.assertEqual([call["argv"][2:] for call in muse.calls("interactive")[before:]],
-                             [["muse-logged"]])
+            for name in logged:
+                closed = home.tmux("kill-session", "-t", f"={name}")
+                self.assertEqual(closed.code, 0, closed.err)
+                before = len(muse.calls("interactive"))
+                resumed = home.ak("orch", name, "--dry-run")
+                self.assertEqual(resumed.code, 0, resumed.err)
+                self.assertEqual([call["argv"][2:] for call in muse.calls("interactive")[before:]],
+                                 [[f"muse-{name}"]])
 
 
 if __name__ == "__main__":

@@ -521,16 +521,16 @@ retire = forget   # the receipt is all a seat's launch keeps
 
 
 def launched(name, cwd, conversation):
-    """A receipt of this launch's own; a resumed session is in it from the start.  A resume
-    opens on the session the seat is in, whichever names it, so the record is left as it is: a
-    launch that replaces a live harness refuses itself on a record changed meanwhile
-    (`watch.between_turns`).  A new session drops the one the record followed to (`follow`)."""
+    """A resumed session is in this launch's receipt from the start. A fallback can replace
+    the recorded session and leave its old Muse hook source behind. Drop that source so the
+    receipt names the session until this launch's own hook claims one. On resume the recorded
+    id stays in place for the live pane's final check (`watch.between_turns`)."""
     token = uuid.uuid4().hex
     path = path_for({"muse_launch": token})
     path.mkdir(mode=0o700)
     if conversation:
         (path / "session").write_text(conversation, encoding="utf-8")
-    config.update_session(name, muse_launch=token,
+    config.update_session(name, muse_launch=token, id_source=None,
                           **({} if conversation else {"conversation": None}))
     return {RECEIPT_ENV: str(path)}
 
