@@ -2946,8 +2946,10 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                 handed = config.rulebook_digest(config.rulebook_path(name).read_bytes())
             except OSError:
                 handed = None
+            read = ({"conversation": conversation}
+                    if conversation and plugin.first_turn_rulebook else None)
             config.update_session(current, rulebook_sha=handed, rulebook_told=None,
-                                  rulebook_read=None)
+                                  rulebook_read=read)
             # What the last harness's hooks said it was doing is not what this one is doing: a
             # seat that went mid-turn, or with a question up, read `working` or `needs you` until
             # its first Stop.  Gone before this harness can write its first, and back if it never
@@ -3184,10 +3186,9 @@ def rulebook_due(name):
     """(record, conversation, rulebook) when the seat's conversation is to be told its rulebook,
     else None; `name` is the name it goes by now.
 
-    What a conversation holds: the rules it was last handed (`rulebook_read`), else its
-    launch's (`rulebook_sha`), which are in every conversation's system prompt -- so a
-    conversation `/clear` started is told again.  A seat launched before its launch's was
-    recorded holds rules nobody knows, and is told rather than guessed at."""
+    A fresh conversation, including one started with `/clear`, holds its launch's rules
+    until handed newer ones. A Codex thread resumed at launch holds unknown rules and is
+    due the whole rulebook, as is a seat launched before its rulebook digest was recorded."""
     record = config.session_records().get(name)
     conversation = seat_conversation(record) if record else None
     if not takes_prompt_context(record, conversation):
@@ -3198,7 +3199,8 @@ def rulebook_due(name):
 
 
 def held_sha(record, conversation):
-    """The digest of the rulebook `conversation` holds: the one it was last handed, else its launch's."""
+    """The digest last handed to this conversation, else its launch's. A Codex thread
+    resumed at launch holds unknown rules (None) until it is handed the rulebook."""
     read = record.get("rulebook_read") or {}
     return read.get("sha") if read.get("conversation") == conversation else record.get("rulebook_sha")
 

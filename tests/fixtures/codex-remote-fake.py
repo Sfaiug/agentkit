@@ -110,10 +110,16 @@ if args[:1] == ['app-server']:
     def hook(event):
         if os.environ.get('FAKE_UNTRUSTED'):
             return
+        prompt = event['hook_event_name'] == 'UserPromptSubmit'
+        replies = []
         for group in settings.get('hooks.' + event['hook_event_name'], []):
             for command in group['hooks']:
-                subprocess.run(shlex.split(command['command']), input=json.dumps(event),
-                               text=True, check=True)
+                reply = subprocess.run(shlex.split(command['command']), input=json.dumps(event),
+                                       text=True, check=True, stdout=subprocess.PIPE if prompt else None)
+                if prompt:
+                    replies.append(reply.stdout)
+        if prompt:
+            publish('fake-prompt', {**event, 'output': ''.join(replies)})
 
     def rollout(sid, origin='user'):
         # its header, written before its start's hook runs, as 0.167's for a TUI's thread
