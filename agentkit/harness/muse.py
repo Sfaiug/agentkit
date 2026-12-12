@@ -22,6 +22,7 @@ a cleared composer is no receipt, and a command.invoked record is no custom name
 """
 
 import contextlib
+from decimal import Decimal, InvalidOperation
 import fcntl
 import fnmatch
 import hashlib
@@ -631,8 +632,12 @@ def _dated(record, cwd, conversation):
 
 def calls(record, cwd, conversation, after=None):
     """Only the committed batch holds the calls' inputs. Later events report their results."""
-    def reject_constant(value):
-        raise ValueError(value)
+    def number(text):
+        # Keep the original arguments if the handover would change a number's value.
+        value = float(text)
+        if Decimal(json.dumps(value, allow_nan=False)) != Decimal(text):
+            raise ValueError(text)
+        return value
 
     made = []
     for at, entry in _dated(record, cwd, conversation):
@@ -646,8 +651,8 @@ def calls(record, cwd, conversation, after=None):
                 continue
             name, args = call.get("name"), call.get("args")
             if isinstance(name, str) and isinstance(args, str):
-                with contextlib.suppress(ValueError, RecursionError):
-                    args = json.loads(args, parse_constant=reject_constant)
+                with contextlib.suppress(ValueError, InvalidOperation, RecursionError):
+                    args = json.loads(args, parse_float=number, parse_constant=number)
                 made.append((name, args))
     return made
 
