@@ -66,6 +66,13 @@ class PastEdits(LiveRuns):
             history.update_run("fix", merge_sha="abc", task_files=files)
             self.assertEqual(self.matches("api.py"), {})
 
+    def test_non_paths_do_not_hide_a_matching_path_in_either_order(self):
+        history.start_run("fix", repo="acme")
+        blame("fix", "test_api.py")
+        for files in ('["api.py", ["invalid"]]', '[["invalid"], "api.py"]'):
+            history.update_run("fix", finished_at=NOW, merge_sha="abc", task_files=files)
+            self.assertEqual(self.matches("api.py"), {"test_api.py": {"abc"}})
+
 
 if __name__ == "__main__":
     unittest.main()

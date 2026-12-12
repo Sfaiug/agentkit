@@ -80,6 +80,25 @@ class EarlyTestLinks(LiveRuns):
             self.assertEqual(self.chosen(times), (LINE, [file]))
             self.assertIsNone(self.chosen(times, red=[file]))
 
+    def test_an_untimed_failure_identifies_a_test_only_edit(self):
+        self.edit(self.wt, "other.py", 1, "edited test", commit=True)
+        self.landed("older", "extra.py", paths=("other.py",))
+        times = {"extra.py": 1}
+        self.assertEqual(self.chosen(times), (LINE, ["extra.py"]))
+        self.assertIsNone(self.chosen(times, red=["other.py::case"]))
+        self.landed("recent", "other.py::case", at=BEFORE)
+        self.assertIsNone(self.chosen(times))
+
+    def test_a_literal_renamed_path_does_not_cover_a_separate_runner_file(self):
+        self.git(self.wt, "mv", "other.py", "smoke.sh::extra")
+        self.git(self.wt, "commit", "-qm", "move test")
+        times = {"other.py": 1, "smoke.sh": 1}
+        self.landed("stop", "smoke.sh", at=BEFORE)
+        expected = (LINE, ["smoke.sh::extra", "smoke.sh"])
+        self.assertEqual(self.chosen(times), expected)
+        with patch.object(round_tests, "_now", return_value=NOW + round_tests.WINDOW):
+            self.assertEqual(self.chosen(times), expected)
+
     def test_moved_test_stays_under_its_new_name_even_with_a_compatibility_link(self):
         self.git(self.wt, "mv", "other.py", "new.py")
         self.git(self.wt, "commit", "-qm", "move test")

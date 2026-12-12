@@ -48,10 +48,11 @@ def past_edits(repo, paths, since, before):
                     "AND r.merge_sha!='' AND r.task_files IS NOT NULL", (repo, since, before)):
                 try:
                     changed = json.loads(files)
-                    if isinstance(changed, list) and not paths.isdisjoint(changed):
-                        merges.setdefault(test, set()).add(sha)
                 except (TypeError, ValueError, RecursionError):
                     continue
+                if isinstance(changed, list) and any(
+                        isinstance(path, str) and path in paths for path in changed):
+                    merges.setdefault(test, set()).add(sha)
     except (OSError, sqlite3.Error):
         return {}
     return merges

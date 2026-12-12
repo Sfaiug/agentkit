@@ -45,8 +45,8 @@ def _now():
     return float(Path(clock).read_text()) if clock else time.time()
 
 
-def _with_files(tests):
-    return {name for test in tests for name in (test, test.partition("::")[0])}
+def _files(tests):
+    return {test.partition("::")[0] for test in tests}
 
 
 def chosen(lp):
@@ -75,7 +75,8 @@ def chosen(lp):
         lp.wt, "show-ref", "--verify", "--hash", f"refs/remotes/{lp.upstream}", check=own)
     tree = commit and gitcall.git(lp.wt, "rev-parse", f"{commit}^{{tree}}")
     red = land.red_tests(deliver.turn_path(lp, lp.upstream), tree) if tree else ()
-    held = _with_files(red)
+    red_files = _files(red)
+    held = red_files.union(red)
     # Owner, 6 Dec 2026, asked whether the quick set should still run an edited test file the
     # target is red on now: "Leave it out".  No round can fix what the target already fails; the
     # change's own edits to it are checked by the whole suite at landing.
@@ -92,14 +93,13 @@ def chosen(lp):
     # for blocks among the stoppers too: "Stop here"; the whole suite at landing caught both.
     # A renamed file's old path is matched as git spells it, not normalized, for the same reason:
     # other spellings (`./`, `//`, `..`, links) left unhanded (owner's "Stop here").
-    timed = {test.partition("::")[0] for test in times}
+    timed = _files(times)
     same = {new for new, old in origins.items() if old in (None, new)}
     renamed = {new: old for new, old in origins.items() if old not in (None, new)}
     moved = set(renamed.values())
     edited = {file: path for file in timed if (path := os.path.normpath(file)) in same}
-    moved_tests = {new: old for new, old in renamed.items() if old in timed}
     tests = sorted((edited.keys() - held)
-                   | {new for new, old in moved_tests.items() if old not in held})
+                   | {new for new, old in renamed.items() if old in timed and old not in held})
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
@@ -113,13 +113,11 @@ def chosen(lp):
             name = test if test in times else test.partition("::")[0]
             if ids and name in times:
                 stops.setdefault(name, set()).update(ids)
-        # A file must not displace a case chosen earlier, nor a case repeat a chosen file.
-        skip = held | _with_files(tests)
         for name in sorted(stops, key=lambda name: (-len(stops[name]), times[name], name)):
             file = name.partition("::")[0]
             cost = Decimal(str(times[name]))
             # A compatibility symlink can leave a renamed file's old path on disk.
-            if (spent + cost <= budget and name not in skip and renamed.get(file) not in held
+            if (spent + cost <= budget and name not in held and renamed.get(file) not in held
                     and file not in tests and file not in moved
                     and os.path.isfile(os.path.join(lp.wt, file))):
                 yield name, cost
@@ -129,11 +127,16 @@ def chosen(lp):
         taken.append(name)
         spent += cost
     tests += [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
-    # Exclude the Git paths of known tests even when held. Match the rest literally.
-    paths = origins.keys() - timed
-    paths.difference_update(edited.values(), moved_tests)
+    # Failures can identify tests before the runner has timed them.
+    known = timed | red_files | _files(reds)
+    paths = {new for new, old in origins.items() if new not in known and old not in known}
+    paths.difference_update(edited.values())
     past = landing_history.past_edits(repo, paths, since - WINDOW, since)
+    # Don't replace a chosen case with its file. Only runner names split at ::, since
+    # a renamed test's literal Git path can also contain ::.
+    covered = set(tests) | _files(taken)
     for name, _ in candidates(past.items()):
-        tests.append(name)
-        break
+        if name not in covered:
+            tests.append(name)
+            break
     return (line, tests) if tests else None
