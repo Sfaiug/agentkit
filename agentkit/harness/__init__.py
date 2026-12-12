@@ -305,6 +305,21 @@ def turns(path, prompt, answer):
     return [one for entry in entries(path) if (one := turn(entry, prompt, answer))]
 
 
+def last_compaction(path, prompt, answer, summary):
+    """`Harness.compacted` of that JSON-lines record: `summary` gives a compaction's line as
+    (text, when), None for any other line, and `prompt` and `answer` read the turns `turns`
+    does -- every line's, as what one shows can rest on a line before the compaction."""
+    last, since = None, []
+    for entry in entries(path):
+        one, found = turn(entry, prompt, answer), summary(entry)
+        if found:
+            last, since = found, []
+        elif last and one:
+            since.append(one)
+    text, at = last or (None, None)
+    return (text, at, since) if isinstance(text, str) and text.strip() and at is not None else None
+
+
 def rows(path, query, *args):
     """What `query` (or what it gives, asked of the open store) reads from that SQLite store,
     opened read-only: a harness's own database, which ak never writes.  None where there is

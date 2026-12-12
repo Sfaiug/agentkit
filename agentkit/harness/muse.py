@@ -592,12 +592,32 @@ def provider_tokens(record):
 
 
 def said(record, cwd, conversation):
-    """Each run of the session starts with the prompt it was given and commits every answer it
-    showed as an event of its own; its reasoning, tool batches and reminders are other events,
-    and a child session is a log of its own.  Its chat shows a run's first final answer, one
-    with no `phase`, to its prompt or a steer, and none after it: Muse 1.4.12 logs a later one
-    its own end-of-turn reminder asked for that no screen of it ever displays."""
     from . import turns
+    return turns(session_log(conversation), *_shown())
+
+
+def compacted(record, cwd, conversation):
+    """Muse 1.4.28 logs a compaction's summary as it installs it.  The candidate event before
+    it, which can hold the same text, is no compaction of its own: one may never install."""
+    from . import last_compaction
+
+    def summary(entry):
+        event, at = run_event(entry, "context_compaction_installed"), entry.get("recorded_at")
+        if not event:
+            return None
+        replacement = event.get("replacement")
+        return (replacement.get("text") if isinstance(replacement, dict) else None,
+                at / 1_000_000 if type(at) is int else None)
+    return last_compaction(read_by(record, cwd, conversation), *_shown(), summary)
+
+
+def _shown():
+    """What reads the user side's words and the model's from a session's lines, for one pass over
+    them in order.  Each run of the session starts with the prompt it was given and commits every
+    answer it showed as an event of its own; its reasoning, tool batches and reminders are other
+    events, and a child session is a log of its own.  Its chat shows a run's first final answer,
+    one with no `phase`, to its prompt or a steer, and none after it: Muse 1.4.12 logs a later one
+    its own end-of-turn reminder asked for that no screen of it ever displays."""
     answered = set()        # runs whose prompt or latest steer a shown final answered
 
     def run(entry):
@@ -618,7 +638,7 @@ def said(record, cwd, conversation):
         if final:
             answered.add(final)
         return event.get("text")
-    return turns(session_log(conversation), asked, shown)
+    return asked, shown
 
 
 def _dated(record, cwd, conversation):
