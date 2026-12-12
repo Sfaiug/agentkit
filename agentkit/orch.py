@@ -248,8 +248,8 @@ def scratch(dry_run):
 
 
 @contextmanager
-def for_seat(name):
-    """Which seat the adapters called inside are building a command line for.
+def for_seat(name, **told):
+    """Name the seat for adapters and supply its client's hook environment when given.
 
     In $AGENTKIT_SESSION, the name every part of agentkit says a seat by, because the rulebook
     an adapter writes at launch is that seat's -- and a launch is often made from another seat,
@@ -261,7 +261,7 @@ def for_seat(name):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-    told = {config.SESSION_ENV: name or ""}
+    told[config.SESSION_ENV] = name or ""
     before = {key: os.environ.get(key) for key in told}
     put(told)
     try:
