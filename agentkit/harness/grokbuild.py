@@ -3,6 +3,7 @@ process runs a prompt in, pinned session title and the sessions nobody wrote to 
 
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -235,6 +236,27 @@ def answers(record, cwd, conversation):
         except (AttributeError, KeyError, TypeError):
             continue
         yield from said
+
+
+def calls(record, cwd, conversation, after=None):
+    """Each `tool_call` dated in the second the owner's last word (`after`, None for all) falls
+    in or later, as (name, rawInput): its `tool_call_update`s repeat or complete it, and a cut
+    turn's last may have none.  Grok Build dates its lines and that word by whole seconds, so a
+    call made in that second just before the word goes too: one too many is harmless, a missing
+    one is not."""
+    from . import entries, moment
+    made = []
+    for entry in entries(read_by(record, cwd, conversation)):
+        try:    # a line of any other shape made no call
+            params, update = entry["params"], entry["params"]["update"]
+            at = moment(entry.get("timestamp"))
+            if (entry["method"] == "session/update" and params["sessionId"] == conversation
+                    and update["sessionUpdate"] == "tool_call"
+                    and (after is None or at is not None and at >= math.floor(after))):
+                made.append((update["_meta"]["x.ai/tool"]["name"], update["rawInput"]))
+        except (AttributeError, KeyError, TypeError):
+            continue
+    return made
 
 
 def given(questions, message):
