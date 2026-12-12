@@ -14,9 +14,10 @@ from fixtures.hookdrive import conversation
 class DeliveryDoneCoverage(unittest.TestCase):
     def test_only_duplicate_owner_findings_and_bad_quotes_drop_out(self):
         with Home() as home:
+            home.env.update(LC_ALL="C", PYTHONUTF8="0")
             akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
             seat = Seat(home, alive=False)
-            ask = "Email a receipt and archive a copy."
+            ask = "Email a receipt for café orders and archive a copy."
             repeated = "\n".join([ask] * 4)
             other = "Include the total."
             home.write(conversation(home, seat), "".join(
@@ -49,7 +50,7 @@ class DeliveryDoneCoverage(unittest.TestCase):
             expected = "".join(f'- {what}\n  the owner: "{quote}"\n'
                                for _, _, what, _, _, quote in kept)
             self.assertEqual(done.out, f"{seat.name}: {len(kept)} things its owner asked "
-                             "not in its work\n" + expected)
+                             "not in its work\n" + expected.replace("é", r"\xe9"))
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db:
                 self.assertEqual(db.execute("SELECT gaps FROM done_checks").fetchall(), [(len(kept),)])
 

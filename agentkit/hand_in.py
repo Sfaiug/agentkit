@@ -301,7 +301,8 @@ def checked_site(site, workspace, quote=None):
     path = (root / name).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         raise config.Error("name a file that exists inside this checkout")
-    content = path.read_text(errors="replace")
+    with path.open(errors="replace", newline="") as fh:
+        content = fh.read()
     line = int(line)
     if not 1 <= line <= len(content.splitlines()):
         raise config.Error(f"choose a line from 1 to {len(content.splitlines())} in {path.relative_to(root)}")
