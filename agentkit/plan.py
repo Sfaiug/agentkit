@@ -132,16 +132,20 @@ def _text(plan):
     return plan.read_text(encoding="utf-8")
 
 
-def lines(name):
-    """The plan's lines; none when it has no plan, and an error when it has one nothing can
+def saved_lines(name):
+    """The plan's lines, None when it has no plan, and an error when it has one nothing can
     read -- an unread plan proves nothing done.  Read again only once it changed (`parsed`)."""
     plan = path(name)
     try:
         return parsed.read(plan, _text).splitlines()
     except FileNotFoundError:
-        return []
+        return None
     except (OSError, UnicodeDecodeError) as exc:
         raise config.Error(f"cannot read the plan {plan}: {exc}") from None
+
+
+def lines(name):
+    return saved_lines(name) or []
 
 
 def open_lines(name):
