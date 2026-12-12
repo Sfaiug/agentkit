@@ -281,7 +281,7 @@ def objects(path):
         for line in fh:
             try:
                 entry = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(entry, dict):
                 yield entry

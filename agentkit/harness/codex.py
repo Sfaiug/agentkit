@@ -485,26 +485,24 @@ def calls(record, cwd, conversation, after=None):
     def reject_constant(token):
         raise ValueError(token)
 
-    from . import moment
-    made, path = [], read_by(record, cwd, conversation)
-    with contextlib.suppress(FileNotFoundError), open(path or os.devnull, "rb") as rollout:
-        for line in rollout:    # a line nested past the parser would stop `entries`
-            with contextlib.suppress(KeyError, TypeError, ValueError, RecursionError):
-                entry = json.loads(line)
-                if entry["type"] != "response_item" or (
-                        after is not None and moment(entry["timestamp"]) < after):
-                    continue
-                call = entry["payload"]
-                if call["type"] == "custom_tool_call":
-                    made.append((call["name"], call["input"]))
-                elif call["type"] == "function_call":
-                    given = call["arguments"]
-                    with contextlib.suppress(TypeError, ValueError, RecursionError):
-                        parsed = json.loads(given, parse_constant=reject_constant)
-                        # Match handover's encoding depth. One unwritable call would lose them all.
-                        "".join(map(json.JSONEncoder(allow_nan=False).encode, [parsed]))
-                        given = parsed
-                    made.append((call["name"], given))
+    from . import entries, moment
+    made = []
+    for entry in entries(read_by(record, cwd, conversation)):
+        with contextlib.suppress(KeyError, TypeError):
+            if entry["type"] != "response_item" or (
+                    after is not None and moment(entry["timestamp"]) < after):
+                continue
+            call = entry["payload"]
+            if call["type"] == "custom_tool_call":
+                made.append((call["name"], call["input"]))
+            elif call["type"] == "function_call":
+                given = call["arguments"]
+                with contextlib.suppress(TypeError, ValueError, RecursionError):
+                    parsed = json.loads(given, parse_constant=reject_constant)
+                    # Match handover's encoding depth. One unwritable call would lose them all.
+                    "".join(map(json.JSONEncoder(allow_nan=False).encode, [parsed]))
+                    given = parsed
+                made.append((call["name"], given))
     return made
 
 
@@ -523,7 +521,7 @@ def lines(record, cwd, conversation):
                 asked = json.loads(payload["arguments"])["questions"]
                 if isinstance(asked, list) and all(isinstance(q, dict) for q in asked):
                     calls[name, payload["call_id"]] = asked
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, RecursionError):
                 pass
         kept = user_message(entry.get("timestamp"), prompt(entry))
         if not kept or not kept["text"].startswith("<send_user_message_question_reply>"):
