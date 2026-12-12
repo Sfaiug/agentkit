@@ -5268,8 +5268,9 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     one an earlier relaunch left owed (`watch.marked_line`) or its usage cut off, and a refusal
     ends it as a launch that failed.  Given `resumes`, the tick's move back onto the seat's main,
     a new conversation is instead the one it last left on that harness, where that harness opens
-    it again (`Harness.reopens`) in the seat's directory and `opened` finds it, opening, where
-    it takes a first prompt, on the lines this move handed over (`watch.REOPENED_LINE`).
+    it again (`Harness.reopens`) in the seat's directory and `opened` finds it. Its first prompt
+    points to the lines this move handed over (`watch.REOPENED_LINE`). The tick types it where
+    the harness takes no prompt at launch.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
@@ -5398,12 +5399,13 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                     held, model, kept, ran_in, seat=name, account=account, line=line), kept
             elif resumed:
                 conversation, opens_on = again, line
-                if given and takes_line(new_harness):
+                if given:
                     above = (before or b"").count(b"\n")
                     opens_on = watch.REOPENED_LINE.format(
                         old_model, handed, above + 1, above + given.count("\n"),
                         watch.REOPENED_CUT if line else watch.REOPENED_READ)
-                    line = line and opens_on    # marked below only where the move cut a turn
+                    if line or not takes_line(new_harness):
+                        line = opens_on
                 with for_seat(name):
                     cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd)
             else:
