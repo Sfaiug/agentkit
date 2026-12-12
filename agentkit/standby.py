@@ -87,19 +87,20 @@ import tempfile
 import time
 
 from . import (box, command_help, config, history, host, lease, machine_turn, move, notify,
-               orch, pair_clock, record, terminal, update, versions, worker)
+               orch, pair_clock, record, terminal, update, versions, waiter, worker)
 
 
 def _kept():
     """This machine's own in ak's folder, which a pass neither sends nor deletes: which server it
     is a client of, its ak install and whether its install.sh is owed, the pages it sent and owes
-    (`back` pages from here), the menu's census of runs, which the home's menus write while a pass
-    reads it and a menu fills from the runs' files, and what each machine keeps through a move."""
+    (`back` pages from here), the history writers' lock, the menu's census of runs, which the home
+    writes during a pass and a menu fills from the runs' files, and what each keeps through a move."""
     from . import menu     # here, as menu imports this module
     census = config.STATE / menu.RUN_RECORDS
     return tuple(path for path in (config.STATE / "server", versions.repository(),
                                    config.HOME / versions.VERSIONS, config.STATE / update.PENDING,
-                                   notify.outbox(), census, Path(f"{census}-journal"), *move.KEPT)
+                                   history.path().with_suffix(".lock"), notify.outbox(), census,
+                                   Path(f"{census}-journal"), *move.KEPT)
                  if path.is_relative_to(config.HOME))
 
 
@@ -467,8 +468,8 @@ def _sync(path):
         os.close(fd)
 
 
-# An ak writer can commit between the local WAL check and the rename until the next task adds
-# the writers' lock. Checking for damage beyond the schema would read a gigabyte each pass.
+# A writer outside waiter.writing could race the rename (ak has none).
+# Checking for damage beyond the schema would read a gigabyte each pass.
 # The earlier rsync still transfers rollback journals (history.db-journal), a separate follow-up.
 def _put(fresh, db):
     """Put the history received in `fresh` at `db`, made whole, or take `db` away where the home
@@ -482,19 +483,20 @@ def _put(fresh, db):
                                                     uri=True)) as held:
                 held.execute("SELECT count(*) FROM sqlite_master").fetchone()
             _sync(got)
-        if received and db.exists():
-            try:
-                _fold(db)
-            except sqlite3.OperationalError:
-                raise
-            except sqlite3.DatabaseError:  # damaged database, no readable history to keep
+        with waiter.writing(db):
+            if received and db.exists():
+                try:
+                    _fold(db)
+                except sqlite3.OperationalError:
+                    raise
+                except sqlite3.DatabaseError:  # damaged database, no readable history to keep
+                    wal.unlink(missing_ok=True)
+            else:
+                db.unlink(missing_ok=True)
                 wal.unlink(missing_ok=True)
-        else:
-            db.unlink(missing_ok=True)
-            wal.unlink(missing_ok=True)
-        if received:
-            os.replace(got, db)
-        _sync(db.parent)
+            if received:
+                os.replace(got, db)
+            _sync(db.parent)
     except sqlite3.Error as error:
         return f"SQLite could not make the history whole: {error}"
     except OSError as error:
