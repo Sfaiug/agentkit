@@ -9,9 +9,10 @@ from test_key_limits_rounds_table import TABLE, open_at, over
 
 
 def rows(screen):
-    """Every line under the heading through the keys, ignoring column widths."""
+    """The table's cells once its note and key line follow, ignoring column widths."""
     _, _, body = screen.partition(f"{EXTRA_HEADING} · last 30 days")
-    return [line.split() for line in body.splitlines() if line.strip()]
+    shown = [line.split() for line in body.splitlines() if line.strip()]
+    return shown[:-2] if shown[-2:] == [TASK_NOTE.split(), KEY_LINE.split()] else []
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -27,7 +28,7 @@ class ExtraRoundsTable(unittest.TestCase):
         table = [TABLE[0], "1" + TABLE[4][1:], "2" + TABLE[5][1:]]
         for marked in ((2,), (1, 2)):
             term.keys("Left")  # from two extra rounds to one, then off
-            want = [line.split() for line in (*over(table, *marked), TASK_NOTE, KEY_LINE)]
+            want = [line.split() for line in over(table, *marked)]
             term.wait(lambda screen: rows(screen) == want)
         want = f"{EXTRA_HEADING} · none yet {TASK_NOTE} {flat(KEY_LINE)}"
         self.opened(0).wait(lambda screen: want in flat(screen))
