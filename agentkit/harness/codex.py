@@ -35,6 +35,9 @@ SOURCE = "codex-session-start"
 # conversation" (`orch.switch_orchestrator`), and on 10 Dec 2026 chose "Build Codex resume".
 # A thread a seat left in its own store opens again by id when its launch shares that store.
 REOPENS = True
+# Codex 0.175.0 writes developer_instructions only on a thread's first turn. Its rollout
+# records tool, skill and environment updates on resume, but no new developer message.
+FIRST_TURN_RULEBOOK = True
 # The lifecycle hooks Codex 0.153.4 defines that name a state; adapters/codex.toml maps them,
 # and the script they run writes down what arrived.
 SEAT_EVENTS = ("UserPromptSubmit", "Stop", "Interrupt", "PermissionRequest")

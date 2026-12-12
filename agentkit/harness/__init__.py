@@ -752,6 +752,11 @@ class Harness:
         issued(name, conversation)
         return {}
 
+    @property
+    def first_turn_rulebook(self):
+        """Whether the harness hands its launch rulebook only to a thread's first turn."""
+        return self._hook("FIRST_TURN_RULEBOOK") is True
+
     def follow(self, launched, payload, pid):
         """The seat goes on in the conversation its own process went to, as that hook's payload
         says (`claim`); by default it stays on the one it was launched on."""
