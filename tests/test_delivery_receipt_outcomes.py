@@ -74,11 +74,15 @@ class DeliveryReceipts(Sandbox):
                               [("seat:a", 1, 10, {"live"}, 9), ("seat:b", 2, 10, {"error"}, None),
                                ("seat:a", 10, 10.01, set(), None), ("seat:a", None, 11, {"live"}, None)])
 
-    def test_no_delivery_without_a_conversation(self):
+    def test_unidentified_conversations_keep_attempts_without_proving_delivery(self):
         self.attempt("live", live_at=9)
         for conversation in (None, "", " "):
             history.done(conversation, 10, 1, ["live"])
-        self.assertEqual([r["live_at"] for r in history.delivery_receipts(0, 10)], [None] * 3)
+        history.done(" ", 11, 1, ["live", "missing"])
+        receipts = history.delivery_receipts(0, 11)
+        self.assertCountEqual([(r["conversation"], r["at"], set(r["runs"]), r["live_at"]) for r in receipts],
+                              [(None, 10, {"live"}, None), ("", 10, {"live"}, None),
+                               (" ", 10, {"live"}, None), (" ", 11, {"live", "missing"}, None)])
 
     def test_reading_an_old_history_does_not_add_links(self):
         self.assertIsNone(history.delivery_receipts(0, 20))

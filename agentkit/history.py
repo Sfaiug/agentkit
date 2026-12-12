@@ -1311,8 +1311,9 @@ def dones(since, until):
 def delivery_receipts(since, until):
     """Each done in the inclusive range with its recorded attempts keyed by run ID.
 
-    A measured receipt's live_at is the last confirmation of its passes once every
-    attempt has a known ending and every pass is live. None if the database cannot answer.
+    A receipt with a conversation and a measured start gets the last confirmation of
+    its passes once every attempt has a known ending and every pass is live.
+    None if the database cannot answer.
     """
     by_done = {}
     try:
@@ -1326,8 +1327,6 @@ def delivery_receipts(since, until):
                         "SELECT conversation, at, run_id, final_state, finished_at, change, "
                         "merge_sha, changed_lines, live_at FROM done_runs LEFT JOIN runs USING (run_id) "
                         "WHERE at BETWEEN ? AND ?", (since, until)):
-                    if not conversation or not conversation.strip():
-                        continue
                     by_done.setdefault((conversation, at), {})[run_id] = {
                         "final_state": state, "finished_at": finished, "change": change or run_id,
                         "merge_sha": sha, "changed_lines": lines, "live_at": live,
@@ -1339,8 +1338,8 @@ def delivery_receipts(since, until):
     for conversation, began, at in rows:
         runs = by_done.get((conversation, at), {})
         live = None
-        if began is not None and all(run["finished_at"] is not None and run["final_state"] in record.ENDED
-                                     for run in runs.values()):
+        if (conversation or "").strip() and began is not None and all(
+                run["finished_at"] is not None and run["final_state"] in record.ENDED for run in runs.values()):
             passed = [run["live_at"] for run in runs.values() if run["final_state"] == "pass"]
             if passed and None not in passed:
                 live = max(passed)
