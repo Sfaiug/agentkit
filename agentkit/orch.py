@@ -5712,6 +5712,7 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
     recorded = config.save_session(cfg, name, model, workers, extra)
     if not roles:
         config.remember_defaults(recorded)
+    plan.forget(name)
     from . import watch
     watch.forget(name, acknowledge=False)  # cron may reset a latch, never answer a question
     launch(name, model, seat_cwd(), cmd, conversation)
