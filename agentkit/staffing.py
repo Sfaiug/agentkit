@@ -228,14 +228,21 @@ def refuse_outside_group(cfg, name, group, role):
 
 def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, quiet=False,
                 repo=None, workers=None, reviewers=None, draw=None, skip=()):
-    """Pick the executor in draw order, then its reviewer by tier and draw (`best_pair`).
+    """Pick the executor in draw order. At launch, pick its unnamed reviewer among those
+    eligible and not running low (`usage.model_low`), falling back to all eligible reviewers.
+    Prefer another lab, then another model of the executor's lab, then the executor itself.
+    Draw order breaks ties.
+
     The owner, 24 Nov 2026: "exec if multiple, then choose randomly 50/50 no preferance, and
     reviewer also randomly 50/50 no preferance, prefering a model from a different company
-    comapred to the exec." On 11 Dec 2026: "50/50 draw wins".
+    comapred to the exec." "Also ideally we never let usage run out, we dont want exec or revie
+    rounds to abort becuase usage ran out, should also go into the decision, like when 1%
+    remaining, pick the other, unless the other also 1%." On 11 Dec 2026: "50/50 draw wins".
 
     A named role uses that model. want_review=False switches review off. `skip` names
     executors to leave out before the draw.
     """
+    from . import usage
     workers, reviewers = config.role_groups(cfg, workers, reviewers)
     if reviewers is not None:
         refuse_outside_group(cfg, want_review, reviewers, "reviewer")
@@ -276,12 +283,16 @@ def pick_models(cfg, providers, want_exec, want_review, log, *, resuming=False, 
     else:
         review_order = ready_order(cfg, providers, review_list, role="reviewer", quiet=quiet,
                                    repo=repo, draw=draw)
-        pair = best_pair(cfg, [want_exec] if want_exec else order, review_order)
-        if pair is None:
+        candidates = reviewer_order(cfg, executor, review_order)
+        if not candidates:
             where = f" for executor {want_exec}" if want_exec else ""
             raise turns.QuotaDry("no eligible reviewer: no worker with budget is left to review"
                            f"{where}; waiting for review")
-        executor, reviewer = pair
+        reviewer = candidates[0]
+        if not resuming:
+            reads = getattr(review_order, "reads", {})
+            reviewer = next((name for name in candidates
+                             if not usage.model_low(cfg, name, reads.get(name, providers))), reviewer)
     transitions.review_providers(cfg, executor, reviewer)
     return executor, reviewer
 
