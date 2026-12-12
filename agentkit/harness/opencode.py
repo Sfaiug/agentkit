@@ -824,6 +824,6 @@ def turn_usage(out):
         result = last_entry(out / "events.jsonl", lambda entry: entry.get("type") == "result")
     except OSError:
         return None
-    if result is None:
-        return None
-    return result.get("sessionID"), True, {launched_model(out): token_counts(result.get("usage"))}
+    counts = token_counts((result or {}).get("usage"))
+    if counts is not None:
+        return result.get("sessionID"), True, {launched_model(out): counts}

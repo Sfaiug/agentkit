@@ -733,6 +733,21 @@ class HistoryTests(unittest.TestCase):
         with closing(sqlite3.connect(history.path())) as db:
             return dict(db.execute("SELECT model, input FROM turn_usage WHERE turn = ?", (turn,)))
 
+    def test_claude_counts_an_explicit_zero_but_leaves_unreported_usage_unknown(self):
+        for run_id, result, total, kept in (
+                ("refused", {"is_error": True, "result": "Usage limit reached"}, None, {}),
+                ("metrics", {"usage": {"server_tool_use": {}}, "modelUsage": {"m": {"costUSD": 0}}},
+                 None, {}),
+                ("zero", {"usage": {"input_tokens": 0}}, 0, {None: 0})):
+            with self.subTest(run_id=run_id):
+                out = self.home / run_id
+                out.mkdir()
+                (out / "events.jsonl").write_text(json.dumps({"type": "result", **result}))
+                history.start_run(run_id)
+                history.add_turn_tokens(run_id, "reviewer", [out], harness="claude")
+                self.assertEqual(history.get(run_id)["reviewer_tokens"], total)
+                self.assertEqual(self.kept(str(out.resolve())), kept)
+
     def test_an_earlier_turn_counted_late_trims_only_its_models_counts_from_the_later_turn(self):
         def turn(name, began, models):
             out = self.home / "runs" / "fix-api" / "round-1" / name

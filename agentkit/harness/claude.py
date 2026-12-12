@@ -166,11 +166,15 @@ def turn_usage(out):
     if result.get("type") != "result":
         return _transcript_usage(out, result)
     models = result.get("modelUsage")
-    if isinstance(models, dict) and models:
-        return result.get("session_id"), True, {model: token_counts(usage, (
-            "inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens"))
-            for model, usage in models.items()}
-    return result.get("session_id"), False, {None: token_counts(result.get("usage"))}
+    if isinstance(models, dict):
+        keys = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
+        by_model = {model: counts for model, usage in models.items()
+                    if (counts := token_counts(usage, keys)) is not None}
+        if by_model:
+            return result.get("session_id"), True, by_model
+    counts = token_counts(result.get("usage"))
+    if counts is not None:
+        return result.get("session_id"), False, {None: counts}
 
 
 def _transcript_usage(out, init):

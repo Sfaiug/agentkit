@@ -201,15 +201,14 @@ TOKEN_TYPES = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_
                "output_tokens")
 
 
-def whole(count):
-    """Whether that is a token count: a whole number, not below 0."""
-    return type(count) is int and count >= 0
-
-
 def token_counts(usage, keys=TOKEN_TYPES):
-    """Each of those keys' counts in that usage object, 0 where it holds no whole count."""
-    usage = usage if isinstance(usage, dict) else {}
-    return tuple(count if whole(count := usage.get(key)) else 0 for key in keys)
+    """The reported counts, filling gaps with 0, or None if no key holds a whole count."""
+    if not isinstance(usage, dict):
+        return None
+    counts = {key: value for key, value in usage.items()
+              if key in keys and type(value) is int and value >= 0}
+    if counts:
+        return tuple(counts.get(key, 0) for key in keys)
 
 
 # Every reader here takes a record it cannot read for one that holds nothing, except inside
