@@ -762,7 +762,7 @@ def title_command(name):
     return f"/rename {name}"
 
 
-def inherited_title(title):
+def title_restores(record, title):
     """Claude Code 2.1.341 titles a conversation it copies itself: the first prompt cut short,
     then " (Branch)", numbered " (Branch 2)" and up from the second copy on.  The base is never
     the seat's name, so the ending alone tells it."""
