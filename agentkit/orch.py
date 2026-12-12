@@ -5218,7 +5218,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
 
 
 def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None, main=None,
-                        still=None, resumes=None):
+                        still=None, resumes=None, stepped=False):
     """Move the open seat to another orchestrator at once, under the same name: inside its
     running harness where that takes lines for it (`switch_lines`), asking nothing; else by a
     restart.
@@ -5250,16 +5250,17 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     The record drops the main a tick's move would take it back to (`back_to`,
     `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
-    (`auto_moved_at`) instead.  Given `still`, a restart's last look at the harness it replaces
-    (`launch`'s), the move is made between turns or not at all: it opens on no line but one an
-    earlier relaunch left owed (`watch.marked_line`) or its usage cut off, and a refusal ends it
-    as a launch that failed.  Given `resumes`, the tick's move back onto the seat's main, a new
-    conversation is instead the one it last left on that harness, where that harness opens it
-    again (`Harness.reopens`) in the seat's directory and `opened` finds it.
+    (`auto_moved_at`) instead; `stepped`, a step of the effort it runs `model` at, picks no
+    main and keeps the one it has.  Given `still`, a restart's last look at the harness it
+    replaces (`launch`'s), the move is made between turns or not at all: it opens on no line but
+    one an earlier relaunch left owed (`watch.marked_line`) or its usage cut off, and a refusal
+    ends it as a launch that failed.  Given `resumes`, the tick's move back onto the seat's main,
+    a new conversation is instead the one it last left on that harness, where that harness opens
+    it again (`Harness.reopens`) in the seat's directory and `opened` finds it.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
-                                        if main else {"back_to": None})}
+                                        if main else {} if stepped else {"back_to": None})}
     taken = []    # `model`'s efforts as the move's own write found and wrote them (take_move)
 
     def given_back():

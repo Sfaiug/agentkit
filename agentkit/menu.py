@@ -4417,7 +4417,7 @@ def restart_asked(cfg, name, model, ask, effort=None):
         MOVE_MEANS[kept], "Restart"))
 
 
-def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
+def switch_waited(cfg, name, model, providers=None, ask=None, effort=None, stepped=False):
     """`orch.switch_orchestrator` run off the drawing thread so its card (`restart_asked`) and
     its waits (`waited`) all stay on the drawing thread: hides the two-thread handoff so one
     switch runs as before, and the card is answered False if anything ends it without an answer
@@ -4439,7 +4439,8 @@ def switch_waited(cfg, name, model, providers=None, ask=None, effort=None):
         started.append(True)
         try:
             return orch.switch_orchestrator(cfg, name, model, providers=providers,
-                                            asked=card and bridge, effort=effort)
+                                            asked=card and bridge, effort=effort,
+                                            stepped=stepped)
         finally:
             done.append(True)
             ready.set()
@@ -4481,7 +4482,8 @@ def seat_effort(cfg, name, selected, model, effort, ask, providers=None):
     confirm. As this restarts the session."  The move alone writes the record
     (orch.switch_orchestrator), and `selected` then holds it as it is.  What to say under the
     rows, or ""; None where Restart was not picked."""
-    note = switch_waited(cfg, name, model, providers=providers, ask=ask, effort=effort)
+    note = switch_waited(cfg, name, model, providers=providers, ask=ask, effort=effort,
+                         stepped=True)
     try:
         selected.update(config.load_session(cfg, name, required=False) or {})
     except (config.Error, OSError) as exc:
