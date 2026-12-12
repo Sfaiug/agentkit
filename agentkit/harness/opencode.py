@@ -701,6 +701,24 @@ def said(record, cwd, conversation):
     return None if found is None else [{"who": who, "text": text} for who, _, text in found]
 
 
+def calls(record, cwd, conversation, after=None):
+    """Each tool part of the model's rows, its input a string while OpenCode still streams it.  By
+    its own time, not its place: a step the owner wrote in the middle of goes on in its row, before
+    theirs.  One of their very millisecond is kept, as one too many harms less than one missing."""
+    from . import seconds
+    made = []
+    for _, written, _, parts in _session_rows(conversation) or ():
+        for part in parts:
+            if part.get("type") != "tool":
+                continue
+            state, time = (held if isinstance(held := part.get(key), dict) else {}
+                           for key in ("state", "time"))
+            at = seconds(time.get("created", written))
+            if after is None or at is None or at >= after:
+                made.append((part.get("name"), state.get("input")))
+    return made
+
+
 def user_messages(record, cwd, conversation):
     from . import user_message
     for who, at, text in messages(conversation) or ():
