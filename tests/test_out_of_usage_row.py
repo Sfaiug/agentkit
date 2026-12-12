@@ -119,6 +119,7 @@ class OutOfUsageRow(Sandbox):
         tomorrow = back + 86400
         self.assertEqual(menu.back_at(tomorrow, now=back),
                          time.strftime("%a 19:20", time.localtime(tomorrow)))
+        self.assertEqual(menu.back_at(10**18, now=back), "")    # past what the clock holds
         # it outranks work going on, as it is what stops it
         self.assertEqual(menu.rollup(["working", "out of usage", "done"]), "out of usage")
 

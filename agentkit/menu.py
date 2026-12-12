@@ -1966,11 +1966,15 @@ def _styled_cell(plain_text, width, kind=None, right=False):
 
 def back_at(when, now=None):
     """When a seat out of usage comes back, in the reader's own time: `19:20` today, `Fri 19:20`
-    within the week, `23 Oct` past it; "" for no moment."""
+    within the week, `23 Oct` past it; "" for no moment, or one the clock cannot hold, so a bad
+    reading never stops a screen drawing."""
     now = time.time() if now is None else now
     if not isinstance(when, (int, float)) or isinstance(when, bool):
         return ""
-    at, today = time.localtime(when), time.localtime(now)
+    try:
+        at, today = time.localtime(when), time.localtime(now)
+    except (OverflowError, OSError, ValueError):
+        return ""
     if when - now > 6 * 86400:
         return f"{at.tm_mday} {time.strftime('%b', at)}"
     return time.strftime("%H:%M" if at[:3] == today[:3] else "%a %H:%M", at)
@@ -4179,9 +4183,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
         lines.append(model_heading(harness))
         for name in (name for name in names if models[name]["harness"] == harness):
             texts = orch.role_texts(selected, name, marks) if selected else ()
-            note = orch.spent_note(cfg, name, providers) if providers else ""
+            spent = usage.spent_meter(cfg, name, providers) if providers else None
             shown = model_label(cfg, name, label)
-            line = "  " + (terminal.styled(shown, "dim") if note else shown) + " " * (
+            line = "  " + (terminal.styled(shown, "dim") if spent else shown) + " " * (
                 label - terminal.cells(shown))
             cells, first, parts = [], left + 1, []
             for number in CONFIG_ORDER if selected else CONFIG_ORDER[1::2]:
@@ -4196,7 +4200,7 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                     continue
                 text = texts[number] if number < 3 else efforts[name, number]
                 keyed = at == ("model", name) and number == column
-                kind = ("dim" if note or text in (marks[1], marks[3])
+                kind = ("dim" if spent or text in (marks[1], marks[3])
                         else "accent" if number < 3 else None)
                 if number >= 3:   # an effort is its cells and then its word, the keys' lit whole
                     lead = leads[name, number]
@@ -4220,17 +4224,18 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
                                   _effort_moves(levels[name], efforts[name, number], kind,
                                                 at == ("model", name),
                                                 first + terminal.cells(leads[name, number]),
-                                                first if leads[name, number] and not note
+                                                first if leads[name, number] and not spent
                                                 else None)))
                 first += width[number]
             # a moved seat's marks stay true (orch.role_texts), its words say what runs: the model
-            # it runs `in use`, its main why not, two cells past the row's last cell as each
-            # column sits past the one before
+            # it runs `in use`, its main why not in a seat row's own words (`last_column`), two
+            # cells past the row's last cell as each column sits past the one before
             said = ""
             if texts and texts[0] == marks[4] and name == selected["orchestrator"]:
                 said = "in use"
-            elif texts and name == selected.get("back_to") != selected["orchestrator"]:
-                said = note
+            elif texts and spent and name == selected.get("back_to") != selected["orchestrator"]:
+                when = back_at(spent.get("resets_at"))
+                said = "out of usage" + (f" · back {when}" if when else "")
             if said:
                 shown = line.rstrip()
                 said = (shown + " " * (last + 2 - terminal.cells(shown))
