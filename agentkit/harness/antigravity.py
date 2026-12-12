@@ -31,7 +31,7 @@ from . import LAUNCHER, issued
 # a planner response's answer -- its thinking (3) and tool calls (7) are fields beside that.
 # A question card `ask_question` put up keeps its answer in its own step (`answers`), and a
 # compaction, one more model call, its usage in its own (`seat_token_usage`).
-USER, MODEL, ERROR, CARD, COMPACTION = 14, 15, 17, 132, 23
+USER, MODEL, ERROR, COMPACTION, TOOL = 14, 15, 17, 23, 132
 FAILED = 3                    # `steps.status` of a refusal step (`refused_at`)
 # how `executor_metadata` says an execution ended: completed, in an error, or cancelled
 EXECUTION_ENDED = (4, 1, 2)
@@ -308,6 +308,22 @@ def said(record, cwd, conversation):
     return said
 
 
+def calls(record, cwd, conversation, after=None):
+    """agy 1.5.27 gives each call its own tool step, even one still running.  Metadata 4
+    holds its id (1), name (2) and JSON arguments (3).  The planner repeats the same call."""
+    made = []
+    for _kind, metadata, _payload in steps(conversation, TOOL) or ():
+        at = timestamp(field(metadata, 1))
+        if after is not None and (at is None or at <= after):
+            continue
+        call = field(metadata, 4)
+        args = decoded(field(call, 3)) or ""
+        with contextlib.suppress(ValueError, RecursionError):
+            args = json.loads(args)
+        made.append((decoded(field(call, 2)), args))
+    return made
+
+
 def user_messages(record, cwd, conversation):
     """Each user input, dated by its step's `metadata`: field 1 a Timestamp.  A step dated
     otherwise is nobody's answer."""
@@ -325,7 +341,7 @@ def answers(record, cwd, conversation):
     147 -> 2 -> 22, each question a 1 there holding its words (1), each choice (2: its id 1, its
     label 2), the id of the one picked (4) and the words written in (5).  A question with
     neither, as Esc leaves one, answers nothing."""
-    for _kind, metadata, payload in steps(conversation, CARD) or ():
+    for _kind, metadata, payload in steps(conversation, TOOL) or ():
         at = timestamp(field(metadata, 8))
         if at is None:
             continue
