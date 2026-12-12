@@ -84,6 +84,9 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
             "conversation": self.seat.record["conversation"], "after": 1}) + "\n")
         hooks.prompt(AK_LINE, self.seat)
         hooks.prompt(SECOND, self.seat)
+        self.card_answered()
+
+    def card_answered(self):
         with conversation(self.home, self.seat).open("a") as kept:
             kept.write(line(type="assistant", message={"role": "assistant", "content": [
                 {"type": "tool_use", "id": "toolu_card", "name": "AskUserQuestion",
@@ -115,6 +118,13 @@ class AHandoverEndsOnWhatItsOwnerSaid(unittest.TestCase):
                 "content": {"type": "text", "text": THIRD}}}))
         self.moved("Up", "opus")
         self.ends_on(FIRST, SECOND, CARD, THIRD)
+
+    def test_moved_with_only_a_card_answered_it_ends_on_that_answer(self):
+        # its conversation holds no message of its owner's, one card
+        conversation(self.home, self.seat).parent.mkdir(parents=True, exist_ok=True)
+        self.card_answered()
+        self.moved("Down", "grok", "│ ❯")
+        self.assertEqual(self.ends_on(CARD), "## Its conversation on opus\n\n")
 
     def test_moved_before_anyone_wrote_to_it_hands_on_nothing(self):
         self.moved("Down", "grok", "│ ❯")

@@ -58,12 +58,10 @@ def names(name):
 
 
 def forget(name):
-    """Remove every plan the name reads (`path`), and the pictures kept beside it for its done
-    check (`done_check.look`): a seat that takes a name -- made under it, or renamed into a free
-    one -- starts without the plan and pictures a gone seat left there."""
+    """A seat taking a name inherits none of the previous seat's plan, pictures or done check."""
     for each in names(name):
-        config.plan_path(each).unlink(missing_ok=True)
-        config.seat_file("pictures", each).unlink(missing_ok=True)
+        for kind in ("plan", "pictures", "checked"):
+            config.seat_file(kind, each).unlink(missing_ok=True)
 
 
 def path(name):
@@ -132,16 +130,20 @@ def _text(plan):
     return plan.read_text(encoding="utf-8")
 
 
-def lines(name):
-    """The plan's lines; none when it has no plan, and an error when it has one nothing can
+def saved_lines(name):
+    """The plan's lines, None when it has no plan, and an error when it has one nothing can
     read -- an unread plan proves nothing done.  Read again only once it changed (`parsed`)."""
     plan = path(name)
     try:
         return parsed.read(plan, _text).splitlines()
     except FileNotFoundError:
-        return []
+        return None
     except (OSError, UnicodeDecodeError) as exc:
         raise config.Error(f"cannot read the plan {plan}: {exc}") from None
+
+
+def lines(name):
+    return saved_lines(name) or []
 
 
 def open_lines(name):

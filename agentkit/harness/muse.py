@@ -22,6 +22,7 @@ a cleared composer is no receipt, and a command.invoked record is no custom name
 """
 
 import contextlib
+from decimal import Decimal, InvalidOperation
 import fcntl
 import fnmatch
 import hashlib
@@ -40,6 +41,9 @@ from .. import config
 RECEIPT_ENV = "AGENTKIT_MUSE_RECEIPT"
 SESSION = re.compile(r"[\w-]+")     # a session's folder name, never a path
 SOURCE = "muse-hook"    # `id_source`: a session the seat's own Muse completed a turn in (`follow`)
+# The owner, 8 Dec 2026: "on the way back the main resumes its own original conversation".
+# `muse resume <id>` opens the logged session with the current launch's rulebook.
+REOPENS = True
 
 
 def identity(text, argv):
@@ -422,8 +426,13 @@ def conversation(record, cwd=None):
     """The session the seat's own Muse last completed a turn in (`follow`), else the one its
     launch reported (`owned`), or None where neither names one yet: never one the record kept
     from another harness the seat moved here from."""
-    if record.get("id_source") == SOURCE and record.get("conversation"):
-        return record["conversation"]
+    session = record.get("conversation")
+    if session and record.get("id_source") == SOURCE:
+        # Older OpenCode launches kept Muse's hook source. On return, the move has just
+        # recorded whose session that id was in the last entry of `left`.
+        left = record.get("left")
+        if not left or left[-1].get("conversation") != session or left[-1].get("harness") == "muse":
+            return session
     return owned(record)
 
 
@@ -583,12 +592,32 @@ def provider_tokens(record):
 
 
 def said(record, cwd, conversation):
-    """Each run of the session starts with the prompt it was given and commits every answer it
-    showed as an event of its own; its reasoning, tool batches and reminders are other events,
-    and a child session is a log of its own.  Its chat shows a run's first final answer, one
-    with no `phase`, to its prompt or a steer, and none after it: Muse 1.4.12 logs a later one
-    its own end-of-turn reminder asked for that no screen of it ever displays."""
     from . import turns
+    return turns(session_log(conversation), *_shown())
+
+
+def compacted(record, cwd, conversation):
+    """Muse 1.4.28 logs a compaction's summary as it installs it.  The candidate event before
+    it, which can hold the same text, is no compaction of its own: one may never install."""
+    from . import last_compaction
+
+    def summary(entry):
+        event, at = run_event(entry, "context_compaction_installed"), entry.get("recorded_at")
+        if not event:
+            return None
+        replacement = event.get("replacement")
+        return (replacement.get("text") if isinstance(replacement, dict) else None,
+                at / 1_000_000 if type(at) is int else None)
+    return last_compaction(read_by(record, cwd, conversation), *_shown(), summary)
+
+
+def _shown():
+    """What reads the user side's words and the model's from a session's lines, for one pass over
+    them in order.  Each run of the session starts with the prompt it was given and commits every
+    answer it showed as an event of its own; its reasoning, tool batches and reminders are other
+    events, and a child session is a log of its own.  Its chat shows a run's first final answer,
+    one with no `phase`, to its prompt or a steer, and none after it: Muse 1.4.12 logs a later one
+    its own end-of-turn reminder asked for that no screen of it ever displays."""
     answered = set()        # runs whose prompt or latest steer a shown final answered
 
     def run(entry):
@@ -609,16 +638,50 @@ def said(record, cwd, conversation):
         if final:
             answered.add(final)
         return event.get("text")
-    return turns(session_log(conversation), asked, shown)
+    return asked, shown
+
+
+def _dated(record, cwd, conversation):
+    """Session entries in log order, with Muse's integer microseconds in epoch seconds."""
+    from . import entries
+    for entry in entries(read_by(record, cwd, conversation)):
+        at = entry.get("recorded_at")
+        if type(at) is int:
+            yield at / 1_000_000, entry
+
+
+def calls(record, cwd, conversation, after=None):
+    """Only the committed batch holds the calls' inputs. Later events report their results."""
+    def number(text):
+        # Keep the original arguments if the handover would change a number's value.
+        value = float(text)
+        if Decimal(json.dumps(value, allow_nan=False)) != Decimal(text):
+            raise ValueError(text)
+        return value
+
+    made = []
+    for at, entry in _dated(record, cwd, conversation):
+        if after is not None and at <= after:
+            continue
+        batch = run_event(entry, "assistant_tool_calls_committed").get("tool_calls")
+        if not isinstance(batch, list):
+            continue
+        for call in batch:
+            if not isinstance(call, dict):
+                continue
+            name, args = call.get("name"), call.get("args")
+            if isinstance(name, str) and isinstance(args, str):
+                with contextlib.suppress(ValueError, InvalidOperation, RecursionError):
+                    args = json.loads(args, parse_float=number, parse_constant=number)
+                made.append((name, args))
+    return made
 
 
 def user_messages(record, cwd, conversation):
-    """What `typed` reads, dated when Muse recorded it, in microseconds as `seat_token_usage`
-    reads them; a line dated otherwise is nobody's answer."""
-    from . import entries, user_message
-    for entry in entries(read_by(record, cwd, conversation)):
-        at = entry.get("recorded_at")
-        kept = type(at) is int and user_message(at / 1_000_000, typed(entry))
+    """What `typed` reads, dated when Muse recorded it."""
+    from . import user_message
+    for at, entry in _dated(record, cwd, conversation):
+        kept = user_message(at, typed(entry))
         if kept:
             yield kept
 
@@ -719,12 +782,14 @@ def last_request(record, cwd, conversation):
 
 
 def running(record, cwd, conversation):
-    """The model and effort of that session's latest model call, at its time (`called`); or,
-    where none was kept, or the latest answer or completed /model change (Muse 1.4.14) is newer
-    and a /model change or an answer on another model, that one's model at its own time.  Neither
-    records effort: `reminder_roster`'s are its reminder subagents', and settings.json holds
-    whatever any session picked last, so the seat keeps the effort its record holds -- and a
-    newer answer on the reported model leaves the report standing, its effort with it."""
+    """The model of that session's latest completed answer or completed /model change (Muse
+    1.4.14), at its time: only the seat's own calls are logged as its answers, while its
+    PreLLMCall hook also fires under its session id for Muse's side calls, as a memory reminder
+    child's on Spark at high (1.4.28).  Neither records effort: `reminder_roster`'s are its
+    reminder subagents', and settings.json holds whatever any session picked last, so the seat
+    keeps the effort its record holds -- unless the latest call's report (`called`) names that
+    same model and no /model change is newer, when the report gives its effort and time.  That
+    report stands alone only while the log holds neither."""
     from . import last_entry
     reconfigured = "runtime.model_reconfigure.completed"
 
@@ -742,8 +807,8 @@ def running(record, cwd, conversation):
     effort = ((record.get("efforts") or {}).get(record.get("orchestrator")) or {}).get("effort")
     latest = entry and (model(entry), effort, entry["recorded_at"] / 1_000_000)
     report = called(conversation)
-    if report and not (latest and latest[2] > report[2]
-                       and (entry.get("payload_type") == reconfigured or latest[0] != report[0])):
+    if report and not (latest and (latest[0] != report[0] or latest[2] > report[2]
+                                   and entry.get("payload_type") == reconfigured)):
         return report
     return latest
 
@@ -759,6 +824,12 @@ def session_log(conversation):
         return None
     logs = session_logs(conversation)
     return logs[0] if logs else None
+
+
+def opened(cwd, conversation, account=None):
+    """Muse shares one session store across directories and logins."""
+    path = session_log(conversation)
+    return path is not None and path.is_file()
 
 
 BACKGROUND = {"tool.bash": "shell", "workflow.agent.native": "subagent",

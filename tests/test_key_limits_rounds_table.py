@@ -1,13 +1,13 @@
 """Under `review_rounds` on `config · limits`, what your tasks took by the review rounds they went
 through (`ak models --json`'s `runs.rounds`, tests/test_key_models_json_counts_tasks_by_rounds.py):
 a row per number of rounds, fewest first, its cells written as the table under
-`rescope_findings` writes its own (tests/test_key_limits_first_issues_table.py), its `usage`
+`rescope_findings` writes its own (tests/test_key_limits_first_issues_table.py), `merged` with
+its likely range and, where it fits, its bar (tests/test_key_limits_went_live_range.py), its `usage`
 money beside its share of one login's week on its plan (the share alone where a plan has no
-price, `-` with no points) -- ending `over`
-above the rounds held, off marking none, following ← and →: its tasks went on through a
-relaunch or an extra round, as a task a real run merged in its fourth round
-(tests/test_key_one_finding_left_gets_extra_rounds.py) does; fixed columns where the table fits,
-folded rows with named numbers where it does not.
+price, `-` with no points). Rows above the limit read `over` as ← and → change it, unless off.
+Their tasks went through a relaunch or an extra round, as a task a real run merged in its fourth
+round (tests/test_key_one_finding_left_gets_extra_rounds.py) does. Fixed columns where the
+table fits, folded rows with named numbers where it does not.
 
 The owner's ask of 24 Nov 2026: "a real way to visualize this data, work with it and from it be
 abel to make the best decision".  Black-box: history.db rows in the Home, `AK_BIN` in a
@@ -15,6 +15,7 @@ person's terminal (tests/fixtures/akterm.py), judged by the screen without colou
 against `/bin/false`.
 """
 
+import json
 import sys
 from pathlib import Path
 import unittest
@@ -25,28 +26,28 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.fakegh import GitHub
 from fixtures.gitrig import Rig
+from test_key_limits_evidence_is_its_table import LIMITS
 from test_key_limits_first_issues_table import paid_home
-from test_key_limits_size_table import drawn, opened, wider
+from test_key_limits_size_table import drawn, marked, opened, unbarred, wider
 from test_key_models_json_counts_tasks_by_team import FAILED, run
 from test_key_one_finding_left_gets_extra_rounds import DISPUTE, FIX, ONE, WORK
 
-HEADING = ("What your tasks took, by the review rounds they went through · last 30 days",)
+TITLE = LIMITS["review_rounds"][3]
+HEADING = (f"{TITLE} · last 30 days",)
 # (rounds, tasks, tasks live): each task spends RUN's 1 h build, 0.5 h review, 0.25 h checks and
 # 1 h waiting, a review in each of its rounds
 ROWS = [(1, 20, 16), (2, 20, 10), (3, 20, 0), (4, 20, 5), (5, 5, 0)]
 # 1's 12 points of ChatGPT Pro ($200) over 16 tasks live: $0.35 and 12 / 16 = 0.75 -> 0.8%
-TABLE = ["rounds  tasks  went live    time         usage",
-         "1          20        80%   3.4 h  $0.35 · 0.8%",
-         "2          20        50%   5.5 h             -",
-         "3          20         0%                     -",
-         "4          20        25%  11.0 h             -",
+TABLE = ["rounds  tasks     merged               building  reviewing  own tests  waiting         usage",
+         "1          20  80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
+         "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
+         "3          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
+         "4          20  25% 11–47  ─━•━━━─────     4.0 h      2.0 h      1.0 h    4.0 h             -",
          "5           5"]
 
 
 def over(table, *rows):
-    """`table` with its rows at `rows` ending `over`."""
-    return [f"{line:<{len(table[0]) + 2}}over" if at in rows else line
-            for at, line in enumerate(table)]
+    return marked(table, "over", *rows)
 
 
 def open_at(case, limit, rows=ROWS, size=(100, 40)):
@@ -54,8 +55,10 @@ def open_at(case, limit, rows=ROWS, size=(100, 40)):
     Pro, and `review_rounds = limit`, opened on that row."""
     names = [(rounds, f"fix-api-{rounds}-{n}", n < live)
              for rounds, tasks, live in rows for n in range(tasks)]
-    home = paid_home(case, {"review_rounds": limit},
-                     [run(name, 1 + at / 10, rounds_used=rounds, **({} if live else FAILED))
+    settings = {"review_rounds": limit}
+    home = paid_home(case, settings,
+                     [run(name, 1 + at / 10, rounds_used=rounds, policy=json.dumps(settings),
+                          **({} if live else FAILED))
                       for at, (rounds, name, live) in enumerate(names)],
                      [(name, at, "medium") for rounds, name, _ in names
                       for at in range(1, rounds + 1)], "fix-api-1-0")
@@ -64,11 +67,11 @@ def open_at(case, limit, rows=ROWS, size=(100, 40)):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class RoundsTable(unittest.TestCase):
-    def test_at_100_cells_each_number_of_rounds_shows_its_numbers_for_every_task_live(self):
-        open_at(self, 3).wait(drawn(over(TABLE, 4, 5), HEADING))
+    def test_at_100_cells_each_number_of_rounds_shows_its_numbers_without_bars(self):
+        open_at(self, 3).wait(drawn(over(unbarred(TABLE), 4, 5), HEADING))
 
-    def test_left_moves_the_mark_onto_the_row_it_now_passes_and_off_marks_none(self):
-        term = open_at(self, 3)
+    def test_left_moves_over_onto_the_row_it_now_passes_and_off_keeps_in_all(self):
+        term = open_at(self, 3, size=(110, 40))
         term.wait(drawn(over(TABLE, 4, 5), HEADING))
         for arrows, table in ((["Left"], over(TABLE, 3, 4, 5)),
                               (["Right"], over(TABLE, 4, 5)),
@@ -77,26 +80,31 @@ class RoundsTable(unittest.TestCase):
             term.wait(drawn(table, HEADING))
 
     def test_with_no_task_the_heading_says_none_yet(self):
-        shown = open_at(self, 3, rows=[]).wait(lambda screen: (
-            "  What your tasks took, by the review rounds they went through · none yet"
-            in map(str.rstrip, screen.split("\n"))))
+        shown = open_at(self, 3, rows=[]).wait(
+            lambda screen: f"  {TITLE} · none yet" in map(str.rstrip, screen.split("\n")))
         self.assertNotIn("rounds  tasks", shown)
 
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, 3, size=(40, 50))
         shown = term.wait(drawn(["1  20 tasks",
-                                 "  went live 80%  time 3.4 h",
-                                 "  usage $0.35 · 0.8%",
+                                 "  merged 80% 58–92  building 1.2 h",
+                                 "  reviewing 0.6 h  own tests 0.3 h",
+                                 "  waiting 1.2 h  usage $0.35 · 0.8%",
                                  "2  20 tasks",
-                                 "  went live 50%  time 5.5 h  usage -",
-                                 "3  20 tasks",
-                                 "  went live 0%  usage -",
+                                 "  merged 50% 30–70  building 2.0 h",
+                                 "  reviewing 1.0 h  own tests 0.5 h",
+                                 "  waiting 2.0 h  usage -",
+                                 "3  20 tasks  in all",
+                                 "  merged 0% 0–16  building 20.0 h",
+                                 "  reviewing 10.0 h  own tests 5.0 h",
+                                 "  waiting 20.0 h  usage -",
                                  "4  20 tasks  over",
-                                 "  went live 25%  time 11.0 h  usage -",
+                                 "  merged 25% 11–47  building 4.0 h",
+                                 "  reviewing 2.0 h  own tests 1.0 h",
+                                 "  waiting 4.0 h  usage -",
                                  "5  5 tasks  over"],
-                                ["What your tasks took, by the review",
-                                 "rounds they went through · last 30",
-                                 "days"]))
+                                ["Time and usage per merged task, by",
+                                 "review rounds · last 30 days"]))
         self.assertNotIn("rounds  tasks", shown)
         self.assertFalse(wider(term, 40))
 
@@ -125,7 +133,8 @@ class ARunThatMergedInItsFourthRound(unittest.TestCase):
     def test_its_task_shows_over_the_rounds_held(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
         opened(self, self.home, "Review rounds").wait(
-            lambda screen: "rounds tasks went live time usage 4 1 over" in " ".join(screen.split()))
+            lambda screen: "rounds tasks merged building reviewing own tests waiting usage 4 1 over"
+            in " ".join(screen.split()))
 
 
 if __name__ == "__main__":

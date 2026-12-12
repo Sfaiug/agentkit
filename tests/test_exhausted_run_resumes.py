@@ -138,31 +138,20 @@ class ExhaustedResume(unittest.TestCase):
             self.assertEqual(record.read_state(run_dir)["executor"], "astra")
 
     def test_v5r_the_log_names_only_what_the_resuming_pick_left_out(self):
-        # a pick tried first, on beta-two its cap keeps from reviewing, leaves beta-one out; the
-        # pick that resumes the run takes beta-one, so its log never says beta-one was skipped
-        self.cfg["models"] = {name: {"harness": harness, "provider": provider, "model": name,
-                                     "effort": "high"}
-                              for harness, provider, names in [
-                                  ("claude", "anthropic", ["acme-one", "acme-two"]),
-                                  ("codex", "openai", ["beta-one", "beta-two"]),
-                                  ("grokbuild", "xai", ["delta-one"])] for name in names}
-        self.cfg["models"]["beta-two"]["meter"] = "beta-cap"
-        self.cfg["defaults"] = {"orchestrator": "delta-one", "workers": ["delta-one"],
-                                "reviewers": ["beta-two"], "continue_with": {
-                                    "workers": ["acme-one", "beta-one"], "reviewers": ["acme-two"]}}
-        run_dir = self.receipt("20260916-1211-skips", executor="delta-one")
-        record.save_state(run_dir, {**record.read_state(run_dir), "workers": ["delta-one"],
-                                    "reviewers": ["acme-two"], "reviewer": "acme-two",
-                                    "continued": {"reviewers": ["beta-two"]}})
-        week = [meter("weekly", 10, self.now + WEEK)]
-        providers = {"anthropic": {"meters": week}, "xai": {"meters": [
-            meter("weekly", 100, self.now + WEEK)]}, "openai": {"meters": [
-                *week, meter("beta-cap", 100, self.now + WEEK)]}}
-        with patch.object(run, "spawn_bg", return_value=0):
-            watch.resume_exhausted(self.cfg, providers, log=self.log, now=self.now)
-        state = record.read_state(run_dir)
-        self.assertEqual((state["executor"], state["reviewer"]), ("beta-one", "acme-two"))
-        self.assertNotIn("skipped beta-one:", (run_dir / "log.txt").read_text())
+        # Fable's login is still down. The run stays on its fallback workers, where only
+        # opus shares that login, so only opus's skip belongs in the run log.
+        run_dir = self.receipt("20260916-1211-skips")
+        record.save_state(run_dir, {**record.read_state(run_dir), "workers": ["opus", "astra"],
+                                    "reviewers": ["spark"], "continued": {"workers": ["fable"]}})
+        with patch.object(usage, "harness_unready", side_effect=lambda harness, **_kw:
+                          "not logged in" if harness == "claude" else None), \
+                patch.object(run, "spawn_bg") as spawn:
+            watch.resume_exhausted(self.cfg, usage.Readings(self.providers(meta_used=10)),
+                                   log=self.log, now=self.now)
+        spawn.assert_called_once()
+        log = (run_dir / "log.txt").read_text()
+        self.assertIn("skipped opus: not logged in", log)
+        self.assertNotIn("skipped fable:", log)
 
     def test_v5r_tick_leaves_exhausted_run_while_every_provider_dry(self):
         run_dir = self.receipt("20260916-1202-dry")

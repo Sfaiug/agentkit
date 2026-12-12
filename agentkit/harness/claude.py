@@ -1,9 +1,10 @@
-"""Claude Code: its launched conversation, followed across clears by its own hooks.
+"""Claude Code: its launched conversation, followed by its hooks and live client records.
 
 An alternate login also needs the seat's trust in its own config directory; it reads the usual
 login's settings through a link (adapters/claude.sh's `share`).
 """
 
+from contextlib import suppress
 from pathlib import Path
 import codecs
 import json
@@ -49,11 +50,13 @@ def project(cwd):
     return f"{name[:PROJECT_CUT]}-{digits}"
 
 
-def transcript_path(record, conversation):
+def config_dir(record):
     account = record.get("account")
-    directory = Path.home() / (f".claude-{account}" if account and account != "default"
-                               else ".claude")
-    return directory / "projects" / project(record["cwd"]) / f"{conversation}.jsonl"
+    return Path.home() / (f".claude-{account}" if account and account != "default" else ".claude")
+
+
+def transcript_path(record, conversation):
+    return config_dir(record) / "projects" / project(record["cwd"]) / f"{conversation}.jsonl"
 
 
 def kept(conversation):
@@ -109,7 +112,7 @@ def transcript(record, cwd, conversation):
     if not conversation or not record.get("cwd"):
         return None
     path = transcript_path(record, conversation)
-    return str(path) if path.exists() else None
+    return str(path) if path.is_file() else None
 
 
 def seat_token_sources(record, conversation=None):
@@ -295,21 +298,17 @@ def said(record, cwd, conversation):
 
 
 def compacted(record, cwd, conversation):
-    """(text, when, since) of the summary that conversation's last compaction left, the line
-    Claude Code writes in place of the turns it compacted, and the turns `said` reads after it,
-    read in the same pass; None where it has none, or that line no text."""
-    from . import entries, moment, turn
-    last, since = {}, []
-    for entry in entries(read_by(record, cwd, conversation)):
-        if entry.get("isCompactSummary"):
-            last, since = entry, []
-        elif last and (one := turn(entry, prompt, answer)):
-            since.append(one)
-    message = last.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    text = _text(content) if isinstance(content, list) else content
-    at = moment(last.get("timestamp"))
-    return (text, at, since) if isinstance(text, str) and text.strip() and at is not None else None
+    """A compaction's summary is the line Claude Code writes in place of the turns it compacted."""
+    from . import last_compaction, moment
+
+    def summary(entry):
+        if not entry.get("isCompactSummary"):
+            return None
+        message = entry.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        text = _text(content) if isinstance(content, list) else content
+        return text, moment(entry.get("timestamp"))
+    return last_compaction(read_by(record, cwd, conversation), prompt, answer, summary)
 
 
 def calls(record, cwd, conversation, after=None):
@@ -567,17 +566,61 @@ def reconcile(record):
 def follow(launched, payload, pid):
     """Only the seat's interactive process can report its replacement conversation: a new one
     after /clear, or an earlier one of its directory after /resume, which Claude Code (2.1.319)
-    goes on appending to in place.
+    goes on appending to in place. Claude Code reports a fork when it copies a resumed
+    conversation to another account. A prompt in the copy can recover a missed SessionStart.
 
     Run while the hook's parent is still alive: an inherited seat name and pane alone
     cannot distinguish a nested Claude from the one the owner is talking to (`claim`).
     """
     from . import claim
-    if (isinstance(payload, dict) and not payload.get("agent_id")
-            and not payload.get("agent_type") and payload.get("hook_event_name") == "SessionStart"
-            and payload.get("source") in ("clear", "resume")):
+    if not isinstance(payload, dict) or payload.get("agent_id") or payload.get("agent_type"):
+        return
+    event = payload.get("hook_event_name")
+    if event == "UserPromptSubmit" or (event == "SessionStart"
+                                       and payload.get("source") in ("clear", "resume", "fork")):
+        filed = (transcript_path if event == "SessionStart" else
+                 lambda record, sid: transcript(record, record["cwd"], sid))
         claim(launched, "claude", payload.get("session_id"), payload.get("transcript_path"),
-              transcript_path, pid, is_process, id_source=SOURCE)
+              filed, pid, is_process, id_source=SOURCE)
+
+
+recover_prompt = follow
+
+
+def _clients(directory):
+    from .. import config, host, owner
+    limit = 64 * 1024
+    with suppress(OSError, ValueError), os.scandir(directory) as entries:
+        for entry in entries:
+            with suppress(OSError, ValueError, RecursionError):
+                if (not re.fullmatch(r"[0-9]+\.json", entry.name) or not entry.is_file(follow_symlinks=False)
+                        or entry.stat().st_size > limit):
+                    continue
+                # parse_constant sees only NaN and signed or unsigned Infinity. int rejects all three.
+                data = json.loads(config.read_regular(entry, limit).decode("utf-8"), parse_constant=int)
+                if not isinstance(data, dict) or data.get("kind") != "interactive":
+                    continue
+                pid = data.get("pid")
+                if (type(pid) is int and pid == int(entry.name[:-5]) and (proc := host.proc_stat(pid))
+                        and data.get("procStart") == str(proc.start)):
+                    env = owner.environ(pid)
+                    keys = ("TMUX", "TMUX_PANE", "AK_RUN_ROLE")
+                    yield pid, data.get("sessionId"), {key: env.get(key) for key in keys}
+
+
+def follow_live(name, clients):
+    """Share one reading per directory. The next tick repairs any concurrent change."""
+    from .. import config, orch
+    if not (record := config.session_record(name)) or not record.get("cwd"):
+        return
+    with suppress(OSError, ValueError, RuntimeError):
+        directory = (config_dir(record) / "sessions").resolve(strict=True)
+        if directory not in clients:
+            clients[directory] = list(_clients(directory))
+        for pid, sid, env in clients[directory]:
+            with orch.for_seat(name, **env), suppress(OSError, ValueError, RuntimeError):
+                recover_prompt(name, {"hook_event_name": "UserPromptSubmit", "session_id": sid,
+                                      "transcript_path": str(transcript_path(record, sid))}, pid)
 
 
 def is_process(words):
@@ -717,6 +760,13 @@ def tmp_rule(table):
 def title_command(name):
     """Remote Control takes /rename live, including while a turn is running."""
     return f"/rename {name}"
+
+
+def title_restores(record, title):
+    """Claude Code 2.1.341 titles a conversation it copies itself: the first prompt cut short,
+    then " (Branch)", numbered " (Branch 2)" and up from the second copy on.  The base is never
+    the seat's name, so the ending alone tells it."""
+    return bool(re.search(r" \(Branch(?: (?:[2-9]|[1-9]\d+))?\)\Z", title or ""))
 
 
 def session_title(record):

@@ -37,26 +37,21 @@ AFTER = ((SPENT, "out of usage"), ({}, "○ idle"))     # what a try leaves, by 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class AWordHeldHalfASecond(unittest.TestCase):
     def setUp(self):
-        self.home = Home()
-        self.addCleanup(self.home.close)
-        akconfig.write(self.home, ["opus"])
-        Seat(self.home, "acme")
+        home = Home()
+        self.addCleanup(home.close)
+        akconfig.write(home, ["opus"])
+        self.seat = Seat(home, "acme")
         for name in GONE:
-            Seat(self.home, name, alive=False, planned=True)
-        self.menu = Terminal(self.home, size=(100, 24))
+            Seat(home, name, alive=False, planned=True)
+        self.menu = Terminal(home, size=(100, 24))
         self.menu.wait(row("acme", "○ idle"), bound=120)
-
-    def say(self, state):
-        """The seat's record replaced by one holding `state`, as ak writes one."""
-        record = self.home.path / ".agentkit/state/seat-acme.json"
-        self.home.write(record.with_suffix(".tmp"), state).replace(record)
 
     def held(self, state, word):
         """Whether the screen drew `working`, written now and replaced HOLD later by `state`,
         which reads `word`."""
         drawn = []
-        self.say(WORKING)
-        threading.Timer(HOLD, self.say, [state]).start()
+        self.seat.replace_state(WORKING)
+        threading.Timer(HOLD, self.seat.replace_state, [state]).start()
         self.menu.wait(lambda screen: drawn.append(row("acme", "● working")(screen))
                        or row("acme", word)(screen))
         return any(drawn)

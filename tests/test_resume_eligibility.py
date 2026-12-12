@@ -1,8 +1,7 @@
 """Resume admits the ordinary pick's capacity and preserves an executor's login failure, but
-asks nothing of a saved executor that cannot run while a pair can, the reviewer's lab building
-while another lab's marked reviewer's executor is spent, and keeps an executor whose refusal names
-a moment still to come out of the tick's pick, admission and the resumed round's alike, before any
-rule reads the list."""
+asks nothing of a saved executor that cannot run while a pair can.
+An executor whose refusal names a moment still to come stays out of the tick's pick,
+admission and the resumed round's alike."""
 
 from contextlib import nullcontext
 from pathlib import Path
@@ -83,13 +82,12 @@ class ResumeEligibility(unittest.TestCase):
         self.assertFalse(state.get("quota_dry"))
         self.assertFalse(transitions.going(state))
 
-    # alpha alone reviews, so beta, of another lab, builds while it has room, else alpha
     marks = {"step": "executor", "reviewer": "alpha", "reviewers": ["alpha"]}
 
     def test_a_login_failure_is_no_refusal_while_another_executor_can_run(self):
         self.cfg["models"]["gamma"]["harness"] = "codex"
         self.why["codex"] = "codex is not logged in"
-        state = {**self.marks, "executor": "gamma", "workers": ["alpha", "beta", "gamma"]}
+        state = {**self.marks, "executor": "gamma", "workers": ["beta", "alpha", "gamma"]}
         spent = usage.readiness(self.cfg, usage.Readings(self.providers(b=100)))
         self.assertEqual(run.resume_models(self.cfg, spent, state), ("alpha", "alpha"))
         refilled = usage.readiness(self.cfg, usage.Readings(self.providers()))
@@ -130,7 +128,7 @@ class ResumeEligibility(unittest.TestCase):
 
     def test_a_refused_subscription_keeps_no_payg_builder_out_of_the_resumed_round(self):
         self.cfg["providers"]["b"]["mode"] = self.cfg["providers"]["c"]["mode"] = "payg"
-        marks = {"workers": ["alpha", "beta", "delta"], "reviewers": ["beta"], "reviewer": "beta"}
+        marks = {"workers": ["alpha", "delta", "beta"], "reviewers": ["beta"], "reviewer": "beta"}
         self.assertEqual(self.resumed_past_a_refusal(marks, ticked=self.providers(c=100)),
                          [("delta", "beta")])
 

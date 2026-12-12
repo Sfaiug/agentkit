@@ -1071,26 +1071,6 @@ def job_ladder(cfg, job_dir, job, task, run_dir, run_state, rc, log, lock):
             and (transitions.failed_at_budget(run_state) or job_round_shortfall(run_state)) \
             and not handback.review_failed(run_state):
         workers = staffing.run_workers(cfg, run_state)
-        if not record.review_off(run_state):
-            # only an executor another lab's marked reviewer can review, as a handover's is;
-            # asked of marks and config alone, so one spent or logged out now is rotated to,
-            # as before
-            reviewers = staffing.run_reviewers(cfg, run_state)
-            workers, review_list = config.pair_marks(cfg, workers, reviewers)
-            try:
-                # a reviewer mark the config holds no whole model for reviews nobody (`known`)
-                _, skip = staffing.takers(cfg, None, workers, reviewers=reviewers,
-                                          reviewed_by=staffing.known(cfg, review_list))
-            except config.Error:
-                # an adapter manifest ak cannot read refuses every reviewer pick, the rerun's
-                # launch too: the rotation goes on as before it
-                skip = {}
-            workers = [name for name in workers if name not in skip]
-        # These are the failed run's marks; the fresh run binds its own (`run.capture_launch`).
-        # With the reviewer marks changed in between, the name given here can be one the
-        # fresh marks leave out, and that one rerun is built and reviewed by one lab.  The
-        # owner left it so, 26 Nov 2026: four designs closing it failed review, each reaching
-        # into how a run recovers, for one rerun in a rare window.
         nxt = job_next_executor(cfg, task.get("executor") or run_state.get("executor"), workers)
         if nxt:
             # The rerun keeps the job's reviewer unless it is the rerun executor's own

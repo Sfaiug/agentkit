@@ -11,6 +11,7 @@ harnesses the fakes of tests/fixtures/fakeadapter.py, judged by the screen and c
 terminal has no colour (NO_COLOR).  This test fails against `/bin/false`.
 """
 
+import re
 import sys
 from pathlib import Path
 import unittest
@@ -19,12 +20,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
+from test_key_limits_evidence_is_its_table import LIMITS
 
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
           "astra": {"harness": "codex", "effort": "high"}}
 EXTRA, NAME = "Extra rounds with one or two findings left", "Findings that end a run for rescoping"
 WIDE = len(EXTRA)          # the widest name on the page
-MEANING = "The blocking findings a task's review leaves that end its run for rescoping."
+MEANING, HEADING = LIMITS["rescope_findings"][2:4]
 
 
 def lines(screen):
@@ -72,8 +74,9 @@ class RescopeFindings(unittest.TestCase):
         names = [line[2:].split("  ")[0] for line in shown if line[2:].startswith((EXTRA, NAME))]
         self.assertEqual(names, [EXTRA, NAME])
         # under it, its table of no task yet (tests/test_key_limits_first_issues_table.py)
-        self.assertIn(f"› {NAME} ◂ 6 ▸ {MEANING} What your tasks took, by the issues their first "
-                      "review found · none yet ↑↓ limit", flat("\n".join(shown)))
+        body = f"› {NAME} ◂ 6 ▸ {MEANING} {HEADING} · none yet"
+        self.assertRegex(flat("\n".join(shown)), re.escape(body) +
+                         r" tasks: built by ([^,]+), reviewed by \1, whoever planned ↑↓ limit")
         self.assertNotIn("rescope_findings", akconfig.read(self.home))
 
     def test_right_saves_7(self):

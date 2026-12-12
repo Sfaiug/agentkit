@@ -257,7 +257,7 @@ class Writes(Sandbox):
                 redirect_stdout(io.StringIO()) as out:
             self.assertEqual(run.main([str(source), "--bg"]), 0)
         self.assertNotIn("launched:", out.getvalue())
-        # the child adopts the parent's pick through the resuming validation, silently
+        # the child adopts the parent's pair silently
         run_dir = config.RUNS / saved["run_id"]
         opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
                 "--no-worktree": False, "--no-merge": False, "--bg": False}
@@ -269,7 +269,7 @@ class Writes(Sandbox):
             run.loop(self.cfg, run_dir, run_dir / "task.md", opts, lambda line: None)
         self.assertEqual(picked.call_args[0][2:4],
                          (saved["launch_executor"], saved["launch_reviewer"]))
-        self.assertTrue(picked.call_args[1].get("resuming"))
+        self.assertTrue(picked.call_args[1].get("preset"))
         self.assertNotIn("launched:", out.getvalue())
         self.assertNotIn("launch_executor", record.read_state(run_dir))
 

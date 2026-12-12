@@ -15,25 +15,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import Home
 from fixtures.akscreen import ENV
+from test_key_models_own_tables import HEADS, NOTE_100
 
 # On 100 cells the three tables fit as columns
 OWN = ["Your team now has no task yet", "",
-       "ORCHESTRATOR      tasks  went live  in the end  answers in  left out  work  wait  usage",
+       f"ORCHESTRATOR      {HEADS['ORCHESTRATOR']}",
        "● Acme Mid 5 low      0", "",
-       "BUILDER           tasks  went live  passed 1st review  reviews  work  wait  usage",
+       f"BUILDER           {HEADS['BUILDER']}",
        "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "",
-       "REVIEWER          tasks  went live  issues  false alarms  work  wait  usage",
-       "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "",
-       "tasks: builders with the reviewers you use now, reviewers with the builders, "
-       "orchestrators with",
-       "both, at no other effort · went live: then its true rate, 95% sure",
-       "in the end: what its tasks were for that went live, by any task written for it",
-       "answers in: half its turns take no longer",
-       "left out: what you asked for that a finished job lacked, per check · "
-       "reviews and issues: per task",
-       "work: building and reviewing, wait: the task's own checks and waiting",
-       "work, wait and usage: per task that went live, "
-       "usage also as a share of one login's week on its plan"]
+       f"REVIEWER          {HEADS['REVIEWER']}",
+       "■ Acme Mid 5 low      0", "■ Bolt 3 low          0", "", *NOTE_100]
 
 
 class ModelsCommand(unittest.TestCase):

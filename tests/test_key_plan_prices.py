@@ -1,10 +1,6 @@
-"""Each login's `a month` on `ak usage` is what one login of its plan costs, as the Money page
-prices it (tests/test_key_usage_a_month_is_what_you_pay.py): the `price` on its provider's table
-where the config sets one number, else the list price of the plan state/logins.json says the
-login is on now, else none, `-`; a `price` table by login leaves it that list price, as the Money
-page prices by plan.  `ak usage --json` gives each login its `price`: that one number, or the one
-a `price` table by login gives it, else that list price, else none.  Claude's Pro is $20 a month,
-Max 20x $200 and Max 5x $100, ChatGPT's Pro $200, Google AI Pro $19.99 and Grok's X Premium $8.
+"""Each login's `price` on `ak usage --json` and `a month` on `ak usage` agree with the Money
+page for its current plan (tests/test_key_config_money.py).  Claude's Pro is $20 a month, Max 20x
+$200 and Max 5x $100, ChatGPT's Pro $200, Google AI Pro $19.99 and Grok's X Premium $8.
 
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, each of
 the `claude`, `codex`, `antigravity` and `grokbuild` harnesses being tests/fixtures/meters.py's
@@ -43,16 +39,14 @@ class PlanPrices(unittest.TestCase):
             meter.week(provider, account, used=50)
         self.plans = {login: plan for login, (_, plan) in PLANS.items()}
 
-    def usage(self, **providers):
-        """Each login's (`price` on `ak usage --json`, `a month` on `ak usage`), its provider's
-        table given its keys in `providers`, each login on its plan in `self.plans`."""
+    def usage(self, money=None):
+        """Each login's (`price` on `ak usage --json`, `a month` on `ak usage`) for its plan
+        in `self.plans`, with `[money]` set to `money` where given."""
         akconfig.write(self.home, {"anvil": "claude", "bolt": "codex", "crux": "antigravity",
                                   "dart": "grokbuild"},
+                       settings={"money": money} if money else None,
                        providers={"anthropic": {"mode": "subscription",
-                                                "accounts": ["default", "second"],
-                                                **providers.get("anthropic", {})},
-                                  **{name: {"mode": "subscription", **providers.get(name, {})}
-                                     for name in ("openai", "google", "xai")}})
+                                                "accounts": ["default", "second"]}})
         logins = {}
         for (provider, account), plan in self.plans.items():
             logins.setdefault(provider, {})[account] = {
@@ -76,16 +70,18 @@ class PlanPrices(unittest.TestCase):
                                         ("google", "default"): (19.99, "$19.99"),
                                         ("xai", "default"): (8, "$8")})
 
-    def test_a_price_on_the_providers_table_wins_over_its_plan(self):
-        got = self.usage(anthropic={"price": 150})
+    def test_a_kept_price_does_not_apply_to_a_login_with_no_plan(self):
+        self.plans[("anthropic", "second")] = None
+        got = self.usage(money={"paid": {"USD": {"anthropic": {"max 20x": 150}}}})
         self.assertEqual(got[("anthropic", "default")], (150, "$150"))
-        self.assertEqual(got[("anthropic", "second")], (150, "$150"))
+        self.assertEqual(got[("anthropic", "second")], (None, "-"))
         self.assertEqual(got[("openai", "default")], (200, "$200"))
 
-    def test_a_price_by_login_prices_the_logins_it_names_and_leaves_the_others_their_plans(self):
-        got = self.usage(anthropic={"price": {"second": 100}})
-        self.assertEqual(got[("anthropic", "second")], (100, "$20"))
-        self.assertEqual(got[("anthropic", "default")], (200, "$200"))
+    def test_in_euros_vat_applies_only_to_the_plan_at_list_price(self):
+        got = self.usage(money={"currency": "EUR", "vat": 19,
+                                "paid": {"EUR": {"anthropic": {"max 20x": 175.5}}}})
+        self.assertEqual(got[("anthropic", "default")], (175.5, "€175.50"))
+        self.assertEqual(got[("anthropic", "second")], (21.42, "€21.42"))
 
     def test_a_grok_login_on_x_premium_costs_its_list_price(self):
         self.assertEqual(self.usage()[("xai", "default")], (8, "$8"))

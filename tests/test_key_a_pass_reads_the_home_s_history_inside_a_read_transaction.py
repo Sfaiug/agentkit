@@ -1,8 +1,8 @@
 """`ak standby ALIAS` sends history.db and its WAL while a read transaction holds the home's
 history.db: a checkpoint asked meanwhile, which would begin its WAL anew, answers busy, one asked
 after the pass does not, and the copy opens holding every row the home committed before the pass,
-rows only in the home's WAL among them.  A pass from a home with no history.db, or one that is no
-database, ends as before, and one whose history.db is the empty file a first write leaves holds no
+rows only in the home's WAL among them.  A missing history.db leaves the stand-in without one.
+An unreadable database fails the pass.  The empty file a first write leaves on the home holds no
 lock that write waits on to turn it WAL.  Black-box, through tests/fixtures/twohomes.py.
 """
 
@@ -69,15 +69,15 @@ class APassReadsTheHomesHistoryInsideAReadTransaction(unittest.TestCase):
         self.addCleanup(copy.close)
         self.assertEqual(copy.execute("SELECT name FROM said").fetchall(), ROWS)
 
-    def test_a_home_with_no_history_or_one_that_is_no_database_passes_as_before(self):
+    def test_a_missing_history_passes_and_an_invalid_database_fails(self):
         home, here = self.home, self.here
-        for data in (None, "no database\n"):
+        for data, code in ((None, 0), ("no database\n", 1)):
             with self.subTest(history=data):
                 if data is not None:
                     home.write(DB, data)
                 done = here.ak("standby", home.name)
-                self.assertEqual(done.code, 0, done.out + done.err)
-                self.assertEqual(here.tree().get(DB), home.tree().get(DB))
+                self.assertEqual(done.code, code, done.out + done.err)
+                self.assertFalse((here.path / DB).exists())
 
     def test_an_empty_history_is_never_held_from_the_homes_first_write(self):
         home, here = self.home, self.here

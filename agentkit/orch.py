@@ -248,8 +248,8 @@ def scratch(dry_run):
 
 
 @contextmanager
-def for_seat(name):
-    """Which seat the adapters called inside are building a command line for.
+def for_seat(name, **told):
+    """Name the seat for adapters and supply its client's hook environment when given.
 
     In $AGENTKIT_SESSION, the name every part of agentkit says a seat by, because the rulebook
     an adapter writes at launch is that seat's -- and a launch is often made from another seat,
@@ -261,7 +261,7 @@ def for_seat(name):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-    told = {config.SESSION_ENV: name or ""}
+    told[config.SESSION_ENV] = name or ""
     before = {key: os.environ.get(key) for key in told}
     put(told)
     try:
@@ -2740,6 +2740,8 @@ def resume(cfg, name, log=print, dry_run=False, wait=False, detached=False, hand
         if recorded:
             cmd, line, resumed = resume_command(held, orchestrator, recorded, ran_in,
                                                 seat=name, account=account, line=line)
+            if resumed:
+                cmd = login_move(cmd, harness, record, account, line)
             conversation = recorded
         else:
             cmd, conversation = fresh_command(held, orchestrator, seat=name, account=account, cwd=cwd)
@@ -2789,7 +2791,8 @@ def reopen(cfg, name, **kw):
 # Claude owns its launcher-issued id, following replacements from its own process's hooks.
 # Codex owns only its launch hook's recorded thread.
 # OpenCode owns the session its seat followed a prompt into, kept in that launch's receipt.
-# Muse still starts fresh. Cwd and timestamps never establish ownership.
+# Muse holds the session in its launch receipt until its own hook claims one.
+# Cwd and timestamps never establish ownership.
 
 
 def opened(harness, cwd, conversation, account=None):
@@ -2876,6 +2879,14 @@ def resume_command(cfg, model, conversation, cwd, seat=None, account=None, line=
                        cwd=launch_cwd), line, True
 
 
+def login_move(cmd, harness, before, account, line):
+    # This launch knows it changed logins, so its permission to copy needs no mark in the record.
+    if ((before.get("account") or config.DEFAULT_ACCOUNT) != (account or config.DEFAULT_ACCOUNT)
+            and config.manifest(harness).get("login_move")):
+        return ["env", f"{config.LOGIN_MOVE_ENV}={line or ''}", *cmd]
+    return cmd
+
+
 def name_receipts(name):
     """Write into each of that seat's typing receipts the conversation its launch's evidence
     names now (`Harness.went_into`), before a launch replaces that evidence."""
@@ -2902,10 +2913,14 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
     (`watch._send_line`): the owner's messages leave it out.  A launch that then fails leaves
     the receipt, which can only ever match that line of ak's.
     `still`, `_start_harness`'s, keeps a seat gone as it is, touching nothing: no harness is
-    left in it to replace.
+    left in it to replace.  So it keeps one on the owner's own server (`on_own_server`), which
+    its freeze would set an option on, and whose pane ids its last look, reading ak's, can
+    share: one found by a name the seat that was to move no longer holds.
     """
     if still and not session:
         raise Kept(f"{name} closed as its harness was to be replaced; kept closed")
+    if still and not on_own_server(session):
+        raise Kept(f"{name} is on the owner's own tmux server; kept")
     repository = git_dirs(cwd)
     plugin = seat_plugin({"orchestrator": model})
     from . import notify, watch
@@ -2942,8 +2957,10 @@ def launch(name, model, cwd, cmd, conversation, session=None, still=None, line=N
                 handed = config.rulebook_digest(config.rulebook_path(name).read_bytes())
             except OSError:
                 handed = None
+            read = ({"conversation": conversation}
+                    if conversation and plugin.first_turn_rulebook else None)
             config.update_session(current, rulebook_sha=handed, rulebook_told=None,
-                                  rulebook_read=None)
+                                  rulebook_read=read)
             # What the last harness's hooks said it was doing is not what this one is doing: a
             # seat that went mid-turn, or with a question up, read `working` or `needs you` until
             # its first Stop.  Gone before this harness can write its first, and back if it never
@@ -3045,6 +3062,54 @@ def harness_pane(name, server):
     return pane if rc == 0 and re.fullmatch(r"%[0-9]+", pane) else None
 
 
+_TMUX_ESCAPES = {
+    b"\\": b"\\", b'"': b'"', b"$": b"$",
+    b"a": b"\x07", b"b": b"\x08", b"t": b"\x09", b"n": b"\x0a",
+    b"v": b"\x0b", b"f": b"\x0c", b"r": b"\x0d",
+}
+
+
+def _tmux_unquote_bytes(text):
+    """Undo tmux's `args_escape` quoting on `#{pane_start_command}`, as raw command bytes."""
+    if len(text) >= 2 and text[0] == text[-1] == "'":
+        return text[1:-1].encode("utf-8", "surrogateescape")
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        raw = text[1:-1].encode("utf-8", "surrogateescape")
+        return re.sub(
+            rb'\\([\\"$abtnvfr]|[0-3][0-7]{2})',
+            lambda m: _TMUX_ESCAPES.get(m.group(1)) or bytes([int(m.group(1), 8)]),
+            raw,
+        )
+    return text.encode("utf-8", "surrogateescape")
+
+
+def _respawn_started(target, command, launch, had_launch, server):
+    """Did `respawn-pane` already start a child in `target`, though a later command failed?
+
+    The respawn list cannot carry an extra command before `@ak_input_tty` is cleared (that opens a
+    hook window for the new wrapper to publish first, and eats tmux's 16 KiB argv budget).  A
+    started launch file unlinks itself on exec; before it runs, tmux already holds a positive
+    `pane_pid` (a refused fork leaves -1) and our exact `pane_start_command`.  Tagging a `utf8`
+    query line and splitting only on `\\n` survives `after-display-message` hooks, `LC_ALL=C`,
+    and Unicode line separators (`U+0085`, `U+2028`, `U+2029`) in the state path.
+    """
+    if had_launch and not launch.exists():
+        return True
+    tag = f"ak-check-{uuid.uuid4().hex}"
+    _, out = tmux_out("display-message", "-p", "-t", target,
+                      f"{tag} #{{pane_pid}} #{{pane_start_command}}",
+                      socket=server, timeout=5, utf8=True)
+    expected = os.fsencode(command)
+    for line in out.split("\n"):
+        if line.startswith(f"{tag} "):
+            parts = line.split(" ", 2)
+            if (len(parts) == 3 and parts[1].isdigit() and int(parts[1]) > 0
+                    and _tmux_unquote_bytes(parts[2]) == expected):
+                return True
+            break
+    return had_launch and not launch.exists()
+
+
 def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=None):
     """The harness in the seat: respawned in its pane -- the one `session` is bound to, as the
     one a caller read (`watch._pane`), else its harness's -- or a new session.  `started` is
@@ -3060,6 +3125,7 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
             raise config.Error(f"cannot resume the session {name}: tmux named no pane of it")
         values = seat_env(name, server)
         command, launch = seat_command(name, cmd, server)
+        had_launch = launch.exists()
         thaw = ("set-option", "-pu", "-t", target, FROZEN_OPTION, ";",
                 "select-pane", "-e", "-t", target)
         if still:
@@ -3093,7 +3159,11 @@ def _start_harness(name, model, cwd, cmd, session, started=lambda: None, still=N
         if rc != 0:
             if still:
                 tmux_out(*thaw, socket=server)
-            launch.unlink(missing_ok=True)
+            if _respawn_started(target, command, launch, had_launch, server):
+                live_sync.touch_seats_moved()
+                started()
+            else:
+                launch.unlink(missing_ok=True)
             raise config.Error(f"cannot resume the session {name}: {out}")
         live_sync.touch_seats_moved()   # its pane runs again, held up by no setup after
         started()
@@ -3127,10 +3197,9 @@ def rulebook_due(name):
     """(record, conversation, rulebook) when the seat's conversation is to be told its rulebook,
     else None; `name` is the name it goes by now.
 
-    What a conversation holds: the rules it was last handed (`rulebook_read`), else its
-    launch's (`rulebook_sha`), which are in every conversation's system prompt -- so a
-    conversation `/clear` started is told again.  A seat launched before its launch's was
-    recorded holds rules nobody knows, and is told rather than guessed at."""
+    A fresh conversation, including one started with `/clear`, holds its launch's rules
+    until handed newer ones. A Codex thread resumed at launch holds unknown rules and is
+    due the whole rulebook, as is a seat launched before its rulebook digest was recorded."""
     record = config.session_records().get(name)
     conversation = seat_conversation(record) if record else None
     if not takes_prompt_context(record, conversation):
@@ -3141,7 +3210,8 @@ def rulebook_due(name):
 
 
 def held_sha(record, conversation):
-    """The digest of the rulebook `conversation` holds: the one it was last handed, else its launch's."""
+    """The digest last handed to this conversation, else its launch's. A Codex thread
+    resumed at launch holds unknown rules (None) until it is handed the rulebook."""
     read = record.get("rulebook_read") or {}
     return read.get("sha") if read.get("conversation") == conversation else record.get("rulebook_sha")
 
@@ -4045,7 +4115,8 @@ def _narrow_table(rows, texts, notes, natural, width, gutter):
             group.append(("  " + "  ".join(tail)).rstrip())
         else:
             group.append(("  " + "  ".join(tail[:2])).rstrip())
-            group.append(("  " + "  ".join(tail[2:])).rstrip())
+            group.extend("  " + line for line in
+                         terminal.wrap("  ".join(tail[2:]), width - gutter, spaced=True))
         room = max(1, width - gutter)
         group.extend("  " + chunk for chunk in _wrap_workers(row[5], room))
         if notes.get(row[0]):
@@ -4083,7 +4154,8 @@ def list_table(found, cfg, tallies, width, selections=None, records=None):
         word = state_word(s, cfg, records)
         rows.append([s["name"], project_name(s.get("repo")), word,
                      menu.tally(tallies.get(s["name"])),
-                     selection["orchestrator"] if selection else "?",
+                     menu.running_for(selection["orchestrator"], menu.stand_in_main(selection))
+                     if selection else "?",
                      ",".join(selection["workers"]) if selection else "?",
                      terminal.format_age(time.time() - s["created"])])
         if s.get("legacy"):
@@ -4744,12 +4816,17 @@ def role_texts(selected, name, marks):
     that role moves to once its marks are out of usage (watch._continue_with); one both name
     reads main, decided here so no save has to keep the two apart.  The owner (1 Dec 2026): "be
     an option to say, hey I want the following main models, but if out of usage, then continue
-    with the following model/s", "visually understandable": every cell always shows which."""
+    with the following model/s", "visually understandable": every cell always shows which.
+    A seat a tick moved off its main (`back_to`, watch.continue_with) reads that main marked and
+    the model it runs continued with: the owner, 11 Dec 2026, "Marks stay true", the marks what
+    the owner chose, the words what runs now (menu.config_body)."""
     table = selected.get("continue_with") or {}
+    runs, main = selected["orchestrator"], selected.get("back_to")
+    main = main if isinstance(main, str) else runs      # unset, or naming no model
 
-    def text(role, group, on, off):
-        return on if name in group else marks[4] if name in table.get(role, ()) else off
-    return (text("orchestrator", [selected["orchestrator"]], *marks[:2]),
+    def text(role, group, on, off, now=()):
+        return on if name in group else marks[4] if name in (*table.get(role, ()), *now) else off
+    return (text("orchestrator", [main], *marks[:2], [runs]),
             text("workers", selected["workers"], *marks[2:4]),
             text("reviewers", selected.get("reviewers", selected["workers"]), *marks[2:4]))
 
@@ -4803,7 +4880,7 @@ def role_mark(cfg, selected, name, column, providers, shown=None):
         peer for peer in group if peer != name]})
 
 
-def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
+def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     """What seat `name` moving to another harness adds to its handover file, the one its rulebook
     points at (`config.seat_rulebook`): the conversation it leaves as its harness reads it back
     (`said`), or where that conversation's raw transcript is when its harness reads none back,
@@ -4812,11 +4889,9 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
     (`compacted`), then every word its owner said to it, whole, where those read: moving to
     resume one it had (`resumes`, its harness and id), those said in the ones it had after it
     alone, as it holds the rest.  None where the seat said nothing since it last moved and holds
-    no summary, call or work in ak, as a new seat moved before its first word.
+    no summary, call or work in ak, and its owner said nothing in the conversation it leaves, as
+    a new seat moved before its first word.
     """
-    plugin = harness_plugin(old_harness) if old_harness else None
-    said = plugin.said(record, record.get("cwd"), owned) if plugin and owned else None
-
     def dated(text, at):        # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
 
@@ -4845,9 +4920,12 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
             start = next((at + 1 for at, one in enumerate(seats)
                           if (one[0].name, one[3]) == resumes), 0)
             words = done_check.owner_words(name, seats[start:])
-        owner = "".join(dated(shown, at) for at, _, shown in words)
+        owner = "".join(dated(shown, at) for at, _, shown, _ in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
         words, owner = [], ""
+    # Whether they said any in the conversation it leaves, where an answer on a card is no turn
+    # of `said`: told among the words read, as a read of its own could fail or find other ones.
+    spoke = plugin and any((one[0].name, one[3]) == (plugin.name, owned) for *_, one in words)
     # The owner, 8 Dec 2026, wanting the new model given "all the relevant data required",
     # approved handing over, "for a cut turn, its commands and edits since the owner's last
     # message": what is done already, which `said` leaves out, for the turn to go on from
@@ -4896,7 +4974,7 @@ def handover(name, record, old_model, old_harness, owned, cut, resumes=None):
         where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
         told = (f"Its harness reads none of it back; its raw transcript is at {where}.\n\n"
                 if where else "It cannot be read here.\n\n")
-    elif not said and not stood and not did and not work:
+    elif not (said or stood or did or work or spoke):
         return None
     else:
         told = turns(said)
@@ -5156,7 +5234,7 @@ def switch_in_place(cfg, name, chosen, effort, refused=None):
 
 
 def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=None, main=None,
-                        still=None, resumes=None):
+                        still=None, resumes=None, stepped=False):
     """Move the open seat to another orchestrator at once, under the same name: inside its
     running harness where that takes lines for it (`switch_lines`), asking nothing; else by a
     restart.
@@ -5188,16 +5266,19 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
     The record drops the main a tick's move would take it back to (`back_to`,
     `watch.continue_with`) as it takes the move: the owner's pick is the main from then on.
     Given `main`, the tick's own move, it keeps that one to go back to and when it moved
-    (`auto_moved_at`) instead.  Given `still`, a restart's last look at the harness it replaces
-    (`launch`'s), the move is made between turns or not at all: it opens on no line but one an
-    earlier relaunch left owed (`watch.marked_line`), and a refusal ends it as a launch that
-    failed.  Given `resumes`, the tick's move back onto the seat's main, a new conversation is
-    instead the one it last left on that harness, where that harness opens it again
-    (`Harness.reopens`) in the seat's directory and `opened` finds it.
+    (`auto_moved_at`) instead; `stepped`, a step of the effort it runs `model` at, picks no
+    main and keeps the one it has.  Given `still(pane, said)`, a restart's last look at the harness it
+    replaces (`launch`'s), the move is made between turns or not at all: it goes on with no turn but
+    one an earlier relaunch left owed (`watch.marked_line`) or its usage cut off, and a refusal
+    ends it as a launch that failed.  Given `resumes`, the tick's move back onto the seat's main,
+    a new conversation is instead the one it last left on that harness, where that harness opens
+    it again (`Harness.reopens`) in the seat's directory and `opened` finds it. Its first prompt
+    points to the lines this move handed over (`watch.REOPENED_LINE`). The tick types it where
+    the harness takes no prompt at launch.
     """
     from . import watch   # here, not at the top: watch imports this module
     picked = {"orchestrator": model, **({"back_to": main, "auto_moved_at": time.time()}
-                                        if main else {"back_to": None})}
+                                        if main else {} if stepped else {"back_to": None})}
     taken = []    # `model`'s efforts as the move's own write found and wrote them (take_move)
 
     def given_back():
@@ -5288,12 +5369,17 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
         # it restarts can open another turn
         live = (watch.look_at(session, cfg=cfg, pane=pane, held=True)[1]
                 if pane and pane.strip() else {})
-        waited = watch.seat_read(name).get("usage_wait")   # a turn its usage cut off goes on
-        # as does one an earlier relaunch cut, its line untyped, however this move is made
-        going = watch.marked_line(name) or not still and (
-            watch._turn_in_flight(old_harness or new_harness, live)[0]
-            or (waited or {}).get("continue"))
-        line = (watch.MIDTURN_LINE if kept else watch.MOVED_LINE) if going else None
+        waited = watch.seat_read(name).get("usage_wait")
+        # A pending line belongs to the conversation. Reading a handover between turns
+        # leaves nothing for another conversation to continue.
+        pending = watch.marked_line(name)
+        cut = (pending and not pending.endswith(watch.REOPENED_READ)
+               or (waited or {}).get("continue")
+               or not still and watch._turn_in_flight(old_harness or new_harness, live)[0])
+        if kept:
+            line = pending or (watch.MIDTURN_LINE if cut else None)
+        else:
+            line = watch.MOVED_LINE if cut else None
         handed = config.seat_file("handover", name)
         try:
             before = handed.read_bytes()
@@ -5303,8 +5389,12 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             ran_in = Path(record.get("cwd") or (session or {}).get("path") or "")
             # read once: whether it resumes the one it left decides its launch and its handover
             resumed = not kept and again and opened(new_harness, ran_in, again, account)
+            # The frozen look must compare against the very conversation the handover holds.
+            plugin = harness_plugin(old_harness) if old_harness else None
+            said = (plugin.said(record, record.get("cwd"), owned)
+                    if owned and (not kept or still and cut) else None)
             given = None if kept else handover(
-                name, record, old_model, old_harness, owned, bool(line),
+                name, record, old_model, plugin, owned, said, bool(cut),
                 (new_harness, again) if resumed else None)
             if given:
                 replace_file(handed, (before or b"") + given.encode())
@@ -5314,21 +5404,31 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
                                      else {"efforts": config.orchestrating_at(
                                          cfg["models"], record, model, effort)})
             if kept:
-                (cmd, opens_on, _), conversation = resume_command(
+                (cmd, opens_on, resumed), conversation = resume_command(
                     held, model, kept, ran_in, seat=name, account=account, line=line), kept
             elif resumed:
-                with for_seat(name):
-                    cmd = command(held, model, again, account=account, line=line, cwd=cwd)
                 conversation, opens_on = again, line
+                if given:
+                    above = (before or b"").count(b"\n")
+                    opens_on = watch.REOPENED_LINE.format(
+                        old_model, handed, above + 1, above + given.count("\n"),
+                        watch.REOPENED_CUT if cut else watch.REOPENED_READ)
+                    if cut or not takes_line(new_harness):
+                        line = opens_on
+                with for_seat(name):
+                    cmd = command(held, model, again, account=account, line=opens_on, cwd=cwd)
             else:
                 cmd, conversation = fresh_command(held, model, seat=name, account=account,
                                                   line=line, cwd=cwd)
                 opens_on = line
+            if resumed:
+                cmd = login_move(cmd, new_harness, record if kept else was, account, opens_on)
         except (config.Error, OSError) as exc:
             unhanded(handed, before)
             return _one_line(exc)
-        # a seat showing nothing holds no text to keep; one tmux gave no capture of may
-        if pane != "" and not watch.carry_draft(session, old_harness, pane, new_harness, cfg):
+        # A tick's move leaves the field untouched for its frozen look (`still`).
+        if not still and pane != "" and not watch.carry_draft(
+                session, old_harness, pane, new_harness, cfg):
             unhanded(handed, before)
             return f"{name} stays on {old_model}: the text in its input field could not be kept"
         # Under what every redress and look reads the record under, till the new harness is up: a
@@ -5344,7 +5444,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             note, up = "", []   # `up` holds True once the new harness runs, on the move
             try:
                 launch(name, model, cwd, cmd, conversation, session, line=opens_on,
-                       started=lambda: up.append(True), still=still)
+                       started=lambda: up.append(True),
+                       still=still and (lambda pane: still(pane, said if cut else None)))
                 failed = False
             except (config.Error, OSError) as exc:
                 note, failed = _one_line(exc), not up
@@ -5367,8 +5468,8 @@ def switch_orchestrator(cfg, name, model, providers=None, asked=None, effort=Non
             pass    # the note below already says the restart failed
         return note
     if not kept:
-        if old_harness:
-            harness_plugin(old_harness).forget(record)
+        if plugin:
+            plugin.forget(record)
         watch.forget(name, acknowledge=False)    # no latch of the old conversation survives it
     return note
 
@@ -5615,6 +5716,7 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
     recorded = config.save_session(cfg, name, model, workers, extra)
     if not roles:
         config.remember_defaults(recorded)
+    plan.forget(name)
     from . import watch
     watch.forget(name, acknowledge=False)  # cron may reset a latch, never answer a question
     launch(name, model, seat_cwd(), cmd, conversation)

@@ -14,6 +14,7 @@ from fixtures.akpane import compose
 from fixtures.akseat import FIXTURES, PANE, Seat
 from fixtures.hookdrive import ROOT, Hooks, conversation
 from test_key_a_limit_menu_is_dismissed import FINE
+from test_key_usage_return_resumes_every_harness import opencode_session
 
 MIDTURN_LINE = ("Your process was ended, not by you, in the middle of a turn. "
                 "Continue that turn and finish it; do not start over.")
@@ -56,6 +57,7 @@ class ASeatRelaunchedWithALineToTypeIsTypedItByATickStartedThen(unittest.TestCas
             screens = home.write("opencode-screens.json", {MIDTURN_LINE: (FIXTURES / "opencode-working-pane.txt").read_text()})
             fake, seat, reopened, now = self.setup_seat(home, "mimo", "opencode", sid, "opencode-prompt-pane.txt",
                                                         "┃  Ask anything…", ("┃  Ask anything…", str(screens)))
+            opencode_session(home.path / ".local/share/opencode/opencode.db", sid, seat.cwd)
             fake.answer("usage", json.dumps(reading))
             home.write(".agentkit/state/usage.json", {"fetched_at": now, "reset_checked_at": now, "providers": {"mimo": {**reading, "accounts": {"default": reading}}}})
             home.write(".agentkit/state/gc.json", {"started_at": now})

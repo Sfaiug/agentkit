@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 from agentkit import config, notify, orch, statusbar, usage, watch
 from fixtures import pane
-from agentkit.harness import claude, codex, opencode
+from agentkit.harness import claude, codex, muse, opencode
 from agentkit.usage import replenish
 from agentkit.worker import auth_ok
 
@@ -1078,6 +1078,31 @@ print(json.dumps({"login": json.loads((home / "auth.json").read_text()), "args":
         self.assertEqual(config.session_records()[NAME]["account"], "default")
         self.assertEqual((len(self.commands), self.typed), (1, []))
         self.assertFalse(watch.seat_read(NAME).get("usage_wait"))
+
+    def test_a_login_move_keeps_the_muse_session_claimed_while_preparing_to_resume(self):
+        os.environ["XDG_DATA_HOME"] = str(self.root / ".local/share")
+        self.cfg["models"]["opus"]["harness"] = "muse"
+        config.save(self.cfg)
+        config.update_session(NAME, account="second", home_account="default", id_source=muse.SOURCE)
+        self.meters(10, 10)
+        self.pane = (REPO / "tests/fixtures/muse-prompt-pane.txt").read_text()
+        for sid in (CONVERSATION, "after-new"):
+            folder = muse.sessions() / "2026/12/08" / sid
+            folder.mkdir(parents=True)
+            (folder / "session.jsonl").touch()
+
+        def resume(cfg, model, conversation=None, **_kw):
+            self.assertEqual(conversation, CONVERSATION)
+            muse.follow(NAME, {"hook_event_name": "Stop", "session_id": "after-new"}, 7)
+            return ["muse", "resume", conversation]
+
+        with (patch.object(orch, "command", side_effect=resume),
+              patch.object(orch, "find", return_value=self.seat),
+              patch.object(orch, "owns_hook", return_value=True),
+              patch.object(watch, "pane_unread", return_value=False)):
+            self.tick()
+        self.assertEqual(self.commands, [])
+        self.assertEqual(muse.conversation(config.session_records()[NAME]), "after-new")
 
     def test_a_done_seat_stays_done_when_a_recorded_interrupt_has_no_hook_yet(self):
         # Muse records a card's Interrupt in its log before its async Interrupt hook updates

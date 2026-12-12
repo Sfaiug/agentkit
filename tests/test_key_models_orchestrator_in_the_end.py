@@ -1,8 +1,7 @@
-"""`ak models`'s ORCHESTRATOR table shows `in the end` between `went live` and `answers in`: of
-what its tasks were for (`runs.seats`' `outcomes`), the share that went live by any task written
-for it (`outcomes_live`), as a whole percent, `-` below 20 outcomes, and each orchestrator row of
-`ak models --json`'s `own` carries both counts; a narrow terminal folds it as the others, and the
-note under the tables names it.
+"""`ak models`'s ORCHESTRATOR table shows `plan lines` between `merged` and `answers in`: of
+its plan lines (`runs.seats`' `outcomes`), the share with a merged task (`outcomes_live`),
+as a whole percent, `-` below 20 outcomes. Each orchestrator row of `ak models --json`'s `own`
+carries both counts. A narrow terminal folds the column and the note explains it.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_own_tables.py sets it up,
 its `runs` naming a session and plan line as ak keeps them; judged by the output and exit code.
@@ -19,7 +18,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akscreen import ENV
 from test_key_models_orchestrator_columns import shown
-from test_key_models_own_tables import NOVA, home_of
+from test_key_models_own_tables import NOVA, PLAN_LINES, home_of
 
 
 def with_lines(tasks, live, line):
@@ -42,17 +41,17 @@ def orchestrators(lines):
 
 class ModelsOrchestratorInTheEnd(unittest.TestCase):
     def test_twenty_five_outcomes_twenty_live_show_80_percent(self):
-        # 30 tasks for 25 lines, 20 live: the 5 older failed ones were for lines 0-4, which a
-        # later task got live, so 20 of 30 tasks went live but 20 of 25 lines did
+        # For lines 0-4 a later task merged after a failure. That gives 20 merges among
+        # 30 tasks but 20 of 25 plan lines with a merge.
         with with_lines(30, 20, lambda n: f"Line {n % 25}") as home:
             wide = shown(home)
             folded = shown(home, 40)
             as_json = home.ak("models", "--json", env=ENV)
         self.assertEqual(orchestrators(wide), [
-            f"ORCHESTRATOR{' ' * 13}tasks  went live{' ' * 15}in the end  answers in  left out   work   wait"
+            f"ORCHESTRATOR{' ' * 13}tasks     merged{' ' * 15}plan lines  answers in  missed asks   work   wait"
             "  usage",
-            f"● {NOVA} high     30  67% 49–81  ─────━━•━──         80%           -         -  2.2 h  1.9 h      -"])
-        self.assertIn("  in the end 80%  answers in -", folded)
+            f"● {NOVA} high     30  67% 49–81  ─────━━•━──         80%           -            -  2.2 h  1.9 h      -"])
+        self.assertIn("  plan lines 80%  answers in -", folded)
         self.assertEqual(as_json.code, 0, as_json.err)
         self.assertEqual([(row["model"], row["outcomes"], row["outcomes_live"])
                           for row in json.loads(as_json.out)["own"]["orchestrator"]],
@@ -61,7 +60,7 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
     def test_five_outcomes_show_a_dash(self):
         with with_lines(20, 20, lambda n: f"Line {n}" if n < 5 else None) as home:
             self.assertEqual(orchestrators(shown(home))[1],
-                             f"● {NOVA} high     20  100% 84–100  ────────━━•           -           -         -"
+                             f"● {NOVA} high     20  100% 84–100  ────────━━•           -           -            -"
                              "  1.5 h  1.2 h      -")
 
     def test_plans_outside_the_marked_builders_and_reviewers_do_not_count(self):
@@ -82,12 +81,11 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
         self.assertEqual((row["tasks"], row["live"], row["outcomes"], row["outcomes_live"]),
                          (20, 0, 0, 0))
         self.assertEqual(orchestrators(wide)[1],
-                         f"● {NOVA} high     20      0% 0–16  •━━────────           -           -         -")
+                         f"● {NOVA} high     20      0% 0–16  •━━────────           -           -            -")
 
     def test_a_marked_team_s_plan_finished_by_an_unmarked_builder_still_counts_live(self):
         # each plan's earliest task ran with the marked builder and reviewer (failed first),
-        # and a later task with an unmarked builder finished it: the marked team's row owns the
-        # 20 outcomes and counts all 20 live in the end
+        # and a later task with an unmarked builder merged. All 20 lines count for the first team.
         teams = [(f"first-{n}", 1, 0, {"started_at": 1, "session": "acme", "plan_line": f"p-{n}"})
                  for n in range(20)]
         teams.extend((f"retry-{n}", 1, 1, {"executor": "gale", "started_at": 2,
@@ -135,11 +133,10 @@ class ModelsOrchestratorInTheEnd(unittest.TestCase):
                 for row in json.loads(as_json.out)["own"]["orchestrator"]}
         self.assertEqual(rows, {"nova": (20, 0, 0, 0), "sage": (20, 20, 20, 20)})
 
-    def test_the_note_names_in_the_end(self):
+    def test_the_note_explains_plan_lines(self):
         with with_lines(20, 20, lambda n: None) as home:
-            note = "\n".join(shown(home)[-4:])
-        self.assertIn("in the end: what its tasks were for that went live, by any task written "
-                      "for it", note)
+            note = "\n".join(shown(home)).rsplit("\n\n", 1)[-1]
+        self.assertIn(PLAN_LINES, note)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, menu, notify, orch, scoreboard, terminal
+from agentkit import config, history, menu, notify, orch, scoreboard, terminal, transitions
 
 NOW = 1_800_000_000
 HOUR = 3600
@@ -75,6 +75,13 @@ class IntentLive(Sandbox):
             row = [line for line in scoreboard.render() if line.startswith("intent")][0]
         self.assertIn("1 intents measured, median 8.0 hours from the owner's first message to done; "
                       "1 live, median 5.0 hours to live", row)
+
+    def test_a_lost_run_keeps_the_intent_from_counting_as_live(self):
+        history.finish_run("r1", final_state="pass", finished_at=NOW - 7 * HOUR)
+        history.update_run("r1", live_at=NOW - 6 * HOUR)
+        self.assertIsNone(self.live())
+        transitions.history_agree()    # r2 has no run directory, so its ending is unknown
+        self.assertIsNone(self.live())
 
     def test_an_intent_none_of_whose_runs_passed_is_not_live(self):
         for run in ("r1", "r2"):

@@ -301,6 +301,21 @@ class OwnerWords(unittest.TestCase):
         expected = [{"at": 30, "text": "Use the API.\nExact words."}, {"at": 101, "text": "continue"}]
         self.assertEqual(self.messages(), expected)
 
+    def test_codex_keeps_words_around_overly_nested_rollout_and_card_json(self):
+        path = self.codex_seat()
+        deep = "[" * 10000 + "0" + "]" * 10000
+        arguments = '{"questions":' + deep + '}'
+        self.append(codex_prompt(30, "first"), path=path)
+        with path.open("a") as stream:
+            stream.write('{"type":"event_msg","payload":' + deep + '}\n')
+        self.append({"type": "response_item", "timestamp": stamp(40), "payload": {
+            "type": "function_call", "name": "request_user_input_async", "call_id": "call-acme",
+            "arguments": arguments}}, codex_prompt(50, "last"), path=path)
+        plugin, *seat = notify.conversation_of("lagoon")
+        self.assertEqual([turn["text"] for turn in plugin.said(*seat)], ["first", "last"])
+        self.assertEqual(self.messages(), [{"at": 30, "text": "first"}, {"at": 50, "text": "last"}])
+        self.assertEqual(plugin.calls(*seat), [("request_user_input_async", arguments)])
+
     def test_a_done_check_asked_again_opens_no_unchanged_codex_rollout(self):
         path, text = self.codex_seat(), ["- [x] shipped"]
         self.assertFalse(done_check.owed("lagoon", text))      # the owner said nothing yet

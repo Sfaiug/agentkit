@@ -32,6 +32,8 @@ EFFORT_CARD = (FIXTURES / CARD).read_text(encoding="utf-8").replace(
     "Switch model?", "Change effort level?")
 # ... and as 2.1.333 draws it, its hint under the options
 HINTED = (FIXTURES / CARD).read_text(encoding="utf-8") + "   Enter to confirm · Esc to cancel\n"
+# ... and as 2.1.346 draws that hint, seen on 12 Dec 2026 leaving a moved seat on the card
+LOWER = HINTED.replace("Enter to confirm · Esc", "enter to confirm · esc")
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
@@ -84,6 +86,13 @@ class ASwitchLineSConfirmationIsAnswered(unittest.TestCase):
 
     def test_the_card_drawn_with_its_hint_under_the_options_gets_yes_too(self):
         seat = self.seat({"/model ": HINTED}, model="fable")
+        self.standing(seat, MODEL)
+        self.owe(seat, (MODEL, True), (EFFORT, False))
+        self.tick()
+        self.assertEqual(seat.typed(), MODEL + "\r1" + EFFORT + "\r")
+
+    def test_the_card_drawn_with_its_hint_in_lower_case_gets_yes_too(self):
+        seat = self.seat({"/model ": LOWER}, model="fable")
         self.standing(seat, MODEL)
         self.owe(seat, (MODEL, True), (EFFORT, False))
         self.tick()

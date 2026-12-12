@@ -35,6 +35,9 @@ SOURCE = "codex-session-start"
 # conversation" (`orch.switch_orchestrator`), and on 10 Dec 2026 chose "Build Codex resume".
 # A thread a seat left in its own store opens again by id when its launch shares that store.
 REOPENS = True
+# Codex 0.175.0 writes developer_instructions only on a thread's first turn. Its rollout
+# records tool, skill and environment updates on resume, but no new developer message.
+FIRST_TURN_RULEBOOK = True
 # The lifecycle hooks Codex 0.153.4 defines that name a state; adapters/codex.toml maps them,
 # and the script they run writes down what arrived.
 SEAT_EVENTS = ("UserPromptSubmit", "Stop", "Interrupt", "PermissionRequest")
@@ -477,6 +480,32 @@ def read_by(record, cwd, conversation):
     return transcript(record, cwd, conversation)
 
 
+def calls(record, cwd, conversation, after=None):
+    """Keep calls written in the owner's millisecond even before the message, in rollout order."""
+    def reject_constant(token):
+        raise ValueError(token)
+
+    from . import entries, moment
+    made = []
+    for entry in entries(read_by(record, cwd, conversation)):
+        with contextlib.suppress(KeyError, TypeError):
+            if entry["type"] != "response_item" or (
+                    after is not None and moment(entry["timestamp"]) < after):
+                continue
+            call = entry["payload"]
+            if call["type"] == "custom_tool_call":
+                made.append((call["name"], call["input"]))
+            elif call["type"] == "function_call":
+                given = call["arguments"]
+                with contextlib.suppress(TypeError, ValueError, RecursionError):
+                    parsed = json.loads(given, parse_constant=reject_constant)
+                    # Match handover's encoding depth. One unwritable call would lose them all.
+                    "".join(map(json.JSONEncoder(allow_nan=False).encode, [parsed]))
+                    given = parsed
+                made.append((call["name"], given))
+    return made
+
+
 def lines(record, cwd, conversation):
     """Each rollout line, beside the card calls asked up to it, by (tool, call id); the owner
     message it holds, or None; and the (call, index, question asked, answer) of each card
@@ -492,7 +521,7 @@ def lines(record, cwd, conversation):
                 asked = json.loads(payload["arguments"])["questions"]
                 if isinstance(asked, list) and all(isinstance(q, dict) for q in asked):
                     calls[name, payload["call_id"]] = asked
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, RecursionError):
                 pass
         kept = user_message(entry.get("timestamp"), prompt(entry))
         if not kept or not kept["text"].startswith("<send_user_message_question_reply>"):
@@ -741,6 +770,9 @@ def opened(cwd, thread, account=None):
     """Has Codex that thread to resume: one a seat's `left` names in a live seat store's
     `sessions/` (`_left_thread`), or one the launched seat holds now (`resume_command`)?  The
     login is not asked."""
+    # A thread ak cannot prove the seat's, or whose file is gone, is not one to resume: a move
+    # back then starts a new thread, handed the whole handover.  The owner, 12 Dec 2026, asked
+    # whether to reopen such threads anyway: "Accept it".
     records = config.session_records()
     if _left_thread(records.values(), cwd, thread):
         return True

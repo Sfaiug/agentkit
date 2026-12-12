@@ -1,8 +1,8 @@
 """A pass cut once `history.db` waits in its transfer's folder and before `history.db-wal` has
 arrived leaves `history.db` on the stand-in intact (bytes and mode) with the last whole pass's rows
 and removes the transfer's folder once the pass ends; the next whole pass brings the home's rows,
-and a pass from a home that has left WAL mode removes `history.db-wal` here.  Black-box, through
-tests/fixtures/twohomes.py with the real rsync.
+and no pass, from a home in WAL mode or one that has left it, leaves `history.db-wal` here.
+Black-box, through tests/fixtures/twohomes.py with the real rsync.
 """
 
 import contextlib, os, shutil, signal, sqlite3, sys, time, unittest
@@ -105,9 +105,9 @@ class ACutPassLeavesTheStandInsHistory(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.here.path / DB)) as copy:
             copy.execute("INSERT INTO said VALUES ('page')")
 
-    def test_a_pass_from_a_home_that_left_wal_mode_removes_the_wal(self):
+    def test_a_pass_from_a_home_in_wal_mode_or_that_left_it_leaves_no_wal(self):
         self.pass_ok()
-        self.assertTrue((self.here.path / WAL).exists())
+        self.assertFalse((self.here.path / WAL).exists())
         self.assertEqual(self.db.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete")
         self.pass_ok()
         self.assertFalse((self.here.path / WAL).exists()); self.check_db(BEFORE)

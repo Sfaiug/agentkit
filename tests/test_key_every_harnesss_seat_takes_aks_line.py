@@ -3,7 +3,7 @@
 Block 6h's own lines, cut from tests/smoke.sh with the helpers it calls, run in an answer-key
 Home whose adapters are fakes (AGENTKIT_ADAPTER_DIR).  Claude's and Muse's open seats on
 tests/fixtures/akpane.py: Claude's shows its prompt and, once a line is entered there, its
-working screen until the probe enters its second there, then its prompt again; Muse's shows only
+working screen until the second, then its prompt, a question and its prompt again. Muse's shows only
 its working screen, so it never reads at its prompt and the probe waits its whole wait for that.
 Every other harness's manifest names a program at a path nothing is at, whatever this host has
 installed.  Fable is the first model the config offers of Claude, Opus its next.
@@ -144,10 +144,9 @@ class EveryHarnesssSeatTakesAksLine(unittest.TestCase):
         return adapters
 
     def turn(self, home, stop):
-        """Claude's turn on the lines entered in its seat: the working screen from the first
-        until the probe's second, typed while it shows, then the prompt."""
+        """The fourth Enter selects the first option of the card raised by the third line."""
         screen, entered = home.root / "panes/claude.txt", home.root / "panes/claude.typed.lines"
-        for count, frame in ((1, WORKING), (2, PROMPT)):
+        for count, frame in enumerate((WORKING, PROMPT, "claude-2.1.341-question-pane.txt", PROMPT), 1):
             while not entered.exists() or len(entered.read_text().splitlines()) < count:
                 if stop.wait(0.05):
                     return

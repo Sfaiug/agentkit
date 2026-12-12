@@ -19,6 +19,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
 from test_key_models_own_tables import home_of
 from test_key_your_runs_screen import AT_100, AT_40, ORCH_KEYS, TEAMS, body_lines, last_line
+from test_key_your_runs_screen import BOLT_40, NOVA_40
 
 SELECTION = tuple(bytes.fromhex(BLACK[2]))      # the highlight at rest, (r, g, b)
 COLOURED = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
@@ -82,17 +83,17 @@ class YourRunsHighlight(unittest.TestCase):
         self.page(AT_100[4:5], AT_100, "Down")
 
     def test_on_a_short_page_the_last_row_shows_the_note_and_the_first_the_team(self):
-        # 12 of the 21 lines on 18 rows, 9 on 15, 8 on 14, 2 on 8: the first row is line 3, the
+        # 12 of the 23 lines on 18 rows, 11 on 17, 8 on 14, 2 on 8: the first row is line 3, the
         # last 12
         self.open((100, 18))
         rows = [line for line in AT_100 if line.startswith(("●", "○", "■", "□"))]
         self.page(rows[:1], AT_100[:12])
-        self.page(rows[-1:], AT_100[9:], *["Down"] * (len(rows) - 1))
-        self.term.resize(100, 15)
+        self.page(rows[-1:], AT_100[-12:], *["Down"] * (len(rows) - 1))
+        self.term.resize(100, 17)
         self.page(rows[-1:], AT_100[12:])
         self.term.resize(100, 14)
         self.page(rows[-1:], AT_100[12:20])
-        self.page([], AT_100[13:], "Down")
+        self.page([], AT_100[-8:], "Down")
         self.page(rows[-1:], AT_100[12:20], "Up")
         self.page(rows[:1], AT_100[:8], *["Up"] * (len(rows) - 1))
         for height, body in ((8, AT_100[2:4]), (12, AT_100[:6])):
@@ -100,9 +101,9 @@ class YourRunsHighlight(unittest.TestCase):
             self.page(rows[:1], body)
 
     def test_on_40_cells_every_line_of_the_highlighted_row_is_lit(self):
-        self.open((40, 57))
-        self.page(AT_40[5:9], AT_40)
-        self.page(AT_40[15:19], AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
+        self.open((40, 62))
+        self.page(NOVA_40, AT_40)
+        self.page(BOLT_40, AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
 
 
 if __name__ == "__main__":

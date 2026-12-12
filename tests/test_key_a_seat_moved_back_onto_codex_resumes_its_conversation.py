@@ -20,7 +20,7 @@ NEGATIVES = ("archived", "moved", "removed", "shared", "other-cwd", "forgotten",
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "no tmux, or no bwrap able to box a tick here")
-class ASeatMovedBackOntoCodexResumesItsConversation(unittest.TestCase):
+class MovedBackOntoCodex(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.home = home = Home()
@@ -29,7 +29,7 @@ class ASeatMovedBackOntoCodexResumesItsConversation(unittest.TestCase):
         cls.codex = fakeadapter.install(home, codex="pass", claude="pass")["codex"]
         cls.codex.answer("interactive", "", 3, given=["new"])   # as codex: no id for a new one
         now, cls.left, cls.acme, cls.remote = time.time(), {}, {}, {}
-        for name in ("resumes", *NEGATIVES):
+        for name in cls.cases:
             cwd, thread, remote = home.path / f"code/{name}", str(uuid.uuid4()), uuid.uuid4().hex
             cls.left[name], cls.acme[name], cls.remote[name] = thread, str(uuid.uuid4()), remote
             tail = f"2026/12/10/rollout-2026-12-10T10-00-00-{thread}.jsonl"
@@ -64,6 +64,10 @@ class ASeatMovedBackOntoCodexResumesItsConversation(unittest.TestCase):
     def launched(self, name):
         return [call["argv"][2:] for call in self.codex.calls("interactive")
                 if call["env"].get("AGENTKIT_SESSION") == name]
+
+
+class ASeatMovedBackOntoCodexResumesItsConversation(MovedBackOntoCodex):
+    cases = ("resumes", *NEGATIVES)
 
     def test_resumes_thread_in_seat_store_with_remote_and_proof_before_codex_starts(self):
         record = self.record("resumes")

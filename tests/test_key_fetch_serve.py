@@ -1,15 +1,9 @@
-"""`ak fetch --serve` hands the Mac each pending request as a line, and only one connection does.
-
-The Mac's bridge keeps `ssh server "ak fetch --serve"` open, writes `heartbeat` lines into it
-and reads back `<id>\\t<path>` for each file a fetch on this host asked for.  That line protocol
-is the contract with the bridge already installed on the owner's Mac.  A request is handed off
-only once its whole line is out, and a second connection (a reconnect while sshd keeps the old
-one open) leaves the queue to the first, or a file would go twice.  A connection that stops
-beating ends by itself, so a Mac that slept never holds the queue.  These tests run the Mac's
-end of that ssh command in the test's Home.
-"""
+"""The Mac reads its numbered requests as ID<TAB>PATH lines after a heartbeat."""
 
 import json
+import re
+import select
+import subprocess
 from pathlib import Path
 import sys
 import unittest
@@ -17,9 +11,6 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akbin import AK, Home
 
-# The Mac's end of the connection: it starts `ak fetch --serve`, takes each step (`read` a line,
-# run a `second` connection beside it, `hold` the connection open, silent, until ak ends it, or
-# send the step's text) and then hangs up.
 MAC = r"""
 import json, subprocess, sys
 ak, steps = sys.argv[1], sys.argv[2:]
@@ -29,10 +20,6 @@ seen = {"lines": []}
 for step in steps:
     if step == "read":
         seen["lines"].append(serve.stdout.readline())
-    elif step == "second":
-        other = subprocess.run([ak, "fetch", "--serve"], stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True)
-        seen["second"] = [other.returncode, other.stdout, other.stderr]
     elif step == "hold":
         serve.wait()
     else:
@@ -47,7 +34,7 @@ ASKED = {"path": "/Users/acme/x.pdf", "basename": "x.pdf"}
 LINE = "0123456789abcdef\t/Users/acme/x.pdf\n"
 
 
-class Serve(unittest.TestCase):
+class Bridge(unittest.TestCase):
     def setUp(self):
         self.home = Home()
         self.addCleanup(self.home.close)
@@ -59,12 +46,38 @@ class Serve(unittest.TestCase):
         self.assertEqual(done.code, 0, done.err)
         return json.loads(done.out)
 
+    def start(self, *args):
+        proc = subprocess.Popen([AK, "fetch", *args], env=self.home.env, cwd=self.home.path,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        self.addCleanup(proc.communicate)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def request_id(self, proc, path):
+        self.assertTrue(select.select([proc.stdout], [], [], 10)[0], "waiting for request line")
+        line = proc.stdout.readline()
+        self.assertRegex(line, rf"^[0-9a-f]{{16}}\t{re.escape(path)}\n\Z")
+        return line[:16]
+
     def ask(self, ident, request=ASKED):
-        self.home.write(f"{REQUESTS}/{ident}", request)
+        self.home.write(f"{REQUESTS}/.{ident}.tmp", request).replace(self.requests / ident)
+
+    def mac(self, number):
+        # A handoff proves the connection holds its number and has received a heartbeat.
+        ident = f"{number:016x}"
+        self.ask(ident, {**ASKED, "connection": number})
+        mac = self.start("--serve")
+        mac.stdin.write("heartbeat\n")
+        mac.stdin.flush()
+        self.assertEqual(self.request_id(mac, ASKED["path"]), ident)
+        return mac
 
     def left(self):
         return sorted(path.name for path in self.requests.iterdir())
 
+
+class Serve(Bridge):
     def test_a_pending_request_is_relayed_as_its_id_and_path_once_the_mac_beats(self):
         self.ask("0123456789abcdef")
         self.ask("bad-name", {})
@@ -93,14 +106,10 @@ class Serve(unittest.TestCase):
             self.assertIn(ident, seen["err"])
         self.assertEqual(self.left(), [])
 
-    def test_a_second_connection_leaves_the_queue_to_the_first_until_it_hangs_up(self):
-        self.ask("0123456789abcdef")
-        seen = self.connect("heartbeat\n", "read", "second")
-        self.assertEqual(seen["lines"], [LINE])
-        self.assertEqual(seen["second"],
-                         [0, "", "ak fetch --serve: another connection holds serve.lock; "
-                                 "exiting\n"])
-        self.assertEqual((seen["code"], seen["out"], seen["err"]), (0, "", ""))
+    def test_each_connection_hands_out_its_own_requests(self):
+        for mac in (self.mac(0), self.mac(1)):
+            self.assertEqual(mac.communicate(timeout=10), ("", ""))
+            self.assertEqual(mac.returncode, 0)
         self.ask("fedcba9876543210", {"path": "/Users/acme/y.pdf", "basename": "y.pdf"})
         seen = self.connect("heartbeat\n", "read")
         self.assertEqual(seen["lines"], ["fedcba9876543210\t/Users/acme/y.pdf\n"])

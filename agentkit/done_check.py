@@ -43,7 +43,9 @@ ASK = """\
   line where one was left for the next. The user side holds ak's lines as well as the owner's:
   only owner/ says which words are the owner's.
 - plan.md: its plan, `- [x]` a line done and `- [ ]` one open.
-- runs/: each run it launched: its title, state, whether it merged, its PR and its task.
+- runs/: each run it launched, with its title, state, whether it merged, when ak confirmed it
+  live (`live_at` in Unix seconds), its PR and its task. A merge alone cannot prove a change
+  is live. An unknown `live_at` proves neither success nor failure.
 - pictures/: each picture of a screen it kept with `ak orch look`, an image or a text capture
   of a terminal screen, as the screen was then, oldest first:
 {pictures}
@@ -52,8 +54,8 @@ Read each message of the owner's where it stands in the conversation: a "yes" or
 one" takes what the seat proposed just before. A gap is something the owner asked to be built or
 changed that no done plan line and no merged run delivered; a screen the owner will see that the
 work changed and no picture shows, quoting the ask that changed it; or a question or a request to
-explain that no reply of the seat's answered. Only a later message of the owner's drops or changes
-an ask; the seat's replies never do.
+explain that no reply of the seat's answered. Only the owner can drop or revise an ask.
+A later revision replaces the earlier ask.
 
 Hand in each gap as `ak hand-in finding owner/N.md:LINE "what the work does not hold" "why the
 owner needs it" --quote "the owner's words"`, the words copied exactly from that message or
@@ -174,13 +176,14 @@ def answered(path, read):
 
 def owner_words(name, seats):
     """The owner's words to seat `name` in its conversations `seats`, oldest first, as (when, the
-    words, the file showing them): each message they wrote it and each answer they gave on its
-    question cards.  A message that replies to a card (`replies`) counts only as those answers:
-    its text repeats the seat's question as if the owner had said it."""
-    return sorted([*((message["at"], message["text"], message["text"])
+    words, the file showing them, the one of `seats` they were said in): each message they wrote
+    it and each answer they gave on its question cards.  A message that replies to a card
+    (`replies`) counts only as those answers: its text repeats the seat's question as if the
+    owner had said it."""
+    return sorted([*((message["at"], message["text"], message["text"], seat)
                      for seat in seats for message in notify.owner_messages(name, seat)
                      if "replies" not in message),
-                   *((answer["at"], answer["answer"], card(answer))
+                   *((answer["at"], answer["answer"], card(answer), seat)
                      for seat in seats for answer in seat[0].answers(*seat[1:]))],
                   key=lambda said: said[0])
 
@@ -191,7 +194,7 @@ def fingerprint(owner, text):
     proof stamp a renewed one changes."""
     lines = [plan.undone(line.strip(), found) if (found := plan.LINE.match(line.strip()))
              else line.strip() for line in text if plan.BOX.match(line)]
-    read = [[[at, words] for at, words, _ in owner], lines]
+    read = [[[at, words] for at, words, *_ in owner], lines]
     return hashlib.sha256(json.dumps(read).encode()).hexdigest()
 
 
@@ -264,10 +267,9 @@ def card(answer):
 
 
 def gaps(cfg, name):
-    """The findings of the checking turn that quote one of the owner's messages or answers.
-    What it read is kept where it found none (`keep`); one that found a gap or could not check
-    forgets what an earlier one kept, counting for nothing."""
-    read = None
+    """The findings that quote the owner, the checker and the fingerprint of what it read.
+    Only a check that found no gap counts towards a done (`keep`)."""
+    clean = None
     try:
         with harness.strictly():
             seats = notify.conversations_of(name)
@@ -275,16 +277,21 @@ def gaps(cfg, name):
                 raise config.Error(f"no seat named {name} whose conversation ak can read")
             owner = owner_words(name, seats)
             pictures = [*harness.entries(config.seat_file("pictures", name))]
-        said = [words for _, words, _ in owner]
-        if not said:
-            return []       # asked nothing, so nothing is missing
-        planned = plan.lines(name)
+        if not owner:
+            return [], None, None       # asked nothing, so no checking turn
+        # A missing plan counts as empty for the turn and its invalidation, unknown for history.
+        saved = plan.saved_lines(name)
+        planned = saved or []
         model = checker(cfg, name)
         print(f"ak orch check: {model} reads what {name} was asked and did", file=sys.stderr)
         config.ensure_dirs()
         with tempfile.TemporaryDirectory(prefix=f"check-{name}-", dir=config.TMP) as tmp:
             workspace, out = Path(tmp, "workspace"), Path(tmp, "out")
-            files = {f"owner/{n}.md": shown for n, (_, _, shown) in enumerate(owner, 1)}
+            files, said = {}, {}
+            for n, (_, words, text, *_) in enumerate(owner, 1):
+                path = f"owner/{n}.md"
+                files[path] = text
+                said[path] = words
             files["conversation.md"] = "---\n\n".join(
                 "".join(f"**{turn['who']}:** {turn['text']}\n\n"
                         for turn in seat[0].said(*seat[1:]) or []) for seat in seats)
@@ -303,6 +310,7 @@ def gaps(cfg, name):
                     files[f"runs/{directory.name}.md"] = (
                         f"title: {state.get('title')}\nstate: {state.get('state')}\n"
                         f"merged: {'yes' if state.get('merged') else 'no'}\n"
+                        f"live_at: {state.get('live_at') or 'unknown'}\n"
                         f"PR: {state.get('pr') or 'none'}\n\n"
                         + (task.read_text(errors="replace") if task.is_file() else ""))
             for relative, text in files.items():
@@ -314,37 +322,56 @@ def gaps(cfg, name):
                 # and refuses a quote its file does not hold.  On the account a run's turn
                 # takes: its provider's usual login may be signed out or spent while another of
                 # its accounts has room
-                account = usage.account(cfg, config.model(cfg, model)["provider"], model=model)[0]
+                entry = config.model(cfg, model)
+                identity = model, entry["harness"], config.model_id(entry)
+                account = usage.account(cfg, entry["provider"], model=model)[0]
+                env = {} if account is None else config.account_env(account)
+                # One line of the owner's can ask for several things.
+                env[hand_in.CHECKS_ENV] = json.dumps({"shared_quote_dir": "owner"})
                 worker.turn(cfg, model, ASK.format(name=name, workspace=workspace,
                                                    pictures="\n".join(shown) or "  none kept"),
-                            workspace, out, role="reviewer-scratch",
-                            env=None if account is None else config.account_env(account))
+                            workspace, out, role="reviewer-scratch", env=env)
             except worker.LoginExpired as expired:
                 raise config.Error(str(expired)) from None
             review = hand_in.read(out / hand_in.FILE)
         if not review or not review.done:
             raise config.Error(f"{model} could not check {name}: its turn did not end in "
                                "`ak hand-in done`")
-        found = [row for row in review.findings
-                 if (quote := row["evidence"].get("quote", "")).strip()
-                 and any(quote in text for text in said)]
-        read = None if found else fingerprint(owner, planned)
-        return found
+        found, seen = [], set()
+        for row in review.findings:
+            path, quote = row["path"], row["evidence"].get("quote", "")
+            if not quote.strip():
+                continue
+            # Only an owner file identifies one message or answer, whatever line was cited.
+            if path in said:
+                key = path, quote, row["what"], row["why"]
+                if quote not in said[path] or key in seen:
+                    continue
+                seen.add(key)
+            elif not any(quote in words for words in said.values()):
+                continue
+            found.append(row)
+        digest = fingerprint(owner, planned)
+        if not found:
+            clean = digest
+        return found, identity, digest if saved is not None else None
     finally:
-        keep(name, read)
+        keep(name, clean)
 
 
 def main(argv):
     if len(argv) != 1:
         raise config.Error("usage: ak orch check SEAT")
     name = config.resolve_session(argv[0])
+    started = time.monotonic()
     # a record ak cannot read leaves the seat unchecked, exit 2: an uncaught one would exit 1,
     # which says a gap
     try:
-        found = gaps(config.load(), name)
+        found, identity, digest = gaps(config.load(), name)
     except (OSError, ValueError) as exc:
         raise config.Error(f"could not check {name}: {exc}") from None
-    history.done_check(name, time.time(), len(found))
+    history.done_check(name, time.time(), len(found), checker=identity,
+                       seconds=time.monotonic() - started, fingerprint=digest)
     if not found:
         print(f"{name}: its work holds everything its owner asked")
         return 0

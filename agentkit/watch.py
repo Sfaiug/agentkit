@@ -87,6 +87,12 @@ HELD_LINE = ("Your process was ended, not by you, while it held background work:
 # ... and one moved mid-turn to a model of another harness: its rulebook hands the turn on
 MOVED_LINE = ("This seat moved to you in the middle of a turn. Continue that turn from where "
               "the conversation your instructions point you to leaves it; do not start over.")
+# ... and one moved back onto the conversation it left, which trusts its own history: told only by
+# its rules, it answered (11 Dec 2026) that it was never given what was said while it was closed
+REOPENED_LINE = ("This conversation was closed while its seat ran on {}. What happened there is in "
+                 "{}, lines {} to {}: read all of those lines now. Then {}")
+REOPENED_CUT = "continue the turn cut off there from where they leave it; do not start over."
+REOPENED_READ = "answer only that you have read them."
 CONTINUE_LINE = "continue"
 MIDTURN_TRIES = 3       # passes that may type it before a seat is left at its prompt
 MARKER = "agentkit review of"
@@ -708,9 +714,13 @@ def cut_off(cfg, name, moved=None):
 
 def marked_line(name):
     """The line a relaunch marked for that seat (`relaunched`) for the tick to type, untyped and
-    no prompt gone in since, else None.  A relaunch made before it is typed cuts that turn again,
-    though the harness it replaces shows none: drawn blank, or at an empty prompt.  A line its
-    harness took as its first prompt (`launched`) went in, stamped or not."""
+    no prompt gone in since, else None. It can ask a reopened conversation just to read its
+    handover between turns. A line its harness took as its first prompt (`launched`) went in,
+    stamped or not."""
+    # A harness that dies between its launch and reading that first prompt is not given the
+    # line again: its rulebook still names the handover.  The owner, 12 Dec 2026, asked whether
+    # to close that gap of seconds, which needs a mark a harness without prompt hooks never
+    # clears: "Accept it".
     mark = seat_read(name).get("midturn")
     if (isinstance(mark, dict) and not mark.get("launched")
             and not prompted_since(name, _stamp(mark.get("at")) or 0)):
@@ -995,6 +1005,14 @@ def continue_turns(cfg, log, accounts=False, names=None):
             wait = (max(at, back) if back is not None else at) + INBOX_WARMUP - time.time()
             if wait > 0:
                 _wait_prompt(session, seat_model(cfg, session["name"])[0], min(wait, INBOX_WARMUP))
+            # Past that wait a pass does not wait for a seat still loading: the line is typed
+            # only where the send's own read finds the composer empty (`type_checked`), and
+            # deferred there it keeps its mark for a later pass.  Measured 10 Dec 2026 with a
+            # real 2.4.6 harness in a sealed box (2 runs): the line went in 12.4 and 12.3 s after
+            # the prompt drew.  A wait there failed thirteen review rounds on 10 and 11 Dec: it
+            # sees what follows the loading screen, a turn the harness began itself or a draft
+            # whose words read like one.  The owner, 11 Dec 2026, asked whether to drop that wait
+            # or build a watcher outside the tick: "Drop it".
             harness, found = look_at(session, cfg=cfg)
             if accounts and found.get("state") in ("draft", "asking"):
                 continue
@@ -2447,12 +2465,16 @@ def screen_rule(harness, pane):
     # newest line it hid every question, which then read as answered; 2.1.325 closes a tool's
     # permission prompt with one, its hint one space in, when a background agent asks after the
     # turn's Stop (a seat read working for 16 hours, 15 Nov 2026).  In a renamed session -- every
-    # seat -- that rule carries the session's name, which the adapter's composer pattern knows.
+    # seat -- that rule carries the session's name, which the adapter's composer pattern knows,
+    # and frames the row above it at any indent: 2.1.341 indents each dialog's hint one to three
+    # columns (a question read working for 18 hours, 11 Dec 2026).
     # A draft never sits there: its first row is prompt-marked and the rest are indented farther,
-    # under that mark, or inside a box's edge, so what is typed stays a draft.
+    # under that mark, or inside a box's edge, and its box closes on a bare rule, the session's
+    # name on its top one, so what is typed stays a draft.
     newest = lines[-1]
     if chrome["ruled"] and len(lines) > 1 and drawn_rule(newest):
-        above = strip_sgr(raw_lines[-2]).rstrip().removeprefix(" ")
+        above = strip_sgr(raw_lines[-2]).rstrip()
+        above = above.removeprefix(" ") if re.fullmatch(RULE, newest) else above.lstrip()
         if (above and not above[0].isspace() and above[0] not in "│┃║"
                 and not re.match(rf"[>{PROMPT}]", above) and not drawn_rule(above.strip())):
             newest = lines[-2]
@@ -4791,9 +4813,10 @@ def type_into(session, text, log, stale=lambda held: False, *, source="ak", aske
                         source=source)
 
 
-def title_record(name):
+def title_record(name, record=None):
     """Under the seat lock, retire title sends when its recorded conversation changes."""
-    record = config.session_records().get(name, {})
+    if record is None:
+        record = config.session_records().get(name, {})
     conversation = record.get("conversation")
     if record.get("title_conversation", conversation) != conversation:
         # Retiring sends does not invalidate the title already recorded by a launch or receipt.
@@ -4804,14 +4827,18 @@ def title_record(name):
 
 
 def follow_title(session, log=lambda _: None):
-    """An owner's custom title names the seat; our own last title is only an echo."""
+    """An owner's custom title names the seat; one its harness gave in its place does not."""
     if any(session.get(key) for key in orch.CLOSED):
         return None
     with notify.session_lock(session["name"]) as name:
-        record = title_record(name)
-        title = orch.seat_plugin(record).session_title(record)
+        record = config.session_records().get(name, {})
+        plugin = orch.seat_plugin(record)
+        restores = getattr(plugin.module, "title_restores", None)
+        record = title_record(name, record)
+        title = plugin.session_title(record)
     if (not title or title in (name, record.get("session_title")) or
-            title in record.get("title_superseded", [])):
+            title in record.get("title_superseded", []) or
+            restores and restores(record, title)):
         return None
     aliases = {old for old, target in config.session_aliases().items() if target == name}
     aliases -= orch.held_names()
@@ -6191,6 +6218,66 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
         return True
 
 
+class LoginMove:
+    """Answer this launch's copy cards, then restore the seat's title and interrupted turn."""
+
+    def __init__(self, session, harness, line, began):
+        name = session["name"]
+        self.harness = harness
+        self.session = pinned(session)
+        self.stale = _respawned(self.session, lambda held: held != name or prompted_since(held, began))
+        menu = config.manifest(harness)["login_move"]
+        self.cards, self.cursor = list(menu["cards"]), menu["cursor"]
+        self.previous = self.login = self.last = None
+        self.lines = [s for s in (orch.harness_plugin(harness).title_command(name), line) if s]
+
+    def advance(self):
+        """Read and act under the seat's send lock. True waits for another redraw."""
+        with notify.session_lock(self.session["name"]) as held:
+            if not self.session.get("pid") or self.stale(held):
+                return False
+            return self._answer(pane_text(self.session))
+
+    def _answer(self, pane):
+        rule, _ = screen_rule(self.harness, pane)
+        if not rule or rule["id"] == self.previous:
+            return True     # the next screen has yet to draw
+        if self.cards and rule["id"] == self.cards[0]["id"]:
+            region = pane_tail(strip_sgr(pane)).splitlines()[-rule["lines"]:]
+            card = rule["rows"].search("\n".join(region))
+            if not card or self.login and self.login != card["login"]:
+                return False
+            want = self.cards[0]["choose"].format(login=card["login"])
+            rows = [r.strip() for r in card["options"].splitlines()]
+            selected = [i for i, row in enumerate(rows) if row.startswith(self.cursor)]
+            choices = [i for i, row in enumerate(rows)
+                       if row.removeprefix(self.cursor).strip() == want]
+            if len(selected) != 1 or len(choices) != 1:
+                # A card without its copy row (an organization's policy can forbid the copy)
+                # is left as drawn: the seat waits at it on this login and reads needs you.
+                # The owner, 12 Dec 2026, asked whether ak should move such a seat back to
+                # its first login by itself: "Good enough"; no login of theirs draws that card.
+                return False
+            if card[0] == self.last or pane_unread(self.session):
+                return True
+            delta = choices[0] - selected[0]
+            key = "Down" if delta > 0 else "Up" if delta < 0 else "Enter"
+            if orch.tmux_out("send-keys", "-t", _pane(self.session), key,
+                             socket=orch.seat_socket(self.session))[0]:
+                return False
+            self.last, self.login = card[0], card["login"]
+            if key == "Enter":
+                self.previous = self.cards.pop(0)["id"]
+            return True
+        if not self.cards and self.lines and rule["state"] == "at_prompt":
+            entered = []
+            if type_at_prompt(self.session, self.lines[0], note, stale=self.stale,
+                              entered=lambda: entered.append(True)) or entered:
+                self.lines.pop(0)
+            return bool(self.lines)
+        return not self.cards and rule["state"] in ("working", "draft")
+
+
 def _resume_on(cfg, name, log, account, continuing, still=None, model=None, home=False):
     """Resume that seat's conversation on `account` (and `model`, where moving to one it
     continues with), told what the move cut (`cut_off`), as its first prompt where its harness
@@ -6204,13 +6291,29 @@ def _resume_on(cfg, name, log, account, continuing, still=None, model=None, home
         relaunched(name, harness, line, at, account=True, launched=takes)
 
 
-def field_empty(harness, pane):
-    """Whether that screen's input field, read whole, holds nothing: the only one a subscription
-    move respawns a live harness over, as the respawn ends whatever it holds."""
+def field_clear(harness, pane, last_prompt=None):
+    """Whether the field is empty or holds only the prompt the handover keeps, read whole."""
     # The owner, 5 Nov 2026: "the text in the input field should never be deleted ... Have the
     # change happen as soon as the input field is empty again, then we never risk that the
     # input gets lost."  A screen's rules can read a tall draft as an empty prompt.
-    return composer_draft(harness, pane) == ""
+    rule = last_prompt and screen_rule(harness, pane)[0]
+    if rule and (rule["picker"] or rule["state"] == "asking"):
+        return False    # a picker can hide a draft
+    if composer_draft(harness, pane) == "":
+        return True
+    rows = last_prompt and _composer_rows(harness, pane, exact=True)
+    return bool(rows and re.sub(r"\s+", "", "".join(rows))
+                == re.sub(r"\s+", "", last_prompt() or ""))
+
+
+def nothing_to_lose(seat, harness, last_prompt=None):
+    """A respawn's last look at that seat's pane, its keys frozen (`orch.launch`'s `still`): its
+    field empty or holding only the prompt handed over, and no keys its terminals hold unread before
+    its screen is read or after: one is taken off a terminal, or handed on to its harness's by
+    its wrapper, meanwhile.  One no terminal holds either time, not yet drawn, shows nowhere:
+    lost, the owner's choice of 21 Oct 2026."""
+    return (not pane_unread(seat) and field_clear(harness, pane_text(seat), last_prompt)
+            and not pane_unread(seat))
 
 
 def between_turns(name, harness, record, opened_at, pane=None, moving=False):
@@ -6239,7 +6342,7 @@ def between_turns(name, harness, record, opened_at, pane=None, moving=False):
         return False
     pane = pane_text(seat)
     fresh = observed(name, harness, pane, seat_read(name), time.time(), record=record)
-    return (quiet and fresh["state"] == "at_prompt" and field_empty(harness, pane)
+    return (quiet and fresh["state"] == "at_prompt" and field_clear(harness, pane)
             and not fresh.get("holds")
             and not _turn_in_flight(harness, fresh)[0] and not pane_unread(seat))
 
@@ -6257,9 +6360,12 @@ def _last_user_prompt(name):
     if not seat or not seat[3]:
         return None
     try:
-        turns_said = seat[0].said(*seat[1:])
+        return _last_prompt(seat[0].said(*seat[1:]))
     except (OSError, ValueError, config.Error):
         return None
+
+
+def _last_prompt(turns_said):
     last = next((turn.get("text") for turn in reversed(turns_said or ())
                  if isinstance(turn, dict) and turn.get("who") == "user"), None)
     return last if isinstance(last, str) and last.strip() else None
@@ -6733,15 +6839,17 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         if target is not None:
             try:
                 if owned:
-                    # the last look, its keys frozen: text typed since keeps the seat too
+                    # the last look, its keys frozen: text typed since keeps the seat too, as do
+                    # keys its terminals hold unread (`nothing_to_lose`), over a put-back prompt
+                    # asked again once its screen is read
                     def still(at):
                         bound = restored[0]["pane"] if restored else current_seat.get("pane")
                         target_seat = dict(current_seat, pane=at)
                         ok = ((not bound or at == bound)
                               and (bool(_holds_refused_prompt(target_seat, name, harness, cfg,
                                                               prompt=restored[1], end=True))
-                                   if restored else composer_draft(
-                                       harness, pane_text(target_seat)) == ""))
+                                   and not pane_unread(target_seat)
+                                   if restored else nothing_to_lose(target_seat, harness)))
                         return ok
                     try:
                         _resume_on(cfg, name, log, target, continuing, still, moving)
@@ -6786,8 +6894,9 @@ def seat_account(cfg, session, harness, provider, pane, dry_run, log, records=No
         seat_write(name, usage_wait={**wait, "reason": reason, "until": until})
         # Said here, under every look above, as a restart elsewhere respawns the pane: its own
         # conversation (a handover reads it), a turn to go on and none the owner began since,
-        # its field empty and no question of its own open (the restart would answer it).
-        return "spent" if (owned and continuing and not own_turn and field_empty(harness, pane)
+        # no text outside the handover and no question of its own open (the restart would answer it).
+        return "spent" if (owned and continuing and not own_turn
+                           and field_clear(harness, pane, lambda: _last_user_prompt(name))
                            and not owner_question(notify.last(name))) else True
 
 
@@ -7105,10 +7214,11 @@ def restart_elsewhere(cfg, name, log, waiting=True):
     (`continue_marks`) of another provider whose login the move picks has usage, by the owner's
     move (`orch.switch_orchestrator`): outside the lock, as it ends in `forget`, which takes it.
     A move that failed is made again by the next tick finding the seat spent, as a failed reopen
-    of another login is (`seat_account`).  `waiting` None, one waiting for nothing back to its
-    main (`continue_with`): only where that login's reading holds meters, and only paused, as
-    the tick looks and again on its pane frozen for the respawn (`still`); else the next tick
-    looks again.  Whether it moved."""
+    of another login is (`seat_account`), and one its pane frozen for the respawn (`still`)
+    finds with something to lose (`nothing_to_lose`).  `waiting` None, one waiting for nothing
+    back to its main (`continue_with`): only where that login's reading holds meters, and only
+    paused, as the tick looks and again on that frozen pane; else the next tick looks again.
+    Whether it moved."""
     try:
         record = config.load_session(cfg, name, required=False) or {}
         left, providers = record.get("orchestrator"), usage.collect(cfg)
@@ -7119,6 +7229,14 @@ def restart_elsewhere(cfg, name, log, waiting=True):
 
     # on the record and harness the tick read: by the last look (`pane`) the seat's names its main
     paused = _paused(cfg, name, harness, record, opened, moving=True)
+    # a waiting one's last look reads its frozen pane on ak's own server, the only one a launch
+    # replaces a harness on unasked (`orch.launch`), listing no server: a stalled one would
+    # outlast the freeze (FROZEN_MOST), refusing the respawn
+    def still(at, said):
+        if not waiting:
+            return paused(at)
+        return nothing_to_lose({"name": name, "pane": at}, harness, lambda: _last_prompt(said))
+
     for mark, home in continue_marks(record, waiting):
         try:
             other = config.model(cfg, mark)["provider"]
@@ -7146,7 +7264,7 @@ def restart_elsewhere(cfg, name, log, waiting=True):
         try:
             said = orch.switch_orchestrator(
                 cfg, name, mark, providers, main=None if home else record.get("back_to") or left,
-                still=None if waiting else paused, resumes=home)
+                still=still, resumes=home)
         except (config.Error, OSError) as exc:
             said = orch._one_line(exc)
         log(f"WARN {name} moving from {left} to {mark}: {said}" if said else
@@ -7218,6 +7336,7 @@ def health(cfg, state, dry_run, log, names=None):
             forget(gone, resolve=False, acknowledge=False)
             sync_seen(state, load_state())
     only = None if names is None else set(names)
+    clients = {}
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
     for session in seats:
         name = session["name"]
@@ -7238,6 +7357,9 @@ def health(cfg, state, dry_run, log, names=None):
             if not dry_run:
                 try:
                     orch.bind_pane(session)
+                    if only is None and not session.get("exited"):
+                        if follow := getattr(harness_load(harness).module, "follow_live", None):
+                            follow(name, clients)
                     renamed = follow_title(session, log)
                     if renamed:
                         session = dict(session, name=renamed)

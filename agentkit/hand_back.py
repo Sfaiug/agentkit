@@ -11,6 +11,14 @@ Steady is all of these, read here and never asked of another machine or the remo
   swap keeping the value it sent, so where the remote did not take it, this machine is never steady
   again and home is tried back once, not again and again.  And its watch holds a record of the
   lease made on this boot: one that cannot read the lease would never take it.
+
+A machine the owner picks as home on the Machines page (`standby._told`) is given home this way
+too: while it says it is steady, the home takes no turn at the lease and stands still once its
+proof is `pause.STALE` old, and the picked machine's watch sends its swap once it has read the
+lease unchanged for `lease.STILL`, twenty minutes.  The owner, 11 Dec 2026, told that ak stands
+still for about ten of those minutes and asked whether to build a handover of its own that takes
+about three: "Keep it as built".  Home changes hands one way, the one a takeover's tests cover,
+and a move is rare.
 """
 
 import contextlib

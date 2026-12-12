@@ -73,7 +73,7 @@ def leftovers():
         return []
     found, tagged = [], []
     for pid, stat in stats.items():
-        env = _environ(pid)
+        env = environ(pid)
         marked = re.fullmatch(r"(\d+) (\d+) (\d+) (\d+) (.+)", env.get(MARK, ""))
         tag = env.get(TMUX_OWNER)
         if (not (marked or tag) or stat.exited or RUN_MARKER in env or env.get("HOME") != home
@@ -175,7 +175,7 @@ def _untag():
         os.close(mem)
 
 
-def _environ(pid):
+def environ(pid):
     """That process's environment as it was started, by name; empty where it cannot be read."""
     return dict(pair.split("=", 1) for pair in _proc(pid, "environ").split("\0") if "=" in pair)
 

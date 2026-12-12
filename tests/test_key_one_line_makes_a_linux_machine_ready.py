@@ -49,6 +49,9 @@ def sshd_test(options):    # what sshd -t says of its settings and `options`
         print("Missing privilege separation directory: /run/sshd", file=sys.stderr)
         return 255
     return 0
+if name == "chown":    # Record the target while the parent directory descriptor is open.
+    target = Path(words[-1])
+    words[-1] = str(target.parent.resolve(strict=True) / target.name)
 with (root / "log").open("a") as log:
     print(json.dumps({{"run": [name, *words], "keys": read(keys), "sshd": read(conf),
                       "frontend": os.environ.get("DEBIAN_FRONTEND")}}), file=log)
@@ -109,8 +112,9 @@ BWRAP = shutil.which("bwrap")
 PROGRAMS = ("useradd", "usermod", "chown", "mkdir", "apt-get", "apt-cache", "systemctl", "curl")
 
 
-@unittest.skipUnless(BWRAP, "no bubblewrap here to bind root's files")
-class OneLineMakesALinuxMachineReady(unittest.TestCase):
+class LinuxMachine:
+    sandbox_ids = ("--uid", "0", "--gid", "0")
+
     def machine(self, system=DEBIAN, docker_cli=True, refuses=(), sshd=True, ssh_active=True):
         """A machine's root as files: none of ak's, sshd's settings directory empty, and its
         runtime directory only where ssh runs."""
@@ -129,20 +133,20 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
         standin.chmod(0o755)
         for name in PROGRAMS + ("sshd",) * sshd:
             (root / "bin" / name).symlink_to(standin)
-        for name in ("uname", "id", "grep", "sh", "tail", "chmod"):
+        for name in ("uname", "id", "getent", "grep", "sh", "tail", "chmod", "stat"):
             (root / "bin" / name).symlink_to(shutil.which(name))
         return root
 
     def run_on(self, root, script, *words):
-        """`script` piped into bash as root on `root`'s machine, named box-1: its output, and the
+        """`script` piped into bash on `root`'s machine, named box-1: its output, and the
         programs it ran."""
         (root / "log").write_text("")
-        binds = [("os-release", Path("/etc/os-release").resolve()), ("passwd", "/etc/passwd"),
-                 ("group", "/etc/group"), ("home", "/home"), ("ssh", "/etc/ssh"),
-                 ("lib", "/var/lib"), ("run", "/run")]
+        # Account tools lock and replace files in /etc, so give them the whole directory.
         ran = subprocess.run(
-            [BWRAP, "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--bind", root, root,
-             *(arg for mine, path in binds for arg in ("--bind", root / mine, path)),
+            [BWRAP, "--unshare-user", *self.sandbox_ids, "--ro-bind", "/", "/",
+             "--dev-bind", "/dev", "/dev", "--bind", root, root, "--bind", root, "/etc",
+             "--bind", root / "home", "/home", "--bind", root / "lib", "/var/lib",
+             "--bind", root / "run", "/run",
              "--unshare-net", "--unshare-uts", "--hostname", "box-1",
              "--", "/bin/bash", "-s", "--", *words],
             input=script, env={"PATH": str(root / "bin")}, umask=0o002, capture_output=True,
@@ -160,6 +164,11 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         return ran.stdout.splitlines()[-1]
 
+
+@unittest.skipUnless(BWRAP, "no bubblewrap here to bind root's files")
+class OneLineMakesALinuxMachineReady(LinuxMachine, unittest.TestCase):
+    sandbox_ids = ()    # Account setup is simulated, so keep fixture files' UID/GID for real chown.
+
     def test_a_debian_machine_gets_ak_its_key_docker_and_sshds_settings(self):
         root = self.machine()
         ran, log = self.run_on(root, JOIN, KEY)
@@ -171,8 +180,11 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
         self.assertEqual([oct(path.stat().st_mode & 0o022) for path in (
             root / "home/ak", root / "home/ak/.ssh", root / "home/ak/.ssh/authorized_keys")],
             ["0o0"] * 3)     # what sshd's StrictModes asks of them
-        chowned = next(one for one in log if one["run"] == ["chown", "-R", "ak:", "/home/ak"])
-        self.assertEqual(chowned["keys"], KEY + "\n")
+        ownership_changes = [one for one in log if one["run"][0] == "chown"]
+        self.assertEqual([one["run"] for one in ownership_changes], [["chown", "-h", "ak:", path]
+                         for path in ("/home/ak", "/home/ak/.ssh", "/home/ak/.ssh/authorized_keys")])
+        for chowned in ownership_changes:
+            self.assertEqual(chowned["keys"], KEY + "\n")
         installed = next(one for one in log if one["run"][:2] == ["apt-get", "install"])
         self.assertEqual((installed["run"], installed["frontend"]), (
             ["apt-get", "install", "-qy", "docker.io", "docker-cli", "git", "jq"],
@@ -188,6 +200,23 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
         self.assertEqual(self.address(ran), "ak@box-1")
         reloaded = next(one for one in log if one["run"] == ["systemctl", "reload", "ssh"])
         self.assertEqual(reloaded["sshd"], "MaxStartups 500:30:1000\n")
+
+    def test_key_ownership_uses_the_open_ssh_directory_after_a_rename(self):
+        root = self.machine()
+        chown = root / "bin/chown"
+        chown.unlink()
+        chown.write_text(f"""#!{sys.executable} -I
+from pathlib import Path
+import sys
+key = Path(sys.argv[-1])
+if key.name == "authorized_keys":
+    ssh = Path("/home/ak/.ssh")
+    ssh.rename(ssh.with_name(".ssh-moved"))
+    Path("/run/selected-key").write_bytes(key.read_bytes())
+""")
+        chown.chmod(0o755)
+        self.address(self.run_on(root, JOIN, KEY)[0])
+        self.assertEqual((root / "run/selected-key").read_text(), KEY + "\n")
 
     def test_where_docker_io_holds_dockers_client_no_docker_cli_is_asked_for(self):
         root = self.machine(docker_cli=False)
@@ -255,11 +284,12 @@ class OneLineMakesALinuxMachineReady(unittest.TestCase):
                           or one == ["tailscale", "up"]], [])
 
     def test_another_system_changes_nothing_says_which_it_sets_up_and_exits_2(self):
-        root = self.machine(system="ID=kali\nID_LIKE=debian\n")    # apt-get and all
+        root = self.machine(system="ID=alpine\n")
+        (root / "bin/apt-get").unlink()
         before = self.state(root)
         ran, log = self.run_on(root, JOIN, KEY, "tailscale")
         self.assertEqual(ran.returncode, 2, ran.stdout + ran.stderr)
-        self.assertIn("Debian and Ubuntu", ran.stderr)
+        self.assertIn("Debian, Ubuntu, Fedora, Arch and openSUSE", ran.stderr)
         self.assertEqual((log, self.state(root)), ([], before))
 
     def test_a_download_cut_short_anywhere_runs_nothing(self):

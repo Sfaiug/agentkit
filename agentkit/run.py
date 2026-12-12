@@ -431,9 +431,9 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                            if answered else same_model(cfg, executor, reviewer))
                 reason = "self-review" if is_self else "own-lab"
                 if reason == "self-review" or not state.get("executor_history"):
-                    # A saved self-review, or the launch's pair, steps aside when a better pair
-                    # is ready: its own model, then its own lab, reviews only as the last
-                    # choice (the owner, 18 and 22 Nov 2026).  A pair a handover left stays:
+                    # A saved self-review, or the launch's pair, steps aside when the drawn
+                    # builder has a better reviewer (the owner, 18 and 22 Nov 2026).
+                    # A pair a handover left stays:
                     # that handover kept out the builder it took the work from, and weighing
                     # the pair anew would hand the work straight back.  The owner, 1 Dec 2026,
                     # asked whether to leave that pair of one lab where a pair of two could run
@@ -458,7 +458,6 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
                         else:
                             exec_order = ready_order(as_launched, providers, workers, None,
                                                      repo=repo, reviewers=reviewers,
-                                                     writers=writers, reviewed_by=review_order,
                                                      quiet=True, skip=backoff)
                             better = best_pair(as_launched, exec_order, review_order,
                                                writers=writers, than=(executor, reviewer))
@@ -481,16 +480,15 @@ def loop(cfg, run_dir, task_path, opts, log, prior=None):
         replace_reviewer(state, reviewer, cfg=cfg)
     elif (preset_exec and not opts["--exec"] and not opts["--review"]
           and not usage.unready(cfg, preset_exec, providers)):
-        # the --bg parent already picked and printed this pair: adopt it through the
-        # same resuming validation a resume uses, so the line stays truthful when
-        # usage moved between the two picks.  An explicit pair re-picks, as before.
+        # The --bg parent already printed the pair. Keep its executor and use launch
+        # order if the reviewer needs to be picked again.
         if preset_rev not in order or same_model(cfg, preset_exec, preset_rev):
             # a saved reviewer keeps its identity; a stale one does not, nor a self-review
             # picked in a shortage the slot wait may have outlasted: the pick decides again
             preset_rev = None
         executor, reviewer = pick_models(cfg, providers, preset_exec,
                                          False if run_record.review_off(state) else preset_rev, log,
-                                         resuming=True, repo=repo, workers=workers,
+                                         preset=True, repo=repo, workers=workers,
                                          reviewers=reviewers)
     else:
         try:
@@ -1363,8 +1361,8 @@ def preset_models(cfg, opts, log, run_dir):
     """Pick executor/reviewer in the parent, saving them for the --bg child to adopt.
 
     The seat's terminal can only name the models if they are picked where the
-    terminal is.  The child adopts the pick through the same resuming validation a
-    resume uses, so the line stays truthful when usage moves between the two picks.
+    terminal is. The child validates the saved executor as on resume and uses the
+    launch order if it needs to pick a reviewer again.
     (None, None) when nothing can be picked yet -- spent providers, a stopped probe
     -- and the child then picks exactly as it always did, so a launch that cannot
     be named yet still starts unnamed.  A pick no launch can make is refused here, and

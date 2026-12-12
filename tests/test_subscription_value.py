@@ -1,5 +1,4 @@
-"""`price` on a provider's table is what each of its subscriptions costs a month, in whatever its
-owner pays in, and `ak usage --json` carries it as `price`, null without one.
+"""`ak usage --json` carries the price of the cached plan for each provider, null without one.
 Offline, on invented readings in a temporary HOME.
 """
 
@@ -24,10 +23,10 @@ class SubscriptionValue(Sandbox):
                                   "window_secs": 604800}, now)
         (config.STATE / "usage.json").write_text(json.dumps({"fetched_at": now, "providers": {
             provider: {"provider": provider, "meters": [week], "error": None, "resets": 0.0,
-                       "probed_at": now} for provider in ("anthropic", "openai")}}))
+                       "probed_at": now, "plan": "team"} for provider in ("anthropic", "openai")}}))
 
     def test_usage_json_carries_the_price(self):
-        self.cfg["providers"]["anthropic"]["price"] = 200
+        self.cfg["money"] = {"paid": {"USD": {"anthropic": {"team": 200}}}}
         out = io.StringIO()
         with patch.object(config, "load", return_value=self.cfg), \
                 patch.object(usage, "pick_order", return_value=[]), \
