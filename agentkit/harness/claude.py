@@ -589,12 +589,15 @@ recover_prompt = follow
 
 def _clients(directory):
     from .. import config, host, owner
+    limit = 64 * 1024
     with suppress(OSError, ValueError), os.scandir(directory) as entries:
         for entry in entries:
             with suppress(OSError, ValueError, RecursionError):
-                if not re.fullmatch(r"[0-9]+\.json", entry.name) or not entry.is_file(follow_symlinks=False):
+                if (not re.fullmatch(r"[0-9]+\.json", entry.name) or not entry.is_file(follow_symlinks=False)
+                        or entry.stat().st_size > limit):
                     continue
-                data = json.loads(config.read_regular(entry, 65536))
+                # parse_constant sees only NaN and signed or unsigned Infinity. int rejects all three.
+                data = json.loads(config.read_regular(entry, limit), parse_constant=int)
                 if not isinstance(data, dict) or data.get("kind") != "interactive":
                     continue
                 pid = data.get("pid")
@@ -606,19 +609,18 @@ def _clients(directory):
 
 
 def follow_live(name, clients):
-    """Share one reading per login this tick. Claude rewrites it in place, so the next tick
-    repairs a missed hook or a change made during this one."""
+    """Share one reading per directory. The next tick repairs any concurrent change."""
     from .. import config, orch
-    record = config.session_record(name) or {}
-    if not record.get("cwd"):
+    if not (record := config.session_record(name)) or not record.get("cwd"):
         return
-    directory = config_dir(record) / "sessions"
-    if directory not in clients:
-        clients[directory] = list(_clients(directory))
-    for pid, sid, env in clients[directory]:
-        with orch.for_seat(name, **env), suppress(OSError, ValueError, RuntimeError):
-            recover_prompt(name, {"hook_event_name": "UserPromptSubmit", "session_id": sid,
-                                  "transcript_path": str(transcript_path(record, sid))}, pid)
+    with suppress(OSError, ValueError, RuntimeError):
+        directory = (config_dir(record) / "sessions").resolve(strict=True)
+        if directory not in clients:
+            clients[directory] = list(_clients(directory))
+        for pid, sid, env in clients[directory]:
+            with orch.for_seat(name, **env), suppress(OSError, ValueError, RuntimeError):
+                recover_prompt(name, {"hook_event_name": "UserPromptSubmit", "session_id": sid,
+                                      "transcript_path": str(transcript_path(record, sid))}, pid)
 
 
 def is_process(words):

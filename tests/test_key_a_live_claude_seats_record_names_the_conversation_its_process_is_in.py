@@ -1,8 +1,6 @@
 """A tick sees a Claude seat's copy even when the owner sends no further prompt."""
 
-import json
-import time
-import unittest
+import json, time, unittest
 
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import BOXED, REAL_TMUX, Home, owner, rerun_boxed
@@ -16,9 +14,8 @@ def client(home, name, before, after):
     pid = seat.mark("")["pid"]
     live = {"kind": "interactive", "pid": pid, "sessionId": after,
             "procStart": str(owner(pid)["process_identity"]["ticks"])}
-    original = home.write(conversation(home, seat), "{}\n")
-    path = home.write(f".claude-second/sessions/{pid}.json", live)
-    return path, live, original.with_name(f"{after}.jsonl")
+    copy = home.write(conversation(home, seat), "{}\n").with_name(f"{after}.jsonl")
+    return home.write(f".claude-second/sessions/{pid}.json", live), live, copy
 
 
 @unittest.skipUnless(BOXED and REAL_TMUX, "no tmux, or no bwrap able to box the test here")
@@ -48,7 +45,8 @@ class LiveClaudeSeat(unittest.TestCase):
             path.mkdir()
             tick("A")
             path.rmdir()
-            for bad in (dict(live, procStart="0"), dict(live, kind="worker"), dict(live, pid=0)):
+            for bad in (dict(live, procStart="0"), dict(live, kind="worker"), dict(live, pid=0),
+                        dict(live, cwd=float("nan")), json.dumps(live).ljust(65536) + "x"):
                 tick("A", bad)
             _, _, other = client(home, "beta", "C", "D")
             home.write(other, "{}\n")
