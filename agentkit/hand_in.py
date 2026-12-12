@@ -311,12 +311,13 @@ def checked_site(site, workspace, quote=None):
 
 
 def site_proof(row):
-    """A finding's or follow-up's site and the proof it was handed in with: two alike are one."""
+    """A finding's or follow-up's site and the proof it was handed in with."""
     evidence = row.get("evidence") or {}
     return row.get("path"), row.get("line"), evidence.get("run"), evidence.get("quote")
 
 
-def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=()):
+def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
+            shared_quote_dir=None):
     reviewing = role.startswith("reviewer")
     if argv and argv[0] == "concede":
         if not reviewing:
@@ -400,6 +401,9 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     # finding upholds one (`dispute_answers`).
     upholds = kind == "finding" and "--run" in flags and any(
         row["path"] == name and line in row["lines"] for row in disputes)
+    if kind == "finding" and "--quote" in flags and str(Path(name).parent) == shared_quote_dir:
+        records = (row for row in records if row["kind"] != "finding"
+                   or (row["what"], row["why"]) == (what, why))
     same = name, line, flags.get("--run"), flags.get("--quote")
     if kind != "dispute" and any(site_proof(row) == same and not (
             upholds and row.get("kind") == "follow-up") for row in records):
@@ -565,7 +569,8 @@ def main(argv):
             if any(row.get("kind") in CLOSING for row in rows):
                 raise config.Error("this turn is already closed; hand in records before done, blocked or not-needed")
             row = checked(argv, rows[0]["workspace"], rows[0].get("role", "reviewer"),
-                          rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:])
+                          rows[0].get("findings", []), rows[0].get("disputes", []), rows[1:],
+                          shared_quote_dir=rows[0].get("checks", {}).get("shared_quote_dir"))
             if row["kind"] == "done" and rows[0].get("role", "reviewer").startswith("reviewer"):
                 check_disputes(rows[0], rows[1:])
             if row["kind"] == "done" and not rows[0].get("role", "reviewer").startswith("reviewer"):
