@@ -276,6 +276,13 @@ def holding(cfg):
     return now
 
 
+def _stale(cfg):
+    """Whether a save of `cfg` would land over another than the file the config held (_held) was
+    read as or last saved: `cfg` not that config, or config.toml changed since."""
+    held, mark = _held
+    return held is not None and (held is not cfg or config_mark() != mark)
+
+
 def _reread(cfg):
     """`cfg` read again as `holding` reads it, for a page `c` or Subscriptions opened on the
     config held to draw; one a caller handed in, held by none, as it is."""
@@ -4340,15 +4347,14 @@ def _write_config(cfg, table, before, defaults=None):
     either: one read before it (_reread), which an act an older draw made holds, is refused
     the same way."""
     global _held
-    held, mark = _held
     try:
         with config._config_lock():
-            if held is not None and (held is not cfg or config_mark() != mark):
+            if _stale(cfg):
                 table.clear()
                 table.update(before)
                 raise Changed
             config.save(cfg, defaults)
-            if held is not None:
+            if _held[0] is not None:
                 _held = cfg, config_mark()
     except (config.Error, OSError) as exc:
         table.clear()
@@ -6121,7 +6127,8 @@ def _config_page(name, page, move, ask, hub):
         return [(key, keys[:number].count(key)) for number, key in enumerate(keys)]
 
     def found(now, row, number):      # `row` (who) on rows `now`, else the one at `number` or last
-        return next((at for at, each in enumerate(now) if each == row), min(number, len(now) - 1))
+        return next((at for at, each in enumerate(now) if each == row),
+                    max(0, min(number, len(now) - 1)))
 
     def seen(rows):                   # each row as drawn, minus its act: a changed survivor lands
         return [(identity, shown(label), value, *rest)
@@ -6277,8 +6284,10 @@ def _config_page(name, page, move, ask, hub):
                 here = ("row", found(who(rows), field_row, here[1]))
                 body, places = page_body([(("row", number), shown(label), value)
                                           for number, (label, value, *_) in enumerate(rows)])
-                # under the row's last line, a value that wrapped included
-                end = 1 + max(line for line, (row, _) in places.items() if row == here)
+                # under the row's last line, a value that wrapped included; on top where the
+                # page has none, its machine removed while the field is open
+                end = 1 + max((line for line, (row, _) in places.items() if row == here),
+                              default=-1)
                 body[end:end], said = lines, note_lines(note)
                 first, room = matrix_page(body, {end: ("lines", [])}, "lines", top, said, keys)
                 terminal.frame(title, [*body[first:first + room], *said], keys)
@@ -6947,7 +6956,7 @@ def config_machines(cfg):
         number in force, or `no limit`, then `said`, dim.  Enter opens a field: a whole number
         of 1 or more is saved there, 0 or nothing typed takes it off, anything else is refused
         in a sentence."""
-        def field(draw):
+        def field(draw, cfg=cfg):     # the config drawn: one its draws read since is not saved
             typed = terminal.field("    ", "a whole number, or 0 for no limit",
                                    around=lambda line: draw([line]))
             if typed is None or terminal.is_esc(typed):
@@ -6966,6 +6975,8 @@ def config_machines(cfg):
                 table["max_runs"] = number
             elif "max_runs" in table:
                 del table["max_runs"]
+            elif _stale(cfg):       # none to take off as drawn: config.toml may hold one now
+                raise Changed
             else:
                 return ""
             err = _saved(cfg, cfg, before)
@@ -7039,6 +7050,8 @@ def config_machines(cfg):
         saved = []              # [number] just saved by Enter, drawn once for its blink
 
         def page():
+            nonlocal cfg
+            cfg = _reread(cfg)
             if saved:
                 held, said = saved.pop(), ()
             else:
@@ -7061,6 +7074,10 @@ def config_machines(cfg):
         first, saved, last_home = [hours], [], [()]
 
         def page():
+            nonlocal cfg
+            cfg = _reread(cfg)
+            if name not in machines._listed(cfg):   # removed elsewhere: closed, not written back
+                return [], ""
             if saved:
                 cap, extra = saved.pop(), last_home[0]
             else:
@@ -7077,6 +7094,8 @@ def config_machines(cfg):
 
     def stand_in_opens(host):
         def page():
+            nonlocal cfg
+            cfg = _reread(cfg)
             config.load()       # as on Machines' own page
             return home_rows(None, host), ""
 
@@ -7103,6 +7122,8 @@ def config_machines(cfg):
         return open_page
 
     def page():
+        nonlocal cfg
+        cfg = _reread(cfg)
         known = machines.known()
         found, why = stand_ins(known)
         joined = {same: stand_in_value(age, takes, own=False)
