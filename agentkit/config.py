@@ -756,13 +756,13 @@ def load():
         if not isinstance(cfg.get(key), dict):
             raise Error(f"{path}: missing [{key}] table")
     for name, entry in cfg["providers"].items():
-        if isinstance(entry, dict) and isinstance(entry.get("price"), dict):
+        if isinstance(entry, dict) and "price" in entry:
             sep = "·"
             try:
                 sep.encode(getattr(sys.stderr, "encoding", None) or "utf-8")
             except UnicodeEncodeError:
                 sep = ">"
-            raise Error(f"{path}: remove the price table from [providers.{_toml_key(name)}]. "
+            raise Error(f"{path}: remove price from [providers.{_toml_key(name)}]. "
                         f"A price is kept per plan on config {sep} money.")
     drop_bare_free(cfg)     # one an older removal of its last model left behind
     # each table of [models], offered or not, as adding its provider's table offers one that was

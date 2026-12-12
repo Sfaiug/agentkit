@@ -4,12 +4,10 @@
 to each list price, to the cent, a half cent up.  Any other currency or `vat`, or a `money` that
 is no table, is refused as the config loads, exit 2 and one line.
 
-A plan's price is first what config.toml keeps for it in that currency
-(`[money.paid.<currency>.<provider>]`), above 0 up to 1,000,000; else its provider's `price` in
-the config where that is one number (no boolean) from 0 to 1,000,000, as written, the owner's own
-word in what they pay in; else the harness's list price for that plan before tax in that
-currency with `[money] vat` percent added, null where it lists none, as no price is converted
-from another currency.  Claude's Pro is $20 or 18 euros, Max 5x $100 or 90 euros, Max 20x $200
+A plan's price is what config.toml keeps for it in that currency under
+`[money.paid.<currency>.<provider>]`, above 0 up to 1,000,000.  Otherwise it is the harness's
+list price in that currency with `[money] vat` percent added, null where it lists none.
+Claude's Pro is $20 or 18 euros, Max 5x $100 or 90 euros, Max 20x $200
 or 180 euros.  ChatGPT's Pro is $200 with no euro price, `promax` $500 or 429 euros.  Google's
 AI Pro is $19.99.
 
@@ -47,28 +45,25 @@ class ModelsJsonMoney(WeekMeters):
         self.models = {"anvil": "claude", "bolt": "codex"}
         self.plans = dict(PLANS)
 
-    def configure(self, money=None, extra="", **providers):
-        """The config: `money` its `money` where given, `extra` TOML appended, and each provider's
-        table given its keys in `providers`."""
+    def configure(self, money=None, extra=""):
+        """Write the config with `money` where given and `extra` TOML appended."""
         week = {"name": "weekly", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}
         self.home.write(".agentkit/state/usage.json", {"fetched_at": NOW, "providers": {
             provider: {"accounts": {account: {"meters": [week]} for account in accounts}}
             for provider, accounts in self.logins.items()}})
         akconfig.write(self.home, self.models,
-                       providers={provider: {"mode": "subscription", "accounts": accounts,
-                                             **providers.get(provider, {})}
+                       providers={provider: {"mode": "subscription", "accounts": accounts}
                                   for provider, accounts in self.logins.items()},
                        settings=None if money is None else {"money": money}, extra=extra)
 
-    def money(self, currency=None, paid=None, vat=None, extra="", **providers):
+    def money(self, currency=None, paid=None, vat=None, extra=""):
         """`ak models --json`'s `money`, the config's `[money] currency` `currency`, `[money.paid]`
-        `paid` and `[money] vat` `vat` where given, `extra` TOML appended, and each provider's
-        table given its keys in `providers`, each login of `self.plans` having risen 10 points on
-        its plan."""
+        `paid` and `[money] vat` `vat` where given, `extra` TOML appended, each login of
+        `self.plans` having risen 10 points on its plan."""
         table = {**({"currency": currency} if currency else {}),
                  **({"paid": paid} if paid is not None else {}),
                  **({"vat": vat} if vat is not None else {})}
-        self.configure(table or None, extra=extra, **providers)
+        self.configure(table or None, extra=extra)
         self.rows = {table: [] for table in TABLES}
         for (provider, account), plan in self.plans.items():
             self.read(50, 10, plan, account, provider)
@@ -83,26 +78,6 @@ class ModelsJsonMoney(WeekMeters):
     def test_euros_from_the_euro_table_and_a_plan_it_does_not_hold_has_none(self):
         self.assertEqual(self.money("EUR"), {"currency": "EUR", "month": {
             "anthropic": {"max 20x": 180, "team": None}, "openai": {"pro": None}}})
-
-    def test_a_price_of_one_number_wins_in_either_currency(self):
-        for currency, pro in (("USD", 200), ("EUR", None)):
-            with self.subTest(currency):
-                self.assertEqual(self.money(currency, anthropic={"price": 175.5}),
-                                 {"currency": currency, "month": {
-                                     "anthropic": {"max 20x": 175.5, "team": 175.5},
-                                     "openai": {"pro": pro}}})
-        self.assertEqual(self.money("USD", anthropic={"price": 0}, openai={"price": 1_000_000}),
-                         {"currency": "USD", "month": {
-                             "anthropic": {"max 20x": 0, "team": 0},
-                             "openai": {"pro": 1_000_000}}})
-        # a boolean, negative, past 1,000,000 or non-number is no price
-        for anthropic, openai in ((True, -1), (1_000_001, "200")):
-            with self.subTest((anthropic, openai)):
-                self.assertEqual(self.money("EUR", anthropic={"price": anthropic},
-                                            openai={"price": openai}),
-                                 {"currency": "EUR", "month": {
-                                     "anthropic": {"max 20x": 180, "team": None},
-                                     "openai": {"pro": None}}})
 
     def test_a_currency_neither_usd_nor_eur_or_no_table_is_refused(self):
         path = self.home.path / ".agentkit/config.toml"
@@ -123,15 +98,15 @@ class ModelsJsonMoney(WeekMeters):
             with self.subTest(currency):
                 self.assertEqual(self.money(currency)["month"]["openai"]["promax"], price)
 
-    def test_a_kept_price_wins_in_its_currency_over_provider_and_list_prices(self):
-        paid = {"EUR": {"anthropic": {"max 20x": 150, "team": 25.5}, "openai": {"pro": 190}}}
-        self.assertEqual(self.money("EUR", paid=paid, anthropic={"price": 175.5}),
+    def test_a_kept_price_wins_only_in_its_currency(self):
+        paid = {"EUR": {"anthropic": {"max 20x": 150, "team": 25.5}, "openai": {"pro": 1_000_000}}}
+        self.assertEqual(self.money("EUR", paid=paid),
                          {"currency": "EUR", "month": {
                              "anthropic": {"max 20x": 150, "team": 25.5},
-                             "openai": {"pro": 190}}})
-        self.assertEqual(self.money("USD", paid=paid, anthropic={"price": 175.5}),
+                             "openai": {"pro": 1_000_000}}})
+        self.assertEqual(self.money("USD", paid=paid),
                          {"currency": "USD", "month": {
-                             "anthropic": {"max 20x": 175.5, "team": 175.5},
+                             "anthropic": {"max 20x": 200, "team": None},
                              "openai": {"pro": 200}}})
 
     def test_a_kept_value_that_is_no_price_leaves_the_list_price(self):
@@ -170,14 +145,15 @@ class ModelsJsonMoney(WeekMeters):
         self.assertEqual(self.money(vat=0)["month"]["google"]["Google AI Pro"], 19.99)
         self.assertEqual(self.money(vat=100)["month"]["anthropic"]["max 20x"], 400)
 
-    def test_vat_leaves_a_kept_price_and_a_providers_own_price_as_written(self):
+    def test_vat_leaves_a_kept_price_as_written(self):
         self.plans[("anthropic", "second")] = "pro"
-        paid = {"USD": {"anthropic": {"max 20x": 150}}, "EUR": {"anthropic": {"max 20x": 150}}}
-        self.assertEqual(self.money("USD", paid=paid, vat=19, openai={"price": 175.5}),
+        paid = {code: {"anthropic": {"max 20x": 150}, "openai": {"pro": 175.5}}
+                for code in ("USD", "EUR")}
+        self.assertEqual(self.money("USD", paid=paid, vat=19),
                          {"currency": "USD", "month": {
                              "anthropic": {"max 20x": 150, "pro": 23.8},
                              "openai": {"pro": 175.5}}})
-        self.assertEqual(self.money("EUR", paid=paid, vat=19, openai={"price": 175.5}),
+        self.assertEqual(self.money("EUR", paid=paid, vat=19),
                          {"currency": "EUR", "month": {
                              "anthropic": {"max 20x": 150, "pro": 21.42},
                              "openai": {"pro": 175.5}}})
@@ -204,16 +180,15 @@ class ModelsJsonMoney(WeekMeters):
         self.logins, self.plans = {"acme": ["default"]}, {("acme", "default"): "Max"}
         self.money()
         self.home.write(".agentkit/state/logins.json", {"acme": {"default": {"plan": "Max"}}})
-        config_path = self.home.path / ".agentkit/config.toml"
         manifest_path = self.meter.dir / "echo.toml"
-        base_config, base_manifest = config_path.read_text(), manifest_path.read_text()
-        for source in ("provider", "manifest"):
+        base_manifest = manifest_path.read_text()
+        for source in ("paid", "manifest"):
             for amount in ("0x1" + "0" * 256, "1e308"):
                 with self.subTest(source=source, amount=amount):
                     manifest_path.write_text(
                         base_manifest + (f"\n[plans]\nMax = {amount}\n" if source == "manifest" else ""))
-                    config_path.write_text(base_config if source == "manifest" else base_config.replace(
-                        '[providers."acme"]', f'[providers."acme"]\nprice = {amount}'))
+                    self.configure(extra=f"[money.paid.USD.acme]\nMax = {amount}"
+                                   if source == "paid" else "")
                     usage_done = self.home.ak("usage", "--json", env=ENV)
                     self.assertEqual(usage_done.code, 0, usage_done.out + usage_done.err)
                     json.loads(usage_done.out, parse_constant=invalid_constant)

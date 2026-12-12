@@ -39,18 +39,14 @@ class PlanPrices(unittest.TestCase):
             meter.week(provider, account, used=50)
         self.plans = {login: plan for login, (_, plan) in PLANS.items()}
 
-    def usage(self, money=None, **providers):
-        """Each login's (`price` on `ak usage --json`, `a month` on `ak usage`), its provider's
-        table given its keys in `providers`, each login on its plan in `self.plans`, with
-        `[money]` set to `money` where given."""
+    def usage(self, money=None):
+        """Each login's (`price` on `ak usage --json`, `a month` on `ak usage`) for its plan
+        in `self.plans`, with `[money]` set to `money` where given."""
         akconfig.write(self.home, {"anvil": "claude", "bolt": "codex", "crux": "antigravity",
                                   "dart": "grokbuild"},
                        settings={"money": money} if money else None,
                        providers={"anthropic": {"mode": "subscription",
-                                                "accounts": ["default", "second"],
-                                                **providers.get("anthropic", {})},
-                                  **{name: {"mode": "subscription", **providers.get(name, {})}
-                                     for name in ("openai", "google", "xai")}})
+                                                "accounts": ["default", "second"]}})
         logins = {}
         for (provider, account), plan in self.plans.items():
             logins.setdefault(provider, {})[account] = {
@@ -74,11 +70,11 @@ class PlanPrices(unittest.TestCase):
                                         ("google", "default"): (19.99, "$19.99"),
                                         ("xai", "default"): (8, "$8")})
 
-    def test_the_table_shows_a_providers_price_only_once_the_plan_is_read(self):
+    def test_a_kept_price_does_not_apply_to_a_login_with_no_plan(self):
         self.plans[("anthropic", "second")] = None
-        got = self.usage(anthropic={"price": 150})
+        got = self.usage(money={"paid": {"USD": {"anthropic": {"max 20x": 150}}}})
         self.assertEqual(got[("anthropic", "default")], (150, "$150"))
-        self.assertEqual(got[("anthropic", "second")], (150, "-"))
+        self.assertEqual(got[("anthropic", "second")], (None, "-"))
         self.assertEqual(got[("openai", "default")], (200, "$200"))
 
     def test_in_euros_vat_applies_only_to_the_plan_at_list_price(self):
