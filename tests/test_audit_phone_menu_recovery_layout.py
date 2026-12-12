@@ -690,8 +690,9 @@ class Phone(Sandbox):
 
     @staticmethod
     def row_marks(line):
-        """A new-session row's three marks in their columns' order: orch, exec, review."""
-        return "".join(char for char in line if char in "●○■□")
+        """A new-session row's three marks in their columns' order: orch, exec, review, the last
+        a — where its harness never reviews."""
+        return "".join(char for char in line if char in "●○■□—")
 
     def picked(self, phone, title, want):
         """The new-session screen once the `title` row's marks read `want`.
@@ -702,8 +703,8 @@ class Phone(Sandbox):
         def ready(screen):
             joined = "\n".join(screen)
             last = next((line for line in reversed(screen) if line.strip()), "")
-            row = next((line for line in screen if title in line and self.row_marks(line)), "")
-            return (self.row_marks(row) == want and "agentkit · new session" in joined
+            return (any(title in line and self.row_marks(line) == want for line in screen)
+                    and "agentkit · new session" in joined
                     and last.endswith("esc back"))
         return phone.wait(ready, f"{title} marked {want}")
 
@@ -724,11 +725,10 @@ class Phone(Sandbox):
         screen = self.picked(phone, "6 Astra", "●■■")
         phone.keys("Right", "Right")         # past its orch effort to the executor column, then
                                              # every worker added
-        # each by its full name, as much of it as a phone's screen holds; Grok's and Gemini's
-        # harnesses never review, so their reviews cell is a dim — and no mark
+        # each by its full name, as much of it as a phone's screen holds
         for title, steps, want in (("Fable", ("Up", "Up"), "○■□"),
-                                   ("Spark", ("Down",) * 3, "○■□"), ("Grok", ("Down",), "○■"),
-                                   ("4 Hyd", ("Down",), "○■"), ("MiMo", ("Down",), "○■□")):
+                                   ("Spark", ("Down",) * 3, "○■□"), ("Grok", ("Down",), "○■—"),
+                                   ("4 Hyd", ("Down",), "○■—"), ("MiMo", ("Down",), "○■□")):
             phone.keys(*steps, "Space")
             screen = self.picked(phone, title, want)   # executing, not reviewing
         self.fits(screen, width, height)
