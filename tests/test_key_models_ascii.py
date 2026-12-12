@@ -14,7 +14,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig
 from fixtures.akscreen import ENV
-from test_key_models_own_tables import COSTS, MODELS, TAKEN_BACK, used_home
+from test_key_models_own_tables import BROKE_LATER, COSTS, MODELS, TAKEN_BACK, used_home
 
 ASCII = [{"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"},
          {"LC_ALL": "C.UTF-8", "PYTHONIOENCODING": "ascii"}]
@@ -41,11 +41,11 @@ class ModelsAscii(unittest.TestCase):
                 shown = self.models(home, 120, env)
                 self.assertTrue(next(line for line in shown if line.startswith(
                     "* Acme Nova 7 Plus")).endswith("  EUR 0.15, 0.4%"), shown)
-                self.assertEqual(shown[-6:], [
+                self.assertEqual(shown[-7:], [
                     "answers in: half its turns take no longer, "
                     "missed asks: what you asked for that a finished job lacked, per check",
                     f"reviews and issues: per task, {TAKEN_BACK}",
-                    *COSTS,
+                    BROKE_LATER, *COSTS,
                     "no amount: no price in euros for OpenAI - pro (c, Money)"])
 
 

@@ -27,6 +27,7 @@ from .rates import Usage
 WINDOW = 30 * 86400
 ROLES = ("orchestrator", "executor", "reviewer")
 USAGE_ROLES = ("executor", "reviewer")
+OWN_COUNTS = ("tasks", "live", "first_pass", "broke", "reviews", "issues", "disputed", "taken_back")
 # What a team's tasks spent, in hours: each the sum of these columns over every run of them
 HOURS = {"build": ("executor_seconds",), "review": ("reviewer_seconds",),
          "checks": ("done_when_seconds",),
@@ -124,15 +125,14 @@ def _unused():
 
 
 def _bucket(fields):
-    """One row of a breakdown (`VIEWS`) or `own_sizes`, before its tasks add theirs."""
+    """A row's counts, hours and usage before its tasks add theirs."""
     return {**dict.fromkeys(fields, 0), "hours": dict.fromkeys(HOURS, 0), "usage": _unused()}
 
 
 def _team(roles):
     """A team's row, before its tasks add theirs: `roles`, {role: who did it}."""
-    return {**roles, "tasks": 0, "first_run": 0, "live": 0, "first_pass": 0, "reviews": 0,
-            "issues": 0, "disputed": 0, "taken_back": 0, "hours": dict.fromkeys(HOURS, 0),
-            "usage": _unused(), "usage_live": _unused(), **{view: {} for view, *_ in VIEWS}}
+    return {**roles, "first_run": 0, **_bucket(OWN_COUNTS), "usage_live": _unused(),
+            **{view: {} for view, *_ in VIEWS}}
 
 
 def _orchestrated(team, by_seat, wrote):
@@ -231,7 +231,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     role's {"name", "effort"} alone, each with its tasks, those
     whose first run merged (`history.merged`), those any of whose runs merged (`live`), those
     whose first run's first review (first written of its lowest round) was round 1 with verdict
-    `PASS` (`first_pass`), the `reviews` rows with a round above zero over every run of them
+    `PASS` (`first_pass`), those with a positive `landing_breaks` on any run (`broke`),
+    the `reviews` rows with a round above zero over every run of them
     (`reviews`), their non-negative `blocking` summed (`issues`), the `findings` rows of those
     runs whose `outcome` is a text (`disputed`) and of them those `conceded` or `dropped`
     (`taken_back`), the hours every run of them spent, exact (`HOURS`), and the `usage`
@@ -309,6 +310,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                 own_teams.setdefault(own_key, {**_team(own_roles), "outcomes": {}})]
         first_merged = history.merged(task[0])
         live = first_merged or any(map(history.merged, task[1:]))
+        broke = any(_whole(run.get("landing_breaks"), 1) for run in task)
         size = _size(task)
         upto = None if size is None else _upto(size, SIZE)
         issues = first_review and first_review.get("blocking")
@@ -317,6 +319,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             team["first_run"] += first_merged
             team["first_pass"] += bool(first_review and first_review["round"] == 1
                                        and first_review.get("verdict") == "PASS")
+            team["broke"] += broke
             team["reviews"] += sum(map(len, by_run))
             team["issues"] += sum(row["blocking"] for rows in by_run for row in rows
                                   if _whole(row.get("blocking")))

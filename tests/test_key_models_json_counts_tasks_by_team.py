@@ -130,7 +130,7 @@ def raw_history(home, runs, reviews, findings=None):
 
 def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, issues=0,
          disputed=0, taken_back=0, reviewer_effort="medium", usage=EMPTY, orchestrator="nova",
-         orchestrator_effort="high"):
+         orchestrator_effort="high", broke=0):
     """A team's row, its runs from before ak recorded each role's harness and model; each team
     here that took any usage had every task live, which so took it all
     (tests/test_key_models_json_usage_of_live_tasks.py)."""
@@ -139,7 +139,7 @@ def team(executor_effort, tasks, first_run, live, runs, first_pass, reviews, iss
             "executor": {"name": "bolt", "effort": executor_effort, **unrecorded},
             "reviewer": {"name": "crux", "effort": reviewer_effort, **unrecorded},
             "tasks": tasks, "first_run": first_run, "live": live,
-            "first_pass": first_pass, "reviews": reviews, "issues": issues,
+            "first_pass": first_pass, "broke": broke, "reviews": reviews, "issues": issues,
             "disputed": disputed, "taken_back": taken_back,
             "hours": {"build": runs, "review": runs / 2, "checks": runs / 4, "waiting": runs},
             "usage": usage, "usage_live": usage}
@@ -179,7 +179,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
             run("fix-docs", 4),
             run("fix-legacy", 3.5),
             run("write-cache", 3, executor_effort="low", **FAILED),
-            run("finish-cache", 2, change="write-cache", executor="crux"),
+            run("finish-cache", 2, change="write-cache", executor="crux", landing_breaks=2),
             run("fix-api-again", 1, kind="follow-up"),
         ]
         reviews = [
@@ -198,7 +198,7 @@ class ModelsJsonCountsTasksByTeam(unittest.TestCase):
         self.assertCountEqual(without_rows(json.loads(done.out)["runs"]["teams"]), [
             team("max", 2, 2, 2, 2.0, 1, 3, 2),
             team("max", 1, 1, 1, 1.0, 1, 1, 0, reviewer_effort=None),
-            team("low", 1, 0, 1, 2.0, 0, 3, 4)])
+            team("low", 1, 0, 1, 2.0, 0, 3, 4, broke=1)])
 
     def test_each_team_s_disputed_and_taken_back_issues(self):
         runs = [run("fix-api", 3)]
