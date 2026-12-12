@@ -19,6 +19,11 @@ class Usage:
 
     def add(self, used, share=1):
         """Add a run's usage, or the exact share of a seat's usage its tasks account for."""
+        # A share is an exact fraction, so the same tasks grouped two ways add up to one total,
+        # and tokens whose plan has no rate yet are kept beside the points, never dropped, so an
+        # amount that lacks them can say so.  The owner, 24 Nov 2026: "all spend we do shall flow
+        # in the calcualtion and correctly split across the three roles. No token not taken into
+        # account."
         if share:
             for counts, part in ((self.points, used.points), (self.unrated, used.unrated)):
                 for key, value in part.items():
