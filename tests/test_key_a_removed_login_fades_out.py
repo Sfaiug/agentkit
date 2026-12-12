@@ -2,9 +2,9 @@
 under `Claude II`, Claude's second login, and `Remove` picked, part way through `motion.LEAVES`
 the card's question stands on its row in an ink between its own and the screen's background;
 past it the Subscriptions page is up without `Claude II`, Claude's first login on it, and
-config.toml lists that login alone.  At 8 colours nothing fades: the first screen after the
-pick is that page, but for its sign-out's wait
-(tests/test_key_signing_a_login_in_or_out_moves_the_rule.py).
+config.toml lists that login alone.  At 8 colours nothing fades.  Even when the save waits on
+the config lock, only the sign-out wait (tests/test_key_signing_a_login_in_or_out_moves_the_rule.py)
+may come between the pick and that page.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) on the
 injected motion clock (tests/fixtures/clock.py), each update it writes read by `pipe-pane`.
@@ -23,7 +23,9 @@ import test_key_a_seats_row_fades_out as seats
 from test_key_a_seats_row_fades_out import between, rgb
 import test_key_removed_subscription_signs_out as subscriptions
 from test_key_removed_subscription_signs_out import MAIN_KEYS, PAGE, lines, row_at, title
+import test_key_saving_roles_and_the_config_waits_with_the_rule as saving
 
+EIGHT = {"TERM": "xterm", "COLORTERM": ""}
 LEAVES = 0.2                    # motion.LEAVES
 OPENED, PICKED = 1000.0, 1010.0     # the page up; `Remove` picked, the card at rest
 ASKED = "Remove Claude II?"
@@ -33,6 +35,7 @@ SIGNING_OUT = "signing out Claude II"   # its sign-out's wait, which may come fi
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ARemovedLoginFadesOut(unittest.TestCase):
     to = subscriptions.Subscriptions.to
+    held = saving.SavingTheConfigWaitsWithTheRule.held
     at, shows, updates = (seats.ARemovedPastSessionFadesOut.at,
                           seats.ARemovedPastSessionFadesOut.shows,
                           seats.ARemovedPastSessionFadesOut.updates)
@@ -58,7 +61,7 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         self.term.keys("Right", "Right", "Enter")          # `− remove`, last on its line
         self.term.wait("› ✓ Keep")
 
-    def removing(self, env):
+    def removing(self, env, *, hold_save=False):
         """`Remove` picked on `Claude II`'s card in a terminal with `env`: the screen's looks as
         the pick found them, at rest."""
         self.on_card(env)
@@ -69,7 +72,11 @@ class ARemovedLoginFadesOut(unittest.TestCase):
         self.raw = self.home.root / "raw"
         self.raw.touch()
         self.home.tmux("pipe-pane", "-t", self.term.pane, f"cat >{self.raw}", server=SERVER)
-        self.term.type("\r")
+        if hold_save:
+            with self.held(self.home.path / ".agentkit", "Enter"):
+                self.term.wait(lambda _: self.updates())    # force the wait before letting go
+        else:
+            self.term.type("\r")
         return before
 
     def gone(self, screen):
@@ -94,7 +101,14 @@ class ARemovedLoginFadesOut(unittest.TestCase):
                          ["default"])
 
     def test_at_eight_colours_the_first_screen_after_the_pick_is_the_page(self):
-        self.removing({"TERM": "xterm", "COLORTERM": ""})
+        self.removing(EIGHT)
+        self.assert_page_first()
+
+    def test_at_eight_colours_a_slow_save_never_brings_the_card_back(self):
+        self.removing(EIGHT, hold_save=True)
+        self.assert_page_first()
+
+    def assert_page_first(self):
         # pipe-pane may lag the pane
         self.term.wait(lambda _: any(map(self.gone, self.updates())))
         shown = self.updates()

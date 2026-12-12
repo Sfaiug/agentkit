@@ -4291,6 +4291,14 @@ def _effort_moves(levels, effort, kind, bright, word, cells):
 
 
 def _saved(cfg, table, before, defaults=None):
+    """Run _write_config under the page's `saving config` wait unless this thread already
+    holds the lock.  A save on another thread would then wait on its own process."""
+    def save():
+        return _write_config(cfg, table, before, defaults)
+    return save() if getattr(config._locking, "held", False) else _saving(save, "saving config")
+
+
+def _write_config(cfg, table, before, defaults=None):
     """config.save, `defaults` with it; "" when it held.  One that fails puts `table` back as
     `before`, so the screen, and the menu after it, go on with what the file holds, and says
     why.  The config a screen holds (_held) is written only over the file it last read or saved,
@@ -4298,26 +4306,18 @@ def _saved(cfg, table, before, defaults=None):
     whose change a whole write would take out, nothing is written, `table` goes back as it
     does for a save that fails, and Changed is raised.  While one is held no other is written
     either: one read before it (_reread), which an act an older draw made holds, is refused
-    the same way.  It is waited on as `saving config`
-    (_saving), save on a thread holding that lock already, which saves in place: the lock is
-    each thread's (config._locking), and a save off it would wait on its own process."""
-    held = _held[0]
-
-    def save():
-        global _held
+    the same way."""
+    global _held
+    held, mark = _held
+    try:
         with config._config_lock():
-            if held is not None and (held is not cfg or config_mark() != _held[1]):
+            if held is not None and (held is not cfg or config_mark() != mark):
                 table.clear()
                 table.update(before)
                 raise Changed
             config.save(cfg, defaults)
             if held is not None:
                 _held = cfg, config_mark()
-    try:
-        if getattr(config._locking, "held", False):
-            save()
-        else:
-            _saving(save, "saving config")
     except (config.Error, OSError) as exc:
         table.clear()
         table.update(before)
@@ -5535,9 +5535,11 @@ def config_remove_provider(cfg, picked):
             cfg["providers"][name]["accounts"].remove(account)
     except (config.Error, OSError) as exc:
         return str(exc)
-    # no key leaves it: its Esc would drop what a sign-out that failed says
-    return _saved(cfg, cfg, before) or waited(lambda: _signed_out(harness, name, account, label),
-                                              title, doing=f"signing out {label}", back=False)
+
+    def remove():
+        # _saving would put the dismissed card back after a slow save.
+        return _write_config(cfg, cfg, before) or _signed_out(harness, name, account, label)
+    return waited(remove, title, doing=f"signing out {label}", back=False)
 
 
 def _signed_out(harness, provider, account, label):
