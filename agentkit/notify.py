@@ -1730,12 +1730,11 @@ def _intent(name, done_at):
     current = conversation_of(name)
     if current is None or not current[3]:
         return
+    # A /clear can change the sample even under the seat lock. The done still belongs here.
     receipt = key(current)
     seats = conversations_of(name)
-    if not seats or key(seats[-1]) != receipt:
-        return
     known = [history.last_done(key(seat)) for seat in seats]
-    if None in known:
+    if not known or None in known:
         return
     last, since, then = max(known, key=lambda row: (row[0] is not None, row[0]))
     records = menu.run_records()

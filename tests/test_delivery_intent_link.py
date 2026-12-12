@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
 from agentkit import config, harness, history, notify
@@ -86,6 +87,25 @@ class DeliveryIntentLink(Sandbox):
         self.ended("run", owner="fix-api", started_at=40)
         self.done(60)
         self.assertEqual(self.receipts(), ([("claude:b", 60, None)], []))
+
+    def test_a_clear_during_done_keeps_the_boundary_on_the_finishing_conversation(self):
+        first = self.said("a", 10)
+        self.ended("before", owner="fix-api", started_at=15)
+        read = notify.conversation_of
+
+        def clear(name, **kwargs):
+            seat = read(name, **kwargs)
+            if seat[3] == "a":
+                config.update_session(name, conversation="b", left=[first])
+            return seat
+
+        with patch.object(notify, "conversation_of", clear):
+            self.done(20)
+        self.said("b", 30)
+        self.ended("after", owner="fix-api", started_at=35, merged=True)
+        self.done(40)
+        self.assertEqual(self.receipts(), ([("claude:a", 20, None), ("claude:b", 40, 30)],
+                                           [("claude:b", 40, "after")]))
 
     def test_no_current_conversation_leaves_no_receipt_on_an_old_one(self):
         first = self.said("a", 10)
