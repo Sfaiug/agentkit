@@ -105,6 +105,12 @@ def _kept():
 # The ask's exit for a home where each of these is a link, which rsync would put here in place
 # of the folder: the runs' folder, which a pass writes into, and ~/code.
 LINKED = {3: config.RUNS, 4: config.CODE}
+# How many folders below ~/code or ak's `wt` or `work` a folder crosses at most.  rsync 3.5.0's
+# sender opens no folder 1024 or more below a transfer's root, whatever its names' length
+# (measured: 1000 crosses, 1024 does not), and exits 23; the deepest of a home in use lay 14
+# below them (10 Dec 2026).  An rsync opening deeper changes nothing; one opening shallower fails
+# the pass as before, and this goes down.
+DEEP = 512
 # The ask of the home, each name NUL-ended: the names of its runs, each folder in its runs'
 # folder, as `record.run_dirs` lists them; a runs' folder the home lacks holds none.  Then an
 # empty name, and the path of each folder under ~/code and ak's checkouts' folders the home's
@@ -114,6 +120,7 @@ LINKED = {3: config.RUNS, 4: config.CODE}
 # none crosses from ak's folder, and under ~/code what the home cannot read in one fails the pass.
 # Under `wt` and `work`, it also enters no box's scratch: rsync leaves it out of ak's folder, and
 # a live box makes folders of mode 000 inside it during a pass; under ~/code it still does.
+# It lists too, and enters not, each folder more than DEEP below the top it walks from.
 # By whatever python3 the home's ssh finds, which may be older than ak's: so it imports nothing of
 # ak's, comes on its input and is given the folders, LINKED's first.
 ASK = f"""import os, sys
@@ -129,11 +136,11 @@ for run in found:
     if run.is_dir():
         sys.stdout.buffer.write(run.name + b"\\0")
 sys.stdout.buffer.write(b"\\0")
-folders = [(os.fsencode(top), skip_box)
+folders = [(os.fsencode(top), skip_box, 0)
            for top, skip_box in ((code, False), (wt, True), (work, True))
            if not os.path.islink(top)]
 while folders:
-    folder, skip_box = folders.pop()
+    folder, skip_box, depth = folders.pop()
     try:
         found = list(os.scandir(folder))
     except FileNotFoundError:
@@ -143,8 +150,8 @@ while folders:
             if entry.name == b".git" or (
                     skip_box and entry.name.startswith({os.fsencode(box.SCRATCH)!r})):
                 continue
-            if os.access(entry.path, os.R_OK | os.X_OK):
-                folders.append((entry.path, skip_box))
+            if depth < {DEEP} and os.access(entry.path, os.R_OK | os.X_OK):
+                folders.append((entry.path, skip_box, depth + 1))
             else:
                 sys.stdout.buffer.write(entry.path + b"\\0")
         elif entry.is_file(follow_symlinks=False) and not os.access(entry.path, os.R_OK):
@@ -240,10 +247,20 @@ def _literal(path):
 
 def _left_out(unread, top, root):
     """The rules of a transfer from `root` leaving out each of `unread` under `top`, named
-    literally, a folder with all in it.  Perishable: what the copy holds of one stays till the
-    folder holding it goes, and the pass after the home reads it again copies it."""
-    return [f"--filter=-p /{_literal(path.relative_to(root))}" for path in unread
-            if path.is_relative_to(top)]
+    literally, a folder with all in it, each NUL-ended for rsync's input (`--from0`): thousands
+    would pass a command's length.  Perishable: what the copy holds of one stays till the folder
+    holding it goes, and the pass after the home reads it again copies it."""
+    return b"".join(os.fsencode(f"-p /{_literal(path.relative_to(root))}") + b"\0"
+                    for path in unread if path.is_relative_to(top))
+
+
+def _too_deep(root):
+    """The rules of a transfer from `root` hiding each folder past DEEP below ~/code, wt and work,
+    with all in it, by depth, where `_left_out` misses one: in a `.git` folder, a source given in
+    one, or a rule past rsync's length.  On the home's side alone (H): the copy keeps what ASK
+    listed (`_left_out`), and deletes the rest."""
+    return [f"--filter=H /{_literal(top.relative_to(root))}/{'*/' * DEEP}*/***"
+            for top in (config.CODE, config.WT, config.WORK) if top.is_relative_to(root)]
 
 
 def _cron_word(word):
@@ -369,8 +386,8 @@ def _copy(alias, home, copied):
     # ignores too.  Perishable (-p), the rules leaving out a `.git` folder and scratch still let
     # rsync's delete take a checkout or run the home removed, whatever it holds here.  A run is
     # named literally, as any file is: rsync replaces a link here at a run's folder, or deletes
-    # it, and never goes past it.  Nor does what the home cannot read in ~/code and its checkouts
-    # cross (`_left_out`).
+    # it, and never goes past it.  Nor does what the home cannot read in ~/code and its checkouts,
+    # nor a folder past DEEP there, cross (`_left_out`, `_too_deep`).
     # rsync tries each rule on each file, on each machine, and the runs' names are thousands, more
     # than one command may be given: they come on its input, in a transfer of the runs' folder
     # alone, which takes all inside a run before a name is tried on it; the rest crosses after.
@@ -381,20 +398,22 @@ def _copy(alias, home, copied):
     pair = (db.name, f"{db.name}-wal")
     rules = [*(f"--exclude=/{path.relative_to(config.HOME)}" for path in kept),
              *(f"--filter=-p {name}/" for name in (".git", f"{box.SCRATCH}*")),
-             *_left_out(unread, config.HOME, config.HOME)]
+             *_too_deep(config.HOME)]
     names = b"".join(os.fsencode(f"/{at}/{_literal(run)}") + b"\0" for run in runs)
     base = ["rsync", "-aHz", "--no-D", "--delete", "--modify-window=-1", f"--timeout={TIMEOUT}",
             *(["--info=progress2"] if sys.stdout.isatty() else [])]
-    for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args",
-                          *_left_out(unread, config.CODE, home),
+    for args, given in ((["-sR", "--no-implied-dirs", "--ignore-missing-args", *_too_deep(home),
                           *(f"--exclude=/{path.relative_to(home)}" for path in kept),
-                          *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"], None),
+                          "--from0", "--filter=. -",
+                          *(f"{alias}:{home}/./{path}" for path in copied), f"{home}/"],
+                         _left_out(unread, config.CODE, home)),
                         ([*rules, f"--filter=-p /{at}/**/tmp*/", f"--filter=+ /{at}/*/**",
                           "--from0", "--include-from=-",
                           f"--filter=- /{at}/*", f"--filter=+ /{at}/", "--filter=- /*",
                           f"{alias}:{config.HOME}/", f"{config.HOME}/"], names),
                         ([f"--exclude=/{at}", *(f"--exclude=/{name}" for name in pair), *rules,
-                          f"{alias}:{config.HOME}/", f"{config.HOME}/"], None)):
+                          "--from0", "--filter=. -", f"{alias}:{config.HOME}/",
+                          f"{config.HOME}/"], _left_out(unread, config.HOME, config.HOME))):
         if why := _rsync([*base, *args], given):
             return why
     # history.db and its WAL cross last, held until the transfer's end and deleted only after: a
