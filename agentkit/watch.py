@@ -4827,22 +4827,18 @@ def title_record(name, record=None):
 
 
 def follow_title(session, log=lambda _: None):
-    """An owner's custom title names the seat. False leaves the displayed title alone too."""
+    """An owner's custom title names the seat; one its harness gave in its place does not."""
     if any(session.get(key) for key in orch.CLOSED):
         return None
     with notify.session_lock(session["name"]) as name:
         record = config.session_records().get(name, {})
         plugin = orch.seat_plugin(record)
-        inherited = getattr(plugin.module, "inherited_title", None)
-        if inherited:
-            title = plugin.session_title(record)
-            if inherited(title):
-                return False
+        restores = getattr(plugin.module, "title_restores", None)
         record = title_record(name, record)
-        if not inherited:
-            title = plugin.session_title(record)
+        title = plugin.session_title(record)
     if (not title or title in (name, record.get("session_title")) or
-            title in record.get("title_superseded", [])):
+            title in record.get("title_superseded", []) or
+            restores and restores(record, title)):
         return None
     aliases = {old for old, target in config.session_aliases().items() if target == name}
     aliases -= orch.held_names()
@@ -7368,8 +7364,7 @@ def health(cfg, state, dry_run, log, names=None):
                     if renamed:
                         session = dict(session, name=renamed)
                         continue    # rename moved the state this pass had read under the old name
-                    if renamed is None:
-                        sync_title(session, log)
+                    sync_title(session, log)
                 except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                     log(f"WARN {name}: title update did not finish: {exc}")
             session = _harness_session(session)
