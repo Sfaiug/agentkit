@@ -67,10 +67,11 @@ def rounds(went, limit, width, paid):
 
 
 def extra_rounds(went, review_rounds, limit, width, paid):
-    """The same rows as `rounds` past `review_rounds`, numbered from one.  Off marks every row."""
+    """The rows past `review_rounds`, numbered from one.  With review off there are no extra
+    rounds.  With extra rounds off every row is over the limit."""
     rows = [(str(extra), row, row["live"], "over" if extra > limit else "")
             for row in sorted(went, key=lambda row: row["rounds"])
-            if (extra := row["rounds"] - review_rounds) > 0]
+            if review_rounds and (extra := row["rounds"] - review_rounds) > 0]
     return _drawn("What your tasks took, by the extra review rounds they went through", "rounds",
                   "tasks", HOUR_COLUMNS, rows, width, paid)
 
