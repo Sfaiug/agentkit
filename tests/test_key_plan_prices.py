@@ -74,11 +74,11 @@ class PlanPrices(unittest.TestCase):
                                         ("google", "default"): (19.99, "$19.99"),
                                         ("xai", "default"): (8, "$8")})
 
-    def test_a_providers_price_applies_to_each_login_even_before_its_plan_is_read(self):
+    def test_the_table_shows_a_providers_price_only_once_the_plan_is_read(self):
         self.plans[("anthropic", "second")] = None
         got = self.usage(anthropic={"price": 150})
         self.assertEqual(got[("anthropic", "default")], (150, "$150"))
-        self.assertEqual(got[("anthropic", "second")], (150, "$150"))
+        self.assertEqual(got[("anthropic", "second")], (150, "-"))
         self.assertEqual(got[("openai", "default")], (200, "$200"))
 
     def test_in_euros_vat_applies_only_to_the_plan_at_list_price(self):

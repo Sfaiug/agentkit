@@ -2558,9 +2558,9 @@ def rows(cfg, providers):
     """One row per provider, in plain words: what is left of its week and session, and how long.
 
     Every number reads the shared week (`_as_shared`), the one the menu row names; a row with
-    no shared week reads the tightest weekly meter.  `a month` is what one login costs in
-    `[money] currency` (money.price), `-` where it has no price there,
-    with `no role marks its models` where its provider has no model on and marked
+    no shared week reads the tightest weekly meter.  `a month` is what one login of its plan
+    costs in `[money] currency` (money.price), `-` where it has no price there or no plan is
+    read, with `no role marks its models` where its provider has no model on and marked
     (`marked_providers`), else `no use read in a month` where `no_use_read`.  A provider with
     several accounts is a row per account, `Claude II`, each on its own meters and its own plan.
     """
@@ -2574,7 +2574,8 @@ def rows(cfg, providers):
                           if m.get("window_secs") == SESSION_SECS])
         models = ", ".join(n for n, e in config.model_entries(cfg).items()
                            if e.get("provider") == name)
-        cost = money.price(cfg, name, plan(name, account), code)
+        on = plan(name, account)
+        cost = None if on is None else money.price(cfg, name, on, code)
         marked = name in used
         out.append((label, models or "-", _pct(_left(week["used"] if week else None)),
                     _month(code, cost, marked,
