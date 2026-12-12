@@ -35,12 +35,12 @@ def message(text, **more):
     return {"type": "user", "content": [{"type": "text", "text": text}], **more}
 
 
-def history(summary):       # the file a checkpoint names
+def history(*summary):      # the file a checkpoint names
     return json.dumps({"schema_version": 1, "compacted_history": [
         {"type": "system", "content": "You are Grok."},
         message("<user_info>\nShell: /bin/bash\n</user_info>", synthetic_reason="compaction_meta"),
         message(f"<user_query>\n{FIRST}\n</user_query>"),
-        message(summary, synthetic_reason="compaction_meta"),
+        *(message(text, synthetic_reason="compaction_meta") for text in summary),
         message("<system-reminder>", synthetic_reason="system_reminder")]}, indent=2)
 
 
@@ -60,7 +60,8 @@ class AGrokBuildHandoverHoldsWhereItsConversationStood(unittest.TestCase):
                                (f"{grok}/compaction_checkpoints/two", LATER), ("other", LATER)):
             self.home.write(f"{sessions}/{where}.json", history(summary))
         kept = self.home.path / sessions / grok / "compaction_checkpoints"
-        (kept / "bare.json").write_text(history("\n<user_info>\nShell: /bin/bash\n</user_info>"))
+        (kept / "bare.json").write_text(history())
+        (kept / "padded.json").write_text(history("\n<user_info>\nShell: /bin/bash\n</user_info>"))
         os.mkfifo(kept / "pipe.json")
         self.home.write(f"{sessions}/{grok}/updates.jsonl", "".join(
             json.dumps({"timestamp": start + 60 * at, "method": method,
@@ -85,6 +86,9 @@ class AGrokBuildHandoverHoldsWhereItsConversationStood(unittest.TestCase):
 
     def test_a_last_checkpoint_holding_its_user_info_alone_hands_on_no_summary(self):
         self.assertEqual(self.said_on_grok(checkpoint("bare"))[0], SAID)
+
+    def test_a_last_checkpoint_holding_its_user_info_behind_blank_text_hands_on_no_summary(self):
+        self.assertEqual(self.said_on_grok(checkpoint("padded"))[0], SAID)
 
     def test_a_last_checkpoint_outside_its_sessions_folder_hands_on_no_summary(self):
         self.assertEqual(self.said_on_grok(checkpoint("two", "../other.json"))[0], SAID)
