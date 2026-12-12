@@ -481,8 +481,10 @@ def read_by(record, cwd, conversation):
 
 
 def calls(record, cwd, conversation, after=None):
-    """Calls in rollout order, including those in the owner's millisecond even if written
-    before the message. Missing a call could lead the next model to repeat an edit."""
+    """Keep calls written in the owner's millisecond even before the message, in rollout order."""
+    def reject_constant(token):
+        raise ValueError(token)
+
     from . import moment
     made, path = [], read_by(record, cwd, conversation)
     with contextlib.suppress(FileNotFoundError), open(path or os.devnull, "rb") as rollout:
@@ -498,9 +500,9 @@ def calls(record, cwd, conversation, after=None):
                 elif call["type"] == "function_call":
                     given = call["arguments"]
                     with contextlib.suppress(TypeError, ValueError, RecursionError):
-                        parsed = json.loads(given)
+                        parsed = json.loads(given, parse_constant=reject_constant)
                         # Match handover's encoding depth. One unwritable call would lose them all.
-                        "".join(map(json.JSONEncoder().encode, [parsed]))
+                        "".join(map(json.JSONEncoder(allow_nan=False).encode, [parsed]))
                         given = parsed
                     made.append((call["name"], given))
     return made
