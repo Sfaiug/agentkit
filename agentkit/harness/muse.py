@@ -788,8 +788,8 @@ def running(record, cwd, conversation):
     child's on Spark at high (1.4.28).  Neither records effort: `reminder_roster`'s are its
     reminder subagents', and settings.json holds whatever any session picked last, so the seat
     keeps the effort its record holds -- unless the latest call's report (`called`) names that
-    same model, which then gives its effort and time.  That report stands alone only while the
-    log holds neither."""
+    same model and no /model change is newer, when the report gives its effort and time.  That
+    report stands alone only while the log holds neither."""
     from . import last_entry
     reconfigured = "runtime.model_reconfigure.completed"
 
@@ -804,11 +804,13 @@ def running(record, cwd, conversation):
     path = session_log(conversation)
     entry = path and last_entry(path, lambda each: isinstance(model(each), str)
                                and type(each.get("recorded_at")) is int)
-    report = called(conversation)
-    if not entry or report and report[0] == model(entry):
-        return report
     effort = ((record.get("efforts") or {}).get(record.get("orchestrator")) or {}).get("effort")
-    return model(entry), effort, entry["recorded_at"] / 1_000_000
+    latest = entry and (model(entry), effort, entry["recorded_at"] / 1_000_000)
+    report = called(conversation)
+    if report and not (latest and (latest[0] != report[0] or latest[2] > report[2]
+                                   and entry.get("payload_type") == reconfigured)):
+        return report
+    return latest
 
 
 def read_by(record, cwd, conversation):

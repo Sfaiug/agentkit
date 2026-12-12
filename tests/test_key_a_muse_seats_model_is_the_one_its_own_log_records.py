@@ -63,8 +63,12 @@ class MuseSeatsModelIsItsLogs(unittest.TestCase):
         self.assertEqual(self.ticked(), ("wonder", "high"))
 
     def test_a_later_model_change_in_its_log_moves_the_seat(self):
+        self.call(SPARK, "medium")     # a report from before a relaunch into this session
+        launched = time.time()
+        self.record.write_text(json.dumps({**json.loads(self.record.read_text()),
+                                           "launched": launched}))
         with self.log.open("a", encoding="utf-8") as log:
-            log.write(reconfigured(self.now - 60, SPARK))
+            log.write(reconfigured(launched + 0.001, SPARK))
         self.assertEqual(self.ticked(), ("spark", "high"))
         self.call(SPARK, "medium")     # a report on that model gives its effort
         self.assertEqual(self.ticked(), ("spark", "medium"))
