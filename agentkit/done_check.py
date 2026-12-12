@@ -23,6 +23,7 @@ and its plan holds now.
 import base64
 import hashlib
 import json
+import locale
 import os
 import sys
 import tempfile
@@ -328,7 +329,9 @@ def gaps(cfg, name):
                 env = {} if account is None else config.account_env(account)
                 # One line of the owner's can ask for several things.
                 env[hand_in.CHECKS_ENV] = json.dumps({"shared_quote_dir": "owner"})
-                env["LC_ALL"] = "C.UTF-8"    # the worker and hand-in both read the UTF-8 workspace
+                if locale.getencoding() != "UTF-8":
+                    # Python's UTF-8 mode works in the C locale even without C.UTF-8 installed.
+                    env.update(LC_ALL="C", PYTHONUTF8="1")
                 worker.turn(cfg, model, ASK.format(name=name, workspace=workspace,
                                                    pictures="\n".join(shown) or "  none kept"),
                             workspace, out, role="reviewer-scratch", env=env)
@@ -378,7 +381,9 @@ def main(argv):
         return 0
     print(f"{name}: {len(found)} thing{'s' if len(found) > 1 else ''} its owner asked "
           "not in its work")
+    encoding = sys.stdout.encoding or "utf-8"
     for row in found:
-        print(f"- {row['what']}\n  the owner: \"" + row["evidence"]["quote"].replace("\n", "\n  ")
-              + '"')
+        quote = row["evidence"]["quote"].replace("\n", "\n  ")
+        text = f'- {row["what"]}\n  the owner: "{quote}"'
+        print(text.encode(encoding, "backslashreplace").decode(encoding))
     return 1
