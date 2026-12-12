@@ -328,6 +328,7 @@ def gaps(cfg, name):
                 env = {} if account is None else config.account_env(account)
                 # One line of the owner's can ask for several things.
                 env[hand_in.CHECKS_ENV] = json.dumps({"shared_quote_dir": "owner"})
+                env["LC_ALL"] = "C.UTF-8"    # the worker and hand-in both read the UTF-8 workspace
                 worker.turn(cfg, model, ASK.format(name=name, workspace=workspace,
                                                    pictures="\n".join(shown) or "  none kept"),
                             workspace, out, role="reviewer-scratch", env=env)
