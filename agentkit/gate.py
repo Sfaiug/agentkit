@@ -969,7 +969,7 @@ class _Pieces:
     piece while a place on another machine is live."""
 
     def __init__(self, which, defer=False):
-        self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, 0, 0, defer
+        self.waiting, self.lost, self.out, self.there, self.defer = list(which), {}, {}, 0, defer
         self.cond, self.hold = threading.Condition(), None
 
     def mine(self, there):
@@ -998,7 +998,7 @@ class _Pieces:
                     mine[:] = self.mine(there)[:1]
                     if mine:
                         self.waiting.remove(mine[0])
-                        self.out += 1
+                        self.out[mine[0]] = there.alias if there else None
                         full = not there and self.there > 0
                         self.cond.notify_all()    # the suite's wait for a turn here may end
                 return mine
@@ -1029,7 +1029,7 @@ class _Pieces:
         """`back`, the exit of a piece `there` gave back, ends that place there."""
         self.give(turn)
         with self.cond:
-            self.out -= 1
+            del self.out[index]
             if back:
                 self.waiting.insert(0, index)
                 if back in helper.GONE:    # lost, not turned away before its VM started
@@ -1553,6 +1553,7 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
         yield
         return
     _GATE_HELD.away, _GATE_HELD.here, elsewhere = None, None, None
+    _GATE_HELD.prepared = {}    # one tree can serve several commands of the list
     record = ExitStack()
     try:
         _GATE_HELD.home = lambda elsewhere=None, path=log_path, **kw: _acquire_gate_turn(
@@ -1563,8 +1564,8 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
             cost = suite_cost(command, cwd, run_dir)[1:]
             line, files = pinned(command, record.enter_context(_record(cwd)))
             def ask(say):
-                _GATE_HELD.away, _GATE_HELD.here = helper.start(*cost, cwd, say, line,
-                                                                files=files)
+                _GATE_HELD.away, _GATE_HELD.here = helper.start(
+                    *cost, cwd, say, line, files=files, prepared=_GATE_HELD.prepared)
                 return _GATE_HELD.away
             if not ask(log or (lambda line: None)):
                 def elsewhere():
@@ -1585,6 +1586,7 @@ def gate_turn(run_dir, log_path, log, command=None, cwd=None, *, context=None):
         record.close()
         current, _GATE_HELD.hold = getattr(_GATE_HELD, "hold", None), None
         away = _GATE_HELD.away
+        _GATE_HELD.prepared = None
         _GATE_HELD.away = _GATE_HELD.home = _GATE_HELD.here = None
         if current is not None:
             current.release()
@@ -2222,6 +2224,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
             "no place is left on the suite helper" if away else
             "command is not sent to the suite helper (suite already holds a local turn)")
         home_reasons = {}
+        prepared = getattr(_GATE_HELD, "prepared", None)
 
         with ExitStack() as files:
             results = []
@@ -2309,7 +2312,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 try:
                     kills = measure.oom("oom_kill")
                     with history.check(checked, f"AK_SHARD={shard} {command}",
-                                       asked_at.get(shard, asked), there and there.alias) as ended:
+                                       asked_at.get(shard, asked), there and there.alias,
+                                       narrow=only is not None) as ended:
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
                                                  "ran": ran, "flaky": flaky, "used": ended}
@@ -2321,6 +2325,8 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                             on_timeout=stopped, silence=silence if first else later or silence,
                             **here, **kwargs)
                         ended["exit"] = None if killed else code
+                        if there and prepared and ended["exit"] == 0:
+                            ended["prepare_seconds"] = prepared.pop(there.key, None)
                     if used is not None:
                         with writing:   # its siblings' threads add theirs
                             used["cpu_seconds"] = (used.get("cpu_seconds", 0)
@@ -2370,6 +2376,26 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                         raise
                 for index in left.waiting:    # stopped before it ran
                     results[index] = attempt(f"{index + 1}/{count}")
+
+            @functools.cache
+            def pace():
+                return history.suite_pace(gitcall.main_checkout(cwd).name, command, count)
+
+            def useful(alias):
+                times, preparations = pace()    # never hold the queue while reading history
+                with pieces_left.cond:
+                    waiting = len(pieces_left.waiting)
+                    places = [history.machine_name(name) for name in pieces_left.out.values()
+                              if name or not pieces_left.defer]
+                if not waiting:
+                    return False
+                # Count whole pieces each live place can finish strictly before the first
+                # piece there. A tie still lets the machine pull from the queue.
+                try:
+                    first = preparations[alias] + times[alias]
+                    return sum(math.ceil(first / times[name]) - 1 for name in places) < waiting
+                except (KeyError, OverflowError):    # missing or unusable timing
+                    return True
 
             def pull(here):
                 """`here` places on this host and `away`'s VMs each take the next waiting piece
@@ -2469,7 +2495,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
 
                 def start(said, answer):
                     joined = helper.start(cpu, mem, cwd, said.append, there_command,
-                                          files=there_files)[0]
+                                          files=there_files, prepared=prepared, useful=useful)[0]
                     with pieces_left.cond:
                         answer.append(joined)
                         pieces_left.cond.notify_all()
@@ -2528,7 +2554,7 @@ def _run_suite(command, limit, *, cwd, activity, output, times, run_dir=None, lo
                 said = []
                 if pieces_left.waiting:
                     joined[0] = helper.start(cpu, mem, cwd, said.append, there_command,
-                                             files=there_files)[0]
+                                             files=there_files, prepared=prepared)[0]
                 if joined[0]:
                     files.callback(helper.finish, joined[0])
                     for line in said if log else ():

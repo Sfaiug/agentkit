@@ -5,6 +5,7 @@ import errno
 import json
 import math
 import os
+import re
 import socket
 import sqlite3
 import threading
@@ -123,7 +124,8 @@ PHASE_MIGRATIONS = (("wait_kind", "TEXT"),)
 # 1 where the command, or a list holding it, already ran on this tree in this run.  Since
 # `CHECK_MIGRATIONS`, a command reaped here keeps what it used (`box.reaped`): `cpu_seconds` and
 # `peak_mb`, NULL for one run elsewhere, run in ak's own process, or never reaped, and `narrow`,
-# 1 for a narrowed re-run that hands back to the whole set if it passes.
+# 1 for a narrowed re-run that hands back to the whole set if it passes. A helper's first
+# passing piece keeps its prepare_seconds, separate from both the queue wait and execution.
 CHECKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS checks (
     run_id TEXT,
@@ -139,7 +141,8 @@ CREATE TABLE IF NOT EXISTS checks (
     rerun INTEGER
 )
 """
-CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"))
+CHECK_MIGRATIONS = (("cpu_seconds", "REAL"), ("peak_mb", "REAL"), ("narrow", "INTEGER"),
+                    ("prepare_seconds", "REAL"))
 
 # One row per test a suite named as confirmed red or flaky, once its retries end.
 TEST_REDS_SCHEMA = """
@@ -696,8 +699,10 @@ def check(checked, command, requested_at, place=None, narrow=False):
     finally:
         if row:
             _write(lambda connection: connection.execute(
-                "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, finished_at=? WHERE rowid=?",
-                (*map(ended.get, ("exit", "cpu_seconds", "peak_mb")), time.time(), row)))
+                "UPDATE checks SET exit=?, cpu_seconds=?, peak_mb=?, prepare_seconds=?, "
+                "finished_at=? WHERE rowid=?",
+                (*map(ended.get, ("exit", "cpu_seconds", "peak_mb", "prepare_seconds")),
+                 time.time(), row)))
 
 
 def _started(connection, values):
@@ -816,6 +821,45 @@ def test_audit(repo, since=0):
                 if at is not None]
     days = (max(moments) - min(moments)) / 86400 if moments else 0
     return reds, median(end - start for start, end in pieces) if pieces else None, days
+
+
+def suite_pace(repo, suite, pieces):
+    """Median seconds by machine for one of `pieces` and for preparing the tree once.
+    Only whole green splits count. A missing sibling could be a piece still running, leaving
+    only the fastest in the sample. Three observations let the median discard an outlier.
+    Look back at most 100 runs of this project as REAL_WORK opens each run's record."""
+    splits, times, preparations = {}, {}, {}
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            for run, tree, kind, rnd, command, place, took, prep in db.execute(
+                    "SELECT run_id, tree, kind, round, command, place, finished_at-started_at, "
+                    "prepare_seconds FROM checks WHERE run_id IN "
+                    f"(SELECT run_id FROM runs WHERE repo=? AND {REAL_WORK} "
+                    "ORDER BY rowid DESC LIMIT 100) "
+                    "AND kind IN ('landing','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
+                    "AND typeof(started_at) IN ('integer','real') AND finished_at>started_at "
+                    "AND typeof(finished_at) IN ('integer','real') AND command GLOB 'AK_SHARD=*' "
+                    "AND substr(command, instr(command, ' ')+1)=?", (repo, suite)):
+                share = re.match(r"AK_SHARD=([1-9][0-9]*)/([1-9][0-9]*) ", command)
+                if not share or not place:
+                    continue
+                index, count = map(int, share.groups())
+                seconds = took * count / pieces
+                if index <= count and count > 1 and 0 < seconds < math.inf:
+                    split = splits.setdefault((run, tree, kind, rnd, count), {})
+                    split[index] = place, seconds, prep
+    except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError):
+        return {}, {}
+    for (*_, count), split in splits.items():
+        if len(split) == count:
+            for place, seconds, prep in split.values():
+                times.setdefault(place, []).append(seconds)
+                if isinstance(prep, (int, float)) and math.isfinite(prep) and prep >= 0:
+                    preparations.setdefault(place, []).append(prep)
+
+    def measured(samples):
+        return {name: median(values) for name, values in samples.items() if len(values) >= 3}
+    return measured(times), measured(preparations)
 
 
 def landing_checks(repo):
