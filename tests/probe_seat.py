@@ -1,14 +1,10 @@
-"""Probe a seat to prove ak's longest line is sent, its turn reads as working, and a second is sent.
+"""Prove a seat takes ak's longest lines and a Claude Code question reads as asking.
 
     python3 tests/probe_seat.py NAME [--wait SECONDS]
 
-Reads and types only through `watch` (`screen_state`, `composer_draft`, `type_checked`), looking
-in order for: (1) `at_prompt` with an empty composer, (2) `watch.type_checked` returning True for
-one line of `watch.longest()` characters asking for a foreground `sleep 20` and a one-word reply,
-(3) `working`, (4) `watch.type_checked` returning True, the moment (3) is read, for a second line
-of `watch.longest()` characters asking for one word and nothing else, and (5) `at_prompt` with an
-empty composer again. Exits 0 if all five are seen in order, else 1 naming on stderr the first
-unmet step and the last rows of the screen as ak read them.
+At an empty prompt send a line of `watch.longest()` characters, send another while working
+and wait for the empty prompt again. On Claude Code also ask for one question, answer it
+and wait for the turn to end. Exit 1 naming the first unmet step and the pane's last rows.
 """
 
 import argparse
@@ -28,6 +24,9 @@ HEADS = ("Run sleep 20 in the foreground, then reply with one word: OK.",
          "Run foreground sleep 20, reply OK.")
 # The second line's, no longer than any head above, so it fits wherever the first line does.
 WORD = ("Reply OK and nothing else.",)
+QUESTION = ('Use AskUserQuestion exactly once to ask me one single-choice question, '
+            '"Which colour do you prefer?", with options "Red" and "Blue" in that order. '
+            'After I answer, reply OK and nothing else.')
 
 
 def whole_seconds(value):
@@ -111,15 +110,29 @@ def probe(name, wait):
     if not harness:
         return fail(1, f"seat {session['name']!r} has no configured harness", fresh_pane())
 
-    def at_empty(pane):
+    def at_empty(pane, found=None):
+        # Claude can draw an empty composer while its hooks still report a running turn.
+        if found is not None and not watch._free(harness, found):
+            return False
         return watch.screen_state(harness, pane)[0] == "at_prompt" and watch.composer_draft(harness, pane) == ""
 
-    def wait_step(step, check, label):
+    def wait_step(step, check, label, *, live=False):
+        found = {}
+
+        def matches(pane):
+            nonlocal found
+            fact = watch.seat_fact(session["name"], harness)
+            found = watch.classify(harness, pane, fact, None, {}, time.time())
+            return check(pane, found)
+
         try:
-            ok, pane = wait_for(wait, check, read_pane)
+            ok, pane = wait_for(wait, matches if live else check, read_pane)
             if ok:
                 return None
             pane = pane if pane is not None else (seen[0] or "")
+            if live:
+                return fail(step, f"did not read {label} (state={found.get('state')!r}, "
+                            f"rule={found.get('rule')!r}, hook={found.get('hooked')!r})", pane)
             state, rule, _ = watch.screen_state(harness, pane)
             draft = watch.composer_draft(harness, pane)
         except ERRORS as exc:
@@ -127,10 +140,11 @@ def probe(name, wait):
         shown = draft[:60] + "..." if isinstance(draft, str) and len(draft) > 60 else draft
         return fail(step, f"did not read {label} (state={state!r}, rule={rule!r}, draft={shown!r})", pane)
 
-    def send_step(step, heads):
+    def send_step(step, heads=None, *, line=None):
         logs = []
         try:
-            line = probe_line(watch.longest(), heads)
+            if heads:
+                line = probe_line(watch.longest(), heads)
             sent = watch.type_checked(session, line, logs.append, harness=harness)
         except ERRORS as exc:
             return fail(step, str(exc), fresh_pane(), logs)
@@ -139,6 +153,17 @@ def probe(name, wait):
     def working(pane):
         return watch.screen_state(harness, pane)[0] == "working"
 
+    def asking(pane, found):
+        # A hook can precede the card, and a permission dialog also reads asking.
+        return (found["state"] == "asking"
+                and re.search(r"(?im)^\s*❯\s*1\.\s*Red\b", watch.strip_sgr(watch.pane_tail(pane))))
+
+    def answer():
+        logs = []
+        if not watch._send_enter(session, logs.append):
+            return fail(8, "could not select the first option", fresh_pane(), logs)
+
+    claude = harness == "claude"
     steps = (lambda: wait_step(1, at_empty, "at_prompt with an empty composer"),
              lambda: send_step(2, HEADS),
              lambda: wait_step(3, working, "working"),
@@ -146,7 +171,12 @@ def probe(name, wait):
              # keeps a real seat's running, while a composer holding text hides Claude's working
              # hint and a turn may end between the text and its Enter, which fails nothing.
              lambda: send_step(4, WORD),
-             lambda: wait_step(5, at_empty, "at_prompt with an empty composer again"))
+             lambda: wait_step(5, at_empty, "at_prompt with an empty composer again", live=claude))
+    if claude:
+        steps += (lambda: send_step(6, line=QUESTION),
+                  lambda: wait_step(7, asking, "asking with the first option selected", live=True),
+                  answer,
+                  lambda: wait_step(9, at_empty, "at_prompt after the answer", live=True))
     for step in steps:
         if (code := step()) is not None:
             return code

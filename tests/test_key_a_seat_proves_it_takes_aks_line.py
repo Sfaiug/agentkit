@@ -64,15 +64,20 @@ class ASeatProvesItTakesAksLine(unittest.TestCase):
                 before = seat.typed()
                 seat.show(WORKING)
                 lines = seat.wait_lines(2)
+                both = seat.typed()
                 seat.show(PROMPT)
-                return before, lines
+                seat.wait_lines(3)
+                seat.show("claude-2.1.341-question-pane.txt")
+                seat.wait_lines(4)
+                seat.show(PROMPT)
+                return before, both, lines
 
-            done, (before, lines) = self.drive_probe(home, "acme", 30, drive)
+            done, (before, both, lines) = self.drive_probe(home, "acme", 30, drive)
             self.assertEqual((done.code, len(lines)), (0, 2), done.out + done.err)
             self.assertProbeLine(lines[0], longest())
             self.assertSecondLine(lines[1], longest())
             self.assertEqual(before, lines[0] + "\r")
-            self.assertEqual(seat.typed(), before + lines[1] + "\r")
+            self.assertEqual(both, before + lines[1] + "\r")
 
         with self.subTest("composer never shows the second line"), Home() as home:
             seat = Seat(home, "acme", screen=PROMPT)
