@@ -1,9 +1,10 @@
-"""Claude Code: its launched conversation, followed across clears by its own hooks.
+"""Claude Code: its launched conversation, followed by its hooks and live client records.
 
 An alternate login also needs the seat's trust in its own config directory; it reads the usual
 login's settings through a link (adapters/claude.sh's `share`).
 """
 
+from contextlib import suppress
 from pathlib import Path
 import codecs
 import json
@@ -49,11 +50,13 @@ def project(cwd):
     return f"{name[:PROJECT_CUT]}-{digits}"
 
 
-def transcript_path(record, conversation):
+def config_dir(record):
     account = record.get("account")
-    directory = Path.home() / (f".claude-{account}" if account and account != "default"
-                               else ".claude")
-    return directory / "projects" / project(record["cwd"]) / f"{conversation}.jsonl"
+    return Path.home() / (f".claude-{account}" if account and account != "default" else ".claude")
+
+
+def transcript_path(record, conversation):
+    return config_dir(record) / "projects" / project(record["cwd"]) / f"{conversation}.jsonl"
 
 
 def kept(conversation):
@@ -582,6 +585,42 @@ def follow(launched, payload, pid):
 
 
 recover_prompt = follow
+
+
+def _clients(directory):
+    from .. import config, host, owner
+    limit = 64 * 1024
+    with suppress(OSError, ValueError), os.scandir(directory) as entries:
+        for entry in entries:
+            with suppress(OSError, ValueError, RecursionError):
+                if (not re.fullmatch(r"[0-9]+\.json", entry.name) or not entry.is_file(follow_symlinks=False)
+                        or entry.stat().st_size > limit):
+                    continue
+                # parse_constant sees only NaN and signed or unsigned Infinity. int rejects all three.
+                data = json.loads(config.read_regular(entry, limit).decode("utf-8"), parse_constant=int)
+                if not isinstance(data, dict) or data.get("kind") != "interactive":
+                    continue
+                pid = data.get("pid")
+                if (type(pid) is int and pid == int(entry.name[:-5]) and (proc := host.proc_stat(pid))
+                        and data.get("procStart") == str(proc.start)):
+                    env = owner.environ(pid)
+                    keys = ("TMUX", "TMUX_PANE", "AK_RUN_ROLE")
+                    yield pid, data.get("sessionId"), {key: env.get(key) for key in keys}
+
+
+def follow_live(name, clients):
+    """Share one reading per directory. The next tick repairs any concurrent change."""
+    from .. import config, orch
+    if not (record := config.session_record(name)) or not record.get("cwd"):
+        return
+    with suppress(OSError, ValueError, RuntimeError):
+        directory = (config_dir(record) / "sessions").resolve(strict=True)
+        if directory not in clients:
+            clients[directory] = list(_clients(directory))
+        for pid, sid, env in clients[directory]:
+            with orch.for_seat(name, **env), suppress(OSError, ValueError, RuntimeError):
+                recover_prompt(name, {"hook_event_name": "UserPromptSubmit", "session_id": sid,
+                                      "transcript_path": str(transcript_path(record, sid))}, pid)
 
 
 def is_process(words):

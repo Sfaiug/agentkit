@@ -7340,6 +7340,7 @@ def health(cfg, state, dry_run, log, names=None):
             forget(gone, resolve=False, acknowledge=False)
             sync_seen(state, load_state())
     only = None if names is None else set(names)
+    clients = {}
     asked = {}      # each harness's listings, which this pass asks once at most (follow_model)
     for session in seats:
         name = session["name"]
@@ -7360,6 +7361,9 @@ def health(cfg, state, dry_run, log, names=None):
             if not dry_run:
                 try:
                     orch.bind_pane(session)
+                    if only is None and not session.get("exited"):
+                        if follow := getattr(harness_load(harness).module, "follow_live", None):
+                            follow(name, clients)
                     renamed = follow_title(session, log)
                     if renamed:
                         session = dict(session, name=renamed)
