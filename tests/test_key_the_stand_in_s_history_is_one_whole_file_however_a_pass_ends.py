@@ -76,7 +76,9 @@ class TheStandInsHistoryIsOneWholeFile(unittest.TestCase):
     def drawn(self):
         return {path for path in self.path.parent.iterdir() if path.is_dir()}
 
-    def test_a_clean_pass_leaves_one_file_holding_the_rows_in_the_homes_wal_alone(self):
+    def test_a_read_only_database_and_wal_arrive_as_one_file_holding_all_rows(self):
+        for name in (DB, WAL):
+            (self.home.path / name).chmod(0o444)
         self.standby()
         self.holds(BEFORE)
 

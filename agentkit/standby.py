@@ -430,7 +430,8 @@ def _copy(alias, home, copied):
     # history files stops it at every pass: "Build it".
     fresh = config.HOME / f".standby-{secrets.token_hex(16)}"
     try:
-        return _rsync([*base, "--ignore-times", "--copy-dest=..",
+        # A checkpoint writes both staged files even when the home's copies are read-only.
+        return _rsync([*base, "--ignore-times", "--copy-dest=..", "--chmod=Fu+rw",
                        *(f"--filter=+ /{name}" for name in pair), "--filter=- /*",
                        "--rsync-path=" + shlex.join(["python3", "-I", "-c", READ, str(db)]),
                        f"{alias}:{config.HOME}/", f"{fresh}/"], None, ok=(0,)) or _put(fresh, db)
