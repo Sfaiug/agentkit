@@ -49,10 +49,14 @@ def store(home, name="opencode.db", *, kept=(), updated=0):
                        (f"msg_{seq}", SESSION, kind, seq, at + seq, at + seq, json.dumps(data)))
         if kept is not None:
             db.execute(PARTS)
-            # an answer held in its own row is read there alone
-            for seq, ordinal, part in ((1, 0, text("Elsewhere.")), *((3, *one) for one in kept)):
-                db.execute("INSERT INTO session_part VALUES (?, ?, ?, ?, NULL, ?, ?, ?)",
-                           (f"msg_{seq}", SESSION, ordinal, part["type"], at, at, json.dumps(part)))
+            # an answer held in its own row is read there alone, and a part Python cannot read
+            # (no UTF-8, nested past its recursion limit) costs only itself
+            for seq, ordinal, data in ((1, 0, json.dumps(text("Elsewhere."))),
+                                       (1, 1, b'{"type": "text", "text": "\xff"}'),
+                                       (3, 3, "[" * 100_000 + "]" * 100_000),
+                                       *((3, n, json.dumps(part)) for n, part in kept)):
+                db.execute("INSERT INTO session_part VALUES (?, ?, ?, 'text', NULL, ?, ?,"
+                           " CAST(? AS TEXT))", (f"msg_{seq}", SESSION, ordinal, at, at, data))
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")

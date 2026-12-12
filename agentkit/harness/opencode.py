@@ -298,9 +298,10 @@ def database(env=None):
     return _norm(os.path.join(_data_dir(env), env.get("OPENCODE_DB", "opencode.db")))
 
 
-# OpenCode 2.4 keeps an assistant row's parts as rows of `session_part`, its own `content` left `[]`.
-_PARTS = ("(SELECT json_group_array(json(data)) FROM (SELECT p.data FROM session_part p"
-          " WHERE p.message_id = m.id AND json_valid(p.data) ORDER BY p.ordinal))")
+# OpenCode 2.4 keeps an assistant row's parts as rows of `session_part`, its `content` left `[]`:
+# each part's JSON in order, as hex, since sqlite3 fails a whole read on one text no UTF-8 decodes.
+_PARTS = ("(SELECT group_concat(hex(data)) FROM (SELECT p.data FROM session_part p"
+          " WHERE p.message_id = m.id ORDER BY p.ordinal))")
 _SESSION_QUERY = (f"m.type, m.time_created, m.data, {_PARTS}", "m.type IN ('user', 'assistant')", "m.seq")
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
@@ -312,12 +313,11 @@ def _same_file(a, b):
         except (OSError, RuntimeError): return False
 
 
-def _columns(path, columns):
-    """`columns` as the database `path` can give them: one from before 2.4 has no `session_part`."""
-    if _PARTS in columns and _read_db(
-            path, "SELECT 1 FROM sqlite_master WHERE name = 'session_part'")[0] == []:
-        return columns.replace(_PARTS, "NULL")
-    return columns
+def _held(sql):
+    """`sql` as the store it is asked of can answer it, on that one connection so a store put in
+    its place meanwhile is not read by it: one from before 2.4 has no `session_part`."""
+    return lambda db: sql if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_part'"
+                                        ).fetchone() else sql.replace(_PARTS, "NULL")
 
 
 def _query(conversation, columns, where, order, *, pick=False):
@@ -344,9 +344,7 @@ def _query(conversation, columns, where, order, *, pick=False):
     # couple readers to the adapter's database naming.
     from . import rows, unread
     named, extra, failed = database(), [], None
-    def plain():
-        return rows(named, f"SELECT {_columns(named, columns)} FROM session_message m"
-                    f" WHERE m.session_id = ? AND {where} ORDER BY {order}", conversation)
+    plain = _held(f"SELECT {columns} FROM session_message m WHERE m.session_id = ? AND {where} ORDER BY {order}")
     try:
         with os.scandir(_data_dir()) as entries:
             for entry in entries:
@@ -369,7 +367,10 @@ def _query(conversation, columns, where, order, *, pick=False):
             failed = err
     candidates = list(dict.fromkeys([named, *sorted(extra)]))
     if not pick and len(candidates) == 1 and failed is None:
-        return plain()
+        return rows(named, plain, conversation)
+    joined = _held(f"SELECT s.time_updated, m.session_id, {columns} FROM session_v2 s"
+                   f" LEFT JOIN session_message m ON m.session_id = s.id AND {where}"
+                   f" WHERE s.id = ? ORDER BY {order}")
     best = None
     for path in candidates:
         if pick:
@@ -377,9 +378,7 @@ def _query(conversation, columns, where, order, *, pick=False):
             if _finite(updated) and (best is None or updated > best[0]): best = (updated, path, None)
             continue
         try:
-            found = rows(path, f"SELECT s.time_updated, m.session_id, {_columns(path, columns)}"
-                         f" FROM session_v2 s LEFT JOIN session_message m ON m.session_id = s.id"
-                         f" AND {where} WHERE s.id = ? ORDER BY {order}", conversation)
+            found = rows(path, joined, conversation)
         except OSError as exc:
             failed = failed or exc
             continue
@@ -391,7 +390,7 @@ def _query(conversation, columns, where, order, *, pick=False):
     if best is not None:
         return best[2]
     try:
-        found = plain()
+        found = rows(named, plain, conversation)
     except OSError as exc:
         raise failed or exc
     if not found and failed is not None:
@@ -413,7 +412,7 @@ def _read_db(path, sql, *args, missing_ok=False, stream=False):
     try:
         if not stat.S_ISREG(os.stat(path).st_mode): return None, f"{path} is not a regular file"
         with contextlib.closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as db:
-            cur = db.execute(sql, args)
+            cur = db.execute(sql(db) if callable(sql) else sql, args)
             if not stream: return cur.fetchall(), None
             first = cur.fetchone()
             for _ in cur: pass
@@ -421,8 +420,8 @@ def _read_db(path, sql, *args, missing_ok=False, stream=False):
     except FileNotFoundError: return ([] if not stream else None, None) if missing_ok else (None, f"{path} not found")
     except (OSError, sqlite3.Error) as exc: return None, str(exc)
 def _read_updated(path, session, columns=_SESSION_QUERY[0], where=_SESSION_QUERY[1]):
-    return _read_db(path, f"SELECT s.time_updated, m.session_id, {_columns(path, columns)}, m.seq IS NULL FROM session_v2 s"
-                    f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} WHERE s.id = ?", session, stream=True)
+    return _read_db(path, _held(f"SELECT s.time_updated, m.session_id, {columns}, m.seq IS NULL FROM session_v2 s"
+                    f" LEFT JOIN session_message m ON m.session_id = s.id AND {where} WHERE s.id = ?"), session, stream=True)
 def _read_subtree(path, session, missing_ok=False):
     found, err = _read_db(path, _SUBTREE, session, missing_ok=missing_ok)
     if err is not None: return None, f"could not read {path.name}: {err}"
@@ -661,10 +660,20 @@ def _session_rows(conversation):
         except (TypeError, ValueError):
             continue
         message = message if isinstance(message, dict) else {}
-        parts = (message.get("content") or json.loads(stored or "[]")) if kind == "assistant" else None
+        parts = (message.get("content") or list(_parts(stored))) if kind == "assistant" else None
         read.append((kind, created, message, [part for part in parts if isinstance(part, dict)]
                      if isinstance(parts, list) else []))
     return read
+
+
+def _parts(stored):
+    """Each part `_PARTS` gives that Python reads: one it cannot (no UTF-8, nested past its
+    recursion limit) costs only itself."""
+    for held in stored.split(",") if isinstance(stored, str) else ():
+        try:
+            yield json.loads(bytes.fromhex(held))
+        except (ValueError, RecursionError):
+            continue
 
 
 def messages(conversation):
