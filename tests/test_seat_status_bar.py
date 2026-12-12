@@ -262,15 +262,16 @@ class Writes(Sandbox):
         opts = {"--rounds": None, "--exec": None, "--review": None, "--review-pr": None,
                 "--no-worktree": False, "--no-merge": False, "--bg": False}
         with patch.dict(os.environ, {"AGENTKIT_SESSION": "herdr"}), \
+                patch.object(run, "pick_models", wraps=staffing.pick_models) as picked, \
                 patch.object(run, "rounds", return_value=None), \
                 patch.object(run.usage, "collect", return_value={}), \
                 redirect_stdout(io.StringIO()) as out:
             run.loop(self.cfg, run_dir, run_dir / "task.md", opts, lambda line: None)
-        started = record.read_state(run_dir)
-        self.assertEqual((started["executor"], started["reviewer"]),
+        self.assertEqual(picked.call_args[0][2:4],
                          (saved["launch_executor"], saved["launch_reviewer"]))
+        self.assertTrue(picked.call_args[1].get("preset"))
         self.assertNotIn("launched:", out.getvalue())
-        self.assertNotIn("launch_executor", started)
+        self.assertNotIn("launch_executor", record.read_state(run_dir))
 
     def test_v5y_i_review_pr_prints_launch_line(self):
         url = "https://github.com/o/r/pull/1"
