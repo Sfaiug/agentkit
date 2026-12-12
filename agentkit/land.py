@@ -30,7 +30,8 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import config, gitcall, prompts, record, suite_times, transitions, turns, update, versions
+from . import (config, gitcall, landing_history, prompts, record, suite_times, transitions, turns,
+               update, versions)
 
 KEEP = 24 * 3600    # a recorded tree older than a day lands through its own suite again
 CHECKED = 60        # a pass shorter than a minute checked nothing: it says nothing of the pace
@@ -983,7 +984,8 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
 
 
 def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=None,
-           only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=()):
+           only=None, kind="landing", exits=None, flaky=None, absent=None, parts=None, over=(),
+           identity=None):
     """(whether the checks passed, their output, what they found red as `red_part` reads it,
     with the `commit` checked, `suite` standing for a red no command showed, `parts` getting its
     pieces that confirmed tests where those cost less together than the commands took); with
@@ -997,7 +999,7 @@ def _check(directory, state, scratch, cmds, log_path, log, *, suite=None, shard=
     clears the exits and `absent`.  `over`, the target's own red tests, is `red_part`'s and
     `run_suite`'s `known`."""
     from . import gate, run
-    identity = gitcall.commit_identity(scratch)
+    identity = identity or gitcall.commit_identity(scratch)
     clean = run.git_out(scratch, "diff", "--quiet", "HEAD")[0] == 0
     # The checker takes a heavy turn without marking any member's record.
     wait = state["waiting_on"]
@@ -1272,19 +1274,28 @@ def _round(stacks, floor, high, command, tests, log):
     return answers
 
 
-def _check_tree(directory, state, scratch, tree, checks, log, suite, over=()):
+def _check_tree(directory, state, scratch, tree, checks, log, suite, over=(), *,
+                members=(), batch_size=1):
     """The stack's answer from its whole check, a red one with the `parts` it confirmed
     (`red_part`), or {} where it ran out of memory again."""
     log_path = directory / f"lander-{tree}.log"
     parts = []
-    ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
-                           parts=parts, over=over)
-    if red.get("short"):
-        log(f"AK_SHARD={red['piece']} of {directory.name}'s tree ran out of memory again, run "
-            "alone: nobody is blamed; the next pass checks it again")
-        return {}
-    return {"land": tree, **red} if ok or "over" in red else {"fix": {
-        "line": prompts.first_failure(text), "log": str(log_path), **red}, "parts": parts}
+    identity = gitcall.commit_identity(scratch)
+    with landing_history.check(state["waiting_on"]["line"], identity,
+                               members or [directory.name], batch_size) as result:
+        ok, text, red = _check(directory, state, scratch, list(checks), log_path, log, suite=suite,
+                               parts=parts, over=over, identity=identity)
+        if red.get("short"):
+            log(f"AK_SHARD={red['piece']} of {directory.name}'s tree ran out of memory again, run "
+                "alone: nobody is blamed; the next pass checks it again")
+            result["outcome"] = "short"
+            return {}
+        if ok or "over" in red:
+            result["outcome"] = "pass" if ok else "over"
+            return {"land": tree, **red}
+        fix = {"line": prompts.first_failure(text), "log": str(log_path), **red}
+        result["outcome"] = "fail"
+        return {"fix": fix, "parts": parts}
 
 
 def _waits_for_company(turn, held, stacks, checks, suite, log):
@@ -1498,8 +1509,11 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     answers[tree, checks, excused] = cached
             batched = len({stack[3:] for stack in stacks if stack[3:] not in answers}) > limit
 
+            def batch(index):
+                return stacks[:index + 1] if batched else [stacks[index]]
+
             def cover(index, checks, tested, at=None, code=None, failed=()):
-                covered = stacks[:index + 1] if batched else [stacks[index]]
+                covered = batch(index)
                 # landed over the target's red, proven green by none: each tree holds that red
                 note(turn, [] if failed else [stack[3] for stack in covered], directory.name,
                      checks=checks, tested=tested, at=at, code=code,
@@ -1768,13 +1782,16 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                                 running[job] = index, None, narrowing
                             else:
                                 checks = commands(index) if batched else own
+                                names = [*ahead(index), member.name]
+                                size = len(batch(index))
                                 if _waits_for_company(turn, held, stacks[:index + 1], checks,
                                                       suite, log):
+                                    landing_history.hold(turn.name, tree, names, size)
                                     held.waited = short = True      # this pass ends
                                     break
                                 running[pool.submit(_check_tree, member, saved, scratch, tree,
-                                                    checks, log, suite, excused)] = (
-                                    index, checks, None)
+                                                    checks, log, suite, excused,
+                                                    members=names, batch_size=size)] = index, checks, None
                             active.add(stacks[index][3:])
                         if not running:
                             break
