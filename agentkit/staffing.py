@@ -354,6 +354,14 @@ def run_refusal(cfg, providers, workers, want_exec=None, want_review=None, revie
     return pair_refusal(cfg, providers, workers, want_exec, want_review, reviewers)
 
 
+def model_identity(entry):
+    """The parts of a model entry that identify it across aliases and changes of effort."""
+    identity = {"provider": entry["provider"], "model": entry["model"]}
+    if config.model_id(entry) is None:
+        identity["harness"] = entry["harness"]
+    return identity
+
+
 def same_model(cfg, first, second):
     """Whether two worker names are the same model: the same name, or the same provider
     and model id under another name -- the `sonnet-2` the `c` screen adds an already
@@ -371,8 +379,7 @@ def same_model(cfg, first, second):
         one, two = config.model(cfg, first), config.model(cfg, second)
     except config.Error:
         return False
-    return (one["provider"] == two["provider"] and one["model"] == two["model"]
-            and (config.model_id(one) is not None or one["harness"] == two["harness"]))
+    return model_identity(one) == model_identity(two)
 
 
 def known(cfg, names):
