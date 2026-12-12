@@ -1,6 +1,6 @@
 # Title
 
-<!-- One behaviour per task: $executor_size. -->
+<!-- One behaviour per task, at most $max_checks checks per round. Allow $executor_size. -->
 ## Goal
 The outcome.
 1. First checkable point.

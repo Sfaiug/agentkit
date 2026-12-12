@@ -686,6 +686,7 @@ def said_policy(table=None):
 def in_force(text, table=None):
     """ak's own text with POLICY numbers. `$Review_rounds` starts a budget line, replaced
     whole when review is off. Owner and project text stays theirs, dollars included."""
+    from . import task
     numbers = said_policy(table)
     rounds = numbers["review_rounds"]
     opening = ROUNDS_SAID.get(rounds, rounds)
@@ -711,7 +712,7 @@ def in_force(text, table=None):
                f"a task over {rounds} round{'' if rounds == 1 else 's'} is refused regardless.")
     resume_budget = (no_review if rounds == 0 else
                      f"--rounds raises the round limit, at most {rounds}.")
-    return Template(text).safe_substitute(numbers, Review_rounds=opening,
+    return Template(text).safe_substitute(numbers, Review_rounds=opening, max_checks=task.MAX_CHECKS,
                                           executor_size=executor_size, orchestrator_size=orchestrator_size,
                                           run_budget=run_budget, rounds_refusal=refusal, resume_budget=resume_budget,
                                           resume_example="" if rounds == 0 else f" --rounds {rounds}",
