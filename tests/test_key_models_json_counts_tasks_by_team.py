@@ -82,6 +82,21 @@ REVIEWS = [("fix-api", 1, "medium"), ("fix-api", 2, "high"), ("write-cache", 1, 
 
 
 def history(home, runs, reviews, findings=None):
+    """Write runs with their configured worker models unless the run supplies its own fields.
+    Former workers ran on codex with the harness picking the model."""
+    models = akconfig.read(home)["models"]
+    runs = [row.copy() for row in runs]
+    for row in runs:
+        for role in ("executor", "reviewer"):
+            harness, model = f"{role}_harness", f"{role}_model"
+            if row.get(role) and harness not in row and model not in row:
+                entry = models.get(row[role], {"harness": "codex"})
+                row[harness] = entry["harness"]
+                row[model] = None if entry.get("model") == "default" else entry.get("model")
+    raw_history(home, runs, reviews, findings)
+
+
+def raw_history(home, runs, reviews, findings=None):
     """The Home's history.db holding `runs`, in RUN's columns and any other a row names, a review
     per (run_id, round, effort[, verdict, blocking]) of `reviews`, and, where given, a finding per
     (run_id, outcome) of `findings`."""
@@ -142,7 +157,7 @@ def counted(runs, reviews, findings=None, *, readonly=False):
         fakeadapter.install(home, claude="pass")
         akconfig.write(home, {"mid": {"harness": "claude", "model": "acme-mid-5",
                                       "effort": "low"}})
-        history(home, runs, reviews, findings)
+        raw_history(home, runs, reviews, findings)
         if readonly:
             (home.path / ".agentkit/history.db").chmod(0o444)
         return home.ak("models", "--json", env=ENV)
@@ -251,7 +266,7 @@ class ModelsJsonTeamUsage(WeekMeters):
 
     def teams(self, runs):
         """`runs`, each reviewed once in round 1, and `ak models --json`'s `runs`."""
-        history(self.home, runs, [(row["run_id"], 1, "medium") for row in runs])
+        raw_history(self.home, runs, [(row["run_id"], 1, "medium") for row in runs])
         return self.answer(TABLES)["runs"]
 
     def test_each_team_s_usage_sums_its_tasks_and_relaunches_not_follow_ups(self):
@@ -297,7 +312,7 @@ class ModelsJsonTeamUsage(WeekMeters):
         self.turn(35, (500, 0, 0, 0), model="bolt-9", harness="chime",
                   run_id="fix-api-again", role="reviewer")
         self.turn(35, (20_000, 0, 0, 0), run_id="fix-old-again", role="executor")
-        history(self.home, runs, reviews)
+        raw_history(self.home, runs, reviews)
         found = self.answer(METER_TABLES)["runs"]
         self.assertCountEqual(without_rows(found["teams"]), [
             team("max", 2, 2, 2, 2.0, 2, 2, usage={**EMPTY,
