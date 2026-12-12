@@ -31,10 +31,10 @@ class EarlyTestLinks(LiveRuns):
     def chosen(self, times, red=()):
         for name in times:
             (self.wt / name.partition("::")[0]).touch()
-        suite_times._path(self.wt).write_text(json.dumps(times))
         lp = SimpleNamespace(wt=self.wt, scratch=False, upstream="origin/main", base_sha=self.base,
                              state=dict(self.state("edit"), target_sha=self.base))
-        with patch.object(land, "red_tests", return_value=red):
+        with (patch.object(suite_times, "handed", return_value=json.dumps(times)),
+              patch.object(land, "red_tests", return_value=red)):
             return round_tests.chosen(lp)
 
     def test_one_more_by_distinct_merges_then_time_skipping_the_target_red(self):
