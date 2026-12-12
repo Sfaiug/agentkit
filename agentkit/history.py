@@ -257,6 +257,10 @@ CREATE TABLE IF NOT EXISTS done_checks (
     gaps INTEGER
 )
 """
+# As for a run's roles, keep the checker's name and the harness and model id it ran.
+# The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
+DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
+                         ("seconds", "REAL"), ("fingerprint", "TEXT"))
 # Each meter of every fresh reading a probe or a worker turn took (`usage._keep`), as read and
 # at the moment it was measured: state/usage.json keeps only the latest reading, and setting a
 # plan's meter against the tokens spent on it takes the readings over time.  `account` is
@@ -358,6 +362,7 @@ def _connect(*, readonly=False):
                               ("reviews", REVIEW_MIGRATIONS), ("findings", FINDING_MIGRATIONS),
                               ("owner", OWNER_MIGRATIONS),
                               ("dones", DONE_MIGRATIONS),
+                              ("done_checks", DONE_CHECK_MIGRATIONS),
                               ("meter_readings", METER_READING_MIGRATIONS),
                               ("turn_usage", TURN_USAGE_MIGRATIONS)):
         have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
@@ -1254,7 +1259,7 @@ def done(conversation, at, began, runs=(), *, work=None, log=None):
     _write(insert, log)
 
 
-def done_check(session, at, gaps):
+def done_check(session, at, gaps, *, checker, seconds, fingerprint):
     """A done check of seat `session` that ended `at`, finding `gaps` of its owner's asks not in
     the work, under the orchestrator and effort the record it leads to names then: read before
     the write waits for the history, so a switch meanwhile goes to the next check."""
@@ -1264,9 +1269,11 @@ def done_check(session, at, gaps):
         record = {}     # a chain of renames that cannot be followed names no orchestrator
     model = record.get("orchestrator") if isinstance(record.get("orchestrator"), str) else None
     effort = config.launched_effort(record, model, "orchestrator")
+    name, harness, model_id = checker or (None, None, None)
     _write(lambda connection: connection.execute(
-        "INSERT INTO done_checks (session, model, effort, at, gaps) VALUES (?, ?, ?, ?, ?)",
-        (session, model, effort, at, gaps)))
+        "INSERT INTO done_checks (session, model, effort, at, gaps, checker, checker_harness, "
+        "checker_model, seconds, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (session, model, effort, at, gaps, name, harness, model_id, seconds, fingerprint)))
 
 
 def dones(since, until):

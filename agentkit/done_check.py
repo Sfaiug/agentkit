@@ -264,10 +264,9 @@ def card(answer):
 
 
 def gaps(cfg, name):
-    """The findings of the checking turn that quote one of the owner's messages or answers.
-    What it read is kept where it found none (`keep`); one that found a gap or could not check
-    forgets what an earlier one kept, counting for nothing."""
-    read = None
+    """The findings that quote the owner, the checker and the fingerprint of what it read.
+    Only a check that found no gap counts towards a done (`keep`)."""
+    clean = None
     try:
         with harness.strictly():
             seats = notify.conversations_of(name)
@@ -277,7 +276,7 @@ def gaps(cfg, name):
             pictures = [*harness.entries(config.seat_file("pictures", name))]
         said = [words for _, words, _ in owner]
         if not said:
-            return []       # asked nothing, so nothing is missing
+            return [], None, None       # asked nothing, so no checking turn
         planned = plan.lines(name)
         model = checker(cfg, name)
         print(f"ak orch check: {model} reads what {name} was asked and did", file=sys.stderr)
@@ -314,7 +313,9 @@ def gaps(cfg, name):
                 # and refuses a quote its file does not hold.  On the account a run's turn
                 # takes: its provider's usual login may be signed out or spent while another of
                 # its accounts has room
-                account = usage.account(cfg, config.model(cfg, model)["provider"], model=model)[0]
+                entry = config.model(cfg, model)
+                identity = model, entry["harness"], config.model_id(entry)
+                account = usage.account(cfg, entry["provider"], model=model)[0]
                 worker.turn(cfg, model, ASK.format(name=name, workspace=workspace,
                                                    pictures="\n".join(shown) or "  none kept"),
                             workspace, out, role="reviewer-scratch",
@@ -328,23 +329,27 @@ def gaps(cfg, name):
         found = [row for row in review.findings
                  if (quote := row["evidence"].get("quote", "")).strip()
                  and any(quote in text for text in said)]
-        read = None if found else fingerprint(owner, planned)
-        return found
+        digest = fingerprint(owner, planned)
+        if not found:
+            clean = digest
+        return found, identity, digest
     finally:
-        keep(name, read)
+        keep(name, clean)
 
 
 def main(argv):
     if len(argv) != 1:
         raise config.Error("usage: ak orch check SEAT")
     name = config.resolve_session(argv[0])
+    started = time.monotonic()
     # a record ak cannot read leaves the seat unchecked, exit 2: an uncaught one would exit 1,
     # which says a gap
     try:
-        found = gaps(config.load(), name)
+        found, identity, digest = gaps(config.load(), name)
     except (OSError, ValueError) as exc:
         raise config.Error(f"could not check {name}: {exc}") from None
-    history.done_check(name, time.time(), len(found))
+    history.done_check(name, time.time(), len(found), checker=identity,
+                       seconds=time.monotonic() - started, fingerprint=digest)
     if not found:
         print(f"{name}: its work holds everything its owner asked")
         return 0

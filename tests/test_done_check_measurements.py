@@ -1,0 +1,100 @@
+"""Each completed `ak orch check` records its checker, elapsed seconds and input digest."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+import test_owner_words as fixture
+from agentkit import config, done_check, hand_in, history, orch, plan, worker
+
+ASK = "Email a receipt."
+STEP = "- [x] Send receipts"
+
+
+class DoneCheckMeasurements(unittest.TestCase):
+    record = fixture.OwnerWords.record
+    append = fixture.OwnerWords.append
+
+    def setUp(self):
+        fixture.OwnerWords.setUp(self)
+        self.db = sqlite3.connect(history.path())
+        self.addCleanup(self.db.close)
+
+    def check(self, *, gap=False, meanwhile=None):
+        """Return the models that took a turn, advancing only the check's monotonic clock."""
+        models = []
+
+        def turn(_cfg, model, _ask, _workspace, out, **_kw):
+            models.append(model)
+            clock.monotonic.return_value += 2.75
+            if meanwhile:
+                meanwhile()
+            rows = [{"kind": "turn", "role": "reviewer-scratch"}]
+            if gap:
+                rows.append({"kind": "finding", "path": "owner/1.md", "line": 1,
+                             "what": "No receipts", "why": "Asked for", "evidence": {"quote": ASK}})
+            out.mkdir()
+            hand_in.write(out / hand_in.FILE, [*rows, {"kind": "done"}])
+
+        with patch.object(done_check, "time") as clock, patch.object(worker, "turn", turn), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            clock.time.return_value = 100
+            clock.monotonic.return_value = 40
+            self.assertEqual(orch.main(["check", "lagoon"]), int(gap))
+        return models
+
+    def test_existing_history_keeps_each_result_with_what_that_check_read(self):
+        with self.db as db:
+            db.execute("CREATE TABLE done_checks (session TEXT, model TEXT, effort TEXT, at REAL, gaps INTEGER)")
+            db.execute("INSERT INTO done_checks VALUES ('acme', 'lead', 'low', 1, 3)")
+
+        setting = config.HOME / config.CONFIG_NAME
+        setting.write_text('[done_check]\nmodel = "astra"\n')
+        self.append(fixture.prompt(20, ASK))
+        planned = plan.path("lagoon")
+        planned.write_text(STEP)
+        checked = config.seat_file("checked", "lagoon")
+        first = done_check.fingerprint([(20.0, ASK, ASK)], [STEP])
+        self.assertEqual(self.check(), ["astra"])
+        self.assertEqual(checked.read_text().strip(), first)
+
+        def change():
+            setting.write_text('[done_check]\nmodel = "opus"\n')
+            planned.write_text(STEP + " by email")
+
+        self.assertEqual(self.check(gap=True, meanwhile=change), ["astra"])
+        self.assertFalse(checked.exists())
+        self.assertEqual(self.check(), ["opus"])
+        second = checked.read_text().strip()
+        self.assertEqual(second, done_check.fingerprint([(20.0, ASK, ASK)], [STEP + " by email"]))
+        self.append(fixture.prompt(30, "Include the order number."))
+        self.assertEqual(self.check(), ["opus"])
+        third = checked.read_text().strip()
+        self.assertEqual(len({first, second, third}), 3)
+
+        rows = self.db.execute("SELECT session, model, effort, at, gaps, checker, checker_harness, "
+                               "checker_model, seconds, fingerprint FROM done_checks ORDER BY rowid").fetchall()
+        seat = ("lagoon", "opus", self.cfg["models"]["opus"]["effort"], 100)
+        astra = ("astra", "codex", self.cfg["models"]["astra"]["model"])
+        opus = ("opus", "claude", self.cfg["models"]["opus"]["model"])
+        self.assertEqual(rows, [
+            ("acme", "lead", "low", 1, 3, None, None, None, None, None),
+            (*seat, 0, *astra, 2.75, first),
+            (*seat, 1, *astra, 2.75, first),
+            (*seat, 0, *opus, 2.75, second),
+            (*seat, 0, *opus, 2.75, third)])
+        saved = "\n".join(self.db.iterdump())
+        self.assertNotIn(ASK, saved)
+        self.assertNotIn(STEP, saved)
+
+    def test_no_owner_words_means_no_checker_or_fingerprint(self):
+        self.assertEqual(self.check(), [])
+        rows = self.db.execute("SELECT gaps, checker, checker_harness, checker_model, seconds, "
+                               "fingerprint FROM done_checks").fetchall()
+        self.assertEqual(rows, [(0, None, None, None, 0, None)])
+
+
+if __name__ == "__main__":
+    unittest.main()
