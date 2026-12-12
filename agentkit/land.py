@@ -1320,7 +1320,8 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     above 0 and no higher than the processors the host had idle on average since the line's
     kept reading (`_idle_mean`): two lines held 64 hours from 17 to 20 Nov 2026 while their
     suites, using 3.8 and 5.3 processors, would have fitted in idle ones in four of five held
-    minutes.
+    minutes. A single sharded suite that chooses the turn also starts if its recorded pace
+    on spare places here beats the remaining wait. A turn here asks no helper (`gate_turn`).
     The owner, 24 Nov 2026: landing's speed-up stops at this hold.  A line still checks with its
     whole suite, and a piece still counts `gate.HEAVY_CPUS` at least: only the tests a change can
     reach would find a red late and put several merges back, and more pieces at once fail tests
@@ -1334,7 +1335,7 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     the clock, the readings and the line as they are, whatever led the pass to the run, and
     nothing kept but the host's reading: the callers that retry a pass ask again.
     The test suites' `AK_MAX_RUNS=0` lifts it, as every host gate."""
-    from . import gate
+    from . import gate, history
     if os.environ.get("AK_MAX_RUNS") == "0":
         return False
     members = [state for _, state in line(turn)]
@@ -1357,6 +1358,19 @@ def _waits_for_company(turn, held, stacks, checks, suite, log):
     # the use as its decimal was kept: the float 2.1 is above 21/10
     if not cramped or mean is not None and all(
             0 < Fraction(str(gate.green_cpus(command, cwd))) <= mean for command in cramped):
+        return False
+    # A sharded `# once` command ahead of the suite chooses the turn for both (`_check`).
+    command = next(filter(gate.names_shard, checks), None)
+    forecast = None
+    if mean and suites == {command} and gate._home_tests():
+        _, cpus, mem_mb = gate.suite_cost(command, cwd, None)
+        places = min(gate.places(cpus, mem_mb), mean // Fraction(str(cpus)))
+        if places:
+            _, project = gitcall.repository_ids(cwd)
+            pace, _ = history.suite_pace(project, command, places)
+            forecast = pace.get(history.machine_name())
+    remaining = ends - time.time()
+    if remaining <= 0 or forecast is not None and forecast < remaining:
         return False
     # half up, as the float 2.55 is below 51/20
     log(f"no room for all the suite's pieces at once: it runs whole for everyone in line by "
