@@ -1718,40 +1718,39 @@ def owner_messages(name, seat=None):
 
 
 def _intent(name, done_at):
-    """Record that seat's done with where the owner's intent it ends began: their first message
-    in its conversation since that conversation's previous done (`user_messages` leaves ak's own
-    lines out).  Read here, from facts already decided, never stamped by a prompt's hook: hook
-    order, renames and reused names moved such stamps after they were written.  The start is
-    unknown, and the done still the next one's boundary, with no message of theirs since, where
-    the harness reads no messages or cannot read them now, for the first done of a
-    conversation begun before dones were kept: its earlier dones were never recorded, and a
-    notice keeps only a seat's latest, and where the seat's finished work, its plan's done lines
-    and the runs it launched that merged, is what that conversation's previous done recorded:
-    an answer about finished work finished nothing.  A known start keeps the runs the seat
-    started from it to the done."""
+    """Record the done on the finishing conversation. Across the conversations the done
+    checker reads, the first owner message after the latest done starts this delivery.
+    Each conversation must have an owner message by now or we may miss an earlier start.
+    Even a done with an unknown start or unchanged work bounds the next delivery."""
     from . import menu, plan
-    seat = conversation_of(name)
-    if seat is None:
+
+    def key(seat):
+        return f"{seat[0].name}:{seat[3]}"
+
+    current = conversation_of(name)
+    if current is None or not current[3]:
         return
-    plugin, conversation = seat[0], seat[3]
-    known = history.last_done(f"{plugin.name}:{conversation}") if conversation else None
-    if known is None:
+    receipt = key(current)
+    seats = conversations_of(name)
+    if not seats or key(seats[-1]) != receipt:
         return
+    known = [history.last_done(key(seat)) for seat in seats]
+    if None in known:
+        return
+    last, since, then = max(known, key=lambda row: (row[0] is not None, row[0]))
     records = menu.run_records()
     merged = sorted(directory.name for directory, state in records
                     if state.get("merged") and transitions.launched_session(state) == name)
     # every line ticked, a fix run's too, as each done's `work` has been read
     ticked = plan.outcomes(name, runs=False)
     work = hashlib.sha256(json.dumps([ticked, merged]).encode()).hexdigest()
-    asked = [at for at in owner_said(name, seat) if at <= done_at]
-    last, since, then = known
-    fresh = [at for at in asked if last is None or at > last]
-    if not fresh or (last is None and min(asked) < since) or work == then:
-        history.done(f"{plugin.name}:{conversation}", done_at, None, work=work)
+    asked = [[at for at in owner_said(name, seat) if at <= done_at] for seat in seats]
+    began = min((at for times in asked for at in times if last is None or at > last), default=None)
+    if not all(asked) or began is None or (last is None and began < since) or work == then:
+        history.done(receipt, done_at, None, work=work)
         return
-    began = min(fresh)
     # the runs the seat started for it, whose going live is the intent's
-    history.done(f"{plugin.name}:{conversation}", done_at, began,
+    history.done(receipt, done_at, began,
                  [directory.name for directory, state in records
                   if transitions.launched_session(state) == name
                   and began <= (state.get("started_at") or 0) <= done_at], work=work)
