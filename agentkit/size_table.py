@@ -1,14 +1,12 @@
 """The tables `config · limits` draws of what your tasks and own changes took (`ledger.counted`'s
 rows), the owner's asks of 24 Nov 2026: under `executor_lines` tasks by size (`lines`), under
 `orchestrator_lines` own changes by size (`own_lines`), under `rescope_findings` tasks by the
-issues their first review found (`issues`), under `review_rounds` tasks by the review rounds they
-went through (`rounds`).  Each is its rows, columns of hours and mark given to one drawing,
-rather than a module of its own writing the fold and the usage cell again: each number written
-once -- `usage` as `own.UsageAmounts` gives it across all three roles, amount and share of one
-login's week on its plan, the share alone where a plan has no price, `-` with no points -- then
-fixed columns where every row fits the page, with `went live`'s bar after it as `your runs` draws
-one where that fits too, else every row folded with its numbers named, so no width loses or
-rewrites a number another width shows.
+issues their first review found (`issues`), under `review_rounds` and `extra_rounds` tasks by the
+review rounds and extra rounds they went through.  Each gives its rows, hour columns and marks
+to `_drawn`, which writes each number once.  `usage` across all three roles gives the amount and
+share of one login's week on its plan, the share alone where a plan has no price, `-` with no
+points.  Rows use fixed columns where they fit, with the same `went live` bar as `your runs`
+where that fits too.  Otherwise every row folds with its numbers named.
 """
 
 from fractions import Fraction
@@ -65,6 +63,16 @@ def rounds(went, limit, width, paid):
     rows = [(str(row["rounds"]), row, row["live"], "over" if 0 < limit < row["rounds"] else "")
             for row in sorted(went, key=lambda row: row["rounds"])]
     return _drawn("What your tasks took, by the review rounds they went through", "rounds",
+                  "tasks", HOUR_COLUMNS, rows, width, paid)
+
+
+def extra_rounds(went, review_rounds, limit, width, paid):
+    """The rows past `review_rounds`, numbered from one.  With review off there are no extra
+    rounds.  With extra rounds off every row is over the limit."""
+    rows = [(str(extra), row, row["live"], "over" if extra > limit else "")
+            for row in sorted(went, key=lambda row: row["rounds"])
+            if review_rounds and (extra := row["rounds"] - review_rounds) > 0]
+    return _drawn("What your tasks took, by the extra review rounds they went through", "rounds",
                   "tasks", HOUR_COLUMNS, rows, width, paid)
 
 

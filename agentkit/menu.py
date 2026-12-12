@@ -7122,7 +7122,7 @@ def limit_step(key, held, step):
 def config_limits(cfg, session=None, selected=None, efforts=None):
     """`Limits`: each of LIMIT_NAMES' numbers a row (config_page) under its name there,
     its value and `default N` where that is not ak's default, then under each what it means,
-    at 0 what off does (config.POLICY), and, where it has one, how its runs did (size_table):
+    at 0 what off does (config.POLICY), and how its runs did (size_table):
     the tasks `your runs`' first line counts for whom `c`'s marks are for, `efforts` held over
     them (runs_team), and every own change, which has no builder and no reviewer; read as the
     page opens and drawn again as the value moves: each explanation before its evidence.  ←
@@ -7144,22 +7144,13 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
     runs, _, paid, teams, _ = waited(lambda: matrix.counted(fresh, with_own=True),
                                      "config · limits", doing=RUNS_DID, back=False)
     tasks = ledger.summed(own.teamed(teams, team[1], fresh, team[0]) if team else [])
-    # each number's table at `held`; one no run records how it did has none
-    tables = {"review_rounds": lambda held: size_table.rounds(
-                  tasks["rounds"], held, terminal.layout_width(), paid),
-              "executor_lines": lambda held: size_table.lines(
-                  tasks["sizes"], held, terminal.layout_width(), paid),
-              "orchestrator_lines": lambda held: size_table.own_lines(
-                  runs["own_sizes"], held, terminal.layout_width(), paid),
-              "rescope_findings": lambda held: size_table.issues(
-                  tasks["first_issues"], held, terminal.layout_width(), paid)}
 
-    def under(key, held):      # what the row means, at 0 what off does, then its table
+    def under(key, held, table):
         _, _, meaning, off = config.POLICY[key]
         said = [f"{meaning[0].upper()}{meaning[1:]}.", *[off] * (held == 0)]
         return ["", *("  " + part for text in said
                       for part in terminal.wrap(text, terminal.layout_width() - 2)),
-                *tables.get(key, lambda _: [])(held)]
+                *table]
 
     def take(key, value):
         try:
@@ -7174,12 +7165,23 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
         nonlocal cfg
         cfg = _reread(cfg)
         numbers = config.host_policy(cfg)
+        width = terminal.layout_width()
+        review = numbers["review_rounds"]
+        tables = {"review_rounds": size_table.rounds(tasks["rounds"], review, width, paid),
+                  "executor_lines": size_table.lines(
+                      tasks["sizes"], numbers["executor_lines"], width, paid),
+                  "orchestrator_lines": size_table.own_lines(
+                      runs["own_sizes"], numbers["orchestrator_lines"], width, paid),
+                  "extra_rounds": size_table.extra_rounds(
+                      tasks["rounds"], review, numbers["extra_rounds"], width, paid),
+                  "rescope_findings": size_table.issues(
+                      tasks["first_issues"], numbers["rescope_findings"], width, paid)}
         return [(LIMIT_NAMES[key][0],
                  [(limit_shown(numbers[key]), None),
                   *([] if numbers[key] == default else [(f"default {default}", "dim")])],
                  ("step", lambda step, key=key: limit_step(key, numbers[key], step),
                   lambda value, key=key: take(key, value)),
-                 "", under(key, numbers[key]))
+                 "", under(key, numbers[key], tables[key]))
                 for key, (default, *_) in config.POLICY.items()], ""
     config_page("limits", page, move=("limit", "value"))
 
