@@ -143,8 +143,8 @@ class Bootstrap(unittest.TestCase):
         script(self.bin / "xcode-select", '[ "$1" = -p ] && : > probed; exit 1')
         self.assertIn("xcode-select --install", self.pipe(status=1).stderr)
         script(self.home / "git", ": > ran-git; exit 1")
-        box = [shutil.which("bwrap"), "--ro-bind", "/", "/", "--bind", self.home, self.home,
-               "--dev", "/dev", "--ro-bind", self.home / "git", "/usr/bin/git", "--"]
+        box = [shutil.which("bwrap") or self.skipTest("no bubblewrap here to bind /usr/bin/git"), "--ro-bind", "/", "/",
+               "--bind", self.home, self.home, "--dev", "/dev", "--ro-bind", self.home / "git", "/usr/bin/git", "--"]
         self.assertIn("xcode-select --install", self.pipe(prefix=box, PATH=f"{self.bin}:/usr/bin", status=1).stderr)
         self.assertTrue((self.home / "probed").is_file())
         self.assertFalse((self.home / "ran-git").exists())
