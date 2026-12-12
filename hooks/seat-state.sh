@@ -98,7 +98,7 @@ seat_state() {
     bg=true
   fi
   if [[ $event = UserPromptSubmit ]]; then
-    [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} && $owner = true ]] && pid=$PPID
+    [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] && pid=$PPID
     printf '%s\0%s\0%s' "$said" "$text" "$payload" | /usr/bin/env python3 \
       "${BASH_SOURCE[0]%/*}/../agentkit/looker.py" "$seat" "$owner" "$event" "$kind" "$pid"
     return 0

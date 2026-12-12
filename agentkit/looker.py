@@ -111,13 +111,13 @@ def prompted(seat, said, kind, pid, text, payload, say, records=None):
     at = config.heard_at(seat)
     # under the name its harness was launched with, which the stop hook reads it by
     config.write_latch(config.stop_path(seat), {"session": seat, "turn": at, "blocks": 0})
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), contextlib.ExitStack() as after_news:
         from . import orch
         payload = json.loads(payload)
         if pid:
             with contextlib.suppress(Exception):    # the seat stays put, and its news still goes
-                orch.seat_plugin(config.session_records().get(config.resolve_session(seat), {})
-                                 ).follow(seat, payload, int(pid))
+                plugin = orch.seat_plugin(config.session_record(config.resolve_session(seat)) or {})
+                plugin.follow_prompt(seat, payload, int(pid), said is not None, after_news)
         news = orch.prompt_news(seat, payload.get("session_id"), said, records)
         if news:
             say(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",

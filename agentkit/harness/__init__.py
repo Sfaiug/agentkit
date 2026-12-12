@@ -764,6 +764,13 @@ class Harness:
         if hook:
             hook(launched, payload, pid)
 
+    def follow_prompt(self, launched, payload, pid, owner, after_news):
+        """Recover a missed session change after this prompt's usual output, or follow its owner."""
+        if recover := self._hook("recover_prompt"):
+            after_news.callback(recover, launched, payload, pid)
+        elif owner:
+            self.follow(launched, payload, pid)
+
     def title_command(self, name):
         """The line that changes a seat's launch title, or None for a harness without one."""
         hook = self._hook("title_command")
