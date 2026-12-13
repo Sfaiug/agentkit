@@ -32,6 +32,8 @@ COMMANDS = {
                 "Paths and lines must exist in the checkout; a quote must occur in that file.\n"
                 "--run executes in the checkout and records bounded output excerpts and the exit status.\n"
                 "A finding's command must fail while the defect exists; ak re-runs it on commit and base.\n"
+                "A task review's --run finding may cite one line of the task with --requirement TEXT;\n"
+                "ak marks it present or unverified there, and the mark never changes what blocks.\n"
                 "A follow-up is a defect from before the task; --before names the base or an ancestor commit, or verbatim lines in its file at base, and its command must fail on base.\n"
                 "Without --before, its --run must fail now and on the reviewed commit, and one\n"
                 "passing on base is weighed as a finding, since this change caused it.\n"
@@ -48,7 +50,8 @@ COMMANDS = {
                 "A closing record refuses later records.",
                 'ak hand-in finding api.py:12 "Wrong result" "Breaks callers" --quote "return None"'),
     "hand-in finding": (f"usage: {HAND_IN_FINDING}",
-                        "Hand in a finding for ak to weigh, with a failing command or quoted evidence.",
+                        "Hand in a finding for ak to weigh, with a failing command or quoted evidence.\n"
+                        "In a task review, --requirement TEXT beside --run cites one line of the task.",
                         'ak hand-in finding api.py:12 "Wrong result" "Breaks callers" --run "python3 reproduce.py"'),
     "hand-in follow-up": (f"usage: {HAND_IN_FOLLOWUP}",
                           "Hand in a defect that existed before the task, to fix after the merge (--before proves it);\n"
@@ -338,21 +341,30 @@ def render(command):
     return body + f"\n\nExample: {example}\n"
 
 
-def asked(argv):
-    """Whether `argv` asks for help: -h or --help anywhere before --."""
+def asked(argv, passage=None):
+    """Whether `argv` asks for help: -h or --help anywhere before --, but as the text of the
+    `passage` flag, (the index its verb's flag pairs begin at, the flag), in a flag's place."""
     args = argv[:argv.index("--")] if "--" in argv else argv
-    return any(arg in ("-h", "--help") for arg in args)
+    start, flag = passage or (len(args), None)
+    cited = {at + 1 for at in range(start, len(args) - 1, 2) if args[at] == flag}
+    return any(arg in ("-h", "--help") and at not in cited for at, arg in enumerate(args))
 
 
 # Each command's flags whose exit and lines are their whole answer: each takes no word, help
 # included, as help's 0 and lines after one would read as that answer.
 ANSWERS = {"standby": ("--home", "--takers", "--steady")}
+# Each verb's flag whose text is a quote, whatever it spells, with the index its flag pairs
+# begin at (`hand_in.checked`'s grammar): a task line `--help` cited with `--requirement` is
+# that passage, and help printed for it would drop its finding.  Help asked anywhere else,
+# another flag's text included, is help as it always was.
+PASSAGES = {"hand-in finding": (4, "--requirement")}
 
 
 def show(command, argv):
     """Handle help anywhere before --, choosing a recognized leading nested verb; none after a
-    leading `ANSWERS` flag, which the command refuses as any word."""
-    if not asked(argv) or argv[0] in ANSWERS.get(command, ()):
+    leading `ANSWERS` flag, which the command refuses as any word, nor as a `PASSAGES` text."""
+    if not asked(argv, PASSAGES.get(f"{command} {argv[0]}" if argv else command)) or (
+            argv[0] in ANSWERS.get(command, ())):
         return False
     args = argv[:argv.index("--")] if "--" in argv else argv
     nested = f"{command} {args[0]}" if args else command
