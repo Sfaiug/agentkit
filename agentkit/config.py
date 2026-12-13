@@ -1982,6 +1982,12 @@ def resolve_session(name):
     hands it to every `ak` it runs.  Following the chain here means those calls keep landing on
     the right selection, and the right menu row, after the rename.
     """
+    return followed_session(name)[0]
+
+
+def followed_session(name):
+    """Return the resolved name and what its file held in the same walk. A second read
+    could find a different launch under that name."""
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
     # including legacy tmux seats, but accept the same whitespace at lookup as at creation.
@@ -1989,10 +1995,10 @@ def resolve_session(name):
         from . import orch
         name = orch.session_name(name)
     try:
-        return _followed(name)[0]
+        return _followed(name)
     except Error:
         with look.aside():      # what it raises is the disk's now, never a pass's earlier read
-            return _followed(name)[0]
+            return _followed(name)
 
 
 def resolved_record(name):
