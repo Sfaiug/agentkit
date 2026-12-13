@@ -124,6 +124,15 @@ def seat_token_sources(record, conversation=None):
     return [path, *path.with_suffix("").glob("subagents/**/*.jsonl")]
 
 
+def zero_is_placeholder(entry):
+    """Claude Code (2.1.346) fills in zeros on both the synthetic API error message and
+    the closing result when the API gave no counts."""
+    if entry.get("type") == "result":
+        return entry.get("terminal_reason") == "api_error"
+    return entry.get("type") == "assistant" and (
+        entry.get("is_api_error_message") is True or entry.get("isApiErrorMessage") is True)
+
+
 def seat_token_usage(entry, cursor):
     from . import TOKEN_TYPES
     if entry.get("type") != "assistant":
@@ -132,6 +141,8 @@ def seat_token_usage(entry, cursor):
     usage = message.get("usage") or {}
     counts = [usage.get(key, 0) for key in TOKEN_TYPES]
     if set(TOKEN_TYPES) & set(usage) and all(type(value) is int and value >= 0 for value in counts):
+        if not any(counts) and zero_is_placeholder(entry):
+            return None
         model = message.get("model")
         return (entry.get("timestamp"), message.get("id") or entry.get("uuid"), sum(counts),
                 model if isinstance(model, str) else None, counts)
@@ -146,35 +157,45 @@ def seat_turn(entry):
         return entry.get("timestamp"), entry.get("uuid"), length
 
 
+def _is_init(entry):
+    return (entry.get("type"), entry.get("subtype")) == ("system", "init")
+
+
 def turn_usage(out):
     """The turn's last result's counts, as `Harness.turn_usage` gives them.
 
-    `modelUsage` counts its subagents too, and totals every turn its session holds; a result
-    without it counts this turn's own `usage`, under no model.  A turn with no result, killed
-    before Claude Code wrote one, counts its own messages from its stream and its session's
-    transcripts.
+    `modelUsage` includes subagents and totals the session.  Without it the result counts
+    this turn's own `usage` under no model.  A killed turn or a refusal with no counts
+    keeps the usage of the turn's own messages.
     """
     from . import last_entry, token_counts
     out = Path(out)
     try:
         result = last_entry(out / "events.jsonl", lambda entry: entry.get("type") == "result"
-                            or (entry.get("type"), entry.get("subtype")) == ("system", "init"))
+                            or _is_init(entry))
     except OSError:
         return None
     if result is None:
         return None
-    if result.get("type") != "result":
-        return _transcript_usage(out, result)
+    own = token_counts(result.get("usage"))
+    # A refused resume repeats the previous turn's session totals in `modelUsage`.
+    if (result.get("type") != "result"
+            or own is None and result.get("is_error") is True
+            or zero_is_placeholder(result) and not any(own or ())):
+        return _message_usage(out, result)
     models = result.get("modelUsage")
-    if isinstance(models, dict) and models:
-        return result.get("session_id"), True, {model: token_counts(usage, (
-            "inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens"))
-            for model, usage in models.items()}
-    return result.get("session_id"), False, {None: token_counts(result.get("usage"))}
+    if isinstance(models, dict):
+        keys = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
+        by_model = {model: counts for model, usage in models.items()
+                    if (counts := token_counts(usage, keys)) is not None}
+        if by_model:
+            return result.get("session_id"), True, by_model
+    if own is not None:
+        return result.get("session_id"), False, {None: own}
 
 
-def _transcript_usage(out, init):
-    """(the session `init` names, None unless its transcripts hold one of them, False,
+def _message_usage(out, entry):
+    """(the session named by the result or holding a message in its transcripts, False,
     {model: counts}) of the turn's own messages, each at the most a line counts it: those its
     stream names, and those the session's transcripts hold from the turn's `harness` receipt to
     its last event, the span history keeps the turn under; None where none is found.
@@ -185,19 +206,27 @@ def _transcript_usage(out, init):
     ends with its session reported, so one killed there keeps its stream's counts, and this
     host's conversation, which a later turn resumes, holds none of them.
     """
-    from . import moment
+    from . import entries, moment
     events = out / "events.jsonl"
-    try:
-        began, ended = ((out / name).stat().st_mtime for name in ("harness", "events.jsonl"))
-    except OSError:
-        return None
+    session = entry.get("session_id")
+    held = entry.get("type") == "result"
     try:
         account = (out / "account").read_text()
     except OSError:
         account = None
-    record = {"account": account, "cwd": init.get("cwd"), "conversation": init.get("session_id")}
-    messages, held = {}, False
-    for path in (events, *seat_token_sources(record)):
+    try:
+        began, ended = ((out / name).stat().st_mtime for name in ("harness", "events.jsonl"))
+        # Only the opening init names the working directory that locates the transcripts.
+        init = entry
+        if held:
+            init = next((e for e in entries(events) if _is_init(e)
+                         and (not session or e.get("session_id") == session)), entry)
+            session = session or init.get("session_id")
+        transcripts = seat_token_sources({"account": account, "cwd": init.get("cwd")}, session)
+    except OSError:
+        transcripts = []    # only the stream's messages are known to be this turn's
+    messages = {}
+    for path in (events, *transcripts):
         try:
             with path.open(errors="replace") as stream:
                 for n, line in enumerate(stream):
@@ -222,7 +251,7 @@ def _transcript_usage(out, init):
     totals = {}
     for _, model, counts in messages.values():
         totals[model] = tuple(map(sum, zip(totals.get(model, (0,) * 4), counts)))
-    return init.get("session_id") if held else None, False, totals
+    return session if held else None, False, totals
 
 
 # Lines no one said here: bookkeeping, a compaction's summary, a subagent's, view-only ones.
