@@ -76,6 +76,17 @@ class WaitsForSpentSeatCheck(unittest.TestCase):
         update.keep_current(log or said.append, now=now)
         return said
 
+    def test_bad_utf8_on_another_line_cannot_hide_a_skipped_seat_check(self):
+        self.write(**{"agentkit/tests/live.sh": r"""
+printf '6h acme\n\377\n' >"$AK_LIVE_FAILED.spent"
+printf '\377\n6h beta\n' >"$AK_LIVE_FAILED.skipped"
+"""})
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(update.main([]), 1)
+        for name in ("acme", "beta"):
+            self.assertIn(f"6h {name}", err.getvalue())
+            self.assertEqual((self.root / f"{name}.installed").read_text(), "1.0.0\n")
+
     def test_a_spent_seat_check_waits_for_its_reset_then_retries_once(self):
         self.assertEqual(self.tick(T), [UPGRADING.format("acme", "2.0.0")])
         self.assertEqual((self.tick(T + 180)[0], self.until.read_text()), (FAILED, f"{RESET:.0f}"))

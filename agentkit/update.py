@@ -443,14 +443,11 @@ def _failed_path(fh):
 def _read_labels(path):
     """The non-empty check labels written to `path`, removing it; empty where missing or unreadable."""
     try:
-        return set(path.read_text().splitlines()) - {""}
-    except (OSError, UnicodeError):
+        return set(path.read_text(encoding="utf-8", errors="replace").splitlines()) - {""}
+    except OSError:
         return set()
     finally:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _unlink(path)
 
 
 def _resets_path(fh):
