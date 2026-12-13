@@ -175,18 +175,26 @@ def saved_findings(run_dir, state):
     still on disk: the tail was cut off the end of one of them, and that one is it.  Without
     a `run_dir` only the named file is read.
     """
-    # Match read_answer's universal newlines even when JSON kept CRLF or CR from a proof.
-    tail = (state.get("findings") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    named = turns.read_answer(state.get("findings_file")) if state.get("findings_file") else None
-    if named is not None and (not tail or named.strip().endswith(tail)):
-        return named
-    for rnd in (range(len(state.get("round_summaries") or []), 0, -1)
-                if tail and run_dir is not None else ()):
-        for path in reversed(review_files(Path(run_dir) / f"round-{rnd}")):
-            whole = turns.read_answer(path)
-            if whole is not None and whole.strip().endswith(tail):
-                return whole
-    return state.get("findings") or ""
+    saved = state.get("findings") or ""
+    tail = saved.strip()
+
+    def candidates():
+        if named := state.get("findings_file"):
+            yield Path(named)
+        if tail and run_dir is not None:
+            for rnd in range(len(state.get("round_summaries") or []), 0, -1):
+                yield from reversed(review_files(Path(run_dir) / f"round-{rnd}"))
+
+    for path in candidates():
+        try:
+            # Translating CR to LF can turn proof output into a Notes heading.
+            with path.open(errors="replace", newline="") as answer:
+                whole = answer.read()
+        except OSError:
+            continue
+        if whole.strip().endswith(tail):
+            return whole
+    return saved
 
 
 def without_followups(text):

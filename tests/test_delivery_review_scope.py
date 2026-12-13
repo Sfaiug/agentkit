@@ -26,7 +26,7 @@ class FixerReport(unittest.TestCase):
         on_branch = "if grep -q branch api.py; then exit 7; fi; "
         self.assertEqual(self.review(
             proof.finding("api.py:1", "fails on both", self.fails),
-            proof.finding("api.py:1", "another proof", "exit 1"),
+            proof.finding("api.py:1", "another proof", r"printf 'Checking...\r## Notes\n'; exit 1"),
             proof.finding("api.py:3", "different exits", on_branch + "exit 2"),
             proof.finding("legacy.py:1", "regression", self.regression),
             proof.finding("same.py:1", "unavailable on base", on_branch + "exit 127"),
@@ -38,6 +38,7 @@ class FixerReport(unittest.TestCase):
         self.assertEqual([row["kind"] for row in state["review_records"]],
                          ["finding"] * 5 + ["follow-up", "note", "done"])
         fixer = prompts.without_followups(report)
+        self.assertIn("Checking...\r## Notes", fixer)
         self.assertNotIn("old follow-up", fixer)
         self.assertNotIn("design note", fixer)
         findings, warning = fixer.split("## For the fixer\n")
@@ -53,8 +54,9 @@ class FixerReport(unittest.TestCase):
         self.assertEqual(self.review(proof.finding("api.py:1", "requests fail", command)), "FAIL")
         state = record.read_state(self.directory)
         self.assertNotIn("api.py:1 - requests fail", state["findings"])
-        restored = prompts.saved_findings(self.directory, state)
-        self.assertEqual(restored.splitlines(), self.lp.findings.splitlines())
+        self.assertEqual(prompts.saved_findings(self.directory, state), self.lp.findings)
+        del state["findings_file"]
+        self.assertEqual(prompts.saved_findings(self.directory, state), self.lp.findings)
 
     def test_a_regression_and_a_replay_without_base_get_no_warning(self):
         self.assertEqual(self.review(proof.finding("api.py:1", "earlier defect", self.fails)), "FAIL")
