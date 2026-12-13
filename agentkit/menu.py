@@ -3732,7 +3732,7 @@ LIMIT_NAMES = {"review_rounds": ("Review rounds", "review", "rounds", range(0, 6
                                       (*range(0, 201, 25), "no limit")),
                "extra_rounds": ("Extra rounds with one or two findings left", "extra", "rounds",
                                 None),
-               "rescope_findings": ("Findings that end a run for rescoping", None, None, None)}
+               "rescope_findings": ("Rescoping threshold", None, None, None)}
 # What a subscription offers on its row of `Subscriptions`, each where it applies
 # (subscription_acts), and without UTF-8.
 # The second is one act for each kind of reset it can spend now, named after it (`spend a
@@ -7371,8 +7371,7 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
                       runs["own_sizes"], numbers["orchestrator_lines"], width, paid),
                   "extra_rounds": size_table.extra_rounds(
                       tasks["extra_rounds"], numbers["extra_rounds"], width, paid),
-                  "rescope_findings": size_table.issues(
-                      tasks["first_issues"], numbers["rescope_findings"], width, paid)}
+                  "rescope_findings": size_table.issues(tasks["first_issues"], width, paid)}
         return [(LIMIT_NAMES[key][0],
                  [(limit_shown(numbers[key]), None),
                   *([] if numbers[key] == default else [(f"default {default}", "dim")])],

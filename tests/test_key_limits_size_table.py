@@ -21,14 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
+from test_key_limits_evidence_is_its_table import MODELS, ROWS
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_json_run_usage import TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
-
-# the builder and reviewer of every task here, marked (RUN's, reviewed at medium): the tables
-# count the tasks of the marked alone (tests/test_key_limits_tables_count_the_team_in_use.py)
-MODELS = {"bolt": {"harness": "claude", "effort": "max"},
-          "crux": {"harness": "codex", "effort": "medium"}}
 
 # (first review's lines, tasks live, tasks) filling three sizes: each task spends 1 h build,
 # 0.5 h review, 0.25 h checks and 2 h waiting (360 + 720 + 1080 + 5040 = 7200 s)
@@ -107,9 +103,7 @@ def opened(case, home, row, size=(100, 40)):
     term.wait("› Limits")
     term.keys("Enter")
     term.wait("› Review rounds")
-    term.keys(*["j"] * {"Review rounds": 0, "Max lines per executor task": 1,
-                        "Max lines per orchestrator task": 2,
-                        "Findings that end a run for rescoping": 4}[row])
+    term.keys(*["j"] * ROWS.index(row))
     term.wait(f"› {row}")
     return term
 

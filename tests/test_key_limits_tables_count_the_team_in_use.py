@@ -1,5 +1,5 @@
-"""The tables under `Review rounds`, `Max lines per executor task` and `Findings that end a run
-for rescoping` on `config · limits` count the tasks the first line of `your runs` counts for
+"""The tables under `Review rounds`, `Max lines per executor task` and `Rescoping threshold`
+on `config · limits` count the tasks the first line of `your runs` counts for
 whom `c`'s marks are for (tests/test_key_your_runs_screen.py): the teams whose builder and
 reviewer are marked ones, whoever orchestrated.  Over two reviewers' tasks that differ in rounds,
 one reviewer marked, the table under `Review rounds` holds the marked reviewer's tasks alone, as

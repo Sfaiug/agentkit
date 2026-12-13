@@ -18,8 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
-from test_key_limits_size_table import MODELS
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
+
+# The tables count tasks of marked builders and reviewers.
+MODELS = {"bolt": {"harness": "claude", "effort": "max"},
+          "crux": {"harness": "codex", "effort": "medium"}}
 
 # Three tasks and an orchestrator's own change. Only fix-cache took extra rounds, three
 # past its recorded limit of one.
@@ -32,7 +35,7 @@ REVIEWS = [("fix-api", 1, "medium"), ("fix-cache", 1, "medium", "FAIL", 2),
            ("fix-cache", 2, "medium", "FAIL", 1), ("fix-cache", 3, "medium", "FAIL", 1),
            ("fix-cache", 4, "medium"), ("fix-docs", 1, "medium", "FAIL", 7)]
 # Each limit with a table, in the page's order: its row, ak's default, what it means, its
-# table's heading, what off does, and its table over RUNS at the default, a row past it marked
+# table's heading, what off does, and its table over RUNS at the default
 LIMITS = {
     "review_rounds": (
         "Review rounds", 3,
@@ -64,27 +67,29 @@ LIMITS = {
         ["rounds  tasks  merged  building  reviewing  own tests  waiting  usage",
          "3           1                                                          over"]),
     "rescope_findings": (
-        "Findings that end a run for rescoping", 6,
-        "The blocking findings a task's review leaves that end its run for rescoping.",
+        "Rescoping threshold", 6,
+        "The number of blocking findings that can stop a task for rescoping.",
         "Time and usage per merged task, by first-review issues",
-        "Off: findings never end a run.",
+        "Off: finding counts won't stop a task.",
         ["issues  tasks  merged  building  reviewing  own tests  waiting  usage",
          "0           1",
          "2           1",
-         "7           1                                                          ends the run"])}
+         "7           1"])}
 ROWS = tuple(row[0] for row in LIMITS.values())
 TASK_NOTE = ("tasks: built by Bolt max or Crux medium, reviewed by Bolt max or Crux medium, "
              "whoever planned")
 
 
-def stands(key, held, runs=True):
+def stands(key, held, runs=True, table=None):
     """A test of the screen: `key`'s row pointed at `held`, and under the rows, word for word,
-    its meaning, at 0 what off does, then its table over RUNS where `runs`, else its heading,
+    its meaning, at 0 what off does, then its table (by default over RUNS) or just its heading,
     and only the task tables' note before the key line."""
-    name, _, meaning, heading, off, table = LIMITS[key]
+    name, _, meaning, heading, off, sample = LIMITS[key]
+    if table is None:
+        table = sample
     lit = f"› {name:<{max(map(len, ROWS))}}  {'off' if held == 0 else f'◂ {held} ▸'}"
     if held == 0 and key != "extra_rounds":
-        table = [line.removesuffix("over").removesuffix("ends the run").rstrip() for line in table]
+        table = [line.removesuffix("over").rstrip() for line in table]
     said = [meaning, *[off] * (held == 0), "",
             f"{heading} · {'last 30 days' if runs else 'none yet'}", *["", *table] * runs]
     if key != "orchestrator_lines":

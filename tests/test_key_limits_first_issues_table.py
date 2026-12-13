@@ -5,9 +5,8 @@ first, none made of several -- its tasks, from 20 of them the share that merged,
 the hours its tasks spent and what they took in all three roles as money beside its
 share of one login's week on its plan (the share alone where a plan has no price, `-` with no
 points), each per merged task or `in all` with no merges, as the size table writes them
-(tests/test_key_limits_size_table.py) -- marked
-`ends the run` at or above the limit, off ending none, following ← and →. Fixed columns where
-the table fits, folded rows with named numbers where it does not.
+(tests/test_key_limits_size_table.py). The threshold leaves these historical rows unchanged.
+Fixed columns where the table fits, folded rows with named numbers where it does not.
 
 The owner's ask of 24 Nov 2026: "at what point should a task be rewritten or split depending on
 how many isues the reviewer finds".  Black-box: history.db rows in the Home, `AK_BIN` in a
@@ -25,12 +24,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from test_key_limits_evidence_is_its_table import LIMITS
-from test_key_limits_size_table import MODELS, drawn, marked, opened, unbarred, wider
+from test_key_limits_size_table import MODELS, drawn, opened, wider
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
 from test_key_models_json_run_usage import TABLES
 from test_key_models_json_week_meters import DAY, HOUR, NOW, THEN
 
-HEADING = LIMITS["rescope_findings"][3]
+NAME, _, _, HEADING, *_ = LIMITS["rescope_findings"]
 # (issues, tasks, tasks live): each task spends RUN's 1 h build, 0.5 h review, 0.25 h checks
 # and 1 h waiting
 ROWS = [(0, 20, 16), (2, 20, 10), (6, 20, 0), (8, 5, 0)]
@@ -40,11 +39,6 @@ TABLE = ["issues  tasks     merged               building  reviewing  own tests 
          "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
          "6          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
          "8           5"]
-END = "ends the run"
-
-
-def ended(table, *rows):
-    return marked(table, END, *rows)
 
 
 def open_at(case, limit, rows=ROWS, paid="fix-api-0-0", size=(100, 40)):
@@ -56,7 +50,7 @@ def open_at(case, limit, rows=ROWS, paid="fix-api-0-0", size=(100, 40)):
                      [run(name, 1 + at / 10, **({} if live else FAILED))
                       for at, (_, name, live) in enumerate(names)],
                      [(name, 1, "medium", "FAIL", issues) for issues, name, _ in names], paid)
-    return opened(case, home, "Findings that end a run for rescoping", size=size)
+    return opened(case, home, NAME, size=size)
 
 
 def paid_home(case, settings, runs, reviews, paid):
@@ -88,32 +82,19 @@ def paid_home(case, settings, runs, reviews, paid):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class FirstIssuesTable(unittest.TestCase):
-    def test_at_104_cells_both_marks_fit_without_bars(self):
+    def test_at_104_cells_the_bars_and_totals_fit_at_and_above_the_threshold(self):
         term = open_at(self, 6, size=(104, 40))
-        term.wait(drawn(ended(unbarred(TABLE), 3, 4), (f"{HEADING} · last 30 days",)))
+        term.wait(drawn(TABLE, (f"{HEADING} · last 30 days",)))
 
     def test_a_row_of_under_20_tasks_shows_its_tasks_alone_and_rows_stay_apart(self):
         # 7 has 19 tasks, all live and paid, yet shows its tasks alone; 9 stays a row of its own
-        term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)], paid="fix-api-7-0")
+        term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)],
+                       paid="fix-api-7-0", size=(80, 40))
         table = ["issues  tasks     merged  building  reviewing  own tests  waiting  usage",
                  "0          20  80% 58–92     1.2 h      0.6 h      0.3 h    1.2 h      -",
                  "7          19",
                  "9          20  50% 30–70     2.0 h      1.0 h      0.5 h    2.0 h      -"]
-        term.wait(drawn(ended(table, 2, 3), (f"{HEADING} · last 30 days",)))
-
-    def test_left_moves_the_mark_onto_the_row_it_now_reaches_and_off_keeps_in_all(self):
-        term = open_at(self, 7, size=(104, 40))
-        term.wait(drawn(ended(unbarred(TABLE), 4), (f"{HEADING} · last 30 days",)))
-        for key, table in (("Left", ended(unbarred(TABLE), 3, 4)),
-                           ("Right", ended(unbarred(TABLE), 4))):
-            term.keys(key)
-            term.wait(drawn(table, (f"{HEADING} · last 30 days",)))
-        # Each Left saves config.toml, and a save past motion.WAIT drops queued keys
-        # (menu._saving): wait for each step to land before sending the next.
-        for shown in (*(f"◂ {n} ▸" for n in range(6, 0, -1)), "off ▸"):
-            term.keys("Left")
-            term.wait(shown)
-        term.wait(drawn(TABLE, (f"{HEADING} · last 30 days",)))
+        term.wait(drawn(table, (f"{HEADING} · last 30 days",)))
 
     def test_with_no_task_the_heading_says_none_yet(self):
         shown = open_at(self, 6, rows=[]).wait(
@@ -130,11 +111,11 @@ class FirstIssuesTable(unittest.TestCase):
                                  "  merged 50% 30–70  building 2.0 h",
                                  "  reviewing 1.0 h  own tests 0.5 h",
                                  "  waiting 2.0 h  usage -",
-                                 f"6  20 tasks  {END}  in all",
+                                 "6  20 tasks  in all",
                                  "  merged 0% 0–16  building 20.0 h",
                                  "  reviewing 10.0 h  own tests 5.0 h",
                                  "  waiting 20.0 h  usage -",
-                                 f"8  5 tasks  {END}"],
+                                 "8  5 tasks"],
                                 ["Time and usage per merged task, by",
                                  "first-review issues · last 30 days"]))
         self.assertNotIn("issues  tasks", shown)
