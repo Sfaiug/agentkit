@@ -470,10 +470,9 @@ def _read_spent_until(fh):
 
 
 def _unlink(path):
-    """`path` gone, where it is no directory, nor a link to one, nor what one holds."""
+    """`path` gone, where it is a file or a link: never a directory or what one holds."""
     with suppress(OSError):
-        if not path.is_dir():
-            path.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
 
 
 def _read_regular(path):
@@ -1081,11 +1080,11 @@ def _put(path, text):
 
 
 def _write_state(path, text):
-    """`text` into `path` whole through a new sibling, never into a directory there."""
-    if path.is_dir():
-        return
+    """`text` into `path` whole through a new sibling, never into or over a directory there."""
     tmp = None
     try:
+        if path.is_dir():   # a link it cannot follow raises here: written over, never into
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                          prefix=f".{path.name}.", delete=False) as out:
@@ -1682,8 +1681,7 @@ def _spent_until(name):
 
 
 def _waits_for_spent(name, installed, newest, until, log):
-    """Whether `name`'s upgrade waits for its seat check's spent window to reset at `until` (0:
-    none).  The log hears it once: `upgrade-<name>-spent-held` keeps what it heard meanwhile."""
+    """Whether `name`'s upgrade waits for its window to reset at `until` (0: none); said once."""
     said = config.STATE / f"upgrade-{name}-spent-held"
     if not until:
         _unlink(said)

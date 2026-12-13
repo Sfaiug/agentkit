@@ -114,7 +114,7 @@ class WaitsForSpentSeatCheck(unittest.TestCase):
         (other := self.root / "unrelated").write_text("mine\n")
         for name, held, odd in ((n, h, o) for n in ("acme", "acme.beta") for h in (0, 1) for o in (
                 "dir", "dirlink", "fifo", "soon", "nan", "inf", "1e400", "1e300", "symlink", "pipe",
-                "link")):
+                "link", "toolong")):
             with self.subTest(name=name, held=held, odd=odd), \
                     patch.object(config, "STATE", Path(tempfile.mkdtemp(dir=self.root))):
                 path = (config.STATE / f"upgrade-{name}-spent-held" if held
@@ -123,6 +123,7 @@ class WaitsForSpentSeatCheck(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 {"dir": lambda: (path.mkdir(), (path / other.name).write_text("mine\n")),
                  "dirlink": lambda: path.symlink_to(self.root), "fifo": lambda: os.mkfifo(path),
+                 "toolong": lambda: path.symlink_to("x" * 300),     # it cannot even look there
                  "pipe": lambda: os.mkfifo(stale), "symlink": lambda: stale.symlink_to(other),
                  "link": lambda: os.link(other, stale)}.get(odd, lambda: path.write_text(odd))()
                 self.assertEqual(update._spent_until(name), 0)
@@ -131,13 +132,14 @@ class WaitsForSpentSeatCheck(unittest.TestCase):
                                                             said.append))
                 self.assertEqual(said[0], WAITS.format(name, "2.0.0"))
                 update._write_state(path, f"{RESET:.0f}")
+                kept = odd in ("dir", "dirlink", "toolong")     # written around, never into or over
+                self.assertEqual((update._read_regular(path), len(said)),
+                                 (None if kept else f"{RESET:.0f}", 1 + (held and kept)))
                 self.assertFalse(update._waits_for_spent(name, "1.0.0", "2.0.0", 0, print))
+                self.assertFalse(held and path.is_symlink())    # its cleanup takes a link away
                 self.assertEqual(other.read_text(), "mine\n")
-                if odd.startswith("dir"):     # still there, and still what it held
+                if odd == "dir":
                     self.assertEqual((path / other.name).read_text(), "mine\n")
-                else:
-                    self.assertEqual((len(said), update._spent_until(name)),
-                                     (1, 0 if held else RESET))
 
 
 if __name__ == "__main__":
