@@ -17,9 +17,9 @@ of an entry counting its own turns and done checks
   first (all plans summed), then name and effort, null last; `usage.orchestrator` is their sum.
 - A row's plan is the one its login's reading last at or before the row's `at` names, else its
   first reading after; the readings are those `days` counts steps between.
-- A row takes its tokens times the rate the same call's `week_meters` gives its model under that
-  provider and plan; its tokens are `unrated` where it names no model, its login has no reading or
-  that reading no plan, or the plan has no rate for its model.
+- A row takes its output and other tokens at the rates the same call's `week_meters` gives its
+  model under that provider and plan.  All its tokens are `unrated` where it names no model, its
+  login has no reading or that reading no plan, or the plan has no rate for its model.
 - Each role's and seat's `points` sum exactly and print to six significant digits as the rates
   print, a plan with none not named; `unrated` is whole tokens.  All three roles are always there;
   a history that cannot answer gives all three none and `seats` empty, and one with no `seat_usage`
