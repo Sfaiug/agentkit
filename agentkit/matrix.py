@@ -70,10 +70,10 @@ def share(runs, in_round_1):
 def team_now(cfg, record):
     """{role (ledger.ROLES): {(harness, model, name, effort): whether drawn in use}}: the models seat
     `record`, or [defaults], holds for each role in the order held, each the model its name runs
-    (`own.model_of`) at the effort a run launched now records (`config.run_marks`), None for none
+    (`own.model_of`) at the effort a run launched now records (`config.run_efforts`), None for none
     (`config.launched_effort`), drawn in use (own.by_role) where it records one."""
     from . import own
-    marks = config.run_marks(cfg, record)
+    marks = config.run_efforts(cfg, record)
     return {role: {(*own.model_of({"name": name}, cfg), effort): effort is not None
                    for name in names
                    for effort in [config.launched_effort(marks, name, role)]}

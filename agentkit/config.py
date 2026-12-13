@@ -1693,13 +1693,16 @@ def launched_model(record, name):
 
 
 def current_model(name):
-    """What a launch now would record for `name`, even if another entry cannot be
-    validated or written to a receipt."""
+    """What a launch now would record for `name`, even if another entry, or another key of its
+    own, cannot be validated or written to a receipt."""
     if not name:
         return None, None
     try:
         _, cfg = _with_models(_read_toml(HOME / CONFIG_NAME))
-        receipt = run_marks({"models": {name: cfg["models"][name]}}, None)
+        entry = cfg["models"][name]
+        if isinstance(entry, dict):     # the keys launched_model reads
+            entry = {key: entry[key] for key in ("harness", "model") if key in entry}
+        receipt = run_marks({"models": {name: entry}}, None)
     except (Error, KeyError, TypeError, ValueError, RecursionError):
         return None, None
     return launched_model(receipt, name)
@@ -1728,12 +1731,19 @@ def as_launched(cfg, record):
     return {**cfg, "models": {**cfg["models"], **{name: gone[name] for name in kept}}}
 
 
-def run_marks(cfg, record):
-    """What a run's receipt records of every model at launch: its `efforts`, at the seat
-    `record`'s (at_efforts), and its `models` entry (as_launched)."""
+def run_efforts(cfg, record):
+    """The `efforts` of run_marks alone, every model's at the seat `record`'s (at_efforts), for a
+    reader of efforts (launched_effort): writing its `models` raises on an entry JSON cannot
+    hold, as a whole number past Python's decimal digits, which no effort needs."""
     return {"efforts": {name: efforts_of(entry)
                         for name, entry in at_efforts(cfg, record)["models"].items()
-                        if isinstance(entry, dict)},
+                        if isinstance(entry, dict)}}
+
+
+def run_marks(cfg, record):
+    """What a run's receipt records of every model at launch: its `efforts` (run_efforts) and
+    its `models` entry (as_launched)."""
+    return {**run_efforts(cfg, record),
             # TOML holds dates, inf and nan JSON cannot, and no entry key a run reads is one
             "models": json.loads(json.dumps(cfg["models"], default=str), parse_constant=str)}
 
