@@ -7592,7 +7592,8 @@ def apply_defaults(cfg, back, clock=None):
             listed = (cfg, records, stopped, missing) if before.keys() == records.keys() else None
         names = dict.fromkeys(named(name, records) for name in closed if not closed[name])
         names.pop(named(audit.NAME, records), None)
-        live = {name: records[name] for name in names if name in records and not closed.get(name)}
+        live = {name: {k: v for k, v in records[name].items() if k not in orch.STAMP_KEYS}
+                for name in names if name in records and not closed.get(name)}
         return live, records
 
     def leads():
