@@ -304,11 +304,12 @@ _PARTS = "LEFT JOIN session_part p ON p.message_id = m.id"
 _SESSION_QUERY = ("m.rowid, m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
                   "m.type IN ('user', 'assistant')", "m.seq, m.rowid, p.ordinal", _PARTS)
 # One read: the turns as `said` reads them, a copy it cannot read passed over alike, and each
-# compaction OpenCode dated, its data as bytes, so one Python cannot read is none and stops nothing.
+# compaction OpenCode placed and dated in integers, its data as bytes, so one Python cannot read
+# is none and stops nothing.
 _COMPACTED_QUERY = ("m.rowid, m.type, m.time_created, CASE m.type WHEN 'compaction'"
                     " THEN CAST(m.data AS BLOB) ELSE m.data END, CAST(p.data AS BLOB)",
-                    "(m.type IN ('user', 'assistant') OR m.type = 'compaction'"
-                    " AND typeof(m.time_created) = 'integer')", *_SESSION_QUERY[2:])
+                    "(m.type IN ('user', 'assistant') OR m.type = 'compaction' AND typeof(m.seq)"
+                    " = 'integer' AND typeof(m.time_created) = 'integer')", *_SESSION_QUERY[2:])
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
 def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
