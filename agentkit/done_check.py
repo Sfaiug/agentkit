@@ -149,7 +149,7 @@ def comparison(name, text):
 def receipt(name):
     """A check can finish writing after removal. A manual tmux seat with no record
     inherits nothing from that file, even if the file is unreadable."""
-    launch = config.resolved_record(name)
+    launch = config.strict_resolved_record(name)
     if launch is None:
         return None
     try:

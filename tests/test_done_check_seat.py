@@ -132,19 +132,32 @@ class DoneCheckSeat(Seats):
 
 
 class ManualSeat(Seats):
+    def setUp(self):
+        super().setUp()
+        config.seat_file("plan", SEAT).write_text(STEP + "\n")
+        self.checked = config.seat_file("checked", SEAT)
+        self.checked.write_text(done_check.fingerprint([(20, ASK, ASK)], [STEP]) + "\n")
+
     def test_stop_ignores_an_orphaned_receipt_without_opening_it(self):
         config.session_path(SEAT).unlink()     # only tmux knows this seat
-        config.seat_file("plan", SEAT).write_text(STEP + "\n")
         self.assertEqual(stop.recorded_ending(SEAT), (True, []))
-        checked = config.seat_file("checked", SEAT)
-        checked.write_text(done_check.fingerprint([(20, ASK, ASK)], [STEP]) + "\n")
+        self.checked.write_bytes(b"\xff")
         self.assertEqual(stop.recorded_ending(SEAT), (True, []))
-        checked.write_bytes(b"\xff")
+        self.checked.unlink()
         self.assertEqual(stop.recorded_ending(SEAT), (True, []))
 
     def test_an_unreadable_record_still_holds_the_seat(self):
-        config.session_path(SEAT).write_text("{")
-        self.assertIs(done_check.comparison(SEAT, [STEP]), True)
+        for damaged in ("{", "[]", "null", '{"renamed":null}', '{"renamed":"acme","created":1}'):
+            with self.subTest(damaged=damaged):
+                config.session_path(SEAT).write_text(damaged)
+                self.assertIs(done_check.comparison(SEAT, [STEP]), True)
+                self.assertEqual(stop.recorded_ending(SEAT), (False, []))
+
+    def test_stop_distinguishes_a_missing_rename_target_from_a_damaged_one(self):
+        config.session_path(SEAT).write_text('{"renamed":"acme"}')
+        self.assertEqual(stop.recorded_ending(SEAT), (True, []))
+        config.session_path("acme").write_text("null")
+        self.assertEqual(stop.recorded_ending(SEAT), (False, []))
 
 
 if __name__ == "__main__":

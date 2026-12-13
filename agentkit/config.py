@@ -1974,6 +1974,17 @@ def _session_json(path):
     return look.once(("session file", path), lambda: _read_json(path, shared=True))
 
 
+def _strict_session_json(path):
+    """Only a missing file can mean no record. JSON null also reads as None."""
+    data = _session_json(path)
+    if data is None and not os.path.lexists(path):
+        return None
+    if isinstance(data, dict) and ("renamed" not in data
+                                   or (len(data) == 1 and isinstance(data["renamed"], str))):
+        return data
+    raise Error(f"{path} holds neither a session record nor a rename's pointer")
+
+
 def resolve_session(name):
     """The name a session goes by now.
 
@@ -2010,12 +2021,17 @@ def resolved_record(name):
     return data if isinstance(data, dict) and "renamed" not in data else None
 
 
-def _followed(name):
+def strict_resolved_record(name):
+    """Like `resolved_record`, with `every_session_record`'s validation at each hop."""
+    return _followed(normalize_session(name), _strict_session_json)[1]
+
+
+def _followed(name, read=_session_json):
     """(The name a chain of renames from `name` ends at, what its file held), each file read
     once."""
     seen = [name]
     for _ in range(RENAME_HOPS + 1):    # RENAME_HOPS renames, then the name after the last
-        data = _session_json(session_path(name))
+        data = read(session_path(name))
         if not isinstance(data, dict) or not isinstance(data.get("renamed"), str):
             return name, data
         name = normalize_session(data["renamed"])
@@ -2362,17 +2378,8 @@ def every_session_record():
         return {}               # no state yet, so no seat
     except OSError as exc:
         raise Error(f"cannot list {_self.STATE}: {exc}")
-    found = {}
-    for name, path in seat_files("session", map(Path, names)):
-        data = _session_json(path)
-        if data is None and not os.path.lexists(path):
-            continue            # gone since the listing
-        if isinstance(data, dict) and "renamed" not in data:
-            found[name] = data
-        elif not (isinstance(data, dict) and set(data) == {"renamed"}
-                  and isinstance(data["renamed"], str)):
-            raise Error(f"{path} holds neither a session record nor a rename's pointer")
-    return found
+    return {name: data for name, path in seat_files("session", map(Path, names))
+            if (data := _strict_session_json(path)) is not None and "renamed" not in data}
 
 
 def session_record(name):
