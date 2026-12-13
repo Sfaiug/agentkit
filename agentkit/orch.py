@@ -2356,11 +2356,20 @@ def hook_options():
                f"#{{S:#{{?#{{&&:#{{{MARK}}},#{{==:#{{session_attached}},0}}}},"
                f"#{{W:#{{?{need},{per_win},}}}},}}}}" + '"')
     left = f"{restore} ; {front}"
+    # A session made, closed or renamed by a bare tmux command wakes the live hub at once, not at
+    # its next list.  `if-shell -b`, not `run-shell -b`: tmux waits for its job before exiting,
+    # even on closing the last session.  No mkdir: a HOME or STATE taken away stays away, and a
+    # job can outlive `kill-server`.
+    touch = shlex.join([sys.executable, "-S", "-I", "-c", "import contextlib, pathlib, sys\n"
+                        "with contextlib.suppress(OSError): pathlib.Path(sys.argv[1]).touch()",
+                        str(live_sync.seats_moved_path())])
+    moved = "if-shell -b " + tmux_word(tmux_format_literal(f"{touch} >/dev/null 2>&1; true")) + " ''"
     return {"pane-died": job("ended #{q:session_name} #{pane_dead_time}"),
             "remain-on-exit-format": WAY_BACK,
             "client-attached": front,
             "client-detached": left,
-            "client-session-changed": left}
+            "client-session-changed": left,
+            **dict.fromkeys(("session-created", "session-closed", "session-renamed"), moved)}
 
 
 def look_options():
