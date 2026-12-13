@@ -3,7 +3,8 @@
 `contract.spent_reset` answers (provider, epoch) for a reset a local clock can tell, else
 (provider, None), and None for a model with room.  smoke.sh's `skip_spent` writes the epoch for
 each check it skips; live.sh starts the file and acceptance.sh's `finish` moves it beside
-`.spent`.  A model name that spells check lines and a date moves no epoch.
+`.spent`.  The epoch is the one the skip was decided on, and a model name that spells
+check lines and a date moves none.
 
 Offline: an invented provider and model in a temporary HOME; no gate runs.
 """
@@ -66,8 +67,11 @@ class SpentUntilSidecar(unittest.TestCase):
 
     def skip(self, resets_at=None):
         self.spent(resets_at)
+        # the reading gone once the skip is recorded: the epoch is the skip's own, never a later read's
         script = ("set -uo pipefail\n. \"$REPO/tests/acceptance.sh\"\n" + START + HELPERS
-                  + 'skip_unavailable() { return 1; }\nskip_spent "6h acme" "$1"\nfinish\n')
+                  + 'eval "recorded_$(declare -f skip_spent_checks)"\n'
+                  'skip_spent_checks() { recorded_skip_spent_checks "$@"; rm -- "$WORK/usage-real.json"; }\n'
+                  'skip_unavailable() { return 1; }\nskip_spent "6h acme" "$1"\nfinish\n')
         result = subprocess.run(["bash", "-c", script, "smoke", MODEL], env=self.env,
                                 text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

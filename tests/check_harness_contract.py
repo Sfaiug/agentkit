@@ -10,4 +10,5 @@ if __name__ == "__main__":
     from fixtures.akbin import AK
     os.execv(AK, [AK, "contract", *sys.argv[1:]])
 
-from agentkit.contract import refused, selected_model, spent_until, unavailable  # noqa: E402,F401
+from agentkit.contract import (  # noqa: E402,F401
+    refused, selected_model, spent_reset, told, unavailable)

@@ -119,9 +119,12 @@ def spent_reset(cfg, model, snapshot, host_home):
 
 
 def spent_until(cfg, model, snapshot, host_home):
-    if not (spent := spent_reset(cfg, model, snapshot, host_home)):
-        return ""
-    return f"{spent[0]} {usage._format_clock(spent[1], CLOCK) or 'unknown'}"
+    return told(spent_reset(cfg, model, snapshot, host_home))
+
+
+def told(spent):
+    """A spent_reset as check 3 tells it, `<provider> <when it comes back>`; "" for room."""
+    return f"{spent[0]} {usage._format_clock(spent[1], CLOCK) or 'unknown'}" if spent else ""
 
 
 def refused(cfg, model, code, out, snapshot):

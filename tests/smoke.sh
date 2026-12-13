@@ -1589,35 +1589,31 @@ fi
 
 # --- 3: every installed harness proves the same plug-in contract -----------
 ak usage --json >"$WORK/usage-real.json" 2>/dev/null || : >"$WORK/usage-real.json"
-spent_until() {   # spent_until <model>: "<provider> <when it comes back>", or nothing
+spent_until() {   # spent_until <model>: "<provider> <when back>\t<epoch, if known>", or nothing
   PYTHONPATH="$REPO" SMOKE_CALLER_HOME="$SMOKE_CALLER_HOME" python3 - "$1" "$WORK/usage-real.json" <<'PYTHON'
 import os, sys
 from agentkit import config
 sys.path.insert(0, str(config.REPO / "tests"))
-from check_harness_contract import spent_until
-why = spent_until(config.load(), sys.argv[1], sys.argv[2], os.environ["SMOKE_CALLER_HOME"])
-if why:
-    print(why)
+from check_harness_contract import spent_reset, told
+spent = spent_reset(config.load(), sys.argv[1], sys.argv[2], os.environ["SMOKE_CALLER_HOME"])
+if spent:
+    print(told(spent), "" if spent[1] is None else spent[1], sep="\t")
 PYTHON
 }
 skip_spent() {   # skip_spent <check labels> <required models...>
-  local checks=$1 model spent
+  local checks=$1 model spent reset label labels
   shift
   for model in "$@"; do
-    spent=$(spent_until "$model")
+    IFS=$'\t' read -r spent reset <<<"$(spent_until "$model")"
     if [ -n "$spent" ]; then
       skip_spent_checks "$checks" "required model $model has a spent ${spent%% *} window until ${spent#* }"
       # each check's return as an epoch, `<label>\t<epoch>` a line, for a reader that will not
       # parse the line above: a model name can hold any text, and a zone name repeats in autumn
-      [ -z "${AK_LIVE_FAILED:-}" ] || PYTHONPATH="$REPO" python3 - "$model" "$WORK/usage-real.json" \
-        "$SMOKE_CALLER_HOME" "$checks" "$AK_LIVE_FAILED.spent-until" <<'PYTHON'
-import sys
-from agentkit import config, contract
-model, snapshot, home, checks, path = sys.argv[1:]
-if (spent := contract.spent_reset(config.load(), model, snapshot, home)) and spent[1] is not None:
-    with open(path, "a") as out:
-        out.writelines(f"{label}\t{spent[1]}\n" for label in checks.split("/"))
-PYTHON
+      if [ -n "${AK_LIVE_FAILED:-}" ] && [ -n "$reset" ]; then
+        IFS=/ read -ra labels <<<"$checks"
+        for label in "${labels[@]}"; do printf '%s\t%s\n' "$label" "$reset"; done \
+          >>"$AK_LIVE_FAILED.spent-until"
+      fi
       return 0
     fi
     skip_unavailable "$checks" "$model" && return 0
