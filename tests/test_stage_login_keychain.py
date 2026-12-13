@@ -40,6 +40,7 @@ class StageLoginKeychain(unittest.TestCase):
         rc, err, acts = self.fault.get(verb, (0, "", True))
         if not acts: return done(rc, err=err)
         key = next((k for k in self.kc if k[0] == o["-s"] and o.get("-a", k[1]) == k[1]), None)
+        if verb == "add-generic-password" and "-U" not in args and key is not None: return done(45)
         if verb == "add-generic-password": self.kc[o["-s"], o["-a"]] = o["-w"].encode() if "-w" in o else bytes.fromhex(o["-X"])
         elif key is None: return done(44, err=GONE)
         elif verb == "delete-generic-password": del self.kc[key]

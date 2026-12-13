@@ -1,6 +1,8 @@
 """Stage-login verification and atomic commit helper."""
 
-import base64, fcntl, json, math, os, re, signal, stat, subprocess, sys, tempfile
+import base64, ctypes, fcntl, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile
+from collections import Counter
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
 if hasattr(sys, "set_int_max_str_digits"): sys.set_int_max_str_digits(0)
@@ -193,11 +195,63 @@ def file_ids(paths, read=os.stat):
         ids.append((st.st_dev, st.st_ino))
     return ids
 
-def _pair_tx(prepare, src_b, dst_b, merge_key):
+def _kc_lock_dir_path():
+    base = "/tmp"
+    if sys.platform == "darwin":
+        confstr, buf = ctypes.CDLL(None).confstr, ctypes.create_string_buffer(1024)
+        while (n := confstr(65537, buf, len(buf))) > len(buf):   # _CS_DARWIN_USER_TEMP_DIR
+            buf = ctypes.create_string_buffer(n)
+        base = os.fsdecode(buf.value)
+        if not n or not os.path.isabs(base): raise OSError("no user temporary directory")
+    return os.path.join(base, f"agentkit-kc-locks-{os.geteuid()}")
+
+def _kc_lock_root():
+    root = _kc_lock_dir_path()
+    try: os.mkdir(root, 0o700)
+    except FileExistsError: pass
+    st = os.lstat(root)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        raise OSError(f"unsafe Keychain lock directory: {root}")
+    if st.st_mode & 0o700 != 0o700: os.chmod(root, 0o700, follow_symlinks=False)
+    return root
+
+def _kc_lock_path(svc):
+    exe = shutil.which("security")
+    sec_id = os.path.realpath(exe) if exe else f"inproc:{os.getpid()}"
+    return os.path.join(_kc_lock_dir_path(), hashlib.sha256(f"{sec_id}\0{svc}".encode()).hexdigest() + ".lock")
+
+def _kc_lock_open(svc, blocking=True):
+    _kc_lock_root()
+    fd = os.open(_kc_lock_path(svc), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_nlink != 1 or st.st_mode & 0o077:
+            raise OSError("unsafe Keychain lock")
+        if not st.st_mode & 0o400: os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        if os.fstat(fd).st_nlink != 1: raise OSError("Keychain lock changed")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+_HELD_KC_LOCKS = Counter()
+
+@contextmanager
+def _kc_lock(svc):
+    with os.fdopen(_kc_lock_open(svc), "rb") as lock:
+        key, = file_ids([lock.fileno()], os.fstat)
+        _HELD_KC_LOCKS[key] += 1
+        try: yield lock.fileno()
+        finally:
+            _HELD_KC_LOCKS[key] -= 1
+            if not _HELD_KC_LOCKS[key]: del _HELD_KC_LOCKS[key]
+
+def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
     """Checks every path before creating or opening any, then runs swap locked with signals blocked;
     when it fails, each change swap recorded in undo is put back on its own, in the order recorded."""
     try:
-        sources, target_a, lock_dir, swap = prepare()
+        sources, target_a, lock_dir, swap, *originals = prepare()
         src_b_data = load_json(read_reg_mode(src_b)[0])
         if not isinstance(src_b_data, dict) or not merge_key or merge_key not in src_b_data:
             raise ValueError(f"missing {merge_key}")
@@ -208,16 +262,27 @@ def _pair_tx(prepare, src_b, dst_b, merge_key):
         if (len(set(paths)) < len(paths) or any(Path(x) in Path(y).parents for x in paths for y in paths)
                 or len(set(ids)) < len(ids) or set(ids) & set(file_ids(sources + [src_b]))):
             raise ValueError("invalid destination pair")
+        def check_locks(ids):
+            if not (kc_services or _HELD_KC_LOCKS): return
+            root = _kc_lock_dir_path()
+            names = paths + originals + [dst_b, lock_dir]
+            if (any(Path(norm(p)).is_relative_to(norm(root)) for p in names for norm in (os.path.abspath, os.path.realpath))
+                    or _HELD_KC_LOCKS.keys() & ids or set(ids) & set(file_ids(map(_kc_lock_path, kc_services), os.lstat))):
+                raise ValueError("destination overlaps Keychain locks")
+        check_locks(ids)
         for path in paths: ensure_parent(os.path.dirname(path))
         target_b = targets[-1]
-        lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        try:
+        with ExitStack() as locks:
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            locks.callback(os.close, lock_fd)
             st = os.fstat(lock_fd)
             # a lock linked to a destination since the check would hand it the lock's mode
-            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) in file_ids(targets):
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or (st.st_dev, st.st_ino) in file_ids(targets):
                 raise OSError(f"not a lock of its own: {lock_path}")
-            os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            for svc in sorted(set(kc_services)): locks.enter_context(_kc_lock(svc))
+            check_locks(file_ids(targets) + file_ids([lock_fd], os.fstat))
+            os.fchmod(lock_fd, 0o600)
             raw_b, mode_b = read_reg_mode(target_b, False, True)
             existing_b = {} if raw_b is None else load_json(raw_b)
             if not isinstance(existing_b, dict): raise ValueError(f"{dst_b} is not a JSON object")
@@ -237,8 +302,6 @@ def _pair_tx(prepare, src_b, dst_b, merge_key):
                 try: unlink_quiet(*temps)
                 finally:
                     if old_mask is not None: signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-        finally:
-            os.close(lock_fd)
         return 0
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return fail("stage_login", f"cannot commit pair: {exc}")
@@ -268,8 +331,8 @@ def commit_pair(src_a, dst_a, req_dotpath, src_b, dst_b, merge_key, svc=None, ac
             if had_kc:   # the Keychain goes back last, so a stalled security call holds back no file
                 undo += [back_b, lambda: _kc_write(svc, kc_acct, kc_val)]
                 _kc_delete(svc, kc_acct)
-        return [src_a], target_a, os.path.dirname(target_a), swap
-    return _pair_tx(prepare, src_b, dst_b, merge_key)
+        return [src_a], target_a, os.path.dirname(target_a), swap, dst_a
+    return _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=(svc,) if svc else ())
 
 def _kc_quote(s):
     # security -i reads one line and splits it at whitespace outside double quotes
@@ -277,12 +340,12 @@ def _kc_quote(s):
         raise ValueError("Keychain text holds a character security -i cannot quote")
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
-def _kc_cmd(svc, acct, payload):
+def _kc_cmd(svc, acct, payload, update=True):
     if not svc or not acct: raise ValueError("empty Keychain service or account")
     # printable text, empty too, goes as itself: -X's hex would double it toward the line limit
     secret = (f"-w {_kc_quote(payload.decode('ascii'))}" if all(32 <= b <= 126 for b in payload)
               else f"-X {payload.hex()}")
-    cmd = f"add-generic-password -U -s {_kc_quote(svc)} -a {_kc_quote(acct)} {secret}\n".encode()
+    cmd = f"add-generic-password{' -U' if update else ''} -s {_kc_quote(svc)} -a {_kc_quote(acct)} {secret}\n".encode()
     if len(cmd) > 4095: raise OSError("Keychain payload exceeds security -i limit")
     return cmd
 
@@ -290,7 +353,7 @@ def _kc_item(verb, svc, acct, *flags):
     """security's verb on one item, None when there is none; its stdin is never open to a prompt."""
     p = subprocess.run(["security", verb, "-s", svc, *(() if acct is None else ("-a", acct)), *flags],
                        stdin=subprocess.DEVNULL, capture_output=True)
-    if p.returncode and (p.returncode == 44 or b"could not be found" in p.stderr.lower()): return None
+    if p.returncode == 44: return None
     if p.returncode: raise OSError(f"security {verb} exited {p.returncode}")   # a denied Keychain is no absence
     return p
 
@@ -306,10 +369,11 @@ def _kc_read(svc, acct=None):
     if p is None: return False, None, None
     return True, _kc_field(p.stdout, rb'"acct"<blob>=', rb"<NULL>").decode(), _kc_field(p.stderr, rb"password: ?", b"")
 
-def _kc_write(svc, acct, payload):
+def _kc_write(svc, acct, payload, update=True, on_written=None):
     # on stdin, as every process can read another's argv
-    p = subprocess.run(["security", "-i"], input=_kc_cmd(svc, acct, payload), capture_output=True)
+    p = subprocess.run(["security", "-i"], input=_kc_cmd(svc, acct, payload, update), capture_output=True)
     if p.returncode: raise OSError(f"security -i exited {p.returncode}")
+    if on_written: on_written()
     found, _, val = _kc_read(svc, acct)
     if not found or val != payload: raise OSError(f"Keychain item {svc} did not take the write")
 
@@ -325,21 +389,83 @@ def keychain_read(svc, acct=None):
 
 def commit_keychain(stage_svc, target_svc, account, lock_dir, req_dotpath, src_b, dst_b, merge_key):
     def prepare():
+        if not stage_svc or not target_svc or not account: raise ValueError("empty Keychain service or account")
         if stage_svc == target_svc: raise ValueError("stage and target Keychain service are one")
-        found, _, payload = _kc_read(stage_svc, account)
-        if not found: found, _, payload = _kc_read(stage_svc)
-        if not found: raise ValueError(f"no Keychain item {stage_svc}")
-        _kc_cmd(target_svc, account, required(payload, req_dotpath))
         def swap(undo, temps, target_b, tmp_b, *_):
+            found, _, payload = _kc_read(stage_svc, account)
+            if not found: raise ValueError(f"no Keychain item {stage_svc}")
             had_old, _, old_val = _kc_read(target_svc, account)
+            _kc_cmd(target_svc, account, required(payload, req_dotpath), update=had_old)
             # a read by service alone, as its reader does, could then find either account's item
             if not had_old and _kc_read(target_svc)[0]: raise ValueError(f"another account holds {target_svc}")
-            if had_old: _kc_cmd(target_svc, account, old_val)   # its way back must fit before anything changes
-            undo.append(lambda: _kc_write(target_svc, account, old_val) if had_old else _kc_delete(target_svc, account))
-            _kc_write(target_svc, account, payload)
+            if had_old:
+                _kc_cmd(target_svc, account, old_val)   # its way back must fit before anything changes
+                undo.append(lambda: _kc_write(target_svc, account, old_val))
+                _kc_write(target_svc, account, payload, update=True)
+            else:
+                _kc_write(target_svc, account, payload, update=False,
+                          on_written=lambda: undo.append(lambda: _kc_delete(target_svc, account)))
             os.replace(tmp_b, target_b)
         return [], None, lock_dir, swap
-    return _pair_tx(prepare, src_b, dst_b, merge_key)
+    return _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=(stage_svc, target_svc))
+
+def kc_delete(svc, acct):
+    if not svc or not acct: return 1
+    try:
+        with _kc_lock(svc):
+            _kc_delete(svc, acct)
+            return int(_kc_item("find-generic-password", svc, acct) is not None)
+    except (OSError, ValueError): return 1
+
+class _Signalled(BaseException): pass
+
+def kc_exec_locked(prefix, target_svc, cmd):
+    if not prefix or not target_svc or not cmd or not cmd[0]: return 1
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    saved, armed = {}, False
+    def handle(sig, frame):
+        if armed: raise _Signalled(sig)
+    prev_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    handlers = {s: h for s in signals if (h := signal.getsignal(s)) != signal.SIG_IGN}
+    try:
+        for s in handlers: signal.signal(s, handle)
+        for _ in range(16):
+            stage_dir, fd = tempfile.mkdtemp(prefix="stage-login."), None
+            try:
+                os.chmod(stage_dir, 0o700)
+                svc = prefix + hashlib.sha256(os.path.realpath(stage_dir).encode()).hexdigest()[:8]
+                if svc == target_svc: continue
+                try: fd = _kc_lock_open(svc, blocking=False)
+                except BlockingIOError: continue
+                armed = True
+                signal.pthread_sigmask(signal.SIG_SETMASK, prev_mask)
+                occupied = _kc_item("find-generic-password", svc, None)
+                signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+                armed = False
+                if occupied is not None: continue
+                os.set_inheritable(fd, True)
+                env = dict(AGENTKIT_STAGE_DIR=stage_dir, AGENTKIT_STAGE_SVC=svc, AGENTKIT_STAGE_LOCK_FD=str(fd))
+                saved = {k: os.environ.get(k) for k in env}
+                os.environ.update(env)
+                # exec resets caught handlers. Keep ours through the unmask for any queued signal.
+                armed = True
+                signal.pthread_sigmask(signal.SIG_SETMASK, prev_mask)
+                os.execvp(cmd[0], cmd)
+                return 1
+            finally:
+                signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+                armed = False
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                if fd is not None: os.close(fd)
+    except _Signalled as exc: return 128 + exc.args[0]
+    except (OSError, ValueError): return 1
+    finally:
+        for k, v in saved.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+        for s, handler in handlers.items(): signal.signal(s, handler)
+        signal.pthread_sigmask(signal.SIG_SETMASK, prev_mask)
+    return 1
 
 def main(argv):
     cmd, a = (argv[1], argv[2:]) if len(argv) > 1 else ("", [])
@@ -350,12 +476,14 @@ def main(argv):
     if cmd == "has-json" and len(a) == 2: return has_json(lambda: read_reg_mode(a[0])[0], a[1])
     if cmd == "has-json-stdin" and len(a) == 1: return has_json(sys.stdin.buffer.read, a[0])
     if cmd == "keychain-read" and len(a) in (1, 2): return keychain_read(*a)
+    if cmd == "kc-delete" and len(a) == 2: return kc_delete(*a)
+    if cmd == "kc-exec-locked" and a[2:3] == ["--"]: return kc_exec_locked(*a[:2], a[3:])
     if cmd == "commit" and len(a) == 2: return commit(*a)
     if cmd == "commit-pair" and (len(a) == 6 or (len(a) in (8, 10) and a[6] == "--delete-keychain" and a[7]
             and (len(a) == 8 or (a[8] == "--delete-keychain-acct" and a[9])))):
         return commit_pair(*a[:6], *a[7::2])
     if cmd == "commit-keychain" and len(a) == 8: return commit_keychain(*a)
-    return fail("stage_login", "usage: check[-jwt|-json|-entry]|has-json[-stdin]|keychain-read|commit[-pair|-keychain] ...") + 1
+    return fail("stage_login", "usage: check[-jwt|-json|-entry]|has-json[-stdin]|keychain-read|kc-exec-locked|kc-delete|commit[-pair|-keychain] ...") + 1
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
