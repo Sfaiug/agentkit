@@ -6206,7 +6206,7 @@ def config_page(name, page, move=True, ask=None):
     `ask(False)` after `page()` gives (Enter's word, question, meaning), the last two drawn
     above the rows, or None for no question.  Enter on a row with no Enter of its own reads
     the question anew (`ask(True)`), closing the page and returning True only if it still
-    reads as drawn.  Otherwise the page draws again."""
+    reads as drawn and fit in full.  Otherwise the page draws again."""
     with _HubWake() as hub:
         return _config_page(name, page, move, ask, hub)
 
@@ -6298,13 +6298,6 @@ def _config_page(name, page, move, ask, hub):
         moves += [(line, ("opened",), opened[0], motion.fading(body[line]))
                   for line, (row, _) in places.items() if len(row) == 3]
         asked = ask and ask(False)
-        word, over = None, []
-        if asked:
-            word, question, meaning = asked
-            width = terminal.layout_width() - 2
-            over = [*("  " + line for line in terminal.wrap(question, width)),
-                    *(terminal.styled("  " + line, "dim")
-                      for line in terminal.wrap(meaning, width))]
         # a click on what a mark's line draws acts as Space does (matrix_key's `marks`); a row
         # with no act takes no pointer or click (a cell over no column keeps it the row's for
         # paging while terminal.under reads it as nothing)
@@ -6323,11 +6316,22 @@ def _config_page(name, page, move, ask, hub):
         moves += [(line, ("came", now[row[1]]), None, motion.fading(body[line]))
                   for line, (row, _) in places.items() if len(row) == 2]
         space, enter = does(here)
-        keys = terminal.keys("esc back", space=space, enter=enter or word, move=move)
+        below = note_lines("\n".join(filter(None, (said, note))))
+        keys = terminal.keys("esc back", space=space, enter=enter or (asked and asked[0]), move=move)
+        over = []
+        if asked:
+            _, question, meaning = asked
+            width = terminal.layout_width() - 2
+            over = [*("  " + line for line in terminal.wrap(question, width)),
+                    *(terminal.styled("  " + line, "dim") for line in terminal.wrap(meaning, width))]
+            # matrix_page always shows at least one row.  Never answer a question scrolled off.
+            fits = page_room(below, keys, over) >= 0
+            if not fits:
+                keys = terminal.keys("esc back", space=space, enter=enter, move=move)
+                over = over[:max(0, page_room(below, keys) - 2)] + ["  Enlarge the terminal to confirm."]
         # the room the key line left as the keys last had the highlight: one the pointer moves,
         # its key line wrapping onto the frame's spare line, moves no row under the pointer
         sized = keys if terminal.pointer() is None and not terminal.away() else sized
-        below = note_lines("\n".join(filter(None, (said, note))))
         flashing, flash = (here if flash is not None and not opened and now[here[1]] == flash
                            else None), None
         if opened:                    # a list is over the page: never fade rows under it
@@ -6352,7 +6356,7 @@ def _config_page(name, page, move, ask, hub):
                 return
             here, opened = ("row", opened[0]), None
         elif act == "enter" and not enter and asked:
-            if ask(True) == asked:
+            if ask(True) == asked and fits and terminal.as_drawn():
                 return True
         elif (act in ("left", "right") and len(here) == 2 and kind(rows[here[1]][2]) == "step"
               and not terminal.unseen()):      # unseen, it only brings the highlight back
@@ -7546,7 +7550,7 @@ def apply_defaults(cfg, back, clock=None):
     sweeps the header's rule once (motion.Clock.sweep).  config.toml is not written.  What to
     say under the rows (said_once): {each reason a seat was refused for: the seats it held}, in
     the order the seats are listed, a reason no seat holds said alone."""
-    from . import audit     # here, not at the top: audit imports this module
+    from . import audit, watch     # both import this module
 
     def seat_token(record):
         """What a seat keeps through a rename, and one made later under its name never has."""
@@ -7564,13 +7568,20 @@ def apply_defaults(cfg, back, clock=None):
                 if (now := named(name, records)) in records
                 and seat_token(records[now]) == seat_token(was)]
 
-    def read_live():
+    listed, closed = None, {}
+
+    def read_live(enter=False):
         """Read the config and return (open seats, all records).  Read the records after the
         listing so a seat renamed between the two is found by its new name."""
-        nonlocal cfg
+        nonlocal cfg, listed, closed
         cfg = _reread(cfg)
-        closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
         records = config.session_records()
+        # listing itself reads pane status.  A stop changes a seat's state, not its record.
+        state = cfg, records, {name for name in records if watch.seat_stopped_at(name)}
+        if enter or state != listed:
+            listed = state
+            closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
+            records = config.session_records()
         names = dict.fromkeys(named(name, records) for name in closed if not closed[name])
         names.pop(named(audit.NAME, records), None)
         live = {name: records[name] for name in names if name in records and not closed.get(name)}
@@ -7624,7 +7635,7 @@ def apply_defaults(cfg, back, clock=None):
         nonlocal previous, question, moves
         ticked = [(name, record) for name, record in seats.items() if name not in kept]
         if enter:
-            live, _ = read_live()
+            live, _ = read_live(enter=True)
             ticked = same(ticked, live)
         # switch_lines asks tmux about every moving seat.  Only Enter needs to check the
         # panes again when the same seats are ticked with the same records and config.

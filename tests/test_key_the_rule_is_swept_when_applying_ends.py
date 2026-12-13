@@ -105,7 +105,6 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         return self.wait_coloured(term, lambda s: test(s.splitlines()[1]), why, bound).splitlines()[1]
 
     def apply_on(self, term):
-        """Apply once and wait for `c` to draw back."""
         term.keys("a")
         term.wait("No session restarts.")
         term.keys("Enter")
@@ -176,15 +175,20 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
             lambda r: (c := lit_cells(r, border)) and 0 not in c and len(c) < 100,
             "no light passed on second Apply over a seat already at defaults")
         self.assertEqual(lit_cells(again, border), lit)
+        self.at(began + SWEEP + 0.05)
+        self.wait_rule(term, lambda r: not lit_cells(r, border),
+                       "rule stayed lit past SWEEP on second Apply")
+
         # Reopening the page mid-sweep clears the light, even after Esc.
+        self.apply_on(term)
+        self.at(self.now + SWEEP / 2)
+        self.wait_rule(term, lambda r: lit_cells(r, border), "no light before reopening the page")
         term.keys("a")
-        self.wait_coloured(
-            term, lambda s: "⏎ apply to 1" in SGR.sub("", s)
-            and not lit_cells(s.splitlines()[1], border), "the page inherited the previous sweep")
+        term.wait("⏎ apply to 1")
+        self.assertEqual(lit_cells(self.rule(term), border), {})
         term.keys("Escape")
-        self.wait_coloured(
-            term, lambda s: "a apply to all sessions" in key_line(SGR.sub("", s))
-            and not lit_cells(s.splitlines()[1], border), "Esc left the rule lit")
+        term.wait("a apply to all sessions")
+        self.assertEqual(lit_cells(self.rule(term), border), {})
 
     def test_esc_and_motion_off_light_no_cell_of_the_rule(self):
         term = self.open_c()

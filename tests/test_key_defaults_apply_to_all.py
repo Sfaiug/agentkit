@@ -2,13 +2,7 @@
 
 The owner (24 Oct 2026) wants the defaults `c` sets for new seats applied to every live session
 on request, and (20 Oct 2026) "when the user updates the effort or the model in an active
-session, the session should update with that from now on".  `a`'s page says
-how many open seats it changes and which restart, each one not running [defaults]'s
-orchestrator at its entry's effort that its running harness cannot move to in place: Enter
-gives each seat [defaults]'s executors and
-reviewers and the entries' efforts for those models in its record, restarts each one the page
-named on [defaults]'s orchestrator at that effort and types that move into each other one it
-moves, config.toml as it was.
+session, the session should update with that from now on".
 A seat gone from tmux takes them too, and each seat's bar names them at once (the owner, 29 Oct 2026:
 "it should reflect what runs from now on, and not what is still running").
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
@@ -35,7 +29,6 @@ MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude",
           "astra": {"harness": "codex", "effort": "high", "review_effort": "medium"}}
 # on [defaults]'s orchestrator at its effort, so it restarts nowhere, gone from tmux or not
 CALM = {"workers": ["opus"], "reviewers": ["opus"], "efforts": {"fable": {"effort": "xhigh"}}}
-# made in the order the page names them, the main screen's, a tie going by name
 SEATS = {"acme-other": {"model": "astra", "screen": "codex-prompt-pane.txt",
                         "record": {"workers": ["astra"], "reviewers": ["astra"],
                                    "efforts": {"astra": {"effort": "low"}}}},
@@ -80,16 +73,12 @@ class DefaultsApplyToAll(unittest.TestCase):
             (name, json.loads((self.home.path / f".agentkit/state/session-{name}.json")
                               .read_text())) for name in SEATS)}
 
-    def asked(self):
+    def applied(self):
         self.term.keys("a")
-        return self.term.wait(lambda screen: {
+        self.term.wait(lambda screen: {
             "  Give new seats' models and efforts to 4 sessions?",
             "  acme-other restarts on Fable 5.1 at xhigh."}
             <= set(lines(screen)))
-
-    def applied(self):
-        """Enter pressed, once every seat runs Fable at xhigh and the screen is back."""
-        self.asked()
         self.term.keys("Enter")
         deadline = time.monotonic() + 30
         while any((record["orchestrator"], record["efforts"].get("fable", {}).get("effort"))

@@ -59,7 +59,6 @@ class Sessions(unittest.TestCase):
         self.term.wait("a apply to all sessions")
 
     def asked(self):
-        """The page as it opens, every session ticked."""
         self.term.keys("a")
         return lines(self.term.wait("⏎ apply to "))
 
@@ -69,11 +68,9 @@ class Sessions(unittest.TestCase):
         shown = self.asked()
         self.assertRegex(shown[0], r"^agentkit · config · apply to all sessions +\d\d:\d\d$")
         self.assertEqual("\n".join(shown[2:]).rstrip(), "\n".join([*PAGE, "", PAGE_KEYS]))
-        if keys:
-            self.term.keys(*keys)
+        self.term.keys(*keys)
 
     def applied(self, *ticked, effort="xhigh"):
-        """Enter gives the ticked seats new seats' models and efforts, the others as they were."""
         self.term.keys("Enter")
         self.term.wait(lambda screen: key_line(screen) == KEYS)
         for name, record in self.records().items():
@@ -114,6 +111,19 @@ class ApplyToAllListsItsSessions(Sessions):
         shown = self.asked()
         at = shown.index("› Fable 5.1  ■ 1 session")
         self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", ""])
+
+    def test_enter_waits_for_the_whole_question_to_fit(self):
+        self.up({f"acme-component-{n}-deployment-tools": SEATS["acme-docs"] for n in range(7)},
+                size=(40, 12))
+        before = self.records()
+        self.term.keys("a")
+        self.term.wait("Enlarge the terminal")
+        self.term.keys("Enter", "Down")
+        self.term.wait("›   ■ acme-component-0")
+        self.assertEqual(self.records(), before)
+        self.term.resize(100, 30)
+        self.term.wait("⏎ apply to 7")
+        self.applied(*self.seats)
 
     def test_entries_reading_alike_are_two_models_and_a_dash_no_entry(self):
         akconfig.write(self.home, {**MODELS, **{

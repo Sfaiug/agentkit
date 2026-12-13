@@ -50,6 +50,14 @@ class ApplyToAllKeepsTheUntickedSessions(Sessions):
         self.before = self.records()
         self.applied("acme-auth", "acme-docs", "acme-web")
 
+    def test_enter_does_not_give_a_replacement_its_predecessors_tick(self):
+        self.page()
+        self.home.write(".agentkit/state/session-acme-web.json",
+                        {**self.seats["acme-web"].record, "created": 123})
+        self.term.keys("Enter")
+        self.term.wait(lambda s: lines(s)[5] == "    ■ acme-web")
+        self.assertEqual(self.records(), self.before)
+
     def test_enter_checks_new_seats_effort_again_before_restarting(self):
         self.page()
         akconfig.write(self.home, {**MODELS, "fable": {**MODELS["fable"], "effort": "high"}},

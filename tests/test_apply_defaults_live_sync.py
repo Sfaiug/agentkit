@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
-from agentkit import config, handback, menu, orch, terminal, usage  # noqa: E402
+from agentkit import config, handback, menu, orch, terminal, usage, watch  # noqa: E402
 
 
 class ApplyLive(Sandbox):
@@ -28,6 +28,7 @@ class ApplyLive(Sandbox):
         config.save(self.cfg, self.cfg["defaults"])
         self.closed, self.made, self.switch = set(), 0, Mock(return_value=None)
         for target, name, value in (
+                (watch, "seat_stopped_at", self.closed.__contains__),
                 (orch, "listing", self.listing), (orch, "switch_orchestrator", self.switch),
                 (orch, "switch_lines", Mock()), (handback, "redress_seat", Mock()),
                 (usage, "held", Mock()), (terminal, "counting", Mock()),

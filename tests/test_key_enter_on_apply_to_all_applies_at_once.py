@@ -1,9 +1,4 @@
-"""Enter on `a apply to all sessions` answers the question above the ticked sessions.
-
-The owner, 13 Dec 2026, picked "Enter applies at once".  The list itself is the confirmation.
-Where Enter reads a different question it shows that one and changes nothing.
-Black-box through fixtures.akterm, over the seats of test_key_apply_to_all_lists_its_sessions.
-"""
+"""Enter answers the question above the ticked sessions only while it still reads as shown."""
 
 import sys
 from pathlib import Path
@@ -18,9 +13,9 @@ from test_key_defaults_apply_to_all import KEYS, key_line, lines
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class EnterOnApplyToAllAppliesAtOnce(Sessions):
     def two(self):
-        shown = self.term.wait(lambda screen: key_line(screen) == PAGE_KEYS.replace("3", "2"))
-        self.assertEqual(lines(shown)[2], "  Give new seats' models and efforts to 2 sessions?")
-        return lines(shown)
+        shown = lines(self.term.wait(lambda s: key_line(s) == PAGE_KEYS.replace("3", "2")))
+        self.assertEqual(shown[2], "  Give new seats' models and efforts to 2 sessions?")
+        return shown
 
     def test_enter_gives_only_the_ticked_seats_the_defaults(self):
         self.page("Down", "Space")
@@ -45,7 +40,11 @@ class EnterOnApplyToAllAppliesAtOnce(Sessions):
         self.assertEqual(lines(self.term.wait("›   □ acme-web"))[2:7], [
             "  Fable 5.1  □ 2 sessions", "    □ acme-api", "›   □ acme-web",
             "  6 Astra    □ 1 session", "    □ acme-docs"])
+        self.term.keys("Escape")
+        self.term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertEqual(self.records(), self.before)
+        self.assertEqual([seat.lines() for seat in self.seats.values()], [[]] * 3)
+        self.assertEqual(self.config.read_text(), self.given)
 
     def test_esc_on_the_page_as_it_opens_goes_back_to_c(self):
         self.page("Escape")

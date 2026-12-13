@@ -2,9 +2,6 @@
 
 The owner, 1 Dec 2026, of the model selectors "in every role": "be an option to say, hey I want
 the following main models, but if out of usage, then continue with the following model/s".
-Enter writes [defaults.continue_with] into each ticked seat's record with its executors and
-reviewers, the table as [defaults] holds it, none where it holds none, the seat's own going; a
-seat unticked on the page, and every seat where Esc leaves the page, keeps its own.
 Black-box, as tests/test_key_apply_to_all_keeps_the_unticked_sessions.py drives the page; this
 test fails against `/bin/false`.
 """
@@ -31,7 +28,6 @@ SEATS = {"acme-api": {"model": "fable", "record": CALM},
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
     def opened(self, later):
-        """`a`'s page over SEATS, new seats continuing with `later`."""
         extra = "".join(f"{role} = {json.dumps(names)}\n" for role, names in later.items())
         akconfig.write(self.home, MODELS, workers=["fable"], reviewers=["astra"],
                        extra=extra and f"[defaults.continue_with]\n{extra}")
@@ -45,7 +41,6 @@ class ApplyToAllGivesWhatNewSeatsContinueWith(Sessions):
                                  .read_text()).get("continue_with") for name in SEATS}
 
     def applied(self, held):
-        """Enter on the page, once the seats hold `held` and `c` is back."""
         self.term.keys("Enter")
         deadline = time.monotonic() + 30
         while self.held() != held:
