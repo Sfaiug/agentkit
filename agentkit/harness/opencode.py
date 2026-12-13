@@ -303,6 +303,12 @@ def database(env=None):
 _PARTS = "LEFT JOIN session_part p ON p.message_id = m.id"
 _SESSION_QUERY = ("m.rowid, m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
                   "m.type IN ('user', 'assistant')", "m.seq, m.rowid, p.ordinal", _PARTS)
+# One read: the turns as `said` reads them, a copy it cannot read passed over alike, and each
+# compaction OpenCode dated, its data as bytes, so one Python cannot read is none and stops nothing.
+_COMPACTED_QUERY = ("m.rowid, m.type, m.time_created, CASE m.type WHEN 'compaction'"
+                    " THEN CAST(m.data AS BLOB) ELSE m.data END, CAST(p.data AS BLOB)",
+                    "(m.type IN ('user', 'assistant') OR m.type = 'compaction'"
+                    " AND typeof(m.time_created) = 'integer')", *_SESSION_QUERY[2:])
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
 def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
@@ -650,7 +656,7 @@ def end_conversation(session, ends):
 
 def _session_rows(conversation, query=_SESSION_QUERY):
     """opencode.db keeps a session's messages as rows in order, a subagent's in its own session:
-    each user and assistant row as (its type, when it was written in milliseconds, its data, and
+    each row `query` reads as (its type, when it was written in milliseconds, its data, and
     an assistant row's parts beside it -- text, reasoning, tool calls -- its `content` where that
     holds any, else its rows of `session_part`).  None where there is none."""
     found = _query(conversation, *query)
@@ -660,7 +666,7 @@ def _session_rows(conversation, query=_SESSION_QUERY):
     for _, held in itertools.groupby(found, lambda row: row[0]):    # a row per part of a message
         _, kind, created, data, _ = (held := list(held))[0]
         try:
-            message = json.loads(data)
+            message = _part(data) if kind == "compaction" else json.loads(data)
         except (TypeError, ValueError):
             continue
         message = message if isinstance(message, dict) else {}
@@ -679,7 +685,8 @@ def _part(stored):
 
 
 def messages(conversation, query=_SESSION_QUERY):
-    """A user row's `text` and an assistant row's text parts, each as (who, when it was written
+    """A user row's `text`, an assistant row's text parts and, where `query` reads compactions
+    (OpenCode 2.4.6's `/compact`), a completed one's `summary`, each as (who, when it was written
     in Unix seconds, its text).  None where there is none."""
     found = _session_rows(conversation, query)
     if found is None:
@@ -689,10 +696,12 @@ def messages(conversation, query=_SESSION_QUERY):
         text = message.get("text") if kind == "user" else "\n".join(
             part["text"] for part in parts
             if part.get("type") == "text" and isinstance(part.get("text"), str))
+        if kind == "compaction" and message.get("status") == "completed":
+            text = message.get("summary")
         if isinstance(text, str) and text:
             # OpenCode stamps its rows in milliseconds.
             at = created / 1000 if isinstance(created, (int, float)) else None
-            said.append(("user" if kind == "user" else "model", at, text))
+            said.append(("model" if kind == "assistant" else kind, at, text))
     return said
 
 
@@ -702,24 +711,13 @@ def said(record, cwd, conversation):
 
 
 def compacted(record, cwd, conversation):
-    """OpenCode 2.4.6 keeps a `/compact` as a `compaction` row, its `summary` once `completed`.
-    One whose order or time is no integer, as OpenCode writes them, or that Python cannot read is
-    none and stops nothing; the turns after it are read as `said` reads them."""
-    # SQL picks the integers, so no value Python cannot read or the handover cannot date is fetched.
-    found = _query(conversation, "m.seq, m.time_created, CAST(m.data AS BLOB)",
-                   "m.type = 'compaction' AND typeof(m.seq) = 'integer'"
-                   " AND typeof(m.time_created) = 'integer'", "m.seq DESC")
-    for seq, created, data in found or ():
-        try:
-            kept = json.loads(data)
-            summary = kept["summary"] if kept["status"] == "completed" else None
-        except (KeyError, TypeError, ValueError, RecursionError):
-            continue
-        if isinstance(summary, str) and summary:
-            columns, where, *rest = _SESSION_QUERY
-            since = messages(conversation, (columns, f"{where} AND m.seq > {seq}", *rest)) or ()
-            return summary, created / 1000, [{"who": who, "text": text} for who, _, text in since]
-    return None
+    last, since = None, []
+    for who, at, text in messages(conversation, _COMPACTED_QUERY) or ():
+        if who == "compaction":
+            last, since = (text, at), []
+        else:
+            since.append({"who": who, "text": text})
+    return (*last, since) if last else None
 
 
 def calls(record, cwd, conversation, after=None):
