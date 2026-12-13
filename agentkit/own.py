@@ -151,7 +151,7 @@ NOTE = ["tasks: builders with the reviewers you use now, reviewers with the buil
         "missed asks: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
         "taken back: conceded or dropped, out of all decided disputes",
-        "broke later: passed review, then failed the full test run before going live, of tasks live",
+        "broke later: passed review, then failed the full test run before merging, of merged tasks",
         "work: building and reviewing, wait: the task's own checks and waiting",
         "work, wait and usage: all rounds and attempts in a row, including failures, "
         "divided by merged tasks",
