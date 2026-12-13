@@ -3,7 +3,7 @@
 import unittest
 
 import test_proof_weighed as proof
-from agentkit import prompts, record, worker
+from agentkit import prompts, record, turns, worker
 
 
 class ReviewScope(unittest.TestCase):
@@ -57,6 +57,17 @@ class FixerReport(unittest.TestCase):
         self.assertEqual(prompts.saved_findings(self.directory, state), self.lp.findings)
         del state["findings_file"]
         self.assertEqual(prompts.saved_findings(self.directory, state), self.lp.findings)
+
+    def test_legacy_answers_match_the_tail_the_worker_read_from_final_md(self):
+        answer = self.lp.round_dir / "reviewer" / "final.md"
+        answer.parent.mkdir(parents=True)
+        answer.write_text("## Findings\n- api.py:1 - requests fail\n" + "  request failed\n" * 500,
+                          newline="\r\n")
+        report = turns.read_answer(answer)
+        state = {"findings": report.strip()[-8000:], "round_summaries": [{}]}
+        self.assertNotIn("api.py:1", state["findings"])
+        self.assertEqual(prompts.saved_findings(self.directory, state), report)
+        self.assertEqual(prompts.saved_findings(None, {**state, "findings_file": str(answer)}), report)
 
     def test_a_regression_and_a_replay_without_base_get_no_warning(self):
         self.assertEqual(self.review(proof.finding("api.py:1", "earlier defect", self.fails)), "FAIL")

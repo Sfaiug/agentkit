@@ -186,13 +186,17 @@ def saved_findings(run_dir, state):
                 yield from reversed(review_files(Path(run_dir) / f"round-{rnd}"))
 
     for path in candidates():
-        try:
-            # Translating CR to LF can turn proof output into a Notes heading.
-            with path.open(errors="replace", newline="") as answer:
-                whole = answer.read()
-        except OSError:
-            continue
-        if whole.strip().endswith(tail):
+        if path.name == "final.md":
+            # Older runs kept the tail of the worker's text-mode read.
+            whole = turns.read_answer(path)
+        else:
+            # Reports keep proof output verbatim. Translating CR to LF can create a Notes heading.
+            try:
+                with path.open(errors="replace", newline="") as answer:
+                    whole = answer.read()
+            except OSError:
+                continue
+        if whole is not None and whole.strip().endswith(tail):
             return whole
     return saved
 
