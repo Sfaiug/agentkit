@@ -1,6 +1,6 @@
 """Stage-login verification and atomic commit helper."""
 
-import base64, ctypes, fcntl, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile
+import base64, ctypes, fcntl, hashlib, json, math, os, re, shutil, signal, stat, subprocess, sys, tempfile, unicodedata
 from collections import Counter
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -387,10 +387,13 @@ def keychain_read(svc, acct=None):
     sys.stdout.buffer.write(payload)
     return 0
 
-def commit_keychain(stage_svc, target_svc, account, lock_dir, req_dotpath, src_b, dst_b, merge_key):
+def commit_keychain(stage_svc, target_svc, account, lock_dir, req_dotpath, src_b, dst_b, merge_key, clear_file=None):
     def prepare():
         if not stage_svc or not target_svc or not account: raise ValueError("empty Keychain service or account")
         if stage_svc == target_svc: raise ValueError("stage and target Keychain service are one")
+        # a file a reader falls back to would still answer with the login the Keychain replaced
+        is_link = clear_file is not None and os.path.islink(clear_file)
+        target_a = None if clear_file is None else plan_dst(clear_file)
         def swap(undo, temps, target_b, tmp_b, *_):
             found, _, payload = _kc_read(stage_svc, account)
             if not found: raise ValueError(f"no Keychain item {stage_svc}")
@@ -398,15 +401,22 @@ def commit_keychain(stage_svc, target_svc, account, lock_dir, req_dotpath, src_b
             _kc_cmd(target_svc, account, required(payload, req_dotpath), update=had_old)
             # a read by service alone, as its reader does, could then find either account's item
             if not had_old and _kc_read(target_svc)[0]: raise ValueError(f"another account holds {target_svc}")
+            if had_old: _kc_cmd(target_svc, account, old_val)   # its way back must fit before anything changes
+            old_a, mode_a = read_reg_mode(target_a, False, True) if target_a else (None, None)
+            back_a = None if old_a is None else backup(target_a, old_a, mode_a, temps)
+            # a symlink left dangling would send the next write elsewhere
+            tmp_a = is_link and back_a and write_temp(os.path.dirname(target_a), b"{}\n", temps, mode_a)
             if had_old:
-                _kc_cmd(target_svc, account, old_val)   # its way back must fit before anything changes
                 undo.append(lambda: _kc_write(target_svc, account, old_val))
                 _kc_write(target_svc, account, payload, update=True)
             else:
                 _kc_write(target_svc, account, payload, update=False,
                           on_written=lambda: undo.append(lambda: _kc_delete(target_svc, account)))
+            if back_a:
+                os.replace(tmp_a, target_a) if tmp_a else os.unlink(target_a)
+                undo.insert(0, back_a)   # before the Keychain, so a stalled security call holds back no file
             os.replace(tmp_b, target_b)
-        return [], None, lock_dir, swap
+        return ([], None, lock_dir, swap) if clear_file is None else ([], target_a, os.path.dirname(target_a), swap, clear_file, lock_dir)
     return _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=(stage_svc, target_svc))
 
 def kc_delete(svc, acct):
@@ -430,10 +440,14 @@ def kc_exec_locked(prefix, target_svc, cmd):
     try:
         for s in handlers: signal.signal(s, handle)
         for _ in range(16):
-            stage_dir, fd = tempfile.mkdtemp(prefix="stage-login."), None
+            stage_dir, fd, held = tempfile.mkdtemp(prefix="stage-login."), None, None
+            stage_id = file_ids([stage_dir], os.lstat)
             try:
                 os.chmod(stage_dir, 0o700)
-                svc = prefix + hashlib.sha256(os.path.realpath(stage_dir).encode()).hexdigest()[:8]
+                held = os.open(stage_dir, os.O_RDONLY | os.O_DIRECTORY)   # while open, no new dir can reuse its inode
+                # resolved once chmod has reached it, and hashed as NFC, so every spelling of one dir is one service
+                real_dir = os.path.realpath(stage_dir)
+                svc = prefix + hashlib.sha256(unicodedata.normalize("NFC", os.fsencode(real_dir).decode("utf-8")).encode()).hexdigest()[:8]
                 if svc == target_svc: continue
                 try: fd = _kc_lock_open(svc, blocking=False)
                 except BlockingIOError: continue
@@ -444,7 +458,7 @@ def kc_exec_locked(prefix, target_svc, cmd):
                 armed = False
                 if occupied is not None: continue
                 os.set_inheritable(fd, True)
-                env = dict(AGENTKIT_STAGE_DIR=stage_dir, AGENTKIT_STAGE_SVC=svc, AGENTKIT_STAGE_LOCK_FD=str(fd))
+                env = dict(AGENTKIT_STAGE_DIR=real_dir, AGENTKIT_STAGE_SVC=svc, AGENTKIT_STAGE_LOCK_FD=str(fd))
                 saved = {k: os.environ.get(k) for k in env}
                 os.environ.update(env)
                 # exec resets caught handlers. Keep ours through the unmask for any queued signal.
@@ -455,7 +469,10 @@ def kc_exec_locked(prefix, target_svc, cmd):
             finally:
                 armed = False   # a signal during SIG_BLOCK must not interrupt cleanup
                 signal.pthread_sigmask(signal.SIG_BLOCK, signals)
-                shutil.rmtree(stage_dir, ignore_errors=True)
+                try:   # only the empty dir made here: rmdir needs no read of its parent, and a dir put in its place stays
+                    if file_ids([stage_dir], os.lstat) == stage_id: os.rmdir(stage_dir)
+                except OSError: pass
+                if held is not None: os.close(held)
                 if fd is not None: os.close(fd)
     except _Signalled as exc: return 128 + exc.args[0]
     except (OSError, ValueError): return 1
@@ -482,7 +499,8 @@ def main(argv):
     if cmd == "commit-pair" and (len(a) == 6 or (len(a) in (8, 10) and a[6] == "--delete-keychain" and a[7]
             and (len(a) == 8 or (a[8] == "--delete-keychain-acct" and a[9])))):
         return commit_pair(*a[:6], *a[7::2])
-    if cmd == "commit-keychain" and len(a) == 8: return commit_keychain(*a)
+    if cmd == "commit-keychain" and (len(a) == 8 or (len(a) == 10 and a[8] == "--clear-file" and a[9])):
+        return commit_keychain(*a[:8], *a[9:])
     return fail("stage_login", "usage: check[-jwt|-json|-entry]|has-json[-stdin]|keychain-read|kc-exec-locked|kc-delete|commit[-pair|-keychain] ...") + 1
 
 if __name__ == "__main__":

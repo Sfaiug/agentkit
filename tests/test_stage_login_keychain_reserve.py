@@ -1,4 +1,4 @@
-import hashlib, os, signal, subprocess, sys, unittest
+import hashlib, os, signal, subprocess, sys, unicodedata, unittest
 from unittest import mock
 import test_stage_login_keychain as kc
 
@@ -71,7 +71,8 @@ echo 'password: "{"k":"v"}"' >&2
 """)
         exe.chmod(0o700)
         self.enterContext(mock.patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", TMPDIR=str(self.root.parent)))
-        a, b, c = ("s" + hashlib.sha256(str(self.root.resolve() / f"stage-login.{i}").encode()).hexdigest()[:8] for i in "abc")
+        a, b, c = ("s" + hashlib.sha256(unicodedata.normalize("NFC", str(self.root.resolve() / f"stage-login.{i}")).encode()).hexdigest()[:8]
+                   for i in "abc")
         (self.root / b).touch()
         runner = """import fcntl, runpy, sys, tempfile
 tempfile._name_sequence = iter('abc')

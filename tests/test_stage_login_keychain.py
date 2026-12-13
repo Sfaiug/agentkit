@@ -47,9 +47,10 @@ class StageLoginKeychain(unittest.TestCase):
         else: return done(rc, f'    "acct"<blob>={shown(key[1].encode()) or "<NULL>"}\n', f"password: {shown(self.kc[key])}\n")
         return done(rc, err=err)
 
-    def keychain(self, lock=None, dst_b=None):
+    def keychain(self, lock=None, dst_b=None, clear=None):
         return self.g["main"](["", "commit-keychain", "stage", "live", "me", str(lock or self.home), "tok.key",
-                               f"{self.root}/b.json", str(dst_b or self.cfg), "acct"])
+                               f"{self.root}/b.json", str(dst_b or self.cfg), "acct",
+                               *(() if clear is None else ("--clear-file", str(clear)))])
 
     def pair(self, *svc, dst_a=None, dst_b=None):
         return self.g["main"](["", "commit-pair", f"{self.root}/a.json", str(dst_a or self.da), "tok.key",
