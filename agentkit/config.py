@@ -1996,12 +1996,17 @@ def resolve_session(name):
     hands it to every `ak` it runs.  Following the chain here means those calls keep landing on
     the right selection, and the right menu row, after the rename.
     """
-    return followed_session(name)[0]
+    # A historical reference still names its seat if the file no longer holds a record.
+    return _lookup_session(name, _session_json)[0]
 
 
 def followed_session(name):
-    """Return the resolved name and what its file held in the same walk. A second read
-    could find a different launch under that name."""
+    """Return the name and record in one walk, refusing a damaged file at any hop.
+    A second read could find a different launch under that name."""
+    return _lookup_session(name, _strict_session_json)
+
+
+def _lookup_session(name, read):
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
     # including legacy tmux seats, but accept the same whitespace at lookup as at creation.
@@ -2009,10 +2014,10 @@ def followed_session(name):
         from . import orch
         name = orch.session_name(name)
     try:
-        return _followed(name)
+        return _followed(name, read)
     except Error:
         with look.aside():      # what it raises is the disk's now, never a pass's earlier read
-            return _followed(name)
+            return _followed(name, read)
 
 
 def resolved_record(name):
@@ -2020,16 +2025,16 @@ def resolved_record(name):
     following its renames read there, so a reader judging by it never takes a second read, which
     a move or rename meanwhile can make another seat's.  Raises Error where a file on the way
     cannot be read or the chain loops or runs too deep, as nothing then says which seat it is."""
-    return _followed(normalize_session(name))[1]
+    return _followed(normalize_session(name), _strict_session_json)[1]
 
 
-def _followed(name):
+def _followed(name, read):
     """(The name a chain of renames from `name` ends at, what its file held), each file read
     once."""
     seen = [name]
     for _ in range(RENAME_HOPS + 1):    # RENAME_HOPS renames, then the name after the last
-        data = _strict_session_json(session_path(name))
-        if data is None or "renamed" not in data:
+        data = read(session_path(name))
+        if not _rename_pointer(data):
             return name, data
         name = normalize_session(data["renamed"])
         if name in seen:
@@ -2431,7 +2436,7 @@ def _as_read(cfg, name, data):
 
 def rename_session(old, new):
     """Move the selection to its new name and leave a pointer at the old one."""
-    target = resolve_session(new)
+    target, _ = followed_session(new)
     if target not in (old, new):
         raise Error(f"{new!r} points at another session; pick a name that is not a rename")
     ensure_dirs()

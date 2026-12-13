@@ -66,6 +66,15 @@ class RenameChainOneHop(Sandbox):
         self.assertEqual(self.pointer("other-api"), {"renamed": "other-api-2"})
         self.assertEqual(self.pointer("fix-api"), {"renamed": "fix-api-3"})
 
+    def test_a_historical_name_still_resolves_when_its_record_is_damaged(self):
+        config.rename_session("fix-api", "ship-api")
+        for damaged in ("null", "[]", '{"renamed":"other-api","created":1}'):
+            with self.subTest(damaged=damaged):
+                config.session_path("ship-api").write_text(damaged)
+                self.assertEqual(config.resolve_session("fix-api"), "ship-api")
+                with self.assertRaises(config.Error):
+                    config.followed_session("fix-api")
+
     def test_a_mixed_record_can_neither_supply_models_nor_be_rewritten_as_a_pointer(self):
         mixed = {**self.pointer("fix-api"), "renamed": "other-api"}
         config.session_path("fix-api").write_text(json.dumps(mixed))

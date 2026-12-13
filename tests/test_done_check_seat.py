@@ -166,8 +166,6 @@ class ManualSeat(Seats):
         self.assertHeld()
         config.session_path(SEAT).write_text(json.dumps({**saved, "renamed": RENAMED}))
         self.assertHeld()
-        with self.assertRaises(config.Error):
-            config.resolve_session(SEAT)
 
     def test_stop_distinguishes_a_missing_rename_target_from_a_damaged_one(self):
         config.session_path(SEAT).write_text('{"renamed":"acme"}')

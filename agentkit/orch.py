@@ -3885,17 +3885,17 @@ def rename(old, new, log=print, *, auto=False):
     new = session_name(new)
     from . import notify, watch
     with watch.state_lock(), ExitStack() as locks:
-        old = config.resolve_session(old)
+        old, record = config.followed_session(old)
         session = find(old)
         if not session:
             known = ", ".join(s["name"] for s in sessions()) or "none"
             raise config.Error(f"no orchestrator session {old!r} (running: {known})")
-        if auto and not config.session_records().get(old, {}).get("unnamed"):
+        if auto and not (record or {}).get("unnamed"):
             return None
         if new == old:
             config.update_session(old, unnamed=None)
             return new
-        target = config.resolve_session(new)
+        target, _ = config.followed_session(new)
         if new in (held_names() if target == old else taken_names()):
             raise config.Error(f"the name {new!r} is already spoken for")
         locks.enter_context(notify.session_lock(old))
@@ -4310,7 +4310,7 @@ def cmd_stop(argv):
     """
     if len(argv) != 1:
         raise config.Error("usage: ak orch stop <name>")
-    name = config.resolve_session(argv[0])
+    name, _ = config.followed_session(argv[0])
     config.check_stop_owner(name)
     from . import notify, watch
     # Stopping the session this runs in -- the overlay's `x`, or `ak orch stop` from the seat

@@ -53,7 +53,7 @@ def seat():
 def names(name):
     """The names a seat's plan is read under: the one it goes by now, then every name whose
     rename pointer leads there."""
-    current = config.resolve_session(name)
+    current, _ = config.followed_session(name)
     return [current, *(old for old, now in config.session_aliases().items() if now == current)]
 
 
