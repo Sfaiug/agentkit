@@ -1,14 +1,15 @@
 """Asking whether a seat is done reads its conversation only when its file changed.
 
-A seat whose plan has every line done owes a done check until one that found no gap read what
-its owner said; ak asks so for every seat row it draws, and every ask once read the seat's whole
-conversation.  Now what it answered is kept with what it read, so an ask whose files are as they
-were reads none of them, and one whose file changed reads it again.
+ak asks for every seat row it draws, and every ask once read the seat's whole conversation.
+Now what it answered is kept with what it read, so an ask whose files are as they were
+leaves the conversation unread, and one whose file changed reads it again.
 
 A Claude seat's plan lines are all done, its owner asked for what the plan holds, and a done
 check that found no gap read it: `ak orch why` reads the seat done.  With its transcript made
-unreadable, its modification time put back, it still reads done, since nothing was read; once the
-transcript is readable again and holds a new message of the owner's, it no longer reads done.
+unreadable, its modification time put back, it still reads done, since nothing was read.
+A new message leaves it done. Changing or losing the checked message or dating the check
+before the seat was created makes it owe a check again. Listing the plan while the message
+is missing preserves the check for when it returns.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a
 Claude seat of tests/fixtures/akseat.py whose transcript the test writes, with a fake harness of
 fakeadapter.py making the check.
@@ -44,7 +45,8 @@ class TranscriptReadOnce(unittest.TestCase):
             folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
             transcript = home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl",
                                     said(ASKED, 0))
-            home.write(".agentkit/state/plan-acme.md", "- [x] The upload page has a retry button\n")
+            plan = home.write(".agentkit/state/plan-acme.md",
+                              "- [x] The upload page has a retry button\n")
             akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
             fake.behave({"final": "Checked.", "hand_in": [["done"]]})
             checked = home.ak("orch", "check", "acme")
@@ -55,18 +57,48 @@ class TranscriptReadOnce(unittest.TestCase):
                 self.assertEqual(why.code, 0, why.out + why.err)
                 return why.out.splitlines()[0].split()[1]
 
+            def refuse_read():
+                was = transcript.stat()
+                transcript.chmod(0)
+                os.utime(transcript, ns=(was.st_atime_ns, was.st_mtime_ns))
+                with self.assertRaises(PermissionError):
+                    transcript.open("rb")
+
             self.assertEqual(word(), "done")
-            was = transcript.stat()
-            transcript.chmod(0)
-            os.utime(transcript, ns=(was.st_atime_ns, was.st_mtime_ns))
-            with self.assertRaises(PermissionError):
-                transcript.open("rb")
+            refuse_read()
             self.assertEqual(word(), "done")
 
             transcript.chmod(0o644)
             with transcript.open("a") as fh:
                 fh.write(said(LATER, 1))
+            self.assertEqual(word(), "done")
+
+            receipt = home.path / ".agentkit/state/checked-acme.txt"
+            created = seat.record["created"]
+            os.utime(receipt, (created, created - 1))
             self.assertNotEqual(word(), "done")
+            os.utime(receipt, (created, created))
+            self.assertEqual(word(), "done")
+
+            transcript.write_text(said("Add a cancel button.", 0) + said(LATER, 1))
+            self.assertNotEqual(word(), "done")
+
+            transcript.write_text("")
+            self.assertNotEqual(word(), "done")
+            digest = receipt.read_bytes()
+            refuse_read()      # the status lookup already saw the missing words
+            listed = home.ak("plan", env={"AGENTKIT_SESSION": "acme"})
+            self.assertEqual(listed.code, 0, listed.out + listed.err)
+            self.assertEqual(fake.n, 1)
+            self.assertEqual(receipt.read_bytes(), digest)
+            self.assertNotEqual(word(), "done")
+            transcript.chmod(0o644)
+            original = plan.read_text()
+            plan.write_text("- [x] The upload page has a cancel button\n")
+            self.assertNotEqual(word(), "done")
+            plan.write_text(original)
+            transcript.write_text(said(ASKED, 0))
+            self.assertEqual(word(), "done")
 
 
 if __name__ == "__main__":

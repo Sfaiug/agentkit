@@ -77,24 +77,22 @@ def card(n, questions, message):
                    rawOutput={"type": "AskUserQuestion", "UserAnswered": {"message": message}})]
 
 
-def seat(home):
-    """A Grok Build seat whose session's durable record holds the three cards."""
+def seat(home, lines):
     cwd = Seat(home, "acme", model="grok", alive=False,
                record={"conversation": CONVERSATION}).cwd
-    asked = [given[0] for given in ANSWERED]
-    lines = [*card(1, asked[:3], answered(ANSWERED[:3])),
-             *card(2, [asked[3], UNANSWERED, asked[4]], answered(ANSWERED[3:])),
-             *card(3, [DISMISSED], DECLINED)]
-    home.write(f".grok/sessions/{quote(str(cwd), safe='')}/{CONVERSATION}/updates.jsonl",
-               "".join(json.dumps(line) + "\n" for line in lines))
+    akconfig.write(home, ["grok", "opus"], extra='[done_check]\nmodel = "opus"')
+    return home.write(f".grok/sessions/{quote(str(cwd), safe='')}/{CONVERSATION}/updates.jsonl",
+                      "".join(json.dumps(line) + "\n" for line in lines))
 
 
 class CardAnswersGrok(unittest.TestCase):
     def test_a_grok_seat_s_card_answers_are_the_owner_s_and_its_other_questions_are_not(self):
         with Home() as home:
             fake = fakeadapter.install(home, grokbuild="pass", claude="pass")["claude"]
-            seat(home)
-            akconfig.write(home, ["grok", "opus"], extra='[done_check]\nmodel = "opus"')
+            asked = [given[0] for given in ANSWERED]
+            seat(home, [*card(1, asked[:3], answered(ANSWERED[:3])),
+                        *card(2, [asked[3], UNANSWERED, asked[4]], answered(ANSWERED[3:])),
+                        *card(3, [DISMISSED], DECLINED)])
             # no gap at all unless the workspace holds each answered question, its choices and
             # each line of its answer, and none of the questions no answer came to; then the
             # model writes the dismissed card's question down itself, a quote no answer of the
@@ -118,6 +116,41 @@ class CardAnswersGrok(unittest.TestCase):
             self.assertIn(f'the owner: "Home\n  {LINKS}"', done.out)
             self.assertNotIn(DISMISSED["question"], done.out + done.err)
             self.assertEqual(fake.n, 1)
+
+    def test_a_prompt_in_the_second_of_the_last_checked_answers_can_fall_either_side(self):
+        with Home() as home:
+            fakeadapter.install(home, grokbuild="pass", claude="pass")
+            first = card(1, [ANSWERED[0][0]], answered(ANSWERED[:1]))
+            ask, reply = card(2, [row[0] for row in ANSWERED[1:3]], answered(ANSWERED[1:3]))
+            updates = seat(home, [*first, ask, reply])
+            home.write(".agentkit/state/plan-acme.md", "- [x] Add the acme banner\n")
+            checked = home.ak("orch", "check", "acme")
+            self.assertEqual(checked.code, 0, checked.out + checked.err)
+
+            def prompt(at, text="Where can I see it?"):
+                return {"method": "session/update", "timestamp": at, "params": {
+                    "sessionId": CONVERSATION, "update": {
+                        "sessionUpdate": "user_message_chunk",
+                        "content": {"type": "text", "text": text}}}}
+
+            def done(*rows):
+                updates.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                why = home.ak("orch", "why", "acme")
+                self.assertEqual(why.code, 0, why.out + why.err)
+                return why.out.splitlines()[0] == "acme  done"
+
+            self.assertFalse(done(ask, reply))
+            self.assertFalse(done(*first, ask, reply, prompt(reply["timestamp"] - 1)))
+            self.assertFalse(done(*first, prompt(first[-1]["timestamp"]), ask, reply))
+            same = prompt(reply["timestamp"])
+            self.assertTrue(done(*first, ask, same, reply))
+            self.assertTrue(done(*first, ask, reply, same))
+
+            # Once the prompt is checked too, only later prompts in its stream can follow.
+            self.assertEqual(home.ak("orch", "check", "acme").code, 0)
+            more = prompt(reply["timestamp"], "Thanks!")
+            self.assertTrue(done(*first, ask, same, reply, more))
+            self.assertFalse(done(*first, ask, more, reply, same))
 
 
 if __name__ == "__main__":
