@@ -440,14 +440,14 @@ def _failed_path(fh):
     return Path(f"{fh.name}.failed")
 
 
-def _read_labels(path):
-    """The non-empty check labels written to `path`, removing it; empty where missing or unreadable."""
-    try:
-        return set(path.read_text(encoding="utf-8", errors="replace").splitlines()) - {""}
-    except OSError:
-        return set()
-    finally:
+def _read_labels(*paths, errors="strict"):
+    """Collect non-empty check labels and remove the files."""
+    labels = set()
+    for path in paths:
+        with suppress(OSError, UnicodeError):
+            labels.update(path.read_text(encoding="utf-8", errors=errors).splitlines())
         _unlink(path)
+    return labels - {""}
 
 
 def _resets_path(fh):
@@ -512,7 +512,9 @@ def run_gate(key, fh):
         passed, why = fresh_gate(fh, say)
     if passed:
         _note_pass(key, began, time.time())
-    labels, skipped = _read_labels(failed), _read_labels(spent) | _read_labels(skipped)
+    # A damaged failure list cannot prove a standing fault. Each intact skip still counts.
+    labels = _read_labels(failed)
+    skipped = _read_labels(spent, skipped, errors="replace")
     if key == "fresh":
         faults = config.STATE / FRESH_FAULTS
         if passed and not labels and (_handed(faults) or {}).get("told"):
