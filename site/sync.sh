@@ -25,10 +25,10 @@ def commit(src, branch):
     """`branch`'s commit: origin's whenever `src` has a ref origin/<branch> at all, a dangling or
     broken one too, so a stale local branch never stands in for it."""
     ref = f"refs/remotes/origin/{branch}"
-    # show-ref exits 1 for no such ref and for a symref to none, which symbolic-ref tells apart;
-    # a ref to a missing object makes it exit 128.
-    if (git("-C", src, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 1
-            and git("-C", src, "symbolic-ref", "--quiet", ref, check=False).returncode):
+    # Both exit 1 only for no such ref: show-ref also for a symref to none, symbolic-ref also for
+    # a plain ref. Any other status is a broken ref (a missing object, a cycle, garbage).
+    if all(git("-C", src, *probe, ref, check=False).returncode == 1
+           for probe in (("show-ref", "--verify", "--quiet"), ("symbolic-ref", "--quiet"))):
         ref = f"refs/heads/{branch}"
     # Exactly `ref`'s object: rev-parse of `ref` would take a tag named like it instead.
     oid = git("-C", src, "show-ref", "--verify", "--hash", ref).stdout.decode().strip()
@@ -38,7 +38,8 @@ def commit(src, branch):
 def main(src, web_root="/var/www/agorsy"):
     os.umask(0o022)
     # fetch would read a relative `-repo`, `host:repo` or `origin` as an option, URL or remote.
-    src = os.path.realpath(src)
+    # Joined, not resolved: git still refuses `missing/..`, a path the kernel cannot walk.
+    src = os.path.join(os.getcwd(), src)
     given = Path(web_root)
     web = Path(os.path.realpath(given.parent)) / given.name
     releases = Path(f"{web}.releases")
@@ -73,10 +74,11 @@ def main(src, web_root="/var/www/agorsy"):
             os.chmod(d, 0o755)
             for f in files:
                 os.chmod(os.path.join(d, f), 0o644)
+        # Held until `published` is set: a signal can neither strand the link nor delete what the
+        # swap serves.
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         os.symlink(rel, candidate := web.parent / f".{web.name}.{rel.name}")
         link = candidate  # only now ours to remove: the name may have been taken
-        # Held until `published` is set: a signal right after the swap must not delete what it serves.
-        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         os.replace(link, web)
         published = True
         signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)

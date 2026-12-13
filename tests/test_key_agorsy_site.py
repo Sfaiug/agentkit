@@ -72,13 +72,15 @@ class AgorsySync(unittest.TestCase):
         expected, origin = published(), self.work / ".git/refs/remotes/origin/live"
         self.git("clone", "-q", "--depth", "1", "--no-single-branch", f"file://{self.work}", self.tmp / "shallow")
         self.assertEqual(self.git("-C", self.tmp / "shallow", "rev-parse", "origin/main", "origin/live").split(), [self.main, self.live])
-        self.assertNotEqual(self.sync(self.tmp / "shallow", self.web).returncode, 0)
+        for src in (self.tmp / "shallow", self.work / "missing/.."):
+            self.assertNotEqual(self.sync(src, self.web).returncode, 0)
         # A broken origin/live refuses; neither the valid local live nor a tag named like it stands in.
         self.git("-C", self.work, "symbolic-ref", "refs/remotes/origin/live", "refs/remotes/origin/gone")
         self.git("-C", self.work, "tag", "refs/remotes/origin/live", self.live)
         self.assertNotEqual(self.sync(self.work, self.web).returncode, 0)
-        origin.unlink(); origin.write_text("1" * 40 + "\n")
-        self.assertNotEqual(self.sync(self.work, self.web).returncode, 0)
+        for text in ("1" * 40, "broken"):  # a ref to a missing object, a malformed ref
+            origin.unlink(); origin.write_text(text + "\n")
+            self.assertNotEqual(self.sync(self.work, self.web).returncode, 0)
         origin.unlink()
         self.commit({"get.sh": None, "get.sh/x": "tree\n"})
         self.assertNotEqual(self.sync(self.work, self.web).returncode, 0)
