@@ -252,12 +252,12 @@ def by_role(teams, now, work, cfg, opened=None):
     harness and model.  `team` sums the tasks the orchestrators' rows share out (`teamed`);
     a role's rows (harness, model, name, effort, in_use, OWN_COUNTS, hours and usage) cover every
     model at an effort in `opened` (`now` when omitted) or `now` and every model at an effort
-    that did that role in `teams`, where `opened` is given only those drawn in use in it or in
-    `now` and those at a recorded effort with FEW tasks or more across `teams`, each summing the
-    teams it did that role in whose builder and reviewer, other than its own role, are `now`'s
-    (`ours`; each orchestrator row also carrying its `own_work`), in use where drawn so in `now`:
-    those drawn in use in `opened` first, in the order held, then by most tasks across `teams`,
-    model, harness, name and effort, None last."""
+    that did that role in `teams`, where `opened` is given only those drawn in use in either and
+    those at a recorded effort with FEW tasks or more across `teams`, each summing the teams it
+    did that role in whose builder and reviewer, other than its own role, are `now`'s (`ours`;
+    each orchestrator row also carrying its `own_work`), in use where drawn so in `now`: those
+    drawn in use in `opened` first, in the order held, then by most tasks across `teams`, model,
+    harness, name and effort, None last."""
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page
     first = now if opened is None else opened

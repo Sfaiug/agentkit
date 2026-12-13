@@ -4024,12 +4024,12 @@ def runs_mark():
     run (history.finish_run) before a checkpoint brings it into history.db."""
     def mark(path):
         try:
-            info = path.stat()
+            info = os.stat(path)
         except OSError:
             return None
         return info.st_ino, info.st_mtime_ns, info.st_size
-    return tuple(map(mark, (config.runs_moved_path(), history.path(),
-                            Path(f"{history.path()}-wal"))))
+    db = os.path.realpath(history.path())    # SQLite keeps the log beside the file a link leads to
+    return tuple(map(mark, (config.runs_moved_path(), db, f"{db}-wal")))
 
 
 def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
@@ -4040,12 +4040,24 @@ def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
     # The seat's marks as last read: one that will not read again keeps them (seat_read), and
     # `selected`, c's own, stays as c holds it.
     local = dict(selected or {})
+    marks_read(cfg, session, local)
     # The page's own marks, never written, so a look at how another model did changes no run.
     # The owner, 8 Dec 2026: "I notice right now when I select models in the "your runs" page
     # then the models in the config page change as well [...] dont let this be the case. The two
     # should not be linked."
     now, opened = runs_team(cfg, session, local, held)
     marked = opened
+    pressed = {}     # each mark pressed here, (role, model at its effort): whether it is on
+
+    def marks_now():
+        """The marks `opened` with each pressed here as last pressed, in the order pressed: a
+        mark read again from config.toml or the seat follows it, one pressed stays."""
+        marks = opened
+        for (role, *one), on in pressed.items():
+            if bool(marks[role].get(tuple(one))) != on:
+                marks = own.flip(marks, role, own.model_row(one))
+        return marks
+
     # What a recount's thread hands the page, and the files and config the last count began on:
     # a config is told by identity, as two reads can be equal and price apart (ExactFloat).
     lock, recount = threading.Lock(), {"running": False, "pending_rescan": False,
@@ -4065,8 +4077,8 @@ def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
         return own.by_role(own_teams, marked, worked, cfg, now)
 
     def model(tables, at):
-        """Row `at`'s role and model at its effort in `tables`, by which the highlight finds
-        it again."""
+        """Row `at`'s role and model at its effort in `tables`, as a press and the highlight
+        find it again."""
         return at[0], *(tables[at[0]][at[1]][part] for part in ("harness", "model", "name",
                                                                  "effort"))
 
@@ -4165,12 +4177,11 @@ def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
                else moving(clock, wake, timeout=TICK))
         if key is None:
             fresh = hub.drain()
-            if fresh:     # config.toml and the seat's marks as they now read, pressed marks kept
+            if fresh:     # config.toml and the seat's marks as they now read
                 cfg = _reread(cfg)
                 marks_read(cfg, session, local)
-                untouched = marked == opened
                 now, opened = runs_team(cfg, session, local, held)
-                marked = opened if untouched else marked
+                marked = marks_now()
             if recount_r is not None:
                 with suppress(OSError):
                     os.read(recount_r, 4096)
@@ -4211,6 +4222,8 @@ def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
         role, row = here[0], mine[here[0]][here[1]]
         after = own.flip(marked, role, row)
         if after != marked:
+            pressed.pop(pressing := model(mine, here), None)     # replayed after every other
+            pressed[pressing] = bool(after[role].get(pressing[1:]))
             screen, width = terminal.on_screen(), terminal.width()
             blink([(at, 1, terminal.layout_width(width)) for at, (what, *_) in spots.items()
                    if what == here and at <= min(terminal.height(), len(screen))
