@@ -40,6 +40,9 @@ import time
 
 WAIT = 1.0      # how long a client waits on the server before it goes cold
 CHUNK = 1 << 20  # how much of its memory the server reads back at a time (`_resident`)
+# The owner, 13 Dec 2026, chose to keep this 50 ms four-stat check (plus the popup's instant
+# nudge pipe) and drop OS-level inotify/kqueue watching: ~0.1 ms per check, identical on Linux
+# and macOS, without ctypes/symlink-TOCTOU/kqueue complexity.
 POLL = 0.05     # how often the reader looks for news: four stats (`live_sync.ChangeTracker`)
 FULL_EVERY = 1.0   # ... and how often every file's: a change within a stamp's grain moves none
 LIST_EVERY = 5.0   # ... and the longest between reads: tmux's sessions move no file of ak's
