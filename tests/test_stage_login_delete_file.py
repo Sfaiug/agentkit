@@ -16,7 +16,9 @@ class ClearFile(unittest.TestCase):
         cred, link, real, kc_write, seen = self.home / "cred.json", self.home / "link", self.root / "real.json", self.g["_kc_write"], []
         self.home.mkdir()
         link.symlink_to(real)
-        self.kc.update({("stage", "me"): (new := (self.root / "a.json").read_bytes()), ("live", "me"): b"old"})
+        self.kc["stage", "me"] = new = (self.root / "a.json").read_bytes()
+        self.assertEqual((self.keychain(clear=cred), cred.exists(), self.kc["live", "me"]), (0, False, new))   # none to remove
+        self.kc["live", "me"] = b"old"
         for target, clear, emptied in ((cred, cred, []), (real, link, [mock.DEFAULT])):
             target.write_bytes(OLD)
             target.chmod(0o604)
@@ -29,10 +31,9 @@ class ClearFile(unittest.TestCase):
                                                                       kc_write(*a, **kw)))):
                 self.assertEqual((self.keychain(clear=clear), state()), (1, before), target)
         self.assertEqual(seen, [OLD] * 4)   # each write, then its undo once the file was back
-        self.assertEqual((self.keychain(clear=cred), cred.exists(), self.keychain(clear=cred), self.kc["live", "me"]),
-                         (0, False, 0, new))   # removed, then none to remove
+        self.assertEqual((self.keychain(clear=cred), cred.exists(), self.kc["live", "me"]), (0, False, new))   # removed
         # emptied, not removed, so the symlink still names a file
-        self.assertEqual((self.keychain(clear=link), link.read_bytes(), kc.mode(real)), (0, b"{}\n", 0o604))
+        self.assertEqual((self.keychain(clear=link), link.read_bytes(), kc.mode(real), link.samefile(real)), (0, b"{}\n", 0o604, True))
 
     def test_refuses_another_file_before_any_change(self):
         self.g["_kc_lock_dir_path"] = lambda: str(self.root / "locks")
@@ -77,8 +78,9 @@ class ClearFile(unittest.TestCase):
         d, _ = self.stage(wx)
         wx.chmod(0o700)
         self.assertEqual((d.parent, list(wx.iterdir())), (wx.resolve(), []))
-        d, _ = self.stage(wx, lambda d: (os.rmdir(d), os.mkdir(d)))   # another dir in its place, maybe on its inode
-        self.assertTrue(d.is_dir())
+        d, _ = self.stage(wx, lambda d: (os.rename(d, d + ".old"), os.mkdir(d)))   # another dir rotated in
+        e, _ = self.stage(wx, lambda d: (os.rmdir(d), os.mkdir(d)))   # another dir in its place, maybe on its inode
+        self.assertEqual((d.is_dir(), Path(f"{d}.old").is_dir(), e.is_dir()), (True, True, True))
 
 if __name__ == "__main__":
     unittest.main()
