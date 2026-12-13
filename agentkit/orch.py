@@ -5535,15 +5535,10 @@ def default_crew(cfg, providers, default):
             pool = permitting or fresh
 
             def tier(name):
-                tiers = []
-                for peer in peers:
-                    found = (staffing.pair_tier(cfg, name, peer) if role == "workers"
-                             else staffing.pair_tier(cfg, peer, name))
-                    if found is not None:
-                        tiers.append(found)
-                return min(tiers) if tiers else 3
+                return min((staffing.pair_tier(cfg, name, peer), staffing.same_model(cfg, name, peer))
+                           for peer in peers)
 
-            selected[role] = [min(pool, key=lambda name: (tier(name), fresh.index(name)))]
+            selected[role] = [min(pool, key=tier)]
     return selected
 
 

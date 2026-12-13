@@ -16,9 +16,9 @@ that have not refused the work (`staffing.next_executor`), so a refused subscrip
 and a resume's leaves out the executor it skips before the rule reads the list
 (`staffing.resume_models`).  A launch whose pick is still empty waits without claiming a full
 meter it never read.  A replacement builder's pair is weighed beside every model that built
-before it (`staffing.best_pair`'s `writers`): a reviewer of an earlier builder's lab rates as
-that lab's, an earlier builder as the builder's own model, in the tick's handover
-(`staffing.handover_executor`) and a resume picking its builder anew alike.
+before it (`staffing.best_pair`'s `writers`). An earlier builder ranks with the rest of its
+lab both in the tick's handover (`staffing.handover_executor`) and when a resume picks a
+new builder.
 
 Offline: an invented config on two invented providers, fake meters, a throwaway HOME.
 """
@@ -72,7 +72,7 @@ class ReviewersBesideWriters(Sandbox):
         self.assertEqual(self.logs, [])     # neither is left out of the pick returned
 
     def test_one_running_low_stands_behind_the_rest_unless_they_run_low_too(self):
-        for used, ranked in ((40, ["fable", "opus", "astra"]), (97, ["astra"])):
+        for used, ranked in ((40, ["opus", "fable", "astra"]), (97, ["astra"])):
             with self.subTest(acme=used):
                 self.providers = meters(acme=used, beta=97)
                 order = self.pick(None, ["opus"])
@@ -231,7 +231,7 @@ class ReplacementBesideEarlierBuilders(Sandbox):
         # one pair left is taken whatever its tier, but no self-review where that is refused
         self.assertEqual(pair(["c1"], ["b1"], writers=["b1"]), ("c1", "b1"))
         self.assertIsNone(pair(["c1"], ["b1"], writers=["b1"], allow_self=False))
-        # Both reviewers wrote earlier, so the one who is not also the current builder wins.
+        # Both reviewers wrote earlier, so the one of another lab than the current builder wins.
         self.assertEqual(pair(["b1"], ["b1", "c1"], writers=["b1", "c1"]), ("b1", "c1"))
         self.assertEqual(pair(["c1"], ["a2", "b1"], writers=["retired"]), ("c1", "a2"))
 
@@ -241,6 +241,9 @@ class ReplacementBesideEarlierBuilders(Sandbox):
         self.assertEqual(staffing.resume_models(self.cfg, self.providers, state), ("a1", "b1"))
         self.assertEqual(staffing.resume_models(self.cfg, self.providers, state, skip=("a1",)),
                          ("b1", "a2"))
+        state.update(reviewer="b2", reviewers=["b1", "b2"])
+        self.assertEqual(staffing.resume_models(self.cfg, self.providers, state, skip=("a1",)),
+                         ("b1", "b1"))
 
     def test_a_resume_on_the_config_of_now_weighs_a_renamed_builder_as_the_run_recorded_it(self):
         # as the tick resumes it (`watch.resume_exhausted`): a1 built, then d1, refused since
@@ -474,13 +477,17 @@ class UnlistedModelLab(Sandbox):
         self.assertTrue(staffing.same_model(cfg, "nova", "nova_low"))
         self.assertFalse(staffing.same_model(cfg, "nova", "mist"))
         self.assertTrue(staffing.same_model(cfg, "echo", "echo_codex"))
-        self.assertEqual(staffing.pair_tier(cfg, "nova", "nova_low"), 2)
+        self.assertEqual(staffing.pair_tier(cfg, "nova", "nova_low"), 1)
         self.assertEqual(staffing.pair_tier(cfg, "nova", "mist"), 1)
         self.assertEqual(staffing.pair_tier(cfg, "nova", "echo"), 1)
         self.assertEqual(staffing.pair_tier(cfg, "mist", "echo"), 0)
-        self.assertEqual(staffing.pair_tier(cfg, "echo", "echo_codex"), 2)
-        self.assertEqual(staffing.best_pair(cfg, ["nova"], ["nova_low", "mist"]), ("nova", "mist"))
-        self.assertEqual(staffing.best_pair(cfg, ["echo"], ["echo_codex", "nova"]), ("echo", "nova"))
+        self.assertEqual(staffing.pair_tier(cfg, "echo", "echo_codex"), 1)
+        self.assertEqual(staffing.best_pair(cfg, ["nova"], ["nova_low", "mist"]),
+                         ("nova", "nova_low"))
+        self.assertEqual(staffing.best_pair(cfg, ["echo"], ["echo_codex", "nova"]),
+                         ("echo", "echo_codex"))
+        self.assertEqual(staffing.best_pair(cfg, ["mist"], ["echo_codex", "nova"],
+                                            writers=["echo"], allow_self=False), ("mist", "nova"))
         self.assertEqual(staffing.best_pair(cfg, ["echo"], ["nova", "mist"]), ("echo", "mist"))
         self.assertIsNone(staffing.best_pair(cfg, ["echo"], ["echo_codex"], allow_self=False))
 

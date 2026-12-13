@@ -1,6 +1,6 @@
-"""The reviewer is picked in the owner's order of 21 Oct: a marked model of another lab, then
-another marked model of the writer's lab, then the writer itself.  No lineup is stored, so each
-provider is a lab (tests/test_key_a_lab_is_a_models_maker.py).
+"""The reviewer draw prefers another lab. Within the writer's lab, including its own model,
+the owner said "Draw 50/50" on 13 Dec 2026. Each provider here is a lab
+(tests/test_key_a_lab_is_a_models_maker.py).
 
 opus builds alone.  fable shares its provider and, listed first, comes first among the
 reviewers; astra is on another provider.  Black-box: the program `AK_BIN`
@@ -57,7 +57,7 @@ class AnotherProviderFirst(unittest.TestCase):
 class TheWritersProviderNext(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        reviewed(cls, ["opus", "fable"])
+        reviewed(cls, ["fable", "opus"])
 
     def test_its_other_model_reviews(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
@@ -66,7 +66,7 @@ class TheWritersProviderNext(unittest.TestCase):
         self.assertEqual(self.state["review"]["reviewer"], "fable")
 
 
-class TheWriterLast(unittest.TestCase):
+class OnlyTheWriter(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         reviewed(cls, ["opus"])

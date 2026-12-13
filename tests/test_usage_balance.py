@@ -531,31 +531,23 @@ class WeeklyBalance(unittest.TestCase):
 
     def test_the_writers_provider_reviews_only_when_another_provider_cannot(self):
         for used in (100, None):
-            for workers in (self.workers, [*self.workers, "fable"]):
-                with self.subTest(used=used, workers=workers), \
+            for reviewers in (self.workers, ["fable", *self.workers]):
+                with self.subTest(used=used, reviewers=reviewers), \
                         patch.object(config, "active_session", return_value={
-                            "name": "fable-seat", "orchestrator": "fable", "workers": workers}):
+                            "name": "fable-seat", "orchestrator": "fable",
+                            "workers": self.workers, "reviewers": reviewers}):
                     providers = self.providers(80, 53)
                     for provider in ("openai", "meta"):
                         providers[provider]["meters"] = ([] if used is None else
                                                          [self.meter("weekly", used)])
                     usage._gate_flags(providers, self.now, self.cfg)
-                    if "fable" not in workers:
-                        self.assertEqual(usage.pick_order(self.cfg, providers)[0], "opus")
-                        if used == 100:
-                            self.assertEqual(run.pick_models(self.cfg, providers, None, None,
-                                                             lambda _: None), ("opus", "opus"))
-                        else:
-                            self.assertEqual(run.pick_models(self.cfg, providers, None, None,
-                                                             lambda _: None), ("opus", "astra"))
-                        continue
                     self.assertEqual(usage.pick_order(self.cfg, providers)[0], "opus")
                     pair = run.pick_models(self.cfg, providers, None, None, lambda _: None)
-                    # meters that say nothing withhold no model, so another lab reviews
-                    # before fable; spent, it gives way to fable
-                    self.assertEqual(pair, ("opus", "fable" if used == 100 else "astra"))
-                    self.assertEqual(run.review_providers(self.cfg, "opus", "fable"),
-                                     ("anthropic", "anthropic"))
+                    # Meters that say nothing withhold no model, so another lab reviews.
+                    self.assertEqual(pair, ("opus", reviewers[0] if used == 100 else "astra"))
+                    if used == 100:
+                        self.assertEqual(run.review_providers(self.cfg, *pair),
+                                         ("anthropic", "anthropic"))
 
     def test_the_pick_respects_worker_selection_payg_and_real_session_gate(self):
         providers = self.providers(80, 53)
@@ -646,7 +638,7 @@ class WeeklyBalance(unittest.TestCase):
                     self.assertIn("weekly_all 20% left, weekly_scoped 47% left, gap 27", rendered)
                     self.assertNotIn("preferring Fable", rendered)
 
-    def test_pair_reviews_itself_only_when_nothing_else_can_review(self):
+    def test_pair_reviews_itself_when_the_other_labs_are_spent(self):
         for reason in ("reviewers spent", "reviewers unknown"):
             with self.subTest(reason=reason):
                 providers = self.providers(80, 53)

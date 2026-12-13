@@ -8,10 +8,11 @@ from fixtures.akbin import Home
 from test_key_reviewer_other_provider_first import meters
 from test_key_writer_reviews_only_without_room import OFFLINE, launched
 
-# One model family on two providers so the meters and logins are independent.
+# One family on two providers gives each model its own meter and login.
+# Mark nova-1 first so only its low meter puts it behind the writer.
 MODELS = {name: {"harness": harness, "provider": provider, "model": f"claude-{name}",
                  "effort": "high"}
-          for name, harness, provider in (("nova-2", "claude", "acme"), ("nova-1", "codex", "beta"))}
+          for name, harness, provider in (("nova-1", "codex", "beta"), ("nova-2", "claude", "acme"))}
 
 
 class SelfReviewCases:

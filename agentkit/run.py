@@ -1,8 +1,7 @@
 """The review loop: executor -> done-when -> review, until PASS, then deliver.py's delivery.
 
-The reviewer is another model where the workers allow one, else the executor's own:
-a model tends to miss the mistakes it makes, so its own review is the last choice,
-never a refusal.
+The reviewer draw prefers another lab. The executor's own model draws on equal terms
+with the rest of its lab (`staffing.pair_tier`).
 
 The loop derives a review's verdict from its checked hand-in records.
 

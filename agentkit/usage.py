@@ -2593,7 +2593,7 @@ def rows(cfg, providers):
 
 
 def review_pair(cfg, providers):
-    """The first runnable pair, using the loop's eligibility and its own-model-last rule."""
+    """The first runnable pair in the loop's pick order."""
     try:
         executor, reviewer = staffing.pick_models(cfg, providers, None, None, lambda _: None,
                                              quiet=True)

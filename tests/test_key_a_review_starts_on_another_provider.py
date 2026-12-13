@@ -65,7 +65,7 @@ class OwnProvidersReviewerGivesWayToTheWriter(unittest.TestCase):
         day = time.time() + 86400
         # fable's own cap beside the shared week: fable's shortage leaves opus to its meters
         scoped = {**meter(100, day), "name": "weekly_scoped", "scope": "Fable"}
-        staged(cls, ["opus", "fable"], ["opus", "fable"], {"claude": [meter(10, day), scoped]},
+        staged(cls, ["opus", "fable"], ["fable", "opus"], {"claude": [meter(10, day), scoped]},
                claude=["work", "pass"])
         launch(cls)
 
@@ -85,7 +85,7 @@ class NamedReviewersStandInReviews(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         day = time.time() + 86400
-        models, reviewers = ["astra", "opus", "fable", "mimo"], ["opus", "fable", "mimo"]
+        models, reviewers = ["astra", "opus", "fable", "mimo"], ["fable", "opus", "mimo"]
         home = staged(cls, models, reviewers, {"claude": [meter(10, day)],
                                                "codex": [meter(10, day)],
                                                "opencode": [meter(100, day)]},

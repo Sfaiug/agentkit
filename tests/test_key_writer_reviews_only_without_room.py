@@ -1,11 +1,11 @@
-"""The writer reviews its own work only while no other marked reviewer has room.
+"""The writer gives way to a marked reviewer of another lab when its window refills.
 
 A run launched while every other reviewer was spent starts with its writer as its reviewer.
 Before each review -- a round's, or a landing fix's re-review on a resume after a passed
-review -- the writer gives way to a marked reviewer that is not the writer and has room now,
+review -- the writer gives way to a marked reviewer of another lab with room now,
 on a fresh session.  With none, the writer reviews, as at launch
-(tests/test_key_a_review_starts_on_another_provider.py).  A reviewer that is not the writer is
-never swapped, even for one ranked higher that regained room.  Black-box: the program `AK_BIN`
+(tests/test_key_a_review_starts_on_another_provider.py). A reviewer of another lab keeps the
+review when a peer regains room. Black-box: the program `AK_BIN`
 names runs from outside through tests/fixtures/akbin.py, with harnesses from fakeadapter.py
 whose meters the test sets, on the bare origin of gitrig.py and the GitHub of fakegh.py.  A
 shortage ends as a meter does: its window resets.

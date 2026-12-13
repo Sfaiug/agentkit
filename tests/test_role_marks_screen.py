@@ -60,8 +60,6 @@ class RoleMarks(Sandbox):
         selected = {"orchestrator": "opus", "workers": ["opus"]}
         for reviewer in ("opus", "copy", "fable", "astra"):
             selected["reviewers"] = [reviewer]
-            # Any of these could start -- the executor's own review is the last choice,
-            # never a refusal -- so the screens allow what the launch allows.
             self.assertEqual(orch.role_refusal(self.cfg, selected, {}), "")
             self.assertIsNone(staffing.pair_refusal(self.cfg, {}, ["opus"], reviewers=[reviewer]))
         self.cfg["models"]["fable"]["reviews_own_provider"] = True
@@ -233,6 +231,13 @@ class RoleMarks(Sandbox):
                 self.assertEqual(orch.default_crew(self.cfg, {}, "astra"),
                                  dict(zip(("orchestrator", "workers", "reviewers"),
                                           ("astra", *expected))))
+
+    def test_an_empty_role_prefers_a_different_model_even_within_one_lab(self):
+        self.cfg["models"]["alias"] = dict(self.cfg["models"]["fable"])
+        self.cfg["defaults"].update(workers=["alias"], reviewers=["astra"])
+        with patch.object(orch, "spent_note", side_effect=lambda cfg, name, providers:
+                          "" if name in ("fable", "opus", "alias") else "spent"):
+            self.assertEqual(orch.default_crew(self.cfg, {}, "opus")["reviewers"], ["opus"])
 
     def test_no_reviewer_marked_stays_none_and_every_model_spent_leaves_the_default_reviewing(self):
         for reviewers, spent, workers, expected in ((["fable"], "spent", [], ["astra"]),

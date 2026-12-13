@@ -183,8 +183,9 @@ sys.exit(row["code"])
         self.available("anthropic")
         for eligible in (["opus"], ["opus", "fable"]):
             self.eligible = eligible
+            self.reviewers = list(reversed(eligible))
             self.assertEqual(usage.pick_order(self.cfg, self.providers), eligible)
-            wanted = ("opus", "opus" if eligible == ["opus"] else "fable")
+            wanted = ("opus", self.reviewers[0])
             for executor in (None, "opus"):
                 self.assertEqual(run.pick_models(self.cfg, self.providers, executor, None,
                                                  lambda s: None), wanted)
@@ -307,7 +308,7 @@ sys.exit(row["code"])
         # astra, on another provider than opus, has room: marked, it reviews, and with it
         # spent the review would wait for it (test_reviewers_beside_writers.py); with only
         # opus and fable marked, fable reviews opus's work
-        for marked, wanted in ((offered, "astra"), (["opus", "fable"], "fable")):
+        for marked, wanted in ((offered, "astra"), (["fable", "opus"], "fable")):
             for reviewer in ("opus", "fable", "astra"):
                 for status in ("interrupted", "pass"):
                     with self.subTest(marked=marked, reviewer=reviewer, status=status):

@@ -79,7 +79,7 @@ class OwnLabsReviewerGivesWayToTheWriter(unittest.TestCase):
         day = time.time() + 86400
         # fable's own cap beside the shared week: fable's shortage leaves opus to its meters
         scoped = {**meter(100, day), "name": "weekly_scoped", "scope": "Fable"}
-        opened(cls, ["opus", "fable"], {"claude": [meter(10, day), scoped]}, claude="pass")
+        opened(cls, ["fable", "opus"], {"claude": [meter(10, day), scoped]}, claude="pass")
         launched(cls)
 
     def test_opus_reviews_its_own_work(self):

@@ -1,11 +1,6 @@
-"""A model reviews its own work last among reviewers with comparable usage left.
-
-The reviewer is picked from the run's models in this order: a model of another lab,
-then another model of the executor's lab, in the run's draw within each (`usage.pick_order`;
-with no draw, as here, as marked), then the executor's own model; with no lineup stored, as
-here, each provider is a lab. Nothing refuses or parks a run only because the one
-reviewer left is the executor's own, and the launch line and `ak run status`
-say `self-reviewed` where a round was reviewed by the executor's own model.
+"""With comparable usage left the draw prefers another lab, then any model of the writer's
+lab. The owner said "Draw 50/50" on 13 Dec 2026. With no draw, as here, marks give the order.
+The launch line and `ak run status` say `self-reviewed` for the executor's own model.
 
 Offline: invented models on two invented providers, fake meters, fake worker
 turns, a temporary HOME. No real adapter, pid or model call appears anywhere.
@@ -28,7 +23,7 @@ from agentkit import config, run, staffing, status, turns, usage
 from agentkit import record
 
 
-class SelfReviewLast(SelfReviewCases, Sandbox):
+class SelfReview(SelfReviewCases, Sandbox):
     def setUp(self):
         super().setUp()
         self.stack.enter_context(patch.object(run.worker, "kill_marked", return_value=True))
@@ -80,10 +75,10 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
         lp.round_dir.mkdir(exist_ok=True)
         return lp
 
-    def test_reviewer_order_is_another_provider_then_own_provider_then_own(self):
-        order = ["acme-two", "beta-one", "acme-one"]
+    def test_reviewer_order_keeps_the_draw_within_each_lab(self):
+        order = ["acme-one", "beta-one", "acme-two"]
         self.assertEqual(run.reviewer_order(self.cfg, "acme-one", order),
-                         ["beta-one", "acme-two", "acme-one"])
+                         ["beta-one", "acme-one", "acme-two"])
         # the order given is kept within a tier
         self.assertEqual(run.reviewer_order(self.cfg, "beta-one",
                                             ["beta-one", "acme-one", "acme-two"]),
@@ -93,14 +88,14 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
         self.assertEqual(run.reviewer_order(self.cfg, None, order), order)
         # a writer since removed from the config holds no reviewer back
         self.assertEqual(run.reviewer_order(self.cfg, ["retired", "acme-one"], order),
-                         ["beta-one", "acme-two", "acme-one"])
+                         ["beta-one", "acme-one", "acme-two"])
 
-    def test_first_pick_reviews_itself_only_when_nothing_else_is_left(self):
+    def test_first_pick_reviews_itself_when_the_other_lab_is_spent(self):
         # beta-one is on another provider: it reviews though acme-two is marked before it
         self.assertEqual(self.pick(), ("acme-one", "beta-one"))
         self.assertEqual(self.pick("acme-one"), ("acme-one", "beta-one"))
         self.providers = self.meters(beta=100)
-        self.assertEqual(self.pick("acme-one"), ("acme-one", "acme-two"))
+        self.assertEqual(self.pick("acme-one"), ("acme-one", "acme-one"))
         self.cfg["defaults"]["workers"] = ["acme-one"]
         self.assertEqual(self.pick(), ("acme-one", "acme-one"))
 
@@ -158,8 +153,8 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
         self.assertFalse(staffing.same_model(self.cfg, "acme-one", "acme-two"))
         self.assertFalse(staffing.self_reviewed({"executor": "acme-one", "reviewer": "acme-two"},
                                                 self.cfg))
-        self.assertEqual(run.reviewer_order(self.cfg, "acme-one", ["acme-one", "acme-two"]),
-                         ["acme-two", "acme-one"])
+        self.assertEqual(run.best_pair(self.cfg, ["acme-one"], ["acme-one", "acme-two"],
+                                       allow_self=False), ("acme-one", "acme-two"))
         # an explicit model id on one provider stays the same model across harnesses
         self.cfg["models"]["acme-one"]["model"] = "acme-1"
         self.cfg["models"]["acme-two"]["model"] = "acme-1"
@@ -204,10 +199,9 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
 
     # Once a spare of another lab than the executor's has failed this round, whether because it
     # cannot run here or because it stayed silent, it keeps no reviewer of the executor's lab
-    # (here its provider) out of the round: another model of the lab reviews before the
-    # executor's own.
-    def test_a_spare_that_cannot_run_falls_back_to_the_next_other_model_before_own(self):
-        lp = self.loop(reviewer="beta-one", reviewers=["beta-one", "acme-one", "acme-two"])
+    # (here its provider) out of the round.
+    def test_a_spare_that_cannot_run_falls_back_to_the_next_marked_model(self):
+        lp = self.loop(reviewer="beta-one", reviewers=["beta-one", "acme-two", "acme-one"])
         self.providers = self.cannot_run("beta-one")
         self.assertEqual(self.fallback(lp, "beta-one"), ["beta-one", "beta-one", "acme-two"])
         self.assertEqual(lp.reviewer, "acme-two")
@@ -249,7 +243,7 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
             self.assertEqual(staffing.handover_executor(state, self.cfg, "stalled"), "beta-one")
         self.assertEqual((state["executor"], state["reviewer"]), ("beta-one", "beta-one"))
 
-    def test_own_pr_picks_against_the_orchestrator_with_self_last(self):
+    def test_own_pr_picks_against_the_orchestrator_in_lab_then_draw_order(self):
         opts = {"--review-pr": "https://example.com/acme/fix-api/pull/1", "--review": None}
 
         def preset(opts):
@@ -258,9 +252,8 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
         with patch.object(run, "collect_usage", side_effect=lambda cfg: self.providers), patch.object(staffing, "collect_usage", side_effect=lambda cfg: self.providers):
             self.assertEqual(preset(opts), "beta-one")
             self.providers = self.meters(beta=100)
-            # beta-one, of another lab, is spent: one of acme's reviews, the writer last
-            self.assertEqual(preset(opts), "acme-two")
-            self.cfg["defaults"]["workers"] = ["acme-one", "acme-two"]
+            self.assertEqual(preset(opts), "acme-one")
+            self.cfg["defaults"]["workers"] = ["acme-two", "acme-one"]
             self.assertEqual(preset(opts), "acme-two")
             self.cfg["defaults"]["workers"] = ["acme-one"]
             self.assertEqual(preset(opts), "acme-one")
@@ -296,7 +289,7 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
             self.assertNotIn("reviews_own_provider", entry)
         # a config that still carries the key reads, and the key is ignored
         (self.root / "home" / "config.toml").write_text(
-            '[defaults]\norchestrator = "seat"\nworkers = ["acme-one", "acme-two"]\n'
+            '[defaults]\norchestrator = "seat"\nworkers = ["acme-two", "acme-one"]\n'
             '[models.seat]\nharness = "test"\nmodel = "seat"\neffort = "high"\n'
             'provider = "acme"\n[models.acme-one]\nharness = "test"\nmodel = "acme-one"\n'
             'effort = "high"\nprovider = "acme"\n[models.acme-two]\nharness = "test"\n'
@@ -369,7 +362,7 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
             allow_self=False, writers=["broken"]),
             ("mist", "nova"))
 
-    def test_a_recovery_pick_weighs_only_reviewers_independent_of_earlier_writers(self):
+    def test_a_recovery_pick_can_draw_an_earlier_writer_unless_refused_or_self_review_is_off(self):
         models = {
             "mist": {"harness": "claude", "model": "default", "effort": "high", "provider": "dune"},
             "nova": {"harness": "claude", "model": "gpt-nova-2", "effort": "high",
@@ -392,7 +385,7 @@ class SelfReviewLast(SelfReviewCases, Sandbox):
                  "reviewer": "nova", "workers": workers, "reviewers": reviewers}
         with patch.object(staffing, "collect_usage", return_value=providers):
             resume = {**state, "refusal_retry": {"model": "bolt", "at": time.time() + 900}}
-            self.assertEqual(staffing.resume_models(cfg, providers, resume), ("mist", "nova"))
+            self.assertEqual(staffing.resume_models(cfg, providers, resume), ("mist", "bolt"))
             staffing.handover_executor(state, cfg, "stalled")
             self.assertEqual((state["executor"], state["reviewer"]), ("mist", "nova"))
             self.assertEqual(staffing.next_executor(
