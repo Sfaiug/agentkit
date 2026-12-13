@@ -3967,14 +3967,37 @@ def your_runs_screen(cfg, session, selected, held):
     or use holds it, as the team now's rows are.  Nothing is written: Esc forgets the page's
     marks.  Enter, and a click off a row's mark, do nothing;
     Esc goes back.
+    The warm server's word (_HubWake) draws it again over config.toml and the seat's marks as they
+    then read, the marks pressed kept and the highlight on its model; a run moved, history written
+    or config.toml read again counts the history again off the drawing thread, drawn as it lands.
     Its config is held as `c` holds its own (holding), and what was held before is held again
     after."""
     global _held
     outer, _held = _held, (cfg, NOT_READ)
+    recount_r = recount_w = None
     try:
-        _your_runs(holding(cfg), session, selected, held)
+        try:    # the pipe a recount wakes the page by, selectable as _HubWake.connect makes its own
+            recount_r, recount_w = os.pipe()
+            os.set_blocking(recount_r, False)
+            os.set_blocking(recount_w, False)
+            select.select([recount_r], [], [], 0)
+        except (OSError, ValueError):     # none, or past FD_SETSIZE: no recount then
+            _closed(recount_r, recount_w)
+            recount_r = recount_w = None
+        with _HubWake() as hub:
+            _your_runs(holding(cfg), session, selected, held, hub, recount_r, recount_w)
     finally:
+        _closed(recount_r, recount_w)
         _held = outer
+
+
+def _closed(*ends):
+    """Each descriptor of `ends` but None given back, one that fails to close keeping no other
+    open."""
+    for end in ends:
+        if end is not None:
+            with suppress(OSError):
+                os.close(end)
 
 
 def runs_team(cfg, session=None, selected=None, held=None):
@@ -3995,16 +4018,39 @@ def runs_team(cfg, session=None, selected=None, held=None):
                  for role, team in now.items()}
 
 
-def _your_runs(cfg, session, selected, held):
-    """your_runs_screen's page over `cfg`, read until Esc."""
+def runs_mark():
+    """What says the history `your runs` counts changed: the stats of a run moving
+    (config.runs_moved_path), of history.db and of its write-ahead log, which takes a finished
+    run (history.finish_run) before a checkpoint brings it into history.db."""
+    def mark(path):
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        return info.st_ino, info.st_mtime_ns, info.st_size
+    return tuple(map(mark, (config.runs_moved_path(), history.path(),
+                            Path(f"{history.path()}-wal"))))
+
+
+def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
+    """your_runs_screen's page over `cfg`, read until Esc, woken by `hub` and by a recount
+    writing to `recount_w` what `recount_r` reads (None: no recount)."""
     from . import own     # here, not at the top: own imports menu
     title, clock = f"config · your runs · {session or NEW_SEATS}", motion.Clock(page=True)
+    # The seat's marks as last read: one that will not read again keeps them (seat_read), and
+    # `selected`, c's own, stays as c holds it.
+    local = dict(selected or {})
     # The page's own marks, never written, so a look at how another model did changes no run.
     # The owner, 8 Dec 2026: "I notice right now when I select models in the "your runs" page
     # then the models in the config page change as well [...] dont let this be the case. The two
     # should not be linked."
-    now, opened = runs_team(cfg, session, selected, held)
+    now, opened = runs_team(cfg, session, local, held)
     marked = opened
+    # What a recount's thread hands the page, and the files and config the last count began on:
+    # a config is told by identity, as two reads can be equal and price apart (ExactFloat).
+    lock, recount = threading.Lock(), {"running": False, "pending_rescan": False,
+                                       "result": None, "started_stamp": runs_mark(),
+                                       "started_cfg": cfg}
     # back=False: a read left running would go on reading cfg while c changes it
     _, _, paid, own_teams, worked = waited(lambda: matrix.counted(cfg, with_own=True), title,
                                            doing=RUNS_DID, back=False)
@@ -4015,13 +4061,61 @@ def _your_runs(cfg, session, selected, held):
                          marked=not all(marked.values()))
 
     def team():
-        """The tables of the page's visible marks, the page's opening rows and order kept."""
+        """The tables of the page's visible marks, the team now's rows first in its order."""
         return own.by_role(own_teams, marked, worked, cfg, now)
 
-    mine = team()
-    # none where every model is held at no effort and none did enough tasks (own.by_role): the
-    # highlight then on no row, which Space and the arrows leave there
-    rows = list(dict.fromkeys(row for row, _ in page(mine, None)[1].values())) or [None]
+    def model(tables, at):
+        """Row `at`'s role and model at its effort in `tables`, by which the highlight finds
+        it again."""
+        return at[0], *(tables[at[0]][at[1]][part] for part in ("harness", "model", "name",
+                                                                 "effort"))
+
+    def laid(at):
+        """The tables, their rows and the row of `at`'s model on the page drawn, else the first:
+        none where every model is held at no effort and none did enough tasks (own.by_role), the
+        highlight then on no row, which Space and the arrows leave there."""
+        tables, focused = team(), at and model(mine, at)
+        rows = list(dict.fromkeys(row for row, _ in page(tables, None)[1].values())) or [None]
+        return tables, rows, next((row for row in rows
+                                   if row and model(tables, row) == focused), rows[0])
+
+    def count(counting, end):
+        """The history counted over a copy of `counting`, which c may change once Esc leaves,
+        handed to the page before `end` wakes it."""
+        got = None
+        try:
+            got = matrix.counted(copy.deepcopy(counting), with_own=True)[2:]
+        except Exception:     # one that breaks leaves the last count drawn until a change
+            pass
+        finally:
+            with lock:
+                recount["running"] = False
+                if got is not None:
+                    recount["result"] = got
+            with suppress(OSError):
+                os.write(end, b".")
+            _closed(end)
+
+    def recount_due():
+        """The history counted again over `cfg` off the drawing thread, or once more after the
+        count going lands, so no change made meanwhile is missed."""
+        if recount_w is None:
+            return
+        with lock:
+            if recount["running"]:
+                recount["pending_rescan"] = True
+                return
+            recount.update(running=True, started_stamp=runs_mark(), started_cfg=cfg)
+        end = None
+        try:
+            end = os.dup(recount_w)
+            threading.Thread(target=count, args=(cfg, end), daemon=True).start()
+        except (OSError, RuntimeError):     # begun again at the next wake
+            _closed(end)
+            with lock:
+                recount.update(running=False, started_stamp=None)
+
+    mine, rows, here = laid(None)
     # One page: no row opens a page of its own, as marking a model in another role shows every
     # row under it.  The owner, 8 Dec 2026: "not a big fan of this view I have to say. and I also
     # dont really like that the page is able to go multiple layers deep."
@@ -4045,7 +4139,7 @@ def _your_runs(cfg, session, selected, held):
         return terminal.keys("esc back", space="mark" if mark else None, enter=None,
                              move=("move",))
 
-    here, top, past = rows[0], 0, 0
+    top, past = 0, 0
     while True:
         was = bool(past)
         # laid out with `␣ mark`'s room on a row offered it, named or not: laid out without it,
@@ -4066,8 +4160,31 @@ def _your_runs(cfg, session, selected, held):
         placed = page_places(places, top, fits)
         spots = terminal.frame(title, lines[top:top + fits], keys(marks(here, past, placed)),
                                places=placed, drawn=lambda: clock.drawn((), None))
-        key = terminal.read_key() if clock.wait() is None else moving(clock, timeout=TICK)
+        wake = (hub.fd, recount_r)
+        key = (terminal.read_key(None, wake) if clock.wait() is None
+               else moving(clock, wake, timeout=TICK))
         if key is None:
+            fresh = hub.drain()
+            if fresh:     # config.toml and the seat's marks as they now read, pressed marks kept
+                cfg = _reread(cfg)
+                marks_read(cfg, session, local)
+                untouched = marked == opened
+                now, opened = runs_team(cfg, session, local, held)
+                marked = opened if untouched else marked
+            if recount_r is not None:
+                with suppress(OSError):
+                    os.read(recount_r, 4096)
+            with lock:
+                got, again = recount["result"], recount["pending_rescan"]
+                recount.update(result=None, pending_rescan=False)
+                due = again or runs_mark() != recount["started_stamp"] or (
+                    cfg is not recount["started_cfg"])
+            if due:
+                recount_due()
+            if got is not None:
+                paid, own_teams, worked = got
+            if fresh or got is not None:
+                mine, rows, here = laid(here)
             continue
         act, step = key.char if key.name == "char" else key.name, 0
         if act in ("click", "point") and (spot := terminal.under(key, spots)).what is not None:
@@ -4099,7 +4216,7 @@ def _your_runs(cfg, session, selected, held):
                    if what == here and at <= min(terminal.height(), len(screen))
                    and terminal.cells(screen[at - 1]) <= width])
             marked = after
-            mine = team()
+            mine, rows, here = laid(here)
 
 
 def _review_barred(cfg, name):
