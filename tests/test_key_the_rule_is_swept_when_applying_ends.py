@@ -4,8 +4,7 @@ The owner (24 Nov 2026): "A job ak can count fills the rule step by step and say
 the page name, as an update does; when it ends a light passes once."  Once the count has run
 through every ticked session and `c` is drawn again, a light crosses row 2 left to right
 in 0.45 s (`motion.SWEEP`), played by the page's own clock: a pointer move does not end it, past
-0.45 s every cell is the border's colour again, and applying again over a seat already holding
-the defaults passes the same light.  Esc, and motion off (`motion.movable`), light no cell.
+0.45 s every cell is the border's colour again.  Applying again passes the same light.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) in true
 colour at 100 columns over one seat as ak leaves it (tests/fixtures/akseat.py), its clock held
@@ -179,24 +178,17 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         self.wait_rule(term, lambda r: not lit_cells(r, border),
                        "rule stayed lit past SWEEP on second Apply")
 
-        # Reopening the page mid-sweep clears the light, even after Esc.
-        self.apply_on(term)
-        self.at(self.now + SWEEP / 2)
-        self.wait_rule(term, lambda r: lit_cells(r, border), "no light before reopening the page")
-        term.keys("a")
-        term.wait("⏎ apply to 1")
-        self.assertEqual(lit_cells(self.rule(term), border), {})
-        term.keys("Escape")
-        term.wait("a apply to all sessions")
-        self.assertEqual(lit_cells(self.rule(term), border), {})
-
     def test_esc_and_motion_off_light_no_cell_of_the_rule(self):
         term = self.open_c()
         border = rule_colours(self.rule(term))[0]
         self.assertTrue(border)
+        self.apply_on(term)
+        self.at(self.now + SWEEP / 2)
+        self.wait_rule(term, lambda r: lit_cells(r, border), "no light before reopening the page")
         began = self.now
         term.keys("a")
         term.wait("⏎ apply to 1")
+        self.assertEqual(lit_cells(self.rule(term), border), {})
         term.keys("Escape")
         term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertEqual(lit_cells(self.rule(term), border), {})

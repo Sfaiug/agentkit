@@ -4,8 +4,6 @@ new seats' models and efforts to the ticked alone.
 The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions except
 certain ones", for when "I have no usage remaining for one provider, but other providers are
 still running with usage in sessions, I want to keep them the same, but change the others."
-Space on a model's line unticks its every seat where all are ticked, else ticks them all,
-the line `■` only while every seat under it is.  Enter checks which of the ticked seats restart.
 Black-box: the program `AK_BIN` names, in a person's terminal over seats as ak leaves them, as
 tests/test_key_apply_to_all_lists_its_sessions.py drives the page; this test fails against
 `/bin/false`.

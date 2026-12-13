@@ -2,9 +2,6 @@
 (`menu._HubWake`): the highlight keeps its row, a seat unticked stays so under a new name and one
 made since under its old name comes ticked, and Enter changes only the seats ticked,
 by the names they go by then.
-
-Offline: a throwaway HOME, every key read (`menu.matrix_key`) scripted to first do what
-another process does meanwhile.
 """
 
 from contextlib import redirect_stdout

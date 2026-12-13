@@ -6203,10 +6203,9 @@ def config_page(name, page, move=True, ask=None):
     whose `page()` read config.toml again (_reread).  What a call
     returns is said under the rows, over the note, until the next key.  A row with no label is
     drawn indented under the one above (page_body).
-    `ask(False)` after `page()` gives (Enter's word, question, meaning), the last two drawn
-    above the rows, or None for no question.  Enter on a row with no Enter of its own reads
-    the question anew (`ask(True)`), closing the page and returning True only if it still
-    reads as drawn and fit in full.  Otherwise the page draws again."""
+    `ask(False)` gives (Enter's word, question, meaning) or None.  Enter on a row with no
+    Enter of its own returns True only if `ask(True)` matches the question and meaning
+    shown in full above the rows.  Otherwise the page draws again."""
     with _HubWake() as hub:
         return _config_page(name, page, move, ask, hub)
 
@@ -6337,9 +6336,9 @@ def _config_page(name, page, move, ask, hub):
         if opened:                    # a list is over the page: never fade rows under it
             placed.clear()
         act, moved, _, top = matrix_key(title, body, places, ids, here, top, "", keys, marks=1,
-                                        clock=clock, moves=moves, under=below, over=over,
-                                        room_keys=sized, flash=flashing,
-                                        placed=None if opened else placed, wake=hub.fd)
+                                        clock=clock, moves=moves, under=below, room_keys=sized,
+                                        flash=flashing, placed=None if opened else placed,
+                                        over=over, wake=hub.fd)
         # a row arriving off the page is not kept to come up late on a later draw (a resize)
         if clock.up is not None:
             clock.touched = {key: since for key, since in clock.touched.items()
@@ -7576,12 +7575,22 @@ def apply_defaults(cfg, back, clock=None):
         nonlocal cfg, listed, closed
         cfg = _reread(cfg)
         records = config.session_records()
-        # listing itself reads pane status.  A stop changes a seat's state, not its record.
+        # A seat can lose its row without a record change.  Check session names only for
+        # seats that need tmux to keep their row, since listing itself reads pane status.
         stopped = {name for name in records if watch.seat_stopped_at(name)}
-        if enter or listed != (cfg, records, stopped):
+        missing = {name for name, record in records.items()
+                   if name in stopped or not (orch.seat_plugin(record, cfg).always_offered
+                       or orch.resumable(record, cfg) or orch.unread_question(name))}
+        if missing:
+            missing -= orch.held_names()
+        if missing:     # a legacy seat is marked on the user's own server
+            mark = f"#{{{orch.MARK}}} #{{session_name}}"
+            legacy = orch.tmux_out("list-sessions", "-F", mark, socket="")[1].splitlines()
+            missing = {name for name in missing if f"1 {name}" not in legacy}
+        if enter or listed != (cfg, records, stopped, missing):
             closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
             before, records = records, config.session_records()
-            listed = (cfg, records, stopped) if before.keys() == records.keys() else None
+            listed = (cfg, records, stopped, missing) if before.keys() == records.keys() else None
         names = dict.fromkeys(named(name, records) for name in closed if not closed[name])
         names.pop(named(audit.NAME, records), None)
         live = {name: records[name] for name in names if name in records and not closed.get(name)}
@@ -7637,8 +7646,7 @@ def apply_defaults(cfg, back, clock=None):
         if enter:
             live, _ = read_live(enter=True)
             ticked = same(ticked, live)
-        # switch_lines asks tmux about every moving seat.  Only Enter needs to check the
-        # panes again when the same seats are ticked with the same records and config.
+        # switch_lines asks tmux about every moving seat.  Enter always checks again.
         if not enter and previous == (cfg, ticked):
             return question
         previous = cfg, ticked

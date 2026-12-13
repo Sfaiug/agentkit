@@ -1,6 +1,5 @@
 """`a apply to all sessions` on new seats' `c` opens on a page of the sessions it changes, under
-the model each runs now.  Enter gives the ticked seats new seats' models and efforts.
-A seat's name too wide for its line wraps within it beside its mark.
+the model each runs now.
 Two entries reading alike are two models, and `-` stands only for a record naming none.
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
 seats as ak leaves them (tests/fixtures/akseat.py), their harnesses the fakes of
@@ -111,6 +110,15 @@ class ApplyToAllListsItsSessions(Sessions):
         shown = self.asked()
         at = shown.index("› Fable 5.1  ■ 1 session")
         self.assertEqual(shown[at + 1:at + 4], [f"    ■ {WIDE[:34]}", f"      {WIDE[34:]}", ""])
+
+    def test_of_two_sessions_tmux_loses_only_the_resumable_one_stays(self):
+        self.up({"acme-api": SEATS["acme-api"], "acme-web": {"model": "fable", "record": {
+            **CALM, "conversation": None, "id_source": None, "resumable": False}}})
+        self.assertIn("› Fable 5.1  ■ 2 sessions", self.asked())
+        for name in self.seats:
+            self.assertEqual(self.home.tmux("kill-session", "-t", f"={name}").code, 0)
+        self.term.keys("Down")
+        self.assertEqual(lines(self.term.wait("›   ■ acme-api"))[6:8], ["", PAGE_KEYS.replace("3", "1")])
 
     def test_enter_waits_for_the_whole_question_to_fit(self):
         self.up({f"acme-component-{n}-deployment-tools": SEATS["acme-docs"] for n in range(7)},
