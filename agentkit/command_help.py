@@ -341,31 +341,32 @@ def render(command):
     return body + f"\n\nExample: {example}\n"
 
 
-def asked(argv, valued=()):
-    """Whether `argv` asks for help: -h or --help anywhere before --, but as the value of a
-    flag in `valued`."""
+def asked(argv, passages=()):
+    """Whether `argv` asks for help: -h or --help anywhere before --, but as the text a flag in
+    `passages` takes."""
     args = argv[:argv.index("--")] if "--" in argv else argv
-    value = False
+    passage = False
     for arg in args:
-        if not value and arg in ("-h", "--help"):
+        if not passage and arg in ("-h", "--help"):
             return True
-        value = not value and arg in valued
+        passage = not passage and arg in passages
     return False
 
 
 # Each command's flags whose exit and lines are their whole answer: each takes no word, help
 # included, as help's 0 and lines after one would read as that answer.
 ANSWERS = {"standby": ("--home", "--takers", "--steady")}
-# Each command's flags that take the next word whatever it spells: a task line `--help` cited
-# with `--requirement` is that passage, and help printed for it would drop its finding.
-VALUED = {"hand-in": ("--run", "--quote", "--before", "--requirement")}
+# Each command's flags whose next word is text it quotes, whatever it spells: a task line
+# `--help` cited with `--requirement` is that passage, and help printed for it would drop its
+# finding.  The older evidence flags still ask for help with it, as they always have.
+PASSAGES = {"hand-in": ("--requirement",)}
 
 
 def show(command, argv):
     """Handle help anywhere before --, choosing a recognized leading nested verb; none after a
-    leading `ANSWERS` flag, which the command refuses as any word, nor as a `VALUED` flag's
-    value."""
-    if not asked(argv, VALUED.get(command, ())) or argv[0] in ANSWERS.get(command, ()):
+    leading `ANSWERS` flag, which the command refuses as any word, nor as a `PASSAGES` flag's
+    text."""
+    if not asked(argv, PASSAGES.get(command, ())) or argv[0] in ANSWERS.get(command, ()):
         return False
     args = argv[:argv.index("--")] if "--" in argv else argv
     nested = f"{command} {args[0]}" if args else command

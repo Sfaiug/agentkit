@@ -370,7 +370,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     flags = {}
     for i in range(0, len(args), 2):
         flag = args[i]
-        if flag not in command_help.VALUED["hand-in"] or flag in flags or i + 1 == len(args):
+        if flag not in ("--run", "--quote", "--before", "--requirement") or flag in flags or i + 1 == len(args):
             raise config.Error("use one evidence flag, --run COMMAND or --quote LINES, and --before PROOF for a follow-up that predates the task")
         flags[flag] = args[i + 1]
     if ("--run" in flags) == ("--quote" in flags) or not (flags.get("--run") or flags.get("--quote") or "").strip():

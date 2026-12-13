@@ -169,6 +169,12 @@ class Cited(unittest.TestCase):
                                                     "PYTHONUTF8": "1"},
                                   capture_output=True, timeout=60)
 
+        # help asked after an evidence flag is help, as it always was, and records nothing
+        for flag, word in (("--run", "--help"), ("--quote", "-h")):
+            done = ak("finding", "api.py:1", "mode is wrong", "breaks callers", flag, word)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(b"usage: ak hand-in finding", done.stdout)
+            self.assertEqual(hand_in.read(channel).records, [])
         for passage in ("--help", "-h"):
             done = ak(*finding("--requirement", passage, proof=f"{PROOF} # {passage}"))
             self.assertEqual(done.returncode, 0, done.stderr)
