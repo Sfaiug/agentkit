@@ -1,8 +1,9 @@
 """A whole number in a model's entry longer than Python writes in decimal
-(sys.get_int_max_str_digits) is kept in hex in what a run's receipt records (config.run_marks),
-so every reader of it reads on: a seat's opus turn is collected at its low effort under the
-harness and model id opus names, whether the number is in another entry or opus's own, and c
-shows the seat's team (matrix.team_now).
+(sys.get_int_max_str_digits), which a run's receipt cannot hold (config.run_marks), leaves a
+seat's turn collected at its orchestrator's effort (config.run_efforts), and c showing the seat's
+team (matrix.team_now): under the harness and model id opus names where the number is in
+another entry or another key of opus's own (config.current_model), under none where it is
+opus's model id, which names no model.
 
 The child holds Python's default limit, as ak does, in a throwaway Home.
 """
@@ -31,29 +32,27 @@ log.write_text(json.dumps({"type": "system", "subtype": "turn_duration", "uuid":
 cfg = config.load()
 print(json.dumps({"missing": seat_tokens.read(0, 2_000_000_000)[1],
                   "turns": week_meters.seat_usage(cfg, 0, 2_000_000_000, {})[1],
-                  "team": [list(team) for team in matrix.team_now(
-                      cfg, {**seat, "workers": ["opus"]})["orchestrator"]],
-                  "receipt": config.run_marks(cfg, seat)["models"]}))
+                  "effort": [team[-1] for team in matrix.team_now(
+                      cfg, {**seat, "workers": ["opus"]})["orchestrator"]]}))
 """
+LONG = 10 ** 5000
 
 
 class SeatTurnsPastALongNumber(unittest.TestCase):
-    def test_a_long_number_in_any_entry_leaves_a_seat_s_turn_whole(self):
-        for holder in ("astra", "opus"):
-            with self.subTest(holder=holder):
+    def test_a_long_number_in_an_entry_leaves_a_seat_s_turn_collected(self):
+        for opus, astra, release in (
+                ({}, {"extra": LONG}, ["claude", "acme-lead-1"]),
+                ({"extra": LONG}, {}, ["claude", "acme-lead-1"]),
+                ({"model": LONG}, {}, [None, None])):
+            with self.subTest(opus=list(opus), astra=list(astra)):
                 home = Home()
                 self.addCleanup(home.close)
-                entries = {"opus": {"model": "acme-lead-1"}, "astra": {}}
-                entries[holder]["extra"] = 10 ** 5000
-                akconfig.write(home, entries)
+                akconfig.write(home, {"opus": {"model": "acme-lead-1", **opus}, "astra": astra})
                 read = home.run(sys.executable, "-X", "int_max_str_digits=4300", "-c", CHILD,
                                 cwd=REPO)
                 self.assertEqual(read.code, 0, read.err)
-                done = json.loads(read.out)
-                self.assertEqual(done.pop("receipt")[holder]["extra"], hex(10 ** 5000))
-                self.assertEqual(done, {
-                    "missing": [], "turns": [["opus", "low", "claude", "acme-lead-1", 1.0]],
-                    "team": [["claude", "acme-lead-1", None, "low"]]})
+                self.assertEqual(json.loads(read.out), {
+                    "missing": [], "turns": [["opus", "low", *release, 1.0]], "effort": ["low"]})
 
 
 if __name__ == "__main__":

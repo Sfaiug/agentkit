@@ -50,14 +50,25 @@ def branch_gone(state):
                 or state.get("merged") or state.get("branch_removed"))
 
 
+def _writable(value):
+    try:
+        str(value)
+    except ValueError:
+        return hex(value)
+    return value
+
+
 def record_limits(state):
     """Migrate old receipts without reviving task-specific time budgets."""
     for key in ("done_when_minutes", "turn_hours", "stall_minutes"):
         state.pop(key, None)
     if state.get("policy"):
-        # A host's POLICY numbers have no top: one too long for json is kept in hex
-        # (config.writable), a string every reader of run.json parses; `kept_policy` reads it back.
-        state["policy"] = config.writable(config.rename_policy(state["policy"]))
+        # json writes a number in decimal, which Python refuses past sys.get_int_max_str_digits,
+        # and a host's POLICY numbers have no top: one that long is kept in hex, as config.toml
+        # keeps it (config.whole), a string every reader of run.json parses; `kept_policy`
+        # reads it back.
+        state["policy"] = {key: _writable(value)
+                           for key, value in config.rename_policy(state["policy"]).items()}
     state.setdefault("silence_minutes", SILENCE_MINUTES)
     state.setdefault("ceiling_hours", CEILING_HOURS)
 
