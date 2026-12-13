@@ -76,7 +76,7 @@ COSTS = ["work: building and reviewing, wait: the task's own checks and waiting"
          "divided by merged tasks",
          "usage: cost when priced and share of one login's week on its plan"]
 TAKEN_BACK = "taken back: conceded or dropped, out of all decided disputes"
-BROKE_LATER = "broke later: passed review, then failed the full test run before going live, of tasks live"
+BROKE_LATER = "broke later: passed review, then failed the full test run before merging, of merged tasks"
 NOTE = [TASKS, f"{MERGED} · {PLAN_LINES}", "answers in: half its turns take no longer · "
         "missed asks: what you asked for that a finished job lacked, per check",
         f"reviews and issues: per task · {TAKEN_BACK}", BROKE_LATER, *COSTS]
@@ -96,7 +96,7 @@ NOTE_FOLDED = ["tasks: builders with the reviewers you",
                "reviews and issues: per task",
                "taken back: conceded or dropped, out of", "all decided disputes",
                "broke later: passed review, then failed",
-               "the full test run before going live, of", "tasks live",
+               "the full test run before merging, of", "merged tasks",
                "work: building and reviewing, wait: the",
                "task's own checks and waiting",
                "work, wait and usage: all rounds and",
