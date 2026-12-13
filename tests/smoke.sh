@@ -1607,6 +1607,17 @@ skip_spent() {   # skip_spent <check labels> <required models...>
     spent=$(spent_until "$model")
     if [ -n "$spent" ]; then
       skip_spent_checks "$checks" "required model $model has a spent ${spent%% *} window until ${spent#* }"
+      # each check's return as an epoch, `<label>\t<epoch>` a line, for a reader that will not
+      # parse the line above: a model name can hold any text, and a zone name repeats in autumn
+      [ -z "${AK_LIVE_FAILED:-}" ] || PYTHONPATH="$REPO" python3 - "$model" "$WORK/usage-real.json" \
+        "$SMOKE_CALLER_HOME" "$checks" "$AK_LIVE_FAILED.spent-until" <<'PYTHON'
+import sys
+from agentkit import config, contract
+model, snapshot, home, checks, path = sys.argv[1:]
+if (spent := contract.spent_reset(config.load(), model, snapshot, home)) and spent[1] is not None:
+    with open(path, "a") as out:
+        out.writelines(f"{label}\t{spent[1]}\n" for label in checks.split("/"))
+PYTHON
       return 0
     fi
     skip_unavailable "$checks" "$model" && return 0
