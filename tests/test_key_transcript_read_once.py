@@ -8,7 +8,8 @@ A Claude seat's plan lines are all done, its owner asked for what the plan holds
 check that found no gap read it: `ak orch why` reads the seat done.  With its transcript made
 unreadable, its modification time put back, it still reads done, since nothing was read.
 A new message leaves it done. Changing or losing the checked message or dating the check
-before the seat was created makes it owe a check again.
+before the seat was created makes it owe a check again. Listing the plan while the message
+is missing preserves the check for when it returns.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a
 Claude seat of tests/fixtures/akseat.py whose transcript the test writes, with a fake harness of
 fakeadapter.py making the check.
@@ -81,8 +82,18 @@ class TranscriptReadOnce(unittest.TestCase):
 
             transcript.write_text("")
             self.assertNotEqual(word(), "done")
+            digest = receipt.read_bytes()
+            listed = home.ak("plan", env={"AGENTKIT_SESSION": "acme"})
+            self.assertEqual(listed.code, 0, listed.out + listed.err)
+            self.assertEqual(fake.n, 1)
+            self.assertEqual(receipt.read_bytes(), digest)
+            self.assertNotEqual(word(), "done")
+            original = plan.read_text()
             plan.write_text("- [x] The upload page has a cancel button\n")
             self.assertNotEqual(word(), "done")
+            plan.write_text(original)
+            transcript.write_text(said(ASKED, 0))
+            self.assertEqual(word(), "done")
 
 
 if __name__ == "__main__":

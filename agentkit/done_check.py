@@ -96,7 +96,7 @@ def setting(cfg):
     return {"on": on(cfg), "model": named}
 
 
-def owed(name, text):
+def owed(name, text, *, automatic=False):
     """Whether the seat, its plan `text` holding lines and every one done, owes a done check:
     one is on, the owner wrote a message or answered a question card in one of its
     conversations, and no check that found no gap covers this plan and the start of their
@@ -128,8 +128,11 @@ def owed(name, text):
             owner = owner_words(name, seats)
     except (OSError, ValueError, config.Error):
         return True
-    # A kept check proves there were owner words, even if none can be found now.
-    answer = not covers(kept, owner, text) if kept else bool(owner)
+    if kept and not owner:
+        # A check read words here before. Hold the seat, but an automatic check of
+        # nothing would erase the receipt needed when those words return.
+        return not automatic
+    answer = bool(owner) and (not kept or not covers(kept, owner, text))
     # kept only for the seats `read` claimed: a record, or a conversation not proven its, that
     # differs from those read now is no input the key holds, and its answer no kept one
     if read and seats == claimed:
