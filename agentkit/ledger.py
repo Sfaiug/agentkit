@@ -295,8 +295,10 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                         "model": first.get(f"{role}_model")} for role, did in named.items()}
         # a task whose first run never reached a review has no reviewer effort in `own`, even
         # where runs.reviewer_effort kept the assigned one, so it stays in its builder's row under
-        # the reviewer it was assigned without counting as a review at an effort never run
-        own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": reviewed_effort}}
+        # the reviewer it was assigned without counting as a review at an effort never run; one
+        # reviewed at no recorded effort is `reviewed`, so it counts under no marked effort
+        own_roles = {**roles, "reviewer": {**roles["reviewer"], "effort": reviewed_effort,
+                                           "reviewed": task[0]["run_id"] in first_efforts}}
         # A name alone cannot identify yesterday's worker model. Keep it distinct from a role
         # nobody was assigned, which can match a team configured without that role.
         for role in USAGE_ROLES:
