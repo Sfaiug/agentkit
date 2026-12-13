@@ -69,7 +69,9 @@ class SpentUntilSidecar(unittest.TestCase):
     def skip(self, resets_at, when):
         self.spent(resets_at)
         # the reading gone once the skip is recorded: the epoch is the skip's own, never a later read's
-        script = ("set -uo pipefail\n. \"$REPO/tests/acceptance.sh\"\n" + START + HELPERS
+        # AK_LIVE_FAILED counts in the shell, exported or not, as acceptance.sh's own labels do
+        script = ("set -uo pipefail\n. \"$REPO/tests/acceptance.sh\"\n" + START
+                  + "export -n AK_LIVE_FAILED\n" + HELPERS
                   + 'eval "recorded_$(declare -f skip_spent_checks)"\n'
                   'skip_spent_checks() { recorded_skip_spent_checks "$@"; rm -- "$WORK/usage-real.json"; }\n'
                   'skip_unavailable() { return 1; }\nskip_spent "6h acme" "$1"\nfinish\n')

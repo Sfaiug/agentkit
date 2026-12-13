@@ -1593,17 +1593,18 @@ spent_until() {   # spent_until <model> [check labels]: "<provider> <when it com
   # With labels, each one's `<label>\t<epoch>` from the same reading joins AK_LIVE_FAILED's
   # `.spent-until`, for a reader that will not parse the line: a model name can hold any text,
   # and a zone name repeats in autumn.
-  PYTHONPATH="$REPO" SMOKE_CALLER_HOME="$SMOKE_CALLER_HOME" python3 - "$1" "$WORK/usage-real.json" "${2:-}" <<'PYTHON'
+  PYTHONPATH="$REPO" SMOKE_CALLER_HOME="$SMOKE_CALLER_HOME" python3 - "$1" "$WORK/usage-real.json" \
+    "${2:-}" "${AK_LIVE_FAILED:-}" <<'PYTHON'
 import os, sys
 from agentkit import config
 sys.path.insert(0, str(config.REPO / "tests"))
 from check_harness_contract import spent_reset, told
-model, snapshot, checks = sys.argv[1:]
+model, snapshot, checks, failed = sys.argv[1:]
 spent = spent_reset(config.load(), model, snapshot, os.environ["SMOKE_CALLER_HOME"])
 if spent:
     print(told(spent))
-    if checks and spent[1] is not None and os.environ.get("AK_LIVE_FAILED"):
-        with open(os.environ["AK_LIVE_FAILED"] + ".spent-until", "a") as out:
+    if checks and spent[1] is not None and failed:
+        with open(failed + ".spent-until", "a") as out:
             out.writelines(f"{label}\t{spent[1]}\n" for label in checks.split("/"))
 PYTHON
 }
