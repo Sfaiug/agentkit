@@ -440,10 +440,11 @@ def kc_exec_locked(prefix, target_svc, cmd):
     try:
         for s in handlers: signal.signal(s, handle)
         for _ in range(16):
-            stage_dir, fd = tempfile.mkdtemp(prefix="stage-login."), None
+            stage_dir, fd, held = tempfile.mkdtemp(prefix="stage-login."), None, None
             stage_id = file_ids([stage_dir], os.lstat)
             try:
                 os.chmod(stage_dir, 0o700)
+                held = os.open(stage_dir, os.O_RDONLY | os.O_DIRECTORY)   # while open, no new dir can reuse its inode
                 # resolved once chmod has reached it, and hashed as NFC, so every spelling of one dir is one service
                 real_dir = os.path.realpath(stage_dir)
                 svc = prefix + hashlib.sha256(unicodedata.normalize("NFC", os.fsencode(real_dir).decode("utf-8")).encode()).hexdigest()[:8]
@@ -471,6 +472,7 @@ def kc_exec_locked(prefix, target_svc, cmd):
                 try:   # only the empty dir made here: rmdir needs no read of its parent, and a dir put in its place stays
                     if file_ids([stage_dir], os.lstat) == stage_id: os.rmdir(stage_dir)
                 except OSError: pass
+                if held is not None: os.close(held)
                 if fd is not None: os.close(fd)
     except _Signalled as exc: return 128 + exc.args[0]
     except (OSError, ValueError): return 1
