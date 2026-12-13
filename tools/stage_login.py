@@ -279,10 +279,10 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
             # a lock linked to a destination since the check would hand it the lock's mode
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or (st.st_dev, st.st_ino) in file_ids(targets):
                 raise OSError(f"not a lock of its own: {lock_path}")
+            os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             for svc in sorted(set(kc_services)): locks.enter_context(_kc_lock(svc))
             check_locks(file_ids(targets) + file_ids([lock_fd], os.fstat))
-            os.fchmod(lock_fd, 0o600)
             raw_b, mode_b = read_reg_mode(target_b, False, True)
             existing_b = {} if raw_b is None else load_json(raw_b)
             if not isinstance(existing_b, dict): raise ValueError(f"{dst_b} is not a JSON object")
@@ -453,8 +453,8 @@ def kc_exec_locked(prefix, target_svc, cmd):
                 os.execvp(cmd[0], cmd)
                 return 1
             finally:
+                armed = False   # a signal during SIG_BLOCK must not interrupt cleanup
                 signal.pthread_sigmask(signal.SIG_BLOCK, signals)
-                armed = False
                 shutil.rmtree(stage_dir, ignore_errors=True)
                 if fd is not None: os.close(fd)
     except _Signalled as exc: return 128 + exc.args[0]
