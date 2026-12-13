@@ -134,7 +134,8 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     and the usage a tick kept with it count together: `by_seat`, {(orchestrator, effort):
     rates.Usage} of the `seat_usage` rows, valued at `fitted`,
     `rates.fitted`'s exact rates; each `seat_turns` row's `(orchestrator, effort, seconds)` whose
-    seconds are a number; and each `done_checks` row's `(model, effort, gaps)`.
+    seconds are a number; and each `done_checks` row's `(model, effort, orchestrator_harness,
+    orchestrator_model, gaps)`.
 
     A usage row is chosen as `days` chooses one (`_seat`), and valued under its login's plan at
     its time (`_valued`), keyed by its `orchestrator` and `effort` (each text or None).  None of
@@ -146,17 +147,14 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
             db.execute("BEGIN")
             active = shared_weeks(cfg, since, until, db=db) if meters is None else meters
             logins = _readings(db, active, since, until)
-            # an older `seat_usage` without `orchestrator` or `effort` names neither
-            columns = {name for name, in db.execute(
-                "SELECT name FROM pragma_table_info('seat_usage')")}
-            orchestrator = "orchestrator" if "orchestrator" in columns else "NULL"
-            effort = "effort" if "effort" in columns else "NULL"
+            seat = _optional(db, "seat_usage", "orchestrator", "effort")
+            release = _optional(db, "done_checks", "orchestrator_harness", "orchestrator_model")
             seats, turns, checks = (_readable(db, query, since, until) for query in (
-                f"SELECT {orchestrator}, {effort}, account, event, model, at, tokens "
+                f"SELECT {seat}, account, event, model, at, tokens "
                 "FROM seat_usage WHERE at > ? AND at <= ?",
                 "SELECT orchestrator, effort, seconds FROM seat_turns "
                 "WHERE at > ? AND at <= ? AND typeof(seconds) IN ('integer', 'real')",
-                "SELECT model, effort, gaps FROM done_checks WHERE at > ? AND at <= ?"))
+                f"SELECT model, effort, {release}, gaps FROM done_checks WHERE at > ? AND at <= ?"))
     except (OSError, sqlite3.Error):
         return {}, [], []
     rows = []
@@ -166,6 +164,12 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
                           effort if isinstance(effort, str) else None),
                          found[0], account, model, at, found[1]))
     return _valued(logins, fitted, rows), turns, checks
+
+
+def _optional(db, table, *fields):
+    """Select NULL for each column an older read-only history lacks."""
+    columns = {name for name, in db.execute("SELECT name FROM pragma_table_info(?)", (table,))}
+    return ", ".join(field if field in columns else "NULL" for field in fields)
 
 
 def _readable(db, query, since, until):
@@ -275,9 +279,7 @@ def _harness(turn):
 def _readings(db, meters, since, until):
     """{(provider, account): [(at, used, plan)] in order} of each login's probe readings of its
     shared week in [since, until] (`meters`), a model's own cap none."""
-    # a history no write has added `scope` to yet names no model's own cap
-    scope = "scope" if db.execute("SELECT 1 FROM pragma_table_info('meter_readings') "
-                                  "WHERE name = 'scope'").fetchone() else "NULL"
+    scope = _optional(db, "meter_readings", "scope")
     rows = db.execute(
         "SELECT provider, account, meter, at, used, plan FROM meter_readings "
         f"WHERE source = 'probe' AND {scope} IS NULL AND typeof(used) IN "

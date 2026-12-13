@@ -1,6 +1,7 @@
 """Each completed `ak orch check` records its checker, elapsed seconds and input digest."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import date
 import io
 import sqlite3
 import unittest
@@ -88,6 +89,19 @@ class DoneCheckMeasurements(unittest.TestCase):
         saved = "\n".join(self.db.iterdump())
         self.assertNotIn(ASK, saved)
         self.assertNotIn(STEP, saved)
+
+    def test_only_the_orchestrators_entry_at_the_end_of_the_check_counts(self):
+        self.append(fixture.prompt(20, ASK))
+
+        def change():
+            # A launch receipt turns a TOML date into text. The other name fails validation.
+            self.cfg["models"]["opus"]["model"] = date(2026, 12, 10)
+            self.cfg["models"]["retry-widget"] = {}
+            self.setting.write_text(config.dump(self.cfg))
+
+        self.check(meanwhile=change)
+        row, = self.db.execute("SELECT orchestrator_harness, orchestrator_model FROM done_checks")
+        self.assertEqual(row, ("claude", "2026-12-10"))
 
     def test_a_missing_plan_has_no_fingerprint_but_an_empty_one_does(self):
         self.append(fixture.prompt(20, ASK))
