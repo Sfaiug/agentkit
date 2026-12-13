@@ -72,7 +72,8 @@ class YourRunsLiveSync(Sandbox):
         return step
 
     def landed(self):
-        """A step: the wait ended on the recount's word, once it is written."""
+        """A step: a count held let go, the wait ended on the recount's word once written."""
+        self.gate.set()
         self.assertTrue(select.select([self.wakes[-1][1]], [], [], 5)[0], "no recount landed")
 
     def table(self, frame, heading):
@@ -104,7 +105,6 @@ class YourRunsLiveSync(Sandbox):
     def test_a_count_never_holds_the_keys_and_a_change_during_it_is_counted_after(self):
         target = self.root / "elsewhere" / "history.db"   # history.db a link: SQLite logs beside
         target.parent.mkdir()                              # the file it leads to
-        history.path().parent.mkdir(parents=True, exist_ok=True)
         history.path().symlink_to(target)
         wal = Path(f"{target}-wal")
         self.gate.clear()
@@ -113,15 +113,17 @@ class YourRunsLiveSync(Sandbox):
             self.assertTrue(self.counting.wait(5), "no recount began")
             return DOWN
 
-        def released():
-            self.gate.set()
-            self.landed()
+        def saved():     # fable comes in over the builder highlighted
+            config.save(config.load(), defaults={"orchestrator": "opus",
+                                                 "workers": ["fable", "opus", "astra"]})
         self.opened(self.woken(lambda: wal.write_bytes(b"run")), held_down,
-                    self.woken(lambda: config.save(config.load())), released, self.landed,
-                    self.woken())
-        # opening, the log's, and the one owed by config.toml read again during it; none for
-        # the last word
-        self.assertEqual(len(self.counts), 3)
+                    self.woken(config.runs_moved_path().touch), self.landed, self.landed,
+                    self.woken(saved), self.landed, self.woken())
+        # opening, the log's, the one owed by the move during it and config.toml's; none for
+        # the last word, which draws config.toml's team as its own word and count did
+        self.assertEqual(len(self.counts), 4)
+        self.assertEqual([self.table(frame, "BUILDER") for frame in self.frames[-3:]],
+                         ["■ Fable 5.1 xhigh 0, > ■ Opus 5.5 xhigh 0, ■ 6 Astra xhigh 0"] * 3)
         self.assertIs(self.by_role.call_args.args[0], self.counts[-1])
         # the key read while the count was held moved the highlight onto the first builder
         self.assertEqual(self.table(self.frames[2], "BUILDER"),

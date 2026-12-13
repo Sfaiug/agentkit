@@ -3992,8 +3992,7 @@ def your_runs_screen(cfg, session, selected, held):
 
 
 def _closed(*ends):
-    """Each descriptor of `ends` but None given back, one that fails to close keeping no other
-    open."""
+    """Each descriptor of `ends` but None given back, one failing to close keeping none open."""
     for end in ends:
         if end is not None:
             with suppress(OSError):
@@ -4013,22 +4012,28 @@ def runs_team(cfg, session=None, selected=None, held=None):
         return None
     selected = dict(selected or {})       # `c`'s own left as it holds it
     marks_read(cfg, session, selected)
+    return team_over(cfg, selected, held)
+
+
+def team_over(cfg, selected, held=None):
+    """runs_team's team and opening marks over the marks `selected`, as already read."""
     now = matrix.team_now(cfg, held_over(cfg, selected, held or {}))
     return now, {role: {one: True for one, drawn in team.items() if drawn}
                  for role, team in now.items()}
 
 
 def runs_mark():
-    """What says the history `your runs` counts changed: the stats of a run moving
-    (config.runs_moved_path), of history.db and of its write-ahead log, which takes a finished
-    run (history.finish_run) before a checkpoint brings it into history.db."""
+    """The stats saying the history `your runs` counts changed: a run moving, history.db and its
+    write-ahead log, which takes a finished run (history.finish_run) before any checkpoint."""
     def mark(path):
         try:
             info = os.stat(path)
         except OSError:
             return None
         return info.st_ino, info.st_mtime_ns, info.st_size
-    db = os.path.realpath(history.path())    # SQLite keeps the log beside the file a link leads to
+    db = history.path()
+    with suppress(RuntimeError):      # a deep link cycle on 3.11 (history._connect): none to stat
+        db = os.path.realpath(db)     # SQLite keeps the log beside the file a link leads to
     return tuple(map(mark, (config.runs_moved_path(), db, f"{db}-wal")))
 
 
@@ -4037,27 +4042,17 @@ def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
     writing to `recount_w` what `recount_r` reads (None: no recount)."""
     from . import own     # here, not at the top: own imports menu
     title, clock = f"config · your runs · {session or NEW_SEATS}", motion.Clock(page=True)
-    # The seat's marks as last read: one that will not read again keeps them (seat_read), and
-    # `selected`, c's own, stays as c holds it.
+    # The seat's marks as last read, the one read the team is drawn of: one that will not read
+    # again keeps them (seat_read), and `selected`, c's own, stays as c holds it.
     local = dict(selected or {})
     marks_read(cfg, session, local)
     # The page's own marks, never written, so a look at how another model did changes no run.
     # The owner, 8 Dec 2026: "I notice right now when I select models in the "your runs" page
     # then the models in the config page change as well [...] dont let this be the case. The two
     # should not be linked."
-    now, opened = runs_team(cfg, session, local, held)
+    now, opened = team_over(cfg, local, held)
     marked = opened
     pressed = {}     # each mark pressed here, (role, model at its effort): whether it is on
-
-    def marks_now():
-        """The marks `opened` with each pressed here as last pressed, in the order pressed: a
-        mark read again from config.toml or the seat follows it, one pressed stays."""
-        marks = opened
-        for (role, *one), on in pressed.items():
-            if bool(marks[role].get(tuple(one))) != on:
-                marks = own.flip(marks, role, own.model_row(one))
-        return marks
-
     # What a recount's thread hands the page, and the files and config the last count began on:
     # a config is told by identity, as two reads can be equal and price apart (ExactFloat).
     lock, recount = threading.Lock(), {"running": False, "pending_rescan": False,
@@ -4077,7 +4072,7 @@ def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
         return own.by_role(own_teams, marked, worked, cfg, now)
 
     def model(tables, at):
-        """Row `at`'s role and model at its effort in `tables`, as a press and the highlight
+        """Row `at`'s role and model at its effort in `tables`, as presses and the highlight
         find it again."""
         return at[0], *(tables[at[0]][at[1]][part] for part in ("harness", "model", "name",
                                                                  "effort"))
@@ -4180,8 +4175,11 @@ def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
             if fresh:     # config.toml and the seat's marks as they now read
                 cfg = _reread(cfg)
                 marks_read(cfg, session, local)
-                now, opened = runs_team(cfg, session, local, held)
-                marked = marks_now()
+                now, opened = team_over(cfg, local, held)
+                marked = opened    # each mark pressed here put back as last pressed, in order
+                for (role, *one), on in pressed.items():
+                    if bool(marked[role].get(tuple(one))) != on:
+                        marked = own.flip(marked, role, own.model_row(one))
             if recount_r is not None:
                 with suppress(OSError):
                     os.read(recount_r, 4096)
