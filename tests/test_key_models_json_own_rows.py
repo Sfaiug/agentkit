@@ -3,12 +3,12 @@ reviewers now (`own`).
 The team now: each role's models [defaults] holds, in the order held, each at the effort a run
 launched now records.  A team of the last 30 days (`runs`, tests/
 test_key_models_json_counts_tasks_by_team.py) matches the builder or reviewer by model and
-effort.  Only a reviewer's unrecorded effort (including a blank) matches any effort.  A role's
-rows: every model held (at its effort now, in use) and every model at an effort that did that
-role in the last 30 days, each carrying its `harness`, `model` and `name` (the name standing in
-for a model, none for a model's id) and summing the teams it did that role in whose builder and
-reviewer,
-other than its own role, are the team now's — whoever orchestrated for builders and reviewers
+effort.  Only a reviewer's unrecorded effort on a task whose first run never reached a review
+matches any effort; one reviewed at an unrecorded effort (including a blank) matches only none.
+A role's rows: every model held (at its effort now, in use) and every model at an effort that
+did that role in the last 30 days, each carrying its `harness`, `model` and `name` (the name
+standing in for a model, none for a model's id) and summing the teams it did that role in whose
+builder and reviewer, other than its own role, are the team now's — whoever orchestrated for builders and reviewers
 (zeros and empty usage where none do, their `usage` role by role and plan by plan, exact), each
 orchestrator row also carrying the `turns`, `turn_seconds`, `checks` and `gaps` of the
 `runs.seats` its tasks were orchestrated as and the `outcomes` and `outcomes_live` they own; those in use first in the order held, then most tasks across
@@ -98,18 +98,19 @@ class ModelsJsonOwnRows(unittest.TestCase):
         done = own_of(RUNS, REVIEWS)
         self.assertEqual(done.code, 0, done.err)
         own = json.loads(done.out)["own"]
-        # fix-api, fix-docs, fix-sage, fix-login, fix-cache and the never reviewed fix-menu.
-        # fix-cli has no recorded builder effort and counts only in its own builder row.
-        self.assertEqual(own["team"], summed(6, 4, 5, 5))
+        # fix-api, fix-docs, fix-sage, fix-login and the never reviewed fix-menu. fix-cli has no
+        # recorded builder effort and fix-cache no recorded review effort: each counts only in
+        # that role's row at no effort.
+        self.assertEqual(own["team"], summed(5, 3, 4, 4))
         self.assertEqual(own["orchestrator"], [
-            orch("claude", "nova", "high", True, 4, 2, 3, 3),
+            orch("claude", "nova", "high", True, 3, 1, 2, 2),
             orch("claude", "nova", None, False, 1, 1),
             orch(None, "sage", "high", False, 1, 1)])
         # flux built for echo alone, so its row stays with 0 tasks, and bolt's build for echo is
         # in none of bolt's rows; bolt max counts fix-sage too, and dune, held, did nothing
         self.assertEqual(own["executor"], [
             row("codex", "dune", "low", True, 0, 0),
-            row("codex", "bolt", "max", True, 6, 4, 5, 5),
+            row("codex", "bolt", "max", True, 5, 3, 4, 4),
             row(None, "gale", "high", False, 2, 2), row(None, "ash", "high", False, 1, 0),
             row("codex", "bolt", "high", False, 1, 0), row("codex", "bolt", "low", False, 1, 1),
             row("codex", "bolt", None, False, 1, 0), row(None, "flux", "high", False, 0, 0)])
@@ -136,13 +137,14 @@ class ModelsJsonOwnRows(unittest.TestCase):
         done = own_of(runs, reviews)
         self.assertEqual(done.code, 0, done.err)
         own = json.loads(done.out)["own"]
-        self.assertEqual(own["team"], summed(3, 2, 1, 5, 6))
+        # fix-cache, reviewed at no recorded effort, counts only in crux's row at none
+        self.assertEqual(own["team"], summed(2, 2, 1, 3, 2))
         self.assertEqual(own["orchestrator"], [
-            orch("claude", "nova", "high", True, 2, 1, 1, 3, 4),
+            orch("claude", "nova", "high", True, 1, 1, 1, 1, 0),
             orch("claude", "nova", None, False, 1, 1, 0, 2, 2)])
         self.assertEqual(own["executor"], [
             row("codex", "dune", "low", True, 0, 0),
-            row("codex", "bolt", "max", True, 3, 2, 1, 5, 6)])
+            row("codex", "bolt", "max", True, 2, 2, 1, 3, 2)])
         self.assertEqual(own["reviewer"], [
             row("codex", "crux", "medium", True, 2, 2, 1, 3, 2),
             row("codex", "bolt", "high", True, 0, 0),
