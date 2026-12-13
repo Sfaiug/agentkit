@@ -115,8 +115,6 @@ class AMoveIsInWithoutATick(unittest.TestCase):
         term.keys("c")
         term.wait(lambda screen: "a apply to all sessions" in key_line(screen))
         term.keys("a", "Enter")
-        term.wait(lambda screen: "  × Apply" in rows(screen))
-        term.keys("Down", "Enter")
         for seat in seats:
             self.assertEqual(self.moved(seat), MODEL + "\r1" + EFFORT + "\r")
 

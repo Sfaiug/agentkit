@@ -1,7 +1,7 @@
 """`a apply to all sessions` on `c` counts the seats it changes in the header and fills the rule.
 
 The owner (24 Nov 2026): "A job ak can count fills the rule step by step and says "3 of 7"
-beside the page name, as an update does."  Once `Apply` is picked on the card Enter asks over
+beside the page name, as an update does."  Once Enter applies on
 `a`'s page of the sessions, `c` is back as it was but its first two lines and its key line,
 which no key is read under: before each seat is changed the header reads `config · applying 2
 of 3`, that seat counted, and the rule is heavy from its left by the share of seats done.  Once
@@ -47,16 +47,14 @@ class ApplyToAllCountsInTheHeader(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         before = lines(term.wait(lambda screen: key_line(screen) == KEYS))
-        term.keys("a", "Enter")
-        term.wait(lambda screen: {"  No session restarts.", "  × Apply"} <= set(lines(screen)))
+        term.keys("a")
+        term.wait("No session restarts.")
         state = home.path / ".agentkit/state"
         with ExitStack() as stack:
             held = {}
             for name in SEATS:
                 held[name] = stack.enter_context((state / f".session-{name}.lock").open("a"))
                 fcntl.flock(held[name], fcntl.LOCK_EX)
-            term.keys("Down")
-            term.wait(lambda screen: "› × Apply" in lines(screen))
             term.keys("Enter")
             for done in range(len(SEATS)):
                 deadline = time.monotonic() + 30

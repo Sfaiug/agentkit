@@ -73,8 +73,6 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
         term.keys("c")
         before = term.wait(lambda screen: key_line(screen) == KEYS)
         term.keys("a", "Enter")
-        term.wait(lambda screen: "  × Apply" in lines(screen))
-        term.keys("Down", "Enter")
         after = term.wait(lambda screen: key_line(screen) == KEYS
                           and blocks(screen)[-2].startswith(f"  {names[0]}"))
         self.assertEqual(matrix(after), matrix(before))

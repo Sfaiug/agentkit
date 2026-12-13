@@ -107,8 +107,6 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
         term.keys("c")
         term.wait("a apply to all sessions")
         term.keys("a", "Enter")
-        term.wait("× Apply")
-        term.keys("Down", "Enter")
         self.assertEqual(self.seat.wait_lines(1), ["/effort high"])
         self.assertEqual(self.state(), ("acme-three", None))
 
