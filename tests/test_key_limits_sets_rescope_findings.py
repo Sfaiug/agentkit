@@ -1,7 +1,7 @@
 """`config · limits` holds `rescope_findings`
 (tests/test_key_many_findings_end_a_run_for_rescoping.py) on a row after `Extra rounds with one or
-two findings left`, drawn as that row is: on a fresh home `Findings that end a run for rescoping`
-at 6, its meaning under it, then its table (tests/test_key_limits_first_issues_table.py), ← and
+two findings left`, drawn as that row is: on a fresh home `Rescoping threshold` at 6,
+its meaning under it, then its table (tests/test_key_limits_first_issues_table.py), ← and
 → stepping it by one from 0 with no top, saved to config.toml at once.
 
 The owner's ask of 20 Nov 2026: "The user can choose how many findings should force a rescope.";
@@ -24,9 +24,9 @@ from test_key_limits_evidence_is_its_table import LIMITS
 
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"},
           "astra": {"harness": "codex", "effort": "high"}}
-EXTRA, NAME = "Extra rounds with one or two findings left", "Findings that end a run for rescoping"
+EXTRA = LIMITS["extra_rounds"][0]
 WIDE = len(EXTRA)          # the widest name on the page
-MEANING, HEADING = LIMITS["rescope_findings"][2:4]
+NAME, _, MEANING, HEADING, *_ = LIMITS["rescope_findings"]
 
 
 def lines(screen):

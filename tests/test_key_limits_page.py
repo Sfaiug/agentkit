@@ -101,7 +101,7 @@ class LimitsPage(unittest.TestCase):
         self.limits(term)
         self.point(term, NAMES[3])
         # the rescoping row under it (tests/test_key_limits_sets_rescope_findings.py)
-        want = (f"› {NAMES[3]} ◂ 1 ▸ default 2 Findings that end a run for rescoping 6 "
+        want = (f"› {NAMES[3]} ◂ 1 ▸ default 2 {ROWS[4]} 6 "
                 f"{EXTRA} {EXTRA_HEADING} · none yet {TASK_NOTE} ↑↓ limit")
         term.wait(lambda screen: want in flat(screen))
 

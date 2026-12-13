@@ -3,7 +3,7 @@
 import unittest
 
 from fixtures.akbin import REAL_TMUX
-from test_key_limits_first_issues_table import HEADING as ISSUES, paid_home
+from test_key_limits_first_issues_table import HEADING as ISSUES, NAME as RESCOPE, paid_home
 from test_key_limits_rounds_table import HEADING as ROUNDS
 from test_key_limits_size_table import drawn, opened
 from test_key_models_json_counts_tasks_by_team import FAILED, run
@@ -31,7 +31,7 @@ class LimitsTablesSplitTheirTime(unittest.TestCase):
                     "             -")
         for row, heading, table in [
                 ("Review rounds", ROUNDS, ["rounds" + columns, "1" + waited, "2" + reviewed]),
-                ("Findings that end a run for rescoping", (f"{ISSUES} · last 30 days",),
+                (RESCOPE, (f"{ISSUES} · last 30 days",),
                  ["issues" + columns, "0" + waited, "3" + reviewed])]:
             with self.subTest(row=row):
                 opened(self, home, row).wait(drawn(table, heading))
