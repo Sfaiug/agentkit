@@ -106,7 +106,7 @@ finish() {
     cat "$AK_LIVE_FAILED.spent" >>"$AK_LIVE_FAILED"
   fi
   if [ -n "${AK_LIVE_FAILED_FINAL:-}" ]; then
-    for kind in .spent .skipped; do
+    for kind in .spent .skipped .spent-until; do
       [ ! -f "$AK_LIVE_FAILED$kind" ] || mv -- "$AK_LIVE_FAILED$kind" "$AK_LIVE_FAILED_FINAL$kind"
     done
     mv -- "$AK_LIVE_FAILED" "$AK_LIVE_FAILED_FINAL"
