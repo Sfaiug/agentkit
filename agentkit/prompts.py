@@ -175,7 +175,8 @@ def saved_findings(run_dir, state):
     still on disk: the tail was cut off the end of one of them, and that one is it.  Without
     a `run_dir` only the named file is read.
     """
-    tail = (state.get("findings") or "").strip()
+    # Match read_answer's universal newlines even when JSON kept CRLF or CR from a proof.
+    tail = (state.get("findings") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     named = turns.read_answer(state.get("findings_file")) if state.get("findings_file") else None
     if named is not None and (not tail or named.strip().endswith(tail)):
         return named

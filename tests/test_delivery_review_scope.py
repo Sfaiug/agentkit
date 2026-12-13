@@ -48,6 +48,14 @@ class FixerReport(unittest.TestCase):
                       "task requirement or concrete correctness risk", "Dispute", "with evidence"):
             self.assertIn(words, warning)
 
+    def test_a_long_proof_with_crlf_reloads_the_whole_finding_and_warning(self):
+        command = r"printf 'request %d failed\r\n' {1..250}; exit 1"
+        self.assertEqual(self.review(proof.finding("api.py:1", "requests fail", command)), "FAIL")
+        state = record.read_state(self.directory)
+        self.assertNotIn("api.py:1 - requests fail", state["findings"])
+        restored = prompts.saved_findings(self.directory, state)
+        self.assertEqual(restored.splitlines(), self.lp.findings.splitlines())
+
     def test_a_regression_and_a_replay_without_base_get_no_warning(self):
         self.assertEqual(self.review(proof.finding("api.py:1", "earlier defect", self.fails)), "FAIL")
         self.assertEqual(self.review(proof.finding("legacy.py:1", "regression", self.regression)), "FAIL")
