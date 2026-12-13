@@ -299,10 +299,15 @@ def database(env=None):
 
 
 # OpenCode 2.4 keeps an assistant row's parts as rows of `session_part`, its `content` left `[]`:
-# read a row each by its message's rowid, an integer no two share, data as bytes no bad UTF-8 fails.
+# read a row each by its message's rowid, an integer no two share, as bytes no bad UTF-8 can fail.
 _PARTS = "LEFT JOIN session_part p ON p.message_id = m.id"
-_SESSION_QUERY = ("m.rowid, m.type, m.time_created, CAST(m.data AS BLOB), CAST(p.data AS BLOB)",
-                  "m.type IN ('user', 'assistant', 'compaction')", "m.seq, m.rowid, p.ordinal", _PARTS)
+_SESSION_QUERY = ("m.rowid, m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
+                  "m.type IN ('user', 'assistant')", "m.seq, m.rowid, p.ordinal", _PARTS)
+# The turns as `said` reads them and each compaction among them, its data as bytes: one Python
+# cannot read is none, and stops nothing.
+_COMPACTED_QUERY = ("m.rowid, m.type, m.time_created, CASE m.type WHEN 'compaction' THEN CAST(m.data AS BLOB)"
+                    " ELSE m.data END, CAST(p.data AS BLOB)", "m.type IN ('user', 'assistant', 'compaction')",
+                    *_SESSION_QUERY[2:])
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
 def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
@@ -648,12 +653,12 @@ def end_conversation(session, ends):
     return True
 
 
-def _session_rows(conversation):
+def _session_rows(conversation, query=_SESSION_QUERY):
     """opencode.db keeps a session's messages as rows in order, a subagent's in its own session:
-    each turn and compaction as (its type, when it was written in milliseconds, its data, and
+    each row `query` reads as (its type, when it was written in milliseconds, its data, and
     an assistant row's parts beside it -- text, reasoning, tool calls -- its `content` where that
     holds any, else its rows of `session_part`).  None where there is none."""
-    found = _query(conversation, *_SESSION_QUERY)
+    found = _query(conversation, *query)
     if found is None:
         return None
     read = []
@@ -678,11 +683,11 @@ def _part(stored):
         return None
 
 
-def _turns(conversation):
-    """A user row's `text`, an assistant row's text parts and a compaction row's `summary` once
-    `completed` (OpenCode 2.4.6's `/compact`), each as (who: "user", "model" or "compaction", when
-    it was written in Unix seconds, its text).  None where there is none."""
-    found = _session_rows(conversation)
+def messages(conversation, query=_SESSION_QUERY):
+    """A user row's `text`, an assistant row's text parts and, where `query` reads compactions
+    (OpenCode 2.4.6's `/compact`), a completed one's `summary`, each as (who, when it was written
+    in Unix seconds, its text).  None where there is none."""
+    found = _session_rows(conversation, query)
     if found is None:
         return None
     said = []
@@ -699,12 +704,6 @@ def _turns(conversation):
     return said
 
 
-def messages(conversation):
-    """The user's and the model's turns of `_turns`."""
-    found = _turns(conversation)
-    return None if found is None else [turn for turn in found if turn[0] != "compaction"]
-
-
 def said(record, cwd, conversation):
     found = messages(conversation)
     return None if found is None else [{"who": who, "text": text} for who, _, text in found]
@@ -713,7 +712,7 @@ def said(record, cwd, conversation):
 def compacted(record, cwd, conversation):
     """A compaction no time dates is none: the handover dates the summary."""
     last, since = None, []
-    for who, at, text in _turns(conversation) or ():
+    for who, at, text in messages(conversation, _COMPACTED_QUERY) or ():
         if who != "compaction":
             since.append({"who": who, "text": text})
         elif _finite(at):
