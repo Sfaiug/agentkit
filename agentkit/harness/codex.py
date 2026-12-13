@@ -422,6 +422,30 @@ def said(record, cwd, conversation):
     return turns(transcript(record, cwd, conversation), prompt, answer)
 
 
+def compacted(record, cwd, conversation):
+    from . import entries, moment, turn
+    last, since = None, []
+    for entry in entries(transcript(record, cwd, conversation)):
+        if entry.get("type") == "compacted":
+            payload, at = entry.get("payload"), moment(entry.get("timestamp"))
+            if not isinstance(payload, dict) or at is None:
+                continue
+            try:
+                time.localtime(at)    # even a finite number can be too large to date
+            except (OverflowError, OSError, ValueError):
+                continue
+            text = payload.get("message")
+            # On 13 Dec 2026 the owner chose to mark the compaction when OpenAI encrypts
+            # the summary in replacement_history: a seat out of usage cannot ask for another.
+            if not isinstance(text, str) or not text:
+                text = ("Codex keeps this summary encrypted: it cannot be read here. "
+                        "What was said before it is in the conversation above.")
+            last, since = (text, at), []
+        elif last and (one := turn(entry, prompt, answer)):
+            since.append(one)
+    return (*last, since) if last else None
+
+
 def user_messages(record, cwd, conversation):
     for _, _, kept, replies in lines(record, cwd, conversation):
         if replies is not None:
