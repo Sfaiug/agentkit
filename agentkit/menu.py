@@ -7575,18 +7575,17 @@ def apply_defaults(cfg, back, clock=None):
         nonlocal cfg, listed, closed
         cfg = _reread(cfg)
         records = config.session_records()
-        # A seat can lose its row without a record change.  Check session names only for
-        # seats that need tmux to keep their row, since listing itself reads pane status.
+        # Check session names without reading panes.  Only a seat lost by tmux needs a
+        # conversation lookup, which can write what the harness learns to the record.
         stopped = {name for name in records if watch.seat_stopped_at(name)}
-        missing = {name for name, record in records.items()
-                   if name in stopped or not (orch.seat_plugin(record, cfg).always_offered
-                       or orch.resumable(record, cfg) or orch.unread_question(name))}
-        if missing:
-            missing -= orch.held_names()
+        missing = records.keys() - orch.held_names()
         if missing:     # a legacy seat is marked on the user's own server
             mark = f"#{{{orch.MARK}}} #{{session_name}}"
             legacy = orch.tmux_out("list-sessions", "-F", mark, socket="")[1].splitlines()
             missing = {name for name in missing if f"1 {name}" not in legacy}
+        missing = {name for name in missing if name in stopped or not (
+            orch.seat_plugin(records[name], cfg).always_offered or orch.unread_question(name)
+            or orch.resumable(records[name], cfg))}
         if enter or listed != (cfg, records, stopped, missing):
             closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
             before, records = records, config.session_records()
