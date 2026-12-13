@@ -133,10 +133,21 @@ def record_findings(lp, review_dir, submitted, verdict=None):
     would hand the next fixer the wrong review -- worse than the tail it replaces.
     """
     text = submitted.text(verdict)
+    findings = submitted.findings
+    sites = dict.fromkeys(
+        f"{row['path']}:{row['line']}" for row in findings
+        if "commit" in (proof := row["evidence"]) and "base" in proof
+        and hand_in.proof_failed(proof) and hand_in.proof_failed(proof["base"]))
+    if sites:
+        text += ("\n## For the fixer\n"
+                 "ak saw a blocking proof fail on both the reviewed commit and base at "
+                 f"{', '.join(sites)}. This alone cannot establish a regression. Base may include "
+                 "changed tests. Check for a task requirement or concrete correctness risk. "
+                 "Dispute any invented restriction with evidence.\n")
     source = review_dir / hand_in.REPORT
     review_dir.mkdir(parents=True, exist_ok=True)
     source.write_text(text)
-    source.with_name(hand_in.FINDINGS_FILE).write_text(json.dumps(submitted.findings))
+    source.with_name(hand_in.FINDINGS_FILE).write_text(json.dumps(findings))
     lp.findings = text
     lp.state["findings"] = text.strip()[-8000:]
     lp.state["findings_file"] = str(source)

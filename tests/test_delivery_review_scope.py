@@ -1,0 +1,59 @@
+"""A failed assertion alone cannot tell the fixer what the change broke."""
+
+import unittest
+
+import test_proof_weighed as proof
+from agentkit import prompts, record, worker
+
+
+class ReviewScope(unittest.TestCase):
+    def test_reviewers_explain_what_makes_a_failure_matter(self):
+        for role in ("reviewer", "reviewer-pr", "reviewer-scratch"):
+            with self.subTest(role=role):
+                for words in ("realistic case", "expected and actual results", "impact",
+                              "task requirement or concrete correctness risk",
+                              "Design preferences, complexity, scope and naming are what a note is for"):
+                    self.assertIn(words, worker.PREAMBLES[role])
+
+
+class FixerReport(unittest.TestCase):
+    setUp = proof.ProofWeighed.setUp
+    commit = proof.ProofWeighed.commit
+    review = proof.ProofWeighed.review
+    assert_restored = proof.ProofWeighed.assert_restored
+
+    def test_one_warning_names_only_blocking_sites_with_two_failures_even_after_reload(self):
+        on_branch = "if grep -q branch api.py; then exit 7; fi; "
+        self.assertEqual(self.review(
+            proof.finding("api.py:1", "fails on both", self.fails),
+            proof.finding("api.py:1", "another proof", "exit 1"),
+            proof.finding("api.py:3", "different exits", on_branch + "exit 2"),
+            proof.finding("legacy.py:1", "regression", self.regression),
+            proof.finding("same.py:1", "unavailable on base", on_branch + "exit 127"),
+            proof.finding("api.py:2", "old follow-up", self.fails),
+            proof.finding("api.py:5", "design note", quote="tail = True")), "FAIL")
+        state = record.read_state(self.directory)
+        report = prompts.saved_findings(self.directory, state)
+        self.assertEqual(report, self.lp.findings)
+        self.assertEqual([row["kind"] for row in state["review_records"]],
+                         ["finding"] * 5 + ["follow-up", "note", "done"])
+        fixer = prompts.without_followups(report)
+        self.assertNotIn("old follow-up", fixer)
+        self.assertNotIn("design note", fixer)
+        findings, warning = fixer.split("## For the fixer\n")
+        self.assertIn("legacy.py:1 - regression", findings)
+        self.assertIn("same.py:1 - unavailable on base", findings)
+        self.assertIn("both the reviewed commit and base at api.py:1, api.py:3.", warning)
+        for words in ("may include changed tests", "alone cannot establish a regression",
+                      "task requirement or concrete correctness risk", "Dispute", "with evidence"):
+            self.assertIn(words, warning)
+
+    def test_a_regression_and_a_replay_without_base_get_no_warning(self):
+        self.assertEqual(self.review(proof.finding("api.py:1", "earlier defect", self.fails)), "FAIL")
+        self.assertEqual(self.review(proof.finding("legacy.py:1", "regression", self.regression)), "FAIL")
+        self.assertIn("api.py:1 - earlier defect", self.lp.findings)
+        self.assertNotIn("## For the fixer", self.lp.findings)
+
+
+if __name__ == "__main__":
+    unittest.main()
