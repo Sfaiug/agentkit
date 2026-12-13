@@ -93,17 +93,22 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
         self.term.keys("Left", "Down", "Space")     # Fable 5.1's mark
         self.until(lambda: "fable" in self.record()[group[role]], "Fable was never picked")
         self.marked("Fable 5.1")
-        # Opus's mark takes the orchestrator back; Fable's own lets it go from a group
-        self.term.keys(*(("Up", "Space") if role == "effort" else ("Space", "Up")))
+        if role == "effort":    # Opus's mark takes the orchestrator back
+            self.term.keys("Up", "Space")
+        else:                   # Fable's own lets it go from a group
+            self.term.keys("Space")
+            self.marked("Fable 5.1", "□")
+            self.term.keys("Up")
         self.until(lambda: "fable" not in self.record()[group[role]], "Fable never left")
         self.marked("Opus 5.5")
         self.term.keys("Right")
 
-    def marked(self, model):
-        """`model`'s mark under the highlight drawn filled: an orchestrator's move has ended,
-        and with it its wait, which lets go of what is typed while the move runs (menu.waited)."""
+    def marked(self, model, glyphs="●■"):
+        """`model`'s mark under the highlight drawn as one of `glyphs`, filled by default: the
+        press's save or move has ended, and with it its wait, which lets go of what is typed
+        while it runs (menu.waited)."""
         self.term.wait(lambda screen: any(
-            line.startswith(f"› {model}") and ("[●]" in line or "[■]" in line)
+            line.startswith(f"› {model}") and any(f"[{glyph}]" in line for glyph in glyphs)
             for line in screen.split("\n")))
 
     def closed(self):
@@ -159,6 +164,7 @@ class EffortsApplyWhenThePageCloses(unittest.TestCase):
     def test_a_mark_is_saved_before_the_page_closes_and_the_close_applies_nothing(self):
         self.term.keys("Down", "Right", "Space")     # Fable 5.1's build mark
         self.until(lambda: self.record()["workers"] == ["opus", "fable"], "the mark was not saved")
+        self.marked("Fable 5.1")
         self.closed()
         self.assertEqual(self.record()["workers"], ["opus", "fable"])
 
