@@ -71,12 +71,13 @@ def handover_executor(state, cfg, reason, dry=(), log=None):
         review_order = [] if off else ready_order(cfg, providers, review_list, role="reviewer",
                                                   draw=draw)
         fresh = [n for n in review_order if config.model(cfg, n)["provider"] not in refused]
+        if fresh:
+            # Filter in place so best_pair keeps the readings for each reviewer.
+            review_order[:] = fresh
         order = ready_order(cfg, providers, workers, log, reviewers=reviewers,
                             skip=skip, draw=draw)
         pair = ((order[0], None) if off and order else
-                best_pair(cfg, order, fresh, writers=writers))
-        if pair is None:
-            pair = best_pair(cfg, order, review_order, writers=writers)
+                best_pair(cfg, order, review_order, writers=writers))
         if pair is not None:
             new, reviewer = pair
     except (config.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
