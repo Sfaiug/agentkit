@@ -79,9 +79,6 @@ for i in {1..500}; do
   /bin/sleep 0.01
 done
 """)
-        home.env["BASH_ENV"] = str(home.write("env", """unset BASH_ENV
-trap 'echo "$?" >"$HOME/exit"' EXIT
-"""))
         self.install(installer.INSTALL, "--client")
         calls = (home.path / "sudo").read_text().splitlines()
         parent = calls[0].split()[0]
@@ -94,7 +91,20 @@ trap 'echo "$?" >"$HOME/exit"' EXIT
         for pid in (loop, int((home.path / "sleeper").read_text())):
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
-        self.assertEqual((home.path / "exit").read_text(), "0\n")
+
+    def test_previous_exit_trap_can_wait_for_its_child_and_sees_installer_status(self):
+        home = self.home
+        statuses = home.write("exit", "")
+        home.fake("sudo", '#!/bin/sh\n[ "$*" = "-n true" ]\n')
+        home.env["BASH_ENV"] = str(home.write("env", """unset BASH_ENV
+true & logger=$!
+trap 'rc=$?; wait "$logger" && echo "$rc" >>"$HOME/exit"' EXIT
+"""))
+        for args, code in (((), 0), (("--phone-key", "invalid"), 2)):
+            done = home.run(sys.executable, "-c", TERMINAL, "bash", str(installer.INSTALL),
+                            "--client", *args, input="\n")
+            self.assertEqual(done.code, code, done.out + done.err)
+        self.assertEqual(statuses.read_text(), "0\n2\n")
 
 
 if __name__ == "__main__":

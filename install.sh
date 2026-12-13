@@ -358,14 +358,17 @@ if [ "$SANDBOX" = 0 ] && [ "$TTY" = 1 ] && program sudo && [ "$(id -u)" != 0 ]; 
       done
     ) </dev/null >/dev/null 2>&1 &
     SUDO_KEEPALIVE_PID=$!
-    previous_exit=$(trap -p EXIT)
     stop_sudo_keepalive() {
       local status=$?
       kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
       wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
-      if [ -n "$previous_exit" ]; then (eval "$previous_exit"; exit "$status"); fi
+      return "$status"
     }
-    trap stop_sudo_keepalive EXIT
+    # trap -p prints `trap -- 'commands' EXIT`. Keep those commands in this shell so they can
+    # wait for its children. The && : passes even a failing status through under set -e.
+    previous_exit=$(trap -p EXIT)
+    previous_exit=${previous_exit% EXIT}
+    eval "trap 'stop_sudo_keepalive && :; '${previous_exit#trap -- } EXIT"
   fi
 fi
 
