@@ -68,19 +68,32 @@ def collectible_worktree(directory, state):
     return retention.clean_worktree(Path(repo), wt, state, gitcall.JUNK)
 
 
-def seat_file_stale(path, now):
-    """The seat a `<kind>-<name>.*` state file is named for, when that seat has no record and
-    the file has not been written for a day; None for anything else."""
+def collect_seat_file(path, now, *, remove=False):
+    """Return the gone seat's name if its file can go, holding any lock through removal.
+
+    Taking a lock leaves its mtime unchanged. Even a day-old file can have a writer
+    still finishing after the seat's record went away.
+    """
     owner = config.seat_file_owner(path)
-    if not owner or not retention.safe(path) or not path.is_file():
+    if not owner:
         return None
     name = owner[1]
-    try:
-        if retention.present(config.session_path(name)):
-            return None
-    except config.Error:
+    record = config.session_path(name)
+    if retention.present(record):
         return None
-    return name if retention.expired(path.lstat().st_mtime, now, retention.EPHEMERAL_AGE) else None
+    with retention.reading(path) as fd:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode)
+                or not retention.expired(info.st_mtime, now, retention.EPHEMERAL_AGE)):
+            return None
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if remove:
+            current = path.lstat()
+            if (not os.path.samestat(info, current) or current.st_mtime_ns != info.st_mtime_ns
+                    or retention.present(record)):
+                return None
+            retention.remove(path)
+        return name
 
 
 def stale_seat_files(now):
@@ -106,7 +119,10 @@ def stale_seat_files(now):
                 pass
     found = []
     for path in retention.children(config.STATE):
-        name = seat_file_stale(path, now)
+        try:
+            name = collect_seat_file(path, now)
+        except (config.Error, OSError):
+            continue
         if name and name not in held:
             found.append({"action": "remove", "kind": "seat-file", "path": str(path),
                           "why": f"seat {name} is gone"})
@@ -1334,9 +1350,10 @@ def gc(report, automatic=False):
                 try:
                     # the planner's own proof once more, now: a seat launched under the name,
                     # a wrapper or a run back in the checkout since, and it all stays
-                    if item["kind"] in ("seat-file", "model-report"):
-                        if not (model_report_stale(path) if item["kind"] == "model-report"
-                                else seat_file_stale(path, time.time())):
+                    if item["kind"] == "seat-file":
+                        done = collect_seat_file(path, time.time(), remove=True)
+                    elif item["kind"] == "model-report":
+                        if not model_report_stale(path):
                             continue
                         retention.remove(path)
                         done = True
