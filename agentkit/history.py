@@ -261,10 +261,11 @@ CREATE TABLE IF NOT EXISTS done_checks (
     gaps INTEGER
 )
 """
-# As for a run's roles, keep the checker's name and the harness and model id it ran.
+# As for a run's roles, keep the harness and model id of both checker and orchestrator.
 # The fingerprint compares only the owner's words and plan, whatever the turn saw beside them.
 DONE_CHECK_MIGRATIONS = (("checker", "TEXT"), ("checker_harness", "TEXT"), ("checker_model", "TEXT"),
-                         ("seconds", "REAL"), ("fingerprint", "TEXT"))
+                         ("seconds", "REAL"), ("fingerprint", "TEXT"),
+                         ("orchestrator_harness", "TEXT"), ("orchestrator_model", "TEXT"))
 # Each meter of every fresh reading a probe or a worker turn took (`usage._keep`), as read and
 # at the moment it was measured: state/usage.json keeps only the latest reading, and setting a
 # plan's meter against the tokens spent on it takes the readings over time.  `account` is
@@ -1330,11 +1331,16 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint):
         record = {}     # a chain of renames that cannot be followed names no orchestrator
     model = record.get("orchestrator") if isinstance(record.get("orchestrator"), str) else None
     effort = config.launched_effort(record, model, "orchestrator")
+    try:
+        release = config.launched_model(config.load(), model)
+    except config.Error:
+        release = (None, None)
     name, harness, model_id = checker or (None, None, None)
     _write(lambda connection: connection.execute(
-        "INSERT INTO done_checks (session, model, effort, at, gaps, checker, checker_harness, "
-        "checker_model, seconds, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (session, model, effort, at, gaps, name, harness, model_id, seconds, fingerprint)))
+        "INSERT INTO done_checks (session, model, effort, orchestrator_harness, orchestrator_model, "
+        "at, gaps, checker, checker_harness, checker_model, seconds, fingerprint) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (session, model, effort, *release, at, gaps, name, harness, model_id, seconds, fingerprint)))
 
 
 def dones(since, until):

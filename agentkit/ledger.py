@@ -367,7 +367,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         _orchestrated(team, by_seat, wrote)
     work = {}       # {seat: ([each own turn's seconds], [each done check's gaps])}
     for at, found in enumerate((turns, checks)):
-        for name, effort, value in found:
+        for name, effort, *_, value in found:
             work.setdefault(_seat(name, effort), ([], []))[at].append(value)
     outcomes = {}   # {seat: [outcomes, outcomes_live]}
     for key, (_, seat, lived, owner, seen) in by_line.items():
