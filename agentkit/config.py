@@ -1974,13 +1974,16 @@ def _session_json(path):
     return look.once(("session file", path), lambda: _read_json(path, shared=True))
 
 
+def _rename_pointer(data):
+    return isinstance(data, dict) and len(data) == 1 and isinstance(data.get("renamed"), str)
+
+
 def _strict_session_json(path):
     """Only a missing file can mean no record. JSON null also reads as None."""
     data = _session_json(path)
     if data is None and not os.path.lexists(path):
         return None
-    if isinstance(data, dict) and ("renamed" not in data
-                                   or (len(data) == 1 and isinstance(data["renamed"], str))):
+    if isinstance(data, dict) and ("renamed" not in data or _rename_pointer(data)):
         return data
     raise Error(f"{path} holds neither a session record nor a rename's pointer")
 
@@ -2032,7 +2035,7 @@ def _followed(name, read=_session_json):
     seen = [name]
     for _ in range(RENAME_HOPS + 1):    # RENAME_HOPS renames, then the name after the last
         data = read(session_path(name))
-        if not isinstance(data, dict) or not isinstance(data.get("renamed"), str):
+        if not _rename_pointer(data):
             return name, data
         name = normalize_session(data["renamed"])
         if name in seen:

@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.seats import SEAT, Seats
-from agentkit import config, done_check, hand_in, look, notify, orch, plan, stop, usage, worker
+from agentkit import (config, done_check, hand_in, look, notify, orch, plan, stop, turn_end,
+                      usage, worker)
 
 ASK = "Email a receipt."
 RENAMED = "acme-site"
@@ -147,11 +148,14 @@ class ManualSeat(Seats):
         self.assertEqual(stop.recorded_ending(SEAT), (True, []))
 
     def test_an_unreadable_record_still_holds_the_seat(self):
+        payload = {"last_assistant_message": "Receipts sent."}
         for damaged in ("{", "[]", "null", '{"renamed":null}', '{"renamed":"acme","created":1}'):
             with self.subTest(damaged=damaged):
                 config.session_path(SEAT).write_text(damaged)
                 self.assertIs(done_check.comparison(SEAT, [STEP]), True)
                 self.assertEqual(stop.recorded_ending(SEAT), (False, []))
+                config.write_latch(config.stop_path(SEAT), {"turn": 100})
+                self.assertTrue(turn_end.held(SEAT, payload, []))
 
     def test_stop_distinguishes_a_missing_rename_target_from_a_damaged_one(self):
         config.session_path(SEAT).write_text('{"renamed":"acme"}')
