@@ -13,6 +13,7 @@ import io
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,25 @@ class Everyone(unittest.TestCase):
                     self.assertIn("update: gate fresh: run", text)
                 self.assertNotIn("nothing was upgraded or verified", text)
                 self.assertNotIn("INCOMPLETE", text)
+
+    def test_gate_label_pipes_need_no_writer(self):
+        def gate(cmd, fh, env, **_kw):
+            failed = env["AK_LIVE_FAILED"]
+            self.assertFalse(Path(f"{failed}.spent-until").exists())
+            for suffix in ("", ".spent", ".skipped"):
+                os.mkfifo(f"{failed}{suffix}")
+            return True
+
+        def blocked(*_):
+            self.fail("run_gate waited for a gate label FIFO writer")
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, blocked))
+        self.addCleanup(signal.alarm, 0)
+        (self.root / "gate.log.failed.spent-until").touch()
+        with (self.root / "gate.log").open("w") as log, patch.object(update, "step", gate):
+            signal.alarm(10)
+            self.assertEqual(update.run_gate("live", log), (True, set(), set(), [], "passed"))
+        self.assertEqual(list(self.root.glob("gate.log.failed*")), [])
 
     def test_unavailable_fresh_gate_is_skipped_not_a_refusal(self):
         calls = []
