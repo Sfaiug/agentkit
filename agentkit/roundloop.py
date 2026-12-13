@@ -1506,10 +1506,11 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     pinned = (lp.state.get("launch_opts") or {}).get("--review")
     named = lp.reviewer == pinned
     if not independent([lp.reviewer]):
-        # a writer reviews its own work only while no other marked reviewer has room: a
-        # self-review picked in a shortage, at launch or on a resume, ends with the shortage
-        offered = independent(ready_reviewers())
-        if offered:
+        # The pick can rank a writer ahead of a reviewer running low.
+        ready = ready_reviewers()
+        if lp.reviewer in ready:
+            ready = ready[:ready.index(lp.reviewer)]
+        if offered := independent(ready):
             lp.log(f"reviewer {offered[0]} has room: {lp.reviewer} does not review its own work")
             name = replace_reviewer(offered[0])
 
