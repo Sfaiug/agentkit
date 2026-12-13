@@ -146,7 +146,7 @@ from .harness import load as harness_plugin
 
 KEYS = "n new   c config   esc leave"
 STOP_ASK = "Stop {} and everything it runs?"   # what `x` asks under a seat that is not done
-_CANCELLED = object()    # what _adapter_verbs(cancellable=True) says of a run a bare Esc stopped
+_CANCELLED = object()    # what _adapter_verbs says of a login a bare Esc stopped
 PAGE_KEYS = "j more   k previous"   # added to the key line when the list runs to more pages
 BORN = " new"            # the name of the row `n` makes: none of a seat's, which holds no space
 BORN_KEYS = "⏎ start   tab models   esc back"
@@ -2901,7 +2901,8 @@ def born_models(born, keyboard):
 def start_born(born, dry_run, keyboard):
     """Make the born seat and open it, filed under its project: by the name typed, else the
     one the row showed, which its orchestrator replaces (`unnamed`); a dry run only says what it
-    would start.  The name, or None where nothing was made.  The names taken are read
+    would start.  The name, None where nothing was made, or _CANCELLED where a bare Esc stopped
+    its login.  The names taken are read
     again: another menu may have made a seat since the row opened, and `create` would write
     over its record, so a name taken since is another free character's.  Refused first as
     `orch.create` would refuse it, so no login runs for a seat that cannot start; then, where
@@ -2926,7 +2927,9 @@ def start_born(born, dry_run, keyboard):
         entry = config.model(cfg, model)
         harness, provider = entry["harness"], entry["provider"]
         if (harness_plugin(harness).seat_auth(account, provider)[0] is False
-                and _adapter_verbs(keyboard, harness, ("login",), model, account, provider)):
+                and (failed := _adapter_verbs(keyboard, harness, ("login",), model, account, provider))):
+            if failed is _CANCELLED:
+                return failed
             born["said"] = (f"{config.harness_name(harness)} login did not finish; "
                             "no session was started")
             return None
@@ -5266,7 +5269,9 @@ def config_add(cfg, keyboard, through):
                 row = next(row for row in listed if row[0] == choices[at][0][0][1])
                 clock.forget()        # the login's screen: the list back from it is as it is
                 note = _adapter_verbs(keyboard, through, ("login",), row[1], provider=row[0])
-                if not note:
+                if note is _CANCELLED:
+                    note = ""
+                elif not note:
                     config.forget_catalog(through)       # its models are listed now
                     listed, pending = None, row          # asked again, for its mode
                 continue
@@ -5294,7 +5299,7 @@ def _tty_fd(stream):    # its descriptor where it is a terminal: a stand-in's Tr
         return fd if type(fd := stream.fileno()) is int and os.isatty(fd) else None
 
 
-def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None, new=False, cancellable=False):
+def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None, new=False):
     """Each of `verbs` of `harness`'s adapter (one with its words, `login again`), run as
     install.sh runs them, for `account`'s
     login when one is named and of `provider` when one is (config.provider_env), with the
@@ -5303,10 +5308,12 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
     login, last of them, that exits 0 takes it at once to wait (_wait_job) on whether its
     harness has that login now (`seat_auth`), and one it says it has not did not finish.  The
     first that fails ends them, and waits until what it said has been read: what to say about
-    it under the matrix, or "".  With `new`, `account` is a name no subscription lists yet, and
-    one that fails first takes what the harness made for it with it (its adapter's `forget`):
-    a login nobody lists is one nobody signs out, and ^C or a closed terminal can end that
-    wait.  No verbs is nothing to run, and the terminal stays."""
+    it under the matrix, or "".  A bare Esc at a login on this terminal stops it
+    (pty_relay.run_cancellable) and ends them unsaid, unwaited: _CANCELLED.  With `new`,
+    `account` is a name no subscription lists yet, and one that fails or is stopped first takes
+    what the harness made for it with it (its adapter's `forget`): a login nobody lists is one
+    nobody signs out, and ^C or a closed terminal can end that wait.  No verbs is nothing to
+    run, and the terminal stays."""
     if not verbs:
         return ""
     # the terminal is theirs, their own lines on it, never an ak screen with a moving rule over
@@ -5341,16 +5348,14 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                         # an install is the menu's own and ends with it; a browser a sign-in opens is the
                         # owner's, and outlives it (`owner`)
                         env = config.child_env()
-                        run = (pty_relay.run_cancellable if cancellable and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1
+                        run = (pty_relay.run_cancellable if verb.startswith("login")
+                               and _tty_fd(sys.stdin) == 0 and _tty_fd(sys.stdout) == 1
                                else lambda argv, env: (subprocess.run(argv, env=env).returncode, False))
                         code, cancelled = run([str(config.adapter(harness)), *verb.split()],
                                               env={**(owner.unmarked(env) if verb.startswith("login") else env),
                                                    **config.account_env(account),
                                                    **config.provider_env([provider] if provider else [])})
-                        if cancelled:
-                            failed = _CANCELLED
-                            break
-                        if not code and verb.startswith("login"):
+                        if not (code or cancelled) and verb.startswith("login"):
                             # a sign-in cut short can still exit 0 (codex 0.163's on ^C): it finished unless
                             # the harness says it has no login for it now -- no answer lets it stand.  Asking
                             # can take seconds, so ak's own screen waits on it: the login's lines standing
@@ -5366,11 +5371,12 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                                     keyboard.give()
                     except (config.Error, OSError) as exc:
                         print(f"{harness}: {exc}")
-                        code = 1
+                        code, cancelled = 1, False
                     finally:
                         signal.signal(signal.SIGINT, interrupt)
-                    if code:
-                        failed = f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added"
+                    if code or cancelled:
+                        failed = (_CANCELLED if cancelled else
+                                  f"{config.harness_name(harness)} {verb} did not finish; {picked} is not added")
                         if new:
                             try:
                                 subprocess.run([str(config.adapter(harness)), "forget"],
@@ -5379,7 +5385,8 @@ def _adapter_verbs(keyboard, harness, verbs, picked, account=None, provider=None
                                                stderr=subprocess.DEVNULL)
                             except (config.Error, OSError):
                                 pass              # no adapter to run: nothing ran to make anything either
-                        pause()
+                        if not cancelled:
+                            pause()
                         break
             finally:
                 if terminal._POPUP:
@@ -5399,8 +5406,7 @@ def sign_in(cfg, keyboard, picked):
     said has been read.  One that finished is asked its end at once (_renewed), so the menu
     comes back with its meter grey.  What to say under the screen, or ""."""
     provider, account, label = picked
-    if failed := _adapter_verbs(keyboard, logins.harness(cfg, provider), ("login again",), label, account,
-                                provider, cancellable=True):
+    if failed := _adapter_verbs(keyboard, logins.harness(cfg, provider), ("login again",), label, account, provider):
         return "" if failed is _CANCELLED else f"{label}'s sign-in did not finish"
     _renewed(cfg, provider, account or config.DEFAULT_ACCOUNT, label)
     return ""
@@ -5419,8 +5425,8 @@ def _add_subscription(cfg, keyboard, provider, listed, picked):
     login, run on the terminal under the account name last in `listed`, new (_adapter_verbs),
     then `listed` as the provider's `accounts` -- the ones it had, `default` when it had none,
     and that name.  Its harness is its models' or, with none left, the shipped default's
-    (config.provider_harnesses).  A login that fails adds nothing.  What to say under the
-    matrix, or ""."""
+    (config.provider_harnesses).  A login that fails or is stopped adds nothing.  What to say
+    under the matrix, "", or _CANCELLED."""
     harnesses = config.provider_harnesses(cfg, provider)
     if not harnesses:
         return f"config: no model names a harness for [providers.{provider}]"
@@ -5447,7 +5453,7 @@ def config_add_provider(cfg, keyboard):
     picks the provider, logs it in, and adds the model, Esc there coming back here.  Each is
     signed in under a new random account name (`fresh`), so its login starts empty and the
     owner picks the account signed in to; one that does not finish leaves nothing of it
-    (_adapter_verbs).
+    (_adapter_verbs), and a bare Esc at it comes back here.
 
     A new provider's harness, the shipped default's for it, is installed when its program is
     nowhere to be found, then logged in: each its adapter's own verb, run as install.sh runs
@@ -5501,28 +5507,32 @@ def config_add_provider(cfg, keyboard):
         if act != "enter" or not offers:
             continue
         _, picked, (kind, name, listed) = offers[here[1]]
-        if kind != "through":
-            break
-        failed = _adapter_verbs(keyboard, name, () if config.harness_present(name)
-                                else ("install",), picked)
-        if not failed:
+        if kind == "through":
+            failed = _adapter_verbs(keyboard, name, () if config.harness_present(name)
+                                    else ("install",), picked)
+            if not failed:
+                try:
+                    config_add(cfg, keyboard, through=name)
+                except Back:
+                    continue
+            return failed
+        fresh = os.urandom(3).hex()   # another each try: a `forget` that failed left the last one's login
+        if kind == "more":
+            failed = _add_subscription(cfg, keyboard, name, [*listed[:-1], fresh], picked)
+        else:
             try:
-                config_add(cfg, keyboard, through=name)
-            except Back:
-                continue
-        return failed
-    if kind == "more":
-        return _add_subscription(cfg, keyboard, name, listed, picked)
-    try:
-        harness, first = config.provider_harness(shipped, name)
-    except config.Error as exc:
-        return f"config: {exc}"
-    if first in cfg["models"]:
-        return f"{picked} adds its model as {first}, and a model has that name; nothing added"
-    verbs = () if config.harness_present(harness) else ("install",)
-    failed = _adapter_verbs(keyboard, harness, (*verbs, "login"), picked, fresh, name, new=True)
-    if failed:
-        return failed
+                harness, first = config.provider_harness(shipped, name)
+            except config.Error as exc:
+                return f"config: {exc}"
+            if first in cfg["models"]:
+                return f"{picked} adds its model as {first}, and a model has that name; nothing added"
+            verbs = () if config.harness_present(harness) else ("install",)
+            failed = _adapter_verbs(keyboard, harness, (*verbs, "login"), picked, fresh, name, new=True)
+            if not failed:
+                break
+        if failed is not _CANCELLED:
+            return failed
+        clock.forget()                # the login's screen: the list back from it is as it is
     table, seen = {**shipped["providers"][name], "accounts": [fresh]}, []
     try:              # its models are the ones its new login lists
         models = _offered(harness, "config · add a subscription", provider=name,
@@ -6418,6 +6428,8 @@ def models_page(cfg, keyboard):
 
         def log_in(row):
             said = _adapter_verbs(keyboard, harness, ("login",), row[1], provider=row[0])
+            if said is _CANCELLED:
+                return ""
             if not said:
                 config.forget_catalog(harness)       # its models are listed now
                 got.clear()
@@ -8380,6 +8392,8 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
                         if not dry_run:
                             keyboard.take()   # given to a harness that could not take it
                         pause(f"new session: {exc}")
+                    if name is _CANCELLED:
+                        name, newborn = None, made    # back on its row, as it was
                     if name and overlay:
                         return 0          # the popup's client is on the new seat
                     cursor = name or cursor

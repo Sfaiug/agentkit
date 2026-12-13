@@ -183,7 +183,8 @@ class ALoginJustAddedComesUp(Page, unittest.TestCase):
         # a sign-in that fails adds nothing
         self.fakes["claude"].answer("login", "<refused>", 1)
         self.pick("Claude II")
-        self.term.wait("<refused>")
+        # the sign-in over: a key before is its own, gone with it
+        self.term.wait(lambda screen: "<refused>" in screen and "esc back" in screen)
         self.at(BACK)
         self.term.keys("Enter")
         self.term.wait(lambda screen: title(screen) == PAGE and "is not added" in screen)

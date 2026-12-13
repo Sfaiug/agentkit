@@ -128,7 +128,8 @@ class NewSubscriptionSignsInAfresh(unittest.TestCase):
         before = self.config.read_text()
         self.fakes["codex"].answer("login", "<refused>", 1)
         self.pick("ChatGPT")
-        self.term.wait("<refused>")
+        # the sign-in over: a key before is its own, gone with it
+        self.term.wait(lambda screen: "<refused>" in screen and "esc back" in screen)
         self.term.keys("Enter")                           # what it said read
         self.term.wait(lambda screen: title(screen) == PAGE
                        and "Codex login did not finish; ChatGPT is not added" in screen)
@@ -140,7 +141,7 @@ class NewSubscriptionSignsInAfresh(unittest.TestCase):
         self.open({"fable": "claude"})
         self.fakes["codex"].answer("login", "<codex says>", 1)
         self.pick("ChatGPT")
-        self.term.wait("<codex says>")
+        self.term.wait(lambda screen: "<codex says>" in screen and "esc back" in screen)
         self.term.keys("Enter")
         self.term.wait(lambda screen: title(screen) == PAGE and "is not added" in screen)
         self.fakes["claude"].answer("login", "<claude says>", 1)
