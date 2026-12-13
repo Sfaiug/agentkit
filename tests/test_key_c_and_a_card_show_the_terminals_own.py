@@ -1,4 +1,4 @@
-"""On `c`, on Subscriptions with an act picked, and with a card up over either, a menu in its own
+"""On `c`, its sessions page, Subscriptions and its removal card, a menu in its own
 window on a terminal the look reads on (tests/test_the_look_reads.py) fills only the highlight:
 some cell is on it -- the keys' mark, the act, the card's answer -- every cell that sets a
 background sets that one, and none is reversed.  The ak screen is
@@ -70,16 +70,15 @@ class CAndACardShowTheTerminalsOwn(unittest.TestCase):
             self.assertEqual({fill for _, fill in cells} - {frozenset()}, {LIT},
                              {text for text, fill in cells if fill - LIT})
 
-    def test_c_subscriptions_and_a_card_over_each_fill_only_the_highlight(self):
+    def test_c_its_pages_and_a_removal_card_fill_only_the_highlight(self):
         self.rest((), "esc leave")
         self.assert_only_lit("c", self.rest(("c",), "› Fable 5.1"))
-        self.assert_only_lit("a card over c", self.rest(("a", "Enter"), "› ✓ Keep"))
-        self.rest(("Escape",), "⏎ apply to 1")      # the card goes, its page stays
+        self.assert_only_lit("sessions", self.rest(("a",), "⏎ apply to 1"))
         self.rest(("Escape",), "a apply")
         self.rest(("Down", "Down", "Down"), "› Subscriptions")     # past 6 Astra and Models
         self.rest(("Enter",), "› Claude")
         self.assert_only_lit("Subscriptions, an act picked", self.rest(("Right",), "⏎ remove"))
-        self.assert_only_lit("a card over Subscriptions", self.rest(("Enter",), "› ✓ Keep"))
+        self.assert_only_lit("Remove over Subscriptions", self.rest(("Enter",), "× Remove"))
 
 
 if __name__ == "__main__":

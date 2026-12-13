@@ -84,7 +84,7 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
                  record={"workers": ["astra"], "reviewers": ["astra"]})
 
     def applied(self):
-        """The screen once `Apply` is picked and the matrix is back, and the one before `a`."""
+        """The screen once Enter applies and the matrix is back, and the one before `a`."""
         self.term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1", **OFFLINE})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
@@ -92,8 +92,6 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
         self.term.keys("c")
         before = self.term.wait(lambda screen: key_line(screen) == KEYS)
         self.term.keys("a", "Enter")
-        self.term.wait(lambda screen: "  × Apply" in lines(screen))
-        self.term.keys("Down", "Enter")
         return self.term.wait(lambda screen: key_line(screen) == KEYS
                               and "signed out" in screen), before
 

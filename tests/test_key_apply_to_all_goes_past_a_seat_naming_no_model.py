@@ -1,4 +1,4 @@
-"""`Apply` on `a` goes on past a seat whose record holds no model's name as its orchestrator.
+"""Enter on `a` goes on past a seat whose record holds no model's name as its orchestrator.
 
 A hand-edited record's orchestrator, a list where ak writes a name, once ended the menu with a
 TypeError before the seats listed after it took anything.  That seat takes [defaults]'s executors
@@ -42,8 +42,6 @@ class ApplyGoesPastASeatNamingNoModel(unittest.TestCase):
         term.keys("c")
         term.wait(lambda screen: key_line(screen) == KEYS)
         term.keys("a", "Enter")
-        term.wait("› ✓ Keep")
-        term.keys("Down", "Enter")
         screen = term.wait(lambda screen: key_line(screen) == KEYS and "  acme-a: " in screen)
         self.assertIn("orchestrator must be a model name",
                       " ".join(line.strip() for line in lines(screen)))

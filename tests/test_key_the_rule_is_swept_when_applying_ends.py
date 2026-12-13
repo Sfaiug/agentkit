@@ -1,11 +1,10 @@
-"""When `Apply` on `c` finishes counting, a light passes once along the header's rule.
+"""When `a` on `c` finishes counting, a light passes once along the header's rule.
 
 The owner (24 Nov 2026): "A job ak can count fills the rule step by step and says "3 of 7" beside
 the page name, as an update does; when it ends a light passes once."  Once the count has run
-through every session the card named and `c` is drawn again, a light crosses row 2 left to right
+through every ticked session and `c` is drawn again, a light crosses row 2 left to right
 in 0.45 s (`motion.SWEEP`), played by the page's own clock: a pointer move does not end it, past
-0.45 s every cell is the border's colour again, and a second `Apply` over a seat already holding
-the defaults passes the same light.  `Keep`, and motion off (`motion.movable`), light no cell.
+0.45 s every cell is the border's colour again.  Applying again passes the same light.
 
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) in true
 colour at 100 columns over one seat as ak leaves it (tests/fixtures/akseat.py), its clock held
@@ -105,14 +104,10 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         return self.wait_coloured(term, lambda s: test(s.splitlines()[1]), why, bound).splitlines()[1]
 
     def apply_on(self, term):
-        """Open `a` on `c`, pick `Apply`, and wait for `c` to draw back."""
-        term.keys("a", "Enter")
-        term.wait(lambda screen: {"  No session restarts.", "  × Apply"} <= set(lines(screen)))
-        term.keys("Down")
-        term.wait(lambda screen: "› × Apply" in lines(screen))
+        term.keys("a")
+        term.wait("No session restarts.")
         term.keys("Enter")
-        return term.wait(lambda screen: "a apply to all sessions" in key_line(screen)
-                         and "  × Apply" not in lines(screen))
+        return term.wait(lambda screen: "a apply to all sessions" in key_line(screen))
 
     def move_pointer_to(self, term, label):
         """Move the pointer onto `label`'s row and wait for the highlight to land there."""
@@ -183,44 +178,19 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         self.wait_rule(term, lambda r: not lit_cells(r, border),
                        "rule stayed lit past SWEEP on second Apply")
 
-        # Opening a second Apply card mid-sweep clears the light on the card and after Keep/Esc.
-        for answer in ("Enter", "Escape"):
-            with self.subTest(cancel_mid_sweep=answer):
-                began = self.now + 1.0
-                self.at(began)
-                self.apply_on(term)
-                self.at(began + SWEEP / 2)
-                self.wait_rule(
-                    term,
-                    lambda r: (c := lit_cells(r, border)) and 0 not in c and len(c) < 100,
-                    "no light passed before opening second card")
-                term.keys("a", "Enter")
-                self.wait_coloured(
-                    term,
-                    lambda s: "› ✓ Keep" in SGR.sub("", s) and not lit_cells(s.splitlines()[1], border),
-                    "second Apply card inherited the previous sweep")
-                term.keys(answer)
-                term.wait(lambda screen: "⏎ apply to 1" in key_line(screen))   # its page's Esc
-                term.keys("Escape")
-                self.wait_coloured(
-                    term,
-                    lambda s: "a apply to all sessions" in key_line(SGR.sub("", s))
-                    and "× Apply" not in SGR.sub("", s)
-                    and not lit_cells(s.splitlines()[1], border),
-                    f"{answer} on second Apply card left the rule lit")
-
-    def test_keep_and_motion_off_light_no_cell_of_the_rule(self):
-        # After Keep in true colour, no cell of the rule is ever lit.
+    def test_esc_and_motion_off_light_no_cell_of_the_rule(self):
         term = self.open_c()
         border = rule_colours(self.rule(term))[0]
         self.assertTrue(border)
+        self.apply_on(term)
+        self.at(self.now + SWEEP / 2)
+        self.wait_rule(term, lambda r: lit_cells(r, border), "no light before reopening the page")
         began = self.now
-        term.keys("a", "Enter")
-        term.wait(lambda screen: "› ✓ Keep" in lines(screen))
-        term.keys("Enter")
-        term.wait(lambda screen: "⏎ apply to 1" in key_line(screen))       # its page's Esc
+        term.keys("a")
+        term.wait("⏎ apply to 1")
+        self.assertEqual(lit_cells(self.rule(term), border), {})
         term.keys("Escape")
-        term.wait(lambda screen: key_line(screen) == KEYS and "  × Apply" not in lines(screen))
+        term.wait(lambda screen: key_line(screen) == KEYS)
         self.assertEqual(lit_cells(self.rule(term), border), {})
         self.at(began + SWEEP / 2)
         self.move_pointer_to(term, "Models")

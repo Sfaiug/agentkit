@@ -4,7 +4,7 @@ The owner (30 Oct 2026): "if it is merely a model change or effort, or both, the
 should be able to happen inside the session, without any need to restart."  A step on a seat's
 `c` types only `/effort <level>` into its harness as it closes, asks nothing; its record holds the
 level.  `a`, over a seat that can switch in place and one that must restart, names only the
-second on its card and moves both.  Black-box: `AK_BIN`, in a person's terminal, over seats whose
+second above its rows and moves both.  Black-box: `AK_BIN`, in a person's terminal, over seats whose
 panes keep each line typed into them, their harnesses fakes; fails against `/bin/false`.
 """
 
@@ -86,10 +86,10 @@ class SwitchInPlace(unittest.TestCase):
         term.wait("c config")
         term.keys("c")
         term.wait(lambda screen: "a apply to all sessions" in key_line(screen))
-        term.keys("a", "Enter")
-        screen = term.wait(lambda screen: "  × Apply" in rows(screen))
+        term.keys("a")
+        screen = term.wait("⏎ apply to 2")
         self.assertIn("  acme-away restarts on Fable 5.1 at xhigh.", rows(screen))
-        term.keys("Down", "Enter")
+        term.keys("Enter")
         self.assertEqual(here.wait_lines(2), ["/model claude-fable-5-1", "/effort xhigh"])
         deadline = time.monotonic() + 30
         while self.pid(away) == pids[1] or not all(
