@@ -983,8 +983,9 @@ cron_runs() {
 }
 cron_start() {
   have sudo || return 1
-  # `service` may return before cron shows in /proc, or exit nonzero after starting it.
-  sudo -n service cron start </dev/null >/dev/null 2>&1 || true
+  [ "${PKG_MGR:-apt}" = apt ] || have "$1" || return 1
+  # Either command may return before cron shows in /proc, or exit nonzero after starting it.
+  sudo -n "$@" </dev/null >/dev/null 2>&1 || true
   local attempt
   for attempt in {1..15}; do
     cron_runs && return 0
@@ -992,18 +993,40 @@ cron_start() {
   done
   cron_runs
 }
-CRON_DOWN=0
+cron_enabled() {
+  local enabled_state
+  enabled_state=$(systemctl is-enabled "$1" 2>/dev/null || true)
+  # enabled-runtime also exits zero, but lasts only until reboot.
+  [ "$enabled_state" = enabled ] || [ "$enabled_state" = static ]
+}
+CRON_RETRY=""
 cron_said() {
-  if [ "$OS" = Darwin ] || cron_runs; then
-    [ -z "$1" ] || { rm -f -- "$AK/state/server"; echo "server: $1"; }
-  elif cron_start; then
-    [ -z "$1" ] || { rm -f -- "$AK/state/server"; echo "server: $1"; }
-    # Without systemd nothing brings cron back after a reboot, even though this install started it.
-    [ -d "${AK_RUN_SYSTEMD:-/run/systemd/system}" ] ||
-      note "nothing starts cron when this machine starts, so \`sudo service cron start\` is needed after each restart"
-  else
-    CRON_DOWN=1
-    note "cron is not running here, so nothing runs ak watch; start it (sudo service cron start) and have it start with this machine"
+  local manager=${PKG_MGR:-apt} CRON_UNIT=cron started=0
+  local run_systemd=${AK_RUN_SYSTEMD:-/run/systemd/system}
+  case $manager in
+    dnf) CRON_UNIT=crond ;;
+    pacman) CRON_UNIT=cronie ;;
+  esac
+  local -a start=(service "$CRON_UNIT" start)
+  if [ "$manager" != apt ] && [ -d "$run_systemd" ] && have systemctl; then
+    start=(systemctl start "$CRON_UNIT")
+  fi
+  if [ "$OS" != Darwin ] && ! cron_runs; then
+    if ! cron_start "${start[@]}"; then
+      CRON_RETRY="sudo ${start[*]}"
+      note "cron is not running here, so nothing runs ak watch; start it ($CRON_RETRY) and have it start with this machine"
+      return
+    fi
+    started=1
+  fi
+  [ -z "$1" ] || { rm -f -- "$AK/state/server"; echo "server: $1"; }
+  if [ "${start[0]}" = systemctl ]; then
+    if systemctl is-active -q "$CRON_UNIT" 2>/dev/null && ! cron_enabled "$CRON_UNIT"; then
+      sudo -n systemctl enable "$CRON_UNIT" >/dev/null 2>&1 || true
+      cron_enabled "$CRON_UNIT" || note "$CRON_UNIT is not enabled to start at boot"
+    fi
+  elif [ "$started" = 1 ] && { [ "$manager" != apt ] || [ ! -d "$run_systemd" ]; }; then
+    note "nothing starts cron when this machine starts, so \`sudo ${start[*]}\` is needed after each restart"
   fi
 }
 case "$ROLE" in
@@ -1741,7 +1764,7 @@ fi
 pending=""
 add_pending() { pending="$pending  $1"$'\n'; }
 [ -z "${CLIENT_PRUNE_PENDING:-}" ] || add_pending "$CLIENT_PRUNE_PENDING"
-[ "${CRON_DOWN:-0}" = 0 ] || add_pending "cron -- start it with \`sudo service cron start\`, have it start with this machine, then run: $INSTALL_RERUN"
+[ -z "${CRON_RETRY:-}" ] || add_pending "cron -- start it with \`$CRON_RETRY\`, have it start with this machine, then run: $INSTALL_RERUN"
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   # One model program is enough (step 3), so the ones not chosen are not named: only a
   # machine with none at all is told, once, how to get one.
@@ -1803,7 +1826,7 @@ else
 fi
 # An install whose cron still does not run leaves no ak that can run: skip (j)'s closing lines
 # and fail once everything else is done.
-[ "${CRON_DOWN:-0}" = 0 ] || exit 1
+[ -z "${CRON_RETRY:-}" ] || exit 1
 
 # --- (j) whether this machine stays on, said last -----------------------------
 # ak works while its owner sleeps, so it needs one machine that stays on, and a laptop does not.

@@ -38,6 +38,7 @@ class LinuxPackages(unittest.TestCase):
         self.addCleanup(home.close)
         installer.prepare(home)
         installer.own_home(home)
+        home.env["AK_RUN_SYSTEMD"] = str(home.root / "no-systemd")
         installer.without(home, "apt-get", *INSTALL, *gone)
         home.refuse(manager, MANAGER)
         home.fake("sudo", f'#!/bin/sh\n[ "$1" = -E ] && [ "$2" = {manager} ] || exit 1\nshift\nexec "$@"\n')
