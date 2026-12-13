@@ -57,12 +57,15 @@ class TranscriptReadOnce(unittest.TestCase):
                 self.assertEqual(why.code, 0, why.out + why.err)
                 return why.out.splitlines()[0].split()[1]
 
+            def refuse_read():
+                was = transcript.stat()
+                transcript.chmod(0)
+                os.utime(transcript, ns=(was.st_atime_ns, was.st_mtime_ns))
+                with self.assertRaises(PermissionError):
+                    transcript.open("rb")
+
             self.assertEqual(word(), "done")
-            was = transcript.stat()
-            transcript.chmod(0)
-            os.utime(transcript, ns=(was.st_atime_ns, was.st_mtime_ns))
-            with self.assertRaises(PermissionError):
-                transcript.open("rb")
+            refuse_read()
             self.assertEqual(word(), "done")
 
             transcript.chmod(0o644)
@@ -83,11 +86,13 @@ class TranscriptReadOnce(unittest.TestCase):
             transcript.write_text("")
             self.assertNotEqual(word(), "done")
             digest = receipt.read_bytes()
+            refuse_read()      # the status lookup already saw the missing words
             listed = home.ak("plan", env={"AGENTKIT_SESSION": "acme"})
             self.assertEqual(listed.code, 0, listed.out + listed.err)
             self.assertEqual(fake.n, 1)
             self.assertEqual(receipt.read_bytes(), digest)
             self.assertNotEqual(word(), "done")
+            transcript.chmod(0o644)
             original = plan.read_text()
             plan.write_text("- [x] The upload page has a cancel button\n")
             self.assertNotEqual(word(), "done")

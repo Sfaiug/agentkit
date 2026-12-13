@@ -67,6 +67,7 @@ own words hold and drops every other. Then `ak hand-in done`, with gaps or with 
 # what a seat owes while its plan's every line is done and no check found that it holds
 # everything its owner said, as `stop.owed_line` names it
 OWED = "a check of its finished plan against what its owner said"
+MISSING = "missing"     # a check read owner words here, but none remain
 
 
 def on(cfg):
@@ -106,6 +107,14 @@ def owed(name, text, *, automatic=False):
     check."""
     if not any(plan.BOX.match(line) for line in text) or any(plan.is_open(line) for line in text):
         return False
+    answer = comparison(name, text)
+    # Hold the seat, but an automatic check of nothing would erase the receipt
+    # needed when the owner's words return.
+    return not automatic if answer == MISSING else answer
+
+
+def comparison(name, text):
+    """Whether a check is due, or MISSING, cached alike for status and `ak plan`."""
     try:
         if not on(config.load()):
             return False
@@ -128,11 +137,10 @@ def owed(name, text, *, automatic=False):
             owner = owner_words(name, seats)
     except (OSError, ValueError, config.Error):
         return True
-    if kept and not owner:
-        # A check read words here before. Hold the seat, but an automatic check of
-        # nothing would erase the receipt needed when those words return.
-        return not automatic
-    answer = bool(owner) and (not kept or not covers(kept, owner, text))
+    if owner:
+        answer = not kept or not covers(kept, owner, text)
+    else:
+        answer = MISSING if kept else False
     # kept only for the seats `read` claimed: a record, or a conversation not proven its, that
     # differs from those read now is no input the key holds, and its answer no kept one
     if read and seats == claimed:
@@ -180,8 +188,10 @@ def answered(path, read):
         was = json.loads(path.read_text(encoding="utf-8")) if read else None
     except (OSError, ValueError):
         return None
-    return (was["owed"] if isinstance(was, dict) and was.get("read") == read
-            and isinstance(was.get("owed"), bool) else None)
+    if isinstance(was, dict) and was.get("read") == read:
+        answer = was.get("owed")
+        if isinstance(answer, bool) or answer == MISSING:
+            return answer
 
 
 def owner_words(name, seats):
