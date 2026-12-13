@@ -341,10 +341,15 @@ def seat_token_sources(record, conversation=None):
 RUNNING = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
 
 
+def _count(value):
+    """That value as a count of tokens, or None where it is no count."""
+    return value if type(value) is int and value >= 0 else None
+
+
 def _running(usage):
     """`RUNNING`'s counts in that usage: one it leaves out, or writes as no count, is 0."""
     usage = usage if isinstance(usage, dict) else {}
-    return [count if type(count) is int and count >= 0 else 0 for count in map(usage.get, RUNNING)]
+    return [_count(usage.get(key)) or 0 for key in RUNNING]
 
 
 def _by_type(running):
@@ -364,12 +369,17 @@ def seat_token_usage(entry, cursor):
     if entry.get("type") != "event_msg" or payload.get("type") != "token_count":
         return None
     usage = (payload.get("info") or {}).get("total_token_usage") or {}
-    total = usage.get("total_tokens")
+    total = _count(usage.get("total_tokens"))
     running = _running(usage)
-    if type(total) is int and total >= 0 and moment(entry.get("timestamp")) is not None:
+    if total is not None and moment(entry.get("timestamp")) is not None:
         # A cursor saved before the counts were carried read steps whose counts it lacks.
         known = "running" in cursor or "total" not in cursor
         previous, before = cursor.get("total", 0), cursor.get("running", [0] * len(RUNNING))
+        if _count(usage.get("output_tokens")) is None:
+            # Its output is what its total holds beyond its input, else, with no input to tell
+            # it from, the step before's: 0 would hand all of it to the next step that has one.
+            fresh = _count(usage.get("input_tokens"))
+            running[-1] = before[-1] if fresh is None else max(0, total - fresh)
         grown = [max(0, now - was) for was, now in zip(before, running)]
         cursor["total"], cursor["running"] = max(previous, total), running
         return (entry["timestamp"], f"{Path(cursor['source']).name}:{total}",
