@@ -7501,9 +7501,7 @@ def apply_defaults(cfg, back, clock=None):
                 if (now := same(name, token, records)) is not None}
         by = {}                   # {orchestrator: its seats}
         for name in seats:
-            selection = selection_of(cfg, name)
-            by.setdefault(None if selection is None else selection["orchestrator"],
-                          []).append(name)
+            by.setdefault((selection_of(cfg, name) or {}).get("orchestrator"), []).append(name)
         return [line for model, names in by.items() for line in (
             row("-" if model is None else config.model_name(cfg, model), ("model", model), names,
                 sessions(names)),
@@ -7515,10 +7513,10 @@ def apply_defaults(cfg, back, clock=None):
     def word():
         return f"apply to {len(ticked())}" if ticked() else None
 
-    # {name: (its seat_token, whether it moves)} each seat ticked as the card was last read, by
-    # the name it goes by then and as its record read then -- a seat moves, ends or is renamed
-    # while the card is up -- one not running [defaults]'s orchestrator at its entry's effort
-    # moving: once answered it is read again (config_page), and Apply does what that reading says
+    # {name: (seat_token, moves)} each seat ticked as the card was last read, by the name it goes
+    # by then and as its record read then -- a seat moves, ends or is renamed while the page is
+    # open -- one not running [defaults]'s orchestrator at its entry's effort moving: once
+    # answered it is read again (config_page), and Apply does what that reading says
     asked = {}
 
     def card():

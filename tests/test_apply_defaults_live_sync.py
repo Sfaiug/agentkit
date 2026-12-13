@@ -18,8 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.sandbox import Sandbox  # noqa: E402
 from agentkit import config, handback, menu, orch, terminal, usage  # noqa: E402
 
-NONE = {"no session to apply them to": []}
-
 
 class ApplyLive(Sandbox):
     def setUp(self):
@@ -31,9 +29,8 @@ class ApplyLive(Sandbox):
         self.closed, self.made, self.switch = set(), 0, Mock(return_value=None)
         for target, name, value in (
                 (orch, "listing", self.listing), (orch, "switch_orchestrator", self.switch),
-                (orch, "switch_lines", lambda *_a: ["/model"]),
-                (handback, "redress_seat", Mock()),
-                (usage, "held", lambda _cfg: {}), (terminal, "counting", Mock()),
+                (orch, "switch_lines", Mock()), (handback, "redress_seat", Mock()),
+                (usage, "held", Mock()), (terminal, "counting", Mock()),
                 (terminal, "utf8", lambda: True), (menu, "_held", (self.cfg, menu.NOT_READ))):
             self.stack.enter_context(patch.object(target, name, value))
         for name in ("alpha", "beta", "gamma"):
@@ -56,7 +53,7 @@ class ApplyLive(Sandbox):
         Each draw's rows as text, `›` leading the highlight's; what `a` says; the seats changed."""
         drawn, keys, cards, self.asked = [], iter(keys), iter(cards), []
 
-        def matrix_key(_title, body, places, _rows, here, top, _note, line, *_a, **_kw):
+        def matrix_key(_title, body, places, _rows, here, top, *_a, **_kw):
             drawn.append(["›" * (places[at][0] == here) + " ".join(
                 terminal.plain(text).replace("›", "").split()) for at, text in enumerate(body)])
             before, act, text = (*next(keys, (None, "back", None)), None)[:3]
@@ -67,13 +64,12 @@ class ApplyLive(Sandbox):
             return act, here, None, top
 
         def confirm(question, _meaning, _answer, around, _wait):
-            def shown():
-                around(["card"], "")
-                return terminal.frame.call_args.args[1]
             self.asked.append(question)
-            before = shown()
+            around([], "")
             next(cards, lambda: None)()
-            self.assertEqual(shown(), before)       # nothing moves under the card
+            around([], "")
+            before, after = (call.args for call in terminal.frame.call_args_list[-2:])
+            self.assertEqual(before, after)         # nothing moves under the card
             return True
         with patch.object(menu, "matrix_key", matrix_key), patch.object(terminal, "frame"), \
                 patch.object(terminal, "confirm", confirm), redirect_stdout(io.StringIO()):
@@ -86,37 +82,33 @@ class ApplyLive(Sandbox):
         old, new = (config.model_name(self.cfg, name) for name in (self.old, self.new))
 
         def moves():
-            config.update_session("alpha", orchestrator=self.new)
+            self.closed.add("alpha")
+            config.update_session(self.old, orchestrator=self.new)      # above that model now
             self.seat("delta", self.new)
-            self.closed.add("gamma")
             cfg = config.load()             # new seats' orchestrator is now the old one
             cfg["defaults"].update(orchestrator=self.old)
             config.save(cfg, cfg["defaults"])
         drawn, said, taken = self.apply((moves, None, f"■ {self.old}"), (None, "enter"))
         self.assertEqual(drawn, [
             [f"›{old} ■ 3 sessions", "■ alpha", f"■ {self.old}", "■ gamma"],
-            [f"{new} ■ 2 sessions", "■ alpha", "■ delta", f"{old} ■ 1 session", f"›■ {self.old}"]])
-        self.assertEqual((said, taken), ({}, {"alpha", "delta", self.old}))
+            [f"{new} ■ 2 sessions", f"›■ {self.old}", "■ delta", f"{old} ■ 1 session", "■ gamma"]])
+        self.assertEqual((said, taken), ({}, {self.old, "delta", "gamma"}))
         self.assertEqual([call.args[1:3] for call in self.switch.call_args_list],
-                         [("alpha", self.old), ("delta", self.old)])
+                         [(self.old, self.old), ("delta", self.old)])
 
     def test_an_unticked_seat_stays_so_renamed_and_one_made_under_its_name_is_ticked(self):
-        def remade():
-            config.session_path("beta").unlink()
+        def meanwhile():
+            config.rename_session("alpha", "omega")
             self.seat("beta")
-        drawn, _, taken = self.apply(
-            (None, "space", "beta"), (None, "space", "alpha"),
-            (lambda: (config.rename_session("alpha", "omega"), remade()), None), (None, "enter"))
+        drawn, _, taken = self.apply((None, "space", "beta"), (None, "space", "alpha"),
+                                     (meanwhile, None), (None, "enter"))
         self.assertEqual(drawn[-1][1:], ["›□ omega", "■ gamma", "■ beta"])
         self.assertEqual(taken, {"beta", "gamma"})
 
     def test_a_rename_between_the_listing_and_the_records_drops_no_seat(self):
-        listing = self.listing
-
         def renamed(**kw):
-            found = listing(**kw)
-            if config.session_record("alpha"):
-                config.rename_session("alpha", "omega")
+            found = self.listing(**kw)
+            config.rename_session("alpha", "omega")
             return found
         with patch.object(orch, "listing", renamed):
             drawn, *_ = self.apply()
@@ -126,7 +118,6 @@ class ApplyLive(Sandbox):
         def meanwhile():
             config.rename_session("alpha", "omega")
             self.closed.add("beta")
-            config.session_path("gamma").unlink()
             self.seat("gamma")              # another seat: the card, asked again, leaves it out
             self.seat("delta")
         _, said, taken = self.apply((None, "enter"), cards=[meanwhile])
@@ -135,7 +126,7 @@ class ApplyLive(Sandbox):
 
     def test_the_page_closes_saying_why_once_no_seat_is_left(self):
         drawn, said, _ = self.apply((lambda: self.closed.update(config.session_records()), None))
-        self.assertEqual((len(drawn), said), (1, NONE))
+        self.assertEqual((len(drawn), said), (1, {"no session to apply them to": []}))
 
 
 if __name__ == "__main__":
