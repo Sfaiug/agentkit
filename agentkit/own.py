@@ -248,8 +248,8 @@ def task_note(cfg, marked, unreviewed):
 def by_role(teams, now, work, cfg, opened=None):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's own teams `teams`, the
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
-    in the order held (matrix.team_now), and `work`, `ledger.counted`'s seats' by name and
-    effort.  `team` sums the teams `teamed` keeps (the tasks the orchestrators' rows share out);
+    in the order held (matrix.team_now), and `work`, turn seconds and check gaps by name, effort,
+    harness and model.  `team` sums the tasks the orchestrators' rows share out (`teamed`);
     a role's rows (harness, model, name, effort, in_use, OWN_COUNTS, hours and usage) cover every
     model at an effort in `opened` (`now` when omitted) or `now` and every model at an effort
     that did that role in `teams`, where `opened` is given only those drawn in use in it and
@@ -261,17 +261,20 @@ def by_role(teams, now, work, cfg, opened=None):
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page
     first = now if opened is None else opened
-    # A seat's own turns and done checks are metered by name and effort alone: an orchestrator
-    # row takes those of each name and effort its tasks were orchestrated as, and a seat that
-    # orchestrated none counts for the model its name runs now.
-    by_seat, rows_of = {}, {}   # {row: [turns' seconds, checks' gaps]}
+    # Only turns and checks without a recorded release follow every row the seat orchestrated
+    # tasks as, or the model its name runs now if it orchestrated none.
+    by_row, rows_of = {}, {}
     for team in teams:
         did = team["orchestrator"]
         if did["name"] is not None and (effort := recorded(did["effort"])):
             rows_of.setdefault((did["name"], effort), set()).add((*model_of(did, cfg), effort))
-    for seat, (seconds, gaps) in work.items():
-        for one in rows_of.get(seat) or [(*model_of({"name": seat[0]}, cfg), seat[1])]:
-            has = by_seat.setdefault(one, [[], []])
+    for (name, effort, harness, model), (seconds, gaps) in work.items():
+        rows = rows_of.get((name, effort))
+        if model or not rows:
+            did = {"name": name, "harness": harness, "model": model}
+            rows = [(*model_of(did, cfg), effort)]
+        for one in rows:
+            has = by_row.setdefault(one, [[], []])
             has[0] += seconds
             has[1] += gaps
     chosen = teamed(teams, now, cfg, opened)
@@ -316,7 +319,7 @@ def by_role(teams, now, work, cfg, opened=None):
         # drawn cannot be marked.  Asked on 12 Dec 2026 whether it stays or goes, the owner:
         # "Keep name and count".
         rows = {one: {**model_row(one), "in_use": one in in_use, **summed(found),
-                      **(own_work(*by_seat.get(one, ((), ())), *by_outcomes.get(one, ()))
+                      **(own_work(*by_row.get(one, ((), ())), *by_outcomes.get(one, ()))
                          if role == "orchestrator" else {})}
                 for one, found in did.items() if opened is None or one in lead
                 or one[3] is not None and total.get(one, 0) >= FEW}

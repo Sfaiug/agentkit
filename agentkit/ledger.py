@@ -365,10 +365,13 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         wrote[seat] = wrote.get(seat, 0) + crew["tasks"]
     for team in (*teams.values(), *crews.values(), *own_teams.values()):
         _orchestrated(team, by_seat, wrote)
-    work = {}       # {seat: ([each own turn's seconds], [each done check's gaps])}
+    work, by_release = {}, {}   # each seat's turn seconds and check gaps, together and by release
     for at, found in enumerate((turns, checks)):
-        for name, effort, *_, value in found:
-            work.setdefault(_seat(name, effort), ([], []))[at].append(value)
+        for name, effort, harness, model, value in found:
+            seat = _seat(name, effort)
+            work.setdefault(seat, ([], []))[at].append(value)
+            if with_own:
+                by_release.setdefault((*seat, harness, model), ([], []))[at].append(value)
     outcomes = {}   # {seat: [outcomes, outcomes_live]}
     for key, (_, seat, lived, owner, seen) in by_line.items():
         tried = outcomes.setdefault(seat, [0, 0])
@@ -385,6 +388,6 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
               "own_sizes": [{"upto": upto, **count} for upto, count in sorted(own_sizes.items())],
               "usage": {**sum_usage(usage), "orchestrator": orch_usage},
               "seats": seat_rows}
-    if with_own:    # and the `work` the seats' rows are made of
-        return result, sorted(own_teams.values(), key=lambda team: -team["tasks"]), work
+    if with_own:
+        return result, sorted(own_teams.values(), key=lambda team: -team["tasks"]), by_release
     return result
