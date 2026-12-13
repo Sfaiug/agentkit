@@ -160,6 +160,15 @@ class HandsOver(SeatMove):
         self.move("astra")
         self.assertIn("## Its conversation on opus\n\nIt cannot be read here.", self.handover())
 
+    def test_bad_rollout_header_does_not_hide_the_earlier_fallback(self):
+        config.update_session(SEAT, left=[{"harness": "muse", "cwd": str(self.root), "conversation": "main"}])
+        self.assertEqual(self.move("astra"), "")
+        rollout = self.root / "rollout.jsonl"
+        rollout.write_text("invalid header\n")
+        config.update_session(SEAT, conversation="second", transcript=str(rollout))
+        self.assertEqual(orch.switch_orchestrator(self.cfg, SEAT, "spark", {}, resumes=True), "")
+        self.assertIn(f"**claude:** {ANSWERED['text']}", self.handover())
+
     def test_each_raw_transcript_is_handed_on_in_its_place(self):
         self.said.pop("claude")
         with patch.object(Harness, "transcript", return_value="/tmp/acme/first.jsonl"):
