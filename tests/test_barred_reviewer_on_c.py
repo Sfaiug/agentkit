@@ -57,6 +57,10 @@ class BarredReviewerOnC(Sandbox):
         self.stack.enter_context(patch.object(menu.update, "agentkit_version", return_value="test"))
         self.stack.enter_context(patch.object(menu.handback, "redress_seat"))
         self.stack.enter_context(patch.object(menu, "blink"))
+        # `run` counts one frame a key on any host: a save lands at once, where a slow one draws
+        # `saving` and lets the next key go (menu._saving), and no second's redraw comes between
+        self.stack.enter_context(patch.object(menu, "_saving", lambda work, _doing: work()))
+        self.stack.enter_context(patch.object(menu, "STIR", None))
         config.save(self.cfg)
 
     def _screen(self, selected, born=False, session="fix-api", cfg=None):
