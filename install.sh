@@ -167,6 +167,12 @@ fi
 # fall back to their own dirs themselves, so every verb finds the same binary either way.
 INSTALL_PATH="$BIN:$NPM_PREFIX/bin:$PATH:$HOME/.opencode/bin:${GROK_BIN_DIR:-$HOME/.grok/bin}"
 MACHINE=0
+sudo_checked=0
+check_sudo() {
+  [ "$sudo_checked" = 0 ] || return 0
+  sudo_checked=1
+  command sudo -n true >/dev/null 2>&1 || command sudo -v
+}
 # What root runs to give this Linux sudo, and the group sudo admits.  Stock Arch and openSUSE
 # leave %wheel commented out in /etc/sudoers, a minimal openSUSE has no wheel group, and
 # openSUSE's targetpw asks root's password, which a box reached by key may not have; so a
@@ -221,9 +227,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
       "  su -l -c $(shell_quote "$get_sudo$wheel_on$add_sudo")" \
       "then log out and in again, and run this again:" "  $INSTALL_RERUN" >&2
     exit 1
-  elif [ "$TTY" = 1 ] && [ ! -e "$AK" ] &&
-       ! PATH="$INSTALL_PATH" command sudo -n true >/dev/null 2>&1 &&
-       ! PATH="$INSTALL_PATH" command sudo -v; then
+  elif [ "$TTY" = 1 ] && [ ! -e "$AK" ] && ! PATH="$INSTALL_PATH" check_sudo; then
     sudo_recipe
     acct=$(id -un 2>/dev/null || true)
     add_sudo=$(shell_quote usermod -aG "$group" "$acct")
@@ -340,6 +344,30 @@ for rc in "${rcs[@]}"; do
   echo "PATH line prepended to $rc"
 done
 export PATH="$INSTALL_PATH"
+
+# Packages and sign-ins can outlast sudo's timestamp. A first server install already asked.
+if [ "$SANDBOX" = 0 ] && [ "$TTY" = 1 ] && program sudo && [ "$(id -u)" != 0 ]; then
+  check_sudo || true
+  if [ -z "${AK_NO_SUDO_KEEPALIVE+x}" ] && command sudo -n true 2>/dev/null; then
+    (
+      # Waiting on a background child lets TERM stop the sleep immediately and reap it.
+      trap 'kill "$!" 2>/dev/null || true; wait; exit 0' TERM
+      while kill -0 "$$" 2>/dev/null; do
+        sleep 50 & wait "$!"
+        command sudo -n true & wait "$!" || exit 0
+      done
+    ) </dev/null >/dev/null 2>&1 &
+    SUDO_KEEPALIVE_PID=$!
+    previous_exit=$(trap -p EXIT)
+    stop_sudo_keepalive() {
+      local status=$?
+      kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+      wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+      if [ -n "$previous_exit" ]; then (eval "$previous_exit"; exit "$status"); fi
+    }
+    trap stop_sudo_keepalive EXIT
+  fi
+fi
 
 # --- (2) packages -----------------------------------------------------------
 if [ "$SANDBOX" = 0 ] && [ "$OS" = Darwin ]; then
@@ -558,8 +586,8 @@ fi
 # and the command that logs it in.  A subscription is offered where its program's adapter is
 # present, under the name every screen gives it (config.NAMES, which
 # tests/test_install_question.py holds these to), and is answered by that name in any case, by
-# its program's (grokbuild's binary is grok and antigravity's is agy), or by several parted by
-# commas.
+# its program's (grokbuild's binary is grok and antigravity's is agy), or by several separated
+# by commas or spaces.
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   installed="" offered="" names=""
   # a subscription, the program that runs its models, and that program's adapter
@@ -587,24 +615,35 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     # `read` trims the answer, and case folds as ASCII: a Turkish locale folds I to no i.  A
     # subscription's name is matched as typed; a program's, `all` and `none`, with every ASCII
     # space removed, as they always were.
-    answer=$(printf '%s' "$answer" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-    program=$(printf '%s' "$answer" | LC_ALL=C tr -d '[:space:]')
-    case "${installed:+1}:$program" in
+    answer=$(printf '%s' "$answer" | LC_ALL=C tr '[:upper:][:space:]' '[:lower:] ')
+    want() {
+      local each name bin one=${1// /}
+      if [ "$one" = all ]; then wanted+=" $choices"; return 0; fi
+      for each in $choices; do
+        IFS=: read -r name bin _ <<<"$each"
+        if [ "$1" = "$name" ] || [ "$one" = "$bin" ]; then wanted+=" $each"; return 0; fi
+      done
+      return 1
+    }
+    case "${installed:+1}:${answer// /}" in
       :|1:|1:none) ;;
-      :all|1:all) added=$offered ;;
       *) wanted="" bad="" added=""
+         choices=$(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]')
          IFS=, read -ra parts <<<"$answer"
-         # Each part is read as a whole answer is: trimmed, then matched.  Only an empty answer
-         # takes the default; a blank part names nothing, and read adds none after a closing comma.
+         # Try a whole comma field first so spaces inside a program name still work.
          for part in "${parts[@]}"; do
-           read -r part <<<"$part"; one=$(printf '%s' "$part" | LC_ALL=C tr -d '[:space:]') found=""
-           for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
-             IFS=: read -r name bin _ <<<"$each"
-             if [ "$part" = "$name" ] || [ "$one" = "$bin" ] || [ "$one" = all ]; then wanted="$wanted $each" found=1; fi
+           read -r part <<<"$part"
+           want "$part" && continue
+           before=$wanted
+           read -ra words <<<"$part"
+           for word in "${words[@]:-}"; do
+             want "$word" || bad=${bad:-"'$word'"}
            done
-           [ -n "$found" ] || bad=${bad:-"'$part'"}
+           # Where no word matched, name the whole unrecognized answer as before.
+           [ "$before" != "$wanted" ] || bad="'$part'"
+           [ -z "$bad" ] || break
          done
-         for each in $(printf '%s' "$offered" | LC_ALL=C tr '[:upper:]' '[:lower:]'); do
+         for each in $choices; do
            case "$wanted " in *" $each "*) added="$added${added:+ }$each" ;; esac    # once, in order
          done
          [ -z "$bad" ] || { added=""
