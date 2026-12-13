@@ -444,8 +444,7 @@ def _read_labels(*paths, errors="strict"):
     """Collect non-empty check labels and remove the files."""
     labels = set()
     for path in paths:
-        with suppress(OSError, UnicodeError):
-            labels.update(path.read_text(encoding="utf-8", errors=errors).splitlines())
+        labels.update((_read_regular(path, errors=errors) or "").splitlines())
         _unlink(path)
     return labels - {""}
 
@@ -472,10 +471,10 @@ def _unlink(path):
         path.unlink(missing_ok=True)
 
 
-def _read_regular(path):
+def _read_regular(path, errors="strict"):
     """The text of the regular file at `path`, or None: a pipe there holds up no reader."""
     try:
-        return config.read_regular(path).decode("utf-8")
+        return config.read_regular(path).decode("utf-8", errors)
     except (OSError, UnicodeError):
         return None
 
