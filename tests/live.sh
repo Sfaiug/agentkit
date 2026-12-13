@@ -15,6 +15,7 @@ if [ -n "${AK_LIVE_FAILED:-}" ]; then
   export AK_LIVE_FAILED="$AK_LIVE_FAILED.tmp"
   : >"$AK_LIVE_FAILED"
   : >"$AK_LIVE_FAILED.spent"
+  : >"$AK_LIVE_FAILED.spent-until"
   : >"$AK_LIVE_FAILED.skipped"
 fi
 unset AK_SHARD AK_ONLY   # host certification always exercises the whole live suite

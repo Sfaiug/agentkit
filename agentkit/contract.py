@@ -25,6 +25,8 @@ from unittest.mock import patch
 
 from . import config, hand_in, run, turns, usage, worker
 
+CLOCK = "%Y-%m-%d %H:%M:%S %Z"   # a spent window's return, as check 3 tells it
+
 
 def login(cfg, provider):
     """The login the check runs on that provider: the account its config lists, which smoke_home
@@ -90,28 +92,39 @@ def unavailable(harness, seat=False, provider=None, account=None):
     return why, bool(broken)
 
 
-def spent_until(cfg, model, snapshot, host_home):
+def spent_reset(cfg, model, snapshot, host_home):
+    """(provider, when its spent window comes back) for a model with no room, the time None
+    where no reset is known or none a local clock can tell; None for a model with room."""
     provider = config.model(cfg, model)["provider"]
     # only a full window refuses a check's turn: a part of a week held for a cap is ak's own
     read = usage.unheld(providers(cfg, snapshot))
     record = read.get(provider, {})
     if not usage.model_exhausted(cfg, model, read)[0]:
         if record.get("meters"):
-            return ""
+            return None
         # An empty sandbox read shares the host's cadence, so borrow only the same login's
         # cache, dropping windows already reset. Another subscription cannot answer for it.
         read = usage.unheld(providers(cfg, Path(host_home) / ".agentkit/state/usage.json"))
         record = usage._without_past(read.get(provider, {}), time.time(), "the host cache")
         read[provider] = record
         if not usage.model_exhausted(cfg, model, read)[0]:
-            return ""
+            return None
     meters, _ = usage._gating_meters(cfg, model, read)
     ends = [t for m in meters if m.get("exhausted")
             and (t := usage._timestamp(m.get("resets_at"))) is not None]
     if (parked := usage.parked_until(cfg, model, record)) is not None:
         ends.append(parked)
-    when = (usage._format_clock(max(ends), "%Y-%m-%d %H:%M:%S %Z") if ends else None) or "unknown"
-    return f"{provider} {when}"
+    end = max(ends, default=None)
+    return provider, end if usage._format_clock(end, CLOCK) else None
+
+
+def spent_until(cfg, model, snapshot, host_home):
+    return told(spent_reset(cfg, model, snapshot, host_home))
+
+
+def told(spent):
+    """A spent_reset as check 3 tells it, `<provider> <when it comes back>`; "" for room."""
+    return f"{spent[0]} {usage._format_clock(spent[1], CLOCK) or 'unknown'}" if spent else ""
 
 
 def refused(cfg, model, code, out, snapshot):

@@ -1589,22 +1589,30 @@ fi
 
 # --- 3: every installed harness proves the same plug-in contract -----------
 ak usage --json >"$WORK/usage-real.json" 2>/dev/null || : >"$WORK/usage-real.json"
-spent_until() {   # spent_until <model>: "<provider> <when it comes back>", or nothing
-  PYTHONPATH="$REPO" SMOKE_CALLER_HOME="$SMOKE_CALLER_HOME" python3 - "$1" "$WORK/usage-real.json" <<'PYTHON'
+spent_until() {   # spent_until <model> [check labels]: "<provider> <when it comes back>", or nothing
+  # With labels, each one's `<label>\t<epoch>` from the same reading joins AK_LIVE_FAILED's
+  # `.spent-until`, for a reader that will not parse the line: a model name can hold any text,
+  # and a zone name repeats in autumn.
+  PYTHONPATH="$REPO" SMOKE_CALLER_HOME="$SMOKE_CALLER_HOME" python3 - "$1" "$WORK/usage-real.json" \
+    "${2:-}" "${AK_LIVE_FAILED:-}" <<'PYTHON'
 import os, sys
 from agentkit import config
 sys.path.insert(0, str(config.REPO / "tests"))
-from check_harness_contract import spent_until
-why = spent_until(config.load(), sys.argv[1], sys.argv[2], os.environ["SMOKE_CALLER_HOME"])
-if why:
-    print(why)
+from check_harness_contract import spent_reset, told
+model, snapshot, checks, failed = sys.argv[1:]
+spent = spent_reset(config.load(), model, snapshot, os.environ["SMOKE_CALLER_HOME"])
+if spent:
+    print(told(spent))
+    if checks and spent[1] is not None and failed:
+        with open(failed + ".spent-until", "a") as out:
+            out.writelines(f"{label}\t{spent[1]}\n" for label in checks.split("/"))
 PYTHON
 }
 skip_spent() {   # skip_spent <check labels> <required models...>
   local checks=$1 model spent
   shift
   for model in "$@"; do
-    spent=$(spent_until "$model")
+    spent=$(spent_until "$model" "$checks")
     if [ -n "$spent" ]; then
       skip_spent_checks "$checks" "required model $model has a spent ${spent%% *} window until ${spent#* }"
       return 0
