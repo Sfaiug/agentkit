@@ -31,12 +31,14 @@ def lines(screen):
 
 
 def key_line(screen):
-    return [*filter(None, lines(screen))][-1]
+    return ([*filter(None, lines(screen))] or [""])[-1]
 
 
 def row(screen, label):
-    """A model's row past its label, word by word."""
-    return next(line for line in lines(screen) if label in line).split(label)[1].split()
+    """A model's row past its label, word by word, or empty while a save's wait screen covers it
+    (a save past motion.WAIT, as on a loaded host)."""
+    line = next((line for line in lines(screen) if label in line), None)
+    return line.split(label)[1].split() if line else []
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -87,7 +89,7 @@ class ContinueWith(unittest.TestCase):
         # Astra is barred: with Opus not reviewing, no reviewer is left that may
         self.opened(["fable", "opus"], ["astra", "opus"], barred=True)
         self.term.keys("Down", "Right", "w")        # Opus 5.5's builds mark, one of two
-        self.term.wait(lambda screen: row(screen, "Opus 5.5")[1] == "[▒]")
+        self.term.wait(lambda screen: row(screen, "Opus 5.5")[1:2] == ["[▒]"])
         self.saved(lambda defaults: defaults.get("continue_with") == {"workers": ["opus"]})
         self.assertEqual(self.defaults()["workers"], ["fable"])
         given = (self.home.path / ".agentkit/config.toml").read_bytes()
@@ -100,7 +102,7 @@ class ContinueWith(unittest.TestCase):
         self.opened(["fable"], ["astra"])
         given = (self.home.path / ".agentkit/config.toml").read_bytes()
         self.term.keys("w", "Down")         # on Fable 5.1's orchestrator mark, then off it
-        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[0] == "[○]")
+        screen = self.term.wait(lambda screen: row(screen, "Opus 5.5")[:1] == ["[○]"])
         self.assertEqual(row(screen, "Fable 5.1")[0], "●")
         shown = lines(screen)
         version = next(at for at, line in enumerate(shown) if line.strip().startswith("Version"))
