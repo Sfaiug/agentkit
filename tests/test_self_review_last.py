@@ -1,4 +1,4 @@
-"""A model may review its own work, but only as the last choice.
+"""A model reviews its own work last among reviewers with comparable usage left.
 
 The reviewer is picked from the run's models in this order: a model of another lab,
 then another model of the executor's lab, in the run's draw within each (`usage.pick_order`;
@@ -11,11 +11,9 @@ Offline: invented models on two invented providers, fake meters, fake worker
 turns, a temporary HOME. No real adapter, pid or model call appears anywhere.
 """
 
-from contextlib import ExitStack
 import os
 from pathlib import Path
 import sys
-import tempfile
 import time
 import tomllib
 import unittest
@@ -24,27 +22,20 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.hand_in import submitting
+from fixtures.sandbox import Sandbox
+from test_key_a_self_review_keeps_the_review_from_one_running_low import MODELS, SelfReviewCases
 from agentkit import config, run, staffing, status, turns, usage
 from agentkit import record
 
 
-class SelfReviewLast(unittest.TestCase):
+class SelfReviewLast(SelfReviewCases, Sandbox):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix=".ak-test-self-review-", dir=REPO)
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.stack = ExitStack()
-        self.addCleanup(self.stack.close)
+        super().setUp()
         self.stack.enter_context(patch.object(run.worker, "kill_marked", return_value=True))
         self.stack.enter_context(patch.object(config, "active_session", return_value=None))
-        self.stack.enter_context(patch.object(config, "HOME", self.root / "home"))
         self.stack.enter_context(patch.dict(os.environ, {
-            "HOME": str(self.root), "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "",
-            "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
-            "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0",
-            # picks as marked, whatever draw the caller's environment holds
-            "AK_PICK_DRAW": ""}))
-        (self.root / "home").mkdir()
+            "AGENTKIT_RUN_DIR": "", "AGENTKIT_RUN": "", "AK_PARENT_RUN": "",
+            "AK_RUN_LOG": "", "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0"}))
         self.cfg = {"defaults": {"orchestrator": "seat",
                                  "workers": ["acme-one", "acme-two", "beta-one"]},
                     "models": {}, "providers": {"acme": {}, "beta": {}}}
@@ -202,6 +193,14 @@ class SelfReviewLast(unittest.TestCase):
                 patch.object(run.worker, "call", side_effect=submitting(call)):
             self.assertEqual(run.review(lp, "Work done.", True, "passed"), "PASS")
         return calls
+
+    def first_reviewer(self, writer_used, other_used, *, unavailable=False):
+        self.cfg["models"].update(MODELS)
+        self.providers = usage.Readings(self.meters(writer_used, other_used))
+        if unavailable:
+            self.providers.harnesses = {"claude": "signed out"}
+        lp = self.loop("nova-2", "nova-2", list(MODELS))
+        return self.fallback(lp, None)[0]
 
     # Once a spare of another lab than the executor's has failed this round, whether because it
     # cannot run here or because it stayed silent, it keeps no reviewer of the executor's lab
