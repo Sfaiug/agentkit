@@ -14,7 +14,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_key_removed_subscription_signs_out import Subscriptions, akconfig
+from test_key_removed_subscription_signs_out import PAGE, Subscriptions, akconfig, title
 
 
 class ACardThatFits(Subscriptions):
@@ -26,7 +26,8 @@ class ACardThatFits(Subscriptions):
         row, line = next(at for at in enumerate(screen.splitlines(), 1) if answer in at[1])
         at = f"{line.index(answer) + 1};{row}"
         self.term.type(f"\x1b[<0;{at}M\x1b[<0;{at}m")
-        self.term.wait(lambda text: "✓ Keep" not in text)
+        # the page back, not the card gone: a removal's save goes on under `signing out` meanwhile
+        self.term.wait(lambda text: title(text) == PAGE and "✓ Keep" not in text)
         return akconfig.read(self.home)["providers"]["anthropic"]["accounts"]
 
     def test_a_click_on_keep_keeps_and_a_click_on_remove_removes(self):
