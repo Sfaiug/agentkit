@@ -26,6 +26,7 @@ from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, last_line
 
 # nova's rows: at high, then at low, each marked or not
 HIGH, LOW = AT_100[3][1:], AT_100[4][1:]
+CRUX_ALL = f"Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -           0%  2.9 h  2.4 h      -"
 MARKED_NOTE_100 = [
     "tasks: builders with the marked reviewers, reviewers with the marked builders, "
     "orchestrators with",
@@ -84,7 +85,7 @@ class YourRunsSpaceMarks(Opened):
             "", AT_100[2],
             f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:7], bolt, *AT_100[8:11],
-            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -  2.9 h  2.4 h      -",
+            "■ " + CRUX_ALL,
             AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_a_model_no_longer_configured_is_marked_at_its_rows_effort(self):
@@ -97,7 +98,7 @@ class YourRunsSpaceMarks(Opened):
             "", AT_100[2],
             f"● {NOVA} high     44  64% 49–76           -           -            -  2.4 h  2.0 h      -",
             *AT_100[4:8], gale, "", AT_100[10],
-            f"■ Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -  2.9 h  2.4 h      -",
+            "■ " + CRUX_ALL,
             AT_100[12], "", *MARKED_NOTE_100], "Space")
 
     def test_another_orchestrators_row_takes_the_mark(self):
@@ -151,7 +152,7 @@ class ModelsHeldAtNoEffort(Opened):
         live = {20: "100% 84–100", 40: "100% 91–100"}
         said = {"ORCHESTRATOR": "           -           -            -  1.5 h  1.2 h      -",
                 "BUILDER": "               100%      1.0  1.5 h  1.2 h      -",
-                "REVIEWER": "     0.0           -  1.5 h  1.2 h      -"}
+                "REVIEWER": "     0.0           -           0%  1.5 h  1.2 h      -"}
         heads = {heading: head.replace("tasks  ", "tasks       ")
                  .replace("  work  wait", "   work   wait") for heading, head in HEADS.items()}
 

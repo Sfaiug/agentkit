@@ -33,7 +33,7 @@ from statistics import NormalDist
 import sys
 
 from . import config, menu, terminal, usage
-from .ledger import HOURS, ROLES, own_work, recorded, total
+from .ledger import HOURS, OWN_COUNTS, ROLES, own_work, recorded, total
 from .rates import Usage
 
 FEW = 20        # a row or the team of fewer tasks says only how many: a few tasks say nothing yet
@@ -139,7 +139,8 @@ COLUMNS = {"orchestrator": {**LEAD, "plan lines": share("outcomes_live", "outcom
            "executor": {**LEAD, "passed 1st review": share("first_pass", "tasks"),
                         "reviews": per_task("reviews"), **last("executor")},
            "reviewer": {**LEAD, "issues": per_task("issues"),
-                        "taken back": taken_back, **last("reviewer")}}
+                        "taken back": taken_back, "broke later": share("broke", "live", FEW),
+                        **last("reviewer")}}
 # What COLUMNS' short headings count, said once under the tables, set apart as parts of a line
 # are (terminal.separator)
 NOTE = ["tasks: builders with the reviewers you use now, reviewers with the builders, "
@@ -150,6 +151,7 @@ NOTE = ["tasks: builders with the reviewers you use now, reviewers with the buil
         "missed asks: what you asked for that a finished job lacked, per check",
         "reviews and issues: per task",
         "taken back: conceded or dropped, out of all decided disputes",
+        "broke later: passed review, then failed the full test run before going live, of tasks live",
         "work: building and reviewing, wait: the task's own checks and waiting",
         "work, wait and usage: all rounds and attempts in a row, including failures, "
         "divided by merged tasks",
@@ -170,9 +172,7 @@ def usage_of(found):
 def summed(found):
     """The counts, hours and usage of the ledger's teams `found` together, exact: what a row
     sums."""
-    return {**{key: sum(team[key] for team in found)
-               for key in ("tasks", "live", "first_pass", "reviews", "issues",
-                           "disputed", "taken_back")},
+    return {**{key: sum(team[key] for team in found) for key in OWN_COUNTS},
             "hours": {part: total(team["hours"][part] for team in found) for part in HOURS},
             "usage": usage_of(found)}
 
@@ -250,8 +250,7 @@ def by_role(teams, now, work, cfg, opened=None):
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
     in the order held (matrix.team_now), and `work`, `ledger.counted`'s seats' by name and
     effort.  `team` sums the teams `teamed` keeps (the tasks the orchestrators' rows share out);
-    a role's rows {"harness", "model", "name", "effort", "in_use", "tasks", "live",
-    "first_pass", "reviews", "issues", "disputed", "taken_back", "hours", "usage"} cover every
+    a role's rows (harness, model, name, effort, in_use, OWN_COUNTS, hours and usage) cover every
     model at an effort in `opened` (`now` when omitted) or `now` and every model at an effort
     that did that role in `teams`, where `opened` is given only those drawn in use in it and
     those at a recorded effort with FEW tasks or more across `teams`, each summing the teams it

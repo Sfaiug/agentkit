@@ -19,7 +19,7 @@ from fixtures.akterm import SERVER, Terminal
 from test_key_a_screen_is_painted import BLACK
 from test_key_models_own_tables import home_of
 from test_key_your_runs_screen import AT_100, AT_40, ORCH_KEYS, TEAMS, body_lines, last_line
-from test_key_your_runs_screen import BOLT_40, NOVA_40
+from test_key_your_runs_screen import BOLT_40, FULL_40, NOVA_40
 
 SELECTION = tuple(bytes.fromhex(BLACK[2]))      # the highlight at rest, (r, g, b)
 COLOURED = {**{name: value for name, value in ENV.items() if name != "NO_COLOR"},
@@ -83,13 +83,13 @@ class YourRunsHighlight(unittest.TestCase):
         self.page(AT_100[4:5], AT_100, "Down")
 
     def test_on_a_short_page_the_last_row_shows_the_note_and_the_first_the_team(self):
-        # 12 of the 23 lines on 18 rows, 11 on 17, 8 on 14, 2 on 8: the first row is line 3, the
-        # last 12
-        self.open((100, 18))
+        # A page that holds both reviewers and the whole note, then one line less.
+        room = len(AT_100[11:])
+        self.open((100, room + 6))
         rows = [line for line in AT_100 if line.startswith(("●", "○", "■", "□"))]
-        self.page(rows[:1], AT_100[:12])
-        self.page(rows[-1:], AT_100[-12:], *["Down"] * (len(rows) - 1))
-        self.term.resize(100, 17)
+        self.page(rows[:1], AT_100[:room])
+        self.page(rows[-1:], AT_100[11:], *["Down"] * (len(rows) - 1))
+        self.term.resize(100, room + 5)
         self.page(rows[-1:], AT_100[12:])
         self.term.resize(100, 14)
         self.page(rows[-1:], AT_100[12:20])
@@ -101,7 +101,7 @@ class YourRunsHighlight(unittest.TestCase):
             self.page(rows[:1], body)
 
     def test_on_40_cells_every_line_of_the_highlighted_row_is_lit(self):
-        self.open((40, 62))
+        self.open(FULL_40)
         self.page(NOVA_40, AT_40)
         self.page(BOLT_40, AT_40, "Down", "Down")      # past nova at low, to Bolt 3 max
 

@@ -72,8 +72,8 @@ class YourRunsWorkAndWait(unittest.TestCase):
             [f"● {NOVA} high     20    50% 30–70           -           -            -  3.2 h  3.0 h      -",
              f"■ Bolt 3 max{' ' * 16}20    50% 30–70                35%      2.1  3.2 h  3.0 h      -",
              f"□ gale high{' ' * 17}20  100% 84–100                75%      1.2  1.1 h  3.7 h      -",
-             f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -  3.2 h  3.0 h      -",
-             f"□ echo medium{' ' * 15}20      0% 0–16     4.0           -"])
+             f"■ Crux 2[ medium{' ' * 12}20    50% 30–70     2.3           -            -  3.2 h  3.0 h      -",
+             f"□ echo medium{' ' * 15}20      0% 0–16     4.0           -            -"])
         # The note explains what work and wait hold, in one line, with no `time`
         note = body[len(body) - list(reversed(body)).index(""):]
         self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", note)
@@ -88,10 +88,10 @@ class YourRunsWorkAndWait(unittest.TestCase):
             f"● {NOVA} high     40    75% 60–86           -           -            -  1.8 h  3.5 h      -",
             marked)
         self.assertIn(
-            f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -  1.8 h  3.5 h      -",
+            f"■ Crux 2[ medium{' ' * 12}40    75% 60–86     1.4           -           0%  1.8 h  3.5 h      -",
             marked)
         # On 80 cells too, work and wait stay together on one line of the note
-        term.resize(80, 41)
+        term.resize(80, 43)
         narrow = body_lines(lines(term.wait(lambda s: "  tasks 40" in s and "week on its plan" in s)))
         self.assertIn("work: building and reviewing, wait: the task's own checks and waiting", narrow)
 
@@ -104,7 +104,7 @@ class YourRunsWorkAndWait(unittest.TestCase):
         echo_lines = body[echo_at:body.index("", echo_at)]
         self.assertEqual(echo_lines, ["□ echo medium",
                                       "  tasks 20  merged 0% 0–16  issues 4.0",
-                                      "  taken back -"])
+                                      "  taken back -  broke later -"])
 
 
 if __name__ == "__main__":

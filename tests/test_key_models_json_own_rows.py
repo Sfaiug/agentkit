@@ -61,7 +61,7 @@ REVIEWS = [(row["run_id"], 1, "" if row["run_id"] == "fix-cache" else "medium")
 def summed(tasks, live, first_pass=None, reviews=None, issues=0, disputed=0, taken_back=0,
            usage=EMPTY):
     return {"tasks": tasks, "live": live,
-            "first_pass": tasks if first_pass is None else first_pass,
+            "first_pass": tasks if first_pass is None else first_pass, "broke": 0,
             "reviews": tasks if reviews is None else reviews, "issues": issues,
             "disputed": disputed, "taken_back": taken_back,
             "hours": {"build": tasks, "review": tasks / 2, "checks": tasks / 4, "waiting": tasks},

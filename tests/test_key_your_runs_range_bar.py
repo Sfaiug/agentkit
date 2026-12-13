@@ -114,9 +114,9 @@ class YourRunsRangeBar(unittest.TestCase):
 
     def test_a_table_with_no_ranges_does_not_suppress_bars_that_fit(self):
         # Seatless runs give builders and reviewers ranges while ORCHESTRATOR has 0 tasks:
-        # at 104 cells ORCHESTRATOR fits without a bar column and BUILDER/REVIEWER fit with bars
+        # at 108 cells ORCHESTRATOR fits without a bar column and BUILDER/REVIEWER fit with bars
         teams = [("seatless", 40, 20, {"orchestrator": None, "orchestrator_effort": None})]
-        term = self.open_your_runs(teams, (104, 40))
+        term = self.open_your_runs(teams, (108, 40))
         shown = settled(term, lambda s: "esc back" in s and "REVIEWER" in s and "•" in s)
         bolt = next(line for line in shown if plain(line)[2:].startswith("Bolt 3 max "))
         crux = next(line for line in shown if plain(line)[2:].startswith("Crux 2[ medium "))

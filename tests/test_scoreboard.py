@@ -230,11 +230,15 @@ class Scoreboard(unittest.TestCase):
                  ("unknown", None, 1), ("unmerged", "self", 1),
                  ("previous", "same provider", None), ("earlier", "other provider", 1))
         for name, pair, red in cases:
+            # Recovery left self-red without a size. The unmerged run recorded its break
+            # before flake tracking began, so its flake count is NULL.
             self.ended(name, ago=WEEK + 1 if name == "previous" else 2 if name == "earlier" else 1,
-                       merged=name != "unmerged")
-            with sqlite3.connect(history.path()) as db:
-                db.execute("UPDATE runs SET review_pair=?, landing_breaks=?, change=? WHERE run_id=?",
-                           (pair, red, "acme/widgets#1" if name in ("earlier", "same") else name, name))
+                       merged=name not in ("unmerged", "self-red"))
+            with closing(sqlite3.connect(history.path())) as db, db:
+                db.execute("UPDATE runs SET review_pair=?, landing_breaks=?, landing_flakes=?, "
+                           "change=? WHERE run_id=?",
+                           (pair, red, None if name == "unmerged" else 0,
+                            "acme/widgets#1" if name in ("earlier", "same") else name, name))
         self.assertEqual(scoreboard.compute(NOW)["pairs"], [
             {"self": .5, "self_landing": .5, "same_provider": .25,
              "same_provider_landing": 0, "other_landing": 1},
