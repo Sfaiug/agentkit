@@ -9,11 +9,12 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
-from agentkit import config, menu, terminal
+from agentkit import config, menu, terminal, watch
 from fixtures.sandbox import Sandbox
 from test_hover import DOWN, ESC, RIGHT, at, highlighted, marked, move, run, texts
 
 UP, LEFT, SPACE, CONTINUE = b"\x1b[A", b"\x1b[D", b" ", b"w"
+MANIFEST = config.manifest      # as it reads the files: setUp answers for it
 
 
 def click(col, row):
@@ -186,10 +187,26 @@ class BarredReviewerOnC(Sandbox):
         _, screens = run(self._screen(copy.deepcopy(selected), born=True), ESC)
         beta_row = at(screens[0], "Beta Two")[1]
         self.assertEqual(texts(screens[0])[beta_row - 1].split()[-1], "—")
-        with patch.object(config, "manifest", side_effect=lambda h, *a, **kw:
-                          (_ for _ in ()).throw(config.Error("bad")) if h == "beacon"
-                          else self.manifests.get(h, {})):
-            self.assertEqual(menu.config_columns(self.cfg, selected, "beta"), (0, 1))
+
+    def test_a_manifest_that_will_not_parse_draws_dash_and_every_name(self):
+        adapters = config.STATE / "adapters"
+        adapters.mkdir(parents=True)
+        (adapters / "anvil.toml").write_text('family = "Acme"\n')
+        (adapters / "beacon.toml").write_text("[instructions]\nworkspace = [\n")
+        del self.cfg["models"]["alpha"]["label"]      # named off its id, less its family word
+        config.save(self.cfg)
+        selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
+        with patch.dict("os.environ", {config.ADAPTER_DIR_ENV: str(adapters)}), \
+                patch.object(config, "manifest", MANIFEST):
+            for born in (False, True):
+                with self.subTest(born=born):
+                    _, screens = run(self._screen(copy.deepcopy(selected), born), ESC)
+                    lines = texts(screens[0])
+                    self.assertEqual(lines[at(screens[0], "Beta Two")[1] - 1].split()[-1], "—")
+                    self.assertTrue(any(line.split()[1:3] == ["Alpha", "1"] for line in lines), lines)
+            # Only what a screen shows reads past it: a reviewer's lab and the tick still refuse.
+            self.assertRaises(config.Error, config.families)
+            self.assertRaises(config.Error, watch.poll_worker_token, {})
 
     def test_manifest_update_mid_frame_never_leaves_keyboard_on_unavailable_dash(self):
         selected = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
