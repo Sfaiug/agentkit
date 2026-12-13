@@ -1224,6 +1224,21 @@ def execute(lp, role, text, name):
         return worker_result(lp, summary, out)
 
 
+def proof_count(findings):
+    """Different sites can share a proof only where the same command failed the same way."""
+    proofs = set()
+    separate = 0
+    for row in findings:
+        evidence = row.get("evidence") or {}
+        command, code = evidence.get("run"), evidence.get("returncode")
+        if (isinstance(command, str) and command.strip()
+                and type(code) is int and hand_in.proof_failed(evidence)):
+            proofs.add((command, code))
+        else:
+            separate += 1
+    return len(proofs) + separate
+
+
 def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     """`park`: no reviewer began this review, so it may wait for its reviewers' marks."""
     action = (lambda: fails_on_base(lp)) if ok and needs_base_proof(lp) else None
@@ -1783,12 +1798,15 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             passed_head = validation.get("head_sha")
     passed = {"passed_head_sha": passed_head} if passed_head else {}
     if record:
+        findings = submitted.findings
         lp.state["round_summaries"].append(
             {"round": lp.rnd, "verdict": verdict, "done_when": ok,
-             "finding_count": len(submitted.findings),
-             "files": dict(Counter(row["path"] for row in submitted.findings)),
+             "finding_count": len(findings), "proof_count": proof_count(findings),
+             "replay_passed": int(any(now["returncode"] == 0 and not now.get("killed")
+                                      for _, now, _ in replayed)),
+             "files": dict(Counter(row["path"] for row in findings)),
              "summary": summary.strip(), **validation, **passed})
-        if transitions.rescope(lp.state, len(submitted.findings)):
+        if transitions.rescope(lp.state, len(findings)):
             # its budget ends at the rounds it recorded, so whatever asks whether a run's
             # rounds are spent says yes, `round_allowed` and `settle_pr_round` saying why
             lp.rounds = lp.state["rounds"] = len(lp.state["round_summaries"])
