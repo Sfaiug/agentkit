@@ -1398,29 +1398,19 @@ def token_ends(mtime):
     return mtime + TOKEN_LIFE_DAYS * 86400
 
 
-def token_files():
-    """{harness: its `[worker_token]` table} for every harness declaring a token of its own.
-
-    The scan is the manifests', read the way `config.seat_env_names` reads them: the
-    adapter directory first, this checkout's own beside it.  A harness that declares no
-    table has no worker token, and nothing here names one or asks about one.
+def token_files(shown=False):
+    """{harness: its `[worker_token]` table} for every harness declaring a token of its own,
+    off `config.manifests(shown)`.  A harness that declares no table has no worker token, and
+    nothing here names one or asks about one.
     """
-    override = os.environ.get(config.ADAPTER_DIR_ENV)
-    roots = ([Path(override).expanduser(), config.REPO / "adapters"] if override
-             else [config.REPO / "adapters"])
     found = {}
-    for root in roots:
-        try:
-            paths = sorted(root.glob("*.toml"))
-        except OSError:
-            continue
-        for path in paths:
-            block = config.manifest(path.stem).get("worker_token")
-            file = block.get("file") if isinstance(block, dict) else None
-            remedy = block.get("remedy") if isinstance(block, dict) else None
-            if (isinstance(file, str) and file and file not in (".", "..")
-                    and Path(file).name == file and isinstance(remedy, str) and remedy):
-                found.setdefault(path.stem, block)
+    for harness, data in config.manifests(shown):
+        block = data.get("worker_token")
+        file = block.get("file") if isinstance(block, dict) else None
+        remedy = block.get("remedy") if isinstance(block, dict) else None
+        if (isinstance(file, str) and file and file not in (".", "..")
+                and Path(file).name == file and isinstance(remedy, str) and remedy):
+            found.setdefault(harness, block)
     return found
 
 
@@ -1558,7 +1548,7 @@ def poll_worker_token(state, now=None):
 def worker_token_note(now=None):
     """The first declared token's `expires 2027-09-22 (in 142 days)` line for the `i` screen,
     or None where no declared token file exists to date."""
-    for harness, block in sorted(token_files().items()):
+    for harness, block in sorted(token_files(shown=True).items()):
         try:
             mtime = (config.SECRETS / block["file"]).stat().st_mtime
             if not (config.SECRETS / block["file"]).read_text(encoding="utf-8").strip():

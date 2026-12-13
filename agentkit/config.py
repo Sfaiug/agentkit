@@ -1771,20 +1771,22 @@ def model_label(harness, model, said=""):
     A provider's prefix (`acme/`) and a trailing date (`-20251101`) are no part of that name,
     and the rest is said as every model's name is (`spoken`), the family words every manifest's
     (`families`): a harness runs other makers' models too, and `acme-nova-7-1` is `Nova 7.1`
-    whichever runs it.
+    whichever runs it.  A manifest that will not read names nothing, so no draw stops on it.
     """
-    table = manifest(harness).get("catalog")
+    table = shown_manifest(harness).get("catalog")
     entry = table.get(model) if isinstance(table, dict) else None
     label = entry.get("label") if isinstance(entry, dict) else None
     if isinstance(label, str) and label:
         return label
-    return spoken(re.sub(r"-[0-9]{8}$", "", (said or model).rsplit("/", 1)[-1]), families())
+    return spoken(re.sub(r"-[0-9]{8}$", "", (said or model).rsplit("/", 1)[-1]),
+                  families(shown=True))
 
 
-def families():
-    """The family word of each manifest ak reads, the words `spoken` and `staffing.lab` match
-    through `family`."""
-    return look.once("families", lambda: [found.get("family") for _, found in manifests()])
+def families(shown=False):
+    """The family word of each manifest ak reads (`manifests`), the words `spoken` and
+    `staffing.lab` match through `family`."""
+    return look.once(("families", shown),
+                     lambda: [found.get("family") for _, found in manifests(shown)])
 
 
 def family_maker(word):
@@ -2810,8 +2812,17 @@ def state_env_names():
     return names
 
 
-def manifests():
-    """Every adapter manifest, as (harness, manifest), from the same places `manifest` reads."""
+def shown_manifest(harness):
+    """`manifest` as a name on a screen reads it: one that will not read is an empty one."""
+    try:
+        return manifest(harness)
+    except Error:
+        return {}
+
+
+def manifests(shown=False):
+    """Every adapter manifest, as (harness, manifest), from the same places `manifest` reads,
+    each as `shown_manifest` gives it where `shown`."""
     override = os.environ.get(ADAPTER_DIR_ENV)
     roots = [Path(override).expanduser(), REPO / "adapters"] if override else [REPO / "adapters"]
     for root in roots:
@@ -2820,15 +2831,12 @@ def manifests():
         except OSError:
             continue
         for path in paths:
-            yield path.stem, manifest(path.stem)
+            yield path.stem, (shown_manifest if shown else manifest)(path.stem)
 
 
 def harness_name(harness):
     """What a screen calls that harness: its manifest's `name`, else its id."""
-    try:
-        name = manifest(harness).get("name")
-    except Error:
-        name = None
+    name = shown_manifest(harness).get("name")
     return name if isinstance(name, str) and name else harness
 
 
