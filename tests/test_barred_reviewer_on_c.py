@@ -9,7 +9,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
-from agentkit import config, menu, terminal, watch
+from agentkit import config, menu, orch, terminal, watch
 from fixtures.sandbox import Sandbox
 from test_hover import DOWN, ESC, RIGHT, at, highlighted, marked, move, run, texts
 
@@ -184,6 +184,13 @@ class BarredReviewerOnC(Sandbox):
                     self.assertEqual(terminal.plain(lines[beta_line], True).split()[-1], glyph)
                     self.assertNotIn(2, column_bounds(places, "beta"))
                     self.assertIn(2, column_bounds(places, "alpha"))
+            # A mark made on a frame drawn before the manifest changed is refused as the draw is:
+            # Space on c and n (role_mark) and `w` alike, nothing saved and nothing raised.
+            with self.subTest(bad=bad, mark=True):
+                saved = config.load()["defaults"]
+                self.assertTrue(menu.continue_mark(self.cfg, None, selected, "beta", 2, {}))
+                self.assertEqual(orch.role_mark(self.cfg, selected, "beta", 2, {})[0], selected)
+                self.assertEqual(config.load()["defaults"], saved)
         _, screens = run(self._screen(copy.deepcopy(selected), born=True), ESC)
         beta_row = at(screens[0], "Beta Two")[1]
         self.assertEqual(texts(screens[0])[beta_row - 1].split()[-1], "—")
