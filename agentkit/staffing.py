@@ -182,9 +182,11 @@ def takers(cfg, providers, workers=None, role="executor", reviewers=None, writer
 def barred_reviewer(cfg, name):
     """Why this model never reviews, or None.  A reviewer judges a branch by the base's rules,
     which ak puts in its prompt; a harness that loads the checkout's own instruction files
-    (`config.workspace_rules`) would read what the branch wrote instead.  An executor is never
-    barred: the branch's instructions are its own."""
+    (`config.workspace_rules`) would read what the branch wrote instead, and one whose manifest
+    is malformed there may.  An executor is never barred: the branch's instructions are its own."""
     files = config.workspace_rules(config.model(cfg, name)["harness"])
+    if files is None:
+        return "its harness's manifest has a malformed [instructions] workspace entry"
     return f"its harness loads the branch's own {', '.join(files)}" if files else None
 
 

@@ -4103,23 +4103,12 @@ def _your_runs(cfg, session, selected, held):
 
 
 def _review_barred(cfg, name):
-    """Whether `name` may not review: barred by its harness manifest (`staffing.barred_reviewer`)
-    or an unreadable/malformed `[instructions].workspace` entry."""
-    with look.one_look():
-        try:
-            if staffing.barred_reviewer(cfg, name):
-                return True
-            block = config.manifest(config.model(cfg, name)["harness"]).get("instructions")
-        except (config.Error, TypeError):
-            return True
-    if block is None:
-        return False
-    if not isinstance(block, dict):
+    """Whether `name` may not review: barred by its harness manifest (`staffing.barred_reviewer`),
+    or that manifest is unreadable."""
+    try:
+        return bool(staffing.barred_reviewer(cfg, name))
+    except config.Error:
         return True
-    names = block.get("workspace")
-    return names is not None and (
-        not isinstance(names, list)
-        or any(not isinstance(item, str) or not item for item in names))
 
 
 def config_columns(cfg, selected, name):
