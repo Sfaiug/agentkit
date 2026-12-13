@@ -4740,9 +4740,12 @@ def role_note(cfg, stuck, providers):
             harness = entry["harness"]
             display = terminal.plain(config.harness_name(harness)) or terminal.plain(harness)
             if role == "review" and staffing.barred_reviewer(cfg, name):
-                if display not in barred:
-                    barred.append(display)
-                reason = ("barred",)
+                if config.workspace_rules(harness) is None:
+                    reason = ("harness", display, "'s manifest has a malformed workspace entry")
+                else:
+                    if display not in barred:
+                        barred.append(display)
+                    reason = ("barred",)
             elif role == "review" and not staffing.known(cfg, name):
                 reason = ("text", "its config.toml key is empty")
             elif (unready := usage.unready(cfg, name, providers)):

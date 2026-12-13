@@ -116,12 +116,11 @@ class RoleRefusalSaysWhy(Sandbox):
             self.assertEqual(kept, implicit_saved)
             self.assertNotIn("reviewers", kept)
             self.assertEqual(note, "Model 0 cannot review: Barred Harness 0 loads branch rules")
-        # A malformed workspace type on the removed harness returns the remaining refusal without crashing.
+        # A malformed workspace entry bars its model too, so its mark clears the same way.
         bad_removed = {**manifests, "beacon": {"name": "Beacon CLI", "instructions": {"workspace": 17}}}
         with patch.object(config, "manifest", side_effect=lambda h, *a, **kw: bad_removed.get(h, {})):
-            kept, note = orch.role_mark(cfg, selected, "beta", 2, {})
-            self.assertEqual(kept, selected)
-            self.assertEqual(note, "Model 0 cannot review: Barred Harness 0 loads branch rules")
+            after, note = orch.role_mark(cfg, selected, "beta", 2, {})
+            self.assertEqual((note, after["reviewers"]), ("", ["rev0"]))
         # A manifest validation error on the remaining reviewer is never suppressed by clearing a barred mark.
         def bad_remaining(h, *a, **kw):
             if h == "barred0":
@@ -131,6 +130,23 @@ class RoleRefusalSaysWhy(Sandbox):
             kept, note = orch.role_mark(cfg, selected, "beta", 2, {})
             self.assertEqual(kept, selected)
             self.assertEqual(note, "barred0.toml: bad syntax")
+
+    def test_malformed_workspace_entry_bars_review_and_says_so(self):
+        good = {"orchestrator": "alpha", "workers": ["alpha"], "reviewers": ["alpha"]}
+        expected = "Beta Two cannot review: Beacon CLI's manifest has a malformed workspace entry"
+        for bad in ({"workspace": True}, {"workspace": False}, {"workspace": "AGENTS.md"},
+                    {"workspace": ["AGENTS.md", 17]}, {"workspace": [""]}, True):
+            self.manifests["beacon"]["instructions"] = bad
+            with self.subTest(bad=bad):
+                self.assertEqual(orch.role_mark(self.cfg, good, "beta", 2, {}), (good, expected))
+                self.assertEqual(orch.role_refusal(self.cfg, {**good, "reviewers": ["beta"]}, {}), expected)
+                legacy = {**good, "reviewers": ["alpha", "beta"]}
+                after, note = orch.role_mark(self.cfg, legacy, "alpha", 1, {})
+                self.assertEqual((note, after["workers"]), ("", []))
+                # With its marked reviewer gone, a new seat falls back past the malformed harness.
+                self.cfg["defaults"]["reviewers"] = ["gamma"]
+                with patch.object(orch, "seat_models", return_value=(["alpha", "beta"], {"gamma": "not installed"})):
+                    self.assertEqual(orch.default_crew(self.cfg, {}, "alpha")["reviewers"], ["alpha"])
 
     def test_role_refusal_names_stuck_model_and_reason(self):
         down = usage.Readings({})
