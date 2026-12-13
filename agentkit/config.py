@@ -723,6 +723,18 @@ def in_force(text, table=None):
                                           s="" if rounds == 1 else "s")
 
 
+def _with_models(home):
+    """The path and tables supplying the models, before validation."""
+    if home and any(table in home for table in ("defaults", "tiers", "models", "providers")):
+        return HOME / CONFIG_NAME, home
+    path = REPO / DEFAULT_CONFIG_NAME
+    cfg = _read_toml(path)
+    if cfg is None:
+        raise Error(f"missing {path}")
+    cfg.update(home or {})
+    return path, cfg
+
+
 def load():
     """The config: ~/.agentkit/config.toml, else the default shipped in the checkout.
 
@@ -741,16 +753,10 @@ def load():
     orchestrating for B without it.  Nothing writes it back until the config is next saved,
     which then writes `[defaults]` and the top-level `pace_margin` in their place.
     """
-    tables = ("defaults", "tiers", "models", "providers")
     path = HOME / CONFIG_NAME
-    home = cfg = _read_toml(path)
+    home = _read_toml(path)
     _policy_in(path, home or {})    # the home file's, whichever file answers for the models
-    if cfg is None or not any(table in cfg for table in tables):
-        path = REPO / DEFAULT_CONFIG_NAME
-        cfg = _read_toml(path)
-        if cfg is None:
-            raise Error(f"missing {path}")
-        cfg.update(home or {})
+    path, cfg = _with_models(home)
     _work_in(cfg)
     for key in ("models", "providers"):
         if not isinstance(cfg.get(key), dict):
@@ -1684,6 +1690,19 @@ def launched_model(record, name):
     if not isinstance(entry, dict):
         return None, None
     return _word(entry.get("harness")), _text(model_id(entry))
+
+
+def current_model(name):
+    """What a launch now would record for `name`, even if another entry cannot be
+    validated or written to a receipt."""
+    if not name:
+        return None, None
+    try:
+        _, cfg = _with_models(_read_toml(HOME / CONFIG_NAME))
+        receipt = run_marks({"models": {name: cfg["models"][name]}}, None)
+    except (Error, KeyError, TypeError, ValueError, RecursionError):
+        return None, None
+    return launched_model(receipt, name)
 
 
 def as_launched(cfg, record):

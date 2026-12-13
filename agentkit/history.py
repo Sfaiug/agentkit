@@ -1331,10 +1331,7 @@ def done_check(session, at, gaps, *, checker, seconds, fingerprint):
         record = {}     # a chain of renames that cannot be followed names no orchestrator
     model = record.get("orchestrator") if isinstance(record.get("orchestrator"), str) else None
     effort = config.launched_effort(record, model, "orchestrator")
-    try:
-        release = config.launched_model(config.load(), model)
-    except config.Error:
-        release = (None, None)
+    release = config.current_model(model)
     name, harness, model_id = checker or (None, None, None)
     _write(lambda connection: connection.execute(
         "INSERT INTO done_checks (session, model, effort, orchestrator_harness, orchestrator_model, "
