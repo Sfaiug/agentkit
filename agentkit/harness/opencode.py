@@ -299,9 +299,9 @@ def database(env=None):
 
 
 # OpenCode 2.4 keeps an assistant row's parts as rows of `session_part`, its `content` left `[]`:
-# read a row each by its message's rowid, an integer no two share, as bytes no bad UTF-8 can fail.
+# read a row each by its message's rowid, an integer no two share, data as bytes no bad UTF-8 fails.
 _PARTS = "LEFT JOIN session_part p ON p.message_id = m.id"
-_SESSION_QUERY = ("m.rowid, m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
+_SESSION_QUERY = ("m.rowid, m.type, m.time_created, CAST(m.data AS BLOB), CAST(p.data AS BLOB)",
                   "m.type IN ('user', 'assistant', 'compaction')", "m.seq, m.rowid, p.ordinal", _PARTS)
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
@@ -650,9 +650,9 @@ def end_conversation(session, ends):
 
 def _session_rows(conversation):
     """opencode.db keeps a session's messages as rows in order, a subagent's in its own session:
-    each user, assistant and compaction row as (its type, when it was written in milliseconds,
-    its data, and an assistant row's parts beside it -- text, reasoning, tool calls -- its
-    `content` where that holds any, else its rows of `session_part`).  None where there is none."""
+    each turn and compaction as (its type, when it was written in milliseconds, its data, and
+    an assistant row's parts beside it -- text, reasoning, tool calls -- its `content` where that
+    holds any, else its rows of `session_part`).  None where there is none."""
     found = _query(conversation, *_SESSION_QUERY)
     if found is None:
         return None
@@ -661,7 +661,7 @@ def _session_rows(conversation):
         _, kind, created, data, _ = (held := list(held))[0]
         try:
             message = json.loads(data)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             continue
         message = message if isinstance(message, dict) else {}
         parts = (message.get("content") or [_part(row[4]) for row in held]) if kind == "assistant" else None
@@ -678,7 +678,7 @@ def _part(stored):
         return None
 
 
-def messages(conversation):
+def _turns(conversation):
     """A user row's `text`, an assistant row's text parts and a compaction row's `summary` once
     `completed` (OpenCode 2.4.6's `/compact`), each as (who: "user", "model" or "compaction", when
     it was written in Unix seconds, its text).  None where there is none."""
@@ -687,13 +687,11 @@ def messages(conversation):
         return None
     said = []
     for kind, created, message, parts in found:
-        if kind == "assistant":
-            text = "\n".join(part["text"] for part in parts
-                             if part.get("type") == "text" and isinstance(part.get("text"), str))
-        elif kind == "user":
-            text = message.get("text")
-        else:
-            text = message.get("summary") if message.get("status") == "completed" else None
+        text = message.get("text") if kind == "user" else "\n".join(
+            part["text"] for part in parts
+            if part.get("type") == "text" and isinstance(part.get("text"), str))
+        if kind == "compaction" and message.get("status") == "completed":
+            text = message.get("summary")
         if isinstance(text, str) and text:
             # OpenCode stamps its rows in milliseconds.
             at = created / 1000 if isinstance(created, (int, float)) else None
@@ -701,19 +699,25 @@ def messages(conversation):
     return said
 
 
+def messages(conversation):
+    """The user's and the model's turns of `_turns`."""
+    found = _turns(conversation)
+    return None if found is None else [turn for turn in found if turn[0] != "compaction"]
+
+
 def said(record, cwd, conversation):
     found = messages(conversation)
-    return None if found is None else [{"who": who, "text": text}
-                                       for who, _, text in found if who != "compaction"]
+    return None if found is None else [{"who": who, "text": text} for who, _, text in found]
 
 
 def compacted(record, cwd, conversation):
+    """A compaction no time dates is none: the handover dates the summary."""
     last, since = None, []
-    for who, at, text in messages(conversation) or ():
-        if who == "compaction":
-            last, since = (text, at), []
-        elif last:
+    for who, at, text in _turns(conversation) or ():
+        if who != "compaction":
             since.append({"who": who, "text": text})
+        elif _finite(at):
+            last, since = (text, at), []
     return (*last, since) if last else None
 
 

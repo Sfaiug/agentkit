@@ -14,6 +14,7 @@ import test_key_an_opencode_answer_kept_in_its_parts_table_is_read as kept
 from test_key_an_opencode_answer_kept_in_its_parts_table_is_read import FIRST, INLINE, SECOND
 
 AFTER = "Receipts go out after every upload."
+TURNS = (("user", FIRST), ("mimo", INLINE), ("user", SECOND), ("mimo", AFTER))
 
 
 def compaction(summary, status="completed"):
@@ -54,9 +55,9 @@ class AnOpencodeHandoverHoldsWhereItsConversationStood(unittest.TestCase):
                 time.strftime("%Y-%m-%d %H:%M", time.gmtime(start + 60 * (2 + len(earlier)))))
 
     def stood(self, summary, at):
-        return (self.said(("user", FIRST), ("mimo", INLINE), ("user", SECOND), ("mimo", AFTER))
-                + f"## Where it stood when last compacted\n\n### {at}\n{summary}\n\n"
-                f"### Said since\n\n**user:** {SECOND}\n\n**mimo:** {AFTER}\n\n")
+        return (self.said(*TURNS) + "## Where it stood when last compacted\n\n"
+                f"### {at}\n{summary}\n\n### Said since\n\n"
+                f"**user:** {SECOND}\n\n**mimo:** {AFTER}\n\n")
 
     def test_compacted_it_holds_the_summary_and_what_was_said_since(self):
         handed, at = self.moved(compaction(SUMMARY))
@@ -67,14 +68,10 @@ class AnOpencodeHandoverHoldsWhereItsConversationStood(unittest.TestCase):
         self.assertEqual(handed, self.stood(LATER, at))
 
     def test_a_compaction_still_running_hands_on_no_summary(self):
-        handed, _ = self.moved(compaction(SUMMARY, "running"))
-        self.assertEqual(handed, self.said(
-            ("user", FIRST), ("mimo", INLINE), ("user", SECOND), ("mimo", AFTER)))
+        self.assertEqual(self.moved(compaction(SUMMARY, "running"))[0], self.said(*TURNS))
 
     def test_a_compaction_holding_no_summary_hands_on_none(self):
-        handed, _ = self.moved(compaction(""))
-        self.assertEqual(handed, self.said(
-            ("user", FIRST), ("mimo", INLINE), ("user", SECOND), ("mimo", AFTER)))
+        self.assertEqual(self.moved(compaction(""))[0], self.said(*TURNS))
 
 
 if __name__ == "__main__":
