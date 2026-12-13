@@ -6091,7 +6091,7 @@ def config_page(name, page, move=True, ask=None):
     `card()` the (question, meaning, answer) of the one card (terminal.confirm, `asking`), read
     each time it asks -- the page comes up on its rows, the highlight on the first, and Enter on
     a row of no Enter of its own asks the card, its lines above the rows that fit whole under
-    them, which nothing pages while it asks; it closes on `answer` picked, returning True, once
+    them, left as they were while it asks; it closes on `answer` picked, returning True, once
     `card()` read again reads as the card answered, else asks it again as it reads now."""
     with _HubWake() as hub:
         return _config_page(name, page, move, ask, hub)
@@ -6144,8 +6144,7 @@ def _config_page(name, page, move, ask, hub):
         return [(identity, shown(label), value, *rest)
                 for identity, (label, value, _, *rest) in zip(who(rows), rows)]
 
-    def around(card, keys):           # the card's lines over the page, then its note
-        rows, note = page()
+    def around(card, keys):           # the card's lines over the page as last read, then its note
         body, places = page_body([(("row", number), shown(label), value)
                                   for number, (label, value, *_) in enumerate(rows)])
         under, room = note_lines(note), len(body)
@@ -7430,25 +7429,47 @@ def apply_defaults(cfg, back, clock=None):
     at its entry's effort then moves to it at that effort (orch.switch_orchestrator), the only
     way a seat's orchestrator effort changes, so a move refused or failed leaves its record on
     the one its harness runs, its other changes kept.  Listed: it has a row on the main
-    screen, gone from tmux too.  Each one's bar names what it took at once
-    (handback.redress_seat).  Before each is
+    screen, gone from tmux too, as each draw of the page and then `Apply` read it: one renamed
+    meanwhile is the same seat, one made anew under its name another.  Each one's bar names
+    what it took at once (handback.redress_seat).  Before each is
     changed, `back()` having drawn `c` again, its header counts it and the rule fills by those
     done (terminal.counting), and once the count has gone through the last session, `clock`
     sweeps the header's rule once (motion.Clock.sweep).  config.toml is not written.  What to
     say under the rows (said_once): {each reason a seat was refused for: the seats it held}, in
     the order the seats are listed, a reason no seat holds said alone."""
     from . import audit     # here, not at the top: audit imports this module
-    defaults, records = cfg["defaults"], config.session_records()
-    skip = config.resolve_session(audit.NAME)
-    seats = [s["name"] for s in orch.listing(reconcile=False)
-             if not s.get("closed") and s["name"] in records and s["name"] != skip]
-    if not seats:
-        return {"no session to apply them to": []}
-    lead = defaults["orchestrator"]
-    effort = config.efforts_of(cfg["models"][lead])["effort"]
+
+    def seat_token(record):
+        """What a seat keeps through a rename, and one made later under its name never has."""
+        created = record.get("created")
+        return (record.get("cwd"), record.get("session_title")) if created is None else created
+
+    def named(name, records):
+        """What the seat `name` goes by in `records`: a name they hold was no rename's pointer as
+        they were read, and following one left since would lead to a name they lack."""
+        return name if name in records else config.resolve_session(name)
+
+    def same(name, token, records):
+        """`named`, or None where the seat `token` was read of is gone, its name reused or not."""
+        now = named(name, records)
+        return now if now in records and seat_token(records[now]) == token else None
+
+    def read_live():
+        """(The names of the seats listed, every record), the records read after the listing: a
+        seat renamed between the two is found by its new name."""
+        listed = orch.listing(reconcile=False)
+        records = config.session_records()
+        names = dict.fromkeys(named(s["name"], records) for s in listed if not s.get("closed"))
+        names.pop(named(audit.NAME, records), None)
+        return [name for name in names if name in records], records
+
+    def leads():
+        """[defaults]'s orchestrator and its entry's effort."""
+        lead = cfg["defaults"]["orchestrator"]
+        return lead, config.efforts_of(cfg["models"][lead])["effort"]
 
     def sessions(names):
-        return f"{len(names)} session{'s' * (len(names) > 1)}"
+        return f"{len(names)} session{'s' * (len(names) != 1)}"
     # The owner, 1 Dec 2026: "I want to have the option in the settings to update all sessions
     # except certain ones", for when "I have no usage remaining for one provider, but other
     # providers are still running with usage in sessions, I want to keep them the same, but
@@ -7457,53 +7478,74 @@ def apply_defaults(cfg, back, clock=None):
     # orchestrator its selection names, `-` where its record reads none, named as the main
     # screen names it; a model's line ticked while its every seat is, Space there unticking
     # them all, else ticking them all.
-    kept, by = set(), {}          # the seats unticked; {orchestrator: its seats}
-    for name in seats:
-        selection = selection_of(cfg, name)
-        by.setdefault(None if selection is None else selection["orchestrator"], []).append(name)
+    seats, kept = {}, {}          # {name: seat_token} of those listed, and of those unticked
     full, empty = ("■", "□") if terminal.utf8() else ("#", "-")
 
     def flip(names):
-        if kept.isdisjoint(names):
-            kept.update(names)
+        if kept.keys().isdisjoint(names):
+            kept.update((name, seats[name]) for name in names)
         else:
-            kept.difference_update(names)
+            for name in names:
+                kept.pop(name, None)
 
-    def row(label, names, word):
-        return (label, [(empty, "dim") if kept & set(names) else (full, "accent"), (word, None)],
-                ("mark", lambda: flip(names)))
+    def row(label, key, names, word):     # `key`: a seat may share its name with a model
+        return ((label, key), [(full, "accent") if kept.keys().isdisjoint(names)
+                               else (empty, "dim"), (word, None)], ("mark", lambda: flip(names)))
 
-    def page():
+    def page():       # config.toml and the seats read again: the warm server's word draws it too
+        nonlocal cfg, seats, kept
+        cfg = _reread(cfg)
+        names, records = read_live()
+        seats = {name: seat_token(records[name]) for name in names}
+        kept = {now: token for name, token in kept.items()
+                if (now := same(name, token, records)) is not None}
+        by = {}                   # {orchestrator: its seats}
+        for name in seats:
+            selection = selection_of(cfg, name)
+            by.setdefault(None if selection is None else selection["orchestrator"],
+                          []).append(name)
         return [line for model, names in by.items() for line in (
-            row("-" if model is None else config.model_name(cfg, model), names, sessions(names)),
-            *(row(None, [name], name) for name in names))], ""
+            row("-" if model is None else config.model_name(cfg, model), ("model", model), names,
+                sessions(names)),
+            *(row(None, ("seat", name), [name], name) for name in names))], ""
+
+    def ticked():
+        return [name for name in seats if name not in kept]
 
     def word():
-        return f"apply to {len(seats) - len(kept)}" if len(kept) < len(seats) else None
+        return f"apply to {len(ticked())}" if ticked() else None
 
-    # {name: whether it moves} each seat ticked as the card was last read, by the name it goes
-    # by then and as its record read then -- a seat moves, ends or is renamed while the page is
-    # open -- one not running [defaults]'s orchestrator at its entry's effort moving: once
-    # answered it is read again (config_page), and Apply does what that reading says
+    # {name: (its seat_token, whether it moves)} each seat ticked as the card was last read, by
+    # the name it goes by then and as its record read then -- a seat moves, ends or is renamed
+    # while the card is up -- one not running [defaults]'s orchestrator at its entry's effort
+    # moving: once answered it is read again (config_page), and Apply does what that reading says
     asked = {}
 
     def card():
+        lead, effort = leads()
         records = config.session_records()
         asked.clear()
-        for name in (config.resolve_session(name) for name in seats if name not in kept):
-            record = records.get(name)
-            asked[name] = record is not None and (
-                record.get("orchestrator") != lead
-                or config.at_efforts(cfg, record)["models"][lead]["effort"] != effort)
-        restarts = [name for name, moves in asked.items()
+        for name in ticked():
+            if (now := same(name, seats[name], records)) is not None:
+                asked[now] = seats[name], (
+                    records[now].get("orchestrator") != lead or config.at_efforts(
+                        cfg, records[now])["models"][lead]["effort"] != effort)
+        restarts = [name for name, (_, moves) in asked.items()
                     if moves and not orch.switch_lines(cfg, name, lead, effort)]
         means = (f"{', '.join(restarts)} restart{'s' * (len(restarts) == 1)} on "
                  f"{config.model_name(cfg, lead)} at {effort}." if restarts
                  else "No session restarts.")
         return APPLY_ASK.format(sessions(asked)), means, APPLY_ANSWER
-    if not config_page("apply to all sessions", page, ask=(word, card)):
+    confirmed = config_page("apply to all sessions", page, ask=(word, card))
+    if confirmed:       # those still listed, by the names they go by now, and no others
+        live, records = read_live()
+        seats = {now: moves for name, (token, moves) in asked.items()
+                 if (now := same(name, token, records)) in live}
+    if not seats:       # none as it opened, or all gone since
+        return {"no session to apply them to": []}
+    if not confirmed:
         return {}
-    seats, moving = list(asked), [name for name, moves in asked.items() if moves]
+    defaults, (lead, effort) = cfg["defaults"], leads()
     runs = [lead, *defaults["workers"], *defaults.get("reviewers", defaults["workers"])]
     taken = {model: config.efforts_of(cfg["models"][model]) for model in runs}
     providers = usage.held(cfg)       # what orders a move's logins, as `c` reads them
@@ -7525,7 +7567,7 @@ def apply_defaults(cfg, back, clock=None):
 
     held = {}
     back()
-    for done, name in enumerate(seats):
+    for done, (name, moves) in enumerate(seats.items()):
         terminal.counting("applying", done, len(seats))
         try:
             config.change_efforts(name, given)
@@ -7536,8 +7578,7 @@ def apply_defaults(cfg, back, clock=None):
         except (config.Error, OSError) as exc:
             note = str(exc)
         else:
-            note = name in moving and orch.switch_orchestrator(cfg, name, lead, providers,
-                                                               effort=effort)
+            note = moves and orch.switch_orchestrator(cfg, name, lead, providers, effort=effort)
             # after the move, a restart's launch dressing a bar with no roles yet
             handback.redress_seat(name)
         if note:
