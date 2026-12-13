@@ -57,6 +57,9 @@ def price(cfg, provider, plan, paid="USD"):
     """What one login of `provider` on `plan` costs a month in `paid`, or None."""
     given = typed(cfg, provider, plan, paid)
     if given is not None:
+        # A typed price is what its owner pays, so `[money] vat` adds nothing to it.  The owner,
+        # 24 Nov 2026: "user should be able to choose between net or vat included"; asked on
+        # 13 Dec 2026 whether the rate is added to a price they typed too: "Keep as typed".
         return given
     listed = config.manifest(logins.harness(cfg, provider)).get(TABLES[paid])
     found = _price(listed.get(plan)) if isinstance(listed, dict) else None

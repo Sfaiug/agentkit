@@ -23,7 +23,8 @@ class Usage:
         # and tokens whose plan has no rate yet are kept beside the points, never dropped, so an
         # amount that lacks them can say so.  The owner, 24 Nov 2026: "all spend we do shall flow
         # in the calcualtion and correctly split across the three roles. No token not taken into
-        # account."
+        # account."  Asked on 13 Dec 2026 whether to estimate tokens with no rate instead of
+        # marking the amount that lacks them: "Keep the mark".
         if share:
             for counts, part in ((self.points, used.points), (self.unrated, used.unrated)):
                 for key, value in part.items():
