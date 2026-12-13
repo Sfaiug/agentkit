@@ -43,7 +43,7 @@ def orchestrating(cfg, seat):
     ticks, each move."""
     model = seat.get("orchestrator")
     try:
-        effort = config.launched_effort(config.run_efforts(cfg, seat), model, "orchestrator")
+        effort = config.launched_effort(config.run_marks(cfg, seat), model, "orchestrator")
     except TypeError:       # efforts ak did not write: a number, or a word where it writes a table
         effort = None
     return (None, None) if effort is None else (model, effort)

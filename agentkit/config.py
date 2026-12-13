@@ -1406,6 +1406,21 @@ def whole(value):
         return hex(value)
 
 
+def writable(value):
+    """`value`, a table or array too, with each whole number past the most digits Python writes in
+    decimal (sys.get_int_max_str_digits) in hex, as config.toml keeps it (whole): json writes a
+    number in decimal, and one that long would raise there."""
+    if isinstance(value, dict):
+        return {key: writable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [writable(item) for item in value]
+    try:
+        str(value)
+    except ValueError:
+        return hex(value)
+    return value
+
+
 def _toml_value(value):
     # bool before int: isinstance(True, int) is true and TOML spells them differently.
     if isinstance(value, bool):
@@ -1694,13 +1709,13 @@ def launched_model(record, name):
 
 def current_model(name):
     """What a launch now would record for `name`, even if another entry cannot be
-    validated or written to a receipt."""
+    validated."""
     if not name:
         return None, None
     try:
         _, cfg = _with_models(_read_toml(HOME / CONFIG_NAME))
         receipt = run_marks({"models": {name: cfg["models"][name]}}, None)
-    except (Error, KeyError, TypeError, ValueError, RecursionError):
+    except (Error, KeyError, TypeError, RecursionError):
         return None, None
     return launched_model(receipt, name)
 
@@ -1728,21 +1743,16 @@ def as_launched(cfg, record):
     return {**cfg, "models": {**cfg["models"], **{name: gone[name] for name in kept}}}
 
 
-def run_efforts(cfg, record):
-    """The `efforts` of run_marks alone, every model's at the seat `record`'s (at_efforts), for
-    a reader of efforts (launched_effort): its `models` raise past an entry's whole number
-    longer than Python writes in decimal (sys.get_int_max_str_digits), which no effort holds."""
+def run_marks(cfg, record):
+    """What a run's receipt records of every model at launch: its `efforts`, at the seat
+    `record`'s (at_efforts), and its `models` entry (as_launched)."""
     return {"efforts": {name: efforts_of(entry)
                         for name, entry in at_efforts(cfg, record)["models"].items()
-                        if isinstance(entry, dict)}}
-
-
-def run_marks(cfg, record):
-    """What a run's receipt records of every model at launch: its `efforts` (run_efforts) and
-    its `models` entry (as_launched)."""
-    return {**run_efforts(cfg, record),
-            # TOML holds dates, inf and nan JSON cannot, and no entry key a run reads is one
-            "models": json.loads(json.dumps(cfg["models"], default=str), parse_constant=str)}
+                        if isinstance(entry, dict)},
+            # TOML holds dates, inf, nan and numbers too long (writable) JSON cannot, and no
+            # entry key a run reads is one
+            "models": json.loads(json.dumps(writable(cfg["models"]), default=str),
+                                 parse_constant=str)}
 
 
 def model_id(entry):
