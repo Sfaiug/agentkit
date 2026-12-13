@@ -4912,33 +4912,39 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     except Exception:       # whatever its reader raises, the move hands on the rest
         stood = ""
     from . import done_check, harness, notify, watch
-    leaving = (plugin.name, owned) if plugin else None
-    earlier = []
+
+    def conversations():
+        seats = notify.conversations_of(name)
+        start = next((at + 1 for at, one in enumerate(seats)
+                      if (one[0].name, one[3]) == resumes), 0)
+        return seats, start
+
     # Their every word ends a file read in part, as the done check reads them (`strictly`):
     # none where any one cannot be read.  Read before `calls`, which uses the last word's time.
+    seats, start = None, 0
     try:
         with harness.strictly():
-            seats = notify.conversations_of(name)
-            start = next((at + 1 for at, one in enumerate(seats)
-                          if (one[0].name, one[3]) == resumes), 0)
-            if start:
-                seats = seats[start:]
-                earlier = [one for one in seats if (one[0].name, one[3]) != leaving]
-            words = done_check.owner_words(name, seats)
+            seats, start = conversations()
+            words = done_check.owner_words(name, seats[start:])
         owner = "".join(dated(shown, at) for at, _, shown, _ in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
         words, owner = [], ""
+        if resumes and seats is None:   # a failed proof of the current id need not hide earlier ones
+            with suppress(Exception):
+                seats, start = conversations()
     # Whether they said any in the conversation it leaves, where an answer on a card is no turn
     # of `said`: told among the words read, as a read of its own could fail or find other ones.
+    leaving = (plugin.name, owned) if plugin else None
     spoke = any((one[0].name, one[3]) == leaving for *_, one in words)
     before = []
-    for reader, then, cwd, conversation in earlier:
-        try:
-            if lines := reader.said(then, cwd, conversation):
-                before.append(f"## Its conversation before that on {reader.name}\n\n"
-                              f"{turns(lines, reader.name)}")
-        except Exception:       # one unreadable conversation leaves the others intact
-            continue
+    if start:
+        for reader, then, cwd, conversation in seats[start:]:
+            if (reader.name, conversation) == leaving:
+                continue
+            with suppress(Exception):       # one unreadable conversation leaves the others intact
+                if lines := reader.said(then, cwd, conversation):
+                    before.append(f"## Its conversation before that on {reader.name}\n\n"
+                                  f"{turns(lines, reader.name)}")
     # The owner, 8 Dec 2026, wanting the new model given "all the relevant data required",
     # approved handing over, "for a cut turn, its commands and edits since the owner's last
     # message": what is done already, which `said` leaves out, for the turn to go on from

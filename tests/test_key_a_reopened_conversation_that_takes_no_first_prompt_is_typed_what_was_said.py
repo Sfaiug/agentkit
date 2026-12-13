@@ -14,10 +14,11 @@ from test_key_usage_return_resumes_every_harness import usage_wait
 
 REOPENED_READ = "answer only that you have read them."
 REOPENED_CUT = "continue the turn cut off there from where they leave it; do not start over."
+CLAUDE = "## Its conversation on beta-one\n\n**user:** Use gate seven.\n\n"
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "needs tmux and a boxed watch tick")
-class OnClaude(unittest.TestCase):
+class ReopenedConversation(unittest.TestCase):
     fallbacks = {"beta-one": "claude"}
 
     def tick(self, spent=None, *also_spent):
@@ -57,12 +58,12 @@ class OnClaude(unittest.TestCase):
         home.write(conversation(home, seat), json.dumps({
             "type": "user", "message": {"role": "user", "content": "Use gate seven."}}) + "\n")
 
-    def reopened(self, model, ending):
+    def typed_once(self, ending, model="beta-one", block=CLAUDE):
         launch, = self.fakes["muse"].calls("interactive")
         self.assertEqual(launch["argv"][2:], ["muse-acme"])
         self.assertFalse(launch["env"].get("AGENTKIT_FIRST_PROMPT"))
         after = self.handed.read_text()
-        self.assertTrue(after.startswith(self.before))
+        self.assertEqual(after, self.before + block)
         first, last = len(self.before.splitlines()) + 1, len(after.splitlines())
         line = (f"This conversation was closed while its seat ran on {model}. What happened there is in "
                 f"{self.handed}, lines {first} to {last}: read all of those lines now. Then {ending}")
@@ -70,14 +71,6 @@ class OnClaude(unittest.TestCase):
         typed = self.seat.typed()
         self.tick()
         self.assertEqual(self.seat.typed(), typed)
-        return after[len(self.before):]
-
-
-class ReopenedConversation(OnClaude):
-    def typed_once(self, ending):
-        block = self.reopened("beta-one", ending)
-        self.assertTrue(block.startswith("## Its conversation on beta-one\n"))
-        self.assertIn("Use gate seven.", block)
 
     def test_between_turns(self):
         self.home.write(self.session, {**self.seat.record, "auto_moved_at": time.time() - 3660})
