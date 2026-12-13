@@ -133,9 +133,9 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     """`(by_seat, turns, checks)` of the seats in (since, until], from one snapshot, so a turn
     and the usage a tick kept with it count together: `by_seat`, {(orchestrator, effort):
     rates.Usage} of the `seat_usage` rows, valued at `fitted`,
-    `rates.fitted`'s exact rates; each `seat_turns` row's `(orchestrator, effort, seconds)` whose
-    seconds are a number; and each `done_checks` row's `(model, effort, orchestrator_harness,
-    orchestrator_model, gaps)`.
+    `rates.fitted`'s exact rates; each `seat_turns` row's `(orchestrator, effort, harness, model,
+    seconds)` whose seconds are a number, harness and model its `seat_turn_models` row's; and
+    each `done_checks` row's `(model, effort, orchestrator_harness, orchestrator_model, gaps)`.
 
     A usage row is chosen as `days` chooses one (`_seat`), and valued under its login's plan at
     its time (`_valued`), keyed by its `orchestrator` and `effort` (each text or None).  None of
@@ -149,10 +149,15 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
             logins = _readings(db, active, since, until)
             seat = _optional(db, "seat_usage", "orchestrator", "effort")
             release = _optional(db, "done_checks", "orchestrator_harness", "orchestrator_model")
+            # a history no tick has made `seat_turn_models` in yet names no turn's harness or model
+            models = ("seat_turn_models" if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'seat_turn_models'").fetchone()
+                else "(SELECT NULL AS event, NULL AS harness, NULL AS model)")
             seats, turns, checks = (_readable(db, query, since, until) for query in (
                 f"SELECT {seat}, account, event, model, at, tokens "
                 "FROM seat_usage WHERE at > ? AND at <= ?",
-                "SELECT orchestrator, effort, seconds FROM seat_turns "
+                "SELECT orchestrator, effort, harness, model, seconds FROM seat_turns "
+                f"LEFT JOIN {models} USING (event) "
                 "WHERE at > ? AND at <= ? AND typeof(seconds) IN ('integer', 'real')",
                 f"SELECT model, effort, {release}, gaps FROM done_checks WHERE at > ? AND at <= ?"))
     except (OSError, sqlite3.Error):
