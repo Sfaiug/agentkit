@@ -8,7 +8,8 @@ model, and the login of the seat that owns the conversation as the tick reads th
 the lines Claude Code writes for one message, the one counting the most is kept.  A Codex step's
 counts are the growth of each running count in its rollout's `total_token_usage` since the step
 before, its input less the cached and cache-written input it holds, a count the rollout leaves
-out being 0, but the output, then what its total holds beyond its input; its model is the latest turn's before it in its rollout.  A seat moved to another
+out being 0, but an output beside its total and input, then what that total holds beyond that
+input; its model is the latest turn's before it in its rollout.  A seat moved to another
 login has the lines read after the move filed under that one.  Each row also names the model the
 seat's record orchestrates with as the tick reads the line, and the effort its record holds for
 that model orchestrating, else the model's entry's: a seat moved to another model or effort has
