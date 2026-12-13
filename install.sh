@@ -168,8 +168,10 @@ fi
 INSTALL_PATH="$BIN:$NPM_PREFIX/bin:$PATH:$HOME/.opencode/bin:${GROK_BIN_DIR:-$HOME/.grok/bin}"
 MACHINE=0
 # What root runs to give this Linux sudo, and the group sudo admits.  Stock Arch and openSUSE
-# leave %wheel commented out in /etc/sudoers, so a drop-in turns it on, written only over
-# nothing or a regular file: never through a symlink, never into a directory.
+# leave %wheel commented out in /etc/sudoers, a minimal openSUSE has no wheel group, and
+# openSUSE's targetpw asks root's password, which a box reached by key may not have; so a
+# drop-in turns wheel on with its own password, written only over nothing or a regular file:
+# never through a symlink, never into a directory, -T even for one made after the check.
 sudo_recipe() {
   group=wheel wheel_on=""
   case $PKG_MGR in
@@ -180,7 +182,8 @@ sudo_recipe() {
   esac
   case $PKG_MGR in pacman|zypper)
     local f=/etc/sudoers.d/wheel
-    wheel_on="[ ! -L $f ] && { [ ! -e $f ] || [ -f $f ]; } && echo '%wheel ALL=(ALL:ALL) ALL' | install -m 0440 /dev/stdin $f && " ;;
+    wheel_on="groupadd -f wheel && [ ! -L $f ] && { [ ! -e $f ] || [ -f $f ]; } && printf '%s\n'"
+    wheel_on+=" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' | install -m 0440 -T /dev/stdin $f && " ;;
   esac
 }
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
