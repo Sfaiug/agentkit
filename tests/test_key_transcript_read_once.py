@@ -1,14 +1,14 @@
 """Asking whether a seat is done reads its conversation only when its file changed.
 
-A seat whose plan has every line done owes a done check until one that found no gap read what
-its owner said; ak asks so for every seat row it draws, and every ask once read the seat's whole
-conversation.  Now what it answered is kept with what it read, so an ask whose files are as they
-were reads none of them, and one whose file changed reads it again.
+ak asks for every seat row it draws, and every ask once read the seat's whole conversation.
+Now what it answered is kept with what it read, so an ask whose files are as they were
+leaves the conversation unread, and one whose file changed reads it again.
 
 A Claude seat's plan lines are all done, its owner asked for what the plan holds, and a done
 check that found no gap read it: `ak orch why` reads the seat done.  With its transcript made
-unreadable, its modification time put back, it still reads done, since nothing was read; once the
-transcript is readable again and holds a new message of the owner's, it no longer reads done.
+unreadable, its modification time put back, it still reads done, since nothing was read.
+A new message leaves it done. Changing the checked message or dating the check before the
+seat was created makes it owe a check again.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a
 Claude seat of tests/fixtures/akseat.py whose transcript the test writes, with a fake harness of
 fakeadapter.py making the check.
@@ -66,6 +66,16 @@ class TranscriptReadOnce(unittest.TestCase):
             transcript.chmod(0o644)
             with transcript.open("a") as fh:
                 fh.write(said(LATER, 1))
+            self.assertEqual(word(), "done")
+
+            receipt = home.path / ".agentkit/state/checked-acme.txt"
+            created = seat.record["created"]
+            os.utime(receipt, (created, created - 1))
+            self.assertNotEqual(word(), "done")
+            os.utime(receipt, (created, created))
+            self.assertEqual(word(), "done")
+
+            transcript.write_text(said("Add a cancel button.", 0) + said(LATER, 1))
             self.assertNotEqual(word(), "done")
 
 

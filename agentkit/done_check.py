@@ -15,13 +15,13 @@ replies, questions and choices included: that is decided here, not by the model.
 gap, 0 with none, and 2 (an Error) where nothing could be checked; each exit 0 or 1 is a row
 of the history's `done_checks`, for the owner to compare orchestrators by.
 
-A check that finds no gap keeps what it read (`keep`), and one that finds a gap forgets it: a
-seat whose plan has every line done owes a check (`owed`) until one read what its owner has said
-and its plan holds now.
+A check that finds no gap keeps what it read (`keep`), and one that finds a gap forgets it.
+Later words alone leave the checked plan done (`owed`).
 """
 
 import base64
 import hashlib
+import itertools
 import json
 import locale
 import os
@@ -99,8 +99,8 @@ def setting(cfg):
 def owed(name, text):
     """Whether the seat, its plan `text` holding lines and every one done, owes a done check:
     one is on, the owner wrote a message or answered a question card in one of its
-    conversations, and no check that found no gap read what they have said and what the plan
-    holds now (`fingerprint`).  A record ak cannot read holds the seat.  Their words are read, and
+    conversations, and no check that found no gap covers this plan and the start of their
+    words (`covers`).  A record ak cannot read holds the seat.  Their words are read, and
     the seat's conversation proven its, only for such a plan, and only where what an answer was
     kept from changed since (`asked`): ak asks for every seat it draws.  Nothing here makes a
     check."""
@@ -113,7 +113,12 @@ def owed(name, text):
             proof = []      # the files proving the conversation claimed, read on a miss alone
             claimed = notify.conversations_of(name, proof=proof)
             try:
-                kept = config.seat_file("checked", name).read_text(encoding="utf-8").strip()
+                with config.seat_file("checked", name).open(encoding="utf-8") as checked:
+                    kept = checked.read().strip()
+                    modified = os.fstat(checked.fileno()).st_mtime
+                created = (config.session_record(name) or {}).get("created")
+                if type(created) in (int, float) and modified < created:
+                    kept = None
             except FileNotFoundError:
                 kept = None
             read, path = asked(name, claimed, proof, text, kept), config.seat_file("owed", name)
@@ -123,7 +128,7 @@ def owed(name, text):
             owner = owner_words(name, seats)
     except (OSError, ValueError, config.Error):
         return True
-    answer = bool(owner) and fingerprint(owner, text) != kept      # none with no conversation
+    answer = bool(owner) and not (kept and covers(kept, owner, text))
     # kept only for the seats `read` claimed: a record, or a conversation not proven its, that
     # differs from those read now is no input the key holds, and its answer no kept one
     if read and seats == claimed:
@@ -189,14 +194,41 @@ def owner_words(name, seats):
                   key=lambda said: said[0])
 
 
+def normalized(text):
+    """The plan's lines without the proof stamp a renewed one changes."""
+    return [plan.undone(line.strip(), found) if (found := plan.LINE.match(line.strip()))
+            else line.strip() for line in text if plan.BOX.match(line)]
+
+
 def fingerprint(owner, text):
-    """What a check of the owner's words against a plan of `text` read, for a later one to be
-    compared with: each word of theirs with when it was said, and the plan's lines without the
-    proof stamp a renewed one changes."""
-    lines = [plan.undone(line.strip(), found) if (found := plan.LINE.match(line.strip()))
-             else line.strip() for line in text if plan.BOX.match(line)]
-    read = [[[at, words] for at, words, *_ in owner], lines]
+    """What a check read: each word of the owner's with when it was said, and the plan."""
+    read = [[[at, words] for at, words, *_ in owner], normalized(text)]
     return hashlib.sha256(json.dumps(read).encode()).hexdigest()
+
+
+def covers(kept, owner, text):
+    """Does `kept` match `fingerprint` for this plan and a nonempty prefix of the owner's words?"""
+    full = hashlib.sha256(b"[[")
+    end = b"], " + json.dumps(normalized(text)).encode() + b"]"
+    for _, group in itertools.groupby(owner, key=lambda row: row[0]):
+        # owner_words puts tied prompts before answers, even a prompt added later. Each
+        # prompt prefix can take the answers, but only the whole group carries forward.
+        prefixes = [full]
+        for at, words, shown, *_ in group:
+            if words == shown:      # a card shows its question too
+                prefixes.append(full.copy())
+                active = (full,)
+            else:
+                active = prefixes
+            word = json.dumps([at, words]).encode()
+            for prefix in active:
+                prefix.update(word)
+                candidate = prefix.copy()
+                candidate.update(end)
+                if candidate.hexdigest() == kept:
+                    return True
+                prefix.update(b", ")
+    return False
 
 
 def keep(name, read):

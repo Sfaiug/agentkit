@@ -1,6 +1,7 @@
 """A seat whose plan has every line done owes a done check of its work against what its owner
 said, `ak orch check`'s, which `ak plan` makes: until one finds no gap the seat does not read
-done and its stop goes back, and one that does counts until the owner says more.
+done and its stop goes back.  A check that finds no gap still counts through follow-ups
+while the plan and the words it read stand.
 
 The owner asks for a retry button and a receipt email; the plan holds the button alone.  The
 first check names the email, quoting the owner; once the owner drops it, the next finds no gap.
@@ -67,8 +68,9 @@ class DoneWaitsForTheCheck(unittest.TestCase):
         folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
         self.transcript = home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl", "")
         self.converse(FIRST, SECOND)
-        home.write(".agentkit/state/plan-acme.md", f"- [x] {PLANNED} · check: `true` · acme · "
-                                                   "written 2026-11-05 10:05 · done 0123456789ab\n")
+        self.planned = home.write(".agentkit/state/plan-acme.md",
+                                  f"- [x] {PLANNED} · check: `true` · acme · "
+                                  "written 2026-11-05 10:05 · done 0123456789ab\n")
 
     def configure(self, on=True):
         akconfig.write(self.home, ["opus"], extra='[done_check]\nmodel = "opus"'
@@ -131,6 +133,35 @@ class DoneWaitsForTheCheck(unittest.TestCase):
         self.assertEqual(self.stop(), "")
         self.plan()
         self.assertEqual(self.fake.n, 2)
+
+    def test_answered_followups_leave_a_checked_plan_done_until_it_changes(self):
+        self.configure()
+        self.converse(FIRST)
+        self.plan(NONE)
+        self.assertEqual(self.fake.n, 1)
+        asked = [FIRST, "Where is the button?", "Does it work on mobile?", SECOND]
+        self.converse(*asked)
+        self.assertEqual(self.stop(), "")
+        self.assertEqual(self.why(), DONE)
+        self.plan()
+        self.assertEqual(self.fake.n, 1)
+
+        with self.planned.open("a") as plan:
+            plan.write("- [ ] Email a receipt\n")
+        self.assertNotEqual(self.stop(), "")
+        self.assertNotEqual(self.why(), DONE)
+        self.plan()
+        self.assertEqual(self.fake.n, 1)
+
+        self.planned.write_text(self.planned.read_text().replace("[ ]", "[x]"))
+        self.assertNotEqual(self.stop(), "")
+        self.assertNotEqual(self.why(), DONE)
+        seen = self.fake.dir / "owner"
+        self.plan({**NONE, "sh": f"cp -r owner {shlex.quote(str(seen))}"})
+        self.assertEqual(self.fake.n, 2)
+        self.assertEqual([path.read_text() for path in sorted(seen.iterdir())], asked)
+        self.assertEqual(self.why(), DONE)
+        self.assertEqual(self.stop(), "")
 
     def test_a_check_that_could_not_be_made_counts_for_nothing(self):
         self.configure()
