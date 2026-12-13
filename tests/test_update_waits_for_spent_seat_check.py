@@ -1,7 +1,4 @@
-"""A harness whose upgrade its own seat check found spent waits for that window, then retries.
-
-Offline: an injected clock, fake harnesses, a stand-in tests/live.sh, the child in-process.
-"""
+"""A spent seat check holds its harness's upgrade till that window resets. Offline, fake clock."""
 
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
@@ -81,8 +78,7 @@ class WaitsForSpentSeatCheck(unittest.TestCase):
 
     def test_a_spent_seat_check_waits_for_its_reset_then_retries_once(self):
         self.assertEqual(self.tick(T), [UPGRADING.format("acme", "2.0.0")])
-        said = self.tick(T + 180)
-        self.assertEqual((said[0], self.until.read_text()), (FAILED, f"{RESET:.0f}"))
+        self.assertEqual((self.tick(T + 180)[0], self.until.read_text()), (FAILED, f"{RESET:.0f}"))
         # it waits, said once, and another harness moves in that tick
         self.assertEqual(self.tick(T + HOUR), [WAITS.format("acme", "2.0.0"),
                                                UPGRADING.format("beta", "2.0.0")])
@@ -117,16 +113,17 @@ class WaitsForSpentSeatCheck(unittest.TestCase):
     def test_odd_state_files_read_as_none_and_are_never_written_through(self):
         (other := self.root / "unrelated").write_text("mine\n")
         for name, held, odd in ((n, h, o) for n in ("acme", "acme.beta") for h in (0, 1) for o in (
-                "dir", "fifo", "soon", "nan", "inf", "1e400", "1e300", "symlink", "pipe", "link")):
+                "dir", "dirlink", "fifo", "soon", "nan", "inf", "1e400", "1e300", "symlink", "pipe",
+                "link")):
             with self.subTest(name=name, held=held, odd=odd), \
                     patch.object(config, "STATE", Path(tempfile.mkdtemp(dir=self.root))):
                 path = (config.STATE / f"upgrade-{name}-spent-held" if held
                         else config.STATE / update.HARNESS_GATES / name / "spent_until")
                 said, stale = [], path.with_suffix(".tmp")      # beside it, what `_put` writes
                 path.parent.mkdir(parents=True, exist_ok=True)
-                {"dir": lambda: (path.mkdir(), (path / "keep").write_text("kept\n")),
-                 "fifo": lambda: os.mkfifo(path), "pipe": lambda: os.mkfifo(stale),
-                 "symlink": lambda: stale.symlink_to(other),
+                {"dir": lambda: (path.mkdir(), (path / other.name).write_text("mine\n")),
+                 "dirlink": lambda: path.symlink_to(self.root), "fifo": lambda: os.mkfifo(path),
+                 "pipe": lambda: os.mkfifo(stale), "symlink": lambda: stale.symlink_to(other),
                  "link": lambda: os.link(other, stale)}.get(odd, lambda: path.write_text(odd))()
                 self.assertEqual(update._spent_until(name), 0)
                 for _ in range(2):
@@ -136,8 +133,8 @@ class WaitsForSpentSeatCheck(unittest.TestCase):
                 update._write_state(path, f"{RESET:.0f}")
                 self.assertFalse(update._waits_for_spent(name, "1.0.0", "2.0.0", 0, print))
                 self.assertEqual(other.read_text(), "mine\n")
-                if odd == "dir":
-                    self.assertEqual((path / "keep").read_text(), "kept\n")
+                if odd.startswith("dir"):     # still there, and still what it held
+                    self.assertEqual((path / other.name).read_text(), "mine\n")
                 else:
                     self.assertEqual((len(said), update._spent_until(name)),
                                      (1, 0 if held else RESET))

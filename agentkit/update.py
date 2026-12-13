@@ -442,15 +442,25 @@ def _failed_path(fh):
 
 def _read_labels(path):
     """The non-empty check labels written to `path`, removing it; empty where missing or unreadable."""
-    labels = set((_read_regular(path) or "").splitlines()) - {""}
-    _unlink(path)
-    return labels
+    try:
+        return set(path.read_text().splitlines()) - {""}
+    except (OSError, UnicodeError):
+        return set()
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _resets_path(fh):
+    """Where a gate logging to `fh` dates each spent check's reset (tests/smoke.sh)."""
+    return Path(f"{_failed_path(fh)}.spent-until")
 
 
 def _read_spent_until(fh):
-    """By label, when the latest window each check a gate logging to `fh` skipped as spent ends
-    (tests/smoke.sh's `<label>\t<epoch>` lines); removing them."""
-    path, resets = Path(f"{_failed_path(fh)}.spent-until"), {}
+    """`_resets_path`'s resets by label, the latest of any label's; removing them."""
+    path, resets = _resets_path(fh), {}
     for line in (_read_regular(path) or "").splitlines():
         label, _, epoch = line.rpartition("\t")
         if (epoch := _parse_epoch(epoch)) is not None:
@@ -460,9 +470,10 @@ def _read_spent_until(fh):
 
 
 def _unlink(path):
-    """`path` gone, where it is a file: never a directory or what it holds."""
+    """`path` gone, where it is no directory, nor a link to one, nor what one holds."""
     with suppress(OSError):
-        path.unlink(missing_ok=True)
+        if not path.is_dir():
+            path.unlink(missing_ok=True)
 
 
 def _read_regular(path):
@@ -475,11 +486,8 @@ def _read_regular(path):
 
 def _parse_epoch(text):
     """The epoch `text` names, or None where it names none a clock can show."""
-    try:
-        epoch = float(text.strip())
-    except ValueError:
-        return None
-    return epoch if usage._format_clock(epoch) else None
+    with suppress(ValueError):
+        return epoch if usage._format_clock(epoch := float(text.strip())) else None
 
 
 def run_gate(key, fh):
@@ -492,8 +500,8 @@ def run_gate(key, fh):
     failed = _failed_path(fh)
     spent, skipped = Path(f"{failed}.spent"), Path(f"{failed}.skipped")
     for path in (failed, spent, skipped):
-        _unlink(path)
-    _read_spent_until(fh)   # a gate before's: `upgrade` reads this one's
+        path.unlink(missing_ok=True)    # a directory there raises: labels unread pass no check
+    _unlink(_resets_path(fh))   # a gate before's: `upgrade` reads this one's
     mark, began = _end(fh), time.time()
     if key == "live":
         # with its model turns on every host, one that may not push too (`may_push`), whatever
@@ -1073,7 +1081,9 @@ def _put(path, text):
 
 
 def _write_state(path, text):
-    """`text` into `path` whole through a new sibling; a directory there refuses the rename."""
+    """`text` into `path` whole through a new sibling, never into a directory there."""
+    if path.is_dir():
+        return
     tmp = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1995,7 +2005,7 @@ def upgrade(plan, before):
             if reverted:    # with none, the box it failed on is the release before
                 say(f"update: {red} failed {own}; running it on the release before")
                 titles = sorted(other - run_gate(key, fh)[1])
-                _read_spent_until(fh)   # the release before's windows, not this one's
+                _unlink(_resets_path(fh))   # the release before's windows, not this one's
                 if titles or unproven:
                     seat_red = unproven
                     break
