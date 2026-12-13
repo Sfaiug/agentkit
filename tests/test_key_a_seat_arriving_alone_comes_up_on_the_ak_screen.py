@@ -45,7 +45,7 @@ class ASeatArrivingAloneComesUp(AkScreen, unittest.TestCase):
     def first(self, *need):
         """What the screen back wrote up to the end of the first update by which it has written
         each word in `need`, in one update or several, or None before then."""
-        text, written = self.raw.read_bytes().decode("utf-8", "surrogateescape"), ""
+        text, written = self.written(), ""
         for update in UPDATE.finditer(text):
             written += CSI.sub("", update[1])
             if all(word in written for word in need):
