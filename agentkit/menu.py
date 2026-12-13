@@ -7821,9 +7821,9 @@ def features_flip(checkout, feature, column, *, row=None, answered=None):
 def show_features(checkout, dry_run=False):
     """`agentkit · <project>`: its feature switches, flipped with the matrix's keys until Esc.
 
-    The rows are the project's `list` as last answered (`switches`), asked again every TICK
-    while the screen is open and drawn within STIR of landing, so the screen never waits on
-    it; while it is asked the rule glides, where colour moves, and it is drawn within a frame
+    The screen asks for a fresh `list` every TICK and on hub wakes between flips.  It draws
+    the project's own answer (`switches`) within STIR of landing and never waits for it.
+    Where colour moves the rule glides while asking and the answer is drawn within a frame
     of landing: the first rows on a screen opened before them coming up where they land, as a
     page's rows do (`motion.fading`), under the header and rule as they stand; then one feature
     gone alone fading out where it stood (`fade_out`) before the list without it is drawn as it
@@ -7933,8 +7933,9 @@ def _features(checkout, dry_run, hub):
                                              room_keys=full, wake=hub.fd)
         column = column if clicked is None else clicked
         if act is None:
-            hub.drain()               # the warm server's word, if one woke it, taken
-            continue                  # a resize, the pointer, or a look at whether it landed
+            if hub.drain() and flip is None:
+                switches(checkout, 0)
+            continue
         note = ""
         if act == "back":
             return
