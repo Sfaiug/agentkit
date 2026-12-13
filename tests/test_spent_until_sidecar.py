@@ -1,10 +1,10 @@
 """A spent window's return reaches `$AK_LIVE_FAILED.spent-until` as an epoch, `<label>\t<epoch>`.
 
 `contract.spent_reset` answers (provider, epoch) for a reset a local clock can tell, else
-(provider, None), and None for a model with room.  smoke.sh's `skip_spent` writes the epoch for
-each check it skips; live.sh starts the file and acceptance.sh's `finish` moves it beside
-`.spent`.  The epoch is the one the skip was decided on, and a model name that spells
-check lines and a date moves none.
+(provider, None), and None for a model with room.  smoke.sh's `spent_until`, given the checks
+`skip_spent` skips, writes each one's epoch from the reading that decided the skip, its own line
+as it was; live.sh starts the file and acceptance.sh's `finish` moves it beside `.spent`.  A
+model name that spells check lines and a date moves no epoch.
 
 Offline: an invented provider and model in a temporary HOME; no gate runs.
 """
@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -65,7 +66,7 @@ class SpentUntilSidecar(unittest.TestCase):
                 self.assertEqual(contract.spent_reset(self.cfg, MODEL, self.spent(*reading),
                                                       self.root), expected)
 
-    def skip(self, resets_at=None):
+    def skip(self, resets_at, when):
         self.spent(resets_at)
         # the reading gone once the skip is recorded: the epoch is the skip's own, never a later read's
         script = ("set -uo pipefail\n. \"$REPO/tests/acceptance.sh\"\n" + START + HELPERS
@@ -76,16 +77,18 @@ class SpentUntilSidecar(unittest.TestCase):
                                 text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("SKIP  6h acme: required model one", result.stdout)
+        self.assertIn(f" has a spent acme window until {when}\n", result.stdout)
         self.assertFalse((self.root / "failed.tmp.spent-until").exists())
         return (self.root / "failed.spent-until").read_text()
 
     def test_skip_spent_writes_each_check_s_epoch_past_a_model_name_spelling_lines(self):
-        self.assertEqual(self.skip(self.reset), f"6h acme\t{self.reset}\n")
+        when = time.strftime(contract.CLOCK, time.localtime(self.reset))
+        self.assertEqual(self.skip(self.reset, when), f"6h acme\t{self.reset}\n")
 
     def test_an_unknown_or_unformattable_return_writes_no_epoch(self):
         for resets_at in (None, UNFORMATTABLE):
             with self.subTest(resets_at=resets_at):
-                self.assertEqual(self.skip(resets_at), "")
+                self.assertEqual(self.skip(resets_at, "unknown"), "")
 
 
 if __name__ == "__main__":

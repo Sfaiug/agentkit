@@ -1589,31 +1589,31 @@ fi
 
 # --- 3: every installed harness proves the same plug-in contract -----------
 ak usage --json >"$WORK/usage-real.json" 2>/dev/null || : >"$WORK/usage-real.json"
-spent_until() {   # spent_until <model>: "<provider> <when back>\t<epoch, if known>", or nothing
-  PYTHONPATH="$REPO" SMOKE_CALLER_HOME="$SMOKE_CALLER_HOME" python3 - "$1" "$WORK/usage-real.json" <<'PYTHON'
+spent_until() {   # spent_until <model> [check labels]: "<provider> <when it comes back>", or nothing
+  # With labels, each one's `<label>\t<epoch>` from the same reading joins AK_LIVE_FAILED's
+  # `.spent-until`, for a reader that will not parse the line: a model name can hold any text,
+  # and a zone name repeats in autumn.
+  PYTHONPATH="$REPO" SMOKE_CALLER_HOME="$SMOKE_CALLER_HOME" python3 - "$1" "$WORK/usage-real.json" "${2:-}" <<'PYTHON'
 import os, sys
 from agentkit import config
 sys.path.insert(0, str(config.REPO / "tests"))
 from check_harness_contract import spent_reset, told
-spent = spent_reset(config.load(), sys.argv[1], sys.argv[2], os.environ["SMOKE_CALLER_HOME"])
+model, snapshot, checks = sys.argv[1:]
+spent = spent_reset(config.load(), model, snapshot, os.environ["SMOKE_CALLER_HOME"])
 if spent:
-    print(told(spent), "" if spent[1] is None else spent[1], sep="\t")
+    print(told(spent))
+    if checks and spent[1] is not None and os.environ.get("AK_LIVE_FAILED"):
+        with open(os.environ["AK_LIVE_FAILED"] + ".spent-until", "a") as out:
+            out.writelines(f"{label}\t{spent[1]}\n" for label in checks.split("/"))
 PYTHON
 }
 skip_spent() {   # skip_spent <check labels> <required models...>
-  local checks=$1 model spent reset label labels
+  local checks=$1 model spent
   shift
   for model in "$@"; do
-    IFS=$'\t' read -r spent reset <<<"$(spent_until "$model")"
+    spent=$(spent_until "$model" "$checks")
     if [ -n "$spent" ]; then
       skip_spent_checks "$checks" "required model $model has a spent ${spent%% *} window until ${spent#* }"
-      # each check's return as an epoch, `<label>\t<epoch>` a line, for a reader that will not
-      # parse the line above: a model name can hold any text, and a zone name repeats in autumn
-      if [ -n "${AK_LIVE_FAILED:-}" ] && [ -n "$reset" ]; then
-        IFS=/ read -ra labels <<<"$checks"
-        for label in "${labels[@]}"; do printf '%s\t%s\n' "$label" "$reset"; done \
-          >>"$AK_LIVE_FAILED.spent-until"
-      fi
       return 0
     fi
     skip_unavailable "$checks" "$model" && return 0
