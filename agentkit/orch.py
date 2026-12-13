@@ -4888,15 +4888,15 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     stood in ak, then the summary its harness last compacted it to with what was said since
     (`compacted`), then every word its owner said to it, whole, where those read: moving to
     resume one it had (`resumes`, its harness and id), those said in the ones it had after it
-    alone, as it holds the rest.  None where the seat said nothing since it last moved and holds
-    no summary, call or work in ak, and its owner said nothing in the conversation it leaves, as
-    a new seat moved before its first word.
+    alone, as it holds the rest.  Those intervening conversations precede the one it leaves.
+    None where there are no turns, summary, calls or work in ak to hand over and its owner
+    said nothing in the conversation it leaves, as on a new seat moved before its first word.
     """
     def dated(text, at):        # an entry opening on a line of when it was written
         return f"### {time.strftime(plan.STAMP, time.localtime(at))}\n{text}\n\n"
 
-    def turns(lines):           # turns as the conversation section writes them
-        return "".join(f"**{'user' if turn['who'] == 'user' else old_model}:** {turn['text']}\n\n"
+    def turns(lines, model=old_model):
+        return "".join(f"**{'user' if turn['who'] == 'user' else model}:** {turn['text']}\n\n"
                        for turn in lines)
     # The owner, 8 Dec 2026, approved handing over "the old program's own latest compaction
     # summary plus everything said since": the account of where the work stood that its model
@@ -4912,6 +4912,8 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     except Exception:       # whatever its reader raises, the move hands on the rest
         stood = ""
     from . import done_check, harness, notify, watch
+    leaving = (plugin.name, owned) if plugin else None
+    earlier = []
     # Their every word ends a file read in part, as the done check reads them (`strictly`):
     # none where any one cannot be read.  Read before `calls`, which uses the last word's time.
     try:
@@ -4919,13 +4921,24 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
             seats = notify.conversations_of(name)
             start = next((at + 1 for at, one in enumerate(seats)
                           if (one[0].name, one[3]) == resumes), 0)
-            words = done_check.owner_words(name, seats[start:])
+            if start:
+                seats = seats[start:]
+                earlier = [one for one in seats if (one[0].name, one[3]) != leaving]
+            words = done_check.owner_words(name, seats)
         owner = "".join(dated(shown, at) for at, _, shown, _ in words)
     except Exception:       # whatever its readers raise, the move hands on what it did before
         words, owner = [], ""
     # Whether they said any in the conversation it leaves, where an answer on a card is no turn
     # of `said`: told among the words read, as a read of its own could fail or find other ones.
-    spoke = plugin and any((one[0].name, one[3]) == (plugin.name, owned) for *_, one in words)
+    spoke = any((one[0].name, one[3]) == leaving for *_, one in words)
+    before = []
+    for reader, then, cwd, conversation in earlier:
+        try:
+            if lines := reader.said(then, cwd, conversation):
+                before.append(f"## Its conversation before that on {reader.name}\n\n"
+                              f"{turns(lines, reader.name)}")
+        except Exception:       # one unreadable conversation leaves the others intact
+            continue
     # The owner, 8 Dec 2026, wanting the new model given "all the relevant data required",
     # approved handing over, "for a cut turn, its commands and edits since the owner's last
     # message": what is done already, which `said` leaves out, for the turn to go on from
@@ -4974,7 +4987,7 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
         where = plugin.transcript(record, record.get("cwd"), owned) if plugin else None
         told = (f"Its harness reads none of it back; its raw transcript is at {where}.\n\n"
                 if where else "It cannot be read here.\n\n")
-    elif not (said or stood or did or work or spoke):
+    elif not (before or said or stood or did or work or spoke):
         return None
     else:
         told = turns(said)
@@ -4984,7 +4997,7 @@ def handover(name, record, old_model, plugin, owned, said, cut, resumes=None):
     # ak holds at that moment ...; (4) for a cut turn, its commands and edits ...; the full
     # conversation stays attached for lookup."  The rulebook reads the file from its end, so this
     # block is stacked in reverse: conversation, calls, ak state, compaction, then owner's words.
-    given = f"## Its conversation on {old_model}\n\n{told}{did}{work}{stood}"
+    given = "".join(before) + f"## Its conversation on {old_model}\n\n{told}{did}{work}{stood}"
     if owner:
         given = f"{given}## What your owner said\n\n{owner}"
     # Replace lone surrogates from JSON escapes or non-UTF-8 paths once across every section so

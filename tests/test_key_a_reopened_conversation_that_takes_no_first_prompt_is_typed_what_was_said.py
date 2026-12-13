@@ -17,15 +17,17 @@ REOPENED_CUT = "continue the turn cut off there from where they leave it; do not
 
 
 @unittest.skipUnless(REAL_TMUX and boxable(), "needs tmux and a boxed watch tick")
-class ReopenedConversation(unittest.TestCase):
-    def tick(self, spent=None):
+class OnClaude(unittest.TestCase):
+    fallbacks = {"beta-one": "claude"}
+
+    def tick(self, spent=None, *also_spent):
         now, providers = time.time(), {}
         if spent:
             usage_wait(self.home, self.seat, spent, now, continuing=True)
         for harness in self.fakes:
             provider = akconfig.PROVIDER[harness]
             providers[provider] = {"provider": provider, "resets": 0,
-                                   **reading(now, 100 if harness == spent else 20)}
+                                   **reading(now, 100 if harness in (spent, *also_spent) else 20)}
         self.home.write(".agentkit/state/usage.json", {
             "fetched_at": now, "reset_checked_at": now, "providers": providers})
         done = self.home.tick()
@@ -34,11 +36,12 @@ class ReopenedConversation(unittest.TestCase):
     def setUp(self):
         self.home = home = Home()
         self.addCleanup(home.close)
-        akconfig.write(home, {"acme-one": "muse", "beta-one": "claude"})
-        self.fakes = fakeadapter.install(home, muse="pass", claude="pass")
+        models = {"acme-one": "muse", **self.fallbacks}
+        akconfig.write(home, models)
+        self.fakes = fakeadapter.install(home, **dict.fromkeys(models.values(), "pass"))
         self.seat = seat = Seat(home, "acme", model="acme-one", screen="muse-prompt-pane.txt",
                                 record={"id_source": "muse-hook", "conversation": "muse-acme",
-                                        "continue_with": {"orchestrator": ["beta-one"]}})
+                                        "continue_with": {"orchestrator": list(self.fallbacks)}})
         home.write(".local/share/muse/sessions/2026/12/08/muse-acme/session.jsonl", json.dumps({
             "payload": {"kind": "run", "event": {"kind": "started", "prompt": "The depot is DX-40."}}}) + "\n")
         self.fakes["claude"].answer("interactive", seat.pane_command())
@@ -54,20 +57,27 @@ class ReopenedConversation(unittest.TestCase):
         home.write(conversation(home, seat), json.dumps({
             "type": "user", "message": {"role": "user", "content": "Use gate seven."}}) + "\n")
 
-    def typed_once(self, ending):
+    def reopened(self, model, ending):
         launch, = self.fakes["muse"].calls("interactive")
         self.assertEqual(launch["argv"][2:], ["muse-acme"])
         self.assertFalse(launch["env"].get("AGENTKIT_FIRST_PROMPT"))
         after = self.handed.read_text()
-        self.assertTrue(after.startswith(self.before + "## Its conversation on beta-one\n"))
-        self.assertIn("Use gate seven.", after[len(self.before):])
+        self.assertTrue(after.startswith(self.before))
         first, last = len(self.before.splitlines()) + 1, len(after.splitlines())
-        line = ("This conversation was closed while its seat ran on beta-one. What happened there is in "
+        line = (f"This conversation was closed while its seat ran on {model}. What happened there is in "
                 f"{self.handed}, lines {first} to {last}: read all of those lines now. Then {ending}")
         self.assertEqual(self.seat.lines(), [line])
         typed = self.seat.typed()
         self.tick()
         self.assertEqual(self.seat.typed(), typed)
+        return after[len(self.before):]
+
+
+class ReopenedConversation(OnClaude):
+    def typed_once(self, ending):
+        block = self.reopened("beta-one", ending)
+        self.assertTrue(block.startswith("## Its conversation on beta-one\n"))
+        self.assertIn("Use gate seven.", block)
 
     def test_between_turns(self):
         self.home.write(self.session, {**self.seat.record, "auto_moved_at": time.time() - 3660})
