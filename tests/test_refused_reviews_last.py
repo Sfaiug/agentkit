@@ -64,6 +64,12 @@ class RefusedReviewsLast(unittest.TestCase):
                 state = self.handover(["acme-review", reviewer])
                 self.assertEqual(state["reviewer"], reviewer)
 
+    def test_among_ready_reviewers_running_low_matters_before_lab(self):
+        reviewers = ["acme-review", "beta-review", "gamma-review"]
+        self.assertEqual(self.handover(reviewers)["reviewer"], "gamma-review")
+        self.providers["gamma"]["meters"][0]["used"] = 99
+        self.assertEqual(self.handover(reviewers)["reviewer"], "beta-review")
+
     def test_previous_refusals_also_put_their_reviewers_last(self):
         state = self.handover(["gamma-review", "beta-review"], dry=("gamma",))
         self.assertEqual(state["reviewer"], "beta-review")
