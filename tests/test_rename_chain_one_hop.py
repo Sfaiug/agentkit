@@ -15,7 +15,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
-from agentkit import config
+from agentkit import config, look, orch
 
 
 class RenameChainOneHop(Sandbox):
@@ -65,6 +65,39 @@ class RenameChainOneHop(Sandbox):
         config.rename_session("fix-api-2", "fix-api-3")
         self.assertEqual(self.pointer("other-api"), {"renamed": "other-api-2"})
         self.assertEqual(self.pointer("fix-api"), {"renamed": "fix-api-3"})
+
+    def test_a_historical_name_still_resolves_when_its_record_is_damaged(self):
+        config.rename_session("fix-api", "ship-api")
+        for damaged in ("null", "[]", '{"renamed":"other-api","created":1}'):
+            with self.subTest(damaged=damaged):
+                config.session_path("ship-api").write_text(damaged)
+                self.assertEqual(config.resolve_session("fix-api"), "ship-api")
+                self.assertIn("fix-api", orch.alias_names({"other-api"}))
+                with self.assertRaises(config.Error):
+                    config.followed_session("fix-api")
+
+    def test_a_repaired_pointer_gives_the_same_name_to_readers_in_a_pass(self):
+        config.rename_session("fix-api", "ship-api")
+        pointer = config.session_path("fix-api")
+        pointer.write_text('{"renamed":"ship-api","created":1}')
+        with look.one_look():
+            self.assertIsNone(config.session_record("fix-api"))
+            pointer.write_text('{"renamed":"ship-api"}')
+            self.assertEqual(config.resolve_session("fix-api"), "ship-api")
+            self.assertEqual(config.followed_session("fix-api")[0], "ship-api")
+
+    def test_a_mixed_record_can_neither_supply_models_nor_be_rewritten_as_a_pointer(self):
+        mixed = {**self.pointer("fix-api"), "renamed": "other-api"}
+        config.session_path("fix-api").write_text(json.dumps(mixed))
+        with self.assertRaises(config.Error):
+            config.load_session(self.cfg, "fix-api", required=False)
+        plan = config.plan_path("fix-api-2")
+        plan.write_text("- [ ] Send receipts\n")
+        with self.assertRaises(config.Error):
+            config.rename_session("fix-api", "fix-api-2")
+        self.assertTrue(plan.is_file())
+        config.rename_session("other-api", "other-api-2")
+        self.assertEqual(self.pointer("fix-api"), mixed)
 
 
 if __name__ == "__main__":

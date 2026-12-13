@@ -1974,13 +1974,16 @@ def _session_json(path):
     return look.once(("session file", path), lambda: _read_json(path, shared=True))
 
 
+def _rename_pointer(data):
+    return isinstance(data, dict) and len(data) == 1 and isinstance(data.get("renamed"), str)
+
+
 def _strict_session_json(path):
     """Only a missing file can mean no record. JSON null also reads as None."""
     data = _session_json(path)
     if data is None and not os.path.lexists(path):
         return None
-    if isinstance(data, dict) and ("renamed" not in data
-                                   or (len(data) == 1 and isinstance(data["renamed"], str))):
+    if isinstance(data, dict) and ("renamed" not in data or _rename_pointer(data)):
         return data
     raise Error(f"{path} holds neither a session record nor a rename's pointer")
 
@@ -1993,12 +1996,17 @@ def resolve_session(name):
     hands it to every `ak` it runs.  Following the chain here means those calls keep landing on
     the right selection, and the right menu row, after the rename.
     """
-    return followed_session(name)[0]
+    # A historical reference still names its seat if the file no longer holds a record.
+    return _lookup_session(name, _session_json)[0]
 
 
 def followed_session(name):
-    """Return the resolved name and what its file held in the same walk. A second read
-    could find a different launch under that name."""
+    """Return the name and record in one walk, refusing a damaged file at any hop.
+    A second read could find a different launch under that name."""
+    return _lookup_session(name, _strict_session_json)
+
+
+def _lookup_session(name, retry):
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
     # including legacy tmux seats, but accept the same whitespace at lookup as at creation.
@@ -2006,10 +2014,11 @@ def followed_session(name):
         from . import orch
         name = orch.session_name(name)
     try:
-        return _followed(name)
+        # A damaged file cached before a repair must send both kinds of lookup to disk.
+        return _followed(name, _strict_session_json)
     except Error:
         with look.aside():      # what it raises is the disk's now, never a pass's earlier read
-            return _followed(name)
+            return _followed(name, retry)
 
 
 def resolved_record(name):
@@ -2017,22 +2026,16 @@ def resolved_record(name):
     following its renames read there, so a reader judging by it never takes a second read, which
     a move or rename meanwhile can make another seat's.  Raises Error where a file on the way
     cannot be read or the chain loops or runs too deep, as nothing then says which seat it is."""
-    data = _followed(normalize_session(name))[1]
-    return data if isinstance(data, dict) and "renamed" not in data else None
-
-
-def strict_resolved_record(name):
-    """Like `resolved_record`, with `every_session_record`'s validation at each hop."""
     return _followed(normalize_session(name), _strict_session_json)[1]
 
 
-def _followed(name, read=_session_json):
+def _followed(name, read):
     """(The name a chain of renames from `name` ends at, what its file held), each file read
     once."""
     seen = [name]
     for _ in range(RENAME_HOPS + 1):    # RENAME_HOPS renames, then the name after the last
         data = read(session_path(name))
-        if not isinstance(data, dict) or not isinstance(data.get("renamed"), str):
+        if not _rename_pointer(data):
             return name, data
         name = normalize_session(data["renamed"])
         if name in seen:
@@ -2396,7 +2399,7 @@ def session_aliases():
 
     An alias is not a free name while it leads anywhere: the orchestrator renamed under it still
     carries the old name in $AGENTKIT_SESSION and hands it to every `ak` it runs, so a new seat
-    taking that name would take those calls with it.  A chain that loops or runs too deep leads
+    taking that name would take those calls with it.  A chain that cannot be resolved leads
     to itself here, which is the caller's cue that it is no name to hand out either.  In a pass,
     they are as its first ask on this thread found them (`look`), so only read.
     """
@@ -2404,7 +2407,7 @@ def session_aliases():
         found = {}
         for name, _ in _session_files(record=False):
             try:
-                found[name] = resolve_session(name)
+                found[name], _ = followed_session(name)
             except Error:
                 found[name] = name
         return found
@@ -2419,14 +2422,12 @@ def load_session(cfg, name, required=True):
     itself is left as it was, each model read here at the efforts it holds or else its entry's
     (own_efforts): a dry run or a tick's read writes nothing.
     """
-    name = resolve_session(name)
-    path = session_path(name)
-    data = copy.deepcopy(_session_json(path))     # its caller's own to change
+    name, data = followed_session(name)
     if data is None:
         if not required:
             return None
-        raise Error(f"{SESSION_ENV}={name!r}, but {path} does not exist")
-    return _as_read(cfg, name, data)
+        raise Error(f"{SESSION_ENV}={name!r}, but {session_path(name)} does not exist")
+    return _as_read(cfg, name, copy.deepcopy(data))
 
 
 def _as_read(cfg, name, data):
@@ -2436,19 +2437,17 @@ def _as_read(cfg, name, data):
 
 def rename_session(old, new):
     """Move the selection to its new name and leave a pointer at the old one."""
-    target = resolve_session(new)
+    target, _ = followed_session(new)
     if target not in (old, new):
         raise Error(f"{new!r} points at another session; pick a name that is not a rename")
     ensure_dirs()
-    if target == new:
-        # a free name: the plan a gone seat left there, or under a name still leading there,
-        # is not this seat's
-        from . import plan
-        plan.forget(new)
     # under both records' locks: a field written to the old one meanwhile moves with it
-    with _record_lock(session_path(old)), _record_lock(session_path(new)):
-        selection = _read_json(session_path(old))
-        if isinstance(selection, dict) and "renamed" not in selection:
+    with _record_lock(session_path(old)), _record_lock(session_path(new)), look.aside():
+        selection = _strict_session_json(session_path(old))
+        if target == new:
+            from . import plan
+            plan.forget(new)    # a free name may still have the previous seat's plan
+        if selection is not None and "renamed" not in selection:
             _write_json(session_path(new), selection, prepare=False)
         elif target == old:
             # A legacy seat has no selection to overwrite its former pointer with.
@@ -2458,8 +2457,7 @@ def rename_session(old, new):
     # points at `new` now, so no chain passes one rename however often a seat is renamed (its
     # title follows the conversation), and a chain left deeper than a walk follows recovers.
     pointers = {name: normalize_session(data["renamed"])
-                for name, data in _session_files(record=False)
-                if isinstance(data.get("renamed"), str)}
+                for name, data in _session_files(record=False) if _rename_pointer(data)}
     for name, leads in pointers.items():
         seen, step = {name}, leads
         while step != old and step in pointers and step not in seen:
@@ -2472,7 +2470,7 @@ def rename_session(old, new):
                 pointer = _read_json(session_path(name))
             except Error:
                 continue
-            if isinstance(pointer, dict) and normalize_session(pointer.get("renamed")) == leads:
+            if _rename_pointer(pointer) and normalize_session(pointer["renamed"]) == leads:
                 _write_json(session_path(name), {"renamed": new}, prepare=False)
     # The running orchestrator keeps reading the rulebook it was started on, its hooks keep the
     # turn's latch and its ssh shim the turn's live reach under the name it was started with,

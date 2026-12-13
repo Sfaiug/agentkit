@@ -29,7 +29,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import command_help, config, gitcall, guard, history, parsed, task, terminal
+from . import command_help, config, gitcall, guard, history, look, parsed, task, terminal
 
 CHECK_LIMIT = 600    # an unfinished check proves nothing
 # an eye line, from before every line had a check, reads done: how a change looks is the
@@ -53,7 +53,7 @@ def seat():
 def names(name):
     """The names a seat's plan is read under: the one it goes by now, then every name whose
     rename pointer leads there."""
-    current = config.resolve_session(name)
+    current, _ = config.followed_session(name)
     return [current, *(old for old, now in config.session_aliases().items() if now == current)]
 
 
@@ -118,7 +118,7 @@ def held(name):
     taken = getattr(_HELD, "names", set())
     if config.resolve_session(name) in taken:
         raise config.Error(f"the plan of {name} is already held here; a plan write cannot nest")
-    with notify.session_lock(name) as current:
+    with notify.session_lock(name) as current, look.aside():
         _HELD.names = taken | {current}
         try:
             yield current
@@ -268,7 +268,8 @@ def verifying(name, wait=True):
     one moved meanwhile is taken again where it is now.  Yields whether this process holds it:
     without `wait`, False at once where another does."""
     while True:
-        path = config.seat_file("verify", config.resolve_session(name))
+        with look.aside():    # the seat lock below follows the name on disk, even in a pass
+            path = config.seat_file("verify", config.resolve_session(name))
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a") as fh:
             try:

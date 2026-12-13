@@ -3,13 +3,15 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from fixtures.seats import SEAT, Seats
-from agentkit import config, done_check, hand_in, look, notify, orch, plan, stop, usage, worker
+from agentkit import (config, done_check, hand_in, look, notify, orch, plan, stop, turn_end,
+                      usage, worker)
 
 ASK = "Email a receipt."
 RENAMED = "acme-site"
@@ -146,12 +148,24 @@ class ManualSeat(Seats):
         self.checked.unlink()
         self.assertEqual(stop.recorded_ending(SEAT), (True, []))
 
+    def assertHeld(self):
+        config.write_latch(config.stop_path(SEAT), {"turn": 100})
+        self.assertTrue(turn_end.held(SEAT, {"last_assistant_message": "Receipts sent."}, []))
+
     def test_an_unreadable_record_still_holds_the_seat(self):
         for damaged in ("{", "[]", "null", '{"renamed":null}', '{"renamed":"acme","created":1}'):
             with self.subTest(damaged=damaged):
                 config.session_path(SEAT).write_text(damaged)
                 self.assertIs(done_check.comparison(SEAT, [STEP]), True)
                 self.assertEqual(stop.recorded_ending(SEAT), (False, []))
+                self.assertHeld()
+
+    def test_a_damaged_launch_pointer_holds_the_seat_after_its_plan_moved(self):
+        saved = config.session_record(SEAT)
+        config.rename_session(SEAT, RENAMED)
+        self.assertHeld()
+        config.session_path(SEAT).write_text(json.dumps({**saved, "renamed": RENAMED}))
+        self.assertHeld()
 
     def test_stop_distinguishes_a_missing_rename_target_from_a_damaged_one(self):
         config.session_path(SEAT).write_text('{"renamed":"acme"}')
