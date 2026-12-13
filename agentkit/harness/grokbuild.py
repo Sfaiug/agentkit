@@ -500,13 +500,12 @@ def turn_usage(out):
     smaller than the first's, so they total no session; its cached input is beside its input,
     not in it; and `modelUsage` names the model with a suffix of Grok's own (`-build`), not the
     configured model id."""
-    from . import TOKEN_TYPES, last_entry, launched_model, token_counts, whole
+    from . import last_entry, launched_model, token_counts
     out = Path(out)
     try:
         result = last_entry(out / "events.jsonl", lambda entry: entry.get("type") == "result")
     except OSError:
         return None
-    usage = (result or {}).get("usage")
-    if not isinstance(usage, dict) or not any(whole(usage.get(key)) for key in TOKEN_TYPES):
-        return None
-    return None, False, {launched_model(out): token_counts(usage)}
+    counts = token_counts((result or {}).get("usage"))
+    if counts is not None:
+        return None, False, {launched_model(out): counts}

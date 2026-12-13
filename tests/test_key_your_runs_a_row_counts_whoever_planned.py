@@ -17,7 +17,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akscreen import ENV, lines
 from fixtures.akterm import SERVER, Terminal
 from test_key_models_json_counts_tasks_by_team import FAILED, history, run
-from test_key_models_own_tables import MODELS as BASE_MODELS, NOTE_100, NOVA, reviews
+from test_key_models_own_tables import MODELS as BASE_MODELS, NOTE_100, NOVA, REVIEWER_100, reviews
 from test_key_your_runs_screen import HEAD, ORCH_KEYS, body_lines, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
@@ -45,8 +45,8 @@ AT_100 = [
     f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   work   wait  usage",
     f"■ Bolt 3 max{' ' * 16}45  62% 48–75                44%      1.9  2.4 h  2.0 h      -",
     "",
-    f"REVIEWER{' ' * 17}tasks     merged  issues  taken back   work   wait  usage",
-    f"■ Crux 2[ medium{' ' * 12}44  64% 49–76     1.8           -  2.4 h  2.0 h      -",
+    REVIEWER_100,
+    f"■ Crux 2[ medium{' ' * 12}44  64% 49–76     1.8           -           0%  2.4 h  2.0 h      -",
     "", *NOTE_100,
 ]
 

@@ -33,6 +33,7 @@ AT_40 = [*FOLDED[:10], f"○ {NOVA} low", *FOLDED[11:22], "  tasks 20  merged 50
          "  passed 1st review 35%  reviews 2.1", "  work 3.0 h  wait 2.5 h  usage -", *FOLDED[23:]]
 NOVA_40, BOLT_40, GALE_40 = AT_40[5:10], AT_40[17:21], AT_40[21:25]
 CRUX_40, ECHO_40 = AT_40[27:31], AT_40[31:34]
+FULL_40 = (40, len(AT_40) + 6)
 
 
 def body_lines(shown):
@@ -76,7 +77,7 @@ class YourRunsScreen(unittest.TestCase):
         # Over a seat, a click on `Your runs` opens that seat's page and folds at 40 cells
         Seat(self.home, "acme-fix", model="nova",
              record={"orchestrator": "nova", "workers": ["bolt"], "reviewers": ["crux"]})
-        seat_term, c_shown = self.open_c(size=(40, 62), seat="acme-fix")
+        seat_term, c_shown = self.open_c(size=FULL_40, seat="acme-fix")
         row, col = next((i + 1, l.index("Your runs") + 1) for i, l in enumerate(c_shown) if "Your runs" in l)
         seat_term.type(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
         folded = lines(seat_term.wait(lambda s: "esc back" in s and "week on its plan" in s))

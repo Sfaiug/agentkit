@@ -21,7 +21,7 @@ from test_key_models_own_tables import home_of
 from test_key_one_highlight import click, point
 from test_key_your_runs_highlight import COLOURED, read
 from test_key_your_runs_screen import AT_100, AT_40, HEAD, KEYS, ORCH_KEYS, TEAMS, body_lines, last_line
-from test_key_your_runs_screen import BOLT_40, ECHO_40, NOVA_40
+from test_key_your_runs_screen import BOLT_40, ECHO_40, FULL_40, NOVA_40
 
 
 def titled(shown, title=HEAD):
@@ -84,12 +84,12 @@ class YourRunsIsOnePage(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), written)
 
     def test_a_click_answered_after_the_page_turns_is_on_what_it_draws_then(self):
-        # 40 by 46 cells: 40 folded lines, Bolt lit and echo, the last row, near their foot;
+        # Leave 16 folded lines off screen, Bolt lit and echo, the last row, near the foot;
         # the pointer onto echo's mark turns the page on to the note's last line, so a click read
         # with it at Bolt's mark is answered on echo's last line, blank space outside its mark
-        term, title = self.open((40, 46)), "agentkit · your runs · new seats"
-        settled(term, NOVA_40, body=AT_40[:40], title=title, tail=ORCH_KEYS)
-        shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:40], title=title)
+        term, title = self.open((40, FULL_40[1] - 16)), "agentkit · your runs · new seats"
+        settled(term, NOVA_40, body=AT_40[:-16], title=title, tail=ORCH_KEYS)
+        shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:-16], title=title)
         bolt, echo = (shown.index(row[0]) + 1 for row in (BOLT_40, ECHO_40))
         term.type(point(1, echo) + click(1, bolt))
         settled(term, [], body=AT_40[16:], title=title)
