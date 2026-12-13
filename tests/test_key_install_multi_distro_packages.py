@@ -16,16 +16,16 @@ TOOLS = "tmux mosh git gh jq curl rsync crontab bwrap ssh chromium chromium-brow
 # first versioned pair leaves the npm wrapper without a working npm.
 MANAGER = LOG + """
 for pkg do
-  case "$pkg" in
-    mosh|chromium) [ "{name}" = pacman ] || exit 1 ;;
-    python) ln -sf {python} "$HOME/../bin/python3" ;;
-    python3.13|python313|python3.12|python312) exit 1 ;;
-    python3.11|python311) ln -s {python} "$HOME/../bin/python3.11" ;;
-    nodejs) [ "{name}" != pacman ] || echo v20.1.0 >"$HOME/version" ;;
-    npm) [ "{name}" != pacman ] || touch "$HOME/npm-ready" ;;
-    nodejs22) echo v22.1.0 >"$HOME/version" ;;
-    nodejs20) echo v20.1.0 >"$HOME/version" ;;
-    npm20) touch "$HOME/npm-ready" ;;
+  case "{name}:$pkg" in
+    *:mosh|*:chromium) [ "{name}" = pacman ] || exit 1 ;;
+    pacman:python) ln -sf {python} "$HOME/../bin/python3" ;;
+    dnf:python3.13|zypper:python313|dnf:python3.12|zypper:python312) exit 1 ;;
+    dnf:python3.11|zypper:python311) ln -s {python} "$HOME/../bin/python3.11" ;;
+    dnf:nodejs|dnf:npm22|dnf:npm20) exit 1 ;;
+    dnf:nodejs22-npm-bin) echo v22.1.0 >"$HOME/version"; touch "$HOME/npm-ready" ;;
+    zypper:nodejs22) echo v22.1.0 >"$HOME/version" ;;
+    pacman:nodejs|zypper:nodejs20) echo v20.1.0 >"$HOME/version" ;;
+    zypper:npm20) touch "$HOME/npm-ready" ;;
   esac
 done
 """
@@ -62,7 +62,7 @@ class LinuxPackages(unittest.TestCase):
                 home.write("version", "v22.1.0" if manager == "zypper" else "v18.0.0")
                 home.fake("node", '#!/bin/sh\ncat "$HOME/version"\n')
                 home.refuse("npm", LOG + '[ -f "$HOME/npm-ready" ]\n')
-                if manager == "dnf":
+                if manager == "pacman":
                     home.write("npm-ready", "")
                 calls, err = self.install(home, manager, "--server")
                 self.assertEqual(home.calls("acme"), [["--tag", manager, *c] for c in home.calls(manager)])
@@ -77,9 +77,9 @@ class LinuxPackages(unittest.TestCase):
                     versions = (["python3.13", "python3.12", "python3.11"] if manager == "dnf"
                                 else ["python313", "python312", "python311"])
                     self.assertEqual([c[0] for c in calls if c[0].startswith("python")], ["python3", *versions])
-                    nodes = [["nodejs", "npm"], ["nodejs22", "npm22"]]
-                    if manager == "zypper":
-                        nodes.append(["nodejs20", "npm20"])
+                    nodes = [["nodejs", "npm"]]
+                    nodes += ([["nodejs22-npm-bin"]] if manager == "dnf"
+                              else [["nodejs22", "npm22"], ["nodejs20", "npm20"]])
                     self.assertEqual([c for c in calls if c[0].startswith("nodejs")], nodes)
                     self.assertCountEqual(calls, [[p] for p in common + ["gh", "python3", *versions]] + nodes)
                 self.assertIn(["--version"], home.calls("npm"))
@@ -110,6 +110,19 @@ class LinuxPackages(unittest.TestCase):
         calls, _ = self.install(home, "pacman", "--server")
         self.assertEqual(calls, [])
         self.assertIn(["-fsSL", "https://tailscale.com/install.sh"], home.calls("curl"))
+
+    def test_arch_adds_npm_without_replacing_node_lts(self):
+        home = self.machine("pacman", "npm")
+        home.fake("node", "#!/bin/sh\necho v22.0.0\n")
+        home.refuse("pacman", LOG + """
+case " $* " in
+  *" nodejs "*) exit 1 ;;
+  *" npm "*) ln -s /bin/true "$HOME/../bin/npm" ;;
+esac
+""")
+        calls, _ = self.install(home, "pacman", "--server")
+        self.assertNotIn("nodejs", [p for call in calls for p in call])
+        self.assertEqual(home.run("npm", "--version").code, 0)
 
     def test_unavailable_npm_does_not_run_prefix_setup_through_a_broken_wrapper(self):
         home = self.machine("zypper")

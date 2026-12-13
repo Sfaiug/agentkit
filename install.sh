@@ -437,16 +437,19 @@ UNATTENDED
   }
   # On openSUSE the npm wrapper can exist without the versioned npm package.
   npm_ok() { npm --version >/dev/null 2>&1; }
-  node_ok() {
+  node_version_ok() {
     local version
     version=$(node -v 2>/dev/null) && [[ $version =~ ^v?([0-9]+)(\.|$) ]] &&
-      [ "${BASH_REMATCH[1]}" -ge 20 ] && npm_ok
+      [ "${BASH_REMATCH[1]}" -ge 20 ]
   }
+  node_ok() { node_version_ok && npm_ok; }
   pacman_install() {
     # Refresh the indexes only with a full upgrade.
     local pkg
     local -a _pkg_sudo_cmd=() names=() mapped
     for pkg in "$@"; do
+      # Explicitly requesting nodejs conflicts with an installed LTS provider.
+      if [ "$pkg" = nodejs ] && node_version_ok; then pkg=npm; fi
       read -ra mapped <<<"$(pkg_map pacman "$pkg")"
       names+=("${mapped[@]}")
     done
@@ -488,11 +491,14 @@ UNATTENDED
     fi
     require_python
     if [ "$ROLE" = server ] && ! node_ok; then
-      if [ "$PKG_MGR" != pacman ]; then
-        for major in 22 20; do
-          if pkg_install "nodejs$major" "npm$major" && node_ok; then return 0; fi
-        done
-      fi
+      for major in 22 20; do
+        case $PKG_MGR in
+          dnf) pkg_install "nodejs$major-npm-bin" || continue ;;
+          zypper) pkg_install "nodejs$major" "npm$major" || continue ;;
+          pacman) break ;;
+        esac
+        node_ok && return 0
+      done
       note "node 20+ with npm did not install"
     fi
   }
