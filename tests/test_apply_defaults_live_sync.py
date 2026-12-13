@@ -114,6 +114,17 @@ class ApplyLive(Sandbox):
             drawn, *_ = self.apply()
         self.assertEqual(drawn[0][1:], ["■ omega", "■ beta", "■ gamma"])
 
+    def test_a_session_of_no_record_is_no_seat_nor_the_stopped_one_its_name_leads_to(self):
+        self.seat("fix-api")
+        self.closed.add("fix-api")
+        # the stopped seat's old name, and a chain that loops
+        for name, leads in (("old-api", "fix-api"), ("acme-a", "acme-b"), ("acme-b", "acme-a")):
+            config.session_path(name).write_text(f'{{"renamed": "{leads}"}}')
+        found = [{"name": name} for name in ("fix/api", "fix api", "old-api", "acme-a")]
+        with patch.object(orch, "listing", return_value=[*self.listing(False), *found]):
+            drawn, *_ = self.apply()
+        self.assertEqual(drawn[0][1:], ["■ alpha", "■ beta", "■ gamma"])
+
     def test_apply_takes_the_seats_confirmed_by_their_names_now_and_no_other(self):
         def meanwhile():
             config.rename_session("alpha", "omega")

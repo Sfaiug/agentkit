@@ -7445,9 +7445,9 @@ def apply_defaults(cfg, back, clock=None):
         return (record.get("cwd"), record.get("session_title")) if created is None else created
 
     def named(name, records):
-        """What the seat `name` goes by in `records`: a name they hold was no rename's pointer as
-        they were read, and following one left since would lead to a name they lack."""
-        return name if name in records else config.resolve_session(name)
+        """What the seat `name` goes by in `records`: only a rename's pointer is followed, as a
+        tmux session of no record may have any name, and none left since they were read."""
+        return name if name in records else config.session_aliases().get(name, name)
 
     def same(name, token, records):
         """`named`, or None where the seat `token` was read of is gone, its name reused or not."""
@@ -7455,13 +7455,13 @@ def apply_defaults(cfg, back, clock=None):
         return now if now in records and seat_token(records[now]) == token else None
 
     def read_live():
-        """(The names of the seats listed, every record), the records read after the listing: a
-        seat renamed between the two is found by its new name."""
-        listed = orch.listing(reconcile=False)
+        """(The names of the seats listed open, every record), the records read after the listing:
+        a seat renamed between the two is found by its new name."""
+        closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
         records = config.session_records()
-        names = dict.fromkeys(named(s["name"], records) for s in listed if not s.get("closed"))
+        names = dict.fromkeys(named(name, records) for name in closed if not closed[name])
         names.pop(named(audit.NAME, records), None)
-        return [name for name in names if name in records], records
+        return [name for name in names if name in records and not closed.get(name)], records
 
     def leads():
         """[defaults]'s orchestrator and its entry's effort."""
