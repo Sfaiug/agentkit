@@ -65,6 +65,7 @@ START_PATH=${PATH-}
 # macOS keeps sysctl in /usr/sbin, which a PATH may leave out.
 [ "$OS" != Darwin ] || PATH=$PATH:/usr/sbin
 . "$REPO/tools/linux-machine.sh"
+. "$REPO/tools/pkg.sh"
 TTY=0; if [ -t 0 ] && [ -t 1 ]; then TTY=1; fi
 have() { command -v "$1" >/dev/null 2>&1; }
 # A program's file, as another process finds it: type -P looks past a wrapper function, which
@@ -150,41 +151,63 @@ fi
 # ak's worker box, landing gate and limits exist only on Linux, so a Mac's server is its own
 # Linux machine: the Mac is that machine's client, and the server install runs in it once the
 # packages below are in.  A sandbox HOME touches no machine.  ak makes that machine only on
-# Apple silicon and sets a server's packages up only with apt-get, so any other system is
-# refused here, before anything is written, rather than half installed.  So is a first install
-# as root, without sudo, or from a terminal where sudo refuses the account: a fresh root box may
-# have no sudo for apt-get, a seat's model program may refuse to skip its permission prompts as
-# root, and without sudo access the package steps cannot run.  Asking sudo itself (`sudo -n true`,
-# then `sudo -v` once) checks sudoers directly and caches the credential for the package steps.
+# Apple silicon and sets a server's packages up only with a package manager tools/pkg.sh knows,
+# so any other system is refused here, before anything is written, rather than half installed.
+# So is a first install as root, without sudo, or from a terminal where sudo refuses the
+# account: a fresh root box may have no sudo, a seat's model program may refuse to skip its
+# permission prompts as root, and without sudo access the package steps cannot run.  Asking sudo
+# itself (`sudo -n true`, then `sudo -v` once) checks sudoers directly and caches the credential
+# for the package steps.
 # An update runs this file again, so a box that has $AK already goes on.
-# The owner, 30 Nov 2026: Debian, Ubuntu and Apple silicon stay the systems this installer
-# serves; what it cannot serve it refuses in one sentence, never half
-# installs ("Keep these two, fix dead ends").
+# The owner, 30 Nov 2026: what this installer cannot serve it refuses in one sentence, never
+# half installs ("Keep these two, fix dead ends").
 # ~/.opencode/bin and ~/.grok/bin are where their installers put their binaries, off PATH
 # by default; without them here a `have` below misses a working install.  They ride last,
 # as a fallback: an explicit placement earlier on PATH keeps its precedence.  The adapters
 # fall back to their own dirs themselves, so every verb finds the same binary either way.
 INSTALL_PATH="$BIN:$NPM_PREFIX/bin:$PATH:$HOME/.opencode/bin:${GROK_BIN_DIR:-$HOME/.grok/bin}"
 MACHINE=0
+# What root runs to give this Linux sudo, and the group sudo admits.  Stock Arch and openSUSE
+# leave %wheel commented out in /etc/sudoers, a minimal openSUSE has no wheel group, and
+# openSUSE's targetpw asks root's password, which a box reached by key may not have; so a
+# drop-in turns wheel on with its own password, written only over nothing or a regular file:
+# never through a symlink, never into a directory, -T even for one made after the check.
+sudo_recipe() {
+  group=wheel wheel_on=""
+  case $PKG_MGR in
+    apt) group=sudo get_sudo="apt-get update && apt-get install -y sudo && " ;;
+    dnf) get_sudo="dnf install -y sudo && " ;;
+    pacman) get_sudo="pacman -Syu --noconfirm --needed sudo && " ;;
+    zypper) get_sudo="zypper --non-interactive install sudo && " ;;
+  esac
+  case $PKG_MGR in pacman|zypper)
+    local f=/etc/sudoers.d/wheel
+    wheel_on="groupadd -f wheel && [ ! -L $f ] && { [ ! -e $f ] || [ -f $f ]; } && printf '%s\n'"
+    wheel_on+=" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' | install -m 0440 -T /dev/stdin $f && " ;;
+  esac
+}
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   ARCH=$(uname -m)
   # Under Rosetta `uname -m` reads x86_64 and hw.optional.arm64 still says Apple silicon.
   if [ "$OS" = Darwin ] && { [ "$ARCH" = arm64 ] ||
        [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; }; then
     MACHINE=1 ROLE=client ALIAS=$LINUX_MACHINE
-  elif [ "$OS" != Linux ] || ! program apt-get; then
-    echo "install.sh: ak installs on Debian, Ubuntu and a Mac with Apple silicon;" \
-      "this machine is $OS $ARCH" >&2
+  elif [ "$OS" != Linux ] || ! PKG_MGR=$(pkg_manager); then
+    echo "install.sh: ak installs on Debian, Ubuntu, Fedora, Arch, openSUSE and a Mac with" \
+      "Apple silicon; this machine is $OS $ARCH" >&2
     exit 1
   elif [ "$(id -u)" = 0 ] && [ ! -e "$AK" ]; then
-    # useradd, passwd and su are on every Debian and Ubuntu, a container's too; adduser is not.
-    # The new account cannot read root's checkout, so it clones its own by README's line.
-    get_sudo="apt-get update && apt-get install -y sudo && "
+    # useradd, passwd and su are on every Linux ak installs on, a container's too; adduser is not.
+    # The new account cannot read root's checkout, so it clones its own by README's line, or
+    # where that line gets git with apt-get, by ak's site.
+    sudo_recipe
     ! PATH="$INSTALL_PATH" program sudo || get_sudo=""
     install_line=$(readme_install_line)
+    [ "$PKG_MGR" = apt ] || case $install_line in
+      *apt-get*) install_line="curl -fsSL https://agorsy.com/install | sh" ;; esac
     { printf '%s\n' \
         "install.sh: ak installs as a user with sudo, not as root; make one and become it:" \
-        "  ${get_sudo}useradd -m -s /bin/bash -G sudo ak && passwd ak && su - ak"
+        "  $get_sudo${wheel_on}useradd -m -s /bin/bash -G $group ak && passwd ak && su - ak"
       [ -z "$install_line" ] ||
         printf '%s\n' "then, as it, paste ak's install line:" "  $install_line"
     } >&2
@@ -192,22 +215,25 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
   elif ! PATH="$INSTALL_PATH" program sudo && [ ! -e "$AK" ]; then
     # su's login takes root's PATH: plain su keeps this account's, which lacks usermod's /usr/sbin.
     # -l, not -: under POSIXLY_CORRECT su's options end at a lone -, making -c a user's name.
-    add_sudo=$(shell_quote usermod -aG sudo "$(id -un 2>/dev/null || true)")
+    sudo_recipe
+    add_sudo=$(shell_quote usermod -aG "$group" "$(id -un 2>/dev/null || true)")
     printf '%s\n' "install.sh: ak needs sudo to install packages; get it with root's password:" \
-      "  su -l -c $(shell_quote "apt-get update && apt-get install -y sudo && $add_sudo")" \
+      "  su -l -c $(shell_quote "$get_sudo$wheel_on$add_sudo")" \
       "then log out and in again, and run this again:" "  $INSTALL_RERUN" >&2
     exit 1
   elif [ "$TTY" = 1 ] && [ ! -e "$AK" ] &&
        ! PATH="$INSTALL_PATH" command sudo -n true >/dev/null 2>&1 &&
        ! PATH="$INSTALL_PATH" command sudo -v; then
+    sudo_recipe
     acct=$(id -un 2>/dev/null || true)
-    add_sudo=$(shell_quote usermod -aG sudo "$acct")
+    add_sudo=$(shell_quote usermod -aG "$group" "$acct")
+    by_sudo=$add_sudo; [ -z "$wheel_on" ] || by_sudo="sh -c $(shell_quote "$wheel_on$add_sudo")"
     printf '%s\n' \
       "install.sh: ak needs sudo to install packages, and sudo did not let $acct in." \
-      "If the password was right, add $acct to the sudo group with root's password:" \
-      "  su -l -c $(shell_quote "$add_sudo")" \
+      "If the password was right, add $acct to the $group group with root's password:" \
+      "  su -l -c $(shell_quote "$wheel_on$add_sudo")" \
       "or from an account that has sudo:" \
-      "  sudo $add_sudo" \
+      "  sudo $by_sudo" \
       "then log out and in again, and run this again:" \
       "  $INSTALL_RERUN" >&2
     exit 1
