@@ -366,7 +366,7 @@ if [ "$SANDBOX" = 0 ] && [ "$OS" = Darwin ]; then
       note "tailscale did not install; this machine reaches the server some other way"
   fi
 elif [ "$SANDBOX" = 0 ]; then
-  if program apt-get && program sudo; then
+  apt_packages() {
     export DEBIAN_FRONTEND=noninteractive
     missing=()
     # python3-pytest is not used by ak itself; tests/smoke.sh, the acceptance gate, runs its
@@ -434,16 +434,80 @@ UNATTENDED
         fi
       fi
     fi
+  }
+  # On openSUSE the npm wrapper can exist without the versioned npm package.
+  npm_ok() { npm --version >/dev/null 2>&1; }
+  node_ok() {
+    local version
+    version=$(node -v 2>/dev/null) && [[ $version =~ ^v?([0-9]+)(\.|$) ]] &&
+      [ "${BASH_REMATCH[1]}" -ge 20 ] && npm_ok
+  }
+  pacman_install() {
+    # Refresh the indexes only with a full upgrade.
+    local pkg
+    local -a _pkg_sudo_cmd=() names=() mapped
+    for pkg in "$@"; do
+      read -ra mapped <<<"$(pkg_map pacman "$pkg")"
+      names+=("${mapped[@]}")
+    done
+    _pkg_sudo
+    _pkg_run pacman -Syu --noconfirm --needed -- "${names[@]}"
+  }
+  mapped_packages() {
+    local pair pkg newer major install=pkg_install
+    local -a packages=(mosh git curl rsync) missing=() pythons=()
+    if [ "$ROLE" = server ]; then
+      packages+=(tmux gh jq crontab:cron bwrap)
+      have chromium || have chromium-browser || missing+=(chromium)
+      node_ok || missing+=(nodejs)
+    else
+      packages+=(ssh:ssh-client)
+    fi
+    for pair in "${packages[@]}"; do
+      have "${pair%%:*}" || missing+=("${pair#*:}")
+    done
+    py_ok || missing+=(python3)
+    if [ "$PKG_MGR" = pacman ]; then
+      # Try one upgrade first. An unavailable package must not cost us the others.
+      install=pacman_install
+      if [ ${#missing[@]} -gt 1 ] && pacman_install "${missing[@]}"; then
+        missing=()
+      fi
+    fi
+    for pkg in "${missing[@]}"; do
+      "$install" "$pkg" || note "$PKG_MGR could not install $pkg"
+    done
+    if ! py_ok; then
+      case $PKG_MGR in
+        dnf) pythons=(python3.13 python3.12 python3.11) ;;
+        zypper) pythons=(python313 python312 python311) ;;
+      esac
+      for newer in "${pythons[@]}"; do
+        if pkg_install "$newer" && pick_python; then break; fi
+      done
+    fi
+    require_python
+    if [ "$ROLE" = server ] && ! node_ok; then
+      if [ "$PKG_MGR" != pacman ]; then
+        for major in 22 20; do
+          if pkg_install "nodejs$major" "npm$major" && node_ok; then return 0; fi
+        done
+      fi
+      note "node 20+ with npm did not install"
+    fi
+  }
+  if ! PKG_MGR=$(pkg_manager); then
+    note "no supported package manager here; install ssh mosh git rsync python3 yourself"
+  elif ! program sudo; then
+    note "no sudo here; skipping packages"
+  else
+    if [ "$PKG_MGR" = apt ]; then apt_packages; else mapped_packages; fi
     # Tailscale is how the Mac and the phone reach this box.
     have tailscale || curl -fsSL https://tailscale.com/install.sh | sh ||
       note "tailscale did not install; the Mac and the phone reach this box some other way"
-  elif program apt-get; then
-    note "no sudo here; skipping packages"
-  else
-    note "no apt-get here; install ssh mosh git rsync python3 yourself"
   fi
   # npm's global prefix under $HOME: `npm i -g` needs no sudo and the bin dir is ours to export
-  if [ "$ROLE" = server ] && have npm; then
+  if [ "$ROLE" = server ] && have npm && { [ "$PKG_MGR" = apt ] || npm_ok; }; then
     mkdir -p -- "$NPM_PREFIX"
     [ "$(npm config get prefix 2>/dev/null)" = "$NPM_PREFIX" ] || npm config set prefix "$NPM_PREFIX" >/dev/null
   fi
