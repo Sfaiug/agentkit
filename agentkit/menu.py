@@ -4983,8 +4983,7 @@ def config_matrix(cfg, keyboard, version, session=None, selected=None, providers
     emptying over two frames and one refused shaking (motion.toggled); `w` on a model's row
     marks or unmarks what its role continues with (continue_mark).  With no `session` the marks
     are new seats', [defaults], what the next `n` starts from (defaults_mark), no open seat
-    changing till Enter on a `fresh` window's -- one over no seat -- `a` gives them to the
-    ticked seats (apply_defaults).
+    changing till Enter on a `fresh` window's `a` gives them to the ticked seats (apply_defaults).
     ↑/↓, k/j and the wheel move between rows and ←/→ between each mark and the effort beside a
     marked one (config_columns).  Space on an effort steps that role's alone up,
     from its highest round to its lowest, as a click on its
@@ -6203,9 +6202,8 @@ def config_page(name, page, move=True, ask=None):
     whose `page()` read config.toml again (_reread).  What a call
     returns is said under the rows, over the note, until the next key.  A row with no label is
     drawn indented under the one above (page_body).
-    `ask(False)` gives (Enter's word, question, meaning) or None.  Enter on a row with no
-    Enter of its own returns True only if `ask(True)` matches the question and meaning
-    shown in full above the rows.  Otherwise the page draws again."""
+    `ask(False)` gives (Enter's word, question, meaning) or None.  Enter confirms only if
+    `ask(True)` matches the question and meaning shown in full above the rows."""
     with _HubWake() as hub:
         return _config_page(name, page, move, ask, hub)
 
@@ -7562,7 +7560,6 @@ def apply_defaults(cfg, back, clock=None):
         return name if name in records else config.session_aliases().get(name, name)
 
     def same(pairs, records):
-        """The same seats by their names now, leaving out a name taken by another seat."""
         return [(now, records[now]) for name, was in pairs
                 if (now := named(name, records)) in records
                 and seat_token(records[now]) == seat_token(was)]
@@ -7570,31 +7567,34 @@ def apply_defaults(cfg, back, clock=None):
     listed, closed = None, {}
 
     def read_live(enter=False):
-        """Read the config and return (open seats, all records).  Read the records after the
-        listing so a seat renamed between the two is found by its new name."""
+        """Read records after the listing to follow a seat renamed between the two."""
         nonlocal cfg, listed, closed
         cfg = _reread(cfg)
         records = config.session_records()
-        # Check session names without reading panes.  Only a seat lost by tmux needs a
-        # conversation lookup, which can write what the harness learns to the record.
         stopped = {name for name in records if watch.seat_stopped_at(name)}
-        missing = records.keys() - orch.held_names()
-        if missing:     # a legacy seat is marked on the user's own server
-            mark = f"#{{{orch.MARK}}} #{{session_name}}"
-            legacy = orch.tmux_out("list-sessions", "-F", mark, socket="")[1].splitlines()
-            missing = {name for name in missing if f"1 {name}" not in legacy}
-        missing = {name for name in missing if name in stopped or not (
-            orch.seat_plugin(records[name], cfg).always_offered or orch.unread_question(name)
-            or orch.resumable(records[name], cfg))}
+        missing = set(records)
+        for socket, mark in ((None, ""), ("", f"#{{{orch.MARK}}} ")):
+            rc, out = orch.tmux_out("list-sessions", "-F", mark + "#{session_name}", socket=socket)
+            if rc and not (rc == 1 and orch.no_server(out)):
+                # Only a confirmed absence warrants a lookup that can record a conversation.
+                missing = listed[-1] if listed else None
+                break
+            held = set(out.splitlines()) if not rc else set()
+            missing = {name for name in missing if (f"1 {name}" if mark else name) not in held}
+            if not missing:
+                break
+        else:
+            missing = {name for name in missing if name in stopped or not (
+                orch.seat_plugin(records[name], cfg).always_offered or orch.unread_question(name)
+                or orch.resumable(records[name], cfg))}
         if enter or listed != (cfg, records, stopped, missing):
             closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
             before, records = records, config.session_records()
             listed = (cfg, records, stopped, missing) if before.keys() == records.keys() else None
         names = dict.fromkeys(named(name, records) for name in closed if not closed[name])
         names.pop(named(audit.NAME, records), None)
-        live = {name: {k: v for k, v in records[name].items() if k not in orch.STAMP_KEYS}
-                for name in names if name in records and not closed.get(name)}
-        return live, records
+        return {name: {k: v for k, v in records[name].items() if k != "seen"}
+                for name in names if name in records and not closed.get(name)}, records
 
     def leads():
         """[defaults]'s orchestrator and its entry's effort."""
