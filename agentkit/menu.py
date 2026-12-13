@@ -7577,11 +7577,11 @@ def apply_defaults(cfg, back, clock=None):
         cfg = _reread(cfg)
         records = config.session_records()
         # listing itself reads pane status.  A stop changes a seat's state, not its record.
-        state = cfg, records, {name for name in records if watch.seat_stopped_at(name)}
-        if enter or state != listed:
-            listed = state
+        stopped = {name for name in records if watch.seat_stopped_at(name)}
+        if enter or listed != (cfg, records, stopped):
             closed = {s["name"]: s.get("closed") for s in orch.listing(reconcile=False)}
-            records = config.session_records()
+            before, records = records, config.session_records()
+            listed = (cfg, records, stopped) if before.keys() == records.keys() else None
         names = dict.fromkeys(named(name, records) for name in closed if not closed[name])
         names.pop(named(audit.NAME, records), None)
         live = {name: records[name] for name in names if name in records and not closed.get(name)}
