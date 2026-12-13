@@ -302,7 +302,7 @@ def database(env=None):
 # read a row each by its message's rowid, an integer no two share, as bytes no bad UTF-8 can fail.
 _PARTS = "LEFT JOIN session_part p ON p.message_id = m.id"
 _SESSION_QUERY = ("m.rowid, m.type, m.time_created, m.data, CAST(p.data AS BLOB)",
-                  "m.type IN ('user', 'assistant')", "m.seq, m.rowid, p.ordinal", _PARTS)
+                  "m.type IN ('user', 'assistant', 'compaction')", "m.seq, m.rowid, p.ordinal", _PARTS)
 _SUBTREE = ("WITH RECURSIVE t(id) AS (SELECT id FROM session_v2 WHERE id = ? UNION SELECT s.id FROM session_v2 s"
             " JOIN t ON s.parent_id = t.id) SELECT s.id, s.parent_id, s.time_updated FROM session_v2 s JOIN t ON s.id IS t.id")
 def _finite(v): return type(v) is int or (isinstance(v, float) and math.isfinite(v))
@@ -650,9 +650,9 @@ def end_conversation(session, ends):
 
 def _session_rows(conversation):
     """opencode.db keeps a session's messages as rows in order, a subagent's in its own session:
-    each user and assistant row as (its type, when it was written in milliseconds, its data, and
-    an assistant row's parts beside it -- text, reasoning, tool calls -- its `content` where that
-    holds any, else its rows of `session_part`).  None where there is none."""
+    each user, assistant and compaction row as (its type, when it was written in milliseconds,
+    its data, and an assistant row's parts beside it -- text, reasoning, tool calls -- its
+    `content` where that holds any, else its rows of `session_part`).  None where there is none."""
     found = _query(conversation, *_SESSION_QUERY)
     if found is None:
         return None
@@ -679,26 +679,42 @@ def _part(stored):
 
 
 def messages(conversation):
-    """A user row's `text` and an assistant row's text parts, each as (who, when it was written
-    in Unix seconds, its text).  None where there is none."""
+    """A user row's `text`, an assistant row's text parts and a compaction row's `summary` once
+    `completed` (OpenCode 2.4.6's `/compact`), each as (who: "user", "model" or "compaction", when
+    it was written in Unix seconds, its text).  None where there is none."""
     found = _session_rows(conversation)
     if found is None:
         return None
     said = []
     for kind, created, message, parts in found:
-        text = message.get("text") if kind == "user" else "\n".join(
-            part["text"] for part in parts
-            if part.get("type") == "text" and isinstance(part.get("text"), str))
+        if kind == "assistant":
+            text = "\n".join(part["text"] for part in parts
+                             if part.get("type") == "text" and isinstance(part.get("text"), str))
+        elif kind == "user":
+            text = message.get("text")
+        else:
+            text = message.get("summary") if message.get("status") == "completed" else None
         if isinstance(text, str) and text:
             # OpenCode stamps its rows in milliseconds.
             at = created / 1000 if isinstance(created, (int, float)) else None
-            said.append(("user" if kind == "user" else "model", at, text))
+            said.append(("model" if kind == "assistant" else kind, at, text))
     return said
 
 
 def said(record, cwd, conversation):
     found = messages(conversation)
-    return None if found is None else [{"who": who, "text": text} for who, _, text in found]
+    return None if found is None else [{"who": who, "text": text}
+                                       for who, _, text in found if who != "compaction"]
+
+
+def compacted(record, cwd, conversation):
+    last, since = None, []
+    for who, at, text in messages(conversation) or ():
+        if who == "compaction":
+            last, since = (text, at), []
+        elif last:
+            since.append({"who": who, "text": text})
+    return (*last, since) if last else None
 
 
 def calls(record, cwd, conversation, after=None):
