@@ -271,7 +271,16 @@ PREAMBLES = {
         "[worker judgement] Run whatever is needed to prove or dismiss a finding, except "
         "done-when commands, the repository's `tests:` suite, and checks marked deferred, "
         "because no check yet stops a review that runs them.\n"
-        f"{GATE}\n{ONE_PASS}"),
+        f"{GATE}\n"
+        # only a task review has a task to cite (`hand_in.checked`)
+        "[checked by ak: tests/test_delivery_claim_text.py] ak marks a `--run` finding's "
+        "`--requirement 'one line of the task'` present only where those exact characters stand "
+        "on a line of the task, and unverified for the fixer to challenge otherwise; the mark "
+        "never changes what blocks.\n"
+        "[worker judgement] Cite the task's words with `--requirement` for a finding that rests "
+        "on them, and hand in a command alone only for a concrete correctness, safety, security "
+        "or data-loss risk, because no check can tell which one a finding rests on.\n"
+        f"{ONE_PASS}"),
     "fixer": f"You are the executor, continuing.\n{SUITE}\n{LEAST}\n{SUMMARY}\n{BLOCKED}",
     "reviewer-pr": f"You are the reviewer of a pull request by another author.\n{REVIEW_COPY}\n{GATE}\n{ONE_PASS}",
     # the same three roles for a run with no repository, which the turn's context describes

@@ -643,7 +643,8 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
     whether or not the reviewer handed it in again; one fixed, failing otherwise or unable to
     run is a note.
     A finding handed in with a quote is a note, in every round and at every line.  A record
-    whose kind this changes keeps the one handed in as `handed`."""
+    whose kind this changes keeps the one handed in as `handed`.  Each record citing the task
+    is marked as its own words stand there (`cite`)."""
     if not any(row["kind"] in ("finding", "follow-up") for row in submitted.records) and not replayed:
         return submitted
     head = None if lp.scratch else head or gitcall.git(lp.wt, "rev-parse", "HEAD")
@@ -747,7 +748,25 @@ def weigh_review(lp, submitted, head=None, since=None, replayed=()):
         records.extend(extra)
         if closing is not None:
             records.append(closing)
-    return hand_in.Review(records)
+    return hand_in.Review(cite(lp, records))
+
+
+def cite(lp, records):
+    """Each record's `requirement` marked `cited`: present only where those exact characters
+    stand on one line of the task the loop saved, whatever that file's line endings, and never
+    in the reviewer's checkout, which the reviewer can write.  The mark confirms wording alone,
+    so it changes no kind, and a record is marked by its own words, whatever an earlier record
+    of its finding cited."""
+    if not any("requirement" in row for row in records):
+        return records
+    try:
+        lines = taskfile.parse_task(lp.run_dir / "task.md")[1].splitlines()
+        absent = "no line of the task holds these exact characters"
+    except (OSError, ValueError, config.Error):
+        lines, absent = [], "ak could not read the task"
+    return [{**row, "cited": "present" if row["requirement"].strip() and any(
+        row["requirement"] in line for line in lines) else absent}
+        if "requirement" in row else row for row in records]
 
 
 def review_disputes(lp, head):

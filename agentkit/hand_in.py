@@ -120,6 +120,12 @@ def item_text(row):
         return f"{row['path']}:{row['line']} - {row['why']}"
     text = (item_text(row["finding"]) + "\nDispute: " + row["why"] if row["kind"] == "dispute"
             else f"{row['path']}:{row['line']} - {row['what']} - {row['why']}")
+    if "requirement" in row:
+        # as `prompts.cite` marked it; joined, not formatted, so `read` refuses a passage that
+        # is not text
+        cited = row.get("cited", "ak has not checked it against the task")
+        text += ("\nTask requirement (present in the task): " if cited == "present" else
+                 f"\nTask requirement (UNVERIFIED: {cited}; challenge it): ") + row["requirement"]
     evidence = row["evidence"]
     if "quote" in evidence:
         text += "\nQuote:\n" + evidence["quote"]
@@ -360,7 +366,7 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
     flags = {}
     for i in range(0, len(args), 2):
         flag = args[i]
-        if flag not in ("--run", "--quote", "--before") or flag in flags or i + 1 == len(args):
+        if flag not in ("--run", "--quote", "--before", "--requirement") or flag in flags or i + 1 == len(args):
             raise config.Error("use one evidence flag, --run COMMAND or --quote LINES, and --before PROOF for a follow-up that predates the task")
         flags[flag] = args[i + 1]
     if ("--run" in flags) == ("--quote" in flags) or not (flags.get("--run") or flags.get("--quote") or "").strip():
@@ -371,6 +377,12 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         raise config.Error("a follow-up without --before needs --run: its command becomes the check that fixes it")
     if kind != "follow-up" and "--before" in flags:
         raise config.Error("use follow-up for a defect that existed before the task")
+    # only a task review has a task to cite, which `prompts.cite` reads where the loop saved it
+    requirement = flags.get("--requirement")
+    if requirement is not None and (role != "reviewer" or kind != "finding" or "--run" not in flags):
+        raise config.Error("--requirement cites the task only beside --run on a task review's finding")
+    if requirement is not None and (not requirement.strip() or requirement.splitlines() != [requirement]):
+        raise config.Error("--requirement takes one nonblank line of the task's own words")
     try:
         root, path, line = checked_site(site, workspace, flags.get("--quote"))
     except config.Error:
@@ -433,6 +445,8 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
            "what": what, "why": why, "evidence": evidence}
     if kind == "follow-up" and "--before" in flags:
         row["before"] = flags["--before"]
+    if requirement is not None:
+        row["requirement"] = requirement
     if kind == "dispute":
         row["finding"] = finding
     return row
