@@ -13,7 +13,12 @@ from . import config, harness, history
 # it; its model and counts by type are NULL where its harness does not tell them; its orchestrator
 # and effort are `orchestrating`'s.  A turn row
 # is a seat's turn as its harness timed it, at the moment it ended, its event, repo, account,
-# orchestrator and effort as a usage row read from that file in that tick holds them.
+# orchestrator and effort as a usage row read from that file in that tick holds them.  A turn's
+# model row is the harness and model id its orchestrator's own entry named as it was first filed
+# (`config.current_model`), none for a turn with no orchestrator.  It is a table of its own, not
+# columns of `seat_turns`: every collector so far files a turn by position, seven values, and ak
+# puts the previous release back when health breaks, so a wider `seat_turns` would fail that
+# collector's insert and roll back its whole tick; a turn it files simply has no model row.
 TABLES = {
     "seat_sources": ("path TEXT PRIMARY KEY", "harness TEXT", "repo TEXT", "cursor TEXT",
                      "account TEXT"),
@@ -22,6 +27,7 @@ TABLES = {
                    "cache_read INTEGER", "output INTEGER", "orchestrator TEXT", "effort TEXT"),
     "seat_turns": ("event TEXT PRIMARY KEY", "repo TEXT", "at REAL", "seconds REAL",
                    "account TEXT", "orchestrator TEXT", "effort TEXT"),
+    "seat_turn_models": ("event TEXT PRIMARY KEY", "harness TEXT", "model TEXT"),
 }
 
 
@@ -104,6 +110,7 @@ def read(since, until):
             plugin = orch.seat_plugin(seat, cfg=cfg)
             repo = Path(raw).name if (raw := _utf8(seat.get("repo"))) else ""
             mark = orchestrating(cfg, seat)
+            mark += config.current_model(mark[0])
             # A clear or harness switch before a tick leaves the prior conversation in `left`
             # before `seat_sources` has seen it; read each under its own harness and login, and
             # under the seat's orchestrator only where its harness has not changed.
@@ -136,7 +143,7 @@ def read(since, until):
                 "SELECT * FROM seat_sources").fetchall():
             cursor = json.loads(saved)
             cursor["source"] = source
-            orchestrator, effort = marks.get(source, (None, None))
+            orchestrator, effort, *release = marks.get(source, (None,) * 4)
             plugin = harness.load(adapter)
             try:
                 whole = plugin.seat_token_entries(source)
@@ -149,10 +156,14 @@ def read(since, until):
                         at, key, seconds = plugin.seat_turn(entry) or (None,) * 3
                         if (at := harness.moment(at)) is not None:
                             # As first filed: a file read again from its start changes no turn.
-                            db.execute("INSERT OR IGNORE INTO seat_turns VALUES "
-                                       "(?, ?, ?, ?, ?, ?, ?)",
-                                       (f"{adapter}:{key or place}", repo, float(at), seconds,
-                                        account, orchestrator, effort))
+                            event = f"{adapter}:{key or place}"
+                            if (db.execute("INSERT OR IGNORE INTO seat_turns VALUES "
+                                           "(?, ?, ?, ?, ?, ?, ?)",
+                                           (event, repo, float(at), seconds, account,
+                                            orchestrator, effort)).rowcount
+                                    and orchestrator is not None):
+                                db.execute("INSERT OR IGNORE INTO seat_turn_models VALUES "
+                                           "(?, ?, ?)", (event, *release))
                     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                         pass
                     kept = dict(cursor)
