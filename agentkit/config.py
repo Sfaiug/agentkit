@@ -1728,12 +1728,19 @@ def as_launched(cfg, record):
     return {**cfg, "models": {**cfg["models"], **{name: gone[name] for name in kept}}}
 
 
-def run_marks(cfg, record):
-    """What a run's receipt records of every model at launch: its `efforts`, at the seat
-    `record`'s (at_efforts), and its `models` entry (as_launched)."""
+def run_efforts(cfg, record):
+    """The `efforts` of run_marks alone, every model's at the seat `record`'s (at_efforts), for
+    a reader of efforts (launched_effort): its `models` raise past an entry's whole number
+    longer than Python writes in decimal (sys.get_int_max_str_digits), which no effort holds."""
     return {"efforts": {name: efforts_of(entry)
                         for name, entry in at_efforts(cfg, record)["models"].items()
-                        if isinstance(entry, dict)},
+                        if isinstance(entry, dict)}}
+
+
+def run_marks(cfg, record):
+    """What a run's receipt records of every model at launch: its `efforts` (run_efforts) and
+    its `models` entry (as_launched)."""
+    return {**run_efforts(cfg, record),
             # TOML holds dates, inf and nan JSON cannot, and no entry key a run reads is one
             "models": json.loads(json.dumps(cfg["models"], default=str), parse_constant=str)}
 
