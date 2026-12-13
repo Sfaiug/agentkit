@@ -25,13 +25,20 @@ def commit(src, branch):
     """`branch`'s commit: origin's whenever `src` has a ref origin/<branch> at all, a dangling or
     broken one too, so a stale local branch never stands in for it."""
     ref = f"refs/remotes/origin/{branch}"
-    if git("-C", src, "show-ref", "--exists", ref, check=False).returncode == 2:  # 2: no such ref
+    # show-ref exits 1 for no such ref and for a symref to none, which symbolic-ref tells apart;
+    # a ref to a missing object makes it exit 128.
+    if (git("-C", src, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 1
+            and git("-C", src, "symbolic-ref", "--quiet", ref, check=False).returncode):
         ref = f"refs/heads/{branch}"
-    return git("-C", src, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.decode().strip()
+    # Exactly `ref`'s object: rev-parse of `ref` would take a tag named like it instead.
+    oid = git("-C", src, "show-ref", "--verify", "--hash", ref).stdout.decode().strip()
+    return git("-C", src, "rev-parse", "--verify", f"{oid}^{{commit}}").stdout.decode().strip()
 
 
 def main(src, web_root="/var/www/agorsy"):
     os.umask(0o022)
+    # fetch would read a relative `-repo`, `host:repo` or `origin` as an option, URL or remote.
+    src = os.path.realpath(src)
     given = Path(web_root)
     web = Path(os.path.realpath(given.parent)) / given.name
     releases = Path(f"{web}.releases")
@@ -46,7 +53,7 @@ def main(src, web_root="/var/www/agorsy"):
     releases.mkdir(exist_ok=True)
     os.chmod(releases, 0o755)
     rel = Path(tempfile.mkdtemp(prefix="rel-", dir=releases))
-    mirror, link, published = rel / "agentkit.git", web.parent / f".{web.name}.{rel.name}", False
+    mirror, link, published = rel / "agentkit.git", None, False
     at = lambda *args: git(f"--git-dir={mirror}", *args)
     try:
         git("-c", "init.defaultRefFormat=files", "init", "--bare", "--template=", f"--object-format={fmt}", "-q", "--", mirror)
@@ -61,11 +68,13 @@ def main(src, web_root="/var/www/agorsy"):
             if kind != b"blob" or mode not in (b"100644", b"100755"):
                 sys.exit(f"sync.sh: {path} in live is no regular file")
             (rel / name).write_bytes(at("show", f"refs/heads/live:{path}").stdout)
-        for d, _, files in os.walk(rel):
+        # A directory the walk cannot read stops the release instead of publishing it unreadable.
+        for d, _, files in os.walk(rel, onerror=sys.exit):
             os.chmod(d, 0o755)
             for f in files:
                 os.chmod(os.path.join(d, f), 0o644)
-        os.symlink(rel, link)
+        os.symlink(rel, candidate := web.parent / f".{web.name}.{rel.name}")
+        link = candidate  # only now ours to remove: the name may have been taken
         # Held until `published` is set: a signal right after the swap must not delete what it serves.
         signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         os.replace(link, web)
@@ -73,7 +82,8 @@ def main(src, web_root="/var/www/agorsy"):
         signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
     finally:
         if not published:
-            link.unlink(missing_ok=True)
+            if link:
+                link.unlink(missing_ok=True)
             shutil.rmtree(rel, ignore_errors=True)
 
 

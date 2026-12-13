@@ -35,7 +35,7 @@ class AgorsySync(unittest.TestCase):
         return self.git("-C", self.work, "rev-parse", "HEAD")
 
     def sync(self, src, web, **env):
-        return subprocess.run([SYNC, src, web], env={**self.env, **env}, capture_output=True, text=True, umask=0o077)
+        return subprocess.run([SYNC, src, web], cwd=self.tmp, env={**self.env, **env}, capture_output=True, text=True, umask=0o077)
 
     def test_script_compiles_and_is_executable(self):
         self.assertIsNotNone(py311 := shutil.which("python3.11"), "python3.11 is required")
@@ -60,8 +60,9 @@ class AgorsySync(unittest.TestCase):
         self.assertTrue(first.is_dir() and first != pathlib.Path(os.readlink(self.web)))
 
     def test_bare_source_under_explicit_safe_bare_repository(self):
-        self.git("clone", "-q", "--bare", self.work, self.tmp / "bare.git")
-        done = self.sync(self.tmp / "bare.git", self.web, GIT_CONFIG_PARAMETERS="'safe.bareRepository=explicit'")
+        # Relative, a name fetch would take for an option and an ssh host.
+        self.git("clone", "-q", "--bare", self.work, self.tmp / "-acme:bare.git")
+        done = self.sync("-acme:bare.git", self.web, GIT_CONFIG_PARAMETERS="'safe.bareRepository=explicit'")
         self.assertEqual((done.returncode, (self.web / "index.html").read_text()), (0, "live site/index.html\n"), done.stderr)
 
     def test_refusals_leave_the_published_root_untouched(self):
@@ -72,8 +73,9 @@ class AgorsySync(unittest.TestCase):
         self.git("clone", "-q", "--depth", "1", "--no-single-branch", f"file://{self.work}", self.tmp / "shallow")
         self.assertEqual(self.git("-C", self.tmp / "shallow", "rev-parse", "origin/main", "origin/live").split(), [self.main, self.live])
         self.assertNotEqual(self.sync(self.tmp / "shallow", self.web).returncode, 0)
-        # A broken origin/live refuses; the valid local live never stands in for it.
+        # A broken origin/live refuses; neither the valid local live nor a tag named like it stands in.
         self.git("-C", self.work, "symbolic-ref", "refs/remotes/origin/live", "refs/remotes/origin/gone")
+        self.git("-C", self.work, "tag", "refs/remotes/origin/live", self.live)
         self.assertNotEqual(self.sync(self.work, self.web).returncode, 0)
         origin.unlink(); origin.write_text("1" * 40 + "\n")
         self.assertNotEqual(self.sync(self.work, self.web).returncode, 0)
