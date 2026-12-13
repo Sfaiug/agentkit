@@ -2006,7 +2006,7 @@ def followed_session(name):
     return _lookup_session(name, _strict_session_json)
 
 
-def _lookup_session(name, read):
+def _lookup_session(name, retry):
     name = normalize_session(name)
     # User-entered names are slugged by the seat launcher. Keep existing literal names,
     # including legacy tmux seats, but accept the same whitespace at lookup as at creation.
@@ -2014,10 +2014,11 @@ def _lookup_session(name, read):
         from . import orch
         name = orch.session_name(name)
     try:
-        return _followed(name, read)
+        # A damaged file cached before a repair must send both kinds of lookup to disk.
+        return _followed(name, _strict_session_json)
     except Error:
         with look.aside():      # what it raises is the disk's now, never a pass's earlier read
-            return _followed(name, read)
+            return _followed(name, retry)
 
 
 def resolved_record(name):
@@ -2398,7 +2399,7 @@ def session_aliases():
 
     An alias is not a free name while it leads anywhere: the orchestrator renamed under it still
     carries the old name in $AGENTKIT_SESSION and hands it to every `ak` it runs, so a new seat
-    taking that name would take those calls with it.  A chain that loops or runs too deep leads
+    taking that name would take those calls with it.  A chain that cannot be resolved leads
     to itself here, which is the caller's cue that it is no name to hand out either.  In a pass,
     they are as its first ask on this thread found them (`look`), so only read.
     """
@@ -2406,7 +2407,7 @@ def session_aliases():
         found = {}
         for name, _ in _session_files(record=False):
             try:
-                found[name] = resolve_session(name)
+                found[name], _ = followed_session(name)
             except Error:
                 found[name] = name
         return found
