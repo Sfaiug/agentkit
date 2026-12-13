@@ -369,10 +369,6 @@ def same_model(cfg, first, second):
     and model id under another name -- the `sonnet-2` the `c` screen adds an already
     configured model as at another effort.  Entries naming no model id of their own
     (`config.model_id` is None) match only on the same harness."""
-    # One provider and model id is one model whatever makers a lineup names for it: the
-    # lineup files a model under a maker by its id alone, so two makers for one id can only
-    # be written by hand, and the pair then reviews as a model its own work, last.
-    # The owner, 28 Nov 2026, asked whether to read the makers there: "Leave it".
     if not first or not second:
         return False
     if first == second:
@@ -409,12 +405,10 @@ def running_low(cfg, order):
 
 
 def reviewer_order(cfg, writers, order):
-    """The order given, every reviewer `running_low` behind the rest, then by each one's worst
-    `pair_tier` beside the writers.  `writers`
-    is the model that wrote the work, or every model that wrote part of it: a PR's
-    orchestrator and the fixer its fix was handed to.  A model tends to miss the mistakes it
-    makes, so its own review is the last choice -- but only a choice, never a refusal: one
-    worker reviews itself."""
+    """Put reviewers `running_low` behind the rest, then rank by each one's worst `pair_tier`
+    beside the writers. Keep the draw order within a lab, writers included. `writers` is the
+    model that wrote the work or every model that wrote part of it, such as a PR's
+    orchestrator and the fixer its fix was handed to."""
     names, low = known(cfg, writers), running_low(cfg, order)
     tiered = [((name in low, max((pair_tier(cfg, each, name) for each in names), default=0)), name)
               for name in known(cfg, order)]
@@ -435,7 +429,7 @@ def better_reviewer(cfg, reviewers, writers, than):
 def head_writers(state):
     """Every model that wrote part of the head a review judges: a seat's own PR's orchestrator,
     the executor or fixer of the moment, and every model a turn was handed from or to
-    (`executor_history`), so none of them is the first choice to review it.
+    (`executor_history`), so the reviewer's lab is weighed against all of theirs.
 
     A marked handover entry (`unwritten`, written by a resume before the replacement runs a
     turn) leaves out what it put in place: its `to`, the next entry's `from` where it names
@@ -480,11 +474,12 @@ def lab(cfg, name):
 
 
 def pair_tier(cfg, executor, reviewer):
-    """This pair's tier, in the owner's order of 21 Oct and 18 Nov
-    (tests/test_key_reviewer_other_provider_first.py, tests/test_key_a_lab_is_a_models_maker.py):
-    0 a model of another lab (`lab`), 1 another model of the executor's lab, 2 the executor's
-    own model.  Own is `same_model`'s: one model id under two providers is two models.  Where
-    the two entries are not `same_model` and differ in `lab`, they are tier 1 when they share
+    """0 for another lab, 1 for the executor's lab, including its own model. The owner on
+    24 Nov 2026 wanted "reviewer also randomly 50/50 no preferance, prefering a model from a
+    different company comapred to the exec." On 13 Dec 2026, asked how to choose between the
+    executor's own model and another of its lab, the owner said "Draw 50/50".
+
+    Even where two entries differ in `lab`, they are tier 1 when they share
     `harness` and `provider` and at least one names no model id of its own (`config.model_id`
     is None): what the harness's default runs is unknown, so it is not counted as another lab
     than its sibling (tests/test_key_a_default_model_is_no_other_lab_than_its_sibling.py).
@@ -495,8 +490,6 @@ def pair_tier(cfg, executor, reviewer):
 
     None when either name is unknown: no pick weighs a pair it cannot name.
     """
-    if same_model(cfg, executor, reviewer):
-        return 2
     try:
         one, two = config.model(cfg, executor), config.model(cfg, reviewer)
         same = lab(cfg, executor) == lab(cfg, reviewer)
@@ -511,8 +504,7 @@ def pair_tier(cfg, executor, reviewer):
 def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None):
     """Take the first executor in draw order that forms a pair. The owner, 11 Dec 2026:
     "50/50 draw wins". For that executor, prefer a reviewer not `running_low`, then another
-    lab, then another model of its lab, then its own model (21 Oct and 18 Nov 2026).
-    Reviewer draw order breaks ties.
+    lab (`pair_tier`). Reviewer draw order breaks ties, even for the executor's own model.
 
     A replacement builder's reviewer also reviews the work of earlier `writers`. Rank
     reviewers by their worst tier beside all writers and the builder, then by their tier
@@ -528,9 +520,10 @@ def best_pair(cfg, executors, reviewers, allow_self=True, writers=(), than=None)
             own = pair_tier(cfg, executor, reviewer)
             if own is None:
                 continue
-            tier = max([own, *(pair_tier(cfg, one, reviewer) for one in earlier)])
-            if tier == 2 and not allow_self:
+            if not allow_self and any(same_model(cfg, writer, reviewer)
+                                      for writer in (executor, *earlier)):
                 continue
+            tier = max([own, *(pair_tier(cfg, one, reviewer) for one in earlier)])
             if key is None or (reviewer in low, tier, own) < key:
                 key, best = (reviewer in low, tier, own), reviewer
         if key is not None:

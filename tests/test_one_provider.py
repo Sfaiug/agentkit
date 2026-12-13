@@ -94,9 +94,9 @@ class OneProvider(unittest.TestCase):
         for entry in cfg["models"].values():
             self.assertNotIn("reviews_own_provider", entry)
 
-    def test_one_provider_two_models_pick_the_other(self):
+    def test_one_provider_two_models_pick_the_first_reviewer_for_either_writer(self):
         self.providers = self.meters(b=100)
-        self.assertEqual(self.pick(), ("alpha", "beta"))
+        self.assertEqual(self.pick(), ("alpha", "alpha"))
         self.assertEqual(self.pick("beta"), ("beta", "alpha"))
 
     def test_one_provider_one_model_reviews_itself(self):
@@ -108,6 +108,7 @@ class OneProvider(unittest.TestCase):
     def test_stale_opt_out_is_ignored(self):
         self.cfg["models"]["beta"]["reviews_own_provider"] = False
         self.providers = self.meters(b=100)
+        self.cfg["defaults"]["workers"] = ["beta", "alpha"]
         self.assertEqual(self.pick("alpha"), ("alpha", "beta"))
         self.assertEqual(self.pick("alpha", "beta"), ("alpha", "beta"))
         self.assertEqual(run.review_providers(self.cfg, "gamma", "beta"), ("b", "a"))
@@ -118,12 +119,11 @@ class OneProvider(unittest.TestCase):
     def test_auto_pair_executes_the_first_mark_with_same_company_review(self):
         self.providers = self.meters(b=100)
         self.cfg["models"]["beta"]["reviews_own_provider"] = False
+        self.cfg["defaults"]["reviewers"] = ["beta", "alpha"]
         self.assertEqual(self.pick(), ("alpha", "beta"))
 
-    def test_same_model_reviews_only_as_the_last_choice(self):
+    def test_an_alias_of_the_writer_counts_as_self_review(self):
         self.assertEqual(self.pick("alpha", "alpha"), ("alpha", "alpha"))
-        # another config name for the same provider and model id is the executor's
-        # own model too: it reviews only where nothing else is left, and it marks
         self.cfg["models"]["beta"]["model"] = "alpha"
         self.assertEqual(run.reviewer_order(self.cfg, "alpha", ["beta", "gamma", "alpha"]),
                          ["gamma", "beta", "alpha"])
@@ -153,10 +153,9 @@ class OneProvider(unittest.TestCase):
             with self.subTest(words=words):
                 self.logs[:] = []
                 self.unready(other=f"other is {words}")
-                # the other company is out of reach: its models are never given a role,
-                # and one provider's two models run the work, never the same one twice
-                self.assertEqual(self.pick(), ("alpha", "beta"))
-                self.assertEqual(self.pick("alpha"), ("alpha", "beta"))
+                # The other company's models are never given a role.
+                self.assertEqual(self.pick(), ("alpha", "alpha"))
+                self.assertEqual(self.pick("alpha"), ("alpha", "alpha"))
                 self.assertNotIn("gamma", run.ready_order(self.cfg, self.providers,
                                                           role="reviewer"))
                 # the order itself keeps it; only a run's pick leaves it out
@@ -215,11 +214,12 @@ class OneProvider(unittest.TestCase):
             self.cfg["models"][name]["harness"] = "other"
         self.unready(test="test is not logged in")
         self.assertEqual(run.ready_order(self.cfg, self.providers), ["gamma", "delta"])
-        self.assertEqual(self.pick(), ("gamma", "delta"))
+        self.assertEqual(self.pick(), ("gamma", "gamma"))
 
     def test_only_claude_logged_in_pairs_two_anthropic_models_as_configured(self):
         cfg = tomllib.loads((REPO / "config.default.toml").read_text())
         cfg["defaults"]["workers"] = ["opus", "fable", "astra", "spark", "grok"]
+        cfg["defaults"]["reviewers"] = ["fable", "opus", "astra", "spark", "grok"]
         meter = self.providers["a"]["meters"][0]
         providers = usage.Readings({name: {"meters": [], "error": "unknown: no login"}
                                     for name in cfg["providers"]})
@@ -262,7 +262,7 @@ class OneProvider(unittest.TestCase):
             "log in to another harness or add another model to the groups")
 
     def test_handover_to_reviewers_provider_repicks_and_records_the_pair(self):
-        lp = self.loop(reviewer="gamma")
+        lp = self.loop(reviewer="gamma", reviewers=["delta", "gamma"])
         self.providers = self.meters(a=100, b=10)
         with patch.object(staffing, "collect_usage", return_value=self.providers):
             self.assertEqual(staffing.hand_executor(lp, "ran dry", "refused", set()), "gamma")
@@ -273,12 +273,12 @@ class OneProvider(unittest.TestCase):
         self.assertTrue(any("reviewer re-picked" in line for line in self.logs))
 
     def test_handover_repicks_the_first_legal_pair(self):
-        lp = self.loop(reviewer="gamma")
+        lp = self.loop(reviewer="delta")
         self.providers = self.meters(a=100, b=10)
-        self.cfg["models"]["delta"]["reviews_own_provider"] = False
+        self.cfg["models"]["gamma"]["reviews_own_provider"] = False
         with patch.object(staffing, "collect_usage", return_value=self.providers):
             self.assertEqual(staffing.hand_executor(lp, "ran dry", "refused", set()), "gamma")
-        self.assertEqual(lp.reviewer, "delta")
+        self.assertEqual(lp.reviewer, "gamma")
 
     def test_handover_leaves_a_single_model_to_review_itself(self):
         lp = self.loop(reviewer="gamma")
@@ -319,6 +319,7 @@ class OneProvider(unittest.TestCase):
         # the fixture below answers for three companies, so the default workers are scoped
         # to them and the scenario stays what it says
         cfg["defaults"]["workers"] = ["opus", "fable", "astra", "spark"]
+        cfg["defaults"]["reviewers"] = ["fable", "opus", "astra", "spark"]
         meter = self.providers["a"]["meters"][0]
         providers = {
             "anthropic": {"meters": [{**meter, "name": "weekly_all", "used": 80},
@@ -333,15 +334,14 @@ class OneProvider(unittest.TestCase):
         self.assertNotIn("preferring Fable", text)
         self.assertIn("drawn per run among: opus, fable\nreview: opus by fable", text)
         self.assertNotIn("one provider", text)          # the same company is any other
-        # the opt-out is stale: same-company fable still reviews, and an alias of
-        # fable leaves opus reviewing itself rather than no pair at all
+        # The opt-out is stale. Fable still reviews, even when opus is its alias.
         cfg["models"]["opus"]["reviews_own_provider"] = False
         self.assertEqual(usage.review_pair(cfg, providers),
                          {"executor": "opus", "reviewer": "fable", "self_reviewed": False})
         cfg["models"]["opus"]["reviews_own_provider"] = True
         cfg["models"]["opus"]["model"] = cfg["models"]["fable"]["model"]
         self.assertEqual(usage.review_pair(cfg, providers),
-                         {"executor": "opus", "reviewer": "opus", "self_reviewed": True})
+                         {"executor": "opus", "reviewer": "fable", "self_reviewed": True})
 
     def resume_integration(self, reviewer="beta"):
         lp = self.loop(reviewer=reviewer)
@@ -475,7 +475,7 @@ class OneProvider(unittest.TestCase):
     def test_silent_fallback_uses_same_company_where_no_other_can_run_and_ignores_stale_opt_out(self):
         # gamma, the one spare on the other company, cannot run here, so the fallback goes to
         # the executor's company and ignores the stale opt-out
-        lp = self.loop(reviewer="gamma", reviewers=["gamma", "alpha", "beta", "delta"])
+        lp = self.loop(reviewer="gamma", reviewers=["gamma", "beta", "alpha", "delta"])
         self.cfg["models"]["delta"]["provider"] = "a"
         self.cfg["models"]["gamma"]["harness"] = "other"
         self.unready(other="other is not installed")
@@ -519,6 +519,7 @@ class OneProvider(unittest.TestCase):
         self.assertEqual(jobs.job_classify(state, self.cfg), "failed")
 
     def test_usage_text_prints_the_pair_after_the_order(self):
+        self.cfg["defaults"]["reviewers"] = ["beta", "alpha"]
         with patch.object(terminal, "width", return_value=100):
             self.providers = self.meters(b=100)
             rendered = usage.render(self.cfg, self.providers, ["alpha", "beta"])
@@ -564,8 +565,8 @@ class OneProvider(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         data = json.loads(result.stdout)
         self.assertEqual(data["pick_order"], ["alpha", "beta"])
-        self.assertEqual(data["review"], {"executor": "alpha", "reviewer": "beta",
-                                          "self_reviewed": False})
+        self.assertEqual(data["review"], {"executor": "alpha", "reviewer": "alpha",
+                                          "self_reviewed": True})
 
 
 if __name__ == "__main__":

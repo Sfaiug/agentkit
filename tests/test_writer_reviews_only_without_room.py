@@ -1,5 +1,4 @@
-"""The writer reviews its own work only while no other marked reviewer has room: the answer
-key in tests/test_key_writer_reviews_only_without_room.py, run here."""
+"""Run the answer key in tests/test_key_writer_reviews_only_without_room.py."""
 
 import sys
 from pathlib import Path

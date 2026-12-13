@@ -1,8 +1,8 @@
 """An executor without a closing goes to checks and review; a reviewer still owes a verdict.
 
 A reviewer is asked once more in its own conversation, then the review goes to the next marked
-reviewer that has not failed this round (including the writer's own model last); with none
-left, it waits for the reviewer.
+reviewer that has not failed this round, which may be the writer. With none left, it waits
+for the reviewer.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py,
 on a project from gitrig.py, a config from akconfig.py, a task from taskfile.py and scripted
 harnesses from fakeadapter.py.

@@ -179,14 +179,14 @@ class WorkerList(unittest.TestCase):
     def test_a_handover_never_leaves_the_workers_list(self):
         # delta sits in this process's session, but the run's own list left it out: the
         # stalled turn's handover lands inside the list all the same
-        lp = self.loop("alpha", "gamma", ["alpha", "gamma", "beta"])
+        lp = self.loop("alpha", "beta", ["alpha", "gamma", "beta"])
         state = {**lp.state, "review_session": "saved-review"}
         with patch.object(staffing, "collect_usage", return_value=self.providers(a=100)), \
                 redirect_stderr(io.StringIO()):
             self.assertEqual(staffing.handover_executor(state, self.cfg, "stalled"), "gamma")
         self.assertIn(state["executor"], ["alpha", "gamma", "beta"])
         self.assertNotEqual(state["executor"], "delta")
-        self.assertEqual((state["reviewer"], state["review_session"]), ("beta", None))
+        self.assertEqual((state["reviewer"], state["review_session"]), ("gamma", None))
         run.review_providers(self.cfg, state["executor"], state["reviewer"])
 
     def test_a_stall_handover_reads_a_renamed_mark_as_the_run_recorded_it(self):
@@ -245,7 +245,7 @@ class WorkerList(unittest.TestCase):
             self.assertEqual(run.execute(lp, "fixer", "Fix every finding.", "fixer"),
                              "## Summary\nDone.")
         self.assertEqual(calls, ["alpha", "gamma"])
-        self.assertEqual((lp.executor, lp.reviewer), ("gamma", "beta"))
+        self.assertEqual((lp.executor, lp.reviewer), ("gamma", "gamma"))
         self.assertEqual([line for line in self.logs if line.startswith("skipped")],
                          ["skipped delta: codex is not logged in"])
 

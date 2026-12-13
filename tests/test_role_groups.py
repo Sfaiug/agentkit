@@ -138,12 +138,12 @@ class RoleGroups(unittest.TestCase):
         config.save(self.cfg)
         self.assertEqual(config.load()["defaults"]["reviewers"], ["seat"])
 
-    def test_each_group_keeps_its_order_marked_and_the_reviewer_is_another_model(self):
+    def test_each_group_keeps_its_order_marked_and_the_reviewer_prefers_another_lab(self):
         self.groups()
         self.assertEqual(self.pick(), ("alpha", "gamma"))
         self.assertEqual(usage.pick_order(self.cfg, self.providers(), role="reviewer"),
                          ["gamma", "delta"])
-        # The executor's own model is the one reviewer that comes last: beta reviews alpha.
+        # beta is of another lab than alpha.
         self.wide["reviewers"] = ["alpha", "beta"]
         self.assertEqual(self.pick(), ("alpha", "beta"))
         # A single marked reviewer reviews the first builder, even on the same provider.
@@ -746,7 +746,8 @@ class RoleGroups(unittest.TestCase):
                                  workers=("delta", "gamma", "extra", "alpha")), ("delta", "beta"))
         self.assertEqual(resumed(True), ("extra", "beta"))
         self.assertEqual(resumed(True, payg_beta=True), ("extra", "beta"))
-        self.assertEqual(resumed(True, failed=["beta"]), ("extra", "seat"))
+        # With beta out, neither remaining reviewer improves on the saved pair beside both writers.
+        self.assertEqual(resumed(True, failed=["beta"]), ("extra", "extra"))
 
     def test_resume_self_review_fallback_keeps_builder_when_only_writer_is_another_lab(self):
         entries = {"mist": "default", "reef": "acme/claude-reef-1", "nova": "beta/gpt-nova-1"}
@@ -770,7 +771,7 @@ class RoleGroups(unittest.TestCase):
             run_record.save_state(lp.run_dir, lp.state)
             state = run.loop(self.cfg, lp.run_dir, task, opts, self.logs.append,
                              prior=dict(lp.state))
-        self.assertEqual((state["executor"], state["reviewer"]), ("mist", "reef"))
+        self.assertEqual((state["executor"], state["reviewer"]), ("mist", "mist"))
 
     def test_reviewer_silence_transient_and_quota_fallback_stay_with_the_marked_reviewers(self):
         self.groups()

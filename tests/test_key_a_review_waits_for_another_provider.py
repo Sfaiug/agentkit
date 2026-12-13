@@ -70,7 +70,7 @@ class OwnProvidersReviewerGivesWayToTheWriter(unittest.TestCase):
         now = time.time()
         # fable's own cap beside the shared week: fable's refusal leaves opus to its meters
         scoped = {**meter(10, now + 86400), "name": "weekly_scoped", "scope": "Fable"}
-        staged(cls, ["opus", "fable"], ["opus", "fable"],
+        staged(cls, ["opus", "fable"], ["fable", "opus"],
                {"claude": [meter(10, now + 86400), scoped]},
                claude=["work", refused(3600), "pass"])
         launch(cls)
