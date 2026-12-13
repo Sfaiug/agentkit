@@ -8,7 +8,7 @@ model, and the login of the seat that owns the conversation as the tick reads th
 the lines Claude Code writes for one message, the one counting the most is kept.  A Codex step's
 counts are the growth of each running count in its rollout's `total_token_usage` since the step
 before, its input less the cached and cache-written input it holds, a count the rollout leaves
-out being 0; its model is the latest turn's before it in its rollout.  A seat moved to another
+out being 0, but the output, then what its total holds beyond its input; its model is the latest turn's before it in its rollout.  A seat moved to another
 login has the lines read after the move filed under that one.  Each row also names the model the
 seat's record orchestrates with as the tick reads the line, and the effort its record holds for
 that model orchestrating, else the model's entry's: a seat moved to another model or effort has
@@ -66,12 +66,14 @@ def turn(at, model):
         "summary": "auto"}}
 
 
-def step(at, fresh, cached, output, written=None):
+def step(at, fresh, cached, output, written=None, leaves_out=()):
     """A Codex rollout's token count: its running totals, its input holding the cached and
-    cache-written input; the last turn's counts, which count not."""
+    cache-written input, but for the counts it leaves out; the last turn's counts, which count
+    not."""
     usage = {"input_tokens": fresh, "cached_input_tokens": cached, "output_tokens": output,
              "reasoning_output_tokens": output // 2, "total_tokens": fresh + output,
              **({} if written is None else {"cache_write_input_tokens": written})}
+    usage = {key: count for key, count in usage.items() if key not in leaves_out}
     return {"timestamp": stamp(at), "type": "event_msg", "payload": {
         "type": "token_count", "info": {"total_token_usage": usage,
                                         "last_token_usage": {"total_tokens": 999_999},
@@ -159,12 +161,12 @@ class SeatTokensByType(unittest.TestCase):
                turn(T0 + 10, "gpt-6.1-sol"),
                step(T0 + 12, 21_000, 14_000, 900, written=1_800))
         # A subagent's thread in the seat's store, on a model and counts of its own, its rollout
-        # leaving the cache writes out.
+        # leaving the cache writes and the output out.
         append(store / f"rollout-2026-11-05T09-00-08-{CHILD}.jsonl",
                meta(T0 + 8, CHILD, str(codex.cwd),
                     {"subagent": {"thread_spawn": {"parent_thread_id": THREAD, "depth": 1}}}),
                turn(T0 + 8, "gpt-6-astra-mini"),
-               step(T0 + 11, 3_000, 1_000, 200))
+               step(T0 + 11, 3_000, 1_000, 200, leaves_out=("output_tokens",)))
         home.write(f".agentkit/state/codex-launch-{LAUNCH}.json", {
             "launch": LAUNCH, "cwd": str(codex.cwd), "expected": None, "remote": REMOTE,
             "event": {"hook_event_name": "SessionStart", "source": "startup",

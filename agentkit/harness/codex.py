@@ -342,9 +342,14 @@ RUNNING = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "o
 
 
 def _running(usage):
-    """`RUNNING`'s counts in that usage: one it leaves out, or writes as no count, is 0."""
+    """`RUNNING`'s counts in that usage: one it leaves out, or writes as no count, is 0, but the
+    output, which is then what its total holds beyond its input."""
     usage = usage if isinstance(usage, dict) else {}
-    return [count if type(count) is int and count >= 0 else 0 for count in map(usage.get, RUNNING)]
+    counts = {key: count for key, count in usage.items() if type(count) is int and count >= 0}
+    # Counting it 0 would hand this step's output to the next step that writes one.
+    counts.setdefault("output_tokens",
+                      max(0, counts.get("total_tokens", 0) - counts.get("input_tokens", 0)))
+    return [counts.get(key, 0) for key in RUNNING]
 
 
 def _by_type(running):
