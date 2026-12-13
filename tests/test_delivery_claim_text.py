@@ -13,6 +13,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -155,6 +156,33 @@ class Cited(unittest.TestCase):
         with self.assertRaisesRegex(config.Error, "handed in already"):
             hand_in.checked(finding("--requirement", "the mode"), self.wt, records=[row])
         self.assertIn("--requirement", worker.PREAMBLES["reviewer"])
+
+    def test_the_command_takes_any_line_of_text_as_a_passage_even_helps_spellings(self):
+        self.task(TASK + "--help\n-h\n")
+        out = self.root / "reviewer"
+        out.mkdir()
+        channel = hand_in.start(out, self.wt)
+
+        def ak(*args):
+            return subprocess.run([sys.executable, str(REPO / "bin/ak"), "hand-in", *args],
+                                  cwd=self.wt, env={**os.environ, hand_in.ENV: channel,
+                                                    "PYTHONUTF8": "1"},
+                                  capture_output=True, timeout=60)
+
+        for passage in ("--help", "-h"):
+            done = ak(*finding("--requirement", passage, proof=f"{PROOF} # {passage}"))
+            self.assertEqual(done.returncode, 0, done.stderr)
+        # bytes that are not UTF-8 are no text a report can carry: refused, nothing recorded
+        before = Path(channel).read_bytes()
+        done = ak(*finding("--requirement", b"Keep the mode \x96 base"))
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn(b"UTF-8", done.stderr)
+        self.assertEqual(Path(channel).read_bytes(), before)
+        self.assertEqual(ak("done").returncode, 0)
+        submitted = prompts.weigh_review(self.lp, hand_in.read(channel), self.head)
+        self.assertEqual(submitted.verdict, "FAIL")
+        self.assertEqual([(row["requirement"], row["cited"]) for row in submitted.findings],
+                         [("--help", "present"), ("-h", "present")])
 
     def test_the_fixer_and_a_dispute_read_the_mark(self):
         self.task(TASK)
