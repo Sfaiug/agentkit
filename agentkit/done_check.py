@@ -128,7 +128,8 @@ def owed(name, text):
             owner = owner_words(name, seats)
     except (OSError, ValueError, config.Error):
         return True
-    answer = bool(owner) and not (kept and covers(kept, owner, text))
+    # A kept check proves there were owner words, even if none can be found now.
+    answer = not covers(kept, owner, text) if kept else bool(owner)
     # kept only for the seats `read` claimed: a record, or a conversation not proven its, that
     # differs from those read now is no input the key holds, and its answer no kept one
     if read and seats == claimed:

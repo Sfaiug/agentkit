@@ -7,8 +7,8 @@ leaves the conversation unread, and one whose file changed reads it again.
 A Claude seat's plan lines are all done, its owner asked for what the plan holds, and a done
 check that found no gap read it: `ak orch why` reads the seat done.  With its transcript made
 unreadable, its modification time put back, it still reads done, since nothing was read.
-A new message leaves it done. Changing the checked message or dating the check before the
-seat was created makes it owe a check again.
+A new message leaves it done. Changing or losing the checked message or dating the check
+before the seat was created makes it owe a check again.
 Black-box: the program `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a
 Claude seat of tests/fixtures/akseat.py whose transcript the test writes, with a fake harness of
 fakeadapter.py making the check.
@@ -44,7 +44,8 @@ class TranscriptReadOnce(unittest.TestCase):
             folder = re.sub(r"[^A-Za-z0-9]", "-", str(seat.cwd))
             transcript = home.write(f".claude/projects/{folder}/{CONVERSATION}.jsonl",
                                     said(ASKED, 0))
-            home.write(".agentkit/state/plan-acme.md", "- [x] The upload page has a retry button\n")
+            plan = home.write(".agentkit/state/plan-acme.md",
+                              "- [x] The upload page has a retry button\n")
             akconfig.write(home, ["opus"], extra='[done_check]\nmodel = "opus"')
             fake.behave({"final": "Checked.", "hand_in": [["done"]]})
             checked = home.ak("orch", "check", "acme")
@@ -76,6 +77,11 @@ class TranscriptReadOnce(unittest.TestCase):
             self.assertEqual(word(), "done")
 
             transcript.write_text(said("Add a cancel button.", 0) + said(LATER, 1))
+            self.assertNotEqual(word(), "done")
+
+            transcript.write_text("")
+            self.assertNotEqual(word(), "done")
+            plan.write_text("- [x] The upload page has a cancel button\n")
             self.assertNotEqual(word(), "done")
 
 
