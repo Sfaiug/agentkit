@@ -22,7 +22,7 @@ upgrade runs: its gates test one agentkit commit from start to end.  The tick st
 only once the logins it lends will outlast it (`_waits_for_login`), `ak update` at once.
 """
 
-from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout, suppress
 import fcntl
 import io
 import json
@@ -39,7 +39,7 @@ import time
 from datetime import datetime
 
 from . import (command_help, config, gitcall, host, lend, orch, owner, retention,
-               transitions, versions, worker)
+               transitions, usage, versions, worker)
 from . import record as run_record
 from .harness import load as harness_plugin
 
@@ -453,6 +453,42 @@ def _read_labels(path):
             pass
 
 
+def _resets_path(fh):
+    """Where a gate logging to `fh` dates each spent check's reset (tests/smoke.sh)."""
+    return Path(f"{_failed_path(fh)}.spent-until")
+
+
+def _read_spent_until(fh):
+    """`_resets_path`'s resets by label, the latest of any label's; removing them."""
+    path, resets = _resets_path(fh), {}
+    for line in (_read_regular(path) or "").splitlines():
+        label, _, epoch = line.rpartition("\t")
+        if (epoch := _parse_epoch(epoch)) is not None:
+            resets[label] = max(epoch, resets.get(label, epoch))
+    _unlink(path)
+    return resets
+
+
+def _unlink(path):
+    """`path` gone, where it is a file or a link: never a directory or what one holds."""
+    with suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _read_regular(path):
+    """The text of the regular file at `path`, or None: a pipe there holds up no reader."""
+    try:
+        return config.read_regular(path).decode("utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+
+def _parse_epoch(text):
+    """The epoch `text` names, or None where it names none a clock can show."""
+    with suppress(ValueError):
+        return epoch if usage._format_clock(epoch := float(text.strip())) else None
+
+
 def run_gate(key, fh):
     """Run gate `key` ("live" or "fresh") on the box as it stands: (passed, failed labels,
     labels it skipped, its own `FAIL` lines, why).
@@ -463,7 +499,8 @@ def run_gate(key, fh):
     failed = _failed_path(fh)
     spent, skipped = Path(f"{failed}.spent"), Path(f"{failed}.skipped")
     for path in (failed, spent, skipped):
-        path.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)    # a directory there raises: labels unread pass no check
+    _unlink(_resets_path(fh))   # a gate before's: `upgrade` reads this one's
     mark, began = _end(fh), time.time()
     if key == "live":
         # with its model turns on every host, one that may not push too (`may_push`), whatever
@@ -1042,6 +1079,23 @@ def _put(path, text):
     os.replace(path.with_suffix(".tmp"), path)
 
 
+def _write_state(path, text):
+    """`text` into `path` whole through a new sibling, never into or over a directory there."""
+    tmp = None
+    try:
+        if path.is_dir():   # a link it cannot follow raises here: written over, never into
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}.", delete=False) as out:
+            tmp = Path(out.name)
+            out.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        if tmp:
+            _unlink(tmp)
+
+
 def _handed(check):
     """That check's hand-back record, or None while it has none."""
     try:
@@ -1498,6 +1552,7 @@ def harness_gate_result(plan, passed, gate, log_path, titles=()):
         check = config.STATE / HARNESS_GATES / harness["name"]
         if passed:
             (check / "handed").unlink(missing_ok=True)
+            _unlink(check / "spent_until")
             continue
         record = _handed(check) or {"reds": 0}
         if record["reds"] >= 2:
@@ -1595,6 +1650,8 @@ def background(name):
         return 0
     out = io.StringIO()
     with held, redirect_stdout(out), redirect_stderr(out):
+        if _spent_until(name) > time.time():
+            return 0    # an `ak update` since its start found its seat check spent
         try:
             plan = [h for h in harnesses() if h["name"] == name]
             if not plan:
@@ -1617,6 +1674,26 @@ def start(name):
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def _spent_until(name):
+    """When the window `name`'s seat check last found spent resets (`upgrade`), 0 for none."""
+    text = _read_regular(config.STATE / HARNESS_GATES / name / "spent_until")
+    return _parse_epoch(text or "") or 0
+
+
+def _waits_for_spent(name, installed, newest, until, log):
+    """Whether `name`'s upgrade waits for its window to reset at `until` (0: none); said once."""
+    said = config.STATE / f"upgrade-{name}-spent-held"
+    if not until:
+        _unlink(said)
+        return False
+    line = (f"{name} {_release(installed)} is behind {newest}: waits for its spent window "
+            f"until {usage._format_clock(until)}")
+    if _read_regular(said) != line:
+        log(line)   # before the record: a log that fails hears it again at the next ask
+        _write_state(said, line)
+    return True
+
+
 def keep_current(log, now=None):
     """The tick's half of keeping every harness on its latest release, in the background.
 
@@ -1634,7 +1711,8 @@ def keep_current(log, now=None):
     checkout, and refused a half-moved ~/agentkit, a red that reverted a harness for nothing it
     did.  A login its gates would not outlast (`_waits_for_login`) holds it the same way, till an
     ask finds it again with that login lasting: an installer takes what its channel holds then,
-    which only such an ask has just read.
+    which only such an ask has just read.  A seat check its gate found spent holds any release
+    till that window resets (`_waits_for_spent`); the next ask after starts it, its day up or not.
     """
     if agentkit_dir().resolve() != config.REPO:
         return
@@ -1680,8 +1758,12 @@ def keep_current(log, now=None):
             continue
         installed, newest = version(harness), latest(harness)
         # behind: both name a release, the installed one is the lower, and the last ask found it
-        go = (bool(installed) and _downgrade(newest, installed) and entry.get("found") == newest
-              and (entry.get("tried") != newest or now - entry.get("started", 0) >= RETRY_AFTER))
+        behind = bool(installed) and _downgrade(newest, installed) and entry.get("found") == newest
+        until, started = _spent_until(name), usage._timestamp(entry.get("started")) or 0
+        spent = _waits_for_spent(name, installed, newest,
+                                 until if behind and until > now else 0, log)
+        go = behind and not spent and (entry.get("tried") != newest or now - started >= RETRY_AFTER
+                                       or started < until)
         held = go and left_as_is()
         waits = go and not held and _waits_for_login(
             "upgrade", f"{name}'s upgrade", margin("live") + margin("fresh"), log, now)
@@ -1903,6 +1985,8 @@ def upgrade(plan, before):
         red, titles, seat_red, outcome = "", [], set(), {}
         for key in ("live", "fresh"):
             passed, failed, skipped, lines, outcome[key] = run_gate(key, fh)
+            if key == "live":
+                resets = _read_spent_until(fh)
             unproven = (failed | skipped) & seat_checks
             if passed and not unproven:
                 continue
@@ -1919,6 +2003,7 @@ def upgrade(plan, before):
             if reverted:    # with none, the box it failed on is the release before
                 say(f"update: {red} failed {own}; running it on the release before")
                 titles = sorted(other - run_gate(key, fh)[1])
+                _unlink(_resets_path(fh))   # the release before's windows, not this one's
                 if titles or unproven:
                     seat_red = unproven
                     break
@@ -1968,6 +2053,9 @@ def upgrade(plan, before):
     print(f"update: {red} FAILED after {', '.join(changed) if changed else 'no change'}"
           f"{named} -- see {log_path}", file=sys.stderr)
     report(landed, sys.stderr)
+    for seat in seat_red & resets.keys():   # retried once that window resets (`keep_current`)
+        _write_state(config.STATE / HARNESS_GATES / seat.removeprefix("6h ") / "spent_until",
+                     f"{resets[seat]:.0f}")
     # A moved harness's unproven seat check belongs only to that harness's notice; ordinary gate
     # regressions still go to the whole plan as before.
     if seat_red:
