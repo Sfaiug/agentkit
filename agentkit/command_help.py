@@ -341,32 +341,30 @@ def render(command):
     return body + f"\n\nExample: {example}\n"
 
 
-def asked(argv, passages=()):
-    """Whether `argv` asks for help: -h or --help anywhere before --, but as the text a flag in
-    `passages` takes."""
+def asked(argv, passage=None):
+    """Whether `argv` asks for help: -h or --help anywhere before --, but as the text of the
+    `passage` flag, (the index its verb's flag pairs begin at, the flag), in a flag's place."""
     args = argv[:argv.index("--")] if "--" in argv else argv
-    passage = False
-    for arg in args:
-        if not passage and arg in ("-h", "--help"):
-            return True
-        passage = not passage and arg in passages
-    return False
+    start, flag = passage or (len(args), None)
+    cited = {at + 1 for at in range(start, len(args) - 1, 2) if args[at] == flag}
+    return any(arg in ("-h", "--help") and at not in cited for at, arg in enumerate(args))
 
 
 # Each command's flags whose exit and lines are their whole answer: each takes no word, help
 # included, as help's 0 and lines after one would read as that answer.
 ANSWERS = {"standby": ("--home", "--takers", "--steady")}
-# Each command's flags whose next word is text it quotes, whatever it spells: a task line
-# `--help` cited with `--requirement` is that passage, and help printed for it would drop its
-# finding.  The older evidence flags still ask for help with it, as they always have.
-PASSAGES = {"hand-in": ("--requirement",)}
+# Each verb's flag whose text is a quote, whatever it spells, with the index its flag pairs
+# begin at (`hand_in.checked`'s grammar): a task line `--help` cited with `--requirement` is
+# that passage, and help printed for it would drop its finding.  Help asked anywhere else,
+# another flag's text included, is help as it always was.
+PASSAGES = {"hand-in finding": (4, "--requirement")}
 
 
 def show(command, argv):
     """Handle help anywhere before --, choosing a recognized leading nested verb; none after a
-    leading `ANSWERS` flag, which the command refuses as any word, nor as a `PASSAGES` flag's
-    text."""
-    if not asked(argv, PASSAGES.get(command, ())) or argv[0] in ANSWERS.get(command, ()):
+    leading `ANSWERS` flag, which the command refuses as any word, nor as a `PASSAGES` text."""
+    if not asked(argv, PASSAGES.get(f"{command} {argv[0]}" if argv else command)) or (
+            argv[0] in ANSWERS.get(command, ())):
         return False
     args = argv[:argv.index("--")] if "--" in argv else argv
     nested = f"{command} {args[0]}" if args else command
