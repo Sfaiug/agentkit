@@ -133,10 +133,21 @@ def record_findings(lp, review_dir, submitted, verdict=None):
     would hand the next fixer the wrong review -- worse than the tail it replaces.
     """
     text = submitted.text(verdict)
+    findings = submitted.findings
+    sites = dict.fromkeys(
+        f"{row['path']}:{row['line']}" for row in findings
+        if "commit" in (proof := row["evidence"]) and "base" in proof
+        and hand_in.proof_failed(proof) and hand_in.proof_failed(proof["base"]))
+    if sites:
+        text += ("\n## For the fixer\n"
+                 "ak saw a blocking proof fail on both the reviewed commit and base at "
+                 f"{', '.join(sites)}. This alone cannot establish a regression. Base may include "
+                 "changed tests. Check for a task requirement or concrete correctness risk. "
+                 "Dispute any invented restriction with evidence.\n")
     source = review_dir / hand_in.REPORT
     review_dir.mkdir(parents=True, exist_ok=True)
     source.write_text(text)
-    source.with_name(hand_in.FINDINGS_FILE).write_text(json.dumps(submitted.findings))
+    source.with_name(hand_in.FINDINGS_FILE).write_text(json.dumps(findings))
     lp.findings = text
     lp.state["findings"] = text.strip()[-8000:]
     lp.state["findings_file"] = str(source)
@@ -164,17 +175,30 @@ def saved_findings(run_dir, state):
     still on disk: the tail was cut off the end of one of them, and that one is it.  Without
     a `run_dir` only the named file is read.
     """
-    tail = (state.get("findings") or "").strip()
-    named = turns.read_answer(state.get("findings_file")) if state.get("findings_file") else None
-    if named is not None and (not tail or named.strip().endswith(tail)):
-        return named
-    for rnd in (range(len(state.get("round_summaries") or []), 0, -1)
-                if tail and run_dir is not None else ()):
-        for path in reversed(review_files(Path(run_dir) / f"round-{rnd}")):
+    saved = state.get("findings") or ""
+    tail = saved.strip()
+
+    def candidates():
+        if named := state.get("findings_file"):
+            yield Path(named)
+        if tail and run_dir is not None:
+            for rnd in range(len(state.get("round_summaries") or []), 0, -1):
+                yield from reversed(review_files(Path(run_dir) / f"round-{rnd}"))
+
+    for path in candidates():
+        if path.name == "final.md":
+            # Older runs kept the tail of the worker's text-mode read.
             whole = turns.read_answer(path)
-            if whole is not None and whole.strip().endswith(tail):
-                return whole
-    return state.get("findings") or ""
+        else:
+            # Reports keep proof output verbatim. Translating CR to LF can create a Notes heading.
+            try:
+                with path.open(errors="replace", newline="") as answer:
+                    whole = answer.read()
+            except OSError:
+                continue
+        if whole is not None and whole.strip().endswith(tail):
+            return whole
+    return saved
 
 
 def without_followups(text):
