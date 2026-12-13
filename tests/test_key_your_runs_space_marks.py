@@ -26,7 +26,7 @@ from test_key_your_runs_screen import AT_100, KEYS, ORCH_KEYS, TEAMS, last_line
 
 # nova's rows: at high, then at low, each marked or not
 HIGH, LOW = AT_100[3][1:], AT_100[4][1:]
-CRUX_ALL = f"Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -           0%  2.9 h  2.4 h      -"
+CRUX_ALL = f"Crux 2[ medium{' ' * 12}64  52% 40–63     2.2           -           0%   2.9 h   2.4 h         -"
 MARKED_NOTE_100 = [
     "tasks: builders with the marked reviewers, reviewers with the marked builders, "
     "orchestrators with",

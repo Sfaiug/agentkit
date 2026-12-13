@@ -12,7 +12,7 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_key_models_own_tables import HEADS, NOVA
+from test_key_models_own_tables import HEADS, NOVA, REVIEWER_100
 from test_key_your_runs_highlight import rested
 from test_key_your_runs_screen import AT_100
 from test_key_your_runs_space_marks import CRUX_ALL, MARKED_NOTE_100, Opened
@@ -70,32 +70,43 @@ class YourRunsRowsStayToBeMarkedAgain(Opened):
             *AT_100[8:12], echo_marked, "", *MARKED_NOTE_100]
         rested(self.term, [echo_marked], with_echo, "Space")
         rested(self.term, with_echo[11:12], with_echo, "Up")
-        crux_unmarked = "□" + AT_100[11][1:]
-        bolt_echo = f"■ Bolt 3 max{' ' * 16}30    0% 0–11                 0%      3.0"
-        heads = {role: head.replace("tasks  ", "tasks     ") for role, head in HEADS.items()}
+        # with crux unmarked, echo's 30 tasks, none merged, say their hours and usage in all,
+        # past 100 cells: every row folds, on a pane tall enough to hold them
+        self.term.resize(100, 40)
+        rested(self.term, with_echo[11:12], with_echo)
+        in_all = ["work 45.0 h  wait 37.5 h", "  usage - in all"]
+        crux_unmarked = ["□ Crux 2[ medium", "  tasks 44  merged 52% 38–66  issues 2.2  taken back -"
+                         "  broke later 0%  work 2.9 h  wait 2.4 h", "  usage -"]
         echo_only = [
-            "Marked together: 0 of 30 tasks merged", "",
-            f"ORCHESTRATOR{' ' * 13}{heads['ORCHESTRATOR']}",
-            f"● {NOVA} high     30    0% 0–11           -           -            -",
-            f"○ {NOVA} low       0", "",
-            f"BUILDER{' ' * 18}{heads['BUILDER']}", bolt_echo,
-            f"□ gale high{' ' * 18}0", "",
-            AT_100[10], crux_unmarked, echo_marked, "", *MARKED_NOTE_100]
-        rested(self.term, [crux_unmarked], echo_only, "Space")
+            "Marked together: 0 of 30 tasks merged, 45.0 h of work and 37.5 h of wait in all", "",
+            "ORCHESTRATOR", f"● {NOVA} high",
+            f"  tasks 30  merged 0% 0–11  plan lines -  answers in -  missed asks -  {in_all[0]}",
+            in_all[1], f"○ {NOVA} low", "  tasks 0", "",
+            "BUILDER", "■ Bolt 3 max",
+            f"  tasks 30  merged 0% 0–11  passed 1st review 0%  reviews 3.0  {in_all[0]}",
+            in_all[1], "□ gale high", "  tasks 0", "",
+            "REVIEWER", *crux_unmarked, "■ echo medium",
+            f"  tasks 30  merged 0% 0–11  issues 4.0  taken back -  broke later -  {in_all[0]}",
+            in_all[1], "", *MARKED_NOTE_100]
+        rested(self.term, crux_unmarked, echo_only, "Space")
         # mark gale's 0-task row in place, then unmark bolt so only the 0-task pair is marked
-        rested(self.term, echo_only[8:9], echo_only, "Up")
-        gale_marked = f"■ gale high{' ' * 18}0"
-        both = [*echo_only[:8], gale_marked, "", AT_100[10],
-                "□ " + CRUX_ALL,
-                echo_marked, "", *MARKED_NOTE_100]
-        rested(self.term, [gale_marked], both, "Space")
-        rested(self.term, both[7:8], both, "Up")
-        bolt_unmarked = "□" + bolt_echo[1:]
+        rested(self.term, echo_only[13:15], echo_only, "Up")
+        gale_marked = ["■ gale high", "  tasks 0"]
+        both = [*echo_only[:13], *gale_marked, *echo_only[15:18],
+                "  tasks 64  merged 52% 40–63  issues 2.2  taken back -  broke later 0%"
+                "  work 2.9 h  wait 2.4 h", *echo_only[19:]]
+        rested(self.term, gale_marked, both, "Space")
+        rested(self.term, both[10:13], both, "Up")
+        heads = {role: head.replace("tasks  ", "tasks     ") for role, head in HEADS.items()}
+        bolt_unmarked = (f"□ Bolt 3 max{' ' * 16}30    0% 0–11                 0%      3.0  "
+                         "45.0 h  37.5 h  - in all")
         rested(self.term, [bolt_unmarked], [
             "Marked together has no task yet", "",
             f"ORCHESTRATOR{' ' * 13}{heads['ORCHESTRATOR']}",
             f"● {NOVA} high      0", f"○ {NOVA} low       0", "",
-            both[6], bolt_unmarked, gale_marked, "", AT_100[10],
+            f"BUILDER{' ' * 18}"
+            + heads["BUILDER"].replace("  work  wait  usage", "    work    wait     usage"),
+            bolt_unmarked, f"■ gale high{' ' * 18}0", "", REVIEWER_100,
             f"□ Crux 2[ medium{' ' * 12}20  50% 30–70     2.3           -            -  3.0 h  2.5 h      -",
             f"■ echo medium{' ' * 16}0", "",
             *MARKED_NOTE_100], "Space")

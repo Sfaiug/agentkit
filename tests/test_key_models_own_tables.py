@@ -16,7 +16,8 @@ dash below 20 of them), median turn time (`answers in`) and `missed asks` per do
 and reviews per task, a reviewer's issues per task, how many disputes it took back out of
 those decided (a dash where none were decided) and the share of tasks live that broke at
 landing (a dash below 20 live).
-A row of fewer than 20 tasks shows its tasks alone, one with no merges omits work, wait and usage.
+A row of fewer than 20 tasks shows its tasks alone; one with no merge says its work, wait and
+usage in all, its usage ending ` in all`.
 A model is named as every screen names it at its effort, plain whatever its label holds, by the
 name its runs kept once no longer configured or where its label drawn plain is empty.  All three
 tables print, a history of one role's former model alone too, the names, tasks and merged
@@ -116,9 +117,9 @@ OWN = [" ".join(TEAM), "",
        f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  2.9 h  2.4 h      -",
        f"□ gale high{' ' * 17}19",
        "",
-       REVIEWER_100,
-       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -           0%  2.9 h  2.4 h      -",
-       f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -            -",
+       f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke later    work    wait     usage",
+       f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -           0%   2.9 h   2.4 h         -",
+       f"□ echo medium{' ' * 15}30    0% 0–11     4.0           -            -  45.0 h  37.5 h  - in all",
        "", *NOTE]
 OWN_WIDE = [" ".join(TEAM), "",
             f"ORCHESTRATOR{' ' * 13}tasks     merged{' ' * 15}plan lines  answers in  missed asks   work   wait  usage",
@@ -129,9 +130,9 @@ OWN_WIDE = [" ".join(TEAM), "",
             f"■ Bolt 3 max{' ' * 16}44  52% 38–66  ────━•━━───                36%      2.1  2.9 h  2.4 h      -",
             f"□ gale high{' ' * 17}19",
             "",
-            f"REVIEWER{' ' * 17}tasks     merged{' ' * 15}issues  taken back  broke later   work   wait  usage",
-            f"■ Crux 2[ medium{' ' * 12}44  52% 38–66  ────━•━━───     2.2           -           0%  2.9 h  2.4 h      -",
-            f"□ echo medium{' ' * 15}30    0% 0–11  •━─────────     4.0           -            -",
+            f"REVIEWER{' ' * 17}tasks     merged{' ' * 15}issues  taken back  broke later    work    wait     usage",
+            f"■ Crux 2[ medium{' ' * 12}44  52% 38–66  ────━•━━───     2.2           -           0%   2.9 h   2.4 h         -",
+            f"□ echo medium{' ' * 15}30    0% 0–11  •━─────────     4.0           -            -  45.0 h  37.5 h  - in all",
             "", *NOTE]
 # On 40 cells every row folds: its model's line, then each number it shows after its column's
 # name, as many to a line as fit
@@ -149,6 +150,7 @@ FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
           "  taken back -  broke later 0%", "  work 2.9 h  wait 2.4 h  usage -",
           "□ echo medium",
           "  tasks 30  merged 0% 0–11  issues 4.0", "  taken back -  broke later -",
+          "  work 45.0 h  wait 37.5 h", "  usage - in all",
           "", *NOTE_FOLDED]
 
 
@@ -174,14 +176,14 @@ def home_of(teams, reviewed=reviews, findings=None):
     return home
 
 
-def used_home(*second):
-    """A Home of MODELS whose team now's 20 tasks all merged, having taken, on plans priced as
-    tests/test_key_models_json_money.py prices them and recorded as
+def used_home(*second, merged=20):
+    """A Home of MODELS whose team now's 20 tasks, `merged` of them merged, took, on plans priced
+    as tests/test_key_models_json_money.py prices them and recorded as
     tests/test_key_models_json_run_usage.py records them: nova orchestrating 7 points of Max 20x
     ($200, 180 euros), bolt building 12 of ChatGPT's Pro ($200, no euro price) and 4 of its $500
     plan, crux reviewing none; or the 4 split evenly between turns of 100,000 tokens each in the
     roles `second` names."""
-    home = home_of([("now", 20, 20, {})])
+    home = home_of([("now", 20, merged, {})])
     logins = {"anthropic": ["default"], "openai": ["default", "second"]}
     week = {"name": "weekly", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}
     home.write(".agentkit/state/usage.json", {"fetched_at": NOW, "providers": {
