@@ -54,9 +54,12 @@ class SessionHooksTouchSeatsMoved(unittest.TestCase):
             os.close(self.pidfd)
             self.pidfd = None
 
-    def touched(self, *args):
-        """Run that tmux command on a marker stamped at 0, and wait for its hook to stamp it."""
-        if self.mark.exists():
+    def touched(self, old, *args):
+        """Run that tmux command on no marker, or on an `old` one stamped at 0, and wait for its
+        hook to stamp it."""
+        self.mark.unlink(missing_ok=True)
+        if old:
+            self.mark.touch()
             os.utime(self.mark, (0, 0))
         self.assertEqual(self.tmux(*args).returncode, 0)
         deadline = time.monotonic() + 60
@@ -72,9 +75,10 @@ class SessionHooksTouchSeatsMoved(unittest.TestCase):
 
     def test_new_rename_and_kill_session_touch_the_marker(self):
         self.start()
-        self.touched("new-session", "-d", "-s", "b")
-        self.touched("rename-session", "-t", "=b", "c")
-        self.touched("kill-session", "-t", "=c")
+        for old in (False, True):
+            self.touched(old, "new-session", "-d", "-s", "b")
+            self.touched(old, "rename-session", "-t", "=b", "c")
+            self.touched(old, "kill-session", "-t", "=c")
 
     def test_closing_the_only_session_touches_the_marker(self):
         for exit_empty in ("on", "off"):
