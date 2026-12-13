@@ -66,6 +66,19 @@ class RenameChainOneHop(Sandbox):
         self.assertEqual(self.pointer("other-api"), {"renamed": "other-api-2"})
         self.assertEqual(self.pointer("fix-api"), {"renamed": "fix-api-3"})
 
+    def test_a_mixed_record_can_neither_supply_models_nor_be_rewritten_as_a_pointer(self):
+        mixed = {**self.pointer("fix-api"), "renamed": "other-api"}
+        config.session_path("fix-api").write_text(json.dumps(mixed))
+        with self.assertRaises(config.Error):
+            config.load_session(self.cfg, "fix-api", required=False)
+        plan = config.plan_path("fix-api-2")
+        plan.write_text("- [ ] Send receipts\n")
+        with self.assertRaises(config.Error):
+            config.rename_session("fix-api", "fix-api-2")
+        self.assertTrue(plan.is_file())
+        config.rename_session("other-api", "other-api-2")
+        self.assertEqual(self.pointer("fix-api"), mixed)
+
 
 if __name__ == "__main__":
     unittest.main()
