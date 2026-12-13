@@ -121,15 +121,7 @@ def comparison(name, text):
         with harness.strictly():
             proof = []      # the files proving the conversation claimed, read on a miss alone
             claimed = notify.conversations_of(name, proof=proof)
-            try:
-                with config.seat_file("checked", name).open(encoding="utf-8") as checked:
-                    kept = checked.read().strip()
-                    modified = os.fstat(checked.fileno()).st_mtime
-                created = (config.session_record(name) or {}).get("created")
-                if type(created) in (int, float) and modified < created:
-                    kept = None
-            except FileNotFoundError:
-                kept = None
+            kept = receipt(name)
             read, path = asked(name, claimed, proof, text, kept), config.seat_file("owed", name)
             if (was := answered(path, read)) is not None:
                 return was
@@ -152,6 +144,22 @@ def comparison(name, text):
         except OSError:
             pass        # a state ak cannot write here: the next ask reads again
     return answer
+
+
+def receipt(name):
+    """A check can finish writing after removal. A manual tmux seat with no record
+    inherits nothing from that file, even if the file is unreadable."""
+    launch = config.strict_resolved_record(name)
+    if launch is None:
+        return None
+    try:
+        with config.seat_file("checked", name).open(encoding="utf-8") as checked:
+            kept = checked.read().strip()
+            modified = os.fstat(checked.fileno()).st_mtime
+    except FileNotFoundError:
+        return None
+    created = launch.get("created")
+    return None if type(created) in (int, float) and modified < created else kept
 
 
 def asked(name, seats, proof, text, kept):
@@ -245,11 +253,19 @@ def covers(kept, owner, text):
     return False
 
 
-def keep(name, read):
-    """Keep what a check that found no gap `read`, or, None, forget what one kept: under the
-    seat's lock, which a rename takes too, so under the name it goes by now.  Of two checks of
-    a seat at once, the one that ends last stands."""
-    with notify.session_lock(name) as current:
+def keep(name, read, launch):
+    """Keep or clear the receipt only for the launch checked. Renames and fresh starts
+    take the same lock, so the last check to finish for that launch wins at its current name."""
+    from . import look
+    with notify.session_lock(name) as current, look.aside():
+        try:
+            # A removed name with spaces can resolve to a different seat as user input.
+            now = config.resolved_record(name)
+        except config.Error:
+            return
+        if (not isinstance(launch, dict) or now is None
+                or now.get("created") != launch.get("created")):
+            return
         path = config.seat_file("checked", current)
         if read is None:
             path.unlink(missing_ok=True)
@@ -313,7 +329,7 @@ def card(answer):
                     f"\nThe owner answered:\n{answer['answer']}\n"])
 
 
-def gaps(cfg, name):
+def gaps(cfg, name, launch):
     """The findings that quote the owner, the checker and the fingerprint of what it read.
     Only a check that found no gap counts towards a done (`keep`)."""
     clean = None
@@ -406,18 +422,18 @@ def gaps(cfg, name):
             clean = digest
         return found, identity, digest if saved is not None else None
     finally:
-        keep(name, clean)
+        keep(name, clean, launch)
 
 
 def main(argv):
     if len(argv) != 1:
         raise config.Error("usage: ak orch check SEAT")
-    name = config.resolve_session(argv[0])
+    name, launch = config.followed_session(argv[0])
     started = time.monotonic()
     # a record ak cannot read leaves the seat unchecked, exit 2: an uncaught one would exit 1,
     # which says a gap
     try:
-        found, identity, digest = gaps(config.load(), name)
+        found, identity, digest = gaps(config.load(), name, launch)
     except (OSError, ValueError) as exc:
         raise config.Error(f"could not check {name}: {exc}") from None
     history.done_check(name, time.time(), len(found), checker=identity,

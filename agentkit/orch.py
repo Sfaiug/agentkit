@@ -5657,7 +5657,8 @@ def create(cfg, name, cwd, forced=None, forced_workers=None, prompting=True, dry
         from . import notify
         notify.forget_card(name)
         config.notify_path(name).unlink(missing_ok=True)
-        plan.forget(name)
+        with notify.name_lock(name):     # wait for any receipt already being written by done_check.keep
+            plan.forget(name)
     if dry_run:
         print(f"orch: {model} ({reason})")
         print(f"session {name} in {cwd} (new)")
@@ -5733,8 +5734,9 @@ def ensure(cfg, name, log=print, saved=False, roles=None, repo=None):
     recorded = config.save_session(cfg, name, model, workers, extra)
     if not roles:
         config.remember_defaults(recorded)
-    plan.forget(name)
-    from . import watch
+    from . import notify, watch
+    with notify.name_lock(name):
+        plan.forget(name)
     watch.forget(name, acknowledge=False)  # cron may reset a latch, never answer a question
     launch(name, model, seat_cwd(), cmd, conversation)
     log(f"orch: started {name} on {model} ({reason})")

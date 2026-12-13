@@ -1,0 +1,164 @@
+"""A check belongs to the launch it began on, even across a rename or reuse of its name."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from fixtures.seats import SEAT, Seats
+from agentkit import config, done_check, hand_in, look, notify, orch, plan, stop, usage, worker
+
+ASK = "Email a receipt."
+RENAMED = "acme-site"
+STEP = "- [x] Send receipts"
+
+
+class DoneCheckSeat(Seats):
+    def setUp(self):
+        super().setUp()     # SEAT's record is a legacy one, with no `created`
+        (config.HOME / config.CONFIG_NAME).write_text('[done_check]\nmodel = "opus"\n')
+        owner = SimpleNamespace(name="fake", said=lambda *_a: [], answers=lambda *_a: [],
+                                read_by=lambda *_a: None,
+                                user_messages=lambda *_a, **_kw: [{"at": 20.0, "text": ASK}])
+        self.enterContext(patch.object(notify, "conversation_of",
+                                       lambda *_a, **_kw: (owner, {}, None, "conv")))
+        self.enterContext(patch.object(worker, "turn", self.turn))
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(redirect_stderr(io.StringIO()))
+        self.pool = self.enterContext(ThreadPoolExecutor(3))
+        self.turns = []
+        self.checked = config.seat_file("checked", SEAT)
+        self.plan = config.seat_file("plan", SEAT)
+        self.plan.write_text(STEP + "\n")
+
+    def turn(self, _cfg, _model, _ask, _workspace, out, **_kw):
+        begun, release, gap = self.turns.pop(0)
+        begun.set()
+        self.assertTrue(release.wait(10))
+        rows = [{"kind": "finding", "path": "owner/1.md", "line": 1, "what": "No receipts",
+                 "why": "Asked for", "evidence": {"quote": ASK}}] if gap else []
+        out.mkdir()
+        hand_in.write(out / hand_in.FILE, [{"kind": "turn", "role": "reviewer-scratch"},
+                                           *rows, {"kind": "done"}])
+
+    def start(self, gap=False, name=SEAT):
+        """Pause the model until end(). The caller's pass still holds the original record."""
+        begun, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        self.turns.append((begun, release, gap))
+
+        def run():
+            with look.one_look():
+                return done_check.main([name])
+        check = self.pool.submit(run)
+        self.assertTrue(begun.wait(10))
+
+        def end():
+            release.set()
+            self.assertEqual(check.result(timeout=10), int(gap))
+        return end
+
+    def test_late_checks_cannot_confirm_or_revoke_a_fresh_launch(self):
+        forget = plan.forget
+
+        def cleanup(name):
+            with notify.session_lock(name, wait=False) as free:
+                self.assertIsNone(free)     # no check can publish during cleanup
+            forget(name)
+
+        self.enterContext(patch.object(plan, "forget", cleanup))
+        self.enterContext(patch.object(usage, "collect", return_value={}))
+        self.enterContext(patch.object(config, "harness_present", return_value=True))
+        self.enterContext(patch.object(orch, "held_names", return_value=set()))
+        self.enterContext(patch.object(orch, "find", return_value=None))
+        self.enterContext(patch.object(orch.shutil, "which", return_value="tmux"))
+        self.enterContext(patch.object(orch, "fresh_command", return_value=(["fake"], None)))
+        self.enterContext(patch.object(orch, "launch"))
+        clock = self.enterContext(patch.object(orch, "time"))
+
+        late = self.start()
+        clock.time.return_value = 1
+        orch.create(self.cfg, SEAT, self.root, prompting=False)
+        self.plan.write_text(STEP + "\n")     # same words and plan, different launch
+        late()
+        self.assertFalse(self.checked.exists())
+        self.assertTrue(stop.owed(SEAT))
+
+        success, gap = self.start(), self.start(gap=True)
+        clock.time.return_value = 2
+        self.assertTrue(orch.ensure(self.cfg, SEAT))
+        self.plan.write_text(STEP + " by email\n")
+        own = self.start()
+        own()
+        kept = self.checked.read_text()
+        success()
+        self.assertEqual(self.checked.read_text(), kept)
+        gap()
+        self.assertEqual(self.checked.read_text(), kept)
+        self.assertFalse(stop.owed(SEAT))
+
+    def test_removed_legacy_name_cannot_change_its_slugs_receipt(self):
+        spaced = SEAT.replace("-", " ")     # legacy too; a user spelling it leads to SEAT
+        self.checked.write_text("SEAT's own\n")
+        for gap in (False, True):
+            with self.subTest(gap=gap):
+                config.save_session(self.cfg, spaced, "opus", ["astra"], {"cwd": str(self.root)})
+                late = self.start(gap, spaced)
+                orch.forget_seat(spaced, config.session_record(spaced))
+                late()
+                self.assertEqual(self.checked.read_text(), "SEAT's own\n")
+                self.assertFalse(config.seat_file("checked", spaced).exists())
+
+    def test_last_check_to_finish_wins_across_a_rename(self):
+        gap, success = self.start(gap=True), self.start()
+        config.rename_session(SEAT, RENAMED)
+        moved = config.seat_file("checked", RENAMED)
+        success()
+        self.assertTrue(moved.exists())
+        self.assertFalse(stop.owed(RENAMED))
+        gap()
+        self.assertFalse(moved.exists())
+        self.assertFalse(self.checked.exists())
+
+        success, gap = self.start(), self.start(gap=True)
+        config.rename_session(RENAMED, SEAT)
+        gap()
+        success()
+        self.assertTrue(self.checked.exists())
+        self.assertFalse(moved.exists())
+
+
+class ManualSeat(Seats):
+    def setUp(self):
+        super().setUp()
+        config.seat_file("plan", SEAT).write_text(STEP + "\n")
+        self.checked = config.seat_file("checked", SEAT)
+        self.checked.write_text(done_check.fingerprint([(20, ASK, ASK)], [STEP]) + "\n")
+
+    def test_stop_ignores_an_orphaned_receipt_without_opening_it(self):
+        config.session_path(SEAT).unlink()     # only tmux knows this seat
+        self.assertEqual(stop.recorded_ending(SEAT), (True, []))
+        self.checked.write_bytes(b"\xff")
+        self.assertEqual(stop.recorded_ending(SEAT), (True, []))
+        self.checked.unlink()
+        self.assertEqual(stop.recorded_ending(SEAT), (True, []))
+
+    def test_an_unreadable_record_still_holds_the_seat(self):
+        for damaged in ("{", "[]", "null", '{"renamed":null}', '{"renamed":"acme","created":1}'):
+            with self.subTest(damaged=damaged):
+                config.session_path(SEAT).write_text(damaged)
+                self.assertIs(done_check.comparison(SEAT, [STEP]), True)
+                self.assertEqual(stop.recorded_ending(SEAT), (False, []))
+
+    def test_stop_distinguishes_a_missing_rename_target_from_a_damaged_one(self):
+        config.session_path(SEAT).write_text('{"renamed":"acme"}')
+        self.assertEqual(stop.recorded_ending(SEAT), (True, []))
+        config.session_path("acme").write_text("null")
+        self.assertEqual(stop.recorded_ending(SEAT), (False, []))
+
+
+if __name__ == "__main__":
+    unittest.main()
