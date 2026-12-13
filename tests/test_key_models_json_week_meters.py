@@ -1,6 +1,6 @@
 """`ak models --json` names what each plan's weekly meters rose over the last 30 days, and the
-tokens that ran meanwhile (`week_meters`): {provider: {plan: {"points", "tokens": {model}}}};
-what a model's tokens take of them, each plan's `rates`, has its own key
+tokens that ran meanwhile (`week_meters`), by provider, plan, model and kind (output and other).
+What a model's tokens take of them, each plan's `rates`, has its own key
 (tests/test_key_a_weeks_points_per_token_from_own_meters.py).
 
 - A login's readings are its `meter_readings` rows of source `probe` of the meter its shared week
@@ -125,7 +125,7 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.seat(60, 7_000)                        # before the login's first reading
         self.read(50, 10)
         self.seat(45, 1_000)
-        self.turn(42, (100, None, 50, 0))
+        self.turn(42, (100, None, 50, 20))
         self.seat(41, "500", model=None)            # a text: no row, though it names no model
         self.seat(41, 0, model=None)                # no token: no row
         self.seat(44, 3_000, model="bolt-1", harness="chime")   # brine's, on a login so named
@@ -147,8 +147,10 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.read(50, 30, plan="Plus", provider="brine")
         self.read(40, 32, plan="Plus", provider="brine")
         self.assertEqual(self.week_meters(), {
-            "acme": {"Max": {"points": 20, "tokens": {"anvil-1": 1_450, "bloom-1": 200}}},
-            "brine": {"Plus": {"points": 2, "tokens": {"bolt-1": 5_000}}}})
+            "acme": {"Max": {"points": 20, "tokens": {
+                "anvil-1": {"output": 20, "other": 1_450},
+                "bloom-1": {"output": 0, "other": 200}}}},
+            "brine": {"Plus": {"points": 2, "tokens": {"bolt-1": {"output": 0, "other": 5_000}}}}})
 
     def test_a_step_across_plans_of_no_plan_downward_or_of_a_row_of_no_model_counts_for_nothing(self):
         steps = [(10, "Max"), (20, "Pro"), (30, "Pro"), (40, None), (50, "Pro"), (5, "Pro"),
@@ -170,7 +172,7 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.read(30, 34, plan="", provider="brine")
         self.read(20, 36, plan="", provider="brine")
         self.assertEqual(self.week_meters(), {
-            "acme": {"Pro": {"points": 13, "tokens": {"anvil-1": 10 + 1_000_000}},
+            "acme": {"Pro": {"points": 13, "tokens": {"anvil-1": {"output": 0, "other": 1_000_010}}},
                      "Ultra": {"points": 10, "tokens": {}}}})
 
     def test_a_plan_s_points_are_its_steps_summed_once_across_logins_and_days(self):
@@ -190,7 +192,7 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.rows["meter_readings"] = [row[:-1] for row in self.rows["meter_readings"]]
         self.assertEqual(self.week_meters({**TABLES, "meter_readings": TABLES[
             "meter_readings"].replace("scope, ", "")}),
-            {"acme": {"Max": {"points": 10, "tokens": {"anvil-1": 5}}}})
+            {"acme": {"Max": {"points": 10, "tokens": {"anvil-1": {"output": 0, "other": 5}}}}})
 
     def test_a_fresh_history_without_seat_usage_keeps_readings_and_turns(self):
         self.read(50, 0)
@@ -199,7 +201,7 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.assertEqual(
             self.week_meters({name: columns for name, columns in TABLES.items()
                               if name != "seat_usage"}),
-            {"acme": {"Max": {"points": 10, "tokens": {"anvil-1": 100_000}}}})
+            {"acme": {"Max": {"points": 10, "tokens": {"anvil-1": {"output": 0, "other": 100_000}}}}})
 
     def test_a_history_whose_readings_keep_no_plan_gives_none(self):
         self.read(50, 10)
@@ -231,7 +233,7 @@ class ModelsJsonWeekMeters(WeekMeters):
         cached["providers"]["brine"]["accounts"]["default"] = {"meters": []}
         cache.write_text(json.dumps(cached))
         self.assertEqual(self.week_meters(), {
-            "acme": {"Max": {"points": 15, "tokens": {"anvil-1": 1_500}}}})
+            "acme": {"Max": {"points": 15, "tokens": {"anvil-1": {"output": 0, "other": 1_500}}}}})
         # two shared weeks named across acme's configured logins: gains no removed login
         cached["providers"]["acme"]["accounts"]["second"] = {"meters": [
             {"name": "weekly_other", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}]}

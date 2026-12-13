@@ -6,6 +6,7 @@ plan week meters (`week_meters`) and plan prices (`money`), asking nothing over 
 and ranking no model.
 """
 
+from collections import Counter, defaultdict
 import decimal
 import fractions
 import json
@@ -95,17 +96,15 @@ def _printed(value):
 def by_plan(days, fits=None):
     """`ak models --json`'s `week_meters`, {provider: {plan: {"points", "tokens", "rates"}}}:
     `days`, `week_meters.days`'s, summed by plan, the points to six significant digits, and the
-    rates fitted from them (`rates.fitted`), each rounded once from the fit's exact value to six
-    significant digits (`_printed`)."""
+    rates fitted from them (`rates.fitted`), kept exact until `dumped` rounds them."""
     fits, plans = rates.fitted(days) if fits is None else fits, {}
     for provider, plan, points, tokens in days:
-        summed = plans.setdefault(provider, {}).setdefault(plan, [0, {}])
+        summed = plans.setdefault(provider, {}).setdefault(plan, [0, defaultdict(Counter)])
         summed[0] += points
-        for model, count in tokens.items():
-            summed[1][model] = summed[1].get(model, 0) + count
+        for model, counts in tokens.items():
+            summed[1][model].update(counts)
     return {provider: {plan: {"points": float(f"{float(points):.6g}"), "tokens": tokens,
-                              "rates": {model: _printed(rate)
-                                        for model, rate in fits[provider, plan].items()}}
+                              "rates": fits[provider, plan]}
                        for plan, (points, tokens) in found.items()}
             for provider, found in plans.items()}
 

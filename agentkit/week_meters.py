@@ -4,12 +4,12 @@ took of them: it hides how readings and tokens are paired.  A step is two probe 
 login's shared week next to each other in time, holding the tokens the login ran on its provider's
 harnesses after the first and by the second, so nothing between two readings is kept, cut or
 carried.  A token costs no price here: a meter is what a plan gives.  `ak models --json` sums the
-days into `week_meters`, fits each model's rate from them, and values every run's and seat's
+days into `week_meters`, fits each model's rates from them, and values every run's and seat's
 turns at those rates.
 """
 
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 from fractions import Fraction
 import functools
@@ -22,10 +22,10 @@ DAY = 86400
 
 
 def days(cfg, since, until, *, meters=None):
-    """[(provider, plan, points, {model: tokens})] of each login, plan and day (the whole days
-    since 1970 in UTC of a step's second reading) between `since` and `until` with a step that
-    counts: the points its steps rose, exactly, so that days summed and rounded once are what
-    `math.fsum` makes of their steps, and each model's tokens in them.
+    """[(provider, plan, points, {model: {"output": count, "other": count}})] for each login,
+    plan and UTC day with a step that counts between `since` and `until`.  A step belongs to the
+    day of its second reading.  Its points are summed exactly, so that days summed and rounded
+    once are what `math.fsum` makes of their steps.
 
     A login's readings are its probe readings of its shared week (`shared_weeks`), a model's
     own cap of that name (`scope`) none, whose `used` is a number from 0 to 100 and whose `at` is
@@ -36,10 +36,11 @@ def days(cfg, since, until, *, meters=None):
     down (a week that began again) says nothing of what its tokens took.  It holds the login's
     rows of its provider's harnesses (`_ours`) after its first reading and by its second:
     a seat row its `tokens`, a turn row its four counts summed, each a whole number or a turn
-    row's NULL, summing above zero, any other row no row; one holding a row of no model counts
-    for nothing, as what that row ran is unknown.  Read in one transaction of the history, so a
-    row written meanwhile is in all reads or none; none where it cannot answer, as one
-    whose readings keep no plan, no write having migrated it since."""
+    row's NULL, summing above zero.  Output counts apart from the rest, zero where the row
+    kept none.  A step holding a row of no model counts for nothing, as what that row ran is
+    unknown.  Read in one transaction of the history, so a row written meanwhile is in all
+    reads or none.  A history that cannot answer, such as one whose readings keep no plan,
+    gives no days."""
     return _days(cfg, since, until, meters=meters)
 
 
@@ -66,7 +67,8 @@ def _days(cfg, since, until, *, meters=None, unnamed_only=False):
                 return []
             # seat_tokens creates `seat_usage` separately, and read-only `plans` skips creating an
             # absent `turn_usage`: either table missing means no rows of its kind yet
-            seats = (db.execute("SELECT account, event, model, at, tokens FROM seat_usage "
+            output = _optional(db, "seat_usage", "output")
+            seats = (db.execute(f"SELECT account, event, model, at, tokens, {output} FROM seat_usage "
                                 f"WHERE at > ? AND at <= ?{unnamed}", (since, until)).fetchall()
                      if db.execute("SELECT 1 FROM pragma_table_info('seat_usage')").fetchone()
                      else [])
@@ -78,8 +80,8 @@ def _days(cfg, since, until, *, meters=None, unnamed_only=False):
     except (OSError, sqlite3.Error):
         return []
     ran = {}        # {(provider, account): [(at, model, tokens)]}
-    for account, event, model, at, tokens in seats:
-        if (found := _seat(ours, event, tokens)) is not None:
+    for account, event, model, at, tokens, output in seats:
+        if (found := _seat(ours, event, tokens, output)) is not None:
             provider, tokens = found
             ran.setdefault((provider, account), []).append((at, usage._text(model), tokens))
     for account, turn, model, at, *counts in turns:
@@ -95,10 +97,11 @@ def _days(cfg, since, until, *, meters=None, unnamed_only=False):
             if (plan is None or plan != then or used < low
                     or any(model is None for _, model, _ in step)):
                 continue
-            day = found.setdefault((*login, plan, int(at // DAY)), [Fraction(0), {}])
+            day = found.setdefault((*login, plan, int(at // DAY)),
+                                   [Fraction(0), defaultdict(Counter)])
             day[0] += Fraction(used - low)
-            for _, model, count in step:
-                day[1][model] = day[1].get(model, 0) + count
+            for _, model, counts in step:
+                day[1][model].update(counts)
     return [(provider, plan, points, tokens)
             for (provider, _, plan, _), (points, tokens) in found.items()]
 
@@ -147,7 +150,7 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
             db.execute("BEGIN")
             active = shared_weeks(cfg, since, until, db=db) if meters is None else meters
             logins = _readings(db, active, since, until)
-            seat = _optional(db, "seat_usage", "orchestrator", "effort")
+            seat = _optional(db, "seat_usage", "orchestrator", "effort", "output")
             release = _optional(db, "done_checks", "orchestrator_harness", "orchestrator_model")
             # a history no tick has made `seat_turn_models` in yet names no turn's harness or model
             models = ("seat_turn_models" if db.execute(
@@ -163,8 +166,8 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     except (OSError, sqlite3.Error):
         return {}, [], []
     rows = []
-    for orchestrator, effort, account, event, model, at, tokens in seats:
-        if (found := _seat(ours, event, tokens)) is not None:
+    for orchestrator, effort, output, account, event, model, at, tokens in seats:
+        if (found := _seat(ours, event, tokens, output)) is not None:
             rows.append(((orchestrator if isinstance(orchestrator, str) else None,
                           effort if isinstance(effort, str) else None),
                          found[0], account, model, at, found[1]))
@@ -190,8 +193,8 @@ def _readable(db, query, since, until):
 def _valued(logins, fitted, rows):
     """{key: rates.Usage} of `(key, provider, account, model, at,
     tokens)` rows: each row's plan is the one its login's reading (`logins`) last at or before
-    `at` names, else its first reading after; where that names a plan with a rate in `fitted`
-    for its model, its tokens take `tokens * rate / MILLION` points under `(provider, plan)`,
+    `at` names, else its first reading after; where that names a plan with rates in `fitted`
+    for its model, each kind takes `tokens * rate / MILLION` points under `(provider, plan)`,
     summed exactly (a plan taking none not named), else its tokens are `unrated`."""
     times = {login: [at for at, *_ in readings] for login, readings in logins.items()}
     used = defaultdict(rates.Usage)
@@ -200,13 +203,12 @@ def _valued(logins, fitted, rows):
         plan = (readings[max(0, bisect_right(times[provider, account], at) - 1)][2]
                 if readings else None)
         model = usage._text(model)
-        rate = (fitted.get((provider, plan), {}).get(model)
-                if plan is not None and model is not None else None)
+        by_kind = fitted.get((provider, plan), {}).get(model)
         entry = used[key]
-        if rate is None:
-            entry.unrated[model] += tokens
-        elif rate:
-            entry.points[provider, plan] += tokens * rate / rates.MILLION
+        if by_kind is None:
+            entry.unrated[model] += sum(tokens.values())
+        elif points := sum(count * by_kind[kind] for kind, count in tokens.items()):
+            entry.points[provider, plan] += points / rates.MILLION
     return used
 
 
@@ -298,14 +300,13 @@ def _readings(db, meters, since, until):
     return logins
 
 
-def _seat(ours, event, tokens):
+def _seat(ours, event, tokens, output):
     """(provider, tokens) of a `seat_usage` row `days` counts tokens from, None for any other:
     `tokens` a whole number above zero, its event's harness of that provider."""
     if type(tokens) is not int or tokens <= 0:
         return None
     ran_on = event.split(":", 1)[0] if isinstance(event, str) else None
-    provider = next((name for name, match in ours.items() if match(ran_on)), None)
-    return (provider, tokens) if provider is not None else None
+    return _tokens(ours, ran_on, tokens, output)
 
 
 def _turn(ours, turn, counts):
@@ -320,5 +321,14 @@ def _turn(ours, turn, counts):
         ran_on = _harness(turn) if isinstance(turn, str) else None
     except ValueError:      # bytes no text decodes, or a NUL in its name
         return None
+    return _tokens(ours, ran_on, tokens, counts[-1])
+
+
+def _tokens(ours, ran_on, tokens, output):
+    """Split the recorded total, keeping all of it as other when no output count is usable."""
     provider = next((name for name, match in ours.items() if match(ran_on)), None)
-    return (provider, tokens) if provider is not None else None
+    if provider is None:
+        return None
+    if type(output) is not int or not 0 <= output <= tokens:
+        output = 0
+    return provider, {"output": output, "other": tokens - output}

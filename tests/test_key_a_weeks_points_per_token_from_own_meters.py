@@ -1,6 +1,5 @@
-"""`ak models --json` names, beside each plan's `week_meters` points and tokens, `rates`: {model:
-the points of the week a million of its tokens take}, one a model whatever the kind of token,
-fitted from the plan's own meters and no price.
+"""`ak models --json` fits each model's rates in points per million from the plan's own meters.
+Here the seats kept only totals, so output and other tokens take the same rate.
 
 - The rates are fitted on the plan's days, one a login, plan and day, as `week_meters` sums them:
   they are the rates, none below zero, with the least sum over the days of the squared difference
@@ -36,43 +35,45 @@ class AWeeksPointsPerTokenFromOwnMeters(WeekMeters):
             used += points
             self.read(ago, used, account=account)
 
-    def rates(self):
-        return {plan: found["rates"] for plan, found in self.week_meters()["acme"].items()}
+    def check_rates(self, expected):
+        rates = {plan: found["rates"] for plan, found in self.week_meters()["acme"].items()}
+        self.assertEqual(rates, {"Max": {model: {"output": rate, "other": rate}
+                                         for model, rate in expected.items()}})
 
     def test_a_plan_with_one_model_takes_its_points_over_its_tokens(self):
         self.days((10, {"anvil-1": 100_000}))
-        self.assertEqual(self.rates(), {"Max": {"anvil-1": 100}})
+        self.check_rates({"anvil-1": 100})
 
     def test_two_logins_each_running_one_model_alone_give_each_its_own_rate(self):
         self.days((10, {"anvil-1": 100_000}))
         self.days((5, {"anvil-2": 200_000}), account="second")
-        self.assertEqual(self.rates(), {"Max": {"anvil-1": 100, "anvil-2": 25}})
+        self.check_rates({"anvil-1": 100, "anvil-2": 25})
 
     def test_tokens_a_few_apart_are_told_apart_exactly(self):
         self.days((20, {"anvil-1": 999_996, "anvil-2": 1_000_004}))
         self.days((20, {"anvil-1": 1_000_004, "anvil-2": 999_996}), account="second")
-        self.assertEqual(self.rates(), {"Max": {"anvil-1": 10, "anvil-2": 10}})
+        self.check_rates({"anvil-1": 10, "anvil-2": 10})
 
     def test_a_model_whose_tokens_never_moved_the_meter_takes_nothing(self):
         # anvil-2 alone rose nothing, and beside anvil-1 less than anvil-1 alone: the best fit at
         # any rate would give it one below zero, so it takes 0 and anvil-1 fits its two days
         self.days((10, {"anvil-1": 100_000}), (0, {"anvil-2": 100_000}),
                   (5, {"anvil-1": 100_000, "anvil-2": 100_000}))
-        self.assertEqual(self.rates(), {"Max": {"anvil-1": 75, "anvil-2": 0}})
+        self.check_rates({"anvil-1": 75, "anvil-2": 0})
 
     def test_a_rate_is_rounded_once_from_its_exact_value(self):
         # just under 0.1078125, which a float of it rounded again would give as 0.107813
         self.days((69, {"anvil-1": 640_000_000}), (0, {"anvil-1": 1}))
-        self.assertEqual(self.rates(), {"Max": {"anvil-1": 0.107812}})
+        self.check_rates({"anvil-1": 0.107812})
 
     def test_a_day_with_no_token_changes_no_rate(self):
         self.days((10, {"anvil-1": 100_000}))
         self.days((100, {}), account="second")
-        self.assertEqual(self.rates(), {"Max": {"anvil-1": 100}})
+        self.check_rates({"anvil-1": 100})
 
     def test_models_that_only_ever_ran_in_one_day_together_have_no_rates(self):
         self.days((10, {"anvil-1": 100_000, "anvil-2": 50_000}))
-        self.assertEqual(self.rates(), {"Max": {}})
+        self.check_rates({})
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
-"""What a million of each model's tokens take of a plan's week, fitted from the plan's days: it
-hides how rates are fitted.  A rate is a plan's own meters' answer, never a price, one a model
-whatever the kind of token.  The fit is exact, in fractions of what it is handed, so no tolerance
-decides it: the models are a handful and the days some hundreds.
+"""Points per million tokens fitted from a plan's own weekly meters.  Each model gets one rate
+for output and one for input, cache writes and cache reads together.  On 98 login-days of one
+plan held out in six folds, separating output cut the error per login-day from 11.0 points to
+6.6.  Four rates per model gave the same 6.6 and required twice as many independent columns.
+The fit is exact, in fractions of what it is handed, so no tolerance decides it.
 """
 
 from collections import Counter
@@ -39,20 +40,31 @@ class Usage:
 
 
 def fitted(days):
-    """{(provider, plan): {model: the points of its week a million of its tokens take}} of each
-    plan of `days`, [(provider, plan, points, {model: tokens})] as `week_meters.days` gives them:
-    the rates, none below zero, with the least sum over the plan's days of the squared difference
-    between a day's points and what its tokens take at them, so a day with no token changes none.
-    {} where the days cannot tell the plan's models apart, their tokens by model linearly
-    dependent, as then no one answer fits best."""
+    """{(provider, plan): {model: {"output": rate, "other": rate}}} in points per million.
+    Fit non-negative rates by least squares over `week_meters.days`.  Where the columns are
+    linearly dependent, fit one rate per model on its daily totals for the whole plan.
+    Where those too are dependent, the plan has no rates."""
     plans = {}
     for provider, plan, points, tokens in days:
         plans.setdefault((provider, plan), []).append((Fraction(points), tokens))
-    return {plan: _least(found) for plan, found in plans.items()}
+    return {plan: _fit(found) for plan, found in plans.items()}
+
+
+def _fit(days):
+    split = [(points, {(model, kind): count for model, counts in tokens.items()
+                       for kind, count in counts.items()}) for points, tokens in days]
+    rates = {}
+    for (model, kind), rate in _least(split).items():
+        rates.setdefault(model, {})[kind] = rate
+    if rates:
+        return rates
+    totals = [(points, {model: sum(counts.values()) for model, counts in tokens.items()})
+              for points, tokens in days]
+    return {model: {"output": rate, "other": rate} for model, rate in _least(totals).items()}
 
 
 def _least(days):
-    """`fitted`'s rates of one plan's [(points, {model: tokens})], by Lawson and Hanson's
+    """`fitted`'s rates of one plan's [(points, {column: tokens})], by Lawson and Hanson's
     non-negative least squares: free one rate at a time, the one whose rise lowers the sum most,
     fit the free ones, and walk back to zero any that fit below it, until no held rate's rise
     lowers the sum.  Exact, so each step lowers the sum and it ends."""
