@@ -46,6 +46,7 @@ ASK = """\
 - plan.md: its plan, `- [x]` a line done and `- [ ]` one open. A passing check proves its
   result only on the commit after `done`.
 - runs/: each run it launched, with its title, state, whether it merged, its PR and its task.
+  Read quoted values of `project`, `plan_line` and `merge_sha` as JSON strings.
   Match `plan_line` to the outcome and `written` time in plan.md. Keep retries separate.
   `project` shows the recorded path, falling back to `repo`. Compare full paths, never
   just basenames. In plan.md, `~` means home and `#` marks the root commit.
@@ -335,6 +336,15 @@ def card(answer):
                     f"\nThe owner answered:\n{answer['answer']}\n"])
 
 
+def run_field(value):
+    """Keep the field on one line and literal backslashes distinct from escaped path bytes."""
+    if value is None:
+        return "unknown"
+    if not value.isprintable() or "\\" in value or value.startswith('"') or value == "unknown":
+        return json.dumps(value)
+    return value
+
+
 def gaps(cfg, name, launch):
     """The findings that quote the owner, the checker and the fingerprint of what it read.
     Only a check that found no gap counts towards a done (`keep`)."""
@@ -382,17 +392,15 @@ def gaps(cfg, name, launch):
                 if (transitions.launched_session(state) == name
                         and not (dated and launched is not None and launched < created)):
                     task = directory / "task.md"
-                    # A recorded checkout path can contain bytes outside UTF-8.
                     files[f"runs/{directory.name}.md"] = (
                         f"title: {state.get('title')}\nstate: {state.get('state')}\n"
-                        f"project: {record.text(state, 'project', 'repo') or 'unknown'}\n"
-                        f"plan_line: {record.text(state, 'plan_line') or 'unknown'}\n"
+                        f"project: {run_field(record.text(state, 'project', 'repo'))}\n"
+                        f"plan_line: {run_field(record.text(state, 'plan_line'))}\n"
                         f"merged: {'yes' if state.get('merged') else 'no'}\n"
-                        f"merge_sha: {record.merge_sha(state) or 'unknown'}\n"
+                        f"merge_sha: {run_field(record.merge_sha(state))}\n"
                         f"live_at: {state.get('live_at') or 'unknown'}\n"
                         f"PR: {state.get('pr') or 'none'}\n\n"
-                        + (task.read_text(errors="replace") if task.is_file() else "")
-                    ).encode(errors="backslashreplace")
+                        + (task.read_text(errors="replace") if task.is_file() else ""))
             for relative, text in files.items():
                 (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
                 (workspace / relative).write_bytes(text if isinstance(text, bytes)

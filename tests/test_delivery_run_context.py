@@ -35,7 +35,7 @@ class DeliveryRunContext(unittest.TestCase):
                     f"- [x] Archive · check: `test -f archive` · ~/code/reports#{root[:12]} · "
                     f"{when} on {root[:12]} · done {archived[:12]} Archive reports\n")
             home.write(f".agentkit/state/plan-{seat.name}.md", plan)
-            other = Rig(home, "other", files={"invoice": ""})
+            other = Rig(home, r"reports-caf\udce9", files={"invoice": ""})
             revision = other.head()
             linked = home.path / ".agentkit/wt/reports"
             other.git("worktree", "add", "-q", "--detach", str(linked))
@@ -55,8 +55,9 @@ class DeliveryRunContext(unittest.TestCase):
                 base_sha=sent)
             old = reports.path.rename(reports.path.with_name(os.fsdecode(b"reports-caf\xe9")))
             reports.path.symlink_to(other.path)
-            run("old-project", project=str(old), merge_sha=archived)
-            run("old-repo", repo=str(old), merge_sha=archived)
+            for key in ("project", "repo"):
+                run(f"old-{key}", **{key: str(old)}, merge_sha=archived)
+                run(f"literal-{key}", **{key: str(other.path)}, merge_sha=revision)
 
             done = home.ak("orch", "check", seat.name)
             self.assertEqual(done.code, 0, done.out + done.err)
@@ -73,8 +74,9 @@ class DeliveryRunContext(unittest.TestCase):
             check("linked", linked, "unknown", revision)
             check("missing", "unknown", "unknown", "unknown")
             check("retry", project, f"Send · {when}", "unknown", "state: fail", "merged: no")
-            for name in ("old-project", "old-repo"):
-                check(name, old.with_name(r"reports-caf\udce9"), "unknown", archived)
+            for key in ("project", "repo"):
+                check(f"old-{key}", json.dumps(str(old)), "unknown", archived)
+                check(f"literal-{key}", json.dumps(str(other.path)), "unknown", revision)
             prompt = " ".join((fake.dir / "prompt.md").read_text().split())
             self.assertIn("Match `plan_line` to the outcome and `written` time", prompt)
             self.assertIn("Compare `merge_sha` with the possibly abbreviated `done` commit", prompt)
