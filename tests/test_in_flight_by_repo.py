@@ -27,7 +27,8 @@ TASK = "---\nfiles: {}\n---\n# t\n"
 class InFlightByRepo(Sandbox):
     def setUp(self):
         super().setUp()
-        self.stack.enter_context(patch.dict(os.environ, {config.SESSION_ENV: "fix-api"}))
+        self.stack.enter_context(patch.dict(os.environ, {config.SESSION_ENV: "fix-api",
+                                                         "LC_ALL": "C.UTF-8"}))
         self.acme, self.bramble = config.CODE / "acme", config.CODE / "bramble"
         for checkout in (self.acme, self.bramble):
             (checkout / ".git").mkdir(parents=True)
@@ -51,10 +52,11 @@ class InFlightByRepo(Sandbox):
         history.finish_run(repo.name, final_state="pass", rounds_used=rounds, finished_at=150,
                            rules_bytes=2100)
 
-    def project(self, checkout="acme"):
-        with redirect_stdout(io.StringIO()) as out:
+    def project(self, checkout="acme", encoding="utf-8"):
+        with io.TextIOWrapper(io.BytesIO(), encoding=encoding) as out, redirect_stdout(out):
             self.assertEqual(orch.main(["project", checkout]), 0)
-        return out.getvalue().splitlines()
+            out.seek(0)
+            return out.read().splitlines()
 
     def line(self, what, checkout):
         return f"- [ ] {what} · check: `true` · {checkout} · written 2026-10-15 12:00\n"
@@ -81,12 +83,24 @@ class InFlightByRepo(Sandbox):
                 self.assertEqual(" ".join(lines[1:-1]), status.size_summary_line("acme"))
                 self.assertEqual(lines[-1], "nothing else in flight on acme")
 
-    def test_linked_checkout_uses_the_target_for_history_only(self):
+    def test_linked_checkout_uses_its_old_history_until_the_target_has_its_own(self):
+        self.finish_task(self.acme, 4)
         target = self.acme.rename(self.root / "acme-server")
         self.acme.symlink_to(target, target_is_directory=True)
+        self.assertIn("acme: last 20 tasks: median 4 rounds", " ".join(self.project()))
         self.finish_task(target)
-        self.assertIn("acme-server: last 20 tasks: median 2 rounds", " ".join(self.project()))
+        self.assertEqual(" ".join(self.project()[1:-1]), status.size_summary_line(target.name))
         self.assertEqual(config.load_session(self.cfg, "fix-api")["repo"], str(self.acme))
+
+    def test_ascii_output_keeps_the_summary_and_queued_work(self):
+        self.finish_task(self.acme)
+        history.update_run("acme", task_words=100, task_points=1)
+        self.add_run("r1", None, self.acme, "api.py")
+        lines = self.project(encoding="ascii")
+        self.assertIn("median 2 rounds, over 400 words: -, over 3 points: -, AGENTS.md",
+                      " ".join(lines))
+        self.assertIn("    changing: api.py", lines)
+        self.assertTrue(config.load_session(self.cfg, "fix-api")["filed"])
 
     def test_bad_adapter_manifest_does_not_hide_queued_work(self):
         self.finish_task(self.acme)

@@ -4400,6 +4400,27 @@ def cmd_rename(argv):
     return 0
 
 
+def project_summary(repo, width):
+    """Runs record the resolved name. Older runs can predate a move behind a symlink."""
+    from . import status
+    try:
+        target = repo.resolve().name
+        line = status.size_summary_line(target)
+        if not line and target != repo.name:
+            line = status.size_summary_line(repo.name)
+        if not line:
+            return None
+        if not terminal.utf8():
+            line = line.replace(" · ", terminal.separator()).replace("–", "-")
+            # An ASCII checkout name may point at a non-ASCII target.
+            line = line.encode("ascii", "backslashreplace").decode("ascii")
+        text = "\n".join(terminal.wrap(line, width))
+        text.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+        return text
+    except (config.Error, OSError, TypeError, ValueError):
+        return None
+
+
 def cmd_project(argv):
     """File a seat under a project; its runs' votes no longer move it until it is filed again."""
     if len(argv) == 1:
@@ -4424,19 +4445,15 @@ def cmd_project(argv):
     if repo is None:
         known = ", ".join(str(path) for path in found) or "none"
         raise config.Error(f"not a checkout: {checkout!r} (checkouts: {known})")
-    from . import notify, status
-    try:
-        summary = status.size_summary_line(repo.resolve().name)
-    except (config.Error, OSError, TypeError, ValueError):
-        summary = None
+    from . import notify
+    width = terminal.layout_width()
+    summary = project_summary(repo, width)
     with notify.session_lock(name) as name:
         if config.update_session(name, repo=str(repo), filed=True) is None:
             raise config.Error(f"no orchestrator session {name!r}")
     print(f"filed {name} under {repo.name}")
-    width = terminal.layout_width()
     if summary:
-        for part in terminal.wrap(summary, width):
-            print(part)
+        print(summary)
     flight = in_flight(name, repo, stands)
     print(f"in flight on {repo.name}, plan around it:" if flight
           else f"nothing else in flight on {repo.name}")
