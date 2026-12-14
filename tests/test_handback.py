@@ -1048,20 +1048,24 @@ class HandBack(Sandbox):
         self.assertFalse(jobs.mark_job_delivery(job_dir, stale, handback_pending=None))
         self.assertEqual(jobs.read_job(job_dir)["handback_pending"], line)
 
-    def test_a_background_resume_of_a_finished_job_leaves_its_line_the_ticks_to_strike(self):
+    def test_a_background_resume_of_a_job_that_ends_leaves_its_line_the_ticks_to_strike(self):
         job_dir = config.JOBS / "job-4"
         job_dir.mkdir(parents=True)
-        jobs.save_job(job_dir, {"job_id": "job-4", "seat": SEAT, "pid": 11, "finished_at": 9990,
-                               "tasks": [{"name": "a", "state": "merged"}],
-                               "handback_pending": "job job-4: all 1 tasks finished"})
-        delivering = jobs.read_job(job_dir)
-        with patch("agentkit.box.check"), patch.object(run, "run_scope_limits", return_value=(512, ())), \
+        running = {"job_id": "job-4", "seat": SEAT, "pid": 11,
+                   "tasks": [{"name": "a", "state": "running"}]}
+        ended = {**running, "finished_at": 9990, "tasks": [{"name": "a", "state": "merged"}],
+                 "handback_pending": "job job-4: all 1 tasks finished"}
+        jobs.save_job(job_dir, running)
+        # its launcher's last save lands while the resume checks its box, after its read
+        with patch("agentkit.box.check", side_effect=lambda: jobs.save_job(job_dir, ended)), \
+                patch.object(host, "alive", return_value=False), \
                 patch.object(host, "process_identity", return_value=None), \
+                patch.object(run, "run_scope_limits", return_value=(512, ())), \
                 patch.object(orch, "start_in_slice", return_value=22) as start, \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(jobs.cmd_job_resume(["job-4", "--bg"]), 0)
         start.assert_not_called()
-        self.assertTrue(jobs.mark_job_delivery(job_dir, delivering, handback_pending=None))
+        self.assertTrue(jobs.mark_job_delivery(job_dir, dict(ended), handback_pending=None))
 
     def test_the_inbox_question_going_out_cannot_undo_a_hand_back(self):
         # the tick defers the line because the seat is mid-turn, then posts the run's merge
