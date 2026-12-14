@@ -155,8 +155,8 @@ class YourRunsLightsOnlyItsMarks(unittest.TestCase):
             frame = looks(term.screen(colours=True, blank=True))
             frames.append(frame)
             return ([plain(line).rstrip() for line in frame[2:3]] == AT_40[16:17]
-                    and [plain(line).rstrip() for line in frame[17:20]] == ECHO_40
-                    and grounds(frame[17:20]) == {COMES})
+                    and [plain(line).rstrip() for line in frame[17:22]] == ECHO_40
+                    and grounds(frame[17:22]) == {COMES})
         term.wait(turned)
         frame = frames[-1]
         self.assertEqual([plain(line).rstrip() for line in frame[nova + 1:nova + 4]], GALE_40[1:])

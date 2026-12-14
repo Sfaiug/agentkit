@@ -2,10 +2,10 @@
 lines, where the first row opens under its heading with the team line above the pane) ↑ on the
 first row brings the team line with the highlight out and ↓ brings the first row back, lit, and ↓
 on the last row turns on to the note's last line, the highlight out, and ↑ back; while turned off
-the highlighted row a key that changes the row does nothing, and on 40 by 10 cells, where the
-folded first row's first line stays on screen while turned up, pointing onto its mark stays blank
-while it is the orchestrator drawn in use (↓ bringing it back) and highlights the row and brings
-its folded lines into view when its mark is actionable.  On a pane that holds the whole page ↑ on
+the highlighted row a key that changes the row does nothing, and on 40 by 10 cells (11 under a
+team line of two), where the folded first row's first line stays on screen while turned up,
+pointing onto its mark stays blank while it is the orchestrator drawn in use (↓ bringing it back)
+and highlights the row and brings its folded lines into view when its mark is actionable.  On a pane that holds the whole page ↑ on
 the first row and ↓ on the last
 change nothing, the row staying lit, as the row a key after them moves to or marks says.
 Black-box: `AK_BIN` in a terminal in every colour over a home with no run, with a dead proxy, the
@@ -116,15 +116,17 @@ class YourRunsTurnsItsPage(unittest.TestCase):
 
     def test_pointing_at_an_actionable_mark_while_turned_up_brings_its_folded_row_into_view(self):
         # mark another orchestrator so the opening folded row becomes ○ (actionable) and stays first
-        self.open((40, 10), teams=[("low", 20, 0, {"orchestrator_effort": "low"})])
-        settled(self.term, FOLDED_TOP[3:5], FOLDED_TOP[1:5], ORCH_KEYS)
-        marked = ["Marked together: 0 of 20 tasks merged", "", "ORCHESTRATOR",
+        # a line taller than 40 by 10, for the marked team's line of two
+        self.open((40, 11), teams=[("low", 20, 0, {"orchestrator_effort": "low"})])
+        hours = "30.0 h of work and 25.0 h of wait in all"
+        settled(self.term, FOLDED_TOP[3:5], [hours, *FOLDED_TOP[1:5]], ORCH_KEYS)
+        marked = ["Marked together: 0 of 20 tasks merged,", hours, "", "ORCHESTRATOR",
                   f"○ {NOVA} high", "  tasks 0"]
         self.term.keys("Down", "Space")
-        settled(self.term, marked[3:5], marked[1:5], KEYS, "Up")
-        shown = settled(self.term, [], marked[:4], ORCH_KEYS, "Up")
-        self.term.type(f"\x1b[<35;1;{shown.index(marked[3]) + 1}M")
-        settled(self.term, marked[3:5], marked[1:5], KEYS)
+        settled(self.term, marked[4:6], marked[1:6], KEYS, "Up")
+        shown = settled(self.term, [], marked[:5], ORCH_KEYS, "Up")
+        self.term.type(f"\x1b[<35;1;{shown.index(marked[4]) + 1}M")
+        settled(self.term, marked[4:6], marked[1:6], KEYS)
 
 
 if __name__ == "__main__":

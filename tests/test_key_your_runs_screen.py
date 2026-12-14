@@ -32,7 +32,7 @@ AT_100 = [*OWN[:4],
 AT_40 = [*FOLDED[:10], f"○ {NOVA} low", *FOLDED[11:22], "  tasks 20  merged 50% 30–70",
          "  passed 1st review 35%  reviews 2.1", "  work 3.0 h  wait 2.5 h  usage -", *FOLDED[23:]]
 NOVA_40, BOLT_40, GALE_40 = AT_40[5:10], AT_40[17:21], AT_40[21:25]
-CRUX_40, ECHO_40 = AT_40[27:31], AT_40[31:34]
+CRUX_40, ECHO_40 = AT_40[27:31], AT_40[31:36]
 FULL_40 = (40, len(AT_40) + 6)
 
 

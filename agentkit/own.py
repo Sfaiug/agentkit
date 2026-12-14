@@ -119,10 +119,10 @@ WORK, WAIT = ("build", "review"), ("checks", "waiting")
 
 
 def last(role):
-    """Work, wait and the model's usage in `role` per merged task, blank without a merge."""
-    return {"work": lambda row, _: per_live(row, WORK) if row["live"] else "",
-            "wait": lambda row, _: per_live(row, WAIT) if row["live"] else "",
-            "usage": lambda row, amounts: amounts.took(row, (role,)) if row["live"] else ""}
+    """Work, wait and the model's usage in `role` per merged task, or in all (`per_merged`)."""
+    return {"work": lambda row, _: per_live(row, WORK),
+            "wait": lambda row, _: per_live(row, WAIT),
+            "usage": lambda row, amounts: amounts.took(row, (role,))}
 
 
 # Each role's table: each column its heading and its text of a row of FEW tasks or more at what
@@ -397,9 +397,9 @@ def lines(own, cfg, room, paid, at=None, together=False, *, marked=False):
     team, tasks = own["team"], own["team"]["tasks"]
     amounts = UsageAmounts(paid)
     lead = "Marked together" if together else "Your team now"
-    said = [f"{team['live']} of {tasks} tasks merged", *(
-        [f"{per_live(team, WORK)} of work and {per_live(team, WAIT)} of wait per merged task",
-         *amounts.spent(team)] if team["live"] else [])] if tasks >= FEW else [
+    said = [f"{team['live']} of {tasks} tasks merged",
+            f"{per_live(team, WORK)} of work and {per_live(team, WAIT)} of wait "
+            f"{per_merged(team)[1]}", *amounts.spent(team)] if tasks >= FEW else [
         f"{tasks} task{'s' * (tasks > 1)}"]
     # a line too wide breaks between its clauses, each ending in `,` or `:`
     shown = menu.packed(re.split(r"(?<=[,:]) ", f"{lead}: {', '.join(said)}")
@@ -506,7 +506,7 @@ def unpriced(own, paid):
     drawn = [(own["team"], ROLES), *((row, (role,)) for role in ROLES for row in own[role])]
     return list(dict.fromkeys(
         (provider, plan)
-        for row, roles in drawn if row["tasks"] >= FEW and row["live"] > 0
+        for row, roles in drawn if row["tasks"] >= FEW
         for role in roles
         for provider, plan in row["usage"][role].points
         if paid["month"].get(provider, {}).get(plan) is None))
@@ -519,11 +519,22 @@ def highlighted(line):
     return terminal.highlight(line, False) if terminal.colour_depth() else f"\033[1m{line}\033[0m"
 
 
+IN_ALL = "in all"
+
+
+def per_merged(counts):
+    """What a row's or the team's totals are divided by and the words saying so: its merged
+    tasks, or 1 where none merged, `IN_ALL`, so what tasks that never merged took is still on a
+    screen (the owner, 24 Nov 2026: "with thrown away rounds as well, all spend we do shall flow
+    in the calcualtion")."""
+    return (counts["live"], "per merged task") if counts["live"] else (1, IN_ALL)
+
+
 def per_live(counts, parts):
-    """`2.7 h`: the hours a row's or the team's tasks spent on `parts` per merged task,
-    exact to a tenth (`fixed`); `-` where one is unknown (`ledger.total`)."""
+    """`2.7 h`: the hours a row's or the team's tasks spent on `parts` per merged task, or in
+    all (`per_merged`), exact to a tenth (`fixed`); `-` where one is unknown (`ledger.total`)."""
     hours = total(counts["hours"][part] for part in parts)
-    return "-" if hours is None else f"{fixed(hours / counts['live'], 1)} h"
+    return "-" if hours is None else f"{fixed(hours / per_merged(counts)[0], 1)} h"
 
 
 class UsageAmounts:
@@ -560,29 +571,34 @@ class UsageAmounts:
                 for role in roles for (provider, plan), points in row["usage"][role].points.items()]
 
     def spent(self, team):
-        """Money per merged task in total and by role, when every plan drawn on has a price."""
+        """Money per merged task, or in all (`per_merged`), in total and by role, when every plan
+        drawn on has a price."""
         plans = self.priced(team, ROLES)
         if not plans or any(price is None for _, price in plans):
             return []
-        each = {role: Fraction(round(100 * cost(plans, team["live"])), 100)
+        divisor, words = per_merged(team)
+        each = {role: Fraction(round(100 * cost(plans, divisor)), 100)
                 for role in ROLES if (plans := self.priced(team, (role,)))}
         total = self.marked(money(sum(each.values()), self.paid), team, ROLES)
         parts = [f"{DOING[role]} {self.marked(money(value, self.paid), team, (role,))}"
                  for role, value in each.items()]
-        return [f"{total} per merged task: " + ", ".join(parts)]
+        return [f"{total} {words}: " + ", ".join(parts)]
 
     def took(self, row, roles, *, per=None):
-        """Money and week share per merged task or per `per`; share alone for unpriced plans."""
+        """Money and week share per merged task, or in all (`per_merged`), or per `per`; share
+        alone for unpriced plans."""
+        divisor, words = per_merged(row) if per is None else (per, None)
         plans = self.priced(row, roles)
         if not plans:
-            return self.marked("-", row, roles)
-        divisor = row["live"] if per is None else per
-        if divisor <= 0:
+            said = "-"
+        elif divisor <= 0:
             return ""
-        said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
-        if all(price is not None for _, price in plans):
-            said = f"{money(cost(plans, divisor), self.paid)}{terminal.separator()}{said}"
-        return self.marked(said, row, roles)
+        else:
+            said = f"{fixed(sum(points for points, _ in plans) / divisor, 1)}%"
+            if all(price is not None for _, price in plans):
+                said = f"{money(cost(plans, divisor), self.paid)}{terminal.separator()}{said}"
+        # per merged task goes unsaid on a row, NOTE saying it; in all ends the row's last cell
+        return self.marked(said, row, roles) + f" {IN_ALL}" * (words == IN_ALL)
 
 
 def cost(plans, divisor):
