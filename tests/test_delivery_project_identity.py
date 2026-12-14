@@ -1,5 +1,6 @@
 """A check serves an open line on its own checkout or a linked worktree."""
 
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -55,6 +56,30 @@ class ProjectIdentity(LiveRuns):
         self.assertEqual(plan.served_line(SEAT, [CHECK], repo=self.repo, exclude={here}), here)
         self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=clone))
         self.assertEqual(plan.served_line(SEAT, [CHECK, other], repo=clone), web)
+
+    def test_a_damaged_nested_clone_cannot_borrow_its_parents_root(self):
+        nested = self.repo / "nested"
+        self.git(self.repo, "clone", "-q", self.repo, nested)
+        old = line("Legacy", self.repo.name)
+        recorded = line("Nested", plan.named(nested))
+        legacy, _ = self.write(old, recorded)
+        self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=self.repo))
+        (nested / ".git" / "HEAD").unlink()
+        for lines in ((old, recorded), (recorded, old)):
+            self.write(*lines)
+            self.assertEqual(plan.served_line(SEAT, [CHECK], repo=self.repo), legacy)
+
+    def test_home_with_a_root_is_a_checkout_even_without_a_slash(self):
+        clone = self.root / "~acme"
+        self.git(self.root, "clone", "-q", self.repo, clone)
+        with patch.dict(os.environ, HOME=str(self.repo)):
+            home, = self.write(line("Home", f"~#{self.base}"))
+            self.assertEqual(plan.served_line(SEAT, [CHECK], repo=self.repo), home)
+            self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=clone))
+            self.write(line("Stale", "~#000000000000"))
+            self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=clone))
+            legacy, = self.write(line("Legacy", clone.name))
+            self.assertEqual(plan.served_line(SEAT, [CHECK], repo=clone), legacy)
 
     def test_a_failed_comparison_does_not_make_a_known_project_unknown(self):
         clone = self.root / "clone"

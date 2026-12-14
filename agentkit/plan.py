@@ -255,7 +255,8 @@ def holds(repo, commit, history=None):
             else ["cat-file", "-e", f"{commit}^{{commit}}"])
     env = git_env()
     if not history:
-        env["GIT_NO_LAZY_FETCH"] = "1"  # identifying a checkout must stay local in a partial clone
+        # The checkout must hold the root locally, even inside another repository.
+        env.update(GIT_DIR=".git", GIT_NO_LAZY_FETCH="1")
     try:
         return subprocess.run(["git", "-C", str(repo), *test],
                               capture_output=True, timeout=30, env=env,
@@ -492,6 +493,11 @@ def link(found):
 
 def _matching_lines(name, checks, repo):
     """A bare project label can stand in only until a checkout is known for that check."""
+    def bare(project):
+        # A basename may contain a literal '#', and a home path can have no slash.
+        shown, _, written = project.rpartition("#")
+        return "/" not in project and not (shown.startswith("~") and written)
+
     @cache
     def checkout(project):
         return place(name, project)
@@ -515,7 +521,7 @@ def _matching_lines(name, checks, repo):
         project = line["project"]
         if repo is None:
             yield line
-        elif "/" not in project:
+        elif bare(project):
             if not any(checkout(other["project"]) for other in map(LINE.match, lines)
                        if other["check"].strip() == check):
                 yield line
