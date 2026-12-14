@@ -343,7 +343,7 @@ def failed(away, shard, named="failed"):
     except (OSError, subprocess.TimeoutExpired):
         return None
     return None if reply.returncode else list(dict.fromkeys(
-        line for line in reply.stdout.splitlines() if line.strip()))
+        line for line in reply.stdout.split("\n") if line.strip()))
 
 
 def finish(away):

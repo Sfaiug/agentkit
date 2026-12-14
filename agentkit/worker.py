@@ -729,12 +729,13 @@ def boxed(cmd, limit, *, env, cwd, cpu=None, used=None, times=None, only=None, f
 def names(path, once=True):
     """The tests a suite named in the file one of ak's variables names it (`AK_RAN` and its
     kin), one a line, each once and as written, since ak hands them back in `AK_ONLY`; none where
-    it wrote none there.  Not `once`, each as often as written, for the split run's check to see
-    a test run twice (`gate.unlike`).  Read outside the box, a link could reach a file the box
-    masked, a credential: a link names none."""
+    it wrote none there.  A line ends at a newline alone, as `AK_ONLY` is written and runners read
+    it, so a name may hold a Unicode line separator.  Not `once`, each as often as written, for
+    the split run's check to see a test run twice (`gate.unlike`).  Read outside the box, a link
+    could reach a file the box masked, a credential: a link names none."""
     if not path.is_file() or path.is_symlink():
         return []
-    named = [line for line in path.read_text(errors="replace").splitlines() if line.strip()]
+    named = [line for line in path.read_text(errors="replace").split("\n") if line.strip()]
     return list(dict.fromkeys(named)) if once else named
 
 
