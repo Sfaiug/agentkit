@@ -59,20 +59,18 @@ class ConfigScope(unittest.TestCase):
         self.defaults = akconfig.read(self.home)["defaults"]
 
     def menu(self, *args, env=()):
-        """The menu with the highlight moved from atoll-fix down to atoll-ask."""
         term = Terminal(self.home, *args, size=(100, 30), env={"NO_COLOR": "1", **dict(env)})
         # ends this case's menu, keeping the terminal's server for the next case
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
-        keys = POPUP_KEYS if "--overlay" in args else MAIN_KEYS
-        term.wait(lambda screen: "› 1  atoll-fix" in screen and key_line(screen) == keys)
-        term.keys("j")
-        term.wait("› 2  atoll-ask")
         return term
 
     def mark_builds(self, term, seat=None):
-        """`c`, naming the seat it edits and no one for new seats', then Fable's builds mark
-        flipped on."""
+        """Move the highlight to atoll-ask, then flip Fable's builds mark on in `c`."""
+        keys = POPUP_KEYS if seat else MAIN_KEYS
+        term.wait(lambda screen: "› 1  atoll-fix" in screen and key_line(screen) == keys)
+        term.keys("j")
+        term.wait("› 2  atoll-ask")
         term.keys("c")
         keys = MARK_KEYS if seat else NEW_KEYS
         screen = term.wait(lambda screen: key_line(screen) == keys and "› Fable 5.1" in screen)
@@ -99,6 +97,16 @@ class ConfigScope(unittest.TestCase):
                    "atoll-fix's record never took the mark")
         self.assertEqual(self.record("atoll-ask")["workers"], ["astra"])
         self.assertEqual(akconfig.read(self.home)["defaults"], self.defaults)
+
+    def test_a_record_broken_before_the_popup_opens_leaves_c_without_role_marks(self):
+        self.home.write(".agentkit/state/session-atoll-fix.json", "{bad JSON")
+        term = self.menu("attach", "--overlay", env={"AGENTKIT_SESSION": "atoll-fix"})
+        term.wait("c config")
+        term.keys("c")
+        screen = term.wait("esc back")
+        self.assertIn("atoll-fix's roles are not shown", screen)
+        self.assertIn("session-atoll-fix.json:", screen)
+        self.assertNotRegex(screen, "[●○■□]")
 
     def test_in_a_window_of_its_own_c_edits_new_seats_and_no_seat(self):
         term = self.menu()

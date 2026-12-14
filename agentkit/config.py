@@ -2072,9 +2072,12 @@ def _followed(name, read):
     raise Error(f"{session_path(seen[0])}: more than {RENAME_HOPS} renames deep")
 
 
-def current_session():
-    """The session this process runs in, by its current name, or None outside a seat."""
+def current_session(*, allow_unreadable=False):
+    """The session this process runs in, by its current name, or None outside a seat.
+    With `allow_unreadable`, follow readable rename pointers up to a damaged record."""
     name = os.environ.get(SESSION_ENV)
+    if name and allow_unreadable:
+        return _lookup_session(name, lambda path: _session_file(path, record=False))[0]
     return resolve_session(name) if name else None
 
 

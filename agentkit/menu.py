@@ -8401,7 +8401,7 @@ def loop(cfg, client=False, dry_run=False, overlay=False, tidy=None, said=()):
     stdin that never delivers EOF redraws forever instead of finishing.  It leaves `Live`'s
     probe unstarted: its thread calls `usage.collect` after the test's mock is gone.
     """
-    own = config.current_session() if overlay else None     # the seat the popup is over
+    own = config.current_session(allow_unreadable=True) if overlay else None
     restarted = "AK_MENU_CURSOR" in os.environ    # by the exec below: the same screen, on new code
     cursor = restored(os.environ.pop("AK_MENU_CURSOR", ""), os.environ.pop("AK_MENU_METER", ""),
                       cfg) or own
