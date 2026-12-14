@@ -2619,7 +2619,8 @@ def audit(cfg):
         raise Error(f"~/.agentkit/{CONFIG_NAME}: [audit].on must be true or false (got {on!r})")
     setting = {"on": on, "orchestrator": table.get("orchestrator", defaults["orchestrator"]),
                "workers": table.get("workers", defaults["workers"]),
-               "reviewers": table.get("reviewers", role_choices.names(defaults, "reviewer"))}
+               "reviewers": table.get("reviewers", role_choices.review_group(
+                   defaults["workers"], defaults.get("reviewers")))}
     for role in ("workers", "reviewers"):
         names = setting[role]
         if not isinstance(names, list) or any(not isinstance(name, str) for name in names):

@@ -30,7 +30,7 @@ def _effort(entry, role):
     if not isinstance(entry, dict):
         return None
     for key in (config.ROLE_EFFORTS[role], "effort"):
-        if isinstance(word := entry.get(key), str) and word.strip():
+        if isinstance(word := entry.get(key), str):
             return word
     return None
 
@@ -64,7 +64,10 @@ def marked(cfg, record, role):
             continue
         if name in choices:
             out[name] = list(choices[name])
-        elif (effort := _effort(held.get(name) if isinstance(held, dict) else None, role)
-              or _effort(cfg["models"][name], role)):
-            out[name] = [effort]
+        else:
+            effort = _effort(held.get(name) if isinstance(held, dict) else None, role)
+            if effort is None:
+                effort = _effort(cfg["models"][name], role)
+            if effort is not None:
+                out[name] = [effort]
     return out
