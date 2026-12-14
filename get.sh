@@ -4,6 +4,13 @@
 {
 die() { printf '%s\n' "$1" >&2; exit 1; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+# One shell word, quoted only when it needs to be.
+quote() {
+    case $1 in ''|*[!A-Za-z0-9_@:,./-]*) ;; *) printf '%s' "$1"; return ;; esac
+    rest=$1 out=
+    while case $rest in *\'*) ;; *) false ;; esac; do out=$out${rest%%\'*}\'\\\'\' rest=${rest#*\'}; done
+    printf "'%s'" "$out$rest"
+}
 
 ensure_git() {
     case $(uname -s) in
@@ -14,34 +21,44 @@ ensure_git() {
             fi ;;
         Linux)
             command -v git >/dev/null 2>&1 && return 0
-            sudo=
-            if [ "$(id -u)" != 0 ]; then sudo=sudo; fi
-            if command -v apt-get >/dev/null 2>&1; then
-                $sudo apt-get update && $sudo apt-get install -y git
-            elif command -v dnf >/dev/null 2>&1; then
-                $sudo dnf install -y git
-            elif command -v pacman >/dev/null 2>&1; then
-                $sudo pacman -Syu --noconfirm --needed git
-            elif command -v zypper >/dev/null 2>&1; then
-                $sudo zypper --non-interactive install git
-            else
-                die 'Install Git, then try again.'
-            fi ;;
+            # Stock Arch and openSUSE leave %wheel off, a minimal openSUSE has no wheel group, and
+            # openSUSE's targetpw asks root's password: root turns wheel on where no policy, file
+            # or link, is. /bin/sh decides that, as root's login shell may be fish, which lacks { }.
+            wheel=' && /bin/sh -c "[ -e /etc/sudoers.d/wheel ] || [ -L /etc/sudoers.d/wheel ] || printf \"%s\n\" \"Defaults:%wheel !targetpw\" \"%wheel ALL=(ALL:ALL) ALL\" | install -m 0440 -T /dev/stdin /etc/sudoers.d/wheel"'
+            sudo=sudo up= group=wheel on=
+            if [ "$(id -u)" = 0 ]; then sudo=; fi
+            if command -v apt-get >/dev/null 2>&1; then up='apt-get update' get='apt-get install -y' group=sudo
+            elif command -v dnf >/dev/null 2>&1; then get='dnf install -y'
+            elif command -v pacman >/dev/null 2>&1; then get='pacman -Syu --noconfirm --needed' on=$wheel
+            elif command -v zypper >/dev/null 2>&1; then get='zypper --non-interactive install' on=$wheel
+            else die 'Install Git, then try again.'
+            fi
+            # sudo runs each package command itself: a sudoers rule may allow just those.
+            if [ -z "$sudo" ] || command -v sudo >/dev/null 2>&1; then
+                { [ -z "$up" ] || $sudo $up; } && $sudo $get git && return 0
+                [ -n "$sudo" ] || die 'Could not install Git.'
+            fi
+            die "Git is missing and sudo cannot install it. With root's password, run:
+  su -l -c $(quote "${up:+$up && }$get sudo git && ${on:+groupadd -f wheel && }usermod -aG $group -- $(quote "$(id -un)")$on")
+then log out and in again, and run:
+  curl -fsSL https://agorsy.com/install | sh" ;;
     esac
 }
 
 clone_one() {
-    if [ -n "${AK_REF+set}" ]; then
-        branch=$AK_REF
-    else
+    live= branch=${AK_REF-}
+    if [ -z "${AK_REF+set}" ]; then
         heads=$(git ls-remote --heads -- "$1" refs/heads/live refs/heads/main) || return 1
-        if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/live$'; then branch=live
-        elif printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/main$'; then branch=main
-        else return 1
-        fi
+        if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/live$'; then live=live branch=live; fi
+        if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/main$'; then branch=main; fi
+        [ -n "$branch" ] || return 1
     fi
     absent "$2" || die "Already exists: $2"
-    git clone -o origin --branch "$branch" -- "$1" "$2" && return 0
+    # ak updates only a checkout on main (update.py's left_as_is), so a fresh one is main at live.
+    git clone -o origin --branch "$branch" -- "$1" "$2" && case $live:$branch in
+        live:main) git -C "$2" reset -q --hard refs/remotes/origin/live ;;
+        live:live) git -C "$2" checkout -q -B main refs/remotes/origin/live && git -C "$2" branch -q -D live ;;
+    esac && return 0
     absent "$2" || die "Clone failed. Inspect $2 before retrying."
     return 1
 }

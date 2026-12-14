@@ -55,7 +55,7 @@ class Bootstrap(unittest.TestCase):
                                GIT_CONFIG_VALUE_0="upstream")
             self.assertEqual(result.stdout, f"{branch}\n<--client>\n<acme>\n")
             self.assertEqual(self.git("-C", self.dir, "remote"), "origin")
-            self.assertEqual(self.git("-C", self.dir, "symbolic-ref", "--short", "HEAD"), branch)
+            self.assertEqual(self.git("-C", self.dir, "symbolic-ref", "--short", "HEAD"), "main")
             if branch == "live":
                 shutil.rmtree(self.dir)
                 self.git("-C", self.repo, "update-ref", "-d", "refs/heads/live")
