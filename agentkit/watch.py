@@ -6156,6 +6156,10 @@ def _stop_nudge(session, harness, pane, notice, records, dry_run, log):
     # a question left out of the chat goes back, past one standing and with no turn watched to
     # its end
     unseen = questions.unseen(name, harness, live)
+    # A reply between answer_written and unseen can displace the question as the last message.
+    # Under the seat lock only read it, leaving acknowledgement to the next look.
+    if unseen and not live.get("unasked") and notify.reply_at(name, notify.asked_at(name)) is not None:
+        return
     if began is None and not unseen and not owing:
         return          # nothing has watched this seat finish a turn; there is none to judge
     if not unseen and owner_question(notice):

@@ -292,6 +292,24 @@ class NudgeTurnRule(Sandbox):
                 notify.record(SEAT, "needs", "Which account should I use?")
                 self.assertEqual(self.judged(), (False, []))
 
+    def test_g_a_reply_arriving_as_the_stop_reads_the_chat_gets_no_reminder(self):
+        notify.record(SEAT, "needs", "Which account should I use?", time=9000)
+        self.stopped()
+        plugin = notify.conversation_of(SEAT)[0]
+        prompts = []
+
+        def said(*_a, **_kw):
+            # The reply lands after the check for answers, before the check for delivery.
+            prompts.append({"at": 9001, "text": "The shared one."})
+            return [{"who": "model", "text": self.said}, {"who": "user", **prompts[-1]}]
+
+        plugin.reads_messages = True
+        plugin.user_messages = lambda *_a, **_kw: prompts
+        plugin.said = said
+        self.assertEqual(self.tick(), [])
+        notify.answer_written(SEAT)
+        self.assertIsNone(notify.last(SEAT))
+
     def test_h_a_question_is_kept_back_on_every_harness(self):
         """No hook reports these seats' stops, and the question waits for the turn's end all
         the same: the health pass's own look finds the turn over and asks it
