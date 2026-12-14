@@ -101,7 +101,7 @@ Task fields: repo, base, target, from, merge (squash|merge|rebase), rounds.""",
     "run status": ("usage: ak run status [ID] [--history] [--why] [--plain] [--json] [--tests]",
                    "Show current work and result paths; --history includes older runs.\n"
                    "--tests alone audits this checkout's test times, flakes, catches and main reds\n"
-                   "over its retained rows, proposing splits and fixes or deletions.",
+                   "over its retained rows, suggesting splits and flake investigations.",
                    "ak run status --history --json"),
     "run resume": ("usage: ak run resume ID [--rounds N] [--bg]",
                    "Resume interrupted or exhausted work; $resume_budget",

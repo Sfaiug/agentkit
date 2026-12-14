@@ -74,6 +74,15 @@ class LeanRules(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertLess(len(self.rules(role).split()), most)
 
+    def test_keep_coverage_when_consolidating_tests(self):
+        for role in ("executor", "fixer"):
+            self.assertIn("Extend existing tests", self.rules(role))
+        for role in ("reviewer", "reviewer-pr", "reviewer-scratch"):
+            rules = self.rules(role)
+            self.assertIn("requirement was retired", rules)
+            self.assertIn("historical or representative fault", rules)
+            self.assertIn("original and remaining tests", rules)
+
 
 if __name__ == "__main__":
     unittest.main()

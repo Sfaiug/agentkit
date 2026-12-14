@@ -38,6 +38,10 @@ GATE = ("[worker judgement] Hand in a **blocking** finding only for what a comma
         "fails while the line is gone and passes on base. Design preferences, complexity, scope and "
         "naming are what a note is for, because a failing assertion alone cannot show why the "
         "expectation matters.\n"
+        "[worker judgement] Before accepting test removal, verify the requirement was retired "
+        "or replay a historical or representative fault for each distinct case. Both the original "
+        "and remaining tests must catch it. Keep uncertain cases because a green suite and no "
+        "recorded failures cannot prove redundancy.\n"
         "[checked by ak: tests/test_key_a_quote_never_blocks.py] ak weighs "
         "`ak hand-in finding path:line \"what\" \"why it matters\" --run 'command'` for a blocking "
         "finding and `--quote 'lines from that file'` for a note: a quote never blocks.\n"
@@ -97,8 +101,8 @@ LEAST = ("[worker judgement] Minimum change that solves the task completely; the
          "because no check sees a simpler change.")
 # 24 Oct 2026: an ATLAS builder ran its repository's whole suite, 7,417 tests, in one 3-hour
 # command on a host already swapping; the gate runs that suite once, at landing.
-SUITE = ("[worker judgement] Never run the repository's `tests:` suite or a large share of it, "
-         "because no check knows which tests a change needs.")
+SUITE = ("[worker judgement] Extend existing tests where practical. Never run the repository's "
+         "`tests:` suite or a large share of it, because landing runs it.")
 SUMMARY = ("[worker judgement] Finish with a `## Summary`: what changed, how you verified it, "
            "open issues, because no check yet asks again for one.")
 REVIEW_COPY = ("[checked by ak: tests/test_reviewer_edits_never_land.py] ak reviews in an isolated copy, "

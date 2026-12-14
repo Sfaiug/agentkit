@@ -98,6 +98,9 @@ class TestAudit(unittest.TestCase):
                                "('fix-api', 1, 'tip', 'tree', 'tests/test_shaky.py', 0, ?)", (AT,))
         self.assertEqual(self.rows()["tests/test_shaky.py"],
                          ["2.0s", "2", "0", "1", "investigate", "flake"])
+        help_text = self.home.ak("run", "status", "--help").out
+        self.assertIn("flake investigations", help_text)
+        self.assertNotIn("deletions", help_text)
 
     def test_first_line_names_repository_file_count_and_span_of_its_rows(self):
         first = self.report().splitlines()[0]
