@@ -10,7 +10,7 @@ class AgorsySyncFetch(unittest.TestCase):
         cp.read_string(UNIT.read_text(encoding="utf-8"))
         svc = cp["Service"]
         # git refuses a repository another user than the unit's owns unless safe.directory names it.
-        self.assertEqual(svc["ExecStartPre"], "/usr/bin/git -c safe.directory=/opt/agentkit -C /opt/agentkit fetch origin main live")
+        self.assertEqual(svc["ExecStartPre"], "/usr/bin/git -c safe.directory=/opt/agentkit -C /opt/agentkit fetch --prune origin")
         self.assertRegex(svc["TimeoutStartSec"], r"^[1-9]")
         self.assertLess(list(svc).index("execstartpre"), list(svc).index("execstart"))
 
