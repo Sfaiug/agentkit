@@ -44,6 +44,7 @@ from . import command_help, config, harness
 
 BRIDGE = Path.home() / ".local/share/browser-bridge"     # the stack's own directory
 PAYLOAD = config.REPO / "browser"                        # its copy in here, for a fresh machine
+__path__ = [str(PAYLOAD)]  # Resolve agentkit.browser.bootstrap here even beside a project's browser.py.
 DESKTOP = config.REPO / "tools" / "desktop-mcp.py"
 DISPLAY = ":99"
 CDP = "http://127.0.0.1:9222"
@@ -583,7 +584,7 @@ def vendor():
 
 def missing_packages(manager=...):
     """The browser packages still needed, or None without a supported package manager."""
-    from browser import bootstrap
+    from .browser import bootstrap
     manager = bootstrap.pkg_manager() if manager is ... else manager
     if manager is None:
         return None
@@ -835,7 +836,7 @@ def install(argv):
         say(f"setup     {refused}")
         return 0
     say(f"payload   {vendor()}")
-    from browser import bootstrap
+    from .browser import bootstrap
     manager = bootstrap.pkg_manager()
     missing = missing_packages(manager)
     if missing is None:

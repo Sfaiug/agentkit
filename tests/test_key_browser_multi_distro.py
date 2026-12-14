@@ -20,6 +20,7 @@ echo 'install ok installed'
 class BrowserPackages(unittest.TestCase):
     def setUp(self):
         home = self.home = self.enterContext(Home())
+        home.write("browser.py", "")  # A project module on PYTHONPATH must not shadow the installer.
         passwd = home.write("passwd", f"acme:x:{os.getuid()}:{os.getgid()}::{home.path}:/bin/sh\n")
         self.root = home.path / ".local/share/browser-bridge"
         units = self.root / "rendered-units"
@@ -45,7 +46,7 @@ case "$2" in dnf|zypper|env) > "$HOME/installed" ;; esac
         home.write(".local/share/browser-bridge/venv/bin/python", "#!/bin/sh\nexit 0\n").chmod(0o755)
 
     def check(self, *command, code=0):
-        done = self.home.run(*self.box, *command, env={"PATH": str(self.home.bin)})
+        done = self.home.run(*self.box, *command, env={"PATH": str(self.home.bin), "PYTHONPATH": "."})
         self.assertEqual(done.code, code, done.out + done.err)
         return done.out + done.err
 

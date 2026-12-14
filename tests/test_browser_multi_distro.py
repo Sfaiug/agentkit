@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 from agentkit import browser, config
-from browser import bootstrap
+from agentkit.browser import bootstrap
 from fixtures.akbin import Home
 from test_key_browser_multi_distro import QUERY
 
@@ -34,11 +34,10 @@ class Packages(unittest.TestCase):
         h = self.home
         h.fake("pacman", QUERY)
         html, binary, installed = (h.path / name for name in ("vnc.html", "websockify", "installed"))
+        binary.touch(mode=0o755)
         for module, install, error in ((browser, lambda: browser.install([]), config.Error),
                                        (bootstrap, bootstrap.ensure_packages, ValueError)):
             with self.subTest(module=module), patch.multiple(module, NOVNC_HTML=html, WEBSOCKIFY_BIN=binary):
-                binary.touch()
-                binary.chmod(0o755)
                 for package in ("novnc", "python-websockify"):
                     self.assertEqual(module.missing_packages(), ["chromium", package])
                     with self.assertRaisesRegex(error, f"{package}.*AUR"):

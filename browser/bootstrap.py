@@ -293,8 +293,7 @@ def install(rendered, ports):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.chmod(0o700)
     if SOURCE != ROOT:
-        script = pkg_script()
-        if script.is_file():
+        if (script := pkg_script()).is_file():
             shutil.copyfile(script, ROOT / 'pkg.sh')
             (ROOT / 'pkg.sh').chmod(0o755)
         for name in ('install.sh', 'bootstrap.py', 'runtime.py', 'bridge.py', 'wait-ready.py',
