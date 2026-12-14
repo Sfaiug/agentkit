@@ -35,12 +35,20 @@ class CheckoutRemoval(unittest.TestCase):
             "HOME": str(self.root), "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
+        for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+                     "OPENCODE_DB", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG",
+                     "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", config.ADAPTER_DIR_ENV):
+            os.environ.pop(name, None)
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[]))
         self.stack.enter_context(patch.object(gc, "disk_pressure", return_value=False))
         self.stack.enter_context(patch.object(gc.retention, "process_paths", return_value=set()))
         self.stack.enter_context(patch.object(gc.retention, "writer_active", return_value=False))
         self.stack.enter_context(patch("agentkit.browser.close_owned"))
         config.ensure_dirs()
+        system_tmp = self.root / "system-tmp"
+        system_tmp.mkdir(exist_ok=True)
+        self.stack.enter_context(patch.object(gc, "TMP_BASE", system_tmp))
+        self.stack.enter_context(patch.object(gc, "VAR_TMP_BASE", system_tmp))
         self.cfg = config.load()
         self.repo = self.root / "acme"
         self.repo.mkdir()
@@ -139,6 +147,41 @@ class CheckoutRemoval(unittest.TestCase):
             self.assertEqual(run.cmd_merge([directory.name]), 1)
         self.assertEqual(record.read_state(directory)["state"], "blocked")
         self.assert_saved(wt, state)
+
+    def test_collection_roots_are_private(self):
+        root = self.root.resolve()
+        for base in (gc.TMP_BASE, gc.VAR_TMP_BASE):
+            self.assertIsInstance(base, Path)
+            self.assertFalse(base.is_symlink())
+            self.assertTrue(base.is_dir())
+            resolved = base.resolve()
+            self.assertTrue(resolved.is_relative_to(root))
+            self.assertNotEqual(resolved, root)
+
+        unrelated = tempfile.TemporaryDirectory(prefix=".ak-test-sentinel-", dir=REPO)
+        self.addCleanup(unrelated.cleanup)
+        outside = Path(unrelated.name)
+        sentinel = outside / "smoke-sentinel"
+        sentinel.mkdir()
+        (sentinel / "keep.txt").write_text("keep\n")
+        (config.ENV / "acme.env").write_text(f"TMPDIR={outside}\n")
+
+        private_entry = gc.TMP_BASE / "expired-entry"
+        private_entry.mkdir()
+        (private_entry / "stale.txt").write_text("stale\n")
+
+        self.assertIsNone(gc.repo_tmp_base(str(outside)))
+        self.assertIsNone(gc.repo_tmp_base("/var/tmp/unrelated-sentinel"))
+
+        future = time.time() + gc.TMP_AGE + 60
+        with patch.object(gc.retention, "process_dirs", return_value=[]), \
+                patch.object(gc.time, "time", return_value=future):
+            removed = gc.gc(lambda _: None)
+
+        self.assertIn(str(private_entry), removed)
+        self.assertFalse(private_entry.exists())
+        self.assertNotIn(str(sentinel), removed)
+        self.assertTrue((sentinel / "keep.txt").is_file())
 
     def test_collector_after_handback_saves_work(self):
         directory, wt, state = self.checkout()
