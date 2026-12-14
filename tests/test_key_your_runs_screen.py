@@ -1,4 +1,4 @@
-"""`Your runs` on `c` opens `config · your runs · <seat>` (or `· new seats`): `ak models`'s
+"""`Your runs` on `c` opens `config · your runs` (`· <seat>` over one): `ak models`'s
 lines for that seat's team now, folded to the screen's width, asking
 no board, the highlighted first row kept on a page too short for them.
 Black-box: `AK_BIN` in a terminal over TEAMS, with a dead proxy; fails against /bin/false."""
@@ -17,7 +17,7 @@ from test_key_models_own_tables import TEAMS as OWN_TEAMS
 
 KEYS = "  ↑↓ move   ␣ mark   esc back"
 ORCH_KEYS = "  ↑↓ move   esc back"    # on the orchestrator drawn in use
-HEAD = "agentkit · config · your runs · new seats"
+HEAD = "agentkit · config · your runs"
 # tests/test_key_models_own_tables.py's history but nova's orchestrating recorded at low and
 # gale building 20 tasks, 10 live: each enough for a row here
 TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),

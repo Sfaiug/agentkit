@@ -19,9 +19,9 @@ from fixtures import akconfig, fakeadapter
 from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import SERVER, Terminal
 
-TAIL = "w ▒ continue with   a apply to all sessions   esc back"
+TAIL = "w ▒ continue with   a apply to current sessions   esc back"
 KEYS = f"  ↑↓←→ move   ␣ main   {TAIL}"         # on a mark
-ORCH_KEYS = "  ↑↓←→ move   a apply to all sessions   esc back"   # on the orchestrator in use
+ORCH_KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"   # on the orchestrator in use
 STEP_KEYS = f"  ↑↓←→ move   ␣ step   {TAIL}"    # on an effort
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude", "astra": "codex"}
 

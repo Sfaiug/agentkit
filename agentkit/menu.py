@@ -3780,11 +3780,12 @@ REMOVE_SUBSCRIPTION_ASK = ("Remove {}?",
 # `c`'s cells along a model's row: each role's mark, 0 to 2, and beside it that role's effort, 3
 # to 5 (config.ROLE_EFFORTS's order), the owner's pick of 24 Oct 2026 (config_columns).
 CONFIG_ORDER = (0, 3, 1, 4, 2, 5)
-APPLY_KEY = "a apply to all sessions"     # new seats' `c` alone: a seat's marks are its own
+APPLY_KEY = "a apply to current sessions"     # new seats' `c` alone: a seat's marks are its own
 CONTINUE_KEY = "w {} continue with"     # `c`'s on a model, not the born row's: `▒`'s legend
 ROLE_MARKS = ("●○■□▒—", "*.x.%-")     # `c`'s (orch.role_texts), then without UTF-8; last is barred
-APPLY_ASK = "Give new seats' models and efforts to {}?"
-# Whom `c`'s marks are for when they are no seat's: [defaults], what the next `n` starts from.
+APPLY_ASK = "Apply these models and efforts to {}?"
+# Whom `c`'s marks are for, over a seat, when they are no seat's: [defaults], what the next `n`
+# starts from.  A window of its own edits nothing but these, so names no one.
 NEW_SEATS = "new seats"
 MOVE_ASK = "Restart {} on {}?"     # what another model's orchestrator mark asks, and what it means
 MOVE_MEANS = {True: "It keeps its conversation.",
@@ -3943,8 +3944,9 @@ def packed(parts, gap, room):
 
 
 @terminal.clicks_its_own
-def your_runs_screen(cfg, session, selected, held):
-    """`Your runs` on `c`, `config · your runs · <seat>` or `· new seats`: the lines
+def your_runs_screen(cfg, session, selected, held, scope=None):
+    """`Your runs` on `c`, `config · your runs`, then ` · <scope>`, whom `c` names its marks
+    for (config_body): the lines
     `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
     `c` draws, `held` over `selected` (held_over), read as `config · limits` reads history
     (matrix.counted) without touching the network.
@@ -3983,7 +3985,7 @@ def your_runs_screen(cfg, session, selected, held):
             _closed(recount_r, recount_w)
             recount_r = recount_w = None
         with _HubWake() as hub:
-            _your_runs(holding(cfg), session, selected, held, hub, recount_r, recount_w)
+            _your_runs(holding(cfg), session, selected, held, scope, hub, recount_r, recount_w)
     finally:
         _closed(recount_r, recount_w)
         _held = outer
@@ -4035,11 +4037,12 @@ def runs_mark():
     return tuple(map(mark, (config.runs_moved_path(), db, f"{db}-wal")))
 
 
-def _your_runs(cfg, session, selected, held, hub, recount_r, recount_w):
+def _your_runs(cfg, session, selected, held, scope, hub, recount_r, recount_w):
     """your_runs_screen's page over `cfg`, read until Esc, woken by `hub` and by a recount
     writing to `recount_w` what `recount_r` reads (None: no recount)."""
     from . import own     # here, not at the top: own imports menu
-    title, clock = f"config · your runs · {session or NEW_SEATS}", motion.Clock(page=True)
+    title = " · ".join(filter(None, ("config · your runs", scope)))
+    clock = motion.Clock(page=True)
     # The seat's marks as last read, the one read the team is drawn of: one that will not read
     # again keeps them (seat_read), and `selected`, c's own, stays as c holds it.
     local = dict(selected or {})
@@ -4272,8 +4275,9 @@ def config_body(cfg, at=None, column=0, selected=None, providers=None, moves=Non
     name the bars give way, then the fixed columns, then the label, and where one cell of label
     still leaves the roles too little room each role folds onto a line of its own under the
     label, its head before it instead of over it.
-    `scope`, whom the marks are for -- NEW_SEATS or a seat's name -- is the For line over the
-    headings, and a seat's efforts are its record's (config.at_efforts).
+    `scope`, whom the marks are for -- NEW_SEATS or a seat's name, None in a window of its own
+    -- is the For line over the headings, and a seat's efforts are its record's
+    (config.at_efforts).
     """
     room, marks = terminal.layout_width(), ROLE_MARKS[not terminal.utf8()]
     names = config_models(cfg)
@@ -4867,9 +4871,9 @@ def matrix_key(title, body, places, rows, here, top, note, keys, timeout=None, m
     on nothing, the cell it is on lit.  `act` is `back` for Esc or a click on `esc back`, None when the screen wants drawing again -- a
     resize, the pointer, a click with no act, `wake` with something to read (`_HubWake.fd`), or
     `timeout` seconds with no key, `tick` for the last where `ticks` -- a character key's character, its
-    key-line item's too (`a apply to all sessions`), and any other key's name, `enter` a click on `⏎`'s
-    and `space` one on `␣`'s, `left` and `right` one on an arrow of `lead`, a page mark, or on
-    a cell that is `left` or `right`.
+    key-line item's too (`a apply to current sessions`), and any other key's name, `enter` a click
+    on `⏎`'s and `space` one on `␣`'s, `left` and `right` one on an arrow of `lead`, a page mark,
+    or on a cell that is `left` or `right`.
     `began` says since when what `body` was read from was being fetched, or None, looked at
     before reading it, so one landing since is never missed; while `going()`, the rule under the
     header glides (`motion.fetching`), `doing`, given with `began`, says last what it waits on
@@ -5023,7 +5027,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
     from . import watch   # here, not at the top: the menu draws without the tick
     standing = watch.token_standing() or ""     # a file's date, read once a visit
     title, scope, under, marks = ("new session", None, (), False) if born else (
-        "config", session or NEW_SEATS, CONFIG_ROWS, bool(selected))
+        "config", None if fresh else session or NEW_SEATS, CONFIG_ROWS, bool(selected))
     seat = (session, selected) if session or born else None     # whose efforts a step changes
     held = {}         # what it holds of them till it closes (held_over)
     here, column, top, clock = None, 0, 0, motion.Clock(page=True)
@@ -5137,7 +5141,7 @@ def _config_matrix(cfg, keyboard, version, session, selected, providers, note, f
                         config_money(cfg)
                     elif here == YOUR_RUNS:
                         if marks:     # a record that will not read has nobody to take it
-                            your_runs_screen(cfg, session, selected, held)
+                            your_runs_screen(cfg, session, selected, held, scope)
                     else:
                         config_discord()
             elif act in ("left", "right"):
@@ -7407,7 +7411,7 @@ def show_config(dry_run=False, keyboard=None, session=None):
         terminal.frame("config",
                        [*config_meters(cfg)[0],
                         *config_body(cfg, selected=selected, providers=providers,
-                                     scope=session or NEW_SEATS)[0],
+                                     scope=None if fresh else scope)[0],
                         *note_lines(f"Version {version or '?'}")],
                        "esc back")
         return cfg
@@ -7662,7 +7666,7 @@ def apply_defaults(cfg, back, clock=None):
                  else "No session restarts.")
         question = f"apply to {len(ticked)}", APPLY_ASK.format(sessions(ticked)), means
         return question
-    confirmed = config_page("apply to all sessions", page, ask=ask)
+    confirmed = config_page("current sessions", page, ask=ask)
     if not seats:       # none as it opened, or all gone since
         return {"no session to apply them to": []}
     if not confirmed:

@@ -1,4 +1,4 @@
-"""`a apply to all sessions`' page follows the seats and config.toml on the warm server's word
+"""`a apply to current sessions`' page follows the seats and config.toml on the warm server's word
 (`menu._HubWake`): the highlight keeps its row, a seat unticked stays so under a new name and one
 made since under its old name comes ticked, and Enter changes only the seats ticked,
 by the names they go by then.

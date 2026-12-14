@@ -1,4 +1,4 @@
-"""Enter on `a apply to all sessions` gives each ticked seat what new seats continue with.
+"""Enter on `a apply to current sessions` gives each ticked seat what new seats continue with.
 
 The owner, 1 Dec 2026, of the model selectors "in every role": "be an option to say, hey I want
 the following main models, but if out of usage, then continue with the following model/s".

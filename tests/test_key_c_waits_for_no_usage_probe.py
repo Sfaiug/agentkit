@@ -86,7 +86,7 @@ class CWaitsForNoUsageProbe(unittest.TestCase):
         term.wait("c config")
         before = self.probed()
         term.keys("c")
-        term.wait(lambda screen: "a apply to all sessions" in key_line(screen))
+        term.wait(lambda screen: "a apply to current sessions" in key_line(screen))
         term.keys("a", "Enter")
         self.assertEqual(self.seat.wait_lines(2), ["/model claude-fable-5-1", "/effort xhigh"])
         self.assertEqual(self.usage_runs(), before)

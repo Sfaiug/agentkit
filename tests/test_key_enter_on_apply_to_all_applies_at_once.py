@@ -14,7 +14,7 @@ from test_key_defaults_apply_to_all import KEYS, key_line, lines
 class EnterOnApplyToAllAppliesAtOnce(Sessions):
     def two(self):
         shown = lines(self.term.wait(lambda s: key_line(s) == PAGE_KEYS.replace("3", "2")))
-        self.assertEqual(shown[2], "  Give new seats' models and efforts to 2 sessions?")
+        self.assertEqual(shown[2], "  Apply these models and efforts to 2 sessions?")
         return shown
 
     def test_enter_gives_only_the_ticked_seats_the_defaults(self):

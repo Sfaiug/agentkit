@@ -21,7 +21,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
-KEYS = "  ↑↓←→ move   a apply to all sessions   esc back"
+KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"
 NO_LOGIN = "token expired; run claude, type /login and sign in again to open a seat here"
 SIX = [f"acme-fix-{number}" for number in range(1, 7)]
 LONG = [f"acme-fix-{'the-long-errand-' * 4}{number}" for number in range(1, 7)]
@@ -44,9 +44,9 @@ def blocks(screen):
 
 
 def matrix(screen):
-    """The matrix's rows, from whom its marks are for to the note under them."""
+    """The matrix's rows, from their headings to the note under them."""
     shown = blocks(screen)
-    return shown[next(n for n, block in enumerate(shown) if block.startswith("  For")):-2]
+    return shown[next(n for n, block in enumerate(shown) if block.split()[:1] == ["orch"]):-2]
 
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
@@ -66,7 +66,7 @@ class ANoteSaysItsFirstReason(unittest.TestCase):
         for name in names:
             Seat(self.home, name, model="astra", alive=False,
                  record={"workers": ["astra"], "reviewers": ["astra"]})
-        term = Terminal(self.home, size=(100, 26), env={"NO_COLOR": "1", **OFFLINE})
+        term = Terminal(self.home, size=(100, 25), env={"NO_COLOR": "1", **OFFLINE})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("c config")

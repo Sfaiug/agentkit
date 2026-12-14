@@ -1,4 +1,4 @@
-"""On `config · your runs · new seats` Space on a row flips the page's own mark of it, at the
+"""On `config · your runs` Space on a row flips the page's own mark of it, at the
 row's own effort: an orchestrator's row takes the one orchestrator mark, Space on the one drawn
 in use changing nothing, a builder's or reviewer's is marked or unmarked, any row, a model
 config.toml no longer holds too, and the page then counts for the team so marked, a role with no

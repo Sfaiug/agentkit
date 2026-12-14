@@ -25,7 +25,7 @@ from test_key_the_pointer_lights_nothing_a_click_ignores import unclocked
 
 SEAT = "acme-fix"
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "astra": "codex"}
-NEW_TAIL = "a apply to all sessions   esc back"
+NEW_TAIL = "a apply to current sessions   esc back"
 SEAT_TAIL = "esc back"
 
 

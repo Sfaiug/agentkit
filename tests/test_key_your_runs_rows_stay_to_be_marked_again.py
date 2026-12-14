@@ -1,4 +1,4 @@
-"""On `config · your runs · new seats` every row the page opened with stays in that role's table
+"""On `config · your runs` every row the page opened with stays in that role's table
 in its opening order, whatever is marked, and a role with no model marked constrains nothing:
 unmarking the only builder and the only reviewer leaves every row the page opened with still on
 it, the orchestrator's row counting all its tasks, and Space on the builder's and reviewer's rows

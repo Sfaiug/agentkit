@@ -1,4 +1,5 @@
-"""`a apply to all sessions` on `c` counts the seats it changes in the header and fills the rule.
+"""`a apply to current sessions` on `c` counts the seats it changes in the header and fills the
+rule.
 
 The owner (24 Nov 2026): "A job ak can count fills the rule step by step and says "3 of 7"
 beside the page name, as an update does."  Once Enter applies on

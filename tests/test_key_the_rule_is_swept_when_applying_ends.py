@@ -107,7 +107,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         term.keys("a")
         term.wait("No session restarts.")
         term.keys("Enter")
-        return term.wait(lambda screen: "a apply to all sessions" in key_line(screen))
+        return term.wait(lambda screen: "a apply to current sessions" in key_line(screen))
 
     def move_pointer_to(self, term, label):
         """Move the pointer onto `label`'s row and wait for the highlight to land there."""
@@ -150,7 +150,7 @@ class RuleIsSweptWhenApplyingEnds(unittest.TestCase):
         stayed_lit(lambda s: any(l.startswith("› Subscriptions") for l in lines(s)),
                    "Down on config did not keep the same cells lit")
         term.type("\x1b[<35;5;1M")
-        stayed_lit(lambda s: "›" not in s and "a apply to all sessions" in key_line(s),
+        stayed_lit(lambda s: "›" not in s and "a apply to current sessions" in key_line(s),
                    "pointer onto header did not keep the same cells lit")
         term.keys("Space")
         stayed_lit(lambda s: any(l.startswith("› Subscriptions") for l in lines(s)),

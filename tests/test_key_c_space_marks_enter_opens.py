@@ -22,7 +22,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import Terminal
 
-TAIL = "a apply to all sessions   esc back"
+TAIL = "a apply to current sessions   esc back"
 ORCH_KEYS = f"  ↑↓←→ move   {TAIL}"
 MARK_KEYS = f"  ↑↓←→ move   ␣ main   w ▒ continue with   {TAIL}"
 STEP_KEYS = f"  ↑↓←→ move   ␣ step   w ▒ continue with   {TAIL}"

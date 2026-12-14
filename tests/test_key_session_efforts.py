@@ -129,7 +129,7 @@ class RenamedWhileTheStepWaits(unittest.TestCase):
         term = Terminal(self.home, "attach", "--overlay", size=(100, 30), env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
-        term.wait(lambda screen: "For  new seats" in screen and "Fable 5.1" in screen)
+        term.wait(lambda screen: "a apply to current sessions" in screen and "Fable 5.1" in screen)
         Seat(self.home, "atoll-ran", model="fable", cwd=self.rig.path, planned=True,
              record={"reviewers": ["astra"], "repo": str(self.rig.path)})
         state = self.home.path / ".agentkit/state"

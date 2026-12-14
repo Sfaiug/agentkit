@@ -87,7 +87,7 @@ class YourRunsIsOnePage(unittest.TestCase):
         # Leave 16 folded lines off screen, Bolt lit and echo, the last row, near the foot;
         # the pointer onto echo's mark turns the page on to the note's last line, so a click read
         # with it at Bolt's mark is answered on echo's last line, blank space outside its mark
-        term, title = self.open((40, FULL_40[1] - 16)), "agentkit · your runs · new seats"
+        term, title = self.open((40, FULL_40[1] - 16)), "agentkit · config · your runs"
         settled(term, NOVA_40, body=AT_40[:-16], title=title, tail=ORCH_KEYS)
         shown = settled(term, BOLT_40, "Down", "Down", body=AT_40[:-16], title=title)
         bolt, echo = (shown.index(row[0]) + 1 for row in (BOLT_40, ECHO_40))

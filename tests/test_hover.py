@@ -586,10 +586,10 @@ class Screens(Sandbox):
 
     def test_a_key_at_the_key_lines_end_is_lit_within_the_terminal(self):
         # each key ends its line on the terminal's last column, `esc back` after another and
-        # `a apply to all sessions` alone: its light ends there, never past the edge, where it
+        # `a apply to current sessions` alone: its light ends there, never past the edge, where it
         # would wrap onto the row under it
         for line, cols, key in (("r your runs   esc back", 24, "esc back"),
-                                (f"{menu.APPLY_KEY}   esc back", 25, menu.APPLY_KEY)):
+                                (f"{menu.APPLY_KEY}   esc back", 2 + len(menu.APPLY_KEY), menu.APPLY_KEY)):
             def screen():
                 while True:
                     terminal.frame("acme", ["  nothing here"], line)
