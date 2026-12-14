@@ -3,10 +3,10 @@ as root, without sudo, or on a terminal where sudo refuses the account says what
 that system: its package manager installs sudo and the account joins `wheel`.  Stock Arch and
 openSUSE leave %wheel commented out in /etc/sudoers, and openSUSE may lack the group and asks
 root's password, so there the paste also makes the group and turns it on, with the account's own
-password, in /etc/sudoers.d/wheel, writing only over nothing or a regular file.  README's line gets
-git with apt-get, so root there is told ak's site's line.  Black-box: install.sh of the checkout
-`AK_BIN` names runs from outside in an empty HOME that is the account's own
-(tests/fixtures/installer.py), on Linux with only that package manager.
+password, in /etc/sudoers.d/wheel, linking it whole only where nothing is and going on only past
+a regular file.  README's line gets git with apt-get, so root there is told ak's site's line.
+Black-box: install.sh of the checkout `AK_BIN` names runs from outside in an empty HOME that is
+the account's own (tests/fixtures/installer.py), on Linux with only that package manager.
 """
 
 import os
@@ -27,9 +27,9 @@ GET_SUDO = {"dnf": "dnf install -y sudo && ",
             "pacman": "pacman -Syu --noconfirm --needed sudo && ",
             "zypper": "zypper --non-interactive install sudo && "}
 DROP_IN = "/etc/sudoers.d/wheel"
-TURN_ON = (f"[ ! -L {DROP_IN} ] && {{ [ ! -e {DROP_IN} ] || [ -f {DROP_IN} ]; }} && printf '%s\\n'"
-           f" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL'"
-           f" | install -m 0440 -T /dev/stdin {DROP_IN} && ")
+TURN_ON = (f"t=$(mktemp {DROP_IN}.XXXXXX) && {{ printf '%s\\n'"
+           f" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' | install -m 0440 -T /dev/stdin $t"
+           f" && ln -T $t {DROP_IN} 2>/dev/null; rm -f $t; }} && [ ! -L {DROP_IN} ] && [ -f {DROP_IN} ] && ")
 WHEEL = {"dnf": "", "pacman": "groupadd -f wheel && " + TURN_ON,
          "zypper": "groupadd -f wheel && " + TURN_ON}
 
@@ -98,32 +98,39 @@ class MultiDistro(unittest.TestCase):
                 self.assertEqual(shlex.split(said[4]), ["sudo", "sh", "-c", grant] if WHEEL[manager]
                                  else ["sudo", "usermod", "-aG", "wheel", ""])
 
-    def test_the_drop_in_goes_only_over_nothing_or_a_regular_file(self):
+    def test_the_drop_in_goes_only_where_nothing_is_and_only_a_regular_file_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
-            at, target, late = Path(folder, "wheel"), Path(folder, "target"), Path(folder, "bin")
+            at, target, admin = Path(folder, "wheel"), Path(folder, "target"), Path(folder, "admin")
             target.write_text("kept\n")
-            late.mkdir()
-            # an install that finds a directory made after the check
-            (late / "install").write_text(f"#!/bin/sh\nmkdir {at}\nexec {shutil.which('install')} \"$@\"\n")
-            (late / "install").chmod(0o755)
+            admin.write_text("%wheel ALL=(root) /usr/bin/systemctl status\n")
             turn_on = TURN_ON.replace(DROP_IN, str(at)) + "true"
-            for label, make, writes, path in (
-                    ("absent", lambda: None, True, ""), ("regular", lambda: at.write_text("old\n"), True, ""),
+            # what appears after the check, just before the drop-in is linked into place
+            def late(make):
+                return f"ln() {{ {make}; command ln \"$@\"; }}; "
+            for label, make, goes_on, hook in (
+                    ("absent", lambda: None, True, ""), ("absent under noclobber", lambda: None, True, "set -C; "),
+                    ("regular", lambda: shutil.copy(admin, at), True, ""),
                     ("symlink", lambda: at.symlink_to(target), False, ""), ("directory", at.mkdir, False, ""),
-                    ("directory after the check", lambda: None, False, f"{late}:")):
+                    ("regular after the check", lambda: None, True, late(f"cp {admin} {at}")),
+                    ("directory after the check", lambda: None, False, late(f"mkdir {at}")),
+                    ("a failed write", lambda: None, False, "trap '' XFSZ; ulimit -f 0; ")):
                 with self.subTest(label):
                     make()
-                    ran = subprocess.run(["sh", "-c", turn_on], capture_output=True,
-                                         env={**os.environ, "PATH": path + os.environ["PATH"]})
-                    self.assertEqual(ran.returncode == 0, writes, ran.stderr)
-                    if writes:
+                    ran = subprocess.run(["sh", "-c", hook + turn_on], capture_output=True)
+                    self.assertEqual(ran.returncode == 0, goes_on, ran.stderr)
+                    self.assertEqual(list(Path(folder).glob("wheel.*")), [])
+                    if label.startswith("absent"):
                         self.assertEqual(at.read_text(),
                                          "Defaults:%wheel !targetpw\n%wheel ALL=(ALL:ALL) ALL\n")
                         self.assertEqual(at.stat().st_mode & 0o777, 0o440)
+                    elif label.startswith("regular"):
+                        self.assertEqual(at.read_text(), admin.read_text())
+                    elif label == "a failed write":
+                        self.assertFalse(os.path.lexists(at))
                     else:
                         self.assertEqual(target.read_text(), "kept\n")
-                        self.assertFalse(at.is_dir() and any(at.iterdir()))
-                    shutil.rmtree(at) if at.is_dir() and not at.is_symlink() else at.unlink()
+                        self.assertTrue(at.is_symlink() or at.is_dir() and not any(at.iterdir()))
+                    shutil.rmtree(at) if at.is_dir() and not at.is_symlink() else at.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
