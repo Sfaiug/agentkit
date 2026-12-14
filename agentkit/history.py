@@ -374,6 +374,9 @@ def _connect(*, readonly=False):
         for name, kind in migrations:
             if name not in have:
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
+    connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
+                       "WHERE repository_id IS NOT NULL")
     # SQLite drops a column from 3.35 on: an older one keeps them, which nothing reads or writes
     if sqlite3.sqlite_version_info >= (3, 35):
         for name in set(DROPPED) & {row[1] for row in connection.execute("PRAGMA table_info(runs)")}:
