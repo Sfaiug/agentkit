@@ -2,7 +2,8 @@
 run's check (`ak pieces`) passes a branch whose `tests:` line, run as pieces 1/3, 2/3 and 3/3,
 names in `AK_RAN` just the tests the line run whole as one piece (`AK_SHARD=1/1`) names, each
 once there and among the pieces, in any order and grouping, a share holding none, a name a line
-as written whatever it holds short of a newline.  It fails pieces omitting a test, a test named
+as written whatever it holds short of a newline, ending in LF or CRLF, given AK_ONLY an absent
+test named once or more.  It fails pieces omitting a test, a test named
 twice, in two pieces where the totals agree, in one or by the whole run, naming the tests that
 differ; and it fails a whole run that fails, names nothing or names its tests through a link.
 
@@ -27,6 +28,10 @@ else cat "$(echo "$AK_SHARD" | tr / -)" >"$AK_RAN"; fi
 """
 WHOLE = "login logout signup billing"
 SPLIT = ("login", "logout", "signup billing")
+# The same suite ending each name it reports in CRLF, and naming each absent test twice.
+CRLF = SUITE.replace('>"$AK_NOT_THERE"', '| sed p >"$AK_NOT_THERE"') + """sed -i 's/$/\\r/' "$AK_RAN"
+[ -z "${AK_NOT_THERE:-}" ] || sed -i 's/$/\\r/' "$AK_NOT_THERE"
+"""
 
 
 class ASuiteSplitRunsTheWholeSuitesTestsOnceEach(unittest.TestCase):
@@ -48,6 +53,10 @@ class ASuiteSplitRunsTheWholeSuitesTestsOnceEach(unittest.TestCase):
                        ("logout login", "", "billing signup")):
             done = self.check(shares)
             self.assertEqual(done.code, 0, (shares, done.err))
+
+    def test_reports_ending_lines_in_crlf_or_naming_an_absent_test_twice_pass(self):
+        done = self.check(SPLIT, suite=CRLF)
+        self.assertEqual(done.code, 0, done.err)
 
     def test_pieces_omitting_a_test_fail_naming_it(self):
         done = self.check(("login", "logout", "signup"))

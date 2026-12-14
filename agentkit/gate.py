@@ -1838,12 +1838,13 @@ def check_suite_pieces(_argv=()):
 
     def reported(path):
         # Each nonblank line as written, byte for byte, as often as written: a line ends at a
-        # newline alone, as runners read AK_ONLY.  A link could reach a file of ak's
-        # (`worker.names`): it names none.
+        # newline, after a carriage return or not, as runners write either; a carriage return
+        # or Unicode line separator elsewhere is the name's own.  A link could reach a file of
+        # ak's (`worker.names`): it names none.
         if not path.is_file() or path.is_symlink():
             return []
-        return [line for line in path.read_bytes().decode(errors="surrogateescape").split("\n")
-                if line.strip()]
+        return [line for line in re.split(r"\r?\n", path.read_bytes().decode(
+            errors="surrogateescape")) if line.strip()]
 
     with tempfile.TemporaryDirectory() as scratch:
         files = {name: Path(scratch, name) for name in
@@ -1869,7 +1870,8 @@ def check_suite_pieces(_argv=()):
         subprocess.run(["bash", "-c", command], env={
             **env, "AK_SHARD": "1/1", **{key: str(files[key]) for key in
                                          ("AK_ONLY", "AK_RAN", "AK_NOT_THERE")}})
-        if [reported(files[key]) for key in ("AK_RAN", "AK_NOT_THERE")] != [[asked], [lacked]]:
+        # which tests, not how often: a suite of parts may name an absent test once in each
+        if [set(reported(files[key])) for key in ("AK_RAN", "AK_NOT_THERE")] != [{asked}, {lacked}]:
             raise SystemExit(f"Given AK_ONLY listing {asked!r} and {lacked!r}, the line must run "
                              f"just {asked!r}, naming it in AK_RAN, and name just {lacked!r} in "
                              "AK_NOT_THERE")
