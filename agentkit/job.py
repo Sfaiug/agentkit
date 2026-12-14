@@ -104,12 +104,30 @@ def job_logger(job_dir):
 
 def in_order(state):
     """Whether that run is a task of an ordered job, whose one line says its endings and its
-    going live for it: none of its tasks wakes its seat on its own.  An ending after the
-    job's own, of a run resumed once the job had ended, is past that line and the run's."""
+    going live for it: none of its tasks wakes its seat on its own."""
     job = state.get("job_id") and read_job(config.JOBS / state["job_id"])
-    return bool(job and (job.get("opts") or {}).get("--in-order")
-                and not (job.get("finished_at") and
-                         (state.get("finished_at") or 0) > job["finished_at"]))
+    return bool(job and (job.get("opts") or {}).get("--in-order") and job_tells(job, state))
+
+
+def job_tells(job, state):
+    """Whether the job's line tells of that run's ending: one after the job's own, of a run
+    resumed once the job had ended, is past that line and the run's."""
+    return not (job.get("finished_at") and (state.get("finished_at") or 0) > job["finished_at"])
+
+
+def waits_live(job):
+    """Whether an ordered job's line of every task merged waits for a merge it tells of to go
+    live (`watch.awaiting_live`) while its seat owes no work: that line is the seat's only word
+    of its going live (`in_order`), so typed now it wakes a seat with nothing to do but wait on
+    the deploy.  It stays pending, and a tick types it once none waits or the health window is
+    past.  A line in the composer keeps its Enter."""
+    if (not (job.get("opts") or {}).get("--in-order") or job_ender(job)
+            or job.get("handback_typed")
+            or not handback.seat_owes_nothing({"launched_session": job.get("seat")})):
+        return False
+    states = (record.read_state(config.RUNS / task["run_id"])
+              for task in job["tasks"] if task.get("run_id"))
+    return any(state and job_tells(job, state) and watch.awaiting_live(state) for state in states)
 
 
 def job_task_by_name(job, name):
@@ -445,7 +463,7 @@ def deliver_job_handbacks(log):
             job = read_job(job_dir)
             line = (job or {}).get("handback_pending")
             seat = (job or {}).get("seat")
-            if not line or not seat:
+            if not line or not seat or waits_live(job):
                 continue
             line = seat_line(job_dir, line)
             answer = job_hand_back(seat, line, log, job.get("handback_typed"),
@@ -1588,9 +1606,9 @@ def run_job_loop(cfg, job_dir, job):
         if seat:
             job.update(handback_pending=line, handback_card=text)
         save()
-        answer = job_hand_back(seat, line, log, job.get("handback_typed"),
-                               lambda mark: mark_job_delivery(job_dir, job, handback_typed=mark)
-                               ) if seat else "gone"
+        answer = ("live" if waits_live(job) else job_hand_back(
+            seat, line, log, job.get("handback_typed"),
+            lambda mark: mark_job_delivery(job_dir, job, handback_typed=mark))) if seat else "gone"
         if answer == "gone":
             mark_job_delivery(job_dir, job, **LINE_STRUCK)
         if not seat:
@@ -1601,8 +1619,10 @@ def run_job_loop(cfg, job_dir, job):
                                                        "at": job["finished_at"]}, **LINE_STRUCK)
             orch.stop_scope(job.get("scope"), log, wait=False)
             return 1 if undelivered else 0
-        elif answer == "busy":
-            log(f"job {job['job_id']}: its seat is not at its prompt; the tick hands it back")
+        elif answer in ("busy", "live"):
+            why = ("a merge it tells of is not live yet" if answer == "live"
+                   else "its seat is not at its prompt")
+            log(f"job {job['job_id']}: {why}; the tick hands it back")
             orch.stop_scope(job.get("scope"), log, wait=False)
             return 1 if undelivered else 0
         elif notify.shaped("needs", text, session=seat,
