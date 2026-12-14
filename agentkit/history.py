@@ -841,24 +841,25 @@ def suite_pace(project, suite, pieces):
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
             # Old statistics can favor scanning either table. A reader can also precede
-            # the first write that installs the project index.
+            # the first write that installs the indexes.
             indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
 
             def indexed(table, name):
                 return f"{table} INDEXED BY {name}" if name in indexes else table
 
-            checks = indexed("checks", "checks_repository_id")
+            by_project = indexed("checks", "checks_repository_id")
+            by_run = indexed("checks", "checks_run_id")
             runs = indexed("runs", "sqlite_autoindex_runs_1")    # run_id primary key
             for attempt, command, place, took, prep in db.execute(
-                    f"WITH recent AS (SELECT DISTINCT run_id FROM {checks} WHERE repository_id=?1 "
+                    f"WITH recent AS (SELECT DISTINCT run_id FROM {by_project} WHERE repository_id=?1 "
                     "ORDER BY rowid DESC LIMIT 100) "
                     "SELECT split_id, command, place, finished_at-started_at, prepare_seconds "
-                    f"FROM {checks} WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
+                    f"FROM {by_run} WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
                     f"(SELECT run_id FROM recent CROSS JOIN {runs} USING (run_id) WHERE {REAL_WORK}) "
                     "AND kind IN ('landing','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
                     "AND typeof(started_at) IN ('integer','real') AND finished_at>started_at "
                     "AND typeof(finished_at) IN ('integer','real') AND command GLOB 'AK_SHARD=*' "
-                    "AND substr(command, instr(command, ' ')+1)=?2", (project, suite)):
+                    "AND substr(command, instr(command, ' ')+1)=?2 ORDER BY rowid", (project, suite)):
                 share = re.match(r"AK_SHARD=([1-9][0-9]*)/([1-9][0-9]*) ", command)
                 if not share or not place:
                     continue

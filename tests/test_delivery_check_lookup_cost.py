@@ -17,6 +17,15 @@ def old_history(db):
     db.execute("INSERT INTO runs (run_id, repo, final_state) VALUES ('fix-api', 'acme', 'pass')")
 
 
+def splits(db, observations):
+    db.executemany(
+        "INSERT INTO checks (run_id, repository_id, split_id, kind, command, place, "
+        "started_at, finished_at, prepare_seconds, exit, rerun, narrow) "
+        "VALUES (?, 'acme', ?, 'landing', ?, 'host', 10, ?, ?, 0, 0, 0)",
+        ((run, split, f"AK_SHARD={k}/2 {SUITE}", 10 + wall, prep if k == 1 else None)
+         for run, split, wall, prep in observations for k in (1, 2)))
+
+
 def steps(lookup):
     """Count SQLite progress after opening each real connection."""
     connect, ticks = history._connect, 0
@@ -70,17 +79,30 @@ class CheckLookup(Sandbox):
             old_history(db)
             for name, kind in history.CHECK_MIGRATIONS:
                 db.execute(f"ALTER TABLE checks ADD COLUMN {name} {kind}")
-            db.executemany(
-                "INSERT INTO checks (run_id, repository_id, split_id, kind, command, place, "
-                "started_at, finished_at, prepare_seconds, exit, rerun, narrow) "
-                "VALUES ('fix-api', 'acme', ?, 'landing', ?, 'host', 10, ?, ?, 0, 0, 0)",
-                [(f"split-{n}", f"AK_SHARD={k}/2 {SUITE}", 10 + seconds, n if k == 1 else None)
-                 for n, seconds in enumerate((20, 200, 16), 1) for k in (1, 2)])
+            splits(db, [("fix-api", f"split-{n}", seconds, n)
+                        for n, seconds in enumerate((20, 200, 16), 1)])
 
     def test_pace_ignores_newer_runs_of_another_project(self):
         self.previous_splits()
         self.pace()    # a read before the first writer adds indexes
         self.assert_bounded(self.pace)
+
+    def test_pace_reads_only_the_last_100_runs_of_the_project(self):
+        def measure(older):
+            with patch.object(history, "path", return_value=self.root / f"{older}.db"):
+                with closing(history._connect()) as db, db:
+                    old = [f"old-{n}" for n in range(older)]
+                    recent = [f"recent-{n}" for n in range(100)]
+                    db.executemany("INSERT INTO runs (run_id, repo) VALUES (?, 'acme')",
+                                   ((run,) for run in old + recent))
+                    splits(db, ((run, run, 60, 8) for run in old))
+                    # Including or omitting even one run shifts both medians.
+                    splits(db, ((run, run, 16, 1) for run in recent[:50]))
+                    splits(db, ((run, run, 24, 3) for run in recent[50:]))
+                    db.execute("ANALYZE")
+                return steps(self.pace)
+
+        self.assertLess(measure(10000), 4 * measure(500))
 
     def test_first_go_with_statistics_from_a_single_run(self):
         self.previous_splits()
