@@ -83,6 +83,21 @@ class WindowsInstallPs1(unittest.TestCase):
         for ok in ("acme", "acme-01.local", "A" * 64): self.assertRegex(ok, HOST_RE)
         for bad in ("", "-acme", "acme bad", "-oProxyCommand=x", "a" * 65): self.assertNotRegex(bad, HOST_RE)
 
+    def test_semicolon_in_home_leaves_path_unchanged(self):
+        pwsh = shutil.which("pwsh")
+        if not pwsh or os.name == "nt": return  # A regression on Windows would edit the user's persistent PATH.
+        with tempfile.TemporaryDirectory() as tmp:
+            code = """$ErrorActionPreference = 'Stop'
+$before = $env:PATH
+foreach ($i in 1..2) {
+  & $env:INSTALL --client acme -HomeDir 'team;archive'
+  if ($env:PATH -cne $before) { exit 1 }
+}"""
+            ran = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", code], cwd=tmp,
+                                 env={**os.environ, "INSTALL": str(SCRIPT)}, capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertTrue((Path(tmp) / "team;archive/.local/bin/ak.cmd").is_file())
+
     def test_live_pwsh_when_available(self):
         pwsh = shutil.which("pwsh")
         if not pwsh: return

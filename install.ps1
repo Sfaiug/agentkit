@@ -176,13 +176,18 @@ exit $LASTEXITCODE
 }
 [IO.File]::WriteAllText([IO.Path]::Combine($binDir, 'ak.ps1'), $akPs1, $Utf8)
 $akCmd = '@echo off' + "`r`n" + 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ak.ps1" %*' + "`r`n"
-[IO.File]::WriteAllText([IO.Path]::Combine($binDir, 'ak.cmd'), $akCmd, $Utf8)
+$akCmdPath = [IO.Path]::Combine($binDir, 'ak.cmd')
+[IO.File]::WriteAllText($akCmdPath, $akCmd, $Utf8)
 
 if (-not $skipPath) {
-  $u = Add-PathEntry ([Environment]::GetEnvironmentVariable('Path', 'User')) $binDir
-  if ($null -ne $u) { [Environment]::SetEnvironmentVariable('Path', $u, 'User') }
-  $p = Add-PathEntry $env:PATH $binDir
-  if ($null -ne $p) { $env:PATH = $p }
+  if ($binDir.Contains(';')) {
+    [Console]::Error.WriteLine("note: PATH unchanged because the directory contains a semicolon. Run ak with & $(ConvertTo-PSLiteral $akCmdPath)")
+  } else {
+    $u = Add-PathEntry ([Environment]::GetEnvironmentVariable('Path', 'User')) $binDir
+    if ($null -ne $u) { [Environment]::SetEnvironmentVariable('Path', $u, 'User') }
+    $p = Add-PathEntry $env:PATH $binDir
+    if ($null -ne $p) { $env:PATH = $p }
+  }
 }
 if ($server) { Write-Output 'server: ak runs in WSL2 Debian; `ak` opens its menu from any terminal' } else {
   if ($null -eq (Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('note: ssh.exe not found; enable Windows OpenSSH Client') }
