@@ -24,7 +24,7 @@ ENDINGS = (     # name, rounds spent, record, word, how its why starts and ends,
      "FAIL", "parse.py:12 - The parser silently drops", "acme table.", "split the task"),
     (LONG, 1, {"state": "blocked", "verdict": "BLOCKED", "error": (
         "The change adds 912 lines. " + "A first review takes 300; split it. " * 50)},
-     "BLOCKED", "The change", "split it.", f"rewrite the task and relaunch it with `from: ak/{LONG}`"),
+     "BLOCKED", "The change", "split it.", f"split or redesign the task (original branch `ak/{LONG}`)"),
     ("acme-unmerged", 3, {"state": "pass", "merge_failed": True, "merge_note": (
         "the delivery stopped: " + "the push to origin was refused! " * 40)},
      "NOT MERGED", "the delivery", "refused!", f"{handback.RESULT_NAMES}, `ak run merge acme-unmerged`"),
@@ -47,6 +47,13 @@ class DecisionLine(Sandbox):
         with patch.object(gitcall, "git", return_value="(fixture diff)"):
             run.write_result(directory, state, [])
         return directory, state
+
+    def test_a_blocked_task_does_not_promise_a_relaunch(self):
+        directory, state = self.ending("parser", spent=3, state="blocked", verdict="BLOCKED",
+                                       error="Conflicting requirements.")
+        expected = "Next: split or redesign the task (original branch `ak/parser`)"
+        self.assertEqual((directory / "result.md").read_text().splitlines()[2], expected)
+        self.assertIn(expected + ". Result:", handback.handback_line(state, directory, self.cfg))
 
     def test_each_ending_is_one_line_cut_at_a_sentence_with_its_next_step(self):
         for name, spent, extra, word, starts, ends, move in ENDINGS:

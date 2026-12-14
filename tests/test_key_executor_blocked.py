@@ -87,7 +87,7 @@ class ExecutorBlocked(unittest.TestCase):
     @unittest.skipUnless(REAL_TMUX, "no tmux installed")
     def test_its_seat_is_told_in_one_line_to_rewrite_the_task(self):
         self.assertRegex(self.seat.wait_lines(1)[0], rf"^run {self.run_dir.name} BLOCKED \(0 of 3\): {WHY}\. Next: "
-                         r"rewrite the task and relaunch it with `from: ak/add-retry-file`\. Result: \S+/result\.md$")
+                         r"split or redesign the task \(original branch `ak/add-retry-file`\)\. Result: \S+/result\.md$")
 
 
 class NotNeededOutsideAFixRun(unittest.TestCase):
