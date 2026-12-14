@@ -73,11 +73,18 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # runs apt-get's file, and an adapter its model program's.
 program() { [ -x "$(type -P "$1")" ]; }
 note() { printf 'note: %s\n' "$*" >&2; }
-# README's one line that clones ak into a fresh account and runs this file there, to paste on a
-# new account or machine; nothing when README holds none, or several.
+SITE_LINE='curl -fsSL https://agorsy.com/install | sh'
+# Prefer a single site command. Only older READMEs need the clone line, unchanged.
 readme_install_line() {
-  awk 'index($0, "git clone") && index($0, "install.sh") { n++; line = $0 }
-    END { if (n == 1) print line }' "$REPO/README.md" 2>/dev/null || true
+  awk -v site="$SITE_LINE" '
+    { trimmed = $0; gsub(/^[[:blank:]]+|[[:blank:]]+$/, "", trimmed) }
+    trimmed == site { sites++ }
+    index($0, "git clone") && index($0, "install.sh") { n++; line = $0 }
+    END {
+      if (sites > 1) exit
+      if (sites == 1) print site
+      else if (n == 1) print line
+    }' "$REPO/README.md" 2>/dev/null || true
 }
 # Every sign-in runs under this trap: Ctrl-C ends the program, not the installer, and fails the
 # sign-in even where the program catches it and exits 0; one that lands before the program starts
@@ -213,7 +220,7 @@ if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
     ! PATH="$INSTALL_PATH" program sudo || get_sudo=""
     install_line=$(readme_install_line)
     [ "$PKG_MGR" = apt ] || case $install_line in
-      *apt-get*) install_line="curl -fsSL https://agorsy.com/install | sh" ;; esac
+      *apt-get*) install_line="$SITE_LINE" ;; esac
     { printf '%s\n' \
         "install.sh: ak installs as a user with sudo, not as root; make one and become it:" \
         "  $get_sudo${wheel_on}useradd -m -s /bin/bash -G $group ak && passwd ak && su - ak"

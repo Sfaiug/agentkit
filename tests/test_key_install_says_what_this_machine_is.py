@@ -4,8 +4,8 @@ only while it is awake.
 ak works while its owner sleeps, so it needs one machine that stays on (owner, 24 Nov 2026).
 After its summary, on stdout, a server install whose own machine is the one a person sits at
 reads `tools/machine.sh` here: with `battery 0` it says this machine is ak's home and how to
-start; with `battery 1` it says this machine is a laptop and, when `README.md` holds one line
-with both `git clone` and `install.sh`, gives that line to paste on a machine that stays on and
+start; with `battery 1` it says this machine is a laptop and, when `README.md` holds one install
+command, gives that line to paste on a machine that stays on and
 the client install to run here after (with none or several, those lines are left out).  A Linux
 machine that Lima runs (`/mnt/lima-cidata` exists) prints nothing: its Mac's installer prints
 from the Mac's own `tools/machine.sh` answer, with nothing passed between the two installers.
@@ -24,11 +24,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import Home
+from test_a_new_install_starts_at_what_passed import install_line
 from test_key_install_mac_linux_machine import MINI, Mac
 
 LAPTOP_POWER = {"Battery Power": {"sleep": 1, "displaysleep": 2}, **MINI}
-INSTALL_LINE = "git clone https://example.com/acme/agentkit ~/agentkit && ~/agentkit/install.sh"
-README = f"# agentkit\n\n```bash\n{INSTALL_LINE}\n```\n"
+INSTALL_LINE = install_line()
+README = f"# agentkit\n\n```sh\n{INSTALL_LINE}\n```\n"
 ANSWER = """#!/bin/sh
 cat <<'EOF'
 system Linux
@@ -70,14 +71,6 @@ def laptop_lines(install_line, script):
         + "then here, with what you type after ssh to reach that machine in place of NAME:\n"
         + f"  {shell_quote(str(script))} --client NAME\n"
     )
-
-
-def readme_install_line(readme):
-    if not readme.is_file():
-        return None
-    lines = [line for line in readme.read_text().splitlines()
-             if "git clone" in line and "install.sh" in line]
-    return lines[0] if len(lines) == 1 else None
 
 
 def account(case):
@@ -150,7 +143,7 @@ class SaysWhetherThisMachineStaysOn(unittest.TestCase):
         cases = {
             "none": "# agentkit\n\ngit clone https://example.com/acme/agentkit\n./install.sh\n"
                     "git clone https://example.com/acme/agentkit && ~/agentkit/installXsh\n",
-            "several": f"# agentkit\n\n{INSTALL_LINE}\n{INSTALL_LINE} --server\n",
+            "several": f"# agentkit\n\n{INSTALL_LINE}\n{INSTALL_LINE}\n",
         }
         self.probe.write_text(ANSWER.format(battery=1))
         self.addCleanup(lambda: (self.checkout / "README.md").write_text(README))
@@ -181,9 +174,8 @@ class SaysWhetherThisMachineStaysOn(unittest.TestCase):
 
 class AMac(unittest.TestCase):
     def test_a_mac_prints_from_its_own_machine_probe_with_nothing_passed_to_its_guest(self):
-        line = readme_install_line(installer.CHECKOUT / "README.md")
         for kind, power, expected in (("mini", MINI, HOME_LINES),
-                                      ("laptop", LAPTOP_POWER, laptop_lines(line, installer.INSTALL))):
+                                      ("laptop", LAPTOP_POWER, laptop_lines(INSTALL_LINE, installer.INSTALL))):
             with self.subTest(kind):
                 mac = Mac(power=power)
                 self.addCleanup(mac.close)

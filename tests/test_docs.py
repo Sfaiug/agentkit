@@ -22,24 +22,24 @@ DESIGN = REPO / "docs/cli-design.md"
 REMOVED = ("resumable", "starts fresh", "draft unsent", "needs a look", "press r",
            "merge turn", "merge-turn", "merge queue", "first to merge",
            "".join(chr(c) for c in (83, 102, 97, 105, 117, 103)))
-# The one place that name belongs: the README's install line, a clone a stranger can run as is.
-CLONE = (f"git clone https://github.com/{REMOVED[-1]}/agentkit ~/agentkit"
-         " && git -C ~/agentkit reset -q --hard origin/live && ~/agentkit/install.sh'\n")
 
 
 class Docs(unittest.TestCase):
-    def assert_current(self, path, text=None):
-        text = path.read_text() if text is None else text
+    def assert_current(self, path):
+        text = path.read_text()
         for word in REMOVED:
             self.assertNotIn(word, text, f"{path.name} still says {word!r}")
 
     def test_readme_starts_with_its_name(self):
         self.assertTrue(README.read_text().startswith("# agentkit\n"))
 
+    def test_readme_has_both_install_commands(self):
+        lines = README.read_text().splitlines()
+        self.assertEqual(lines.count("curl -fsSL https://agorsy.com/install | sh"), 1)
+        self.assertEqual(lines.count("irm https://agorsy.com/install.ps1 | iex"), 1)
+
     def test_readme_names_no_removed_state_word(self):
-        text = README.read_text()
-        self.assertEqual(text.count(CLONE), 1, "README.md lacks the one real install line")
-        self.assert_current(README, text.replace(CLONE, ""))
+        self.assert_current(README)
 
     def test_design_doc_names_no_removed_state_word(self):
         self.assert_current(DESIGN)
