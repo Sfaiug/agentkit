@@ -3946,8 +3946,7 @@ def packed(parts, gap, room):
 def your_runs_screen(cfg, session, selected, held):
     """`Your runs` on `c`, `config · your runs · <seat>` or `· new seats`: the lines
     `ak models` prints (own.lines) for the team the page's own marks make, as it opens those
-    `c` draws, `held` over `selected` (held_over), but the rows own.by_role keeps off a page
-    (`opened`), read as `config · limits` reads history
+    `c` draws, `held` over `selected` (held_over), read as `config · limits` reads history
     (matrix.counted) without touching the network.
     ↑/↓, k/j and the wheel move the highlight through the models' rows, from the first, and the
     pointer onto a row's mark that a click acts on (not the orchestrator drawn in use,

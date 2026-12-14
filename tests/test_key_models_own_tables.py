@@ -1,6 +1,6 @@
-"""`ak models` prints a line on the team now, a table a role of `own`, as `--json` gives it
-(tests/test_key_models_json_own_rows.py), and one muted line under the last table saying what
-their short headings count, and nothing over them: it asks no board and needs none held.  The
+"""`ak models` prints a line on the team now, a table per role as `your runs` opens it,
+and one muted line under the last table saying what their short headings count.
+It asks no board and needs none held.  The
 line on the team now: the team now's tasks, those that merged and per merged task the hours
 of work and of wait and, where every plan they took points of has a price, what they
 took per merged task in money, in all and by role, a role that took none left out; then each
@@ -111,11 +111,9 @@ REVIEWER_100 = f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke l
 OWN = [" ".join(TEAM), "",
        f"ORCHESTRATOR{' ' * 13}tasks     merged  plan lines  answers in  missed asks   work   wait  usage",
        f"● {NOVA} high     24  75% 55–88           -           -            -  2.0 h  1.7 h      -",
-       f"○ {NOVA}          20  25% 11–47           -           -            -  6.0 h  5.0 h      -",
        "",
        f"BUILDER{' ' * 18}tasks     merged  passed 1st review  reviews   work   wait  usage",
        f"■ Bolt 3 max{' ' * 16}44  52% 38–66                36%      2.1  2.9 h  2.4 h      -",
-       f"□ gale high{' ' * 17}19",
        "",
        f"REVIEWER{' ' * 17}tasks     merged  issues  taken back  broke later    work    wait     usage",
        f"■ Crux 2[ medium{' ' * 12}44  52% 38–66     2.2           -           0%   2.9 h   2.4 h         -",
@@ -124,11 +122,9 @@ OWN = [" ".join(TEAM), "",
 OWN_WIDE = [" ".join(TEAM), "",
             f"ORCHESTRATOR{' ' * 13}tasks     merged{' ' * 15}plan lines  answers in  missed asks   work   wait  usage",
             f"● {NOVA} high     24  75% 55–88  ──────━━•━─           -           -            -  2.0 h  1.7 h      -",
-            f"○ {NOVA}          20  25% 11–47  ─━•━━━─────           -           -            -  6.0 h  5.0 h      -",
             "",
             f"BUILDER{' ' * 18}tasks     merged{' ' * 15}passed 1st review  reviews   work   wait  usage",
             f"■ Bolt 3 max{' ' * 16}44  52% 38–66  ────━•━━───                36%      2.1  2.9 h  2.4 h      -",
-            f"□ gale high{' ' * 17}19",
             "",
             f"REVIEWER{' ' * 17}tasks     merged{' ' * 15}issues  taken back  broke later    work    wait     usage",
             f"■ Crux 2[ medium{' ' * 12}44  52% 38–66  ────━•━━───     2.2           -           0%   2.9 h   2.4 h         -",
@@ -138,13 +134,10 @@ OWN_WIDE = [" ".join(TEAM), "",
 # name, as many to a line as fit
 FOLDED = [*TEAM, "", "ORCHESTRATOR", f"● {NOVA} high",
           "  tasks 24  merged 75% 55–88", "  plan lines -  answers in -",
-          "  missed asks -  work 2.0 h  wait 1.7 h", "  usage -", f"○ {NOVA}",
-          "  tasks 20  merged 25% 11–47", "  plan lines -  answers in -",
-          "  missed asks -  work 6.0 h  wait 5.0 h", "  usage -",
+          "  missed asks -  work 2.0 h  wait 1.7 h", "  usage -",
           "", "BUILDER", "■ Bolt 3 max",
           "  tasks 44  merged 52% 38–66", "  passed 1st review 36%  reviews 2.1",
           "  work 2.9 h  wait 2.4 h  usage -",
-          "□ gale high", "  tasks 19",
           "", "REVIEWER", "■ Crux 2[ medium",
           "  tasks 44  merged 52% 38–66  issues 2.2",
           "  taken back -  broke later 0%", "  work 2.9 h  wait 2.4 h  usage -",
@@ -330,12 +323,11 @@ class ModelsOwnTables(unittest.TestCase):
             self.assertEqual(self.own(WIDE, home), [
                 "Your team now has no task yet", "",
                 f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      0", "",
-                f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", OWN[8], "",
+                f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}0", "",
                 f"REVIEWER{' ' * 17}{HEADS['REVIEWER']}", f"■ Crux 2[ medium{' ' * 13}0",
                 "", *NOTE])
 
-    def test_a_team_reviewed_by_none_counts_its_tasks_that_ran_without_review(self):
-        # a reviewed task beside an unreviewed one: reviewers = [] counts only the one without
+    def test_no_reviewer_marked_counts_tasks_with_and_without_review(self):
         with home_of([("alone", 1, 1, {"reviewer": None, "rounds_used": 0, "reviewer_seconds": 0}),
                       ("reviewed", 1, 1, {})],
                      lambda run_id, *_: [] if run_id.startswith("fix-alone-") else
@@ -346,9 +338,9 @@ class ModelsOwnTables(unittest.TestCase):
                                                      "[defaults]\nreviewers = []\n"))
             shown = self.own(WIDE, home)
         self.assertEqual(shown[:7], [
-            "Your team now: 1 task", "",
-            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      1", "",
-            f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}1"])
+            "Your team now: 2 tasks", "",
+            f"ORCHESTRATOR{' ' * 13}{HEADS['ORCHESTRATOR']}", f"● {NOVA} high      2", "",
+            f"BUILDER{' ' * 18}{HEADS['BUILDER']}", f"■ Bolt 3 max{' ' * 17}2"])
 
     def test_a_builder_s_two_priced_plans_read_their_money_and_shares_summed(self):
         # bolt: (12 points * $200 + 4 * $500) / 20 tasks / 100 * 12 / 52, and 16 / 20 points;

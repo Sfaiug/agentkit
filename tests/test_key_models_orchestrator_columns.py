@@ -88,9 +88,9 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             "alto": {"turns": 20, "turn_seconds": 5400, "checks": 20, "gaps": 7},
             "sage": {"turns": 20, "turn_seconds": 252, "checks": 20, "gaps": 0}})
 
-    def test_below_few_turns_or_checks_shows_dashes_and_few_tasks_shows_tasks_alone(self):
+    def test_few_turns_show_dashes_and_few_tasks_hide_an_unmarked_row(self):
         # nova high: 20 tasks, 5 turns and no checks -> `-` twice;
-        # sage high: 19 tasks with 30 turns and 20 checks -> tasks alone
+        # sage high: 19 tasks with 30 turns and 20 checks -> no row
         turns = [("nova", "high", 69)] * 5 + [("sage", "high", 69)] * 30
         checks = [("sage", "high", 3)] * 20
         teams = [("nova", 20, 20, {}),
@@ -102,7 +102,7 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}plan lines  answers in  missed asks   work   wait"
             "  usage",
             f"● {NOVA} high     20  100% 84–100  ────────━━•           -           -            -  1.5 h  1.2 h      -",
-            f"○ sage high{' ' * 17}19"])
+            ""])
 
     def test_the_note_explains_answers_in_and_missed_asks(self):
         with with_seat_work([("nova", 20, 20, {})]) as home:

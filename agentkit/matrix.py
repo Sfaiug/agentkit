@@ -167,10 +167,14 @@ def main(argv):
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
     from . import own
     runs, plans, paid, own_teams, worked = counted(cfg, with_own=True)
-    mine = own.by_role(own_teams, team_now(cfg, seat), worked, cfg)
     if "--json" not in flags:
-        print("\n".join(own.lines(mine, cfg, terminal.layout_width(), paid)[0]))
+        from . import menu
+        now, marked = menu.team_over(cfg, seat)
+        mine = own.by_role(own_teams, marked, worked, cfg, opened=now)
+        print("\n".join(own.lines(mine, cfg, terminal.layout_width(), paid,
+                                  marked=not all(marked.values()))[0]))
         return 0
+    mine = own.by_role(own_teams, team_now(cfg, seat), worked, cfg)
     sys.stdout.write(dumped({
         # `name @ effort`, the name alone for no effort, a name's own @ doubled so that a
         # model named `acme @ max` never takes the key of acme's runs at max
