@@ -3769,7 +3769,7 @@ def forget_seat(name, record, log=lambda _: None):
     from . import notify, watch
     closed = watch.seat_read(name)
     for path in session_owned_files(name):
-        if path == config.card_path(name) or path.suffix == ".lock":
+        if path == config.card_path(name) or path.suffix in config.SEAT_LOCK_SUFFIXES:
             continue
         if not retention.safe(path.parent.resolve() / path.name):
             continue

@@ -398,48 +398,35 @@ def session_lock(session, wait=True):
     A thread waiting for one it holds already holds it on, as a switch lifts a seat's text and
     respawns it in one hold.
     """
-    config.ensure_dirs()
     if wait and _name_now(session) in _HELD.names:
         yield _name_now(session)
         return
     while True:
         session = _name_now(session)
-        with config.notify_path(session).with_suffix(".lock").open("a") as fh:
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+        with name_lock(session, wait) as locked:
+            if not locked:
                 yield None
                 return
+            if _name_now(session) != session:
+                continue       # a rename won while this writer waited for the lock
+            _HELD.names.add(session)
             try:
-                if _name_now(session) != session:
-                    continue       # a rename won while this writer waited for the lock
-                _HELD.names.add(session)
-                try:
-                    for path in outbox().glob("*.clear"):
-                        request = config._read_json(path)
-                        if request and _name_now(request["session"]) == session:
-                            clear(session, prefix=request["prefix"])
-                            path.unlink(missing_ok=True)
-                    yield session
-                finally:
-                    _HELD.names.discard(session)
-                return
+                for path in outbox().glob("*.clear"):
+                    request = config._read_json(path)
+                    if request and _name_now(request["session"]) == session:
+                        clear(session, prefix=request["prefix"])
+                        path.unlink(missing_ok=True)
+                yield session
             finally:
-                fcntl.flock(fh, fcntl.LOCK_UN)
+                _HELD.names.discard(session)
+            return
 
 
-@contextmanager
-def name_lock(name):
+def name_lock(name, wait=True):
     """The lock file of that very name, never followed to the seat it leads to: a rename back to
     an earlier name holds it, so a writer reaching that name once its record moves there waits
     for the files to follow."""
-    config.ensure_dirs()
-    with config.notify_path(name).with_suffix(".lock").open("a") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    return config.seat_file_lock(config.notify_path(name).with_suffix(".lock"), wait)
 
 
 def record(session, kind, text, **extra):

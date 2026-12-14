@@ -209,6 +209,10 @@ def state_path():
     return config.STATE / "watch.json"
 
 
+def state_lock_path():
+    return state_path().with_suffix(".lock")
+
+
 def tick_lock_path():
     return config.STATE / "watch.tick.lock"
 
@@ -644,7 +648,7 @@ def tell_audit(cfg, log, now=None):
 def state_lock():
     """Serialize lifecycle changes and watcher writes, including the read before each write."""
     config.ensure_dirs()
-    with state_path().with_suffix(".lock").open("a") as lock:
+    with state_lock_path().open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
@@ -2683,16 +2687,11 @@ def seat_read(name):
     return data if isinstance(data, dict) else {}
 
 
-@contextmanager
 def seat_lock(name):
     """Serialize the classifier's write against the one an interactive open makes."""
-    config.ensure_dirs()
-    with config.seat_state_path(name).with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+    return config.seat_file_lock(config.seat_state_path(name).with_suffix(".lock"))
 
 
-@contextmanager
 def announcing(name):
     """One look, decision and publication of that seat at a time, whoever makes it.
 
@@ -2700,10 +2699,7 @@ def announcing(name):
     the last to publish is the last to have looked, and an older answer can never land on the
     bar after a newer one has been written to the record.
     """
-    config.ensure_dirs()
-    with config.seat_state_path(name).with_suffix(".announce").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+    return config.seat_file_lock(config.seat_state_path(name).with_suffix(".announce"))
 
 
 def seat_write(name, **fields):

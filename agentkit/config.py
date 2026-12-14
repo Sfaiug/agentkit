@@ -1941,6 +1941,27 @@ def seat_file_owner(path):
     return (kind, name) if dot and ext and sep and name and kind in SEAT_FILES else None
 
 
+SEAT_LOCK_SUFFIXES = (".lock", ".announce")
+
+
+@contextmanager
+def seat_file_lock(path, wait=True):
+    """GC can unlink the lock between open and flock. A waiter on that inode must try again."""
+    ensure_dirs()
+    while True:
+        with path.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                if wait:
+                    raise
+                yield False
+                return
+            if os.fstat(lock.fileno()).st_nlink:
+                yield True
+                return
+
+
 def notify_path(name):
     """Where the last notification a session sent is kept, for the menu's state column."""
     return seat_file("notify", name)
