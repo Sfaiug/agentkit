@@ -31,6 +31,10 @@ class ProjectIdentity(LiveRuns):
         self.assertEqual(plan.served_line(SEAT, [CHECK], repo=second), two)
         self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=self.repo))
         self.assertEqual(plan.served_line(SEAT, [CHECK], repo=first, exclude={one}), one)
+        docs = first.parent / "docs"
+        (second.parent / "docs").mkdir()
+        docs.symlink_to(second.parent / "docs")
+        self.assertEqual(plan.served_line(SEAT, [CHECK], repo=docs / ".." / "acme"), two)
 
     def test_first_free_then_first_taken_across_linked_worktrees(self):
         linked = self.root / "linked"
@@ -43,14 +47,30 @@ class ProjectIdentity(LiveRuns):
 
     def test_bare_labels_only_stand_in_for_checks_without_a_known_project(self):
         other = "test -f web.txt"
-        old, here, web = self.write(line("Old", "acme"), line("Here", plan.named(self.repo)),
-                                    line("Web", "acme", other))
-        clone = self.root / "clone"
+        clone = self.root / "acme-C#"
         self.git(self.root, "clone", "-q", self.repo, clone)
+        old, here, web = self.write(line("Old", "acme"), line("Here", plan.named(self.repo)),
+                                    line("Web", clone.name, other))
         self.assertEqual(plan.served_line(SEAT, [CHECK]), old)
         self.assertEqual(plan.served_line(SEAT, [CHECK], repo=self.repo, exclude={here}), here)
         self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=clone))
         self.assertEqual(plan.served_line(SEAT, [CHECK, other], repo=clone), web)
+
+    def test_a_failed_comparison_does_not_make_a_known_project_unknown(self):
+        clone = self.root / "clone"
+        self.git(self.root, "clone", "-q", self.repo, clone)
+        other = "test -f web.txt"
+        _, _, here = self.write(line("Legacy", "acme"), line("Other", plan.named(clone)),
+                                line("Here", plan.named(self.repo), other))
+        common = gitcall.common_dir
+
+        def read(repo, **kwargs):
+            if repo == self.repo:
+                raise gitcall.Stopped("git rev-parse timed out")
+            return common(repo, **kwargs)
+
+        with patch.object(gitcall, "common_dir", read):
+            self.assertEqual(plan.served_line(SEAT, [CHECK, other], repo=self.repo), here)
 
     def test_a_broken_path_or_wrong_root_never_matches_by_command(self):
         loop = self.root / "loop"

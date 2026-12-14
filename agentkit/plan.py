@@ -492,19 +492,20 @@ def link(found):
 
 def _matching_lines(name, checks, repo):
     """A bare project label can stand in only until a checkout is known for that check."""
+    @cache
+    def checkout(project):
+        return place(name, project)
+
     def common(path):
+        # Follow symlinks before project_env's abspath collapses any following "..".
+        path = Path(path).resolve(strict=True)
         return gitcall.common_dir(path, env=gitcall.project_env(path))
 
-    @cache
-    def belongs(project):
-        """True here, False elsewhere, None where the checkout cannot be identified."""
+    def belongs(path):
         try:
-            path = place(name, project)
-            if path is not None:
-                return path.samefile(repo) or common(path).samefile(common(repo))
+            return path.samefile(repo) or common(path).samefile(common(repo))
         except (OSError, RuntimeError, ValueError, config.Error):
-            pass
-        return None
+            return False
 
     lines = open_lines(name)
     for line in map(LINE.match, lines):
@@ -514,11 +515,11 @@ def _matching_lines(name, checks, repo):
         project = line["project"]
         if repo is None:
             yield line
-        elif "/" not in project and "#" not in project:
-            if not any(belongs(other["project"]) is not None for other in map(LINE.match, lines)
+        elif "/" not in project:
+            if not any(checkout(other["project"]) for other in map(LINE.match, lines)
                        if other["check"].strip() == check):
                 yield line
-        elif belongs(project):
+        elif (path := checkout(project)) and belongs(path):
             yield line
 
 
