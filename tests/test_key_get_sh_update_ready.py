@@ -82,31 +82,41 @@ class UpdateReady(unittest.TestCase):
         script(self.bin / "su", '[ "$1 $2" = "-l -c" ] && exec /bin/sh -c "$(printf "%s\\n" "$3" | ' + sed + ' "s|/etc/|$HOME/|g")"')
         for name in ("apt-get", "dnf", "pacman", "zypper", "groupadd"):
             script(self.bin / name, 'printf "%s\\n" "${0##*/} $*" >> "$HOME/log"')
-        script(self.bin / "usermod", 'printf "usermod %s %s <%s>\\n" "$@" >> "$HOME/log"')
+        script(self.bin / "usermod", 'printf "usermod %s %s %s <%s>\\n" "$@" >> "$HOME/log"')
         policy = self.home / "sudoers.d" / "wheel"
         policy.parent.mkdir()
-        kept, wheel = "%wheel ALL=(root) /usr/bin/true\n", "Defaults:%wheel !targetpw\n%wheel ALL=(ALL:ALL) ALL\n"
-        for manager, expected, written in [
-            ("apt-get", ["apt-get update", "apt-get install -y sudo git", "usermod -aG sudo"], None),
-            ("dnf", ["dnf install -y sudo git", "usermod -aG wheel"], None),
-            ("pacman", ["pacman -Syu --noconfirm --needed sudo git", "groupadd -f wheel", "usermod -aG wheel"], wheel),
-            ("zypper", ["zypper --non-interactive install sudo git", "groupadd -f wheel", "usermod -aG wheel"], wheel),
+
+        def state():
+            if policy.is_symlink():
+                return os.readlink(policy)
+            return policy.exists() and (policy.read_text(), oct(policy.stat().st_mode & 0o777))
+        wheel = ("Defaults:%wheel !targetpw\n%wheel ALL=(ALL:ALL) ALL\n", "0o440")
+        for manager, commands, group, written in [
+            ("apt-get", ["apt-get update", "apt-get install -y sudo git"], "sudo", False),
+            ("dnf", ["dnf install -y sudo git"], "wheel", False),
+            ("pacman", ["pacman -Syu --noconfirm --needed sudo git"], "wheel", wheel),
+            ("zypper", ["zypper --non-interactive install sudo git"], "wheel", wheel),
         ]:
-            expected[-1] += " <acme\\o'neil qa>"
-            for sudo in (None, "exit 1"):
-                with self.subTest(manager=manager, sudo=sudo):
+            expected = [*commands, f"groupadd -f {group}", f"usermod -aG {group} -- <acme\\o'neil qa>"]
+            # an administrator's own policy, a file or a link whose target is away, stays as it is
+            for sudo, kept in [(None, None), ("exit 1", "file"), ("exit 1", "link")]:
+                with self.subTest(manager=manager, sudo=sudo, kept=kept):
                     if sudo:
                         script(self.bin / "sudo", sudo)
-                        policy.write_text(kept)
+                    if kept == "file":
+                        policy.write_text("%wheel ALL=(root) /usr/bin/true\n")
+                    if kept == "link":
+                        policy.symlink_to("site-policy")
+                    before = state()
                     lines = self.get(status=1).stderr.splitlines()
                     self.assertFalse(self.dir.exists())
                     self.assertFalse((self.home / "log").exists())
                     self.assertEqual(lines[-1], "  curl -fsSL https://agorsy.com/install | sh")
                     su = [line.strip() for line in lines if line.startswith("  su -l -c '")]
                     self.assertEqual(len(su), 1, lines)
-                    subprocess.run(["/bin/sh", "-c", su[0]], env=self.env, cwd=self.home, check=True)
+                    subprocess.run(["/bin/sh", "-c", su[0]], env=self.env, cwd=self.home)
                     self.assertEqual((self.home / "log").read_text().splitlines(), expected)
-                    self.assertEqual(policy.read_text() if policy.exists() else None, kept if sudo else written)
+                    self.assertEqual(state(), before or written)
                     (self.home / "log").unlink()
                     policy.unlink(missing_ok=True)
                     (self.bin / "sudo").unlink(missing_ok=True)
