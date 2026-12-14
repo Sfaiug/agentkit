@@ -175,7 +175,8 @@ def used_home(*second, merged=20):
     tests/test_key_models_json_run_usage.py records them: nova orchestrating 7 points of Max 20x
     ($200, 180 euros), bolt building 12 of ChatGPT's Pro ($200, no euro price) and 4 of its $500
     plan, crux reviewing none; or the 4 split evenly between turns of 100,000 tokens each in the
-    roles `second` names."""
+    roles `second` names, all run by the model of the last of them (crux taking over a build), as
+    a login's week fits a rate only where one model ran in it."""
     home = home_of([("now", 20, merged, {})])
     logins = {"anthropic": ["default"], "openai": ["default", "second"]}
     week = {"name": "weekly", "used": 50, "window_secs": 7 * DAY, "resets_at": NOW + DAY}
@@ -189,15 +190,18 @@ def used_home(*second, merged=20):
                                               ("openai", "default", "pro", 12),
                                               ("openai", "second", "promax", 4))
         for ago, used in ((50, 0), (40, rose))],
-        "seat_usage": [("claude:event-0", THEN - 45 * HOUR, 100_000, "default", "nova-7", "nova",
+        "seat_usage": [("claude:event-0", THEN - 45 * HOUR, 100_000, "default", "nova", "nova",
                         "high")],
         "turn_usage": []}
-    turns = [("default", "executor"), *(("second", role) for role in second or ["executor"])]
-    for n, (account, role) in enumerate(turns):
+    second = second or ["executor"]
+    ran = {"executor": "bolt-3", "reviewer": "crux-2"}
+    turns = [("default", "executor", "bolt-3"),
+             *(("second", role, ran[second[-1]]) for role in second)]
+    for n, (account, role, model) in enumerate(turns):
         turn = home.path / f".agentkit/runs/fix-now-0/round-1/{role}-{n}"
         turn.mkdir(parents=True)
         (turn / "harness").write_text("codex")
-        rows["turn_usage"].append(("fix-now-0", role, str(turn), account, "bolt-3",
+        rows["turn_usage"].append(("fix-now-0", role, str(turn), account, model,
                                    THEN - 45 * HOUR, 100_000, 0, 0, 0))
     with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
         for table, items in rows.items():

@@ -12,7 +12,7 @@ MILLION = 1_000_000
 
 
 class Usage:
-    """Points by (provider, plan) and tokens by model where its plan had no rate."""
+    """Points by (provider, plan, model) and tokens by model where its plan had no rate."""
 
     def __init__(self):
         self.points = Counter()
@@ -31,10 +31,25 @@ class Usage:
                 for key, value in part.items():
                     counts[key] += value * share
 
+    def of(self, model):
+        """What `model` alone took of this usage."""
+        own = Usage()
+        own.points.update({key: value for key, value in self.points.items() if key[2] == model})
+        if model in self.unrated:
+            own.unrated[model] = self.unrated[model]
+        return own
+
+    def plans(self):
+        """{(provider, plan): points}, every model's summed exactly."""
+        plans = Counter()
+        for (provider, plan, _), value in self.points.items():
+            plans[provider, plan] += value
+        return plans
+
     def as_json(self):
         """The ledger's public totals."""
         plans = {}
-        for (provider, plan), value in self.points.items():
+        for (provider, plan), value in self.plans().items():
             plans.setdefault(provider, {})[plan] = value
         return {"points": plans, "unrated": self.unrated.total()}
 

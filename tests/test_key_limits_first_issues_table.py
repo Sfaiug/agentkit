@@ -53,9 +53,10 @@ def open_at(case, limit, rows=ROWS, paid="fix-api-0-0", size=(100, 40)):
     return opened(case, home, NAME, size=size)
 
 
-def paid_home(case, settings, runs, reviews, paid):
+def paid_home(case, settings, runs, reviews, paid, model="bolt-3"):
     """A Home of its own holding `runs` and `reviews` (`history`), `paid` building 12 points of
-    ChatGPT Pro, its config.toml setting `settings`."""
+    ChatGPT Pro on `model`, unless given another than its run recorded (a handover, which the
+    Limits tables still count), its config.toml setting `settings`."""
     home = Home()
     case.addCleanup(home.close)
     fakeadapter.install(home, claude="pass", codex="pass")
@@ -71,7 +72,7 @@ def paid_home(case, settings, runs, reviews, paid):
     used = {"meter_readings": [("openai", "default", "weekly", used, THEN + DAY, 7 * DAY,
                                 THEN - ago * HOUR, "probe", "pro", None)
                                for ago, used in ((50, 0), (40, 12))],
-            "turn_usage": [(paid, "executor", str(turn), "default", "bolt-3", THEN - 45 * HOUR,
+            "turn_usage": [(paid, "executor", str(turn), "default", model, THEN - 45 * HOUR,
                             100_000, 0, 0, 0)]}
     with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
         for table, items in used.items():

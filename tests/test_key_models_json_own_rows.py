@@ -9,7 +9,8 @@ A role's rows: every model held (at its effort now, in use) and every model at a
 did that role in the last 30 days, each carrying its `harness`, `model` and `name` (the name
 standing in for a model, none for a model's id) and summing the teams it did that role in whose
 builder and reviewer, other than its own role, are the team now's — whoever orchestrated for builders and reviewers
-(zeros and empty usage where none do, their `usage` role by role and plan by plan, exact), each
+(zeros and empty usage where none do, their `usage` role by role and plan by plan, exact, of its
+own role only what rows naming its model took, all of it where a name stands in), each
 orchestrator row also carrying the `turns`, `turn_seconds`, `checks` and `gaps` of the
 `runs.seats` its tasks were orchestrated as and the `outcomes` and `outcomes_live` they own; those in use first in the order held, then most tasks across
 the ledger, model, harness, name and effort (none last).
@@ -203,17 +204,17 @@ class ModelsJsonOwnRows(unittest.TestCase):
                 (path / "harness").write_text(harness)
                 turns.append((run_id, role, str(path), "default", model,
                               THEN - ago * HOUR, tokens, 0, 0, 0))
-            # acme/Max: 100 pts/M (nova high's 10 pts + 2,000 unrated split half each over
-            # fix-api and fix-mail); brine/Plus: 100/3 pts/M (fix-api's 10/3 and fix-docs' 20/3
-            # sum exactly to 10 in bolt, crux and team)
-            turn(45, 100_000, "bolt-1", "fix-api", "executor")
-            turn(45, 200_000, "bolt-1", "fix-docs", "executor")
+            # acme/Max: 100 pts/M (nova high's 10 pts + anvil-9's 2,000 unrated split half each
+            # over fix-api and fix-mail); brine/Plus: 100/3 pts/M (fix-api's 10/3 and fix-docs'
+            # 20/3 sum exactly to 10 in bolt, crux and team); crux's reviews ran other models
+            turn(45, 100_000, "bolt", "fix-api", "executor")
+            turn(45, 200_000, "bolt", "fix-docs", "executor")
             turn(35, 500, "bolt-9", "fix-api", "executor")
             turn(35, 1_500, "bolt-9", "fix-docs", "executor")
-            turn(35, 60_000, "bolt-1", "fix-api", "reviewer")
-            turn(35, 10_000, "anvil-1", "fix-docs", "reviewer", harness="echo")
-            turn(35, 30_000, "bolt-1", "fix-mail", "executor")
-            turn(35, 90_000, "bolt-1", "fix-mail", "reviewer")
+            turn(35, 60_000, "bolt", "fix-api", "reviewer")
+            turn(35, 10_000, "nova", "fix-docs", "reviewer", harness="echo")
+            turn(35, 30_000, "bolt", "fix-mail", "executor")
+            turn(35, 90_000, "bolt", "fix-mail", "reviewer")
             readings = [
                 ("acme", "default", "weekly", 0, THEN + DAY, 7 * DAY, THEN - 50 * HOUR,
                  "probe", "Max", None),
@@ -225,7 +226,7 @@ class ModelsJsonOwnRows(unittest.TestCase):
                  "probe", "Plus", None),
             ]
             seats = [
-                ("echo:event-0", THEN - 45 * HOUR, 100_000, "default", "anvil-1", "nova", "high"),
+                ("echo:event-0", THEN - 45 * HOUR, 100_000, "default", "nova", "nova", "high"),
                 ("echo:event-1", THEN - 35 * HOUR, 2_000, "default", "anvil-9", "nova", "high"),
             ]
             with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
@@ -240,10 +241,11 @@ class ModelsJsonOwnRows(unittest.TestCase):
         both = {"orchestrator": {"points": {"acme": {"Max": 5}}, "unrated": 1_000},
                 "executor": {"points": {"brine": {"Plus": 10}}, "unrated": 2_000},
                 "reviewer": {"points": {"brine": {"Plus": 2}, "acme": {"Max": 1}}, "unrated": 0}}
+        # a row's own role holds what its model took alone: no other model's points or tokens
         self.assertEqual(own["team"], summed(2, 2, usage=both))
         self.assertEqual(own["orchestrator"], [
             orch("echo", "nova", "high", True, 1, 1, usage={
-                "orchestrator": {"points": {"acme": {"Max": 5}}, "unrated": 1_000},
+                "orchestrator": {"points": {"acme": {"Max": 5}}, "unrated": 0},
                 "executor": {"points": {"brine": {"Plus": 3.33333}}, "unrated": 500},
                 "reviewer": {"points": {"brine": {"Plus": 2}}, "unrated": 0}}),
             orch("echo", "nova", None, False, 1, 1, usage={
@@ -252,9 +254,11 @@ class ModelsJsonOwnRows(unittest.TestCase):
                 "reviewer": {"points": {"acme": {"Max": 1}}, "unrated": 0}})])
         self.assertEqual(own["executor"], [
             row("chime", "dune", "low", True, 0, 0),
-            row("chime", "bolt", "max", True, 2, 2, usage=both)])
+            row("chime", "bolt", "max", True, 2, 2, usage={
+                **both, "executor": {"points": {"brine": {"Plus": 10}}, "unrated": 0}})])
         self.assertEqual(own["reviewer"], [
-            row("chime", "crux", "medium", True, 2, 2, usage=both),
+            row("chime", "crux", "medium", True, 2, 2, usage={
+                **both, "reviewer": {"points": {}, "unrated": 0}}),
             row("chime", "bolt", "high", True, 0, 0),
             row(None, "echo", "medium", False, 1, 1, usage={
                 "orchestrator": {"points": {"acme": {"Max": 5}}, "unrated": 1_000},
