@@ -87,7 +87,8 @@ class SplitSuiteRun(unittest.TestCase):
         for phrase in ("AK_SHARD=k/N", "1-based", "everything when unset", "--shard=k/N",
                        "conftest", "by position", "no temp dir, port, database or other file",
                        "every test exactly once", "`AK_RAN`", "`AK_FAILED`", "`AK_ONLY`",
-                       "`AK_NOT_THERE`", "cannot be loaded", "only where its variable is set"):
+                       "`AK_NOT_THERE`", "cannot be loaded", "only where its variable is set",
+                       "`AK_SHARD=1/1`", "each as often"):
             self.assertIn(phrase, body)
 
     def test_wait_and_cost_lookup_are_not_suite_time(self):
@@ -248,6 +249,9 @@ if "AK_ONLY" in os.environ:
     name("AK_NOT_THERE", [test for test in asked if test not in tests])
     sys.exit()
 k, n = map(int, os.environ["AK_SHARD"].split("/"))
+if n == 1 and not pathlib.Path("piecemeal").exists():
+    name("AK_RAN", tests)
+    sys.exit()
 assert n == 3
 root = pathlib.Path("proof")
 root.mkdir(exist_ok=True)
@@ -267,6 +271,10 @@ sys.exit(3 if k == 2 and pathlib.Path("fail").exists() else 0)
         tests = [int(test) for path in (self.repo / "proof").glob("tests-*")
                  for test in path.read_text().split()]
         self.assertCountEqual(tests, range(9))
+        shutil.rmtree(self.repo / "proof")
+        (self.repo / "piecemeal").touch()     # runs nothing whole: no split proves itself
+        self.assertNotEqual(proof().returncode, 0)
+        (self.repo / "piecemeal").unlink()
         shutil.rmtree(self.repo / "proof")
         (self.repo / "fail").touch()
         self.assertNotEqual(proof().returncode, 0)

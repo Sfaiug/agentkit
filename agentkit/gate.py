@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
 from contextlib import ExitStack, contextmanager, nullcontext
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
@@ -1824,25 +1825,36 @@ def inherit_suite_cost(command, source, cwd):
 def check_suite_pieces(_argv=()):
     """`ak pieces`, the split run's check (`split_suite_run`): its branch's `tests:` line, never
     the target's fallback, as pieces 1/3, 2/3 and 3/3 at once, each naming what it ran in a file
-    of its own (`AK_RAN`), then as one piece given a test they named and one none of them did
-    (`AK_ONLY`), to name just the first as run and just the second as not there
-    (`AK_NOT_THERE`): ak retries a red piece's tests so, and narrows a red line by them.  That
-    run's exit is not read, as a runner may fail there (`passes_what_it_holds`)."""
+    of its own (`AK_RAN`), then as one piece (1/1), passing and naming its tests in another: the
+    pieces must name those, each as often (`unlike`), so a split proves itself against its own
+    whole run.  Then as one piece given a test they named and one none of them did (`AK_ONLY`),
+    to name just the first as run and just the second as not there (`AK_NOT_THERE`): ak retries
+    a red piece's tests so, and narrows a red line by them.  That run's exit is not read, as a
+    runner may fail there (`passes_what_it_holds`)."""
     command = gitcall.declared(Path.cwd(), "tests")
     if not command or not names_shard(command):
         raise SystemExit("The branch's tests: line must name AK_SHARD")
     env = suite_env()
     with tempfile.TemporaryDirectory() as scratch:
         files = {name: Path(scratch, name) for name in
-                 ("1", "2", "3", "AK_ONLY", "AK_RAN", "AK_NOT_THERE")}
+                 ("1", "2", "3", "whole", "AK_ONLY", "AK_RAN", "AK_NOT_THERE")}
         pieces = [subprocess.Popen(["bash", "-c", command], env={
             **env, "AK_SHARD": f"{index}/3", "AK_RAN": str(files[str(index)])})
             for index in range(1, 4)]
         if any([piece.wait() for piece in pieces]):
             raise SystemExit(1)
-        named = [test for index in "123" for test in worker.names(files[index])]
-        if not named:
-            raise SystemExit("No piece named a test it ran in the file AK_RAN names")
+        whole = subprocess.run(["bash", "-c", command], env={
+            **env, "AK_SHARD": "1/1", "AK_RAN": str(files["whole"])}).returncode
+        named = worker.names(files["whole"], once=False)
+        if whole or not named:
+            raise SystemExit("Run as one piece (AK_SHARD=1/1), the line must pass and name each "
+                             "test it ran in the file AK_RAN names")
+        off = unlike([test for index in "123" for test in worker.names(files[index], once=False)],
+                     named)
+        if off:
+            raise SystemExit("Pieces 1/3, 2/3 and 3/3 must name in AK_RAN the tests the line run "
+                             "as one piece (1/1) names, each as often; more (+) or fewer (-): "
+                             + off)
         asked, lacked = named[0], max(named, key=len) + "-not-there"   # longer than any named
         files["AK_ONLY"].write_text(f"{asked}\n{lacked}\n")
         subprocess.run(["bash", "-c", command], env={
@@ -1854,6 +1866,15 @@ def check_suite_pieces(_argv=()):
                              f"just {asked!r}, naming it in AK_RAN, and name just {lacked!r} in "
                              "AK_NOT_THERE")
     return 0
+
+
+def unlike(pieces, whole):
+    """The tests `pieces` names more (+) or fewer (-) times than `whole`, by how many, the first
+    five and how many more: missing, extra and repeated alike; "" where none."""
+    off = Counter(pieces)
+    off.subtract(whole)
+    off = [f"{test!r} {count:+d}" for test, count in off.items() if count]
+    return ", ".join(off[:5] + [f"{len(off) - 5} more"] * (len(off) > 5))
 
 
 def split_suite_run(lp, command):
@@ -1882,8 +1903,10 @@ def split_suite_run(lp, command):
             "of them it does not have in the file `AK_NOT_THERE` names. Each of these happens "
             "only where its variable is set.\n\n"
             "Keep the check below: it reads this branch's own `tests:` line and runs pieces "
-            "1/3, 2/3 and 3/3 at the same time, then the line as one piece given a test they "
-            "named and one none of them did.\n")
+            "1/3, 2/3 and 3/3 at the same time, then the whole line as one piece, "
+            "`AK_SHARD=1/1`, which must pass and name its tests: the pieces together must name "
+            "just those, each as often. Last, the line as one piece given a test they named and "
+            "one none of them did.\n")
     try:
         handback.start_followups(lp.state, lp.run_dir, lp.log, lp.cfg,
                             split={"command": command, "text": text, "check": check,

@@ -109,6 +109,15 @@ RULES = [
      "pattern": r"\.heavy-|landing_since|AK_HEAVY_TURN",
      "home": ("agentkit/gate.py",),
      "max": 0},
+    # A proposed split proves itself in `ak pieces` alone: its line as pieces 1/3, 2/3 and 3/3,
+    # their names held to its own whole run's (`gate.unlike`).  A copy in landing, selection or
+    # a retry would hold runners already split to a proof only a new split is given.  None
+    # outside on the day the proof gained its whole run.
+    {"name": "the split proof",
+     "flags": (),
+     "pattern": r"\b[123]/3\b|\bunlike\(",
+     "home": ("agentkit/gate.py",),
+     "max": 0},
     # Run admission owns its lock and polling knob.
     {"name": "run admission",
      "flags": (),
