@@ -4425,16 +4425,22 @@ def cmd_project(argv):
         known = ", ".join(str(path) for path in found) or "none"
         raise config.Error(f"not a checkout: {checkout!r} (checkouts: {known})")
     from . import notify, status
+    try:
+        summary = status.size_summary_line(repo.resolve().name)
+    except (config.Error, OSError, TypeError, ValueError):
+        summary = None
     with notify.session_lock(name) as name:
         if config.update_session(name, repo=str(repo), filed=True) is None:
             raise config.Error(f"no orchestrator session {name!r}")
     print(f"filed {name} under {repo.name}")
-    if summary := status.size_summary_line(repo.name):
-        print(summary)
+    width = terminal.layout_width()
+    if summary:
+        for part in terminal.wrap(summary, width):
+            print(part)
     flight = in_flight(name, repo, stands)
     print(f"in flight on {repo.name}, plan around it:" if flight
           else f"nothing else in flight on {repo.name}")
-    room = terminal.layout_width() - 4
+    room = width - 4
     for seat, lines, files in flight:
         for part in terminal.wrap(seat, room + 2):
             print(f"  {part}")
@@ -4451,8 +4457,7 @@ def cmd_project(argv):
         for part in terminal.wrap(
                 "this project's suite reports no tests to ak, so a landing cannot retry or narrow "
                 "a red by the tests that failed, the suite is cut into pieces by count instead "
-                f"of by time, and a round runs none of the change's tests: {runner}",
-                terminal.layout_width()):
+                f"of by time, and a round runs none of the change's tests: {runner}", width):
             print(part.replace("~", " "))
     return 0
 

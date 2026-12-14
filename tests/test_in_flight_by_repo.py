@@ -18,7 +18,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, orch, plan
+from agentkit import config, history, orch, plan, status
 from agentkit import record as run_record
 
 TASK = "---\nfiles: {}\n---\n# t\n"
@@ -45,6 +45,17 @@ class InFlightByRepo(Sandbox):
         run_record.save_state(directory, {"run_id": name, "launched_session": seat,
                                           "repo": str(repo), "state": "queued"})
 
+    def finish_task(self, repo, rounds=2):
+        history.start_run(repo.name, repo=str(repo), kind="task", started_at=100,
+                          task_words=450, task_points=4)
+        history.finish_run(repo.name, final_state="pass", rounds_used=rounds, finished_at=150,
+                           rules_bytes=2100)
+
+    def project(self, checkout="acme"):
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(orch.main(["project", checkout]), 0)
+        return out.getvalue().splitlines()
+
     def line(self, what, checkout):
         return f"- [ ] {what} · check: `true` · {checkout} · written 2026-10-15 12:00\n"
 
@@ -61,22 +72,33 @@ class InFlightByRepo(Sandbox):
         self.assertEqual(orch.in_flight("fix-api", self.acme), [])
 
     def test_project_shows_its_own_sizing_history(self):
-        for repo, rounds in ((self.acme, 2), (self.bramble, 4)):
-            history.start_run(repo.name, repo=str(repo), kind="task", started_at=100,
-                              task_words=450)
-            history.finish_run(repo.name, final_state="pass", rounds_used=rounds, finished_at=150)
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", str(self.acme)]), 0)
-        text = out.getvalue()
-        self.assertIn("acme: last 20 tasks: median 2 rounds", text)
-        self.assertNotIn("bramble: last 20 tasks", text)
-        self.assertIn("nothing else in flight on acme", text)
+        self.finish_task(self.acme)
+        self.finish_task(self.bramble, 4)
+        for columns, cap in ((60, 60), (250, 120)):
+            with self.subTest(columns=columns), patch.dict(os.environ, {"COLUMNS": str(columns)}):
+                lines = self.project(str(self.acme))
+                self.assertLessEqual(max(map(len, lines)), cap)
+                self.assertEqual(" ".join(lines[1:-1]), status.size_summary_line("acme"))
+                self.assertEqual(lines[-1], "nothing else in flight on acme")
+
+    def test_linked_checkout_uses_the_target_for_history_only(self):
+        target = self.acme.rename(self.root / "acme-server")
+        self.acme.symlink_to(target, target_is_directory=True)
+        self.finish_task(target)
+        self.assertIn("acme-server: last 20 tasks: median 2 rounds", " ".join(self.project()))
+        self.assertEqual(config.load_session(self.cfg, "fix-api")["repo"], str(self.acme))
+
+    def test_bad_adapter_manifest_does_not_hide_queued_work(self):
+        self.finish_task(self.acme)
+        self.add_run("r1", None, self.acme, "api.py")
+        (self.root / "extra.toml").write_text("[instructions\n")
+        with patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(self.root)}):
+            self.assertIn("    changing: api.py", self.project())
+        self.assertTrue(config.load_session(self.cfg, "fix-api")["filed"])
 
     def test_a_run_launched_from_no_seat_is_listed_by_its_id(self):
         self.add_run("r1", None, self.acme, "app.py")
-        with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", "acme"]), 0)
-        self.assertEqual(out.getvalue().splitlines(), [
+        self.assertEqual(self.project(), [
             "filed fix-api under acme",
             "in flight on acme, plan around it:",
             "  run r1",
@@ -89,11 +111,10 @@ class InFlightByRepo(Sandbox):
         for n in range(4):
             self.add_run(f"r{n}", "design", self.acme, f"f{n}.py")
         looks, listed = [], orch.listed
-        with patch.object(orch, "listed", lambda: looks.append(1) or listed()), \
-                redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(orch.main(["project", "acme"]), 0)
+        with patch.object(orch, "listed", lambda: looks.append(1) or listed()):
+            lines = self.project()
         self.assertEqual(looks, [1])
-        self.assertEqual(out.getvalue().splitlines(), [
+        self.assertEqual(lines, [
             "filed fix-api under acme", "in flight on acme, plan around it:",
             "  design", "    changing: f0.py, f1.py, f2.py, f3.py"])
 
