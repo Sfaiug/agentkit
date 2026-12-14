@@ -3,8 +3,8 @@
 With ak's six, a run whose first review leaves six ends FAIL after that round, as a run that
 spent its rounds ends: its budget is the one round it recorded, its result says why in one
 sentence -- the count, the number, and that the task is to be rescoped --, its next step is to
-split the task, and its resume is refused in that sentence, whatever its `--rounds`, its worktree
-cleaned or not, with no worker box, and whichever version ended it (started before the run
+split the task, and its resume is refused in that sentence, whatever its `--rounds` or its number
+since, its worktree cleaned or not, with no worker box, and whichever version ended it (started before the run
 ended too: tests/test_a_resume_as_its_run_ends_for_rescoping.py).  One left five goes on to its second round, as does one left six
 under `rescope_findings = 0`; a project's front matter of four ends a run its review left four.
 Under two, two left at the third round end the run there, with no extra round
@@ -124,9 +124,10 @@ class SixLeft(Ends, unittest.TestCase):
                 refused(self, self.home, self.run_dir, *more)
                 self.assertEqual(json.loads((self.run_dir / "run.json").read_text()), self.state)
         # its record naming an older ak, which never runs, its worktree cleaned or not, and with
-        # no worker box to be had
+        # no worker box to be had; its number turned off since, as the review kept its decision
         ran = older(self.home)
-        record = {**self.state, "ak_checkout": str(ran.parent)}
+        record = {**self.state, "ak_checkout": str(ran.parent),
+                  "policy": {**self.state["policy"], "rescope_findings": 0}}
         self.home.write(self.run_dir / "run.json", record)
         for step in ("older", "cleaned", "no box"):
             with self.subTest(step):

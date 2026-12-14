@@ -1532,19 +1532,36 @@ def extra_round(state, rnd):
     left = [row.get("finding_count") for row in before[-1:]]
     return ((state.get("own_pr") or not state.get("review_pr"))
             and numbers["review_rounds"] <= len(before) < numbers["review_rounds"] + numbers["extra_rounds"]
-            and left in ([1], [2]) and not rescope(state, left[0]))
+            and left in ([1], [2]) and not rescope(state, before[-1]))
 
 
-def rescope(state, count=None):
-    """Why a run whose review left `count` blocking findings (or its last recorded round's, when
-    omitted) spends no further round, else None: at its `rescope_findings` or past it, another
-    round almost never merges (`config.POLICY`).  Holds for a task's run and for a review of a
-    seat's own pull request; a review of somebody else's pull request goes on as ever.  A record
-    from before the number holds ak's default (`run_record.policy_of`), read here off the record
-    alone: a finished review never waits on the host's config to be said."""
-    if count is None:
-        rows = state.get("round_summaries") or [{}]
-        count = rows[-1].get("finding_count") or 0
+def record_round(lp, row):
+    """Record a review's round `row` with its rescoping decision (`_rescope`), made once as it is
+    recorded, a decision to go on kept as None: whatever reads it later (`rescope`) reads that
+    decision, never one a later rule or number would make of the same review."""
+    lp.state["round_summaries"].append({**row, "rescope": _rescope(lp.state, row["finding_count"])})
+    if rescope(lp.state):
+        # its budget ends at the rounds it recorded, so whatever asks whether a run's
+        # rounds are spent says yes, `round_allowed` and `settle_pr_round` saying why
+        lp.rounds = lp.state["rounds"] = len(lp.state["round_summaries"])
+
+
+def rescope(state, row=None):
+    """Why a run spends no further round after its recorded review `row` (its last when omitted),
+    else None: the decision that review kept (`record_round`), never an earlier review's.  A row
+    an older ak recorded keeps none, and is decided on its blocking findings as that ak did."""
+    if row is None:
+        row = (state.get("round_summaries") or [{}])[-1]
+    return row["rescope"] if "rescope" in row else _rescope(state, row.get("finding_count") or 0)
+
+
+def _rescope(state, count):
+    """Why a review leaving `count` blocking findings ends its run, else None: at its
+    `rescope_findings` or past it, another round almost never merges (`config.POLICY`).  Holds
+    for a task's run and for a review of a seat's own pull request; a review of somebody else's
+    pull request goes on as ever.  A record from before the number holds ak's default
+    (`run_record.policy_of`), read here off the record alone: a finished review never waits on
+    the host's config to be said."""
     number = run_record.kept_policy(state).get("rescope_findings", config.POLICY["rescope_findings"][0])
     if (state.get("review_pr") and not state.get("own_pr")) or not 0 < number <= count:
         return None
@@ -1553,8 +1570,8 @@ def rescope(state, count=None):
 
 
 def rescoped(state):
-    """Why a run that ended failed is carried on by nothing, else None: its last recorded round
-    left its `rescope_findings` (`rescope`), so neither its result (`continue_line`) nor a
+    """Why a run that ended failed is carried on by nothing, else None: its last recorded review
+    ended it for rescoping (`rescope`), so neither its result (`continue_line`) nor a
     resume (`run.resume_run`) hands it more rounds, whichever version ended it
     (`versions.pinned`).  A run an older ak resumed past that round counts its later one."""
     return state.get("state") == "fail" and rescope(state) or None

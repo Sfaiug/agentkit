@@ -1800,17 +1800,13 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     passed = {"passed_head_sha": passed_head} if passed_head else {}
     if record:
         findings = submitted.findings
-        lp.state["round_summaries"].append(
-            {"round": lp.rnd, "verdict": verdict, "done_when": ok,
-             "finding_count": len(findings), "proof_count": proof_count(findings),
-             "replay_passed": int(any(now["returncode"] == 0 and not now.get("killed")
-                                      for _, now, _ in replayed)),
-             "files": dict(Counter(row["path"] for row in findings)),
-             "summary": summary.strip(), **validation, **passed})
-        if transitions.rescope(lp.state, len(findings)):
-            # its budget ends at the rounds it recorded, so whatever asks whether a run's
-            # rounds are spent says yes, `round_allowed` and `settle_pr_round` saying why
-            lp.rounds = lp.state["rounds"] = len(lp.state["round_summaries"])
+        transitions.record_round(lp, {
+            "round": lp.rnd, "verdict": verdict, "done_when": ok,
+            "finding_count": len(findings), "proof_count": proof_count(findings),
+            "replay_passed": int(any(now["returncode"] == 0 and not now.get("killed")
+                                     for _, now, _ in replayed)),
+            "files": dict(Counter(row["path"] for row in findings)),
+            "summary": summary.strip(), **validation, **passed})
     lp.log(f"round {lp.rnd} verdict: {verdict}")
     lp.state["verdict"] = verdict
     if verdict == "FAIL":
