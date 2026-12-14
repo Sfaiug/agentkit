@@ -1,4 +1,5 @@
-"""An effort step on a running Claude seat, and `a apply to all sessions`, switch in place what can.
+"""An effort step on a running Claude seat, and `a apply to current sessions`, switch in place what
+can.
 
 The owner (30 Oct 2026): "if it is merely a model change or effort, or both, then the change
 should be able to happen inside the session, without any need to restart."  A step on a seat's
@@ -85,7 +86,7 @@ class SwitchInPlace(unittest.TestCase):
         term = self.terminal()
         term.wait("c config")
         term.keys("c")
-        term.wait(lambda screen: "a apply to all sessions" in key_line(screen))
+        term.wait(lambda screen: "a apply to current sessions" in key_line(screen))
         term.keys("a")
         screen = term.wait("⏎ apply to 2")
         self.assertIn("  acme-away restarts on Fable 5.1 at xhigh.", rows(screen))

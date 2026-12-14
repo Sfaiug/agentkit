@@ -1,4 +1,4 @@
-"""New seats may start with no reviewer: on `c`'s "For new seats" Space unmarks the last reviewer
+"""New seats may start with no reviewer: on new seats' `c` Space unmarks the last reviewer
 and saves `reviewers = []` in [defaults], every other mark changes as with one marked, and the
 next seat `n` makes, from [defaults] as config.toml then holds them, has none.  A [defaults]
 naming no reviewers makes the seat it always made: its builders review.
@@ -73,7 +73,7 @@ class NewSeatsMayStartWithNoReviewer(unittest.TestCase):
         term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1"})
         term.wait("esc leave")
         term.keys("c")
-        term.wait(lambda screen: "For  new seats" in screen and "esc back" in screen)
+        term.wait(lambda screen: "a apply to current sessions   esc back" in screen)
         term.keys("Down", "Right", "Right", "Right")  # past Astra's build mark and effort
         term.wait(lambda screen: cells(screen, "6 Astra")[4:5] == ["[■]"])
         term.keys("Space")

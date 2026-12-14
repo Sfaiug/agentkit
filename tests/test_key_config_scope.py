@@ -27,7 +27,7 @@ SEATS = {"atoll-fix": NOW - 900, "atoll-ask": NOW - 600}     # made first, so it
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
 POPUP_KEYS = "  ↑↓←→ move   ⏎ open   n new   x stop   c config   esc leave"
 MARK_KEYS = "  ↑↓←→ move   esc back"
-NEW_KEYS = "  ↑↓←→ move   a apply to all sessions   esc back"   # new seats'
+NEW_KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"   # new seats'
 
 
 def lines(screen):
@@ -70,12 +70,14 @@ class ConfigScope(unittest.TestCase):
         term.wait("› 2  atoll-ask")
         return term
 
-    def mark_builds(self, term, scope):
-        """`c`, saying whom it edits, then Fable's builds mark flipped on."""
+    def mark_builds(self, term, seat=None):
+        """`c`, naming the seat it edits and no one for new seats', then Fable's builds mark
+        flipped on."""
         term.keys("c")
-        keys = NEW_KEYS if scope == "new seats" else MARK_KEYS
+        keys = MARK_KEYS if seat else NEW_KEYS
         screen = term.wait(lambda screen: key_line(screen) == keys and "› Fable 5.1" in screen)
-        self.assertIn(f"  For  {scope}", lines(screen))
+        self.assertEqual([line for line in lines(screen) if line.startswith("  For")],
+                         [f"  For  {seat}"] if seat else [])
         term.keys("Right", "Right")         # past its effort
         term.wait("› Fable 5.1   ●  ━━━━─   xhigh   [□]                  □")
         term.keys("Space")
@@ -100,7 +102,7 @@ class ConfigScope(unittest.TestCase):
 
     def test_in_a_window_of_its_own_c_edits_new_seats_and_no_seat(self):
         term = self.menu()
-        self.mark_builds(term, "new seats")
+        self.mark_builds(term)
         self.until(lambda: akconfig.read(self.home)["defaults"]["workers"] == ["astra", "fable"],
                    "[defaults] never took the mark")
         self.assertEqual(akconfig.read(self.home)["defaults"]["orchestrator"], "fable")

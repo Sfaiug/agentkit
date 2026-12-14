@@ -18,8 +18,8 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akterm import Terminal
 
 MAIN_KEYS = "  ↑↓←→ move   ⏎ open   n new   c config   esc leave"
-MARK_KEYS = "  ↑↓←→ move   a apply to all sessions   esc back"
-OPEN_KEYS = "  ↑↓←→ move   ⏎ open   a apply to all sessions   esc back"
+MARK_KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"
+OPEN_KEYS = "  ↑↓←→ move   ⏎ open   a apply to current sessions   esc back"
 FABLE_LISTED = "claude-fable-5-1\tFable 5.1\tlow medium high xhigh max"
 
 
@@ -52,7 +52,6 @@ class ModelsPageDefaults(unittest.TestCase):
         term.wait(lambda screen: key_line(screen) == MAIN_KEYS)
         term.keys("c")
         screen = term.wait(lambda screen: key_line(screen) == MARK_KEYS and "› Fable 5.1" in screen)
-        self.assertIn("  For  new seats", lines(screen))
         term.keys("j", "j")
         term.wait(lambda screen: "› Models" in lines(screen))
         term.keys("Enter")

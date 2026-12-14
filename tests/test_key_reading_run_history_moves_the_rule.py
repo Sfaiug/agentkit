@@ -30,7 +30,7 @@ from test_key_restart_says_restarting import OFFLINE, lines
 NOW = int(time.time())
 DOING = "reading what your runs did"
 SPINNER = "▖▘▝▗"                # motion.SPINNER: a glyph of it beside what a wait waits on
-YOUR_RUNS = "agentkit · config · your runs · new seats"
+YOUR_RUNS = "agentkit · config · your runs"
 LIMITS = "agentkit · config · limits"
 
 

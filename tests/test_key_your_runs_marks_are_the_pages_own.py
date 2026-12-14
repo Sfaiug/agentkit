@@ -1,4 +1,4 @@
-"""A mark on `config · your runs · new seats` is the page's own: Space on an unmarked reviewer's
+"""A mark on `config · your runs` is the page's own: Space on an unmarked reviewer's
 row counts its tasks in every table, the first line then saying `Marked together`, and
 config.toml stays byte for byte as it was; after Esc `c` shows the marks it showed before, and
 opened again the page starts from them (the owner, 8 Dec 2026: "The two should not be

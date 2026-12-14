@@ -35,7 +35,7 @@ MODELS = {
     "haiku": {"harness": "claude", "model": "claude-haiku-4-5", **HAIKU_EFFORTS},
     "astra": "codex",
 }
-NEW_TAIL = "a apply to all sessions   esc back"
+NEW_TAIL = "a apply to current sessions   esc back"
 SEAT_TAIL = "esc back"
 BORN_TAIL = "⏎ start   esc back"
 

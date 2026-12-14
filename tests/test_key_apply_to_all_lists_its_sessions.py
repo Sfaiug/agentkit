@@ -1,4 +1,4 @@
-"""`a apply to all sessions` on new seats' `c` opens on a page of the sessions it changes, under
+"""`a apply to current sessions` on new seats' `c` opens on a page of the sessions it changes, under
 the model each runs now.
 Two entries reading alike are two models, and `-` stands only for a record naming none.
 Black-box: the program `AK_BIN` names, in a person's terminal (tests/fixtures/akterm.py) over
@@ -27,7 +27,7 @@ SEATS = {"acme-api": {"model": "fable", "record": CALM},
          "acme-web": {"model": "fable", "record": {
              "workers": ["opus"], "reviewers": ["fable"],
              "efforts": {"fable": {"effort": "max"}, "opus": {"effort": "low"}}}}}
-PAGE = ["  Give new seats' models and efforts to 3 sessions?",
+PAGE = ["  Apply these models and efforts to 3 sessions?",
         "  acme-docs restarts on Fable 5.1 at xhigh.",
         "› Fable 5.1  ■ 2 sessions",
         "    ■ acme-api",
@@ -55,7 +55,7 @@ class Sessions(unittest.TestCase):
                         "sleep 86400", server=SERVER)
         self.term.wait("c config")
         self.term.keys("c")
-        self.term.wait("a apply to all sessions")
+        self.term.wait("a apply to current sessions")
 
     def asked(self):
         self.term.keys("a")
@@ -65,7 +65,7 @@ class Sessions(unittest.TestCase):
         self.up()
         self.before = self.records()
         shown = self.asked()
-        self.assertRegex(shown[0], r"^agentkit · config · apply to all sessions +\d\d:\d\d$")
+        self.assertRegex(shown[0], r"^agentkit · config · current sessions +\d\d:\d\d$")
         self.assertEqual("\n".join(shown[2:]).rstrip(), "\n".join([*PAGE, "", PAGE_KEYS]))
         self.term.keys(*keys)
 

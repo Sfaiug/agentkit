@@ -7,7 +7,7 @@ main from then on.  To acme-two, of its harness, in place: its pane takes the mo
 record runs acme-two and holds no `back_to`.  To Grok, of another harness, by a restart: its
 record holds no `back_to`; a restart whose respawn fails, tmux having lost the seat's pane while
 the move waited on its record, leaves it on acme-three, its main acme-one.  A step of effort on
-acme-three, in place, picks no main: it keeps acme-one.  `a apply to all sessions` makes
+acme-three, in place, picks no main: it keeps acme-one.  `a apply to current sessions` makes
 acme-three, [defaults]'s orchestrator, its main, moving it in place to that entry's effort.
 
 Black-box: `AK_BIN` as the popup over the seat (tests/fixtures/akterm.py), the seat as
@@ -105,7 +105,7 @@ class TheOwnersMoveTakesASeatsMainOff(unittest.TestCase):
                         server=SERVER)
         term.wait("c config")
         term.keys("c")
-        term.wait("a apply to all sessions")
+        term.wait("a apply to current sessions")
         term.keys("a", "Enter")
         self.assertEqual(self.seat.wait_lines(1), ["/effort high"])
         self.assertEqual(self.state(), ("acme-three", None))

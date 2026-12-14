@@ -24,7 +24,7 @@ from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 from test_key_orch_list_rows import bar
 
-KEYS = "  ↑↓←→ move   a apply to all sessions   esc back"
+KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"
 MODELS = {"fable": {"harness": "claude", "effort": "xhigh"}, "opus": "claude",
           "astra": {"harness": "codex", "effort": "high", "review_effort": "medium"}}
 # on [defaults]'s orchestrator at its effort, so it restarts nowhere, gone from tmux or not
@@ -76,7 +76,7 @@ class DefaultsApplyToAll(unittest.TestCase):
     def applied(self):
         self.term.keys("a")
         self.term.wait(lambda screen: {
-            "  Give new seats' models and efforts to 4 sessions?",
+            "  Apply these models and efforts to 4 sessions?",
             "  acme-other restarts on Fable 5.1 at xhigh."}
             <= set(lines(screen)))
         self.term.keys("Enter")

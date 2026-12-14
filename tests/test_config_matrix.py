@@ -118,7 +118,7 @@ ESC, UP, DOWN, RIGHT, LEFT, ENTER, SPACE = (b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1
 TAB = b"\t"
 KEYS = "  ↑↓←→ move   ␣ main   w ▒ continue with   esc back"   # on a mark
 OPEN_KEYS = "  ↑↓←→ move   ⏎ open   esc back"   # on a row
-NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to all sessions"
+NEW_KEYS = ("  ↑↓←→ move   ␣ main   w ▒ continue with   a apply to current sessions"
             "   esc back")   # new seats'
 # What a worker's own run leaves in the environment; nothing here may act on that run.
 INHERITED = ("AGENTKIT_RUN", "AK_PARENT_RUN", "AK_RUN_LOG", "AGENTKIT_JOB_DIR", "AK_RUN_ROLE",
@@ -352,7 +352,7 @@ class Matrix(unittest.TestCase):
         before = screen.path.read_bytes()
         lines = screen.frame()
         self.assertTrue(lines[0].startswith("agentkit · config "), lines[0])
-        self.assertEqual(lines[headings(lines) - 1].split(), ["For", "new", "seats"])
+        self.assertEqual(lines[headings(lines) - 1], "")     # no seat's: no For row
         self.assertEqual(row(lines, "opus")[1].split()[2::3], ["●", "■", "■"])
         self.assertEqual(lines[-1], NEW_KEYS)
         lines = screen.press(DOWN + RIGHT, lambda lines: on_effort(lines, "opus"))

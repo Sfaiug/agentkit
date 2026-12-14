@@ -1,4 +1,4 @@
-"""On `config · your runs · new seats` Space acts only where the drawn page holds the highlighted
+"""On `config · your runs` Space acts only where the drawn page holds the highlighted
 row's first line, the one with its mark and name: on 40 by 6 cells, where the page holds no table
 line, and on 40 by 7, where a folded row's last line alone shows, Space on a marked reviewer's row
 changes neither the page nor config.toml's bytes; back on 100 by 30 the same Space takes the

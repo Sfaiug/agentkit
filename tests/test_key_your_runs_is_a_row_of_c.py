@@ -1,6 +1,6 @@
 """`Your runs` is the last row of `c`, after `Money`, with no value and no key of its own:
 `c`'s key line holds no `r your runs`, typing `r` on `c` leaves `c` on the screen, Enter (or a
-click) on `Your runs` opens `config · your runs · new seats` (or `· <seat>`), and over a seat
+click) on `Your runs` opens `config · your runs` (`· <seat>` over one), and over a seat
 whose record will not read Enter on `Your runs` opens nothing.
 Black-box: `AK_BIN` in a terminal over tests/test_key_models_own_tables.py's history, with a dead
 proxy; fails against /bin/false."""
@@ -48,7 +48,7 @@ class YourRunsIsARowOfC(unittest.TestCase):
         after_r = lines(term.wait(lambda s: any(l.startswith("› ") and l != first for l in lines(s))))
         self.assertTrue(after_r[0].startswith("agentkit · config "), after_r[0])
         self.assertNotIn("r your runs", last_line(after_r))
-        # Enter on `Your runs` opens `config · your runs · new seats`; Esc returns to it
+        # Enter on `Your runs` opens `config · your runs`; Esc returns to it
         term.keys(*["Down"] * 20)
         on_row = lines(term.wait("› Your runs"))
         self.assertIn("⏎ open", last_line(on_row))

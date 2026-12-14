@@ -24,7 +24,7 @@ from fixtures.akbin import REAL_TMUX, Home
 from fixtures.akseat import Seat
 from fixtures.akterm import SERVER, Terminal
 
-KEYS = "  ↑↓←→ move   a apply to all sessions   esc back"
+KEYS = "  ↑↓←→ move   a apply to current sessions   esc back"
 NO_LOGIN = "token expired; run claude, type /login and sign in again to open a seat here"
 # named so long that their reason, every name before it, takes two lines
 SIX = [f"acme-fix-{number}" for number in range(1, 7)]
@@ -52,10 +52,10 @@ def blocks(screen):
 
 
 def matrix(screen):
-    """The matrix's rows, from whom its marks are for to the note under them; the meters over
+    """The matrix's rows, from their headings to the note under them; the meters over
     them read the logins meanwhile."""
     shown = blocks(screen)
-    return shown[next(n for n, block in enumerate(shown) if block.startswith("  For")):-2]
+    return shown[next(n for n, block in enumerate(shown) if block.split()[:1] == ["orch"]):-2]
 
 
 def said(screen):
@@ -85,7 +85,7 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
 
     def applied(self):
         """The screen once Enter applies and the matrix is back, and the one before `a`."""
-        self.term = Terminal(self.home, size=(100, 30), env={"NO_COLOR": "1", **OFFLINE})
+        self.term = Terminal(self.home, size=(100, 29), env={"NO_COLOR": "1", **OFFLINE})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", self.term.pane,
                         "sleep 86400", server=SERVER)
         self.term.wait("c config")
@@ -100,12 +100,12 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
         _, *six = said(after)
         self.assertEqual((len(six), told(*six)), (2, f"{SIX_LED}: {SIX_WHY}"), after)
         self.assertEqual(matrix(after), matrix(before))
-        self.term.resize(40, 45)
+        self.term.resize(40, 44)
         narrow = self.term.wait(lambda screen: "─" * 41 not in screen
                                 and "acme-fix-2 and 4 more:" in screen)
         self.assertEqual(told(*said(narrow)[1:]),
                          f"acme-fix-1, acme-fix-2 and 4 more: {SIX_WHY}", narrow)
-        self.term.resize(100, 30)
+        self.term.resize(100, 29)
         wide = self.term.wait(lambda screen: key_line(screen) == KEYS and SIX_LED in screen)
         self.assertEqual(said(wide), said(after))
 
@@ -128,14 +128,14 @@ class AnApplySaysAReasonOnce(unittest.TestCase):
     def test_a_shorter_terminal_keeps_every_row_and_says_how_many_more(self):
         self.other()
         after, before = self.applied()
-        self.term.resize(100, 29)       # a line too short for both reasons under the rows
+        self.term.resize(100, 28)       # a line too short for both reasons under the rows
         shorter = self.term.wait(lambda screen: "  1 more reason" in lines(screen))
         version, other, more = said(shorter)
         self.assertEqual(version, "  Version ?")
         self.assertEqual(other, f"  {OTHER}: {OTHER_WHY}", shorter)
         self.assertEqual(matrix(shorter), matrix(before))
         self.assertEqual(key_line(shorter), KEYS)
-        self.term.resize(100, 27)       # the rows leave one line: the first reason takes it
+        self.term.resize(100, 26)       # the rows leave one line: the first reason takes it
         first = [f"  {OTHER}: {OTHER_WHY}"]
         shortest = self.term.wait(lambda screen: key_line(screen) == KEYS
                                   and said(screen) == first)
