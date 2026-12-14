@@ -18,17 +18,49 @@ import subprocess
 import sys
 import urllib.request
 
-from runtime import ROOT, SECRETS, settings
+if __package__:
+    from .runtime import ROOT, SECRETS, settings
+else:
+    from runtime import ROOT, SECRETS, settings
 
 SOURCE = Path(__file__).resolve().parent
 UNITS = tuple(f'browser-bridge-{part}.service'
               for part in ('xvfb', 'openbox', 'chromium', 'x11vnc', 'novnc'))
-PACKAGES = ('chromium', 'xvfb', 'x11vnc', 'novnc', 'websockify', 'openbox',
-            'fonts-dejavu', 'fonts-noto-core', 'fonts-noto-color-emoji', 'xdotool', 'imagemagick')
+STACK = ('chromium', 'xvfb', 'x11vnc', 'novnc', 'websockify', 'openbox')
+DESKTOP = ('xdotool', 'imagemagick')
+PACKAGES = (*STACK, 'fonts-dejavu', 'fonts-noto-core', 'fonts-noto-color-emoji', *DESKTOP)
+NOVNC_HTML = Path('/usr/share/novnc/vnc.html')
+WEBSOCKIFY_BIN = Path('/usr/bin/websockify')
 
 
 def capture(command):
     return subprocess.run(command, capture_output=True, text=True, timeout=30)
+
+
+def pkg_script():
+    script = SOURCE.parent / 'tools' / 'pkg.sh'
+    return script if script.is_file() else SOURCE / 'pkg.sh'
+
+
+def pkg_manager():
+    if shutil.which('dpkg-query'):
+        return 'apt'
+    try:
+        result = capture([pkg_script(), 'detect'])
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    name = result.stdout.strip()
+    return name if result.returncode == 0 and name in ('dnf', 'pacman', 'zypper') else None
+
+
+def chromium_binary():
+    # Preflight compares units before package repair, when Chromium may be absent.
+    if pkg_manager() == 'dnf':
+        return '/usr/bin/chromium-browser'
+    for path in ('/usr/bin/chromium', '/usr/bin/chromium-browser'):
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return '/usr/bin/chromium'
 
 
 def installed_units():
@@ -97,7 +129,7 @@ def tailscale_ipv4():
 
 def render(account, address, ports):
     values = dict(USER=account.pw_name, HOME=account.pw_dir, TARGET=str(ROOT),
-                  SECRETS=str(SECRETS), TAILSCALE_IPV4=address,
+                  SECRETS=str(SECRETS), TAILSCALE_IPV4=address, CHROMIUM=chromium_binary(),
                   HOST=socket.gethostname(), **{k.upper(): str(v) for k, v in ports.items()})
     for key, value in values.items():
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
@@ -147,7 +179,26 @@ def preflight(account, installed, rendered):
     return not differences
 
 
-def missing_packages():
+def pkg_missing(manager, packages, novnc, websockify, env=None):
+    if manager == 'pacman':
+        packages = [p for p in packages if p not in ('novnc', 'websockify')]
+    result = subprocess.run([pkg_script(), 'missing', *packages], capture_output=True,
+                            text=True, timeout=60, check=True, env=env)
+    missing = result.stdout.splitlines()
+    if manager == 'pacman':
+        if not novnc.is_file():
+            missing.append('novnc')
+        if not (websockify.is_file() and os.access(websockify, os.X_OK)):
+            missing.append('python-websockify')
+    return missing
+
+
+def missing_packages(manager=...):
+    manager = pkg_manager() if manager is ... else manager
+    if manager is None:
+        raise ValueError('no supported package manager on this machine')
+    if manager != 'apt':
+        return pkg_missing(manager, (*STACK, 'fonts', *DESKTOP), NOVNC_HTML, WEBSOCKIFY_BIN)
     missing = []
     for package in PACKAGES:
         result = capture(['dpkg-query', '-W', '-f=${Status}', package])
@@ -156,19 +207,31 @@ def missing_packages():
     return missing
 
 
-def ensure_packages():
-    missing = missing_packages()
-    if missing:
-        print(f'Browser packages: installing {", ".join(missing)}')
+def pkg_install(manager, missing, env):
+    if manager == 'apt':
         for command in (
             ['sudo', '-n', 'apt-get', 'update'],
             ['sudo', '-n', 'env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install',
              '-y', '--no-install-recommends', *missing],
         ):
             subprocess.run(command, check=True, timeout=15 * 60)
-        still = missing_packages()
+        return
+    if manager == 'pacman' and {'novnc', 'python-websockify'}.intersection(missing):
+        raise ValueError('Install novnc and python-websockify from the AUR first')
+    subprocess.run([pkg_script(), 'install', *missing], check=True, timeout=15 * 60,
+                   env={**env, 'AK_PKG_SUDO': 'sudo -n'})
+
+
+def ensure_packages():
+    manager = pkg_manager()
+    missing = missing_packages(manager)
+    if missing:
+        print(f'Browser packages: installing {", ".join(missing)}')
+        pkg_install(manager, missing, os.environ)
+        still = missing_packages(manager)
         if still:
-            raise ValueError(f'apt-get reported success but browser packages are still missing: {", ".join(still)}')
+            tool = 'apt-get' if manager == 'apt' else manager
+            raise ValueError(f'{tool} reported success but browser packages are still missing: {", ".join(still)}')
     print(f'Browser packages: all {len(PACKAGES)} present')
 
 
@@ -230,6 +293,9 @@ def install(rendered, ports):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.chmod(0o700)
     if SOURCE != ROOT:
+        if (script := pkg_script()).is_file():
+            shutil.copyfile(script, ROOT / 'pkg.sh')
+            (ROOT / 'pkg.sh').chmod(0o755)
         for name in ('install.sh', 'bootstrap.py', 'runtime.py', 'bridge.py', 'wait-ready.py',
                      'stop-chromium.py', 'prepare-profile.py', 'requirements.txt', 'README.md'):
             shutil.copyfile(SOURCE / name, ROOT / name)

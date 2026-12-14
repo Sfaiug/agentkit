@@ -14,7 +14,7 @@ Environment="XAUTHORITY=@TARGET@/Xauthority"
 Environment=LANG=de_DE.UTF-8
 UMask=0077
 ExecStartPre=/usr/bin/python3 "@TARGET@/prepare-profile.py"
-ExecStart=/usr/bin/chromium --display=:99 "--user-data-dir=@TARGET@/profile" --remote-debugging-address=127.0.0.1 --remote-debugging-port=@CDP_PORT@ --remote-allow-origins=* --no-first-run --no-default-browser-check --window-size=1600,1000 --start-maximized --password-store=basic --lang=de-DE --restore-last-session
+ExecStart=@CHROMIUM@ --display=:99 "--user-data-dir=@TARGET@/profile" --remote-debugging-address=127.0.0.1 --remote-debugging-port=@CDP_PORT@ --remote-allow-origins=* --no-first-run --no-default-browser-check --window-size=1600,1000 --start-maximized --password-store=basic --lang=de-DE --restore-last-session
 ExecStartPost=/usr/bin/python3 "@TARGET@/wait-ready.py" cdp
 ExecStop="@TARGET@/venv/bin/python" "@TARGET@/stop-chromium.py" $MAINPID
 Restart=always
