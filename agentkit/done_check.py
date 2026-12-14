@@ -382,6 +382,7 @@ def gaps(cfg, name, launch):
                 if (transitions.launched_session(state) == name
                         and not (dated and launched is not None and launched < created)):
                     task = directory / "task.md"
+                    # A recorded checkout path can contain bytes outside UTF-8.
                     files[f"runs/{directory.name}.md"] = (
                         f"title: {state.get('title')}\nstate: {state.get('state')}\n"
                         f"project: {record.text(state, 'project', 'repo') or 'unknown'}\n"
@@ -390,7 +391,8 @@ def gaps(cfg, name, launch):
                         f"merge_sha: {record.merge_sha(state) or 'unknown'}\n"
                         f"live_at: {state.get('live_at') or 'unknown'}\n"
                         f"PR: {state.get('pr') or 'none'}\n\n"
-                        + (task.read_text(errors="replace") if task.is_file() else ""))
+                        + (task.read_text(errors="replace") if task.is_file() else "")
+                    ).encode(errors="backslashreplace")
             for relative, text in files.items():
                 (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
                 (workspace / relative).write_bytes(text if isinstance(text, bytes)

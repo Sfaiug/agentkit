@@ -1,6 +1,7 @@
 """The done checker sees each attempt's own record, even after its checkout changes."""
 
 import json
+import os
 import shlex
 import unittest
 
@@ -52,8 +53,10 @@ class DeliveryRunContext(unittest.TestCase):
             run("missing", pr="https://github.com/acme/reports/pull/7")
             run("retry", repo=project, plan_line=f"Send · {when}", state="fail", merged=False,
                 base_sha=sent)
-            reports.path.rename(home.path / "code/old-reports")
+            old = reports.path.rename(reports.path.with_name(os.fsdecode(b"reports-caf\xe9")))
             reports.path.symlink_to(other.path)
+            run("old-project", project=str(old), merge_sha=archived)
+            run("old-repo", repo=str(old), merge_sha=archived)
 
             done = home.ak("orch", "check", seat.name)
             self.assertEqual(done.code, 0, done.out + done.err)
@@ -70,6 +73,8 @@ class DeliveryRunContext(unittest.TestCase):
             check("linked", linked, "unknown", revision)
             check("missing", "unknown", "unknown", "unknown")
             check("retry", project, f"Send · {when}", "unknown", "state: fail", "merged: no")
+            for name in ("old-project", "old-repo"):
+                check(name, old.with_name(r"reports-caf\udce9"), "unknown", archived)
             prompt = " ".join((fake.dir / "prompt.md").read_text().split())
             self.assertIn("Match `plan_line` to the outcome and `written` time", prompt)
             self.assertIn("Compare `merge_sha` with the possibly abbreviated `done` commit", prompt)
