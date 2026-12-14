@@ -176,8 +176,8 @@ check_sudo() {
 # What root runs to give this Linux sudo, and the group sudo admits.  Stock Arch and openSUSE
 # leave %wheel commented out in /etc/sudoers, a minimal openSUSE has no wheel group, and
 # openSUSE's targetpw asks root's password, which a box reached by key may not have; so a
-# drop-in turns wheel on with its own password, written only over nothing or a regular file:
-# never through a symlink, never into a directory, -T even for one made after the check.
+# drop-in turns wheel on with its own password where no policy, file or link, is: an
+# administrator's stays, and -T keeps it out of a directory made after the check.
 sudo_recipe() {
   group=wheel wheel_on=""
   case $PKG_MGR in
@@ -188,8 +188,8 @@ sudo_recipe() {
   esac
   case $PKG_MGR in pacman|zypper)
     local f=/etc/sudoers.d/wheel
-    wheel_on="groupadd -f wheel && [ ! -L $f ] && { [ ! -e $f ] || [ -f $f ]; } && printf '%s\n'"
-    wheel_on+=" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' | install -m 0440 -T /dev/stdin $f && " ;;
+    wheel_on="groupadd -f wheel && { [ -e $f ] || [ -L $f ] || printf '%s\n'"
+    wheel_on+=" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' | install -m 0440 -T /dev/stdin $f; } && " ;;
   esac
 }
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
