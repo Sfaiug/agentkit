@@ -2,7 +2,7 @@
 
 The stack itself predates this module and is not run by it: five system units hold an Xvfb
 display `:99`, a window manager, a Chromium whose profile carries the owner's real logins, an
-x11vnc on loopback and a noVNC that listens only on the Tailscale address.  What was missing
+x11vnc on loopback and a noVNC that listens on Tailscale or loopback.  What was missing
 was a way in.  This is it, and it is deliberately thin:
 
   status         is everything down there reachable, and how many tabs are open
@@ -342,8 +342,7 @@ def _tidy(log, now):
 def novnc_url():
     """The address websockify was told to listen on, read from the unit that runs it.
 
-    Taken from the unit rather than hard-coded, so a machine whose Tailscale address differs
-    still prints a URL that works.  The 127.0.0.1:5900 in the same line is the VNC it proxies.
+    In ak's unit the listener comes first, followed by the VNC address it proxies.
     """
     for path in (UNIT_DIR / "browser-bridge-novnc.service",
                  PAYLOAD / "systemd" / "browser-bridge-novnc.service"):
@@ -355,8 +354,7 @@ def novnc_url():
             if not line.startswith("ExecStart="):
                 continue
             for token in line.split():
-                found = HOST_PORT.match(token)
-                if found and token != "127.0.0.1:5900":
+                if HOST_PORT.match(token):
                     return f"http://{token}/vnc.html?autoconnect=1&resize=remote"
     return None
 
@@ -510,9 +508,14 @@ def login(argv):
         password = mint()
     say(f"open      {url}")
     say(f"password  {password}")
+    if url.startswith("http://127.0.0.1:"):
+        access = ("noVNC is listening locally on this server. Use localhost or an SSH port forward. "
+                  "For tailnet access, run `sudo tailscale up` and bind noVNC to the server's "
+                  "Tailscale address.")
+    else:
+        access = "Only Tailscale reaches this address."
     say("Sign the site in inside that window, finishing any 2FA or bot check yourself.  The "
-        "session stays in the shared profile and every agent then sees it.  Only Tailscale "
-        "reaches this address.")
+        f"session stays in the shared profile and every agent then sees it.  {access}")
     return 0
 
 
