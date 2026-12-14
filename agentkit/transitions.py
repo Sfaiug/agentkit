@@ -1544,8 +1544,12 @@ def record_round(lp, row):
         proofs = row["proof_count"]
     why = _rescope(lp.state, row["finding_count"], proofs)
     if why and proofs is not None:
-        progress = not rounds or (row["replay_passed"] and proofs < (rounds[-1].get("proof_count") or 0))
-        if progress and row["round"] < allowed_rounds(lp):
+        # A checks-only round leaves no summary, so the last review can be older.
+        rnd = row["round"]
+        previous = rounds[-1] if rounds else {}
+        progress = (row["replay_passed"] and previous.get("round") == rnd - 1
+                    and proofs < (previous.get("proof_count") or 0))
+        if (rnd == 1 or progress) and rnd < allowed_rounds(lp):
             why = None
     rounds.append({**row, "rescope": why})
     if why:

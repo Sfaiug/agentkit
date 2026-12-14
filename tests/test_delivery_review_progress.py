@@ -51,6 +51,27 @@ class RecordedReviews(unittest.TestCase):
         self.mode = gate.finding("api.py:1", "wrong mode", self.mode_fixed)
         self.flag = gate.finding("api.py:2", "wrong flag", self.flag_fixed)
 
+    def test_round_two_cannot_take_the_first_fix_when_round_one_left_no_summary(self):
+        self.assertEqual(self.review(self.flag, record=False), "FAIL")
+        self.assertEqual(self.review(), "FAIL")
+        only, = record.read_state(self.directory)["round_summaries"]
+        self.assertEqual((only["round"], only["proof_count"], only["replay_passed"]), (2, 1, 0))
+        self.assertTrue(only["rescope"])
+        self.assertFalse(transitions.round_allowed(self.lp))
+
+    def test_round_three_cannot_measure_progress_against_round_one(self):
+        self.lp.state["policy"]["review_rounds"] = 4
+        self.lp.rounds = self.lp.state["rounds"] = 4
+        self.assertEqual(self.review(self.mode, self.flag), "FAIL")
+        self.assertEqual(self.review(self.mode, record=False), "FAIL")
+        self.write('mode = "fixed"\nflag = "new"\nextra = 1\n', "Fix the mode and change the flag")
+        self.assertEqual(self.review(self.flag), "FAIL")
+        rows = record.read_state(self.directory)["round_summaries"]
+        self.assertEqual([(r["round"], r["proof_count"], r["replay_passed"]) for r in rows],
+                         [(1, 2, 0), (3, 1, 1)])
+        self.assertTrue(rows[-1]["rescope"])
+        self.assertFalse(transitions.round_allowed(self.lp))
+
     def test_a_missing_previous_measurement_cannot_prove_a_decrease(self):
         self.assertEqual(self.review(self.mode, self.flag), "FAIL")
         del self.lp.state["round_summaries"][0]["proof_count"]
