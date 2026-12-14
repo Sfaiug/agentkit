@@ -2,19 +2,20 @@
 # WSL2 distro, Debian by default; Windows PowerShell 5.1 and PowerShell 7 dot-source this file.  Each
 # name reaches wsl.exe's command line unquoted, so is checked whole: \z, unlike $, admits no newline.
 
-function Assert-WslName([string]$Name) { if ($Name -cnotmatch '\A[A-Za-z0-9._-]{1,64}\z') { throw "windows-machine: invalid name '$Name'" } }
+function Assert-WslName([string]$Name) { $ErrorActionPreference = 'Stop'; if ($Name -cnotmatch '\A[A-Za-z0-9._-]{1,64}\z') { throw "windows-machine: invalid name '$Name'" } }
 function Assert-WslUser([string]$User) {
-  if ($User -cnotmatch '\A[a-z_][a-z0-9_-]{0,31}\z' -or $User -in 'root', 'nobody') { throw "windows-machine: invalid account '$User'" }
+  $ErrorActionPreference = 'Stop'; if ($User -cnotmatch '\A[a-z_][a-z0-9_-]{0,31}\z' -or $User -in 'root', 'nobody') { throw "windows-machine: invalid account '$User'" }
 }
 
 # wsl.exe run with $Line, output on the console; throws unless it exits 0.  $Stdin goes in as UTF-8,
 # LF only, past PowerShell's pipe, whose CRLF sh misreads, and the pipe's writer, which Windows
-# PowerShell starts with the console encoding's byte order mark: the same encoding without one.
+# PowerShell starts with the console encoding's byte order mark: it starts under one without, for then.
 function Invoke-Wsl([string]$Line, $Stdin) {
-  if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
-  $start = [Diagnostics.ProcessStartInfo]::new('wsl.exe', $Line)
+  $ErrorActionPreference = 'Stop'; $start = [Diagnostics.ProcessStartInfo]::new('wsl.exe', $Line)
   $start.UseShellExecute = $false; $start.RedirectStandardInput = $null -ne $Stdin
-  $wsl = [Diagnostics.Process]::Start($start)
+  $was = [Console]::InputEncoding; $bom = $start.RedirectStandardInput -and $was.GetPreamble().Length
+  if ($bom) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
+  try { $wsl = [Diagnostics.Process]::Start($start) } finally { if ($bom) { [Console]::InputEncoding = $was } }
   if ($null -ne $Stdin) {
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(([string]$Stdin).Replace("`r", ''))
     $pipe = $wsl.StandardInput.BaseStream; $pipe.Write($bytes, 0, $bytes.Length); $pipe.Close()
@@ -24,7 +25,7 @@ function Invoke-Wsl([string]$Line, $Stdin) {
 
 # $Distro's WSL version in `wsl -l -v`, UTF-16LE read as bytes: no header ends in a number; a new host's list fails.
 function Get-WslVersion([string]$Distro) {
-  $lines = & wsl.exe -l -v; if ($LASTEXITCODE -ne 0) { return $null }
+  $ErrorActionPreference = 'Stop'; $lines = & wsl.exe -l -v; if ($LASTEXITCODE -ne 0) { return $null }
   foreach ($line in $lines) {
     $fields = -split ([string]$line -replace "[`0*]", '')
     if ($fields.Count -ge 3 -and $fields[0] -eq $Distro -and $fields[-1] -match '\A\d+\z') { return $fields[-1] }
@@ -57,7 +58,7 @@ function Ensure-WslConfig([string]$HomeDir, [int]$MemoryGb, [int]$Processors) {
 # 'reboot-needed' once it had to install WSL itself, else 'ready': $Distro on WSL 2 with account $User,
 # sudo, curl and systemd.  Every wsl.exe call names its account, so a wsl.conf there, as Microsoft's
 # Debian ships with systemd on, stays.  put writes a file whole under a dotted name, which sudo skips,
-# then links it in: ln, unlike mv, takes no name another has.  wsl.exe's exits here are answers.
+# then moves it to that very name if nothing has it, failing if it did not move.  wsl.exe's exits here are answers.
 function Ensure-WslDistro([string]$Distro = 'Debian', [string]$User = 'ak') {
   $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $false
   Assert-WslName $Distro; Assert-WslUser $User
@@ -70,8 +71,8 @@ function Ensure-WslDistro([string]$Distro = 'Debian', [string]$User = 'ak') {
   $provision = @'
 put() {   # put FILE MODE TEXT
   tmp=$(mktemp "${1%/*}/.${1##*/}.XXXXXX") || return
-  printf '%b' "$3" >"$tmp" && chmod "$2" "$tmp" && ln "$tmp" "$1"
-  ok=$?; rm -f "$tmp"; return "$ok"
+  printf '%b' "$3" >"$tmp" && chmod "$2" "$tmp" && mv -nT "$tmp" "$1" && [ ! -e "$tmp" ] && return
+  rm -f "$tmp"; return 1
 }
 if ! command -v sudo >/dev/null || ! command -v curl >/dev/null || ! command -v systemctl >/dev/null || [ ! -e "/sbin/init" ]; then
   apt-get update
