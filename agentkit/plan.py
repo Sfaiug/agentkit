@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 
 from . import command_help, config, gitcall, guard, history, look, parsed, task, terminal
@@ -252,9 +253,12 @@ def holds(repo, commit, history=None):
         return False
     test = (["merge-base", "--is-ancestor", commit, history] if history
             else ["cat-file", "-e", f"{commit}^{{commit}}"])
+    env = git_env()
+    if not history:
+        env["GIT_NO_LAZY_FETCH"] = "1"  # identifying a checkout must stay local in a partial clone
     try:
         return subprocess.run(["git", "-C", str(repo), *test],
-                              capture_output=True, timeout=30, env=git_env(),
+                              capture_output=True, timeout=30, env=env,
                               stdin=subprocess.DEVNULL).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -486,15 +490,51 @@ def link(found):
     return f"{found['what']} · written {found['when']}"
 
 
-def served_line(name, commands, exclude=()):
-    """The first free matching open line, or the first taken match if none is free.
+def _matching_lines(name, checks, repo):
+    """A bare project label can stand in only until a checkout is known for that check."""
+    def common(path):
+        return gitcall.common_dir(path, env=gitcall.project_env(path))
 
-    Outcome and written stamp keep the link when `ak plan check` replaces the check.
+    @cache
+    def belongs(project):
+        """True here, False elsewhere, None where the checkout cannot be identified."""
+        try:
+            path = place(name, project)
+            if path is not None:
+                return path.samefile(repo) or common(path).samefile(common(repo))
+        except (OSError, RuntimeError, ValueError, config.Error):
+            pass
+        return None
+
+    lines = open_lines(name)
+    for line in map(LINE.match, lines):
+        check = line["check"].strip()
+        if check not in checks:
+            continue
+        project = line["project"]
+        if repo is None:
+            yield line
+        elif "/" not in project and "#" not in project:
+            if not any(belongs(other["project"]) is not None for other in map(LINE.match, lines)
+                       if other["check"].strip() == check):
+                yield line
+        elif belongs(project):
+            yield line
+
+
+def served_line(name, commands, exclude=(), repo=None):
+    """The first free matching open line on `repo`, or the first taken match if none is free.
+
+    Without a checkout, match by command alone.
     """
     checks = {task.split_once(command)[0].strip() for command in commands}
-    matches = [link(line) for line in map(LINE.match, open_lines(name))
-               if line["check"].strip() in checks]
-    return next((line for line in matches if line not in exclude), matches[0] if matches else None)
+    taken = None
+    for line in _matching_lines(name, checks, repo):
+        found = link(line)
+        if found not in exclude:
+            return found
+        taken = taken or found
+    return taken
 
 
 def finished(name):
