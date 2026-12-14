@@ -191,8 +191,8 @@ sudo_recipe() {
   case $PKG_MGR in pacman|zypper)
     local f=/etc/sudoers.d/wheel
     wheel_on="groupadd -f wheel && t=\$(mktemp $f.XXXXXX) && { printf '%s\n'"
-    wheel_on+=" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' > \$t && chmod 0440 \$t"
-    wheel_on+=" && ln -T \$t $f 2>/dev/null; rm \$t; } && [ ! -L $f ] && [ -f $f ] && " ;;
+    wheel_on+=" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' | install -m 0440 -T /dev/stdin \$t"
+    wheel_on+=" && ln -T \$t $f 2>/dev/null; rm -f \$t; } && [ ! -L $f ] && [ -f $f ] && " ;;
   esac
 }
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then

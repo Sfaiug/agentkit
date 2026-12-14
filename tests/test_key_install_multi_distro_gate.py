@@ -28,8 +28,8 @@ GET_SUDO = {"dnf": "dnf install -y sudo && ",
             "zypper": "zypper --non-interactive install sudo && "}
 DROP_IN = "/etc/sudoers.d/wheel"
 TURN_ON = (f"t=$(mktemp {DROP_IN}.XXXXXX) && {{ printf '%s\\n'"
-           f" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' > $t && chmod 0440 $t"
-           f" && ln -T $t {DROP_IN} 2>/dev/null; rm $t; }} && [ ! -L {DROP_IN} ] && [ -f {DROP_IN} ] && ")
+           f" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' | install -m 0440 -T /dev/stdin $t"
+           f" && ln -T $t {DROP_IN} 2>/dev/null; rm -f $t; }} && [ ! -L {DROP_IN} ] && [ -f {DROP_IN} ] && ")
 WHEEL = {"dnf": "", "pacman": "groupadd -f wheel && " + TURN_ON,
          "zypper": "groupadd -f wheel && " + TURN_ON}
 
@@ -108,7 +108,8 @@ class MultiDistro(unittest.TestCase):
             def late(make):
                 return f"ln() {{ {make}; command ln \"$@\"; }}; "
             for label, make, goes_on, hook in (
-                    ("absent", lambda: None, True, ""), ("regular", lambda: shutil.copy(admin, at), True, ""),
+                    ("absent", lambda: None, True, ""), ("absent under noclobber", lambda: None, True, "set -C; "),
+                    ("regular", lambda: shutil.copy(admin, at), True, ""),
                     ("symlink", lambda: at.symlink_to(target), False, ""), ("directory", at.mkdir, False, ""),
                     ("regular after the check", lambda: None, True, late(f"cp {admin} {at}")),
                     ("directory after the check", lambda: None, False, late(f"mkdir {at}")),
@@ -118,16 +119,17 @@ class MultiDistro(unittest.TestCase):
                     ran = subprocess.run(["sh", "-c", hook + turn_on], capture_output=True)
                     self.assertEqual(ran.returncode == 0, goes_on, ran.stderr)
                     self.assertEqual(list(Path(folder).glob("wheel.*")), [])
-                    if label == "absent":
+                    if label.startswith("absent"):
                         self.assertEqual(at.read_text(),
                                          "Defaults:%wheel !targetpw\n%wheel ALL=(ALL:ALL) ALL\n")
                         self.assertEqual(at.stat().st_mode & 0o777, 0o440)
                     elif label.startswith("regular"):
                         self.assertEqual(at.read_text(), admin.read_text())
+                    elif label == "a failed write":
+                        self.assertFalse(os.path.lexists(at))
                     else:
                         self.assertEqual(target.read_text(), "kept\n")
-                        self.assertFalse(at.is_dir() and any(at.iterdir()))
-                        self.assertFalse(at.is_file() and not at.is_symlink())
+                        self.assertTrue(at.is_symlink() or at.is_dir() and not any(at.iterdir()))
                     shutil.rmtree(at) if at.is_dir() and not at.is_symlink() else at.unlink(missing_ok=True)
 
 
