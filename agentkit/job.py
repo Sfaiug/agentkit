@@ -1718,12 +1718,14 @@ def cmd_job_resume(argv):
                  and job.get("pid") == os.getpid())
     if launcher_alive and not own_child:
         raise config.Error(f"{argv[0]} is still running as pid {job['pid']}")
-    if background:
-        return spawn_job_bg(job_dir)
+    # Before any spawn: a child would take a finished job's pid, and the tick delivering its
+    # line could no longer strike it off as the same attempt, so it would type it again.
     if all(task["state"] in JOB_TERMINAL for task in job["tasks"]):
         job_block = job_block_line(job)
         print(f"{job_block} (already finished)")
         return 1 if any(task["state"] in JOB_UNDELIVERED for task in job["tasks"]) else 0
+    if background:
+        return spawn_job_bg(job_dir)
     # A task that names no repo inherits the checkout the job was launched from, and neither a
     # tick from cron nor a detached child starts there: the job goes back to it first.
     if job.get("cwd") and Path(job["cwd"]).is_dir():
