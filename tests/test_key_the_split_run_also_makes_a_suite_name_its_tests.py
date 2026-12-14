@@ -1,8 +1,9 @@
 """The split run also makes a suite name its tests: the check its task hands out (`ak pieces`)
-passes a branch whose `tests:` line, run as three pieces at once, names what each ran (`AK_RAN`)
-and, given a test a piece named and one none did (`AK_ONLY`), runs just the first and names the
-second as not there (`AK_NOT_THERE`), whichever piece holds its tests and however it spells
-them; it fails one naming nothing, ignoring AK_ONLY, naming no test as not there or the one it
+passes a branch whose `tests:` line, run as three pieces at once, names what each ran (`AK_RAN`),
+run whole as one piece (`AK_SHARD=1/1`) names those too, and, given a test a piece named and one
+none did (`AK_ONLY`), runs just the first and names the second as not there (`AK_NOT_THERE`),
+whichever piece holds its tests and however it spells them; it fails one naming nothing, run
+whole naming nothing or failing, ignoring AK_ONLY, naming no test as not there or the one it
 ran too, as it fails one whose pieces can run only one after another or whose piece fails.
 
 Black-box: `AK_BIN` runs the check in a project folder whose AGENTS.md declares a shell suite,
@@ -35,13 +36,14 @@ for t in $tests; do
   esac
 done
 """
-# Piece 2/3 runs the two tests `names` prints, or just those AK_ONLY lists of them, each named as
-# written, and names the rest as not there; no piece writes a file another reads.
+# Piece 2/3 and the whole line run the two tests `names` prints, or just those AK_ONLY lists of
+# them, each named as written, and names the rest as not there; no piece writes a file another
+# reads.
 VERBATIM = """names() { printf 'parses a space \\n  keeps its indent\\n'; }
 if [ -n "${AK_ONLY:-}" ]; then
   names | grep -Fxf /dev/stdin "$AK_ONLY" >"$AK_RAN"
   names | grep -vFxf /dev/stdin "$AK_ONLY" >"$AK_NOT_THERE"
-elif [ "$AK_SHARD" = 2/3 ]; then names >"$AK_RAN"; fi
+else case $AK_SHARD in 2/3|1/1) names >"$AK_RAN" ;; esac; fi
 """
 
 
@@ -66,6 +68,12 @@ class TheSplitRunAlsoMakesASuiteNameItsTests(unittest.TestCase):
     def test_a_suite_that_names_no_test_it_ran_fails(self):
         unnamed = NAMING.replace('"${AK_RAN:-/dev/null}"', "/dev/null")
         self.assertNotEqual(self.check(unnamed).code, 0)
+
+    def test_a_suite_whose_whole_run_names_nothing_or_fails_fails(self):
+        self.assertNotEqual(self.check(VERBATIM.replace("2/3|1/1", "2/3")).code, 0)
+        self.assertNotEqual(self.check(NAMING.replace("HOLDER/3|1/1", "HOLDER/3")).code, 0)
+        failing = '[ "$AK_SHARD" != 1/1 ] || [ -n "${AK_ONLY:-}" ] || exit 1\n'
+        self.assertNotEqual(self.check(NAMING + failing).code, 0)
 
     def test_a_suite_running_everything_whatever_ak_only_lists_fails(self):
         self.assertNotEqual(self.check(NAMING.replace('[ -n "${AK_ONLY:-}" ]', "false")).code, 0)
