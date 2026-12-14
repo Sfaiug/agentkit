@@ -472,7 +472,10 @@ note() {{ echo "note: $*" >&2; }}
 py_ok() {{ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; }}
 {source[source.index('shell_quote()'):source.index('# Keep how this install')]}{gh_login}
 '''
-        environment = {**os.environ, 'PATH': f'{fakebin}:/usr/bin:/bin', 'AGENTKIT_TMUX_SOCKET': 'agentkit-test'}
+        # Only the fixture's own environment: a caller's GROK_HOME, XDG_CONFIG_HOME and the like
+        # would point the harness adapters at that caller's credentials.
+        environment = {'HOME': str(self.home), 'TMPDIR': str(self.home), 'PATH': f'{fakebin}:/usr/bin:/bin',
+                       'AGENTKIT_TMUX_SOCKET': 'agentkit-test'}
         result = subprocess.run(['bash'], input=prelude + tail, env=environment, cwd=self.home,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
