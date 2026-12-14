@@ -21,9 +21,11 @@ from test_key_your_runs_highlight import COLOURED, rested
 from test_key_your_runs_screen import ORCH_KEYS, last_line
 from test_key_your_runs_space_marks import MARKED_NOTE_100
 
-# (name, tasks, of them live, the team), each orchestrated by nova at high and reviewed by crux
+# (name, tasks, of them live, the team), each orchestrated by nova at high and reviewed by crux;
+# gale's recording the model its config.toml entry below names, so marking it counts them
 TEAMS = [("max", 30, 20, {}), ("none", 30, 10, {"executor_effort": None}),
-         ("gale", 5, 5, {"executor": "gale", "executor_effort": "high"})]
+         ("gale", 5, 5, {"executor": "gale", "executor_effort": "high",
+                         "executor_harness": "codex", "executor_model": "gale"})]
 BOLT = f"Bolt 3 max{' ' * 16}30  67% 49–81                50%      1.8  2.2 h  1.9 h      -"
 # bolt at max, both marked builders, and all tasks with no builder marked
 BOLTS = {30: ("20 of 30 tasks merged, 2.2 h of work and 1.9 h of wait per merged task",
