@@ -78,8 +78,10 @@ class ProjectIdentity(LiveRuns):
             self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=clone))
             self.write(line("Stale", "~#000000000000"))
             self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=clone))
-            legacy, = self.write(line("Legacy", clone.name))
-            self.assertEqual(plan.served_line(SEAT, [CHECK], repo=clone), legacy)
+            for label in (clone.name, "~acme#42", "~acme-C#-examples"):
+                with self.subTest(label=label):
+                    legacy, = self.write(line("Legacy", label))
+                    self.assertEqual(plan.served_line(SEAT, [CHECK], repo=clone), legacy)
 
     def test_a_failed_comparison_does_not_make_a_known_project_unknown(self):
         clone = self.root / "clone"

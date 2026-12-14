@@ -38,10 +38,11 @@ CHECK_LIMIT = 600    # an unfinished check proves nothing
 EYE = "your eye"
 DEFERRED = " · deferred"
 STAMP = "%Y-%m-%d %H:%M"
+COMMIT = r"[0-9a-f]{7,40}"
 LINE = re.compile(r"^- \[(?P<mark>[ x])\] (?P<what>.+?) · (?:check: `(?P<check>[^`]+)`|"
                   + EYE + r") · (?P<project>.+?)(?P<deferred>" + re.escape(DEFERRED) + r")? · written "
                   r"(?P<when>\d{4}-\d\d-\d\d \d\d:\d\d)"
-                  r"(?: on (?P<base>[0-9a-f]{7,40}))?(?: · done (?P<done>.+))?$")
+                  rf"(?: on (?P<base>{COMMIT}))?(?: · done (?P<done>.+))?$")
 
 
 def seat():
@@ -249,7 +250,7 @@ def holds(repo, commit, history=None):
     whichever branch is checked out there?  With `history`, that revision must descend from
     it: a remote changed to another repository brings that one's history into the same
     objects, the old root still among them, so what a check runs on is held to its own."""
-    if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+    if not re.fullmatch(COMMIT, commit):
         return False
     test = (["merge-base", "--is-ancestor", commit, history] if history
             else ["cat-file", "-e", f"{commit}^{{commit}}"])
@@ -444,7 +445,7 @@ BOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s*\[[^\]\n]*\](?!\()")
 # what marks a line `ak plan` wrote, however its spacing was changed by hand since
 WRITTEN = re.compile(r"\bcheck\s*:|·\s*written\b|·\s*your\s+eye\b|·\s*done\b", re.I)
 # the done a check line's proof stamps: the commit its check passed on
-PASSED_ON = re.compile(r"[0-9a-f]{7,40}(?: |$)")
+PASSED_ON = re.compile(rf"{COMMIT}(?: |$)")
 
 
 def is_open(line):
@@ -496,7 +497,7 @@ def _matching_lines(name, checks, repo):
     def bare(project):
         # A basename may contain a literal '#', and a home path can have no slash.
         shown, _, written = project.rpartition("#")
-        return "/" not in project and not (shown.startswith("~") and written)
+        return "/" not in project and not (shown.startswith("~") and re.fullmatch(COMMIT, written))
 
     @cache
     def checkout(project):
