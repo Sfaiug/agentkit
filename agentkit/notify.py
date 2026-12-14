@@ -595,6 +595,13 @@ PROMPT_WRITTEN = 2     # seconds a prompt's own message is given to reach the se
 WRITTEN_STEPS = (0.02, 0.03, 0.05, 0.08, 0.12, 0.2)
 
 
+def reply_at(name, since, seat=None):
+    """When the owner last wrote after the question, excluding replies to specific cards."""
+    if since is not None:
+        return max((m["at"] for m in owner_messages(name, seat)
+                    if "replies" not in m and m["at"] > since), default=None)
+
+
 def answer_written(name, at=None, wait=0):
     """A message of the owner's in that seat's conversation, written after what it asked them,
     answers it now, by the path their prompt takes (`answered`), whoever asked it.  Their prompt
@@ -628,9 +635,8 @@ def answer_written(name, at=None, wait=0):
     deadline = time.monotonic() + wait
     steps = itertools.chain(WRITTEN_STEPS, itertools.repeat(WRITTEN_STEPS[-1]))
     while since is not None and not kept:
-        typed = max((m["at"] for m in owner_messages(name, seat)
-                     if "replies" not in m), default=0)
-        if typed > since:
+        typed = reply_at(name, since, seat)
+        if typed is not None:
             return answered(name, at or time.time(), typed=typed)
         now = time.monotonic()
         if now >= deadline:
