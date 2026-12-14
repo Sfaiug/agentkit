@@ -82,12 +82,12 @@ REVIEWS = [("fix-api", 1, "medium"), ("fix-api", 2, "high"), ("write-cache", 1, 
 
 
 def history(home, runs, reviews, findings=None):
-    """Write runs with their configured worker models unless the run supplies its own fields.
-    Former workers ran on codex with the harness picking the model."""
+    """Write runs with each role's configured model unless the run supplies its own fields.
+    Former models ran on codex with the harness picking the model."""
     models = akconfig.read(home)["models"]
     runs = [row.copy() for row in runs]
     for row in runs:
-        for role in ("executor", "reviewer"):
+        for role in ("orchestrator", "executor", "reviewer"):
             harness, model = f"{role}_harness", f"{role}_model"
             if row.get(role) and harness not in row and model not in row:
                 entry = models.get(row[role], {"harness": "codex"})
