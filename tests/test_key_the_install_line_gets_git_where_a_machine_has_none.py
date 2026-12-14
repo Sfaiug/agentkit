@@ -58,7 +58,7 @@ class InstallLineGetsGit(unittest.TestCase):
         return done, home.path, ([json.loads(r) for r in log.read_text().splitlines()] if log.exists() else [])
 
     def assert_installed(self, calls, home):
-        self.assertFalse(any(c[0] == "sudo" for c in calls), calls)
+        self.assertFalse(any(c[0] in ("su", "sudo") for c in calls), calls)
         self.assertEqual([c[-1] for c in calls if c[:2] == ["git", "clone"]], [str(home / "agentkit")])
         self.assertEqual(calls[-1], ["install.sh"])
 
@@ -75,29 +75,29 @@ class InstallLineGetsGit(unittest.TestCase):
         self.assertEqual(calls[:2], [["apt-get", "update"], ["apt-get", "install", "-y", "git"]])
         self.assert_installed(calls[2:], home)
 
-    def recovery(self, done):
+    def assert_recovery(self, done):
         self.assertEqual((done.code, done.out), (1, ""), done.err)
         why, command, retry, line = done.err.splitlines()[-4:]
         self.assertEqual(why, "Git is missing and sudo cannot install it. With root's password, run:")
         self.assertTrue(command.startswith("  su -l -c "), command)
         self.assertEqual(retry, "then log out and in again, and run:")
         self.assertEqual(line, "  " + install_line())
-        return command
+        ran, _, calls = self.run_line(command, has_sudo=False)
+        self.assertEqual((ran.code, calls[1:]), (0, [
+            ["apt-get", "update"], ["apt-get", "install", "-y", "sudo", "git"],
+            ["usermod", "-aG", "sudo", "--", ACCOUNT]]), ran.err)
 
     def test_an_account_with_neither_git_nor_sudo_is_told_how_to_get_git_and_nothing_runs(self):
         done, home, calls = self.run_line(has_sudo=False)
         self.assertEqual(calls, [], done.err)
         self.assertFalse((home / "agentkit").exists())
-        done, _, calls = self.run_line(self.recovery(done), has_sudo=False)
-        self.assertEqual((done.code, calls[1:]), (0, [
-            ["apt-get", "update"], ["apt-get", "install", "-y", "sudo", "git"],
-            ["usermod", "-aG", "sudo", "--", ACCOUNT]]), done.err)
+        self.assert_recovery(done)
 
     def test_failed_apt_get_does_not_clone_and_exits_nonzero(self):
         for fail in ("update", "install"):
             with self.subTest(fail):
                 done, home, calls = self.run_line(apt_fail=fail)
-                self.recovery(done)
+                self.assert_recovery(done)
                 self.assertFalse((home / "agentkit").exists())
                 self.assertIn(["sudo", "apt-get", "update"], calls)
                 self.assertEqual(["sudo", "apt-get", "install", "-y", "git"] in calls, fail == "install")
