@@ -28,10 +28,11 @@ else cat "$(echo "$AK_SHARD" | tr / -)" >"$AK_RAN"; fi
 """
 WHOLE = "login logout signup billing"
 SPLIT = ("login", "logout", "signup billing")
-# The same suite ending each name it reports in CRLF, and naming each absent test twice.
-CRLF = SUITE.replace('>"$AK_NOT_THERE"', '| sed p >"$AK_NOT_THERE"') + """sed -i 's/$/\\r/' "$AK_RAN"
-[ -z "${AK_NOT_THERE:-}" ] || sed -i 's/$/\\r/' "$AK_NOT_THERE"
-"""
+# The same suite ending each name it reports in CRLF, and naming each absent test twice, by
+# POSIX awk and sed alone: an in-place edit reads differently on macOS and would leave LF.
+CRLF = """crlf() { awk '{ printf "%s\\r\\n", $0 }'; }\n""" + SUITE.replace(
+    '>"$AK_RAN"', '| crlf >"$AK_RAN"').replace('>"$AK_NOT_THERE"',
+                                              '| sed p | crlf >"$AK_NOT_THERE"')
 
 
 class ASuiteSplitRunsTheWholeSuitesTestsOnceEach(unittest.TestCase):
