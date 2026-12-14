@@ -52,6 +52,8 @@ UNITS = tuple(f"browser-bridge-{part}.service"
 UNIT_DIR = Path("/etc/systemd/system")
 PACKAGES = ("chromium", "xvfb", "openbox", "x11vnc", "novnc", "websockify",
             "xdotool", "imagemagick")
+NOVNC_HTML = Path("/usr/share/novnc/vnc.html")
+WEBSOCKIFY_BIN = Path("/usr/bin/websockify")
 PAYLOAD_FILES = ("bridge.py", "install.sh", "prepare-profile.py", "wait-ready.py",
                  "stop-chromium.py", "requirements.txt")
 CREDENTIALS = {"SECRET": "browser-bridge-vnc.txt",       # the password as text, for the owner
@@ -579,10 +581,17 @@ def vendor():
         else f"incomplete in {PAYLOAD.relative_to(config.REPO)}/ and the stack has no more to give"
 
 
-def missing_packages():
-    """The apt packages that are not installed, or None where there is no dpkg."""
-    if shutil.which("dpkg-query") is None:
+def missing_packages(manager=...):
+    """The browser packages still needed, or None without a supported package manager."""
+    from browser import bootstrap
+    manager = bootstrap.pkg_manager() if manager is ... else manager
+    if manager is None:
         return None
+    if manager != "apt":
+        try:
+            return bootstrap.pkg_missing(manager, PACKAGES, NOVNC_HTML, WEBSOCKIFY_BIN, config.child_env())
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise config.Error(f"cannot check browser packages: {exc}") from None
     missing = []
     for package in PACKAGES:
         try:
@@ -826,15 +835,24 @@ def install(argv):
         say(f"setup     {refused}")
         return 0
     say(f"payload   {vendor()}")
-    missing = missing_packages()
+    from browser import bootstrap
+    manager = bootstrap.pkg_manager()
+    missing = missing_packages(manager)
     if missing is None:
-        say("packages  no dpkg on this machine; the stack is Debian-only")
+        say("packages  no supported package manager on this machine")
     elif missing:
         say(f"packages  installing {', '.join(missing)}")
-        apt_install(missing)
-        still = missing_packages()
+        if manager == "apt":
+            apt_install(missing)
+        else:
+            try:
+                bootstrap.pkg_install(manager, missing, config.child_env())
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise config.Error(str(exc)) from None
+        still = missing_packages(manager)
         if still:
-            raise config.Error(f"apt-get reported success but {', '.join(still)} is still missing")
+            tool = "apt-get" if manager == "apt" else manager
+            raise config.Error(f"{tool} reported success but {', '.join(still)} is still missing")
         say(f"packages  installed {', '.join(missing)}")
     else:
         say(f"packages  all {len(PACKAGES)} present")
