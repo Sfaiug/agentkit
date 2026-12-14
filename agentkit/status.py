@@ -948,7 +948,7 @@ def tests_status():
         if seconds is not None and target is not None and seconds > target:
             proposals.append("split")
         if flakes and not catches:
-            proposals.append("fix or delete")
+            proposals.append("investigate flake")
         rows.append([name, f"{seconds:.1f}s" if seconds is not None else "–",
                      str(flakes), str(catches), str(main_red), "; ".join(proposals)])
     rows.sort(key=lambda row: (not row[-1], -times.get(row[0], -1), row[0]))
