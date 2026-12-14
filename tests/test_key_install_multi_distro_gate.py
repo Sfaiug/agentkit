@@ -27,9 +27,8 @@ GET_SUDO = {"dnf": "dnf install -y sudo && ",
             "pacman": "pacman -Syu --noconfirm --needed sudo && ",
             "zypper": "zypper --non-interactive install sudo && "}
 DROP_IN = "/etc/sudoers.d/wheel"
-TURN_ON = (f"[ ! -L {DROP_IN} ] && {{ [ -e {DROP_IN} ] || printf '%s\\n'"
-           f" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL'"
-           f" | install -m 0440 -T /dev/stdin {DROP_IN}; }} && [ -f {DROP_IN} ] && ")
+TURN_ON = (f"[ ! -L {DROP_IN} ] && {{ [ -e {DROP_IN} ] || (umask 0337 && set -C && printf '%s\\n'"
+           f" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' > {DROP_IN}); }} && [ -f {DROP_IN} ] && ")
 WHEEL = {"dnf": "", "pacman": "groupadd -f wheel && " + TURN_ON,
          "zypper": "groupadd -f wheel && " + TURN_ON}
 
@@ -100,29 +99,26 @@ class MultiDistro(unittest.TestCase):
 
     def test_the_drop_in_goes_only_where_nothing_is_and_only_a_regular_file_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
-            at, target, late = Path(folder, "wheel"), Path(folder, "target"), Path(folder, "bin")
+            at, target, admin = Path(folder, "wheel"), Path(folder, "target"), Path(folder, "admin")
             target.write_text("kept\n")
-            policy = "%wheel ALL=(root) /usr/bin/systemctl status\n"
-            late.mkdir()
-            # an install that finds a directory made after the check
-            (late / "install").write_text(f"#!/bin/sh\nmkdir {at}\nexec {shutil.which('install')} \"$@\"\n")
-            (late / "install").chmod(0o755)
+            admin.write_text("%wheel ALL=(root) /usr/bin/systemctl status\n")
             turn_on = TURN_ON.replace(DROP_IN, str(at)) + "true"
-            for label, make, goes_on, path in (
-                    ("absent", lambda: None, True, ""), ("regular", lambda: at.write_text(policy), True, ""),
+            # what an administrator publishes after the check, just before the drop-in is written
+            late = f"umask() {{ cp {admin} {at}; command umask \"$@\"; }}; "
+            for label, make, goes_on, hook in (
+                    ("absent", lambda: None, True, ""), ("regular", lambda: shutil.copy(admin, at), True, ""),
                     ("symlink", lambda: at.symlink_to(target), False, ""), ("directory", at.mkdir, False, ""),
-                    ("directory after the check", lambda: None, False, f"{late}:")):
+                    ("regular after the check", lambda: None, False, late)):
                 with self.subTest(label):
                     make()
-                    ran = subprocess.run(["sh", "-c", turn_on], capture_output=True,
-                                         env={**os.environ, "PATH": path + os.environ["PATH"]})
+                    ran = subprocess.run(["sh", "-c", hook + turn_on], capture_output=True)
                     self.assertEqual(ran.returncode == 0, goes_on, ran.stderr)
                     if label == "absent":
                         self.assertEqual(at.read_text(),
                                          "Defaults:%wheel !targetpw\n%wheel ALL=(ALL:ALL) ALL\n")
                         self.assertEqual(at.stat().st_mode & 0o777, 0o440)
-                    elif label == "regular":
-                        self.assertEqual(at.read_text(), policy)
+                    elif label.startswith("regular"):
+                        self.assertEqual(at.read_text(), admin.read_text())
                     else:
                         self.assertEqual(target.read_text(), "kept\n")
                         self.assertFalse(at.is_dir() and any(at.iterdir()))
