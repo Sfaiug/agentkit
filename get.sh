@@ -14,34 +14,40 @@ ensure_git() {
             fi ;;
         Linux)
             command -v git >/dev/null 2>&1 && return 0
-            sudo=
-            if [ "$(id -u)" != 0 ]; then sudo=sudo; fi
-            if command -v apt-get >/dev/null 2>&1; then
-                $sudo apt-get update && $sudo apt-get install -y git
-            elif command -v dnf >/dev/null 2>&1; then
-                $sudo dnf install -y git
-            elif command -v pacman >/dev/null 2>&1; then
-                $sudo pacman -Syu --noconfirm --needed git
-            elif command -v zypper >/dev/null 2>&1; then
-                $sudo zypper --non-interactive install git
-            else
-                die 'Install Git, then try again.'
+            # Stock Arch and openSUSE leave %wheel off, a minimal openSUSE has no wheel group,
+            # and openSUSE's targetpw asks root's password: root turns wheel on for sudo.
+            wheel='groupadd -f wheel && printf "%s\n" "Defaults:%wheel !targetpw" "%wheel ALL=(ALL:ALL) ALL" | install -m 0440 -T /dev/stdin /etc/sudoers.d/wheel && '
+            group=wheel on=
+            if command -v apt-get >/dev/null 2>&1; then get='apt-get update && apt-get install -y' group=sudo
+            elif command -v dnf >/dev/null 2>&1; then get='dnf install -y'
+            elif command -v pacman >/dev/null 2>&1; then get='pacman -Syu --noconfirm --needed' on=$wheel
+            elif command -v zypper >/dev/null 2>&1; then get='zypper --non-interactive install' on=$wheel
+            else die 'Install Git, then try again.'
+            fi
+            if [ "$(id -u)" = 0 ]; then /bin/sh -c "$get git"
+            elif ! command -v sudo >/dev/null 2>&1 || ! sudo /bin/sh -c "$get git"; then
+                die "Git is missing and sudo cannot install it. With root's password, run:
+  su -l -c '$get sudo git && ${on}usermod -aG $group $(id -un)'
+then log out and in again, and run:
+  curl -fsSL https://agorsy.com/install | sh"
             fi ;;
     esac
 }
 
 clone_one() {
-    if [ -n "${AK_REF+set}" ]; then
-        branch=$AK_REF
-    else
+    live= branch=${AK_REF-}
+    if [ -z "${AK_REF+set}" ]; then
         heads=$(git ls-remote --heads -- "$1" refs/heads/live refs/heads/main) || return 1
-        if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/live$'; then branch=live
-        elif printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/main$'; then branch=main
-        else return 1
-        fi
+        if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/live$'; then live=live branch=live; fi
+        if printf '%s\n' "$heads" | grep -q '[[:space:]]refs/heads/main$'; then branch=main; fi
+        [ -n "$branch" ] || return 1
     fi
     absent "$2" || die "Already exists: $2"
-    git clone -o origin --branch "$branch" -- "$1" "$2" && return 0
+    # ak updates only a checkout on main (update.py's left_as_is), so a fresh one is main at live.
+    git clone -o origin --branch "$branch" -- "$1" "$2" && case $live:$branch in
+        live:main) git -C "$2" reset -q --hard refs/remotes/origin/live ;;
+        live:live) git -C "$2" checkout -q -B main refs/remotes/origin/live && git -C "$2" branch -q -D live ;;
+    esac && return 0
     absent "$2" || die "Clone failed. Inspect $2 before retrying."
     return 1
 }

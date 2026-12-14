@@ -1,0 +1,107 @@
+"""A fresh install by get.sh is one ak updates: a clean main at origin/live's commit, its clone's
+post-checkout hook told of a new checkout.  A Linux user without Git, sudo or a sudo that lets
+them in is told the line root runs to install both and let them in, by their own login name."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+GET = (Path(__file__).resolve().parents[1] / "get.sh").read_text()
+
+
+def script(path, body):
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+
+
+class UpdateReady(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.dir = self.home / "agentkit"
+        self.env = dict(HOME=str(self.home), PATH=os.environ["PATH"], AK_TTY="", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_CONFIG_NOSYSTEM="1", AK_REPO_URL=str(self.home / "remote.git"))
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], env=self.env, cwd=self.home, text=True).strip()
+
+    def get(self, status=0, **env):
+        result = subprocess.run(["/bin/sh", "-s"], input=GET, cwd=self.home, env={**self.env, **env},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result
+
+    def remote(self, *branches):
+        src = self.home / "src"
+        self.git("init", "-q", "-b", branches[0], src)
+        for branch in branches:
+            self.git("-C", src, "checkout", "-qB", branch)
+            script(src / "install.sh", f"echo {branch}")
+            self.git("-C", src, "add", "install.sh")
+            self.git("-C", src, "-c", "user.name=Acme", "-c", "user.email=acme@example.org", "commit", "-qm", branch)
+        self.git("clone", "-q", "--bare", src, self.home / "remote.git")
+
+    def assert_main_at_live(self):
+        hooks = self.home / "hooks"
+        hooks.mkdir()
+        script(hooks / "post-checkout", 'echo "$@" >> "$HOME/checkouts"')
+        self.assertEqual(self.get(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath",
+                                  GIT_CONFIG_VALUE_0=str(hooks)).stdout, "live\n")
+        old, _, kind = (self.home / "checkouts").read_text().split("\n")[0].split()
+        self.assertEqual((old, kind), ("0" * len(old), "1"))
+        self.assertEqual(self.git("-C", self.dir, "for-each-ref", "--format=%(refname:short)", "refs/heads"), "main")
+        self.assertEqual(self.git("-C", self.dir, "symbolic-ref", "--short", "HEAD"), "main")
+        self.assertEqual(self.git("-C", self.dir, "rev-parse", "HEAD"), self.git("-C", self.dir, "rev-parse", "origin/live"))
+        self.assertEqual(self.git("-C", self.dir, "status", "--porcelain", "--untracked-files=normal"), "")
+
+    def test_main_and_live(self):
+        self.remote("main", "live")
+        self.assert_main_at_live()
+        self.assertEqual(self.git("-C", self.dir, "rev-parse", "--abbrev-ref", "main@{upstream}"), "origin/main")
+
+    def test_live_alone(self):
+        self.remote("live")
+        self.assert_main_at_live()
+
+    def test_a_named_ref_is_kept(self):
+        self.remote("main", "live")
+        self.assertEqual(self.get(AK_REF="live").stdout, "live\n")
+        self.assertEqual(self.git("-C", self.dir, "symbolic-ref", "--short", "HEAD"), "live")
+
+    def test_root_installs_sudo_and_git(self):
+        self.env["PATH"] = str(self.bin)
+        script(self.bin / "uname", "echo Linux")
+        script(self.bin / "id", 'case "$*" in -u) echo 1000;; -un) echo alice;; *) echo mallory;; esac')
+        script(self.bin / "su", '[ "$1 $2" = "-l -c" ] && exec /bin/sh -c "$3"')
+        for name in ("apt-get", "dnf", "pacman", "zypper", "groupadd", "usermod"):
+            script(self.bin / name, 'echo "${0##*/} $*" >> "$HOME/log"')
+        script(self.bin / "install", 'echo "install $*" >> "$HOME/log"; /bin/cat >> "$HOME/log"')
+        wheel = ["groupadd -f wheel", "install -m 0440 -T /dev/stdin /etc/sudoers.d/wheel",
+                 "Defaults:%wheel !targetpw", "%wheel ALL=(ALL:ALL) ALL", "usermod -aG wheel alice"]
+        for manager, expected in [
+            ("apt-get", ["apt-get update", "apt-get install -y sudo git", "usermod -aG sudo alice"]),
+            ("dnf", ["dnf install -y sudo git", "usermod -aG wheel alice"]),
+            ("pacman", ["pacman -Syu --noconfirm --needed sudo git", *wheel]),
+            ("zypper", ["zypper --non-interactive install sudo git", *wheel]),
+        ]:
+            for sudo in (None, "exit 1"):
+                with self.subTest(manager=manager, sudo=sudo):
+                    if sudo:
+                        script(self.bin / "sudo", sudo)
+                    lines = self.get(status=1).stderr.splitlines()
+                    self.assertFalse(self.dir.exists())
+                    self.assertFalse((self.home / "log").exists())
+                    self.assertEqual(lines[-1], "  curl -fsSL https://agorsy.com/install | sh")
+                    su = [line.strip() for line in lines if line.startswith("  su -l -c '")]
+                    self.assertEqual(len(su), 1, lines)
+                    subprocess.run(["/bin/sh", "-c", su[0]], env=self.env, cwd=self.home, check=True)
+                    self.assertEqual((self.home / "log").read_text().splitlines(), expected)
+                    (self.home / "log").unlink()
+                    (self.bin / "sudo").unlink(missing_ok=True)
+            (self.bin / manager).unlink()
+
+
+if __name__ == "__main__":
+    unittest.main()
