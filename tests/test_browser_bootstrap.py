@@ -450,7 +450,7 @@ if [[ "$*" == *" -F "* ]]; then exit 0; fi
 ''')
         for name in ('gh', 'tailscale', 'security'):
             script(name, 'exit 1\n')
-        for name in ('claude', 'codex', 'muse'):
+        for name in ('claude', 'codex', 'muse', 'grok', 'opencode', 'agy'):
             script(name, 'exit 0\n')
         source = (REPO / 'install.sh').read_text()
         tail = source[source.index('# --- (3b)'):]
