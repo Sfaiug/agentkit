@@ -114,7 +114,7 @@ class UpdateReady(unittest.TestCase):
                     self.assertEqual(lines[-1], "  curl -fsSL https://agorsy.com/install | sh")
                     su = [line.strip() for line in lines if line.startswith("  su -l -c '")]
                     self.assertEqual(len(su), 1, lines)
-                    subprocess.run(["/bin/sh", "-c", su[0]], env=self.env, cwd=self.home)
+                    subprocess.run(["/bin/sh", "-c", su[0]], env=self.env, cwd=self.home, check=True)
                     self.assertEqual((self.home / "log").read_text().splitlines(), expected)
                     self.assertEqual(state(), before or written)
                     (self.home / "log").unlink()

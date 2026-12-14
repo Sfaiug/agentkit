@@ -22,9 +22,9 @@ ensure_git() {
         Linux)
             command -v git >/dev/null 2>&1 && return 0
             # Stock Arch and openSUSE leave %wheel off, a minimal openSUSE has no wheel group, and
-            # openSUSE's targetpw asks root's password: root turns wheel on where no policy is,
-            # last, as an existing one ends the line. Only && and [ ]: root's shell may be fish.
-            wheel=' && [ ! -e /etc/sudoers.d/wheel ] && [ ! -L /etc/sudoers.d/wheel ] && printf "%s\n" "Defaults:%wheel !targetpw" "%wheel ALL=(ALL:ALL) ALL" | install -m 0440 -T /dev/stdin /etc/sudoers.d/wheel'
+            # openSUSE's targetpw asks root's password: root turns wheel on where no policy, file
+            # or link, is. /bin/sh decides that, as root's login shell may be fish, which lacks { }.
+            wheel=' && /bin/sh -c "[ -e /etc/sudoers.d/wheel ] || [ -L /etc/sudoers.d/wheel ] || printf \"%s\n\" \"Defaults:%wheel !targetpw\" \"%wheel ALL=(ALL:ALL) ALL\" | install -m 0440 -T /dev/stdin /etc/sudoers.d/wheel"'
             sudo=sudo up= group=wheel on=
             if [ "$(id -u)" = 0 ]; then sudo=; fi
             if command -v apt-get >/dev/null 2>&1; then up='apt-get update' get='apt-get install -y' group=sudo
