@@ -1560,7 +1560,11 @@ def next_move(state, run_dir):
     if (state.get("state") == "fail" and review_failed(state)
             and len(state.get("round_summaries") or []) >= (state.get("rounds") or 0) > 0):
         return "split the task", ""
-    if state.get("state") == "blocked" or failed_check(state):
+    if state.get("state") == "blocked":
+        # A sibling can spend the last round while this notice waits for its seat.
+        branch = state.get("branch")
+        return "split or redesign the task", f" (original branch `{branch}`)" if branch else ""
+    if failed_check(state):
         return "rewrite the task and relaunch it", f" with `from: {state['branch']}`" if state.get("branch") else ""
     return "read the result", ""
 
