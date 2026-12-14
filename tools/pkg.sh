@@ -24,9 +24,8 @@ pkg_map() (
     dnf:ssh-client|zypper:ssh-client) printf '%s\n' openssh-clients ;;
     pacman:ssh-client|pacman:openssh-server|zypper:openssh-server) printf '%s\n' openssh ;;
     pacman:python3) printf '%s\n' python ;;
-    dnf:xvfb) printf '%s\n' xorg-x11-server-Xvfb ;;
+    dnf:xvfb|zypper:xvfb) printf '%s\n' xorg-x11-server-Xvfb ;;
     pacman:xvfb) printf '%s\n' xorg-server-xvfb ;;
-    zypper:xvfb) printf '%s\n' xorg-x11-server-extra ;;
     dnf:websockify|zypper:websockify) printf '%s\n' python3-websockify ;;
     pacman:websockify) printf '%s\n' python-websockify ;;
     dnf:imagemagick|zypper:imagemagick) printf '%s\n' ImageMagick ;;
@@ -44,7 +43,8 @@ pkg_installed() {
   [ -n "$pkg" ] && mgr=$(pkg_manager) || return 1
   case "$mgr" in
     apt) status=$(dpkg-query -W -f='${Status}' -- "$pkg" 2>/dev/null) || return 1; [ "$status" = "install ok installed" ] ;;
-    dnf|zypper) rpm -q -- "$pkg" >/dev/null 2>&1 ;;
+    # Names like python3-websockify or noto-* fonts may be provides of another package, which plain `rpm -q` misses.
+    dnf|zypper) rpm -q --whatprovides -- "$pkg" >/dev/null 2>&1 ;;
     pacman) pacman -Q -- "$pkg" >/dev/null 2>&1 ;;
   esac
 }
@@ -101,7 +101,7 @@ pkg_install() (
     apt) [ "${AK_PKG_NO_UPDATE:-}" = 1 ] || _pkg_run env DEBIAN_FRONTEND=noninteractive apt-get update -y || return $?
          _pkg_run env DEBIAN_FRONTEND=noninteractive apt-get install -y -- "${pkgs[@]}" ;;
     dnf) _pkg_run dnf install -y -- "${pkgs[@]}" ;;
-    pacman) _pkg_run pacman -Sy --noconfirm --needed -- "${pkgs[@]}" ;;
+    pacman) _pkg_run pacman -Syu --noconfirm --needed -- "${pkgs[@]}" ;;
     zypper) _pkg_run zypper --non-interactive install -- "${pkgs[@]}" ;;
   esac
 )

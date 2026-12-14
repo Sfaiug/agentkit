@@ -24,7 +24,7 @@ class PkgInstallAndServices(unittest.TestCase):
     def test_install_managers_no_update_and_edge_cases(self):
         for cmd, extra, want in (
             ("apt-get", {"env": ENV}, ["apt-get|df=noninteractive|update|-y", "apt-get|df=noninteractive|install|-y|--|nodejs|npm|bubblewrap|cron"]),
-            ("dnf", {}, ["dnf|df=|install|-y|--|nodejs|npm|bubblewrap|cronie"]), ("pacman", {}, ["pacman|df=|-Sy|--noconfirm|--needed|--|nodejs|npm|bubblewrap|cronie"]),
+            ("dnf", {}, ["dnf|df=|install|-y|--|nodejs|npm|bubblewrap|cronie"]), ("pacman", {}, ["pacman|df=|-Syu|--noconfirm|--needed|--|nodejs|npm|bubblewrap|cronie"]),
             ("zypper", {}, ["zypper|df=|--non-interactive|install|--|nodejs|npm|bubblewrap|cronie"]),
         ):
             b, log = self.make_bin({cmd: REC(cmd), **extra})
