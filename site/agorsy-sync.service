@@ -4,4 +4,10 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=oneshot
+# A stalled origin fails this run instead of holding it, and every later timer elapse, forever.
+TimeoutStartSec=5min
+# Exact refspecs fail the fetch while origin lacks main or live, so pruning never leaves sync.sh
+# (which drops GIT_*) to publish a stale local branch instead.
+Environment=GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=remote.origin.fetch GIT_CONFIG_VALUE_0=+refs/heads/main:refs/remotes/origin/main GIT_CONFIG_KEY_1=remote.origin.fetch GIT_CONFIG_VALUE_1=+refs/heads/live:refs/remotes/origin/live
+ExecStartPre=/usr/bin/git -c safe.directory=/opt/agentkit -C /opt/agentkit fetch --prune origin
 ExecStart=/opt/agentkit/site/sync.sh /opt/agentkit /var/www/agorsy
