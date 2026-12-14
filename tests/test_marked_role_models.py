@@ -61,6 +61,7 @@ class MarkedRoleModels(unittest.TestCase):
             self.assertEqual(usage.marked_providers(cfg), {"p_acme", "p_bolt"})
         for bad_defaults, audit_tbl in (
             ({"orchestrator": "acme", "workers": ["acme"], "reviewers": ["bolt", 17]}, {"on": True}),
+            ({"orchestrator": "acme", "workers": ["acme"], "reviewers": None}, {"on": True}),
             ({"orchestrator": "acme", "workers": ["bolt", 17]}, {"on": True, "workers": ["acme"]}),
         ):
             with self.assertRaisesRegex(config.Error, r"\[audit\]\.reviewers must list model names"):

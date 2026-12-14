@@ -12,6 +12,10 @@ def review_group(workers, reviewers):
     return workers if reviewers is None else reviewers
 
 
+def reviewers(record):
+    return record["reviewers"] if "reviewers" in record else record.get("workers")
+
+
 def _list(value):
     return [name for name in value if isinstance(name, str)] if isinstance(value, list) else []
 
@@ -50,7 +54,7 @@ def names(record, role, offered=None):
         return [chosen] if isinstance(chosen, str) and chosen else []
     if role == "executor":
         return _list(record.get("workers"))
-    return _list(review_group(record.get("workers"), record.get("reviewers")))
+    return _list(reviewers(record))
 
 
 def marked(cfg, record, role):
