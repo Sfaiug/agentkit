@@ -79,9 +79,9 @@ class TestAudit(unittest.TestCase):
             "tests/test_shaky.py", "tests/test_equal.py", "tests/test_unused.py",
             "tests/test_api.py", "tests/test_caught.py", "tests/test_untimed.py"])
         self.assertEqual(rows["tests/test_slow.py"], ["224.0s", "0", "0", "0", "split"])
-        self.assertEqual(rows["tests/test_shaky.py"], ["2.0s", "2", "0", "0", "fix", "or", "delete"])
+        self.assertEqual(rows["tests/test_shaky.py"], ["2.0s", "2", "0", "0", "investigate", "flake"])
         self.assertEqual(rows["tests/test_both.py"],
-                         ["100.0s", "1", "0", "0", "split;", "fix", "or", "delete"])
+                         ["100.0s", "1", "0", "0", "split;", "investigate", "flake"])
         self.assertEqual(rows["tests/test_api.py"], ["8.0s", "0", "2", "1"])
         self.assertEqual(rows["tests/test_caught.py"], ["3.0s", "2", "1", "0"])
         self.assertEqual(rows["tests/test_equal.py"], ["80.0s", "0", "0", "0"])
@@ -90,6 +90,14 @@ class TestAudit(unittest.TestCase):
             self.assertEqual(rows[name][0], f"{seconds:.1f}s")
         self.assertEqual((self.db.read_bytes(), self.times.read_bytes(),
                           self.rig.git("status", "--porcelain")), before)
+
+    def test_flakes_do_not_prove_redundancy(self):
+        # A test can expose a broken target without ever being charged to a change.
+        with sqlite3.connect(self.db) as connection:
+            connection.execute("INSERT INTO test_reds VALUES "
+                               "('fix-api', 1, 'tip', 'tree', 'tests/test_shaky.py', 0, ?)", (AT,))
+        self.assertEqual(self.rows()["tests/test_shaky.py"],
+                         ["2.0s", "2", "0", "1", "investigate", "flake"])
 
     def test_first_line_names_repository_file_count_and_span_of_its_rows(self):
         first = self.report().splitlines()[0]
@@ -107,7 +115,7 @@ class TestAudit(unittest.TestCase):
         rows = {line.split()[0]: line.split()[1:] for line in out.splitlines()
                 if line.startswith("tests/")}
         self.assertEqual(rows["tests/test_api.py"], ["8.0s", "0", "0", "0", "split"])
-        self.assertEqual(rows["tests/test_other.py"], ["–", "1", "0", "0", "fix", "or", "delete"])
+        self.assertEqual(rows["tests/test_other.py"], ["–", "1", "0", "0", "investigate", "flake"])
 
     def test_missing_ledger_and_a_ledger_from_before_test_reds_still_list_timings(self):
         with sqlite3.connect(self.db) as connection:
@@ -124,7 +132,7 @@ class TestAudit(unittest.TestCase):
         self.times.unlink()
         rows = self.rows()
         self.assertEqual(rows["tests/test_api.py"], ["–", "0", "2", "1"])
-        self.assertEqual(rows["tests/test_shaky.py"], ["–", "2", "0", "0", "fix", "or", "delete"])
+        self.assertEqual(rows["tests/test_shaky.py"], ["–", "2", "0", "0", "investigate", "flake"])
 
     def test_narrow_rows_fold(self):
         for columns in (40, 60):
