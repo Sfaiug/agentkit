@@ -1,12 +1,11 @@
-"""A task's run whose review leaves `rescope_findings` blocking findings or more spends no further round.
+"""A task at the rescoping threshold gets a first fix if it has an ordinary round left.
 
-With ak's six, a run whose first review leaves six ends FAIL after that round, as a run that
-spent its rounds ends: its budget is the one round it recorded, its result says why in one
+With one round, a run whose first review leaves six ends FAIL at ak's six. Its result says why in one
 sentence -- the count, the number, and that the task is to be rescoped --, its next step is to
 split the task, and its resume is refused in that sentence, whatever its `--rounds` or its number
 since, its worktree cleaned or not, with no worker box, and whichever version ended it (started before the run
-ended too: tests/test_a_resume_as_its_run_ends_for_rescoping.py).  One left five goes on to its second round, as does one left six
-under `rescope_findings = 0`; a project's front matter of four ends a run its review left four.
+ended too: tests/test_a_resume_as_its_run_ends_for_rescoping.py). With rounds left, five and six
+both go on. A project's front matter of four ends a one-round run its review left four.
 Under two, two left at the third round end the run there, with no extra round
 (tests/test_key_one_finding_left_gets_extra_rounds.py) after it.  Black-box: the program
 `AK_BIN` names runs from outside through tests/fixtures/akbin.py, on a project from gitrig.py
@@ -41,7 +40,7 @@ def review(count):
            f"sed -n {n}p retry.txt | grep -qx ready"] for n in range(1, count + 1)), ["done"]]}
 
 
-def run(cls, count, settings=None, files=None):
+def run(cls, count, *args, settings=None, files=None):
     """One run of `Add retry file` whose first review leaves `count` findings and whose second
     passes: opus builds and fixes, astra alone reviews."""
     cls.home = Home()
@@ -54,7 +53,7 @@ def run(cls, count, settings=None, files=None):
                    settings=settings)
     cls.fakes = fakeadapter.install(cls.home, claude=[WORK, FIX], codex=[review(count), "pass"])
     task = taskfile.write(cls.home, cls.rig.path, "Add retry file")
-    cls.done = cls.home.ak("run", str(task), "--no-merge", timeout=600)
+    cls.done = cls.home.ak("run", str(task), "--no-merge", *args, timeout=600)
     cls.run_dir = taskfile.only_run(cls.home)
     cls.state = json.loads((cls.run_dir / "run.json").read_text())
     cls.result = (cls.run_dir / "result.md").read_text()
@@ -111,12 +110,12 @@ class GoesOn:
         self.assertEqual((self.fakes["claude"].n, self.fakes["codex"].n), (2, 2))
 
 
-class SixLeft(Ends, unittest.TestCase):
+class SixLeftWithOneRound(Ends, unittest.TestCase):
     count = number = 6
 
     @classmethod
     def setUpClass(cls):
-        run(cls, 6)
+        run(cls, 6, "--rounds", "1")
 
     def test_its_resume_is_refused_for_rescoping(self):
         for more in ((), ("--rounds", "3"), ("--rounds", "4")):
@@ -149,6 +148,14 @@ class FiveLeft(GoesOn, unittest.TestCase):
         run(cls, 5)
 
 
+class SixLeft(GoesOn, unittest.TestCase):
+    count = 6
+
+    @classmethod
+    def setUpClass(cls):
+        run(cls, 6)
+
+
 class SixLeftWithRescopeOff(GoesOn, unittest.TestCase):
     count = 6
 
@@ -162,8 +169,8 @@ class FourLeftUnderAProjectsFour(Ends, unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        run(cls, 4, files={"AGENTS.md": "---\ntests: none\nhealth: none\nusers: none\n"
-                                        "rescope_findings: 4\n---\nA project.\n"})
+        run(cls, 4, "--rounds", "1", files={"AGENTS.md": "---\ntests: none\nhealth: none\nusers: none\n"
+                                                        "rescope_findings: 4\n---\nA project.\n"})
 
 
 class TwoLeftAtTheThirdRoundUnderTwo(unittest.TestCase):

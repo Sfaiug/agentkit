@@ -51,8 +51,9 @@ class RescopeReceipt(unittest.TestCase):
 
     def test_a_review_at_the_number_keeps_its_stop_under_a_higher_one_or_none(self):
         self.assertEqual(self.review(self.mode(), self.flag()), "FAIL")
-        self.assertEqual(self.decisions(), [(2, STOP)])
-        self.assertEqual((self.lp.rounds, record.read_state(self.directory)["rounds"]), (1, 1))
+        self.assertEqual(self.review(), "FAIL")           # neither proof passes
+        self.assertEqual(self.decisions(), [(2, None), (2, STOP)])
+        self.assertEqual((self.lp.rounds, record.read_state(self.directory)["rounds"]), (2, 2))
         for number in (3, 0):
             with self.subTest(rescope_findings=number):
                 state = self.read(number)
@@ -62,6 +63,7 @@ class RescopeReceipt(unittest.TestCase):
 
     def test_an_earlier_stop_never_stands_for_a_later_decision(self):
         # an older ak carried the run past its stop: its next review's decision is the run's
+        self.lp.rounds = self.lp.state["rounds"] = 1
         self.assertEqual(self.review(self.mode(), self.flag()), "FAIL")
         self.write('mode = "fixed"\nflag = "branch"\nextra = 1\n', "Fix the mode")
         self.assertEqual(self.review(), "FAIL")            # the flag's replay still fails
