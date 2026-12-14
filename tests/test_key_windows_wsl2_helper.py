@@ -129,7 +129,7 @@ class WindowsMachine(unittest.TestCase):
                 ("Ensure-WslDistro", "", {"INSTALL_VERSION": "1"}, (1, "`wsl --set-version Debian 2`"), MADE[:5], None),
                 ("Ensure-WslDistro", "", {"INSTALL_VERSION": ""}, (1, "registered no Debian"), MADE[:5], None),
                 ("Ensure-WslDistro", "Debian 2\n", {"TERMINATE_RC": "1"}, (1, "--terminate Debian exited 1"), MADE[:2] + MADE[5:], None),
-                (install, "", {}, (0, "3\nacme\nacme-dev\n"), ["-d Debian -u ak --exec bash -ls -- https://agorsy.com/install"], b'set -o pipefail; curl -fsSL "$1" | sh'),
+                (install, "", {}, (0, "3\nacme\nacme-dev\n"), ["-d Debian -u ak --exec bash -ls -- https://agorsy.com/install"], b'set -o pipefail; curl -fsSL "$1" | sh -s -- --server'),
                 (install, "", {"PATH": "/no wsl.exe"}, (1, "3\nacme\nacme-dev\n"), [], None),
                 ("Ensure-WslKeepAlive", "", {}, (0, '-d Debian --exec sh -c "exec sleep infinity"'), [], None)):
             ran, log = self.ps(code, distros, **env)

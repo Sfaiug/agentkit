@@ -113,5 +113,5 @@ function Install-AkInWsl([string]$Distro = 'Debian', [string]$User = 'ak', [stri
   $ErrorActionPreference = 'Stop'
   Assert-WslName $Distro; Assert-WslUser $User
   if ($InstallUrl -cnotmatch '\Ahttps://[^\s''"\\]+\z') { throw "windows-machine: invalid install URL '$InstallUrl'" }
-  Invoke-Wsl "-d $Distro -u $User --exec bash -ls -- $InstallUrl" 'set -o pipefail; curl -fsSL "$1" | sh'
+  Invoke-Wsl "-d $Distro -u $User --exec bash -ls -- $InstallUrl" 'set -o pipefail; curl -fsSL "$1" | sh -s -- --server'
 }

@@ -1,10 +1,15 @@
-# agentkit native Windows client installer (Windows PowerShell 5.1+ and PowerShell 7+).
-# Manual $args loop (no param(...) block) so --client parses cleanly under PS 5.1.
+# agentkit Windows installer (Windows PowerShell 5.1+ and PowerShell 7+): ak's server in WSL2 Debian, or a client of one.
+# Manual $args loop (no param(...) block) so --server and --client parse cleanly under PS 5.1.
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false   # a native program's exit code is an answer, never a throw
 $HostRe = '^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$'
 $Utf8 = [System.Text.UTF8Encoding]::new($false)
-$Usage = @('usage: install.ps1 [--client ALIAS] [-HomeDir PATH] [-InstallDir PATH] [-SkipPath] [-h|--help]', '  or:  irm https://agorsy.com/install.ps1 | iex')
-$Wsl2 = @('For a local agentkit server on Windows, install WSL2 Debian/Ubuntu:', '  wsl --install -d Debian', 'Then inside WSL2 run:', '  curl -fsSL https://agorsy.com/install | sh')
+$Usage = @('usage: install.ps1 [--server | --client ALIAS] [-HomeDir PATH] [-InstallDir PATH] [-MachineHelper PATH] [-SkipPath] [-h|--help]',
+  '  or:  irm https://agorsy.com/install.ps1 | iex',
+  '--server makes this PC ak''s server, in WSL2 Debian (wsl --install -d Debian); --client ALIAS a client of the server `ssh ALIAS` reaches')
+
+# $text as a PowerShell literal: PowerShell reads each of these quotes as ', so each is doubled.
+function ConvertTo-PSLiteral([string]$text) { "'" + ($text -replace "['\u2018-\u201b]", '$&$&') + "'" }
 
 function Add-PathEntry([string]$current, [string]$entry) {
   $norm = $entry.TrimEnd('\', '/'); $parts = @(); $found = $false
@@ -18,54 +23,58 @@ function Add-PathEntry([string]$current, [string]$entry) {
   return (($parts + $entry) -join ';')
 }
 
-$alias = $null; $homeDir = $null; $installDir = $null; $skipPath = $false
+$alias = $null; $server = $false; $paths = [ordered]@{}; $skipPath = $false
 for ($i = 0; $i -lt $args.Count; $i++) {
   $a = [string]$args[$i]
   switch ($a) {
     { $_ -in '-h', '--help' } { $Usage; exit 0 }
     '-SkipPath' { $skipPath = $true }
+    { $_ -in '-Server', '--server' } { $server = $true }
     { $_ -in '-Client', '--client' } { $i++; if ($i -ge $args.Count) { [Console]::Error.WriteLine("install.ps1: $a requires an alias"); exit 2 }; $alias = [string]$args[$i] }
-    '-HomeDir' { $i++; if ($i -ge $args.Count) { [Console]::Error.WriteLine('install.ps1: -HomeDir requires a path'); exit 2 }; $homeDir = [string]$args[$i] }
-    '-InstallDir' { $i++; if ($i -ge $args.Count) { [Console]::Error.WriteLine('install.ps1: -InstallDir requires a path'); exit 2 }; $installDir = [string]$args[$i] }
+    { $_ -in '-HomeDir', '-InstallDir', '-MachineHelper' } { $i++; if ($i -ge $args.Count) { [Console]::Error.WriteLine("install.ps1: $a requires a path"); exit 2 }; $paths[$a] = [string]$args[$i] }
     default { [Console]::Error.WriteLine("install.ps1: unknown option '$a'"); exit 2 }
   }
 }
 
-if ([string]::IsNullOrWhiteSpace($homeDir)) { $homeDir = if ($HOME) { $HOME } else { $env:USERPROFILE } }
-if ([string]::IsNullOrWhiteSpace($installDir)) { $installDir = [IO.Path]::Combine($homeDir, 'agentkit') }
+if ($server -and $null -ne $alias) { [Console]::Error.WriteLine('install.ps1: --server and --client exclude each other'); exit 2 }
+# From PowerShell's location, which Set-Location moves without .NET's current directory, and in full for the retry line.
+foreach ($k in @($paths.Keys)) {
+  if ([string]::IsNullOrWhiteSpace($paths[$k])) { $paths.Remove($k) } else { $paths[$k] = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($paths[$k]) }
+}
+$homeDir = if ($paths['-HomeDir']) { $paths['-HomeDir'] } elseif ($HOME) { $HOME } else { $env:USERPROFILE }
+$installDir = if ($paths['-InstallDir']) { $paths['-InstallDir'] } else { [IO.Path]::Combine($homeDir, 'agentkit') }
 $stateDir = [IO.Path]::Combine($homeDir, '.agentkit', 'state')
 $tmpDir = [IO.Path]::Combine($homeDir, '.agentkit', 'tmp')
 $binDir = [IO.Path]::Combine($homeDir, '.local', 'bin')
 $serverFile = [IO.Path]::Combine($stateDir, 'server')
 
-if ($null -eq $alias -and (Test-Path -LiteralPath $serverFile -PathType Leaf)) {
+if (-not $server -and $null -eq $alias -and (Test-Path -LiteralPath $serverFile -PathType Leaf)) {
   $saved = [IO.File]::ReadAllText($serverFile).Split("`n")[0].Trim()
   if ($saved -cmatch $HostRe) { $alias = $saved }
 }
-if ($null -eq $alias) {
+if (-not $server -and $null -eq $alias) {
   $interactive = $false
   try { $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch {}
   if ($interactive) {
-    [Console]::Write('Server SSH alias (Enter for local WSL2 server instructions): ')
+    [Console]::Write('SSH alias of your ak server, or Enter to make this PC the server in WSL2: ')
     $reply = [Console]::ReadLine()
-    $reply = if ($null -ne $reply) { $reply.Trim() } else { '' }
-    if ($reply -eq '') { $Wsl2; exit 0 }
-    $alias = $reply
+    if ($null -eq $reply) { [Console]::Error.WriteLine('install.ps1: cancelled'); exit 2 }   # input ended: Ctrl+Z, Enter
+    if ($reply.Trim() -eq '') { $server = $true } else { $alias = $reply.Trim() }
   } else {
-    [Console]::Error.WriteLine(($Usage + $Wsl2) -join "`n"); exit 2
+    [Console]::Error.WriteLine($Usage -join "`n"); exit 2
   }
 }
-if ($alias -cnotmatch $HostRe) { [Console]::Error.WriteLine("install.ps1: invalid server alias '$alias'"); exit 2 }
 
-foreach ($d in @($stateDir, $tmpDir, $binDir)) { [IO.Directory]::CreateDirectory($d) | Out-Null }
-[IO.File]::WriteAllText($serverFile, "$alias`n", $Utf8)
-
-$akPs1 = @'
+if (-not $server) {
+  if ($alias -cnotmatch $HostRe) { [Console]::Error.WriteLine("install.ps1: invalid server alias '$alias'"); exit 2 }
+  foreach ($d in @($stateDir, $tmpDir, $binDir)) { [IO.Directory]::CreateDirectory($d) | Out-Null }
+  [IO.File]::WriteAllText($serverFile, "$alias`n", $Utf8)
+  $akPs1 = @'
 # agentkit Windows client shim (PS 5.1+ and 7+); delegates to bin/ak when Python 3.11+ exists.
 $HostRe = '^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$'
 $Utf8 = [System.Text.UTF8Encoding]::new($false)
 $homeDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$binAk = [IO.Path]::Combine('__INSTALL_DIR__', 'bin', 'ak')
+$binAk = [IO.Path]::Combine(__INSTALL_DIR__, 'bin', 'ak')
 if (Test-Path -LiteralPath $binAk -PathType Leaf) {
   $py = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue
   if ($null -ne $py) {
@@ -126,7 +135,45 @@ foreach ($taker in $takers) {
 }
 exit $code
 '@
-$akPs1 = $akPs1.Replace('__INSTALL_DIR__', $installDir.Replace("'", "''"))
+  $akPs1 = $akPs1.Replace('__INSTALL_DIR__', (ConvertTo-PSLiteral $installDir))
+} else {
+  [IO.Directory]::CreateDirectory($binDir) | Out-Null
+  $helper = [IO.Path]::Combine([string]$PSScriptRoot, 'tools', 'windows-machine.ps1')
+  if ($paths['-MachineHelper']) { . $paths['-MachineHelper'] }
+  elseif ($PSScriptRoot -and (Test-Path -LiteralPath $helper -PathType Leaf)) { . $helper }
+  else { . ([scriptblock]::Create((Invoke-RestMethod 'https://agorsy.com/windows-machine.ps1'))) }   # irm | iex has no folder
+  # Windows keeps 24 GB and 2 cores at least, as macOS does beside its Linux machine.
+  $memoryGb = Get-LinuxShare ([math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)) 24
+  $changed = Ensure-WslConfig $homeDir $memoryGb (Get-LinuxShare ([Environment]::ProcessorCount) 2)
+  if ((Ensure-WslDistro -Distro Debian -User ak) -eq 'reboot-needed') {
+    $retry = if ($PSCommandPath) { '& ' + (ConvertTo-PSLiteral $PSCommandPath) } else { '& ([scriptblock]::Create((irm https://agorsy.com/install.ps1)))' }
+    $retry += ' --server'
+    foreach ($k in $paths.Keys) { $retry += " $k $(ConvertTo-PSLiteral $paths[$k])" }
+    if ($skipPath) { $retry += ' -SkipPath' }
+    Write-Output 'WSL2 is installed. Restart Windows, then run in PowerShell:', "  $retry"
+    # wsl --status failed, saying WSL was missing; return, as exit would close irm | iex's window and this message with it.
+    $global:LASTEXITCODE = 0; return
+  }
+  # Ensure-WslDistro stopped Debian, so a distro running now holds WSL2 at the size it started with; none may fail the list.
+  if ($changed -and @(@(& wsl.exe -l --running -q) -replace "`0" -match '\A\s*[\w.-]+\s*\z').Count) {
+    Write-Output 'note: `wsl --shutdown` applies the new .wslconfig limits; it stops every running WSL distro'
+  }
+  $global:LASTEXITCODE = 0
+  Ensure-WslKeepAlive -Distro Debian
+  Install-AkInWsl -Distro Debian -User ak
+  Remove-Item -LiteralPath $serverFile -Force -ErrorAction SilentlyContinue   # a client's record would make the next run one again
+  $akPs1 = @'
+# agentkit Windows server shim (PS 5.1+ and 7+): ak in WSL2 Debian, as its account ak, on this terminal.  Windows
+# PowerShell 5.1 drops an empty argument to a native program and strips embedded double quotes, so ak's words go as
+# one Base64 word of NUL-joined UTF-8, which a python3 line with no space, double quote or backslash unpacks.
+$PSNativeCommandUseErrorActionPreference = $false
+if (($args -join '').Contains("`0")) { [Console]::Error.WriteLine('ak: an argument holds a NUL character'); exit 2 }
+$b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@('~/.local/bin/ak') + $args) -join "`0"))
+# A wsl.exe that cannot start throws, leaving $LASTEXITCODE as it was.
+try { & wsl.exe -d Debian -u ak --exec python3 -c "o=__import__('os');a=[x.decode()for(x)in(__import__('base64').b64decode(__import__('sys').argv[1]).split(bytes(1)))];o.execv(o.path.expanduser(a[0]),a)" $b64 } catch { [Console]::Error.WriteLine("ak: $_"); exit 1 }
+exit $LASTEXITCODE
+'@
+}
 [IO.File]::WriteAllText([IO.Path]::Combine($binDir, 'ak.ps1'), $akPs1, $Utf8)
 $akCmd = '@echo off' + "`r`n" + 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0ak.ps1" %*' + "`r`n"
 [IO.File]::WriteAllText([IO.Path]::Combine($binDir, 'ak.cmd'), $akCmd, $Utf8)
@@ -137,5 +184,7 @@ if (-not $skipPath) {
   $p = Add-PathEntry $env:PATH $binDir
   if ($null -ne $p) { $env:PATH = $p }
 }
-if ($null -eq (Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('note: ssh.exe not found; enable Windows OpenSSH Client') }
-Write-Output "client: the server is ``ssh $alias``; ``ak`` runs the menu there"
+if ($server) { Write-Output 'server: ak runs in WSL2 Debian; `ak` opens its menu from any terminal' } else {
+  if ($null -eq (Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue)) { [Console]::Error.WriteLine('note: ssh.exe not found; enable Windows OpenSSH Client') }
+  Write-Output "client: the server is ``ssh $alias``; ``ak`` runs the menu there"
+}
