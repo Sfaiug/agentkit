@@ -5,8 +5,9 @@ runs read, its row the least multiple of 25 no less than that, 25 for 0; one no 
 a size is in no row.  Per row, smallest first, and none for a 25 with no own change: its changes,
 those any of whose runs merged (`live`), the sizes of those summed (`lines_live`), the hours every
 run of them spent, and the usage every run of them took in fixes (`executor`) and reviews
-(`reviewer`), `orchestrator` holding nothing.  Tasks and other kinds are in no row, and an own
-change is in no count of tasks.
+(`reviewer`), `orchestrator` holding their writers' shares
+(tests/test_key_a_seats_own_changes_take_their_share_of_its_usage.py).  Tasks and other kinds
+are in no row, and an own change is in no count of tasks.
 
 Black-box: the program `AK_BIN` names, set up as tests/test_key_models_answer.py sets it up, the
 runs written into the Home's history.db; judged by the output and exit code.  Fails against
@@ -79,7 +80,8 @@ class ModelsJsonOwnSizeUsage(WeekMeters):
     seat, turn = run_usage.ModelsJsonRunUsage.seat, run_usage.ModelsJsonRunUsage.turn
 
     def test_each_row_s_usage_sums_its_changes_fixes_and_reviews(self):
-        # acme/Max: 100 pts/M for anvil-1; nova's seat stays on its tasks, never own_sizes
+        # acme/Max: 100 pts/M for anvil-1; these own changes name no writer, so nova's seat
+        # stays on its tasks
         self.read(50, 10)
         self.seat(45, 100_000, orchestrator="nova", effort="high")
         self.read(40, 20)
