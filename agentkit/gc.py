@@ -4,7 +4,7 @@ Retention supplies the ownership proofs and deletion primitives; harness plugins
 supply their temporary-folder rules.
 """
 
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime
 import fcntl
 import functools
@@ -75,24 +75,36 @@ def collect_seat_file(path, now, *, remove=False):
     still finishing after the seat's record went away.
     """
     owner = config.seat_file_owner(path)
-    if not owner:
+    if not owner or not retention.safe(path):
         return None
     name = owner[1]
     record = config.session_path(name)
-    if retention.present(record):
+    info = path.lstat()
+    if (retention.present(record) or not stat.S_ISREG(info.st_mode)
+            or not retention.expired(info.st_mtime, now, retention.EPHEMERAL_AGE)):
         return None
-    with retention.reading(path) as fd:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode)
-                or not retention.expired(info.st_mtime, now, retention.EPHEMERAL_AGE)):
-            return None
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with ExitStack() as locks:
+        def lock(file, flags):
+            fd = os.open(file, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            locks.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+
+        if path.suffix in config.SEAT_LOCK_SUFFIXES:
+            # Writers open for append. A restrictive umask can leave only write permission.
+            mode = os.O_WRONLY if info.st_mode & stat.S_IWUSR else os.O_RDONLY
+            fd = lock(path, mode)
+            if not os.path.samestat(info, os.fstat(fd)):
+                return None
         if remove:
+            # orch.rename can move a held verification lock over this file.
+            # Hold its state lock from the identity check through the unlink.
+            lock(watch.state_lock_path(), os.O_WRONLY | os.O_CREAT)
             current = path.lstat()
             if (not os.path.samestat(info, current) or current.st_mtime_ns != info.st_mtime_ns
                     or retention.present(record)):
                 return None
-            retention.remove(path)
+            path.unlink()
         return name
 
 

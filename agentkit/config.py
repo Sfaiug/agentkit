@@ -1941,6 +1941,9 @@ def seat_file_owner(path):
     return (kind, name) if dot and ext and sep and name and kind in SEAT_FILES else None
 
 
+SEAT_LOCK_SUFFIXES = (".lock", ".announce")
+
+
 @contextmanager
 def seat_file_lock(path, wait=True):
     """GC can unlink the lock between open and flock. A waiter on that inode must try again."""

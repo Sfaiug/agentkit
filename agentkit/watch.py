@@ -209,6 +209,10 @@ def state_path():
     return config.STATE / "watch.json"
 
 
+def state_lock_path():
+    return state_path().with_suffix(".lock")
+
+
 def tick_lock_path():
     return config.STATE / "watch.tick.lock"
 
@@ -644,7 +648,7 @@ def tell_audit(cfg, log, now=None):
 def state_lock():
     """Serialize lifecycle changes and watcher writes, including the read before each write."""
     config.ensure_dirs()
-    with state_path().with_suffix(".lock").open("a") as lock:
+    with state_lock_path().open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 

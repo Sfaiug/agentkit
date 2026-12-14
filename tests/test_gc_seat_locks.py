@@ -1,5 +1,6 @@
 """A forgotten seat and a new writer under its name still share one lock across collection."""
 
+import fcntl
 import os
 from pathlib import Path
 import time
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.seats import SEAT, Seats
-from agentkit import config, gc, notify, orch, retention
+from agentkit import config, gc, notify, orch, plan, watch
 
 
 class SeatLocks(Seats):
@@ -36,13 +37,53 @@ class SeatLocks(Seats):
         with patch.object(gc, "gc_candidates", return_value=planned), notify.name_lock(SEAT):
             self.assertEqual(self.collect(), [])
 
-        def remove(path):
-            self.assert_busy()    # the collector holds it through unlink
-            path.unlink()
+        unlink = Path.unlink
 
-        with patch.object(retention, "remove", remove):
+        def remove(path, **kwargs):
+            if path == self.lock:
+                self.assert_busy()    # the collector holds it through unlink
+            unlink(path, **kwargs)
+
+        with patch.object(Path, "unlink", remove):
             self.assertEqual(self.collect(), [str(self.lock)])
         self.assertFalse(self.lock.exists())
+
+    def test_a_write_only_lock_goes_once_idle(self):
+        self.lock.chmod(0o200)
+        with notify.name_lock(SEAT):
+            orch.forget_seat(SEAT, config.session_record(SEAT))
+            self.assertEqual(self.collect(), [])
+        self.assertEqual(self.collect(), [str(self.lock)])
+
+    def test_forget_leaves_the_publishers_lock_for_collection(self):
+        path = config.seat_state_path(SEAT).with_suffix(".announce")
+        with watch.announcing(SEAT):
+            os.utime(path, (1, 1))
+            orch.forget_seat(SEAT, config.session_record(SEAT))
+            self.assertEqual(self.collect(), [str(self.lock)])
+            self.assertTrue(path.exists())
+        self.assertEqual(self.collect(), [str(path)])
+
+    def test_a_rename_cannot_move_a_held_verification_lock_under_the_unlink(self):
+        target = "acme-renamed"
+        dest = config.seat_file("verify", target)
+        dest.touch()
+        os.utime(dest, (1, 1))
+        unlink, flock = Path.unlink, fcntl.flock
+
+        def remove(path, **kwargs):
+            if path == dest:
+                # Try the rename at the unlink without waiting on this thread's own lock.
+                with patch.object(fcntl, "flock", lambda fd, op: flock(fd, op | fcntl.LOCK_NB)):
+                    self.assertRaises(BlockingIOError, orch.rename, SEAT, target)
+            unlink(path, **kwargs)
+
+        with plan.verifying(SEAT), patch.object(orch, "tmux_out", return_value=(0, "")):
+            with patch.object(Path, "unlink", remove):
+                self.assertEqual(self.collect(), [str(dest)])
+            self.assertEqual(orch.rename(SEAT, target), target)
+            with plan.verifying(target, wait=False) as second:
+                self.assertFalse(second)
 
     def test_a_writer_that_opened_before_collection_locks_the_new_file(self):
         orch.forget_seat(SEAT, config.session_record(SEAT))
