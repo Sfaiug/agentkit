@@ -4,4 +4,5 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=oneshot
+ExecStartPre=/usr/bin/git -c safe.directory=/opt/agentkit -C /opt/agentkit fetch --prune origin
 ExecStart=/opt/agentkit/site/sync.sh /opt/agentkit /var/www/agorsy
