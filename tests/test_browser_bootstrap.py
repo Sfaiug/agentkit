@@ -462,14 +462,15 @@ INSTALL_RERUN={shlex.quote(str(REPO / 'install.sh'))} INSTALL_SELF_CMD={shlex.qu
 AK="$HOME/.agentkit"
 BIN="$HOME/.local/bin"
 NPM_PREFIX="$HOME/.npm-global"
-ROLE=server SANDBOX=0 OS=Linux TTY=0
+ROLE=server SANDBOX=0 OS=Linux TTY=0 START_PATH=$PATH
 PHONE_KEY='ssh-ed25519 AAAAtest phone'
 mkdir -p "$AK/state" "$AK/secrets" "$AK/tmp" "$BIN" "$HOME/proc/1"
 AK_PROC="$HOME/proc"; printf 'Name:\tcron\nState:\tS (sleeping)\n' >"$AK_PROC/1/status"
 have() {{ command -v "$1" >/dev/null 2>&1; }}
+program() {{ [ -x "$(type -P "$1")" ]; }}
 note() {{ echo "note: $*" >&2; }}
 py_ok() {{ python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; }}
-{gh_login}
+{source[source.index('shell_quote()'):source.index('# Keep how this install')]}{gh_login}
 '''
         environment = {**os.environ, 'PATH': f'{fakebin}:/usr/bin:/bin', 'AGENTKIT_TMUX_SOCKET': 'agentkit-test'}
         result = subprocess.run(['bash'], input=prelude + tail, env=environment, cwd=self.home,
