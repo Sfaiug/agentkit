@@ -79,7 +79,9 @@ def _days(cfg, since, until, *, meters=None, unnamed_only=False):
                      else [])
     except (OSError, sqlite3.Error):
         return []
-    ran = {}        # {(provider, account): [(at, model, tokens)]}
+    # {(provider, account): [(at, model, tokens)]}: a row of no one provider's harness is under
+    # provider None, no login's, so in no step
+    ran = {}
     for account, event, model, at, tokens, output in seats:
         if (found := _seat(ours, event, tokens, output)) is not None:
             provider, tokens = found
@@ -110,8 +112,8 @@ def run_usage(cfg, since, until, fitted, *, meters=None):
     """{(run_id, role): rates.Usage} of the `turn_usage` rows in
     (since, until] naming a run and a role, valued at `fitted`, `rates.fitted`'s exact rates.
 
-    A row is chosen as `days` chooses one (`_turn`), and valued under its login's plan at its
-    time (`_valued`).  {} where the history cannot answer."""
+    A row with tokens to count (`_turn`) is valued under its login's plan at its time
+    (`_valued`).  {} where the history cannot answer."""
     ours = _ours(cfg)
     history._ensure_migrated()      # a meter_readings table from before plan and scope has neither
     try:
@@ -140,9 +142,9 @@ def seat_usage(cfg, since, until, fitted, *, meters=None):
     seconds)` whose seconds are a number, harness and model its `seat_turn_models` row's; and
     each `done_checks` row's `(model, effort, orchestrator_harness, orchestrator_model, gaps)`.
 
-    A usage row is chosen as `days` chooses one (`_seat`), and valued under its login's plan at
-    its time (`_valued`), keyed by its `orchestrator` and `effort` (each text or None).  None of
-    a table the history does not hold or cannot read, and none of any where it cannot answer."""
+    A usage row with tokens to count (`_seat`) is valued under its login's plan at its time
+    (`_valued`), keyed by its `orchestrator` and `effort` (each text or None).  None of a table
+    the history does not hold or cannot read, and none of any where it cannot answer."""
     ours = _ours(cfg)
     history._ensure_migrated()      # a meter_readings table from before plan and scope has neither
     try:
@@ -195,7 +197,8 @@ def _valued(logins, fitted, rows):
     tokens)` rows: each row's plan is the one its login's reading (`logins`) last at or before
     `at` names, else its first reading after; where that names a plan with rates in `fitted`
     for its model, each kind takes `tokens * rate / MILLION` points under `(provider, plan)`,
-    summed exactly (a plan taking none not named), else its tokens are `unrated`."""
+    summed exactly (a plan taking none not named), else, as for a row of provider None, its
+    tokens are `unrated`."""
     times = {login: [at for at, *_ in readings] for login, readings in logins.items()}
     used = defaultdict(rates.Usage)
     for key, provider, account, model, at, tokens in rows:
@@ -301,8 +304,8 @@ def _readings(db, meters, since, until):
 
 
 def _seat(ours, event, tokens, output):
-    """(provider, tokens) of a `seat_usage` row `days` counts tokens from, None for any other:
-    `tokens` a whole number above zero, its event's harness of that provider."""
+    """(provider, tokens) of a `seat_usage` row whose `tokens` is a whole number above zero, None
+    for any other: the provider of its event's harness (`_tokens`)."""
     if type(tokens) is not int or tokens <= 0:
         return None
     ran_on = event.split(":", 1)[0] if isinstance(event, str) else None
@@ -310,8 +313,9 @@ def _seat(ours, event, tokens, output):
 
 
 def _turn(ours, turn, counts):
-    """(provider, tokens) of a `turn_usage` row `days` counts tokens from, None for any other:
-    its four counts whole numbers (or NULL) summing above zero, on a harness of that provider."""
+    """(provider, tokens) of a `turn_usage` row whose four counts are whole numbers (or NULL)
+    summing above zero, None for any other: the provider of its `harness` receipt (`_tokens`),
+    None where that is gone or unreadable."""
     if not all(count is None or type(count) is int for count in counts):
         return None
     tokens = sum(count or 0 for count in counts)
@@ -320,15 +324,14 @@ def _turn(ours, turn, counts):
     try:
         ran_on = _harness(turn) if isinstance(turn, str) else None
     except ValueError:      # bytes no text decodes, or a NUL in its name
-        return None
+        ran_on = None
     return _tokens(ours, ran_on, tokens, counts[-1])
 
 
 def _tokens(ours, ran_on, tokens, output):
-    """Split the recorded total, keeping all of it as other when no output count is usable."""
+    """(provider, tokens): the configured provider that alone runs harness `ran_on`, else None,
+    and the recorded total split, all of it other when no output count is usable."""
     provider = next((name for name, match in ours.items() if match(ran_on)), None)
-    if provider is None:
-        return None
     if type(output) is not int or not 0 <= output <= tokens:
         output = 0
     return provider, {"output": output, "other": tokens - output}

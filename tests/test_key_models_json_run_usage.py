@@ -9,17 +9,17 @@ of an entry counting its own turns and done checks
 (tests/test_key_models_json_counts_outcomes.py).
 
 - A build or review role's usage is that of the `turn_usage` rows naming a run and that role,
-  chosen as `week_meters.days` chooses rows: in the window, of a turn on a harness of that
-  provider, their four counts whole numbers summing above zero.  Any other row is no row.
+  in the window, their four counts whole numbers summing above zero.  Any other row is no row.
 - `seats` holds one entry per `orchestrator` and `effort` the counted `seat_usage` rows hold
-  (chosen as `week_meters.days` chooses seat rows: in the window, `tokens` a whole number above
-  zero, its event's harness of a configured provider), each a text or null as kept, most points
+  (in the window, `tokens` a whole number above zero), each a text or null as kept, most points
   first (all plans summed), then name and effort, null last; `usage.orchestrator` is their sum.
 - A row's plan is the one its login's reading last at or before the row's `at` names, else its
   first reading after; the readings are those `days` counts steps between.
 - A row takes its output and other tokens at the rates the same call's `week_meters` gives its
-  model under that provider and plan.  All its tokens are `unrated` where it names no model, its
-  login has no reading or that reading no plan, or the plan has no rate for its model.
+  model under its provider and plan, its provider the one configured provider whose models alone
+  its harness runs (a turn's, the one its `harness` receipt names).  All its tokens are `unrated`
+  where it names no model, its harness is no one provider's alone or its receipt is gone or no
+  text, its login has no reading or that reading no plan, or the plan has no rate for its model.
 - Each role's and seat's `points` sum exactly and print to six significant digits as the rates
   print, a plan with none not named; `unrated` is whole tokens.  All three roles are always there;
   a history that cannot answer gives all three none and `seats` empty, and one with no `seat_usage`
@@ -148,7 +148,7 @@ class ModelsJsonRunUsage(WeekMeters):
             "reviewer": {"points": {}, "unrated": 0},
             "orchestrator": {"points": {"acme": {"Pro": 10, "Max": 2}}, "unrated": 0}})
 
-    def test_rows_naming_no_run_or_not_counted_by_days_count_nowhere(self):
+    def test_rows_naming_no_run_or_holding_no_tokens_count_nowhere(self):
         self.read(50, 0)
         self.seat(45, 100_000)
         self.read(40, 10)
@@ -159,12 +159,12 @@ class ModelsJsonRunUsage(WeekMeters):
         self.turn(35, (100_000, 0, 0, 0), role="other")
         self.turn(35, (0, 0, 0, 0))
         self.turn(35, ("500", 0, 0, 0))
-        self.turn(35, (100_000, 0, 0, 0))
+        self.turn(35, (100_000, 0, 0, 0))                   # its receipt no text: unrated
         Path(self.rows["turn_usage"][-1][2], "harness").write_bytes(b"\xff")
         self.turn(40 * 24, (100_000, 0, 0, 0))              # outside the 30-day window
-        self.turn(35, (10_000, 0, 0, 0))                    # the one counted row: 1 point
+        self.turn(35, (10_000, 0, 0, 0))                    # the one rated row: 1 point
         self.assertEqual(self.usage(), {
-            "executor": {"points": {"acme": {"Max": 1}}, "unrated": 0},
+            "executor": {"points": {"acme": {"Max": 1}}, "unrated": 100_000},
             "reviewer": {"points": {}, "unrated": 0},
             "orchestrator": {"points": {"acme": {"Max": 10}}, "unrated": 0}})
 
@@ -202,11 +202,11 @@ class ModelsJsonRunUsage(WeekMeters):
         self.seat(44, 100_000, model="bolt-1", harness="chime", orchestrator="bolt", effort="low")
         self.seat(43, 100_000, model="bolt-1", harness="chime")
         self.read(40, 10, plan="Plus", provider="brine")
-        # rows days does not count never enter seats or orchestrator usage
+        # rows holding no tokens in the window never enter seats or orchestrator usage
         self.seat(35, 0, orchestrator="idle", effort="low")
         self.seat(35, "500", orchestrator="text", effort="low")
-        self.seat(35, 100_000, harness="other", orchestrator="other", effort="low")
         self.seat(40 * 24, 100_000, orchestrator="old", effort="low")
+        self.seat(35, 100_000, harness="other", orchestrator="other", effort="low")   # unrated
         runs = self.runs()
         self.assertEqual(runs["seats"], [
             {"name": "nova", "effort": "high",
@@ -214,9 +214,10 @@ class ModelsJsonRunUsage(WeekMeters):
             {"name": "bolt", "effort": "low",
              "points": {"brine": {"Plus": 3.33333}}, "unrated": 0, **IDLE},
             {"name": None, "effort": None,
-             "points": {"brine": {"Plus": 3.33333}}, "unrated": 0, **IDLE}])
+             "points": {"brine": {"Plus": 3.33333}}, "unrated": 0, **IDLE},
+            {"name": "other", "effort": "low", "points": {}, "unrated": 100_000, **IDLE}])
         self.assertEqual(runs["usage"]["orchestrator"], {
-            "points": {"acme": {"Max": 10}, "brine": {"Plus": 10}}, "unrated": 0})
+            "points": {"acme": {"Max": 10}, "brine": {"Plus": 10}}, "unrated": 100_000})
 
     def test_seat_rows_without_model_or_rate_are_unrated(self):
         self.read(50, 0)
