@@ -176,9 +176,10 @@ check_sudo() {
 # What root runs to give this Linux sudo, and the group sudo admits.  Stock Arch and openSUSE
 # leave %wheel commented out in /etc/sudoers, a minimal openSUSE has no wheel group, and
 # openSUSE's targetpw asks root's password, which a box reached by key may not have; so a
-# drop-in turns wheel on with its own password.  set -C creates it only where nothing is, even
-# for what appears after the check; a regular file there is an administrator's policy and stays,
-# and anything else stops the recipe before the account gets wheel.
+# drop-in turns wheel on with its own password.  It is written whole beside its place, under a
+# name sudo skips for its dot, then linked into place, which never replaces what is there, even
+# what appears meanwhile: a regular file there is an administrator's policy and stays, and
+# anything else, or a write that failed, stops the recipe before the account gets wheel.
 sudo_recipe() {
   group=wheel wheel_on=""
   case $PKG_MGR in
@@ -189,8 +190,9 @@ sudo_recipe() {
   esac
   case $PKG_MGR in pacman|zypper)
     local f=/etc/sudoers.d/wheel
-    wheel_on="groupadd -f wheel && [ ! -L $f ] && { [ -e $f ] || (umask 0337 && set -C && printf '%s\n'"
-    wheel_on+=" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' > $f); } && [ -f $f ] && " ;;
+    wheel_on="groupadd -f wheel && t=\$(mktemp $f.XXXXXX) && { printf '%s\n'"
+    wheel_on+=" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL' > \$t && chmod 0440 \$t"
+    wheel_on+=" && ln -T \$t $f 2>/dev/null; rm \$t; } && [ ! -L $f ] && [ -f $f ] && " ;;
   esac
 }
 if [ "$ROLE" = server ] && [ "$SANDBOX" = 0 ]; then
