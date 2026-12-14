@@ -5,7 +5,7 @@ plan held out in six folds, separating output cut the error per login-day from 1
 The fit is exact, in fractions of what it is handed, so no tolerance decides it.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from fractions import Fraction
 
 MILLION = 1_000_000
@@ -31,13 +31,14 @@ class Usage:
                 for key, value in part.items():
                     counts[key] += value * share
 
-    def of(self, model):
-        """What `model` alone took of this usage."""
-        own = Usage()
-        own.points.update({key: value for key, value in self.points.items() if key[2] == model})
-        if model in self.unrated:
-            own.unrated[model] = self.unrated[model]
-        return own
+    def by_model(self):
+        """What each model took of this usage, empty for one that took none."""
+        parts = defaultdict(Usage)
+        for key, value in self.points.items():
+            parts[key[2]].points[key] = value
+        for model, tokens in self.unrated.items():
+            parts[model].unrated[model] = tokens
+        return parts
 
     def plans(self):
         """{(provider, plan): points}, every model's summed exactly."""

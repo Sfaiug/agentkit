@@ -262,7 +262,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     with FEW tasks or more across `teams`.  `all_rows` includes every model and effort in
     `opened`, `now` or `teams` without changing which tasks count.
     Each row sums teams matching `now` for the other roles in PAIR (`ours`), with `own_work`
-    for orchestrators, of its role's usage what its model alone took (`Usage.of`).  Those drawn
+    for orchestrators, of its role's usage what its model alone took (`Usage.by_model`).  Those drawn
     in use in `opened` (`now` when omitted) come first in the order held, then by most tasks
     across `teams`, model, harness, name and effort, None last."""
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
@@ -326,7 +326,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # "Fix all four".
         for (_, model, name, _), row in rows.items():
             if name is None:
-                row["usage"][role] = row["usage"][role].of(model)
+                row["usage"][role] = row["usage"][role].by_model()[model]
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
             rows, key=lambda one: (-total.get(one, 0), one[1], *(
                 (part is None, part or "") for part in (one[0], one[2], one[3])))))]
