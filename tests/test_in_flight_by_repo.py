@@ -18,7 +18,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from fixtures.sandbox import Sandbox
-from agentkit import config, history, orch, plan, status
+from agentkit import config, gitcall, history, orch, plan, status
 from agentkit import record as run_record
 
 TASK = "---\nfiles: {}\n---\n# t\n"
@@ -91,6 +91,18 @@ class InFlightByRepo(Sandbox):
         self.finish_task(target)
         self.assertEqual(" ".join(self.project()[1:-1]), status.size_summary_line(target.name))
         self.assertEqual(config.load_session(self.cfg, "fix-api")["repo"], str(self.acme))
+
+    def test_a_named_worktree_supplies_history_only_when_the_main_checkout_has_none(self):
+        tree = config.WT / "acme-api"
+        gitcall.git(self.acme, "init", "-q")
+        gitcall.git(self.acme, "commit", "--allow-empty", "-qm", "base", env=gitcall.STAMP)
+        gitcall.git(self.acme, "worktree", "add", "-q", "--detach", str(tree))
+        (self.root / "api").symlink_to(tree, target_is_directory=True)
+        self.finish_task(tree)
+        self.assertEqual(" ".join(self.project("~/api")[1:-1]), status.size_summary_line(tree.name))
+        self.assertEqual(config.load_session(self.cfg, "fix-api")["repo"], str(self.acme))
+        self.finish_task(self.acme, 4)
+        self.assertEqual(" ".join(self.project(str(tree))[1:-1]), status.size_summary_line("acme"))
 
     def test_ascii_output_keeps_the_summary_and_queued_work(self):
         self.finish_task(self.acme)

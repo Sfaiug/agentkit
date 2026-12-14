@@ -4400,15 +4400,18 @@ def cmd_rename(argv):
     return 0
 
 
-def project_summary(repo, width):
-    """Runs record the resolved name. Older runs can predate a move behind a symlink."""
+def project_summary(repo, supplied_path, width):
+    """Runs record the resolved name. Older runs can predate a move behind a symlink,
+    and a task launched on a worktree records that worktree's name."""
     from . import status
     try:
-        target = repo.resolve().name
-        line = status.size_summary_line(target)
-        if not line and target != repo.name:
-            line = status.size_summary_line(repo.name)
-        if not line:
+        names = [repo.resolve().name, repo.name]
+        if supplied_path:
+            names.append(Path(supplied_path).resolve().name)
+        for name in dict.fromkeys(names):
+            if line := status.size_summary_line(name):
+                break
+        else:
             return None
         if not terminal.utf8():
             line = line.replace(" · ", terminal.separator()).replace("–", "-")
@@ -4435,19 +4438,24 @@ def cmd_project(argv):
         raise config.Error("usage: ak orch project [<seat>] <checkout>")
     stands = listed()
     found = checkouts(stands)
+    supplied_path = None
     repo = next((path for path in found if path.name == checkout), None)
     if repo is None:
         matches = [path for path in found if path.name.casefold() == checkout.casefold()]
         if len(matches) > 1:
             known = ", ".join(str(path) for path in matches)
             raise config.Error(f"ambiguous checkout: {checkout!r} (checkouts: {known})")
-        repo = matches[0] if matches else checkout_of(os.path.expanduser(checkout), stands)
+        if matches:
+            repo = matches[0]
+        else:
+            supplied_path = os.path.expanduser(checkout)
+            repo = checkout_of(supplied_path, stands)
     if repo is None:
         known = ", ".join(str(path) for path in found) or "none"
         raise config.Error(f"not a checkout: {checkout!r} (checkouts: {known})")
     from . import notify
     width = terminal.layout_width()
-    summary = project_summary(repo, width)
+    summary = project_summary(repo, supplied_path, width)
     with notify.session_lock(name) as name:
         if config.update_session(name, repo=str(repo), filed=True) is None:
             raise config.Error(f"no orchestrator session {name!r}")
