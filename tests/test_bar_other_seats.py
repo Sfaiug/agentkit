@@ -314,10 +314,13 @@ class OnTmux(Sandbox):
             time.sleep(0.3)
             self.drain()
             self.assertEqual(self.active(), [window, window])
-        # a click beside the count leaves the client where it is; one on it moves it
+        # a click beside the count leaves the client where it is; one on it moves it.  Each
+        # after a middle click, which nothing binds there, as tmux reads a left press straight
+        # after another within 300 ms, wherever it lands, as a second click, bound to nothing
         for column, session in ((3, "fix-api"), (49, "fix-api"), (70, "fix-api"),
                                 (91, "orbit-proxies")):
-            os.write(self.pty, f"\x1b[<0;{column};19M\x1b[<0;{column};19m".encode())
+            os.write(self.pty, f"\x1b[<1;{column};19M\x1b[<1;{column};19m"
+                               f"\x1b[<0;{column};19M\x1b[<0;{column};19m".encode())
             self.until(lambda: self.tmux("list-clients", "-F",
                                          "#{client_session}")[1] == session,
                        f"a click at column {column} never reached {session}")
