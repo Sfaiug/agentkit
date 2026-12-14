@@ -94,10 +94,10 @@ class UpdateReady(unittest.TestCase):
         for manager, commands, group, written in [
             ("apt-get", ["apt-get update", "apt-get install -y sudo git"], "sudo", False),
             ("dnf", ["dnf install -y sudo git"], "wheel", False),
-            ("pacman", ["pacman -Syu --noconfirm --needed sudo git"], "wheel", wheel),
-            ("zypper", ["zypper --non-interactive install sudo git"], "wheel", wheel),
+            ("pacman", ["pacman -Syu --noconfirm --needed sudo git", "groupadd -f wheel"], "wheel", wheel),
+            ("zypper", ["zypper --non-interactive install sudo git", "groupadd -f wheel"], "wheel", wheel),
         ]:
-            expected = [*commands, f"groupadd -f {group}", f"usermod -aG {group} -- <acme\\o'neil qa>"]
+            expected = [*commands, f"usermod -aG {group} -- <acme\\o'neil qa>"]
             # an administrator's own policy, a file or a link whose target is away, stays as it is
             for sudo, kept in [(None, None), ("exit 1", "file"), ("exit 1", "link")]:
                 with self.subTest(manager=manager, sudo=sudo, kept=kept):

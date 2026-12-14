@@ -39,7 +39,7 @@ ensure_git() {
                 [ -n "$sudo" ] || die 'Could not install Git.'
             fi
             die "Git is missing and sudo cannot install it. With root's password, run:
-  su -l -c $(quote "${up:+$up && }$get sudo git && groupadd -f $group && usermod -aG $group -- $(quote "$(id -un)")$on")
+  su -l -c $(quote "${up:+$up && }$get sudo git && ${on:+groupadd -f wheel && }usermod -aG $group -- $(quote "$(id -un)")$on")
 then log out and in again, and run:
   curl -fsSL https://agorsy.com/install | sh" ;;
     esac
