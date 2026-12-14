@@ -19,7 +19,7 @@ MAPS = {
 STUBS = {
     "dpkg-query": '#!/bin/sh\n[ "$1" = -W ] && [ "$2" = \'-f=${Status}\' ] && [ "$3" = -- ] || exit 9\n'
                   'case "$4" in nodejs|-acme) printf "install ok installed" ;; acme-old) printf "deinstall ok config-files" ;; *) exit 1 ;; esac\n',
-    **{k: f'#!/bin/sh\nfor p; do :; done\n[ "$*" = "{f} -- $p" ] || exit 9\ncase "$p" in nodejs|-acme) exit 0 ;; *) exit 1 ;; esac\n'
+    **{k: f'#!/bin/sh\nfor f in {f} --; do [ "$1" = "$f" ] || exit 9; shift; done\ncase "$1" in nodejs|-acme) exit 0 ;; *) exit 1 ;; esac\n'
        for k, f in (("rpm", "-q --whatprovides"), ("pacman", "-Q"))},
 }
 BACKENDS = (("apt", "apt-get", "dpkg-query", "openssh-client\nopenssh-server\n"), ("dnf", "dnf", "rpm", "openssh-clients\nopenssh-server\n"),

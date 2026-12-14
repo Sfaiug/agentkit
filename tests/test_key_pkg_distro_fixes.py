@@ -18,7 +18,7 @@ class PkgDistroFixes(unittest.TestCase):
 
     def test_rpm_capability_counts_as_installed(self):
         # python3-websockify exists only as a provide of another package: plain `rpm -q` exits 1 for it.
-        rpm = '#!/bin/sh\n[ "$*" = "-q --whatprovides -- python3-websockify" ]\n'
+        rpm = '#!/bin/sh\n[ "$(printf "%s|" "$@")" = "-q|--whatprovides|--|python3-websockify|" ]\n'
         for mgr in ("dnf", "zypper"):
             r, _ = self.run_pkg({mgr: "#!/bin/sh\n", "rpm": rpm}, "missing", "websockify", "acme")
             self.assertEqual((r.returncode, r.stdout), (0, "acme\n"), (mgr, r.stderr))
