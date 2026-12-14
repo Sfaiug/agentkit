@@ -70,8 +70,9 @@ def summed(tasks, live, first_pass=None, reviews=None, issues=0, disputed=0, tak
 
 def row(harness, model, effort, in_use, tasks, live, first_pass=None, reviews=None, issues=0,
         **extra):
-    # a row of no harness is here a name config.toml holds no entry of, standing in for a model
-    return {"harness": harness, "model": model, "name": None if harness else model,
+    # a row given no harness is here a name config.toml holds no entry of, recorded on codex as
+    # `history` writes it, standing in for the model codex picked
+    return {"harness": harness or "codex", "model": model, "name": None if harness else model,
             "effort": effort, "in_use": in_use,
             **summed(tasks, live, first_pass, reviews, issues, **extra)}
 

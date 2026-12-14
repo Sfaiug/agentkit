@@ -183,13 +183,13 @@ def summed(found):
 # tasks a row counts, the owner picked rows by release.
 def model_of(did, cfg):
     """The `(harness, model, name)` a role `did` ({"name"}, and "harness" and "model" where a run
-    recorded them) ran: the harness and model it recorded, else those config.toml's entry of its
-    name runs now (`config.worker_model`), `name` None; where neither names a model, as one the
-    harness picks, its name stands in for the model, as `name` too, so it is no model's id, on
-    that entry's harness, None where config.toml holds no such name."""
-    if did.get("model"):
-        return did.get("harness"), did["model"], None
-    harness, model = config.worker_model(cfg, did["name"])
+    recorded either) ran: those it recorded, else, as for a mark, those config.toml's entry of
+    its name runs now (`config.worker_model`, harness None where it holds no such name), `name`
+    None; where no model is named, as one the harness picks, its name stands in for the model,
+    as `name` too, so it is no model's id: a run that recorded its harness alone stays that
+    harness's pick whatever model config.toml's entry of its name runs later."""
+    ran = did.get("harness"), did.get("model")
+    harness, model = ran if any(ran) else config.worker_model(cfg, did["name"])
     return (harness, model, None) if model else (harness, did["name"], did["name"])
 
 

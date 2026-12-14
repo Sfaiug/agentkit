@@ -112,6 +112,8 @@ class EvidenceIsItsTable(unittest.TestCase):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
         fakeadapter.install(cls.home, claude="pass", codex="pass")
+        # first, so each run records the harness and model of the marks its tables count
+        akconfig.write(cls.home, MODELS)
         history(cls.home, RUNS, REVIEWS)
 
     def pointed(self, key, held):
