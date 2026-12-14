@@ -12,6 +12,9 @@ class AgorsySyncFetch(unittest.TestCase):
         # git refuses a repository another user than the unit's owns unless safe.directory names it.
         self.assertEqual(svc["ExecStartPre"], "/usr/bin/git -c safe.directory=/opt/agentkit -C /opt/agentkit fetch --prune origin")
         self.assertRegex(svc["TimeoutStartSec"], r"^[1-9]")
+        env = dict(kv.split("=", 1) for kv in svc["Environment"].split())
+        self.assertEqual({(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))},
+                         {("remote.origin.fetch", f"+refs/heads/{b}:refs/remotes/origin/{b}") for b in ("main", "live")})
         self.assertLess(list(svc).index("execstartpre"), list(svc).index("execstart"))
 
 
