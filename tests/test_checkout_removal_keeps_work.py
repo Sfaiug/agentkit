@@ -35,6 +35,10 @@ class CheckoutRemoval(unittest.TestCase):
             "HOME": str(self.root), "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "",
             "AK_RUN_DEPTH": "0", "AK_MAX_RUNS": "0", "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": "",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}))
+        for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+                     "OPENCODE_DB", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG",
+                     "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", config.ADAPTER_DIR_ENV):
+            os.environ.pop(name, None)
         self.stack.enter_context(patch.object(orch, "sessions", return_value=[]))
         self.stack.enter_context(patch.object(gc, "disk_pressure", return_value=False))
         self.stack.enter_context(patch.object(gc.retention, "process_paths", return_value=set()))
