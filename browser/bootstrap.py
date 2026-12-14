@@ -78,12 +78,13 @@ class TailscaleUnavailable(ValueError):
 
 
 def tailscale_ipv4():
+    message = 'Tailscale IPv4 is unavailable; run `sudo tailscale up` on this host'
     try:
         result = capture(['tailscale', 'ip', '-4'])
-    except OSError:
-        result = None
-    if result is None or result.returncode != 0:
-        raise TailscaleUnavailable('Tailscale IPv4 is unavailable; run `sudo tailscale up` on this host')
+    except OSError as exc:
+        raise TailscaleUnavailable(message) from exc
+    if result.returncode != 0:
+        raise TailscaleUnavailable(message)
     value = result.stdout.strip()
     try:
         address = ipaddress.IPv4Address(value)
@@ -294,9 +295,9 @@ def main():
         ports = settings()
         try:
             address = tailscale_ipv4()
-        except TailscaleUnavailable:
+        except TailscaleUnavailable as exc:
             if installed:
-                raise
+                raise exc.__cause__ or exc
             address = '127.0.0.1'
             print(f'Binding noVNC to {address} for local access until Tailscale is up.')
         rendered = render(account, address, ports)

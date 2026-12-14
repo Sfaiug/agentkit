@@ -37,10 +37,18 @@ class Bootstrap(unittest.TestCase):
             unit = (units / "browser-bridge-novnc.service").read_text()
             self.assertIn(" 127.0.0.1:6080 127.0.0.1:5900\n", unit)
 
-            again = home.run(*command)
-            self.assertEqual(again.code, 0, again.out + again.err)
-            self.assertIn("Tailscale IPv4 is unavailable", again.err)
-            self.assertIn("existing units and browser sessions left untouched", again.err)
+            def check_warning(expected):
+                again = home.run(*command, env={"PATH": str(home.bin)})
+                self.assertEqual(again.code, 0, again.out + again.err)
+                self.assertIn(expected, again.err)
+                self.assertIn("existing units and browser sessions left untouched", again.err)
+
+            check_warning("Tailscale IPv4 is unavailable")
+            tailscale = home.bin / "tailscale"
+            tailscale.chmod(0o600)
+            check_warning("[Errno 13] Permission denied: 'tailscale'")
+            tailscale.unlink()
+            check_warning("[Errno 2] No such file or directory: 'tailscale'")
 
 
 @unittest.skipUnless(BOX and UNIT_DIR.is_dir(), "needs bubblewrap for isolated system units")
