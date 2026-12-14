@@ -269,20 +269,12 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page
     first = now if opened is None else opened
-    # Only turns and checks without a recorded release follow every row the seat orchestrated
-    # tasks as, or the model its name runs now if it orchestrated none.
-    by_row, rows_of = {}, {}
-    for team in teams:
-        did = team["orchestrator"]
-        if (one := counted_as(did, cfg)) and one[3]:
-            rows_of.setdefault((did["name"], one[3]), set()).add(one)
-    for (name, effort, harness, model), (seconds, gaps) in work.items():
-        rows = rows_of.get((name, effort))
-        if model or not rows:
-            did = {"name": name, "harness": harness, "model": model}
-            rows = [(*model_of(did, cfg), effort)]
-        for one in rows:
-            has = by_row.setdefault(one, [[], []])
+    # A turn or check counts in the release it recorded (`model_of`); one that recorded no model
+    # may have run any model its seat's name or harness picked, so it counts in no row.
+    by_row = {}
+    for (_, effort, harness, model), (seconds, gaps) in work.items():
+        if model:
+            has = by_row.setdefault((harness, model, None, effort), [[], []])
             has[0] += seconds
             has[1] += gaps
     chosen = teamed(teams, now, cfg, opened)

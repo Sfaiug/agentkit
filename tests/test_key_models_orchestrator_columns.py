@@ -21,23 +21,40 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures.akscreen import ENV
 from test_key_models_json_counts_turns_and_done_checks import TABLES
 from test_key_models_json_week_meters import HOUR, THEN
-from test_key_models_own_tables import NOVA, WIDE, home_of
+from test_key_models_own_tables import MODELS, NOVA, WIDE, home_of
+
+
+def led_by(name):
+    """A team's fields for tasks `name`, a model config.toml no longer holds, orchestrated at
+    high, recording the release its seat's turns and checks record (`with_seat_work`)."""
+    return {"orchestrator": name, "orchestrator_effort": "high",
+            "orchestrator_harness": "codex", "orchestrator_model": name}
 
 
 def with_seat_work(teams, turns=(), checks=()):
     """`home_of(teams)` with `seat_turns` rows `(orchestrator, effort, seconds)` and `done_checks`
-    rows `(model, effort, gaps)` inside the 30-day window."""
+    rows `(model, effort, gaps)` inside the 30-day window, each recording the release its
+    orchestrator's tasks record: its configured harness, codex for one config.toml no longer
+    holds (`led_by`), and its name as its model, as config.toml names nova's (`home_of`)."""
+    def ran(name):
+        return MODELS.get(name, {"harness": "codex"})["harness"], name
+
     home = home_of(teams)
     with closing(sqlite3.connect(home.path / ".agentkit/history.db")) as db, db:
-        for table in ("seat_turns", "done_checks"):
-            db.execute(f"CREATE TABLE {table} ({TABLES[table]})")
+        db.execute(f"CREATE TABLE seat_turns ({TABLES['seat_turns']})")
+        db.execute("CREATE TABLE seat_turn_models (event PRIMARY KEY, harness, model)")
+        db.execute(f"CREATE TABLE done_checks ({TABLES['done_checks']}, "
+                   "orchestrator_harness, orchestrator_model)")
         db.executemany(
             "INSERT INTO seat_turns VALUES (?, ?, ?, ?, ?, ?, ?)",
             [(f"claude:turn-{n}", "acme", THEN - 20 * HOUR, seconds, "default", model, effort)
              for n, (model, effort, seconds) in enumerate(turns)])
+        db.executemany("INSERT INTO seat_turn_models VALUES (?, ?, ?)",
+                       [(f"claude:turn-{n}", *ran(model))
+                        for n, (model, _, _) in enumerate(turns)])
         db.executemany(
-            "INSERT INTO done_checks VALUES (?, ?, ?, ?, ?)",
-            [("acme", model, effort, THEN - 20 * HOUR, gaps)
+            "INSERT INTO done_checks VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [("acme", model, effort, THEN - 20 * HOUR, gaps, *ran(model))
              for model, effort, gaps in checks])
     return home
 
@@ -59,8 +76,7 @@ class ModelsOrchestratorColumns(unittest.TestCase):
                   + [("sage", "high", 0)] * 20 + [("alto", "high", 1)] * 7
                   + [("alto", "high", 0)] * 13)
         teams = [("nova", 20, 20, {}),
-                 ("sage", 20, 20, {"orchestrator": "sage", "orchestrator_effort": "high"}),
-                 ("alto", 20, 20, {"orchestrator": "alto", "orchestrator_effort": "high"})]
+                 ("sage", 20, 20, led_by("sage")), ("alto", 20, 20, led_by("alto"))]
         with with_seat_work(teams, turns, checks) as home:
             wide = shown(home)
             folded = shown(home, 40)
@@ -71,8 +87,8 @@ class ModelsOrchestratorColumns(unittest.TestCase):
             f"ORCHESTRATOR{' ' * 13}tasks       merged{' ' * 15}plan lines  answers in  missed asks   work   wait"
             "  usage",
             f"● {NOVA} high     20  100% 84–100  ────────━━•           -        69 s          3.3  1.5 h  1.2 h      -",
-            f"○ alto high{' ' * 17}20  100% 84–100  ────────━━•           -       1.5 h          0.4  1.5 h  1.2 h      -",
-            f"○ sage high{' ' * 17}20  100% 84–100  ────────━━•           -     4.2 min          0.0  1.5 h  1.2 h      -"])
+            f"○ Alto high{' ' * 17}20  100% 84–100  ────────━━•           -       1.5 h          0.4  1.5 h  1.2 h      -",
+            f"○ Sage high{' ' * 17}20  100% 84–100  ────────━━•           -     4.2 min          0.0  1.5 h  1.2 h      -"])
         # narrow terminal folds the two columns as the others do
         at = folded.index(f"● {NOVA} high") + 1
         self.assertEqual(folded[at:at + 4], [
@@ -94,7 +110,7 @@ class ModelsOrchestratorColumns(unittest.TestCase):
         turns = [("nova", "high", 69)] * 5 + [("sage", "high", 69)] * 30
         checks = [("sage", "high", 3)] * 20
         teams = [("nova", 20, 20, {}),
-                 ("sage", 19, 19, {"orchestrator": "sage", "orchestrator_effort": "high"})]
+                 ("sage", 19, 19, led_by("sage"))]
         with with_seat_work(teams, turns, checks) as home:
             wide = shown(home)
         at = next(i for i, line in enumerate(wide) if line.startswith("ORCHESTRATOR"))

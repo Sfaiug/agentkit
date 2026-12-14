@@ -33,7 +33,7 @@ class OrchestratorReleases(unittest.TestCase):
                                    (event, model))
                         db.execute("INSERT INTO done_checks VALUES "
                                    "('acme', 'nova', 'high', ?, ?, 'claude', ?)", (at, gaps, model))
-                # A check from before releases were recorded still counts in both rows.
+                # A check from before releases were recorded counts in its seat's row alone.
                 db.execute("INSERT INTO done_checks VALUES "
                            "('acme', 'nova', 'high', ?, 1, NULL, NULL)", (THEN - 2 * DAY,))
             done = home.ak("models", "--json", env=ENV)
@@ -42,7 +42,7 @@ class OrchestratorReleases(unittest.TestCase):
         rows = data["own"]["orchestrator"]
         self.assertEqual({row["model"]: (row["turns"], row["turn_seconds"], row["checks"],
                                          row["gaps"]) for row in rows if row["tasks"]},
-                         {"nova-1": (20, 10, 21, 1), "nova-2": (20, 100, 21, 41)})
+                         {"nova-1": (20, 10, 20, 0), "nova-2": (20, 100, 20, 40)})
         seat, = data["runs"]["seats"]
         self.assertEqual((seat["name"], seat["effort"], seat["turns"], seat["turn_seconds"],
                           seat["checks"], seat["gaps"]), ("nova", "high", 40, 55, 41, 41))
