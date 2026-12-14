@@ -4,6 +4,13 @@
 {
 die() { printf '%s\n' "$1" >&2; exit 1; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+# One shell word, quoted only when it needs to be.
+quote() {
+    case $1 in ''|*[!A-Za-z0-9_@:,./-]*) ;; *) printf '%s' "$1"; return ;; esac
+    rest=$1 out=
+    while case $rest in *\'*) ;; *) false ;; esac; do out=$out${rest%%\'*}\'\\\'\' rest=${rest#*\'}; done
+    printf "'%s'" "$out$rest"
+}
 
 ensure_git() {
     case $(uname -s) in
@@ -14,23 +21,26 @@ ensure_git() {
             fi ;;
         Linux)
             command -v git >/dev/null 2>&1 && return 0
-            # Stock Arch and openSUSE leave %wheel off, a minimal openSUSE has no wheel group,
-            # and openSUSE's targetpw asks root's password: root turns wheel on for sudo.
-            wheel='groupadd -f wheel && printf "%s\n" "Defaults:%wheel !targetpw" "%wheel ALL=(ALL:ALL) ALL" | install -m 0440 -T /dev/stdin /etc/sudoers.d/wheel && '
-            group=wheel on=
-            if command -v apt-get >/dev/null 2>&1; then get='apt-get update && apt-get install -y' group=sudo
+            # Stock Arch and openSUSE leave %wheel off, a minimal openSUSE has no wheel group, and
+            # openSUSE's targetpw asks root's password: root turns wheel on, unless a policy has it.
+            wheel='groupadd -f wheel && { [ -e /etc/sudoers.d/wheel ] || printf "%s\n" "Defaults:%wheel !targetpw" "%wheel ALL=(ALL:ALL) ALL" | install -m 0440 -T /dev/stdin /etc/sudoers.d/wheel; } && '
+            sudo=sudo up= group=wheel on=
+            if [ "$(id -u)" = 0 ]; then sudo=; fi
+            if command -v apt-get >/dev/null 2>&1; then up='apt-get update' get='apt-get install -y' group=sudo
             elif command -v dnf >/dev/null 2>&1; then get='dnf install -y'
             elif command -v pacman >/dev/null 2>&1; then get='pacman -Syu --noconfirm --needed' on=$wheel
             elif command -v zypper >/dev/null 2>&1; then get='zypper --non-interactive install' on=$wheel
             else die 'Install Git, then try again.'
             fi
-            if [ "$(id -u)" = 0 ]; then /bin/sh -c "$get git"
-            elif ! command -v sudo >/dev/null 2>&1 || ! sudo /bin/sh -c "$get git"; then
-                die "Git is missing and sudo cannot install it. With root's password, run:
-  su -l -c '$get sudo git && ${on}usermod -aG $group $(id -un)'
+            # sudo runs each package command itself: a sudoers rule may allow just those.
+            if [ -z "$sudo" ] || command -v sudo >/dev/null 2>&1; then
+                { [ -z "$up" ] || $sudo $up; } && $sudo $get git && return 0
+                [ -n "$sudo" ] || die 'Could not install Git.'
+            fi
+            die "Git is missing and sudo cannot install it. With root's password, run:
+  su -l -c $(quote "${up:+$up && }$get sudo git && ${on}usermod -aG $group $(quote "$(id -un)")")
 then log out and in again, and run:
-  curl -fsSL https://agorsy.com/install | sh"
-            fi ;;
+  curl -fsSL https://agorsy.com/install | sh" ;;
     esac
 }
 

@@ -130,7 +130,7 @@ class Bootstrap(unittest.TestCase):
                 self.assertEqual(self.pipe(AK_REF="main").stdout, "installed\n")
                 expected = [f"{manager} {args}" for args in commands]
                 if uid:
-                    expected.insert(0, f"sudo /bin/sh -c {' && '.join(expected)}")
+                    expected = [entry for call in expected for entry in ("sudo " + call, call)]
                 self.assertEqual(log.read_text().splitlines(), expected)
                 log.unlink()
                 (self.bin / "git").unlink()
