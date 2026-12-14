@@ -219,20 +219,18 @@ def shared_weeks(cfg, since, until, *, db=None, newest=None):
     """{(provider, account): (meter, window)} of each configured provider's logins' shared week,
     read once so `days`, `run_usage` and `seat_usage` select the same readings.  A login's week is
     the one the snapshot of usage names for it now (`usage.week_names`), whatever its window
-    (None); a login it names none for, configured or not, as one whose usage cannot be read now,
-    takes the one meter no model's own cap (`usage._own_cap`) whose every countable reading
-    (`_countable`) in [since, until] spans a week, of that window alone (`WEEK`), and none where
-    its readings hold two or none.  `newest`, a (provider, account, meter) of a login's reading
-    newer than the snapshot of usage, stands in for what that holds of the login."""
-    configured = {name: set(config.accounts(cfg, name) or [config.DEFAULT_ACCOUNT])
-                  for name in cfg["providers"]}
+    (None), though config.toml no longer lists it; a login it names none for, as one whose usage
+    cannot be read now or one it no longer holds, takes the one meter no model's own cap
+    (`usage._own_cap`) whose every countable reading (`_countable`) in [since, until] spans a
+    week, of that window alone (`WEEK`), and none where its readings hold two or none.  `newest`,
+    a (provider, account, meter) of a login's reading newer than the snapshot of usage, stands in
+    for what that holds of the login."""
+    configured = cfg["providers"]
     held = {name: prov for name, prov in staffing._cached_providers().items()
             if name in configured}
-    weeks = {(provider, login): (meter, None)
+    weeks = {(provider, account or config.DEFAULT_ACCOUNT): (meter, None)
              for provider, accounts in usage.week_names(cfg, held).items()
-             for account, meter in accounts.items()
-             if usage._text(meter) is not None
-             and (login := account or config.DEFAULT_ACCOUNT) in configured[provider]}
+             for account, meter in accounts.items() if usage._text(meter) is not None}
     if newest and newest[0] in configured:      # a provider config.toml has since dropped has none
         weeks[newest[:2]] = (newest[2], None)
     found = {}

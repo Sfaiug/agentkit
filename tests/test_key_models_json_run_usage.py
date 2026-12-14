@@ -30,12 +30,13 @@ Black-box: tests/test_key_models_json_week_meters.py's Home, `turn_usage` holdin
 Fails against /bin/false.
 """
 
+import json
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_key_models_json_week_meters import HOUR, TABLES as BASE, THEN, WeekMeters
+from test_key_models_json_week_meters import ENV, HOUR, TABLES as BASE, THEN, WeekMeters
 
 TABLES = {**BASE,
           "seat_usage": BASE["seat_usage"] + ", orchestrator, effort",
@@ -116,10 +117,19 @@ class ModelsJsonRunUsage(WeekMeters):
         self.seat(45, 50_000, model="bolt-2", harness="chime")
         self.read(40, 10, plan="Plus", provider="brine")
         self.turn(35, (6_000, 0, 0, 0), model="bolt-1", harness="chime", role="reviewer")
-        self.assertEqual(self.usage(), {
-            "executor": {"points": {}, "unrated": 15_000},
-            "reviewer": {"points": {}, "unrated": 6_000},
-            "orchestrator": {"points": {"acme": {"Max": 15}}, "unrated": 100_000}})
+        want = {"executor": {"points": {}, "unrated": 15_000},
+                "reviewer": {"points": {}, "unrated": 6_000},
+                "orchestrator": {"points": {"acme": {"Max": 15}}, "unrated": 100_000}}
+        self.assertEqual(self.usage(), want)
+        # brine absent from the usage cache: its week its own readings', which fit bolt-1 no
+        # rate, so its tokens stay unrated
+        cache = self.home.path / ".agentkit/state/usage.json"
+        cached = json.loads(cache.read_text())
+        del cached["providers"]["brine"]
+        cache.write_text(json.dumps(cached))
+        done = self.home.ak("models", "--json", env=ENV)
+        self.assertEqual(done.code, 0, done.out + done.err)
+        self.assertEqual(json.loads(done.out)["runs"]["usage"], want)
 
     def test_a_login_that_changed_plan_values_each_row_under_the_plan_of_its_time(self):
         # Pro: 100 pts/M (70 -> 60); Max: 20 pts/M (40 -> 30); scoped reading at 55 is no reading
@@ -170,6 +180,18 @@ class ModelsJsonRunUsage(WeekMeters):
             "PRIMARY KEY (provider, account, meter, at)")})["runs"]
         self.assertEqual(runs["usage"], EMPTY)
         self.assertEqual(runs["seats"], [])
+
+    def test_a_login_no_longer_configured_values_its_builds_under_its_plan(self):
+        # removed acme login, its week its own readings': 10 points for 100,000 tokens -> 100
+        # pts/M; both builds rated, the second after its last reading
+        self.read(50, 10, account="removed")
+        self.turn(45, (100_000, 0, 0, 0), account="removed", run_id="fix-api", role="executor")
+        self.read(40, 20, account="removed")
+        self.turn(35, (50_000, 0, 0, 0), account="removed", run_id="fix-docs", role="executor")
+        self.assertEqual(self.usage(), {
+            "executor": {"points": {"acme": {"Max": 15}}, "unrated": 0},
+            "reviewer": {"points": {}, "unrated": 0},
+            "orchestrator": {"points": {}, "unrated": 0}})
 
     def test_seats_by_orchestrator_and_effort_in_order_and_summed_in_usage(self):
         # acme/Max: 100 pts/M for anvil-1; brine/Plus: 100/3 pts/M for bolt-1 (three seats of

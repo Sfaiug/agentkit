@@ -5,8 +5,9 @@ What a model's tokens take of them, each plan's `rates`, has its own key
 
 - A login's readings are its `meter_readings` rows of source `probe` of the meter its shared week
   is, no model's own cap of that name (`scope`), whose `used` is a number from 0 to 100 and whose
-  `at` a number, in the order of `at`.  A login the usage cache names no shared week for takes it
-  from its own readings (tests/test_key_a_login_that_cannot_be_read_now_keeps_its_weeks.py).
+  `at` a number, in the order of `at`.  A login keeps the week the usage cache names for it,
+  whatever its window, though config.toml no longer lists it; one the cache names none for takes
+  it from its own readings (tests/test_key_a_login_that_cannot_be_read_now_keeps_its_weeks.py).
 - A step is two of a login's readings next to each other.  It counts where both name one plan and
   the second holds no less than the first, its points the difference; across two plans, with a
   reading naming none (none or an empty text), or downward, it counts for nothing.
@@ -210,6 +211,27 @@ class ModelsJsonWeekMeters(WeekMeters):
         self.assertEqual(self.week_meters({**TABLES, "meter_readings": (
             "provider, account, meter, used, resets_at, window_secs, at, source, "
             "PRIMARY KEY (provider, account, meter, at)")}), {})
+
+    def test_a_login_no_longer_configured_keeps_its_week(self):
+        # removed acme login the cache names no week for: its own readings', 15 points
+        self.read(50, 10, account="removed")
+        self.turn(45, (1_000, 0, 0, 0), account="removed")
+        self.seat(42, 500, account="removed")
+        self.read(40, 25, account="removed")
+        # one the cache still names a week for: that week, read over a fortnight, and not
+        # `weekly`, the one its readings alone would name
+        cache = self.home.path / ".agentkit/state/usage.json"
+        cached = json.loads(cache.read_text())
+        cached["providers"]["acme"]["accounts"]["named"] = {"meters": [
+            {"name": "fortnight", "used": 50, "window_secs": 14 * DAY, "resets_at": NOW + DAY}]}
+        cache.write_text(json.dumps(cached))
+        for ago, used in ((50, 0), (40, 5)):
+            self.read(ago, used, plan="Pro", account="named", meter="fortnight", window=14 * DAY)
+            self.read(ago, 4 * used, plan="Pro", account="named")
+        self.seat(45, 2_000, account="named")
+        self.assertEqual(self.week_meters(), {"acme": {
+            "Max": {"points": 15, "tokens": {"anvil-1": {"output": 0, "other": 1_500}}},
+            "Pro": {"points": 5, "tokens": {"anvil-1": {"output": 0, "other": 2_000}}}}})
 
 
 if __name__ == "__main__":
