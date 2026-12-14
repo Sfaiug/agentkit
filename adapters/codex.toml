@@ -63,6 +63,8 @@ reset = true
 # Pro is sold at $100 and $200 a month and a login names both `pro`, so the owner was asked what
 # that login costs, 19 Nov 2026: "$200"; a login of the $500 one names `promax`.
 [plans]
+free = 0
+free_workspace = 0
 plus = 20
 pro = 200
 promax = 500
@@ -70,6 +72,8 @@ promax = 500
 # The plans above priced in euros a month before tax: only what the owner pays, 24 Nov 2026, of
 # the $500 one: "rounded 429 euro".
 [plans_eur]
+free = 0
+free_workspace = 0
 promax = 429
 
 # A Codex seat owns only the threads its own Codex's SessionStart hook reported, so its row is
