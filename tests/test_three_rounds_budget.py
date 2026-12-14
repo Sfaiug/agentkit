@@ -251,21 +251,25 @@ sys.exit(1)
     def test_v5l_a_run_cut_for_rescoping_says_why_when_resumed_after_its_process_died(self):
         # the loop dies once the review that cut its budget is saved, before the run ends; the
         # resume ends it as the cut left it, and its result still says why
-        self.reviews(fail(6), PASS)
+        (config.HOME / config.CONFIG_NAME).write_text("rescope_findings = 1\n")
+        self.reviews(fail(1), fail(1), PASS)
         pid = os.fork()
         if pid == 0:
-            with patch.object(run.history, "record_review", side_effect=lambda *_a, **_kw: os._exit(75)):
+            def die_after_second(*_args, round, **_kw):
+                if round == 2:
+                    os._exit(75)
+            with patch.object(run.history, "record_review", side_effect=die_after_second):
                 self.launch()
             os._exit(1)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 75)
         directory, = record.run_dirs()
-        self.assertEqual(record.read_state(directory)["rounds"], 1)
+        self.assertEqual(record.read_state(directory)["rounds"], 2)
         run.cmd_resume([directory.name])
         state = record.read_state(directory)
         self.assertEqual((state["state"], state["rounds"], len(state["round_summaries"])),
-                         ("fail", 1, 1), self.log(directory))
-        self.assertIn("## Why this run stopped\n\nThe review left 6 blocking findings, at or past "
-                      "rescope_findings = 6: rescope the task.\n", (directory / "result.md").read_text())
+                         ("fail", 2, 2), self.log(directory))
+        self.assertIn("## Why this run stopped\n\nThe review left 1 blocking finding, at or past "
+                      "rescope_findings = 1: rescope the task.\n", (directory / "result.md").read_text())
 
     def test_v5l_resume_with_a_larger_budget_continues_a_fail_at_its_next_round(self):
         directory, state = self.exhausted_run()

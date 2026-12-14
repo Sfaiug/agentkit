@@ -143,8 +143,11 @@ POLICY = {
     "extra_rounds": (2, 0, "the further review rounds a change has while its last review left "
                      "one or two blocking findings",
                      "Off: a change has no further round, however few findings are left."),
-    "rescope_findings": (6, 0, "the number of blocking findings that can stop a task for rescoping",
-                         "Off: finding counts won't stop a task."),
+    "rescope_findings": (6, 0, "before the first recorded task PASS, count distinct blocking proofs. "
+                         "At or above the threshold, a fix needs an ordinary round left. From round "
+                         "two it also needs fewer proofs than last round and a passing replay. "
+                         "After that PASS and on your own PRs, count blocking findings",
+                         "Off: no stop for rescoping."),
 }
 POLICY_RENAMES = {"rounds": "review_rounds", "review_lines": "executor_lines",
                   "seat_lines": "orchestrator_lines"}
