@@ -6,7 +6,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/windows-machine.ps1"
 PROVISION = re.search(r"\$provision = @'\n(.*?)\n'@", SCRIPT.read_text(), re.S).group(1)
-INSTALL = 'set -o pipefail; curl -fsSL "$1" | sh'
+INSTALL = re.search(r"--exec bash -ls -- \$InstallUrl\" '(.*)'", SCRIPT.read_text()).group(1)
 PWSH = shutil.which("pwsh")
 AK = "ak:x:1000:1000::/home/ak:/bin/bash\n"
 # Each logs its words; accounts are files in passwd/; chmod first makes /etc's $RACE, a directory if it
@@ -88,11 +88,11 @@ class WindowsMachine(unittest.TestCase):
                          [(0, got + "installed\n"), (22, got)])
 
     def ps(self, code, distros="", fsize=-1, **env):
-        """`code` after dot-sourcing the helper, what it throws printed, files cut at `fsize` bytes: its run, wsl.exe's calls."""
+        """`code` after dot-sourcing the helper, two lines on stdin, what it throws printed, files cut at `fsize` bytes: its run, wsl.exe's calls."""
         (self.tmp / "log").write_text(""); (self.tmp / "distros").write_text(distros)
         ran = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command",
              f". $env:HELPER; $PSNativeCommandUseErrorActionPreference = $true; {TASKS}try {{ {code} }} catch {{ $_.Exception.Message; exit 1 }}"],
-            cwd=self.tmp, capture_output=True, text=True, preexec_fn=lambda: (
+            input="acme\nacme-dev\n", cwd=self.tmp, capture_output=True, text=True, preexec_fn=lambda: (
                 signal.signal(signal.SIGXFSZ, signal.SIG_IGN), resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))),
             env={"PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.tmp), "FAKE": str(self.tmp), "HELPER": str(SCRIPT), **env})
         return ran, (self.tmp / "log").read_text().splitlines()
@@ -117,8 +117,8 @@ class WindowsMachine(unittest.TestCase):
         ran, log = self.ps("".join(f"try {{ {c}; 'taken' }} catch {{ 'refused' }}; " for c in bad))
         self.assertEqual((ran.stdout.split(), log), (["refused"] * len(bad), []))
         named = lambda distro: [m.replace("Debian", distro) for m in MADE[:2] + MADE[5:]]
-        # Windows PowerShell's process writer would start Install-AkInWsl's script with this BOM; the caller keeps its encoding.
-        install = "[Console]::InputEncoding = [Text.Encoding]::Unicode; try { Install-AkInWsl } finally { [Console]::InputEncoding.WebName }"
+        # Windows PowerShell's process writer would start Install-AkInWsl's script with this BOM; the caller keeps its encoding and input.
+        install = "[Console]::InputEncoding = [Text.Encoding]::UTF8; $a = [Console]::ReadLine(); try { Install-AkInWsl } finally { [Console]::InputEncoding.GetPreamble().Length; $a; [Console]::ReadLine() }"
         for code, distros, env, code_said, calls, stdin in (
                 ("Ensure-WslDistro", "", {"STATUS_RC": "1"}, (0, "reboot-needed"), ["--status", "--install --no-distribution"], None),
                 ("Ensure-WslDistro", "", {}, (0, "ready"), MADE, PROVISION.encode()),
@@ -129,8 +129,8 @@ class WindowsMachine(unittest.TestCase):
                 ("Ensure-WslDistro", "", {"INSTALL_VERSION": "1"}, (1, "`wsl --set-version Debian 2`"), MADE[:5], None),
                 ("Ensure-WslDistro", "", {"INSTALL_VERSION": ""}, (1, "registered no Debian"), MADE[:5], None),
                 ("Ensure-WslDistro", "Debian 2\n", {"TERMINATE_RC": "1"}, (1, "--terminate Debian exited 1"), MADE[:2] + MADE[5:], None),
-                (install, "", {}, (0, "utf-16"), ["-d Debian -u ak --exec bash -ls -- https://agorsy.com/install"], INSTALL.encode()),
-                (install, "", {"PATH": "/no wsl.exe"}, (1, "utf-16"), [], None),
+                (install, "", {}, (0, "3\nacme\nacme-dev\n"), ["-d Debian -u ak --exec bash -ls -- https://agorsy.com/install"], b'set -o pipefail; curl -fsSL "$1" | sh'),
+                (install, "", {"PATH": "/no wsl.exe"}, (1, "3\nacme\nacme-dev\n"), [], None),
                 ("Ensure-WslKeepAlive", "", {}, (0, '-d Debian --exec sh -c "exec sleep infinity"'), [], None)):
             ran, log = self.ps(code, distros, **env)
             self.assertEqual((ran.returncode, code_said[1] in ran.stdout, log, stdin and (self.tmp / "stdin").read_bytes()),

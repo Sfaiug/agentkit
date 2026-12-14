@@ -7,15 +7,15 @@ function Assert-WslUser([string]$User) {
   $ErrorActionPreference = 'Stop'; if ($User -cnotmatch '\A[a-z_][a-z0-9_-]{0,31}\z' -or $User -in 'root', 'nobody') { throw "windows-machine: invalid account '$User'" }
 }
 
-# wsl.exe run with $Line, output on the console; throws unless it exits 0.  $Stdin goes in as UTF-8,
-# LF only, past PowerShell's pipe, whose CRLF sh misreads, and the pipe's writer, which Windows
-# PowerShell starts with the console encoding's byte order mark: it starts under one without, for then.
+# wsl.exe run with $Line, output on the console; throws unless it exits 0.  $Stdin goes in as UTF-8, LF
+# only, past PowerShell's pipe, whose CRLF sh misreads, and the pipe's writer, which Windows PowerShell starts
+# with the console encoding's BOM: it starts under one without, then the caller's encoding and reader, unread input and all, come back.
 function Invoke-Wsl([string]$Line, $Stdin) {
   $ErrorActionPreference = 'Stop'; $start = [Diagnostics.ProcessStartInfo]::new('wsl.exe', $Line)
   $start.UseShellExecute = $false; $start.RedirectStandardInput = $null -ne $Stdin
   $was = [Console]::InputEncoding; $bom = $start.RedirectStandardInput -and $was.GetPreamble().Length
-  if ($bom) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
-  try { $wsl = [Diagnostics.Process]::Start($start) } finally { if ($bom) { [Console]::InputEncoding = $was } }
+  if ($bom) { $reader = [Console]::In; [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
+  try { $wsl = [Diagnostics.Process]::Start($start) } finally { if ($bom) { [Console]::InputEncoding = $was; [Console]::SetIn($reader) } }
   if ($null -ne $Stdin) {
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(([string]$Stdin).Replace("`r", ''))
     $pipe = $wsl.StandardInput.BaseStream; $pipe.Write($bytes, 0, $bytes.Length); $pipe.Close()
