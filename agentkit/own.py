@@ -6,8 +6,8 @@ matches a mark for its model at the same effort.  An unrecorded effort (none or 
 only a mark with no effort, but any effort for a reviewer whose task's first run never reached
 a review.  Where the team now holds no model for a role, only an unassigned role matches.  On
 `your runs` (`opened` given) a role with no model marked matches any recorded model or an
-unassigned role. A named worker whose run recorded neither harness nor model matches no mark
-or row.
+unassigned role. A named role whose run recorded neither harness nor model matches no mark
+or row (`counted_as`).
 Only the marked builders and reviewers constrain what is counted, never the orchestrator: a
 builder's row sums the teams one of the marked reviewers reviewed in, whoever orchestrated; a
 reviewer's row sums the teams one of the marked builders built in, whoever orchestrated; an
@@ -194,6 +194,15 @@ def model_of(did, cfg):
     return (harness, model, None) if model else (harness, did["name"], did["name"])
 
 
+def counted_as(did, cfg):
+    """The row `(harness, model, name, effort or None)` a role `did` of the ledger's own teams
+    counts in (`model_of`): None where no seat did it, or where its run recorded only its name,
+    which config.toml may run as another model today (ledger.counted leaves a worker so None)."""
+    if did and did["name"] is not None and (did.get("harness") or did.get("model")):
+        return *model_of(did, cfg), recorded(did["effort"])
+    return None
+
+
 def ours(team, role, now, cfg, opened=None):
     """Whether `team` matches `now`'s marks for `role` by model and effort. A role with no
     recorded effort matches only a mark with no effort, except a reviewer of a task whose first
@@ -268,8 +277,8 @@ def by_role(teams, now, work, cfg, opened=None):
     by_row, rows_of = {}, {}
     for team in teams:
         did = team["orchestrator"]
-        if did["name"] is not None and (effort := recorded(did["effort"])):
-            rows_of.setdefault((did["name"], effort), set()).add((*model_of(did, cfg), effort))
+        if (one := counted_as(did, cfg)) and one[3]:
+            rows_of.setdefault((did["name"], one[3]), set()).add(one)
     for (name, effort, harness, model), (seconds, gaps) in work.items():
         rows = rows_of.get((name, effort))
         if model or not rows:
@@ -285,10 +294,9 @@ def by_role(teams, now, work, cfg, opened=None):
     # in `chosen` for it, and credited if any task for it merged.
     claimed = {}    # {(session, line): (orchestrator row, lived)}
     for team in chosen:
-        row = (*model_of(team["orchestrator"], cfg), recorded(team["orchestrator"]["effort"]))
+        row = counted_as(team["orchestrator"], cfg)
         for key, (owner, lived) in team["outcomes"].items():
-            if owner["name"] is not None and (
-                    *model_of(owner, cfg), recorded(owner["effort"])) == row:
+            if row and counted_as(owner, cfg) == row:
                 claimed[key] = (row, lived)
     by_outcomes = {}    # {orchestrator row: [outcomes, outcomes_live]}
     for row, lived in claimed.values():
@@ -301,11 +309,9 @@ def by_role(teams, now, work, cfg, opened=None):
         # of PAIR}, and its total tasks across `teams` so marking and unmarking never move a row
         did = {held: [] for held in [*first[role], *now[role]]}
         total = {}
-        for team in teams:     # a role no model did, as a run launched from no seat, no row
-            member = team[role]
-            if member is None or member["name"] is None:
+        for team in teams:
+            if not (one := counted_as(team[role], cfg)):
                 continue
-            one = (*model_of(member, cfg), recorded(member["effort"]))
             total[one] = total.get(one, 0) + team["tasks"]
             did.setdefault(one, [])
             if all(ours(team, other, now, cfg, opened) for other in PAIR if other != role):
