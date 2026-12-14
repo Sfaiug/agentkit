@@ -262,8 +262,9 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     with FEW tasks or more across `teams`.  `all_rows` includes every model and effort in
     `opened`, `now` or `teams` without changing which tasks count.
     Each row sums teams matching `now` for the other roles in PAIR (`ours`), with `own_work`
-    for orchestrators.  Those drawn in use in `opened` (`now` when omitted) come first in the
-    order held, then by most tasks across `teams`, model, harness, name and effort, None last."""
+    for orchestrators, of its role's usage what its model alone took (`Usage.of`).  Those drawn
+    in use in `opened` (`now` when omitted) come first in the order held, then by most tasks
+    across `teams`, model, harness, name and effort, None last."""
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page
     first = now if opened is None else opened
@@ -318,6 +319,14 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
                          if role == "orchestrator" else {})}
                 for one, found in did.items() if all_rows or one in lead or one in in_use
                 or one[3] is not None and total.get(one, 0) >= FEW}
+        # A task's turns may run another model than its run recorded (a handover, a relaunch, a
+        # seat's other release), so a row's role takes what its own model took; a name standing
+        # in for a harness's pick has no model to tell by and keeps all.  The owner, told on
+        # 20 Nov 2026 that a run whose executor changed model mid-run counts under one model:
+        # "Fix all four".
+        for (_, model, name, _), row in rows.items():
+            if name is None:
+                row["usage"][role] = row["usage"][role].of(model)
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
             rows, key=lambda one: (-total.get(one, 0), one[1], *(
                 (part is None, part or "") for part in (one[0], one[2], one[3])))))]
@@ -501,7 +510,7 @@ def unpriced(own, paid):
         (provider, plan)
         for row, roles in drawn if row["tasks"] >= FEW
         for role in roles
-        for provider, plan in row["usage"][role].points
+        for provider, plan in row["usage"][role].plans()
         if paid["month"].get(provider, {}).get(plan) is None))
 
 
@@ -561,7 +570,8 @@ class UsageAmounts:
 
     def priced(self, row, roles):
         return [(points, self.paid["month"].get(provider, {}).get(plan))
-                for role in roles for (provider, plan), points in row["usage"][role].points.items()]
+                for role in roles
+                for (provider, plan), points in row["usage"][role].plans().items()]
 
     def spent(self, team):
         """Money per merged task, or in all (`per_merged`), in total and by role, when every plan

@@ -19,7 +19,7 @@ class DeliveryMergeLabels(unittest.TestCase):
                  run("relaunch", 2, change="fix-1"),
                  run("another", 1, session="acme", plan_line="Line 3")]
         reviews = [(r["run_id"], 1, "medium", r["verdict"], 0) for r in runs]
-        home = paid_home(self, {}, runs, reviews, "fix-2")
+        home = paid_home(self, {}, runs, reviews, "fix-2", model="bolt")
 
         result = home.ak("models", "--json", env=ENV)
         self.assertEqual(result.code, 0, result.err)

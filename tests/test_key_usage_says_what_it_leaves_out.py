@@ -1,4 +1,5 @@
-"""Your runs marks a builder's partial usage until the meters give its second model a rate."""
+"""Your runs marks a builder's partial usage until its second login's meters give its model a
+rate there."""
 
 from contextlib import closing
 from pathlib import Path
@@ -24,9 +25,9 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
                      reviewer="bolt", orchestrator="anvil") for n in range(20)]
         history(self.home, tasks, [])
         self.read(50, 0)
-        self.turn(45, (100_000, 0, 0, 0), run_id="fix-api-0")
+        self.turn(45, (100_000, 0, 0, 0), run_id="fix-api-0", model="anvil")
         self.read(40, 20)
-        self.turn(10, (100_000, 0, 0, 0), run_id="fix-api-1", model="bloom-2")
+        self.turn(10, (100_000, 0, 0, 0), run_id="fix-api-1", model="anvil", account="second")
         public = self.answer(run_usage.TABLES)["runs"]["usage"]["executor"]
         self.assertEqual(public, {"points": {"acme": {"Max": 20}}, "unrated": 100_000})
 
@@ -42,20 +43,21 @@ class UsageSaysWhatItLeavesOut(WeekMeters):
         partial = page()
         self.assertRegex(builder(partial), r"\s1\.0%\*$")
         notes = [line for line in partial if line.startswith("* ")]
-        self.assertEqual(notes, ["* Usage leaves out tokens with no rate yet for Bloom 2."])
+        self.assertEqual(notes, ["* Usage leaves out tokens with no rate yet for Anvil."])
         self.assertGreater(partial.index(notes[0]), partial.index(builder(partial)))
         self.assertLess(partial.index(notes[0]), next(i for i, line in enumerate(partial)
                                                       if line.startswith("REVIEWER")))
 
-        # A reading on the second model's own day now fits its ten points.
+        # Readings of the second login now fit its ten points.
         term.keys("Escape")
         term.wait("Your runs")
-        self.read(8, 30)
+        self.read(12, 0, account="second")
+        self.read(8, 10, account="second")
         path = self.home.path / ".agentkit/history.db"
         path.chmod(0o644)
         with closing(sqlite3.connect(path)) as db, db:
-            db.execute("INSERT INTO meter_readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                       self.rows["meter_readings"][-1])
+            db.executemany("INSERT INTO meter_readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           self.rows["meter_readings"][-2:])
         term.keys("Enter")
         complete = page()
         self.assertRegex(builder(complete), r"\s1\.5%$")
