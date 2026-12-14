@@ -4,5 +4,9 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=oneshot
-ExecStartPre=/usr/bin/git -c safe.directory=/opt/agentkit -C /opt/agentkit fetch --prune origin
+# A stalled origin fails this run instead of holding it, and every later timer elapse, forever.
+TimeoutStartSec=5min
+# Only what sync.sh publishes: a live deleted upstream fails the fetch and keeps the last release,
+# where pruning would let sync.sh fall back to an older local live.
+ExecStartPre=/usr/bin/git -c safe.directory=/opt/agentkit -C /opt/agentkit fetch origin main live
 ExecStart=/opt/agentkit/site/sync.sh /opt/agentkit /var/www/agorsy
