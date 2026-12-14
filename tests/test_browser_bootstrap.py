@@ -448,7 +448,7 @@ sys.exit(browser.mcp_register([]))
         script('tmux', '''echo "$*" >>"$HOME/tmux-calls"
 if [[ "$*" == *" -F "* ]]; then exit 0; fi
 ''')
-        for name in ('gh', 'tailscale', 'security'):
+        for name in ('gh', 'tailscale', 'security', 'sudo', 'systemctl'):
             script(name, 'exit 1\n')
         for name in ('claude', 'codex', 'muse', 'grok', 'opencode', 'agy'):
             script(name, 'exit 0\n')
