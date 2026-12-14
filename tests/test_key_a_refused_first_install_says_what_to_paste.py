@@ -24,10 +24,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import installer
 from fixtures.akbin import Home
+from test_a_new_install_starts_at_what_passed import install_line
 
 BASH = shutil.which("bash")
-INSTALL_LINE, = [line for line in (installer.CHECKOUT / "README.md").read_text().splitlines()
-                 if "git clone" in line and "install.sh" in line]
+INSTALL_LINE = install_line()
 FAKE = ("#!/bin/sh\n{python} -c 'import json, sys; print(json.dumps(sys.argv[1:]))'"
         ' "${{0##*/}}" "$@" >>{log}\n')
 FAKES = {"bin": ("apt-get", "passwd", "su"), "sbin": ("useradd", "usermod")}

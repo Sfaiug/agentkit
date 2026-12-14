@@ -1,24 +1,27 @@
-"""README.md's install line runs from whatever login shell a stranger pastes it into: one
-`bash -c` and a single-quoted script, which bash, zsh, fish and csh alike hand to bash unchanged.
-
-Seen 10 Dec 2026 on Debian 13 with fish as the login shell: the bare line's `( … )` stopped at
-fish's "command substitutions not allowed in command position" and installed nothing.  Inside
-the quotes, no `'` may end them early and no `!` may wake csh's history expansion.
+"""Plain words and one pipe parse alike in bash, zsh, fish and csh. Parentheses start a
+command substitution in fish and ! can wake csh's history expansion.
 """
 
-import shlex
+from pathlib import Path
+import sys
 import unittest
 
-from test_a_new_install_starts_at_what_passed import install_line
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures.akbin import Home
+from test_a_new_install_starts_at_what_passed import install_line, serve_get_sh
 
 
 class TheInstallLineRunsFromAnyLoginShell(unittest.TestCase):
-    def test_the_line_is_one_script_handed_to_bash(self):
+    def test_one_plain_pipeline_runs_the_installer(self):
         line = install_line()
-        words = shlex.split(line)
-        self.assertEqual(words[:2], ["bash", "-c"], line)
-        self.assertEqual(line, f"bash -c '{words[2]}'" if len(words) == 3 else None)
-        self.assertNotIn("!", words[2])
+        command = r"[A-Za-z0-9_:./-]+(?: [A-Za-z0-9_:./-]+)*"
+        self.assertRegex(line, rf"^{command} \| {command}$")
+        with Home() as home:
+            serve_get_sh(home)
+            (home.path / "agentkit/.git").mkdir(parents=True)
+            home.write("agentkit/install.sh", "#!/bin/sh\necho installed\n").chmod(0o755)
+            done = home.run("bash", "-c", line)
+            self.assertEqual((done.code, done.out), (0, "installed\n"), done.err)
 
 
 if __name__ == "__main__":
