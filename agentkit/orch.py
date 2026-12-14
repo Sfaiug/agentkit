@@ -4400,14 +4400,28 @@ def cmd_rename(argv):
     return 0
 
 
+def project_runs():
+    """Share the run listing and the records that the history reader opens via saved()."""
+    for directory in look.once("project run directories", run_record.run_dirs):
+        if state := run_record.saved(directory):
+            yield directory, state
+
+
 def project_summary(repo, supplied_path, width):
-    """Runs record the resolved name. Older runs can predate a move behind a symlink,
-    and a task launched on a worktree records that worktree's name."""
+    """Prefer the main checkout, then the named worktree, then the most recent task's
+    repository. History keeps the folder name as it was when the task ran."""
     from . import status
     try:
-        names = [repo.resolve().name, repo.name]
+        target = repo.resolve()
+        names = [target.name, repo.name]
         if supplied_path:
             names.append(Path(supplied_path).resolve().name)
+        paths = (str(repo), str(target))
+        tasks = ((state["finished_at"], state["repo"]) for _, state in project_runs()
+                 if state.get("project") in paths and transitions.run_kind(state) == "task"
+                 and isinstance(state.get("finished_at"), (int, float))
+                 and isinstance(state.get("repo"), str))
+        names.extend(Path(path).name for _, path in sorted(tasks, reverse=True))
         for name in dict.fromkeys(names):
             if line := status.size_summary_line(name):
                 break
@@ -4420,10 +4434,11 @@ def project_summary(repo, supplied_path, width):
         text = "\n".join(terminal.wrap(line, width))
         text.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
         return text
-    except (config.Error, OSError, TypeError, ValueError):
+    except (config.Error, OSError, RuntimeError, TypeError, ValueError):
         return None
 
 
+@look.one_look()
 def cmd_project(argv):
     """File a seat under a project; its runs' votes no longer move it until it is filed again."""
     if len(argv) == 1:
@@ -4508,8 +4523,7 @@ def in_flight(name, repo, stands=None):
              if checkout_of(record.get("repo"), stands) == target}
     seats = {seat: ([], set()) for seat in filed if seat != name}
     rows = []
-    for directory in run_record.run_dirs():
-        state = run_record.read_state(directory) or {}
+    for directory, state in project_runs():
         seat = transitions.launched_session(state)
         if (seat != name and not menu.smoke_run(state) and transitions.going(state)
                 and checkout_of(state.get("repo"), stands) == target):

@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from fixtures.sandbox import Sandbox
+from fixtures.sandbox import Sandbox, parses
 from agentkit import config, gitcall, history, orch, plan, status
 from agentkit import record as run_record
 
@@ -92,14 +92,24 @@ class InFlightByRepo(Sandbox):
         self.assertEqual(" ".join(self.project()[1:-1]), status.size_summary_line(target.name))
         self.assertEqual(config.load_session(self.cfg, "fix-api")["repo"], str(self.acme))
 
-    def test_a_named_worktree_supplies_history_only_when_the_main_checkout_has_none(self):
+    def test_worktree_supplies_history_only_when_the_main_checkout_has_none(self):
         tree = config.WT / "acme-api"
         gitcall.git(self.acme, "init", "-q")
         gitcall.git(self.acme, "commit", "--allow-empty", "-qm", "base", env=gitcall.STAMP)
         gitcall.git(self.acme, "worktree", "add", "-q", "--detach", str(tree))
         (self.root / "api").symlink_to(tree, target_is_directory=True)
         self.finish_task(tree)
-        self.assertEqual(" ".join(self.project("~/api")[1:-1]), status.size_summary_line(tree.name))
+        summary = status.size_summary_line(tree.name)
+        self.assertEqual(" ".join(self.project("~/api")[1:-1]), summary)
+        self.ended(tree.name, project=str(self.acme), repo=str(tree))
+        self.assertEqual(self.project("bramble")[1:-1], [])
+        moved = self.root / "acme-rest"
+        gitcall.git(self.acme, "worktree", "move", str(tree), str(moved))
+        tree.symlink_to(moved, target_is_directory=True)
+        for checkout in ("acme", str(self.acme), str(tree)):
+            with self.subTest(checkout=checkout), parses() as reads:
+                self.assertEqual(" ".join(self.project(checkout)[1:-1]), summary)
+                self.assertEqual(reads.count(tree.name), 1)
         self.assertEqual(config.load_session(self.cfg, "fix-api")["repo"], str(self.acme))
         self.finish_task(self.acme, 4)
         self.assertEqual(" ".join(self.project(str(tree))[1:-1]), status.size_summary_line("acme"))
@@ -114,13 +124,15 @@ class InFlightByRepo(Sandbox):
         self.assertIn("    changing: api.py", lines)
         self.assertTrue(config.load_session(self.cfg, "fix-api")["filed"])
 
-    def test_bad_adapter_manifest_does_not_hide_queued_work(self):
+    def test_unreadable_adapter_settings_do_not_hide_queued_work(self):
         self.finish_task(self.acme)
         self.add_run("r1", None, self.acme, "api.py")
         (self.root / "extra.toml").write_text("[instructions\n")
-        with patch.dict(os.environ, {config.ADAPTER_DIR_ENV: str(self.root)}):
-            self.assertIn("    changing: api.py", self.project())
-        self.assertTrue(config.load_session(self.cfg, "fix-api")["filed"])
+        for path in ("~acmebuild/adapters", str(self.root)):
+            with self.subTest(path=path), patch.dict(os.environ, {config.ADAPTER_DIR_ENV: path}), \
+                    patch("pwd.getpwnam", side_effect=KeyError):
+                self.assertIn("    changing: api.py", self.project())
+                self.assertTrue(config.load_session(self.cfg, "fix-api")["filed"])
 
     def test_a_run_launched_from_no_seat_is_listed_by_its_id(self):
         self.add_run("r1", None, self.acme, "app.py")
