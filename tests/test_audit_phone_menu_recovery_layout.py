@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -372,6 +373,11 @@ class Bar(Sandbox):
 # --- the phone: real tmux at 40x24 and 100x30 -------------------------------
 
 
+def run_tmux(env, *args):
+    return subprocess.run(["tmux", "-L", SOCKET, *args], env=env, text=True,
+                          capture_output=True, timeout=HANG)
+
+
 class Terminal:
     """A phone-sized tmux client of its own, on a socket directory beside the seats'.
 
@@ -394,8 +400,7 @@ class Terminal:
                   "-x", str(width), "-y", str(height), command)
 
     def tmux(self, *args, check=True):
-        proc = subprocess.run(["tmux", "-L", SOCKET, *args], env=self.env, text=True,
-                              capture_output=True)
+        proc = run_tmux(self.env, *args)
         if check:
             self.case.assertEqual(proc.returncode, 0, (args, proc.stdout, proc.stderr))
         return proc.stdout
@@ -563,8 +568,20 @@ class Phone(Sandbox):
     def setUp(self):
         super().setUp()
         for directory in (self.phone_dir, self.seats_dir):
-            self.addCleanup(subprocess.run, ["tmux", "-L", SOCKET, "kill-server"],
-                            env={**self.env, "TMUX_TMPDIR": str(directory)}, capture_output=True)
+            self.addCleanup(self.stop_server, directory)
+
+    def stop_server(self, directory):
+        # kill-server returns before the session-closed hooks finish touching STATE.
+        # The server itself waits for them.
+        env = {**self.env, "TMUX_TMPDIR": str(directory)}
+        pid = run_tmux(env, "display-message", "-p", "#{pid}").stdout
+        if pid:
+            fd = os.pidfd_open(int(pid))
+            try:
+                run_tmux(env, "kill-server").check_returncode()
+                self.assertTrue(select.select([fd], [], [], HANG)[0], f"tmux still up in {directory}")
+            finally:
+                os.close(fd)
 
     def seat(self, name, orchestrator="astra", made=None):
         """A seat on the seats server the way `ak orch` starts one, holding a stand-in that asks
@@ -576,8 +593,7 @@ class Phone(Sandbox):
         notify.record(name, "needs", ASKED)
 
     def has_seat(self, name):
-        return subprocess.run(["tmux", "-L", SOCKET, "has-session", "-t", f"={name}"], env=self.env,
-                              capture_output=True).returncode == 0
+        return run_tmux(self.env, "has-session", "-t", f"={name}").returncode == 0
 
     def fits(self, screen, width, height):
         self.assertLessEqual(len(screen), height)
@@ -801,6 +817,15 @@ class Phone(Sandbox):
             self.seat(f"audit-seat-{n:02d}", made=time.time() - 3600 + n)
         self.seat(LONG_NAME)
         phone.keys("F5")                     # a key that does nothing: a draw, and no more
+
+        def announced(_screen):
+            # A record alone can put a row on screen before its seat even starts. Opening
+            # one suspends menu reads, so wait for all twelve bars to get their words first.
+            titles = run_tmux(self.env, "list-sessions", "-F", "#{set-titles-string}")
+            titles.check_returncode()
+            return titles.stdout.count(" · needs you") == 12
+
+        phone.wait(announced, "all twelve seats announced needs you")
         if narrow:
             # all twelve read: a read from before the last seat came lists eleven, and 12
             # pressed on those opens nothing. The twelfth row is up, or on a page after the
@@ -826,7 +851,6 @@ class Phone(Sandbox):
         # the other seats fold into a count before line one is cut with one ellipsis, and line
         # two keeps the one key whole
         phone.press("12")
-        # the menu's look at it publishes the words, behind the frame the key was read on
         if narrow:
             screen = phone.until(STAND_IN, "Ctrl-b m  menu",
                                  f"! needs you    {LONG_NAME[:7]}… ! 11 need you")
