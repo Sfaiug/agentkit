@@ -116,18 +116,20 @@ def job_tells(job, state):
 
 
 def waits_live(job):
-    """Whether an ordered job's line of every task merged waits for a merge it tells of to go
-    live (`watch.awaiting_live`) while its seat owes no work: that line is the seat's only word
-    of its going live (`in_order`), so typed now it wakes a seat with nothing to do but wait on
-    the deploy.  It stays pending, and a tick types it once none waits or the health window is
-    past.  A line in the composer keeps its Enter."""
-    if (not (job.get("opts") or {}).get("--in-order") or job_ender(job)
-            or job.get("handback_typed")
-            or not handback.seat_owes_nothing({"launched_session": job.get("seat")})):
+    """Whether an ordered job's line of every task delivered waits for a merge it tells of to go
+    live (`watch.awaiting_live`) while its seat's plan has no open line: that line is the seat's
+    only word of its going live (`in_order`), so typed now it wakes a seat with nothing to do
+    but wait on the deploy.  It stays pending, and a tick types it once none waits or the health
+    window is past.  A line in the composer keeps its Enter."""
+    from . import stop  # here, not at the top: it imports this module
+    if (not (job.get("opts") or {}).get("--in-order") or job.get("handback_typed")
+            or any(task["state"] in JOB_UNDELIVERED for task in job["tasks"])
+            or stop.owed_line(config.resolve_session(job["seat"]), check=False) is not None):
         return False
     states = (record.read_state(config.RUNS / task["run_id"])
               for task in job["tasks"] if task.get("run_id"))
-    return any(state and job_tells(job, state) and watch.awaiting_live(state) for state in states)
+    # awaiting_live first: it alone reads a record's finished_at only as a number
+    return any(state and watch.awaiting_live(state) and job_tells(job, state) for state in states)
 
 
 def job_task_by_name(job, name):

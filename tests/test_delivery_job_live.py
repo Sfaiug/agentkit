@@ -1,9 +1,9 @@
 """An ordered job's line of every task merged waits for those merges to go live.  Offline.
 
-Its seat owing no work, the job's one line is the seat's only word of its tasks going live
-(`job.in_order`), so it stays pending (`job.waits_live`) while a merge it tells of is
+Its seat's plan holding no open line, the job's one line is the seat's only word of its tasks
+going live (`job.in_order`), so it stays pending (`job.waits_live`) while a merge it tells of is
 `watch.awaiting_live`, and the tick types it once, when none is or the health window is past.
-A line needing a decision is typed at once, whatever still waits.  The seat is faked as
+A line needing a decision, or a seat with an open line, is typed at once, whatever still waits.  The seat is faked as
 `test_job_ending_fits_composer` fakes it; the health window reads an injected clock.
 """
 
@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from fixtures.sandbox import Sandbox
-from agentkit import config, job as jobs, notify, orch, plan, watch
+from agentkit import config, done_check, job as jobs, notify, orch, plan, watch
 from agentkit import record as run_record
 
 SEAT = "seat-acme"
@@ -87,8 +87,8 @@ class DeliveryJobLive(Sandbox):
         jobs.deliver_job_handbacks(self.logs.append)
 
     def assert_told_once(self, job):
-        line = (f"job job-acme: all 2 tasks finished. Result: {self.job_dir / 'log.txt'}. "
-                "Decide the next step.")
+        """The line the job's ending saved, typed once and struck off."""
+        line = job["handback_pending"]
         self.assertEqual(self.typed, [line])
         after = jobs.read_job(self.job_dir)
         self.assertEqual(after["card_sent"], {"kind": "handback", "at": job["finished_at"]})
@@ -97,9 +97,13 @@ class DeliveryJobLive(Sandbox):
         self.assertEqual((self.typed, self.cards), ([line], []))
 
     def test_its_line_waits_for_the_last_merge_to_go_live_and_is_typed_once(self):
+        # every line ticked: the check of the finished plan its seat owes is no open line
+        plan.write(SEAT, ["- [x] the API answers"])
+        self.stack.enter_context(patch.object(done_check, "owed", return_value=True))
         job = self.end(self.merged("a"), self.merged("b"))
         self.assertTrue(job["finished_at"])
-        self.assertTrue(job["handback_pending"].startswith("job job-acme: all 2 tasks finished"))
+        self.assertEqual(job["handback_pending"], f"job job-acme: all 2 tasks finished. Result: "
+                         f"{self.job_dir / 'log.txt'}. Decide the next step.")
         self.assertEqual(self.typed, [])
         self.tick()
         self.live("a")
@@ -126,6 +130,21 @@ class DeliveryJobLive(Sandbox):
         self.merged("b", finished_at=job["finished_at"] + 1)
         self.tick()
         self.assert_told_once(job)
+
+    def test_a_task_already_on_its_branch_waits_with_the_merge(self):
+        job = self.end(self.merged("a"), {"name": "b.md", "state": "passed", "after": [],
+                                          "verdict_line": "b.md: PASS, passed"})
+        self.tick()
+        self.assertEqual(self.typed, [])
+        self.live("a")
+        self.tick()
+        self.assert_told_once(job)
+
+    def test_merges_with_no_live_check_wait_for_nothing(self):
+        # a record holding its time as text reads no window either
+        self.end(self.merged("a", health={}, finished_at=str(MERGED_AT)),
+                 self.merged("b", health={}))
+        self.assertEqual(len(self.typed), 1, self.logs)
 
     def test_a_decision_needed_is_typed_while_another_merge_waits(self):
         blocked = {"name": "b.md", "state": "blocked", "after": [],
