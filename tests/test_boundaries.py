@@ -25,6 +25,22 @@ REPO = Path(__file__).resolve().parents[1]
 SCOPE = ("--", ".", ":!tests/", ":!*.md")
 
 RULES = [
+    # Omitted reviewers follow the same record's builders. A second reader can mistake
+    # an explicit empty list for the old implicit choice. Four readers moved from config.py
+    # to role_choices.py (down from 20).
+    {"name": "implicit reviewers",
+     "flags": (),
+     "pattern": r"""\.get\(["']reviewers["'], [^)]*workers|["']reviewers["']: \w+\[["']workers["']\]|"""
+                r"workers if reviewers is None else|reviewers if reviewers is not None else workers|"
+                r"review_bound if review_bound is not None else bound",
+     "home": ("agentkit/role_choices.py",),
+     "max": 16},
+    # Only the role choices module knows where additional efforts live.
+    {"name": "role choices field",
+     "flags": (),
+     "pattern": r"""["']role_choices["']""",
+     "home": ("agentkit/role_choices.py",),
+     "max": 0},
     # Lifecycle reads belong to the lightweight reader, so a completed tool never needs
     # the screen watcher. The two reads formerly in watch.py have moved here together.
     {"name": "lifecycle fact interpretation",
