@@ -1,10 +1,10 @@
 """A proposed suite split runs the same named tests as the whole suite, once each: the split
 run's check (`ak pieces`) passes a branch whose `tests:` line, run as pieces 1/3, 2/3 and 3/3,
 names in `AK_RAN` just the tests the line run whole as one piece (`AK_SHARD=1/1`) names, each
-once, in any order and grouping, a share holding none, a name a whole line whatever Unicode it
-holds.  It fails pieces omitting a test, or naming one twice, in two pieces where the totals
-agree, in one or where the whole run names it twice too, naming the tests that differ; and it
-fails a whole run that fails, names nothing or names its tests through a link.
+once there and among the pieces, in any order and grouping, a share holding none, a name a line
+as written whatever it holds short of a newline.  It fails pieces omitting a test, a test named
+twice, in two pieces where the totals agree, in one or by the whole run, naming the tests that
+differ; and it fails a whole run that fails, names nothing or names its tests through a link.
 
 Black-box: `AK_BIN` runs the check in invented project folders whose AGENTS.md declares a shell
 suite, each share naming the tests its own file lists.
@@ -54,20 +54,21 @@ class ASuiteSplitRunsTheWholeSuitesTestsOnceEach(unittest.TestCase):
         self.assertNotEqual(done.code, 0)
         self.assertIn("billing", done.err)
 
-    def test_a_test_named_twice_fails_however_the_totals_or_the_whole_run_agree(self):
+    def test_a_test_named_twice_by_the_pieces_or_the_whole_run_fails(self):
         for shares, whole in ((("login logout", "logout", "signup"), WHOLE),
                               (("login logout logout", "", "signup"), "login logout signup"),
-                              (("login logout", "logout", "signup billing"), "logout " + WHOLE)):
+                              (("login logout", "logout", "signup billing"), "logout " + WHOLE),
+                              (SPLIT, "logout " + WHOLE)):
             done = self.check(shares, whole)
             self.assertNotEqual(done.code, 0, shares)
             self.assertIn("logout", done.err, shares)
 
-    def test_a_name_is_a_whole_line_whatever_unicode_it_holds(self):
-        address = "address[city\u2028state]"
-        done = self.check(("smoke", "", address), f"{address} smoke")
-        self.assertEqual(done.code, 0, done.err)
-        done = self.check(("smoke", "address[city", "state]"), f"smoke {address}")
-        self.assertNotEqual(done.code, 0)
+    def test_a_name_is_a_line_as_written_whatever_it_holds_short_of_a_newline(self):
+        for address in ("address[city\u2028state]", "address[city\rstate]"):
+            done = self.check(("smoke", "", address), f"{address} smoke")
+            self.assertEqual(done.code, 0, (address, done.err))
+            done = self.check(("smoke", "address[city", "state]"), f"smoke {address}")
+            self.assertNotEqual(done.code, 0, address)
 
     def test_a_whole_run_failing_naming_nothing_or_naming_through_a_link_fails(self):
         whole = '[ "$AK_SHARD" != 1/1 ] || [ -n "${AK_ONLY:-}" ] || '
