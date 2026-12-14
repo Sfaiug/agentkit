@@ -23,22 +23,27 @@ def _valid_host(value):
     return isinstance(value, str) and bool(re.fullmatch(HOST, value))
 
 
-def _root(home):
-    return Path(home or Path.home()) / ".agentkit"
+def _record(home, name):
+    try:
+        return Path(home or Path.home(), ".agentkit", name)
+    except RuntimeError:     # Windows can start a process without a user profile.
+        return None
 
 
 def _read_regular(path):
     """Read the whole record or nothing. A pipe could block even the open."""
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
+        if path is None or not stat.S_ISREG(os.lstat(path).st_mode):
             return b""
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | BINARY)
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_size > LIMIT:
                 return b""
-            data = os.read(fd, LIMIT)
-            return data if len(data) == st.st_size else b""
+            data = bytearray()
+            while len(data) < st.st_size and (chunk := os.read(fd, LIMIT - len(data))):
+                data.extend(chunk)
+            return bytes(data) if len(data) == st.st_size else b""
         finally:
             os.close(fd)
     except OSError:
@@ -46,19 +51,20 @@ def _read_regular(path):
 
 
 def server_alias(home=None):
-    alias = _read_regular(_root(home) / "state/server").decode("utf-8", "replace").strip()
+    alias = _read_regular(_record(home, "state/server")).decode("utf-8", "replace").strip()
     return alias if _valid_host(alias) else None
 
 
 def read_takers(home=None):
-    data = _read_regular(_root(home) / "tmp/takers")
+    data = _read_regular(_record(home, "tmp/takers"))
     return data.decode().split() if TAKERS.fullmatch(data) else []
 
 
 def write_takers(printed, home=None):
-    if not isinstance(printed, bytes) or len(printed) > LIMIT or not TAKERS.fullmatch(printed):
+    path = _record(home, "tmp/takers")
+    if (path is None or not isinstance(printed, bytes) or len(printed) > LIMIT
+            or not TAKERS.fullmatch(printed)):
         return
-    path = _root(home) / "tmp/takers"
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stage = path.with_suffix("." + os.urandom(8).hex())
     created = False
@@ -88,7 +94,6 @@ def _ssh():
             ssh = os.path.join(entry, "ssh")
             if os.path.isfile(ssh) and os.access(ssh, os.X_OK):
                 return ssh
-    return None
 
 
 def _error(message):
@@ -139,10 +144,7 @@ def client_menu(home_alias, *, dry_run=False, home=None):
 
 
 def cli(argv):
-    if not argv or argv[0].startswith("-"):
-        sub, rest = "attach", argv
-    else:
-        sub, rest = argv[0], argv[1:]
+    sub, rest = ("attach", argv) if not argv or argv[0].startswith("-") else (argv[0], argv[1:])
     if sub != "attach":
         return _error("use install.ps1 --client ALIAS on Windows or run the server in WSL2")
     if rest in (["-h"], ["--help"]):
@@ -150,5 +152,4 @@ def cli(argv):
         return 0
     if rest not in ([], ["--dry-run"]):
         return _error(USAGE)
-    alias = server_alias()
-    return client_menu(alias, dry_run=bool(rest)) if alias else _error(SETUP)
+    return client_menu(server_alias(), dry_run=bool(rest))
