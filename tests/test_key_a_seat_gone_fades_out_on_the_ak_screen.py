@@ -103,7 +103,14 @@ class AkScreen:
         """Every update `term`'s program writes from here on, kept in `self.raw` as written."""
         self.raw = self.home.root / "raw"
         self.raw.touch()
+        self.menu_start = 0
         self.home.tmux("pipe-pane", "-t", term.pane, f"cat >{self.raw}", server=SERVER)
+
+    def updates(self):
+        """Each complete update's position and text, leaving the recording whole for replay."""
+        raw = self.raw.read_bytes().decode("utf-8", "replace")
+        for update in UPDATE.finditer(raw, self.menu_start):
+            yield update.start(), CSI.sub("", update[1])
 
     def stop(self, name):
         """`name` stopped from outside the menu."""
@@ -123,9 +130,7 @@ class AkScreen:
 
     def begun(self):
         """Whether the fade has written its first frame: theta's row as it stood, none of acme's."""
-        return any("theta" in update and "acme" not in update for update in (
-            CSI.sub("", update) for update in UPDATE.findall(
-                self.raw.read_bytes().decode("utf-8", "replace"))))
+        return any("theta" in text and "acme" not in text for _, text in self.updates())
 
     def in_one_read(self, change):
         """ak's screen, `change()` made while it reads nothing -- on the past screen `p` opens on
@@ -140,6 +145,15 @@ class AkScreen:
         change()
         self.pipe(term)
         term.keys("Escape")
+
+        # Past sessions can redraw the newly stopped theta without acme before Esc lands.
+        # Keep the first main-screen update itself, even if the pipe has already written more.
+        def back(_):
+            for start, text in self.updates():
+                if "esc leave" in text:
+                    self.menu_start = start
+                    return True
+        term.wait(back)
         return term
 
 
