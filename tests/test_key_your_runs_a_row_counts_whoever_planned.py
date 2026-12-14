@@ -1,8 +1,8 @@
 """On `config · your runs` a builder's row counts under the marked reviewers and a reviewer's row
 under the marked builders, whoever orchestrated, while each orchestrator's row and the first line
-count under both the marked builders and reviewers — the first line summing the tasks the
-orchestrators' rows share out.  A task whose first run never reached a review has no reviewer's
-effort and stays in its builder's row under the reviewer it was assigned.
+count under both the marked builders and reviewers.  The first line includes tasks launched
+by hand.  A task whose first run never reached a review has no reviewer effort and stays in
+its builder's row under the reviewer it was assigned.
 
 Black-box: `AK_BIN` in a terminal over a history of two orchestrators with the same builder and
 reviewer and one task that never reached a review, with a dead proxy; fails against /bin/false."""
@@ -92,9 +92,8 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
     def test_unreviewed_assigned_effort_and_seatless_task_stay_accounted_for(self):
         # One reviewed task under nova, one blocked before review under sage with assigned
         # reviewer_effort="medium" (matching marked crux medium), and one seatless task
-        # (orchestrator None): Your team now matches the orchestrators' tasks (2), Bolt counts all
-        # 3, Crux medium counts only the 2 reviewed tasks (not the blocked one), and neither
-        # sage's 1 task nor crux's at no effort recorded has a row.
+        # (orchestrator None). Your team now and Bolt count all 3, Crux medium counts the 2
+        # reviewed tasks, and neither sage's 1 task nor crux's at no effort recorded has a row.
         teams = [
             ("nova", 1, 1, {}),
             ("unreviewed", 1, 0, {"orchestrator": "sage", "reviewer_effort": "medium",
@@ -106,7 +105,7 @@ class YourRunsRowCountsWhoeverPlanned(unittest.TestCase):
         with home_with(teams) as home:
             _, shown = self.open_your_runs(home)
             body = body_lines(shown)
-            self.assertEqual(body[0], "Your team now: 2 tasks")
+            self.assertEqual(body[0], "Your team now: 3 tasks")
             rows = {line.rsplit(None, 1)[0].strip(): int(line.rsplit(None, 1)[1])
                     for line in body if line.startswith(("●", "○", "■", "□"))}
             self.assertEqual(rows, {

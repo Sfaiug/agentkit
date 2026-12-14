@@ -8,12 +8,12 @@ a review.  Where the team now holds no model for a role, only an unassigned role
 `your runs` (`opened` given) a role with no model marked matches any recorded model or an
 unassigned role. A named role whose run recorded neither harness nor model matches no mark
 or row (`counted_as`).
-Only the marked builders and reviewers constrain what is counted, never the orchestrator: a
-builder's row sums the teams one of the marked reviewers reviewed in, whoever orchestrated; a
-reviewer's row sums the teams one of the marked builders built in, whoever orchestrated; an
-orchestrator's row and `team` sum the teams whose builder and reviewer are both marked ones,
-whoever orchestrated for `team` (the tasks the orchestrators' rows share out).  `ak models --json`
-lists every model and effort held by the team now or recorded for that role in the ledger.
+Only the builder and reviewer marks constrain what is counted.  A builder's row counts tasks
+with marked reviewers and a reviewer's row counts tasks with marked builders.  `team` counts
+tasks with both, including those launched by hand.  Each orchestrator's row counts the ones
+it planned.
+`ak models --json` lists every model and effort held by the team now or recorded for that
+role in the ledger.
 The tables show only those drawn in use at opening and those at an effort ak
 recorded with FEW tasks or more across the ledger, ordered by those drawn in use at opening
 first, in the order held, then by most tasks across the ledger, so marking and unmarking never
@@ -224,10 +224,8 @@ def ours(team, role, now, cfg, opened=None):
 
 
 def teamed(teams, now, cfg, opened=None, roles=PAIR):
-    """Teams matching the marks for `roles`, whoever orchestrated. A run launched from no seat
-    has no orchestrator row to share its tasks out, so it is in none."""
-    return [team for team in teams if team["orchestrator"]["name"] is not None
-            and all(ours(team, role, now, cfg, opened) for role in roles)]
+    """Teams matching the marks for `roles`, with or without an orchestrator."""
+    return [team for team in teams if all(ours(team, role, now, cfg, opened) for role in roles)]
 
 
 def limit_views(teams, marked, cfg, opened):
@@ -259,7 +257,7 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's own teams `teams`, the
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
     in the order held (matrix.team_now), and `work`, turn seconds and check gaps by name, effort,
-    harness and model.  `team` sums the tasks the orchestrators' rows share out (`teamed`).
+    harness and model.  `team` sums the teams matching both roles in PAIR (`teamed`).
     Each role lists the models drawn in use in `opened` or `now` and those at a recorded effort
     with FEW tasks or more across `teams`.  `all_rows` includes every model and effort in
     `opened`, `now` or `teams` without changing which tasks count.
