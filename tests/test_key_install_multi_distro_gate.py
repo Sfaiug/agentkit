@@ -3,10 +3,10 @@ as root, without sudo, or on a terminal where sudo refuses the account says what
 that system: its package manager installs sudo and the account joins `wheel`.  Stock Arch and
 openSUSE leave %wheel commented out in /etc/sudoers, and openSUSE may lack the group and asks
 root's password, so there the paste also makes the group and turns it on, with the account's own
-password, in /etc/sudoers.d/wheel, writing it only where no policy, file or link, is.  README's
-line gets git with apt-get, so root there is told ak's site's line.  Black-box: install.sh of the
-checkout `AK_BIN` names runs from outside in an empty HOME that is the account's own
-(tests/fixtures/installer.py), on Linux with only that package manager.
+password, in /etc/sudoers.d/wheel, writing it only where nothing is and going on only past a
+regular file.  README's line gets git with apt-get, so root there is told ak's site's line.
+Black-box: install.sh of the checkout `AK_BIN` names runs from outside in an empty HOME that is
+the account's own (tests/fixtures/installer.py), on Linux with only that package manager.
 """
 
 import os
@@ -27,9 +27,9 @@ GET_SUDO = {"dnf": "dnf install -y sudo && ",
             "pacman": "pacman -Syu --noconfirm --needed sudo && ",
             "zypper": "zypper --non-interactive install sudo && "}
 DROP_IN = "/etc/sudoers.d/wheel"
-TURN_ON = (f"{{ [ -e {DROP_IN} ] || [ -L {DROP_IN} ] || printf '%s\\n'"
+TURN_ON = (f"[ ! -L {DROP_IN} ] && {{ [ -e {DROP_IN} ] || printf '%s\\n'"
            f" 'Defaults:%wheel !targetpw' '%wheel ALL=(ALL:ALL) ALL'"
-           f" | install -m 0440 -T /dev/stdin {DROP_IN}; }} && ")
+           f" | install -m 0440 -T /dev/stdin {DROP_IN}; }} && [ -f {DROP_IN} ] && ")
 WHEEL = {"dnf": "", "pacman": "groupadd -f wheel && " + TURN_ON,
          "zypper": "groupadd -f wheel && " + TURN_ON}
 
@@ -98,7 +98,7 @@ class MultiDistro(unittest.TestCase):
                 self.assertEqual(shlex.split(said[4]), ["sudo", "sh", "-c", grant] if WHEEL[manager]
                                  else ["sudo", "usermod", "-aG", "wheel", ""])
 
-    def test_the_drop_in_goes_only_where_no_policy_is(self):
+    def test_the_drop_in_goes_only_where_nothing_is_and_only_a_regular_file_goes_on(self):
         with tempfile.TemporaryDirectory() as folder:
             at, target, late = Path(folder, "wheel"), Path(folder, "target"), Path(folder, "bin")
             target.write_text("kept\n")
@@ -110,7 +110,7 @@ class MultiDistro(unittest.TestCase):
             turn_on = TURN_ON.replace(DROP_IN, str(at)) + "true"
             for label, make, goes_on, path in (
                     ("absent", lambda: None, True, ""), ("regular", lambda: at.write_text(policy), True, ""),
-                    ("symlink", lambda: at.symlink_to(target), True, ""), ("directory", at.mkdir, True, ""),
+                    ("symlink", lambda: at.symlink_to(target), False, ""), ("directory", at.mkdir, False, ""),
                     ("directory after the check", lambda: None, False, f"{late}:")):
                 with self.subTest(label):
                     make()
