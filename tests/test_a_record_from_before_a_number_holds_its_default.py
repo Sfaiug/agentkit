@@ -47,9 +47,9 @@ class OldRecord(unittest.TestCase):
             home.write(".agentkit/config.toml", "executor_lines = -1\n")
             with patch.object(config, "HOME", home.path / ".agentkit"), \
                     patch.dict(os.environ, home.env, clear=True):
-                self.assertIsNone(transitions.rescope({}, 5))
-                self.assertEqual(transitions.rescope({}, 6), "The review left 6 blocking findings, "
-                                 "at or past rescope_findings = 6: rescope the task.")
+                self.assertIsNone(transitions.rescope({}, {"finding_count": 5}))
+                self.assertEqual(transitions.rescope({}, {"finding_count": 6}), "The review left 6 "
+                                 "blocking findings, at or past rescope_findings = 6: rescope the task.")
 
 
 if __name__ == "__main__":
