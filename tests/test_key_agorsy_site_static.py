@@ -62,7 +62,7 @@ class AgorsySiteStatic(unittest.TestCase):
         found = re.findall(r"(?m)^\s*location\s+([^{]+?)\s*\{((?:[^{}]|\{[^{}]*\})*)\}", conf)
         blocks = {tuple(head.split()): body for head, body in found}
         self.assertEqual(len(found), len(blocks))
-        for route, target in ((("=", "/install"), "/get.sh"), (("=", "/install.ps1"), "/install.ps1"), (("=", "/join"), "/join.sh")):
+        for route, target in ((("=", "/install"), "/get.sh"), (("=", "/install.ps1"), "/install.ps1"), (("=", "/windows-machine.ps1"), "/windows-machine.ps1"), (("=", "/join"), "/join.sh")):
             self.assertRegex(blocks[route], rf"default_type\s+text/plain\s*;[\s\S]*charset\s+utf-8\s*;[\s\S]*try_files\s+{re.escape(target)}\s+=404\s*;")
         self.assertTrue(("/agentkit.git/",) in blocks and "index.html" in blocks[("/",)])
 
