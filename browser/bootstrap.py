@@ -73,11 +73,18 @@ def service_values(text):
     return result
 
 
+class TailscaleUnavailable(ValueError):
+    pass
+
+
 def tailscale_ipv4():
-    result = capture(['tailscale', 'ip', '-4'])
+    try:
+        result = capture(['tailscale', 'ip', '-4'])
+    except OSError:
+        result = None
+    if result is None or result.returncode != 0:
+        raise TailscaleUnavailable('Tailscale IPv4 is unavailable; run `sudo tailscale up` on this host')
     value = result.stdout.strip()
-    if result.returncode != 0:
-        raise ValueError('Tailscale IPv4 is unavailable; run `sudo tailscale up` on this host')
     try:
         address = ipaddress.IPv4Address(value)
     except ipaddress.AddressValueError:
@@ -285,7 +292,13 @@ def main():
                   f'run `ak browser login` as {account.pw_name} to mint a new password; '
                   'existing authentication preserved, continuing browser checks', file=sys.stderr)
         ports = settings()
-        address = tailscale_ipv4()
+        try:
+            address = tailscale_ipv4()
+        except TailscaleUnavailable:
+            if installed:
+                raise
+            address = '127.0.0.1'
+            print(f'Binding noVNC to {address} for local access until Tailscale is up.')
         rendered = render(account, address, ports)
         matching = preflight(account, installed, rendered)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
