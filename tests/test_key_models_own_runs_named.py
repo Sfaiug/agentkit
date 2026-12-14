@@ -60,8 +60,7 @@ class OwnRunsNamed(unittest.TestCase):
         shown = [line.split() for line in done.out.splitlines()]
         self.assertEqual(shown[shown.index(HEAD["ORCHESTRATOR"]):], [
             HEAD["ORCHESTRATOR"], ["●", "Haiku", "4.5", "1"], [],
-            HEAD["BUILDER"], ["■", "Haiku", "4.5", "max", "1"], ["□", "Haiku", "4.5", "1"],
-            [],
+            HEAD["BUILDER"], ["■", "Haiku", "4.5", "max", "1"], [],
             HEAD["REVIEWER"], ["■", "Haiku", "4.5", "max", "1"],
             [], *(line.split() for line in NOTE)])
 

@@ -167,8 +167,9 @@ def main(argv):
     seat = config.active_session(cfg) or cfg["defaults"]     # the seat it runs in, else new seats
     from . import own
     runs, plans, paid, own_teams, worked = counted(cfg, with_own=True)
-    mine = own.by_role(own_teams, team_now(cfg, seat), worked, cfg)
-    if "--json" not in flags:
+    as_json = "--json" in flags
+    mine = own.by_role(own_teams, team_now(cfg, seat), worked, cfg, all_rows=as_json)
+    if not as_json:
         print("\n".join(own.lines(mine, cfg, terminal.layout_width(), paid)[0]))
         return 0
     sys.stdout.write(dumped({

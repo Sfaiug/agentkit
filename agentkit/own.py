@@ -12,10 +12,9 @@ Only the marked builders and reviewers constrain what is counted, never the orch
 builder's row sums the teams one of the marked reviewers reviewed in, whoever orchestrated; a
 reviewer's row sums the teams one of the marked builders built in, whoever orchestrated; an
 orchestrator's row and `team` sum the teams whose builder and reviewer are both marked ones,
-whoever orchestrated for `team` (the tasks the orchestrators' rows share out).  A role's table
-lists a row for every model at an effort held when the page opened and every model at an effort
-that did that role in the ledger's teams, whatever is marked (saying `0` tasks alone where no
-team matches), on `your runs` only those drawn in use at opening and those at an effort ak
+whoever orchestrated for `team` (the tasks the orchestrators' rows share out).  `ak models --json`
+lists every model and effort held by the team now or recorded for that role in the ledger.
+The tables show only those drawn in use at opening and those at an effort ak
 recorded with FEW tasks or more across the ledger, ordered by those drawn in use at opening
 first, in the order held, then by most tasks across the ledger, so marking and unmarking never
 move or drop a row.  The owner,
@@ -256,19 +255,17 @@ def task_note(cfg, marked, unreviewed):
     return f"tasks: built by {models('executor')}, {review}, whoever planned"
 
 
-def by_role(teams, now, work, cfg, opened=None):
+def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
     """{"team", "orchestrator", "executor", "reviewer"} off the ledger's own teams `teams`, the
     team or marks `now`, {role: {(harness, model, name, effort or None): whether drawn in use}}
     in the order held (matrix.team_now), and `work`, turn seconds and check gaps by name, effort,
-    harness and model.  `team` sums the tasks the orchestrators' rows share out (`teamed`);
-    a role's rows (harness, model, name, effort, in_use, OWN_COUNTS, hours and usage) cover every
-    model at an effort in `opened` (`now` when omitted) or `now` and every model at an effort
-    that did that role in `teams`, where `opened` is given only those drawn in use in either and
-    those at a recorded effort with FEW tasks or more across `teams`, each summing the teams it
-    did that role in whose builder and reviewer, other than its own role, are `now`'s (`ours`;
-    each orchestrator row also carrying its `own_work`), in use where drawn so in `now`: those
-    drawn in use in `opened` first, in the order held, then by most tasks across `teams`, model,
-    harness, name and effort, None last."""
+    harness and model.  `team` sums the tasks the orchestrators' rows share out (`teamed`).
+    Each role lists the models drawn in use in `opened` or `now` and those at a recorded effort
+    with FEW tasks or more across `teams`.  `all_rows` includes every model and effort in
+    `opened`, `now` or `teams` without changing which tasks count.
+    Each row sums teams matching `now` for the other roles in PAIR (`ours`), with `own_work`
+    for orchestrators.  Those drawn in use in `opened` (`now` when omitted) come first in the
+    order held, then by most tasks across `teams`, model, harness, name and effort, None last."""
     # every row `your runs` opened with keeps its opening order, so unmarking everything never
     # empties the page
     first = now if opened is None else opened
@@ -329,7 +326,7 @@ def by_role(teams, now, work, cfg, opened=None):
         rows = {one: {**model_row(one), "in_use": one in in_use, **summed(found),
                       **(own_work(*by_row.get(one, ((), ())), *by_outcomes.get(one, ()))
                          if role == "orchestrator" else {})}
-                for one, found in did.items() if opened is None or one in lead or one in in_use
+                for one, found in did.items() if all_rows or one in lead or one in in_use
                 or one[3] is not None and total.get(one, 0) >= FEW}
         own[role] = [*(rows.pop(one) for one in lead), *(rows[one] for one in sorted(
             rows, key=lambda one: (-total.get(one, 0), one[1], *(

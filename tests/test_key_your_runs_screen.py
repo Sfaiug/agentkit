@@ -1,6 +1,5 @@
 """`Your runs` on `c` opens `config · your runs · <seat>` (or `· new seats`): `ak models`'s
-lines for that seat's team now, less those of the rows it lists no more (tests/
-test_key_your_runs_lists_only_what_ak_recorded_enough_of.py), folded to the screen's width, asking
+lines for that seat's team now, folded to the screen's width, asking
 no board, the highlighted first row kept on a page too short for them.
 Black-box: `AK_BIN` in a terminal over TEAMS, with a dead proxy; fails against /bin/false."""
 
@@ -26,11 +25,14 @@ TEAMS = [OWN_TEAMS[0], ("low", 20, 5, {"orchestrator_effort": "low"}),
 # `ak models` on 100 cells and on 40 over TEAMS, as the screen draws it
 AT_100 = [*OWN[:4],
           f"○ {NOVA} low      20  25% 11–47           -           -            -  6.0 h  5.0 h      -",
-          *OWN[5:8],
+          *OWN[4:7],
           f"□ gale high{' ' * 17}20  50% 30–70                35%      2.1  3.0 h  2.5 h      -",
-          *OWN[9:-len(NOTE)], *NOTE_100]
-AT_40 = [*FOLDED[:10], f"○ {NOVA} low", *FOLDED[11:22], "  tasks 20  merged 50% 30–70",
-         "  passed 1st review 35%  reviews 2.1", "  work 3.0 h  wait 2.5 h  usage -", *FOLDED[23:]]
+          *OWN[7:-len(NOTE)], *NOTE_100]
+AT_40 = [*FOLDED[:10], f"○ {NOVA} low",
+         "  tasks 20  merged 25% 11–47", "  plan lines -  answers in -",
+         "  missed asks -  work 6.0 h  wait 5.0 h", "  usage -",
+         *FOLDED[10:16], "□ gale high", "  tasks 20  merged 50% 30–70",
+         "  passed 1st review 35%  reviews 2.1", "  work 3.0 h  wait 2.5 h  usage -", *FOLDED[16:]]
 NOVA_40, BOLT_40, GALE_40 = AT_40[5:10], AT_40[17:21], AT_40[21:25]
 CRUX_40, ECHO_40 = AT_40[27:31], AT_40[31:36]
 FULL_40 = (40, len(AT_40) + 6)
