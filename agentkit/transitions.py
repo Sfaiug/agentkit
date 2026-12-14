@@ -826,6 +826,15 @@ def launched_session(state, resolved=None):
     return resolved[name]
 
 
+def launched_at(state):
+    """When this run was launched, its earliest recorded `queued_at` or `started_at`, or None:
+    the loop restamps a queued run's `started_at` as it starts, and a recovery its `queued_at`,
+    so an old run can start after a seat that took its seat's name was made."""
+    stamps = [stamp for key in ("started_at", "queued_at")
+              if isinstance(stamp := state.get(key), (int, float)) and not isinstance(stamp, bool)]
+    return min(stamps, default=None)
+
+
 def run_session(state):
     """`launched_session(state)`, falling back to its recorded name (`launched_name`) when the
     live seat file cannot be read: a post-launch edit never aborts a run's own bookkeeping."""
