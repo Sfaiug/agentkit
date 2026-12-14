@@ -20,7 +20,7 @@ import tomllib
 from pathlib import Path
 from string import Template
 
-from . import host, look, parsed
+from . import host, look, parsed, role_choices
 
 REPO = Path(__file__).resolve().parent.parent
 STARTED = time.time()   # when this process read its code: every entry imports this module first
@@ -883,7 +883,8 @@ def offered(cfg):
     """
     names = [name for name, entry in model_entries(cfg).items()
              if isinstance(entry.get("harness"), str)
-             and isinstance(entry.get("provider"), str) and entry["provider"] in cfg["providers"]]
+             and isinstance(entry.get("provider"), str)
+             and isinstance(cfg["providers"].get(entry["provider"]), dict)]
     harnesses = dict.fromkeys(cfg["models"][name]["harness"] for name in names)
     return [name for harness in harnesses for name in names
             if cfg["models"][name]["harness"] == harness]
@@ -892,13 +893,16 @@ def offered(cfg):
 def marked_models(cfg, *, continued=True):
     """Names marked for a role in defaults or a seat, including fallback marks when requested."""
     marked = set()
+    available = (set(offered(cfg))
+                 if isinstance(cfg.get("models"), dict) and isinstance(cfg.get("providers"), dict)
+                 else None)
     for record in (cfg.get("defaults") or {}, *session_records().values()):
         if not isinstance(record, dict):
             continue
-        names = [record.get("orchestrator")]
+        names = role_choices.names(record, "orchestrator", available)
         groups = [record.get("workers"), record.get("reviewers")]
         if continued:
-            names.append(record.get("back_to"))
+            names.extend((record.get("orchestrator"), record.get("back_to")))
             later = record.get("continue_with")
             if isinstance(later, dict):
                 groups.extend(later.get(role) for role in _DEFAULTS_ORDER)
@@ -2242,9 +2246,11 @@ def remember_defaults(record):
     write keeps it as it was and says why, else ""."""
     defaults = {key: record[key] for key in _DEFAULTS_ORDER if key in record}
 
-    def meant(table):     # its marks; reviewers it leaves out are its workers
+    def meant(table):
         marks = {key: table[key] for key in _DEFAULTS_ORDER if key in table}
-        return {"reviewers": marks["workers"], **marks} if marks.get("workers") else marks
+        if marks.get("workers"):
+            marks["reviewers"] = role_choices.reviewers(marks)
+        return marks
     try:
         with _config_lock():
             current = (_read_toml(HOME / CONFIG_NAME) or {}).get("defaults")
@@ -2593,8 +2599,7 @@ def workers(cfg):
 def reviewers(cfg, seat=None):
     """The reviewers `seat` marks, else the seat this runs in, else [defaults]'s.  An omitted
     reviewer selection uses that same record's workers, never another seat's."""
-    marks = selection(cfg, seat)
-    return list(marks.get("reviewers", marks["workers"]))
+    return list(role_choices.names(selection(cfg, seat), "reviewer"))
 
 
 def audit(cfg):
@@ -2614,7 +2619,7 @@ def audit(cfg):
         raise Error(f"~/.agentkit/{CONFIG_NAME}: [audit].on must be true or false (got {on!r})")
     setting = {"on": on, "orchestrator": table.get("orchestrator", defaults["orchestrator"]),
                "workers": table.get("workers", defaults["workers"]),
-               "reviewers": table.get("reviewers", defaults.get("reviewers", defaults["workers"]))}
+               "reviewers": table.get("reviewers", role_choices.reviewers(defaults))}
     for role in ("workers", "reviewers"):
         names = setting[role]
         if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
@@ -2650,7 +2655,7 @@ def pair_marks(cfg, workers=None, reviewers=None):
         marks = selection(cfg)
         workers = marks["workers"]
         reviewers = marks.get("reviewers") if reviewers is None else reviewers
-    return list(workers), list(workers if reviewers is None else reviewers)
+    return list(workers), list(role_choices.review_group(workers, reviewers))
 
 
 def adapter(harness, code=None):
