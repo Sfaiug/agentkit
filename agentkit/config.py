@@ -883,7 +883,8 @@ def offered(cfg):
     """
     names = [name for name, entry in model_entries(cfg).items()
              if isinstance(entry.get("harness"), str)
-             and isinstance(entry.get("provider"), str) and entry["provider"] in cfg["providers"]]
+             and isinstance(entry.get("provider"), str)
+             and isinstance(cfg["providers"].get(entry["provider"]), dict)]
     harnesses = dict.fromkeys(cfg["models"][name]["harness"] for name in names)
     return [name for harness in harnesses for name in names
             if cfg["models"][name]["harness"] == harness]
@@ -2248,7 +2249,7 @@ def remember_defaults(record):
     def meant(table):
         marks = {key: table[key] for key in _DEFAULTS_ORDER if key in table}
         if marks.get("workers"):
-            marks["reviewers"] = role_choices.names(marks, "reviewer")
+            marks["reviewers"] = role_choices.review_group(marks["workers"], marks.get("reviewers"))
         return marks
     try:
         with _config_lock():
