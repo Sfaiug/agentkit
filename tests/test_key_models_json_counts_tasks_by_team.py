@@ -348,12 +348,16 @@ class ModelsJsonTeamUsage(WeekMeters):
         self.seat_as(35, 3_000, orchestrator="nova")           # nova's, of no effort
         found = self.teams([run("fix-api", 5, orchestrator_effort=None),
                             run("fix-docs", 4, orchestrator="vega", orchestrator_effort=" "),
-                            run("fix-cache", 3, orchestrator="vega", orchestrator_effort=" ")])
+                            run("fix-cache", 3, orchestrator="vega", orchestrator_effort=" "),
+                            # launched by hand: no seat wrote it, so it takes no share
+                            run("fix-manual", 2, orchestrator=None, orchestrator_effort=None)])
         self.assertCountEqual(without_rows(found["teams"]), [
             team("max", 1, 1, 1, 1.0, 1, 1, orchestrator_effort=None,
                  usage=took({"acme": {"Max": 3.33333}})),
             team("max", 2, 2, 2, 2.0, 2, 2, orchestrator="vega", orchestrator_effort=" ",
-                 usage=took({"acme": {"Max": 6.66667}}))])
+                 usage=took({"acme": {"Max": 6.66667}})),
+            team("max", 1, 1, 1, 1.0, 1, 1, orchestrator=None, orchestrator_effort=None,
+                 usage=took())])
 
     def test_seats_no_team_matches_stay_in_seats_alone_and_a_team_none_matches_holds_zeros(self):
         self.read(50, 10)
