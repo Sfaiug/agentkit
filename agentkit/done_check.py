@@ -367,8 +367,14 @@ def gaps(cfg, name, launch):
                 files[kept] = base64.b64decode(picture["data"])
                 shown.append(f"  - {kept}: {picture['name']}, kept "
                              + time.strftime(plan.STAMP, time.localtime(picture["at"])))
+            # A run launched before this seat was made is a gone seat's whose name it took; where
+            # the run or the seat holds no time, nothing proves that, so the run stays.
+            created = launch.get("created") if isinstance(launch, dict) else None
+            dated = type(created) in (int, float)
             for directory, state in record.runs():
-                if transitions.launched_session(state) == name:
+                launched = transitions.launched_at(state)
+                if (transitions.launched_session(state) == name
+                        and not (dated and launched is not None and launched < created)):
                     task = directory / "task.md"
                     files[f"runs/{directory.name}.md"] = (
                         f"title: {state.get('title')}\nstate: {state.get('state')}\n"
