@@ -24,10 +24,8 @@ def _valid_host(value):
 
 
 def _record(home, name):
-    try:
-        return Path(home or Path.home(), ".agentkit", name)
-    except RuntimeError:     # Windows can start a process without a user profile.
-        return None
+    home = home or os.path.expanduser("~")
+    return Path(home, ".agentkit", name) if home and home != "~" else None
 
 
 def _read_regular(path):
@@ -43,7 +41,9 @@ def _read_regular(path):
             data = bytearray()
             while len(data) < st.st_size and (chunk := os.read(fd, LIMIT - len(data))):
                 data.extend(chunk)
-            return bytes(data) if len(data) == st.st_size else b""
+            end = os.fstat(fd)
+            stable = end.st_size == st.st_size == len(data) and end.st_mtime_ns == st.st_mtime_ns
+            return bytes(data) if stable else b""
         finally:
             os.close(fd)
     except OSError:
@@ -81,7 +81,6 @@ def write_takers(printed, home=None):
 
 
 def _ssh():
-    """Only an absolute path to the executable, independent of the current directory."""
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if os.name == "nt":
             entry = entry.strip('"')
@@ -127,8 +126,7 @@ def client_menu(home_alias, *, dry_run=False, home=None):
         return 0
     if code == 255:
         for name in names:
-            code = run_client(name, options=options)
-            if code != 255:
+            if (code := run_client(name, options=options)) != 255:
                 break
     elif ssh := _ssh():
         try:

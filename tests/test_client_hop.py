@@ -20,17 +20,24 @@ class ClientHop(unittest.TestCase):
     def test_only_whole_lists_even_with_short_reads(self):
         takers = self.home / ".agentkit/tmp/takers"
         for bad in (b"a\n-oX", b"a\n\n", b"a\r\n", b"a" * 65, b"a\n" * 32769):
-            hop.write_takers(b"a\nb", self.home)
+            hop.write_takers(b"ab\nc", self.home)
             hop.write_takers(bad, self.home)
-            self.assertEqual(hop.read_takers(self.home), ["a", "b"])
+            self.assertEqual(hop.read_takers(self.home), ["ab", "c"])
+            before = takers.stat()
             takers.write_bytes(bad)
+            self.assertEqual(hop.read_takers(self.home), [])
+            with patch.object(os, "fstat", side_effect=[before, takers.stat()]):
+                self.assertEqual(hop.read_takers(self.home), [])
+        takers.unlink()
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(takers)
+        with patch.object(os, "open", side_effect=AssertionError):
+            self.assertFalse(hop._read_regular(self.home))
             self.assertEqual(hop.read_takers(self.home), [])
 
     def test_unavailable_records(self):
-        with patch.object(Path, "home", side_effect=RuntimeError), patch.object(sys, "stderr"):
+        with patch.object(os.path, "expanduser", return_value="~"), patch.object(sys, "stderr"):
             self.assertEqual(hop.cli(["--dry-run"]), 2)
-        with patch.object(os, "open", side_effect=AssertionError):
-            self.assertFalse(hop._read_regular(self.home))
         hop.write_takers(b"a", self.home)
         with patch.object(os, "fstat", side_effect=[self.home.stat(), OSError]), \
                 patch.object(os, "close", wraps=os.close) as close:
