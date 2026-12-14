@@ -14,6 +14,10 @@ FOLDER = Path(__file__).resolve().parent.parent
 BEGAN = os.stat(FOLDER)
 sys.path.insert(0, str(FOLDER))
 
+if sys.platform == "win32":
+    from agentkit import client_hop
+    sys.exit(client_hop.cli(sys.argv[1:]))
+
 from agentkit import command_help, config, owner  # noqa: E402
 
 config.BEGAN = BEGAN
