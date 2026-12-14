@@ -35,8 +35,8 @@ def steps(lookup):
     return ticks
 
 
-def start(db, command, tree=None):
-    row = history._started(db, ("fix-api", 1, "done-when", tree, command, "host", 1, 2, 0))
+def start(db, command, tree=None, run="fix-api"):
+    row = history._started(db, (run, 1, "done-when", tree, command, "host", 1, 2, 0))
     return db.execute("SELECT rerun FROM checks WHERE rowid=?", (row,)).fetchone()[0]
 
 
@@ -54,16 +54,18 @@ class CheckLookup(Sandbox):
         small = measure(range(500))
         self.assertLess(measure(range(500, 10000)), 4 * small)
 
+    def first(self):
+        with closing(history._connect()) as db:   # roll back so both are first goes
+            self.assertEqual(start(db, SUITE, run="fix-web"), 0)
+
+    def pace(self):
+        self.assertEqual(history.suite_pace("acme", SUITE, 4), ({"host": 10}, {"host": 2}))
+
     def test_first_go_ignores_the_same_command_in_other_runs(self):
-        history.start_run("fix-api", repo="acme")
+        history.start_run("fix-web", repo="acme")
+        self.assert_bounded(self.first)
 
-        def first():
-            with closing(history._connect()) as db:   # roll back so both are first goes
-                self.assertEqual(start(db, SUITE), 0)
-
-        self.assert_bounded(first)
-
-    def test_pace_ignores_newer_runs_of_another_project(self):
+    def previous_splits(self):
         with closing(sqlite3.connect(history.path())) as db, db:
             old_history(db)
             for name, kind in history.CHECK_MIGRATIONS:
@@ -75,11 +77,40 @@ class CheckLookup(Sandbox):
                 [(f"split-{n}", f"AK_SHARD={k}/2 {SUITE}", 10 + seconds, n if k == 1 else None)
                  for n, seconds in enumerate((20, 200, 16), 1) for k in (1, 2)])
 
-        def pace():
-            self.assertEqual(history.suite_pace("acme", SUITE, 4), ({"host": 10}, {"host": 2}))
+    def test_pace_ignores_newer_runs_of_another_project(self):
+        self.previous_splits()
+        self.pace()    # a read before the first writer adds indexes
+        self.assert_bounded(self.pace)
 
-        pace()    # a read before the first writer adds indexes
-        self.assert_bounded(pace)
+    def test_first_go_with_statistics_from_a_single_run(self):
+        self.previous_splits()
+        with closing(history._connect()) as db, db:
+            db.execute("ANALYZE checks")
+        history.start_run("fix-web", repo="acme")
+        self.assert_bounded(self.first)
+
+    def test_pace_with_statistics_from_a_single_run(self):
+        self.previous_splits()
+        with closing(history._connect()) as db, db:
+            # At analysis time every check belongs to this project and runs has one row.
+            db.executemany("INSERT INTO checks (run_id, repository_id) VALUES ('fix-api', 'acme')",
+                           [()] * 200)
+            db.execute("ANALYZE")
+        self.assert_bounded(self.pace)
+
+    def test_tied_audit_budgets_follow_check_order_even_when_runs_started_in_reverse(self):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            old_history(db)
+            db.execute("INSERT INTO runs (run_id, repo) VALUES ('fix-web', 'acme')")
+            db.executemany(
+                "INSERT INTO checks (run_id, tree, kind, command, exit, rerun, started_at, finished_at) "
+                "VALUES (?, 'tree', 'landing', ?, 0, 0, ?, 200)",
+                [(run, f"AK_SHARD={k}/2 {SUITE}", began)
+                 for run, began in (("fix-web", 112), ("fix-api", 172)) for k in (1, 2)])
+        self.assertEqual(history.test_audit("acme")[1], 88)
+        with closing(history._connect()):
+            pass
+        self.assertEqual(history.test_audit("acme")[1], 88)
 
     def test_only_a_writer_upgrades_old_checks_and_keeps_their_rerun_history(self):
         commands = f"echo ready\n{SUITE}\necho done"

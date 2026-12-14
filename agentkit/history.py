@@ -713,10 +713,11 @@ def check(checked, command, requested_at, place=None, narrow=False):
 
 def _started(connection, values):
     """The new row's id, or None for a run with no row."""
+    # Statistics from a single run can otherwise put a table scan under the writer lock.
     cursor = connection.execute(
         "INSERT INTO checks (run_id, round, kind, tree, command, place, requested_at, started_at, "
         "narrow, rerun) SELECT run_id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, EXISTS (SELECT 1 FROM checks "
-        "WHERE run_id=?1 AND tree IS ?4 AND "
+        "INDEXED BY checks_run_id WHERE run_id=?1 AND tree IS ?4 AND "
         "instr(char(10) || command || char(10), char(10) || ?5 || char(10))) "
         "FROM runs WHERE run_id=?1", values)
     # an insert of no row leaves the connection's last rowid, another table's
@@ -808,11 +809,13 @@ def test_audit(repo, since=0):
                         (repo, since)):
                     reds[test]["landings"].add(run_id)
             if "checks" in tables:
+                # On equal finish times max() takes the split whose first check came first.
                 for run, tree, command, first, code, started, finished in connection.execute(
                         "SELECT c.run_id, c.tree, c.command, c.kind='landing' AND c.rerun=0, "
                         "c.exit, c.started_at, c.finished_at "
                         "FROM checks c JOIN runs r USING (run_id) WHERE r.repo=? "
-                        "AND command GLOB 'AK_SHARD=*' AND c.finished_at>=c.started_at", (repo,)):
+                        "AND command GLOB 'AK_SHARD=*' AND c.finished_at>=c.started_at "
+                        "ORDER BY c.rowid", (repo,)):
                     moments += started, finished
                     if first and gate.ran_to_end(code):
                         share, _, suite = command.partition(" ")
@@ -837,12 +840,21 @@ def suite_pace(project, suite, pieces):
     splits, times, preparations = {}, {}, {}
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
+            # Old statistics can favor scanning either table. A reader can also precede
+            # the first write that installs the project index.
+            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+
+            def indexed(table, name):
+                return f"{table} INDEXED BY {name}" if name in indexes else table
+
+            checks = indexed("checks", "checks_repository_id")
+            runs = indexed("runs", "sqlite_autoindex_runs_1")    # run_id primary key
             for attempt, command, place, took, prep in db.execute(
-                    "WITH recent AS (SELECT DISTINCT run_id FROM checks WHERE repository_id=?1 "
+                    f"WITH recent AS (SELECT DISTINCT run_id FROM {checks} WHERE repository_id=?1 "
                     "ORDER BY rowid DESC LIMIT 100) "
                     "SELECT split_id, command, place, finished_at-started_at, prepare_seconds "
-                    "FROM checks WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
-                    f"(SELECT run_id FROM recent JOIN runs USING (run_id) WHERE {REAL_WORK}) "
+                    f"FROM {checks} WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
+                    f"(SELECT run_id FROM recent CROSS JOIN {runs} USING (run_id) WHERE {REAL_WORK}) "
                     "AND kind IN ('landing','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
                     "AND typeof(started_at) IN ('integer','real') AND finished_at>started_at "
                     "AND typeof(finished_at) IN ('integer','real') AND command GLOB 'AK_SHARD=*' "
