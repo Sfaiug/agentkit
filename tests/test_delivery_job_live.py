@@ -1,0 +1,164 @@
+"""An ordered job's line of every task merged waits for those merges to go live.  Offline.
+
+Its seat's plan holding no open line, the job's one line is the seat's only word of its tasks
+going live (`job.in_order`), so it stays pending (`job.waits_live`) while a merge it tells of is
+`watch.awaiting_live`, and the tick types it once, when none is or the health window is past.
+A line needing a decision, or a seat with an open line, is typed at once, whatever still waits.  The seat is faked as
+`test_job_ending_fits_composer` fakes it; the health window reads an injected clock.
+"""
+
+from contextlib import nullcontext, redirect_stdout
+import io
+import unittest
+from unittest.mock import patch
+
+from fixtures.sandbox import Sandbox
+from agentkit import config, done_check, job as jobs, notify, orch, plan, watch
+from agentkit import record as run_record
+
+SEAT = "seat-acme"
+MERGED_AT = 9000    # before the job's own ending, at the sandbox's clock of 10000
+
+
+class DeliveryJobLive(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.typed, self.cards, self.logs, self.at = [], [], [], MERGED_AT + 60
+        seat = {"name": SEAT, "path": str(self.root), "created": 1, "attached": False,
+                "exited": False, "legacy": False, "resumable": False}
+        live = watch.awaiting_live
+        for target, name, fake in (
+                (orch, "sessions", lambda: [dict(seat)]),
+                (orch, "listing", lambda *a, **k: [dict(seat)]),
+                (orch, "tmux_out", AssertionError("tmux was called")),
+                (watch, "_editor_kept", lambda *a: {}),
+                (watch, "pinned", lambda session: session),
+                (watch, "seat_model", lambda *a: ("claude", "anthropic")),
+                (watch, "live_state", lambda *a, **k: {
+                    "state": "at_prompt", "rule": "prompt.composer", "authority": "screen",
+                    "evidence": "", "began": 9000, "since": 9000, "hooked": None,
+                    "hooked_event": None}),
+                (watch, "pane_text", lambda *a, **k: "❯\n"),
+                (watch, "type_checked", self.send),
+                (watch, "pane_unread", lambda *a: False),
+                (watch.time, "sleep", lambda _s: None),
+                (watch, "awaiting_live", lambda state, now=None: live(state, self.at)),
+                # a merge awaiting live starts its follower as it is saved: the test says when
+                (watch, "start_live_probe", lambda run_dir: None),
+                (notify, "shaped", lambda kind, text, **k: self.cards.append(text) or 0)):
+            self.stack.enter_context(patch.object(target, name, side_effect=fake))
+        self.stack.enter_context(redirect_stdout(io.StringIO()))
+        config.save_session(self.cfg, SEAT, "fable", ["astra"],
+                            {"cwd": str(self.root), "created": 100,
+                             "conversation": "thread-seat", "id_source": orch.LAUNCHER})
+        self.job_dir = config.JOBS / "job-acme"
+        self.job_dir.mkdir(parents=True)
+
+    def send(self, session, text, log, harness=None, guard=nullcontext,
+             veto=lambda _name: False, typed=lambda: None, **_kw):
+        with guard() as held:
+            if veto(held if held is not None else session["name"]):
+                return False
+        typed()
+        self.typed.append(text)
+        return True
+
+    def merged(self, name, **extra):
+        """A task's run merged at MERGED_AT on a project whose `health:` has yet to pass."""
+        (config.RUNS / name).mkdir(exist_ok=True)
+        run_record.save_state(config.RUNS / name, {
+            "run_id": name, "job_id": "job-acme", "launched_session": SEAT, "state": "pass",
+            "merged": True, "repo": str(self.root), "finished_at": MERGED_AT,
+            "health": {"command": "curl -fs https://acme.example/health"}, **extra})
+        return {"name": f"{name}.md", "state": "merged", "after": [], "run_id": name,
+                "verdict_line": f"{name}.md: PASS"}
+
+    def live(self, name):
+        with run_record.record(config.RUNS / name) as state:
+            state["live_at"] = self.at
+
+    def end(self, *tasks):
+        """The job's own loop, every task settled: its ending saved, and its line typed or not."""
+        jobs.run_job_loop({}, self.job_dir, {"job_id": "job-acme", "seat": SEAT,
+                                             "opts": {"--in-order": True}, "tasks": [*tasks]})
+        return jobs.read_job(self.job_dir)
+
+    def tick(self):
+        jobs.deliver_job_handbacks(self.logs.append)
+
+    def assert_told_once(self, job):
+        """The line the job's ending saved, typed once and struck off."""
+        line = job["handback_pending"]
+        self.assertEqual(self.typed, [line])
+        after = jobs.read_job(self.job_dir)
+        self.assertEqual(after["card_sent"], {"kind": "handback", "at": job["finished_at"]})
+        self.assertNotIn("handback_pending", after)
+        self.tick()
+        self.assertEqual((self.typed, self.cards), ([line], []))
+
+    def test_its_line_waits_for_the_last_merge_to_go_live_and_is_typed_once(self):
+        # every line ticked: the check of the finished plan its seat owes is no open line
+        plan.write(SEAT, ["- [x] the API answers"])
+        self.stack.enter_context(patch.object(done_check, "owed", return_value=True))
+        job = self.end(self.merged("a"), self.merged("b"))
+        self.assertTrue(job["finished_at"])
+        self.assertEqual(job["handback_pending"], f"job job-acme: all 2 tasks finished. Result: "
+                         f"{self.job_dir / 'log.txt'}. Decide the next step.")
+        self.assertEqual(self.typed, [])
+        self.tick()
+        self.live("a")
+        self.tick()
+        self.assertEqual(self.typed, [])
+        self.assertEqual(jobs.read_job(self.job_dir), job)
+        self.live("b")
+        self.tick()
+        self.assert_told_once(job)
+
+    def test_past_the_health_window_its_line_is_typed(self):
+        job = self.end(self.merged("a"), self.merged("b"))
+        self.at = MERGED_AT + watch.AFTER_MERGE_WINDOW
+        self.tick()
+        self.assertEqual(self.typed, [])
+        self.at += 1
+        self.tick()
+        self.assert_told_once(job)
+
+    def test_a_run_resumed_since_the_job_ended_tells_its_own_going_live(self):
+        job = self.end(self.merged("a"), self.merged("b"))
+        self.live("a")
+        self.at = job["finished_at"] + 60
+        self.merged("b", finished_at=job["finished_at"] + 1)
+        self.tick()
+        self.assert_told_once(job)
+
+    def test_a_task_already_on_its_branch_waits_with_the_merge(self):
+        job = self.end(self.merged("a"), {"name": "b.md", "state": "passed", "after": [],
+                                          "verdict_line": "b.md: PASS, passed"})
+        self.tick()
+        self.assertEqual(self.typed, [])
+        self.live("a")
+        self.tick()
+        self.assert_told_once(job)
+
+    def test_merges_with_no_live_check_wait_for_nothing(self):
+        # a record holding its time as text reads no window either
+        self.end(self.merged("a", health={}, finished_at=str(MERGED_AT)),
+                 self.merged("b", health={}))
+        self.assertEqual(len(self.typed), 1, self.logs)
+
+    def test_a_decision_needed_is_typed_while_another_merge_waits(self):
+        blocked = {"name": "b.md", "state": "blocked", "after": [],
+                   "verdict_line": "b.md: BLOCKED: needs you (fixtures/api.json is missing)"}
+        job = self.end(self.merged("a"), blocked)
+        self.assertEqual(len(self.typed), 1, self.logs)
+        self.assertTrue(self.typed[0].startswith(f"job job-acme: {blocked['verdict_line']}"))
+        self.assertEqual(job["card_sent"]["kind"], "handback")
+
+    def test_a_seat_owing_work_hears_at_once(self):
+        plan.write(SEAT, ["- [ ] the API answers"])
+        self.end(self.merged("a"), self.merged("b"))
+        self.assertEqual(len(self.typed), 1, self.logs)
+
+
+if __name__ == "__main__":
+    unittest.main()
