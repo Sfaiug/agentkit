@@ -71,6 +71,9 @@ class MountTable(unittest.TestCase):
         self.assertEqual(self.disk_use(WINDOWS, FREE), (400, 500))
         self.assertEqual(self.disk_use(WINDOWS, FREE, holding(b"/mnt/d/\n")), (400, 600))
         self.assertEqual(self.disk_use(WINDOWS, FREE, holding(b"/mnt//d\n")), (400, 1000))
+        named = "/mnt/acme\xa0backup \u200d"      # Unicode's spaces and joiners, no control's
+        table = WINDOWS + b"G: " + named.encode().replace(b" ", rb"\040") + b" 9p aname=drvfs 0 0\n"
+        self.assertEqual(self.disk_use(table, {named: 50}, holding(named.encode())), (400, 450))
         self.assertEqual(self.disk_use(b"acme /mnt/c 9p rw,aname=acme;path=drvfs,trans=fd 0 0\n",
                                        FREE), (400, 1000))
 

@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
@@ -899,7 +900,7 @@ def _disk_readings(path):
 def _wsl_host_drive():
     """The absolute path `HOST_DRIVE` holds as its one line, a trailing `/` aside, WSL2's own
     `/mnt/c` where it is absent, or None where it is anything else: a link, no regular file, over
-    256 bytes, no UTF-8, or a character `str.isprintable` refuses, a NUL, tab or newline among them.
+    256 bytes, no UTF-8, or holding a NUL or a whitespace control character such as a tab.
 
     Opened without following a link or waiting on a FIFO's writer, and read through that very
     descriptor, so a link swapped in once it is checked reads nothing else; `/proc` is the
@@ -921,7 +922,8 @@ def _wsl_host_drive():
         return None
     finally:
         os.close(fd)
-    if len(line) > 256 or not name.startswith("/") or not name.isprintable():
+    if len(line) > 256 or not name.startswith("/") or any(
+            c == "\0" or c.isspace() and unicodedata.category(c) == "Cc" for c in name):
         return None
     return name.rstrip("/") or "/"
 
