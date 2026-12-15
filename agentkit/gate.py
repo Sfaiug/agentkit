@@ -3133,6 +3133,9 @@ def run_done_when(cmds, cwd, log_path, artifacts, limit=None, log=None, silence=
                                       if item not in seen and item not in again]
                     if set(handed) - set(narrow):
                         whole, handed = handed, narrow
+                # A whole retry can clear an interruption without proving any named test failed.
+                if killed or not ran_to_end(code):
+                    first = []
             if exits is not None:
                 exits.extend(raw.values())
             if left <= 0 and (first_span is None or alone):
