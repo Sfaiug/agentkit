@@ -39,10 +39,18 @@ def path():
 def read():
     """{provider: {account: {email, ends, plan, checked_at}}}: email, ends and plan as last
     answered (absent until one is), checked_at when last asked, and `_answered`'s replaced_at
-    and known where it keeps them; {} when nothing is."""
+    and known where it keeps them; {} when nothing can be read."""
+    try:
+        return _read_for_update()
+    except OSError:
+        return {}
+
+
+def _read_for_update():
+    """A writer can replace a file it lacks permission to read, so let read errors stop it."""
     try:
         data = json.loads(path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -111,7 +119,7 @@ def refresh(cfg, now=None):
     """
     now = time.time() if now is None else now
     with _alone():
-        old, kept = read(), {}
+        old, kept = _read_for_update(), {}
         for provider in cfg["providers"]:
             asker = harness(cfg, provider)
             for account in config.accounts(cfg, provider) or [config.DEFAULT_ACCOUNT]:
@@ -136,7 +144,7 @@ def renewed(cfg, provider, account, now=None):
         answer = asker and _ask(asker, account)
         at = time.time()    # as it answered, before a read that can take its time
         if answer:
-            kept = read()
+            kept = _read_for_update()
             kept[provider] = {**_accounts(kept, provider), account: _answered(
                 _kept(kept, provider, account), answer, time.time() if now is None else now, at,
                 renewed=True)}

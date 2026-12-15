@@ -150,6 +150,17 @@ class Refresh(unittest.TestCase):
         logins.refresh(self.cfg, now=later + 1)
         self.assertEqual(self.calls(), ["default", "second"] * 2)
 
+    def test_an_unreadable_record_leaves_every_saved_answer_intact(self):
+        before = logins.refresh(self.cfg, now=1000)
+        (self.fake / "fail-second").touch()
+        for update, args in ((logins.refresh, ()), (logins.renewed, ("anthropic", "default"))):
+            with self.subTest(update=update.__name__):
+                with patch.object(Path, "read_text", side_effect=PermissionError):
+                    self.assertEqual(logins.read(), {})
+                    with self.assertRaises(PermissionError):
+                        update(self.cfg, *args, now=1000 + logins.ASK_EVERY)
+                self.assertEqual(logins.read(), before)
+
     def test_d_a_subscription_the_config_no_longer_lists_is_dropped(self):
         logins.refresh(self.cfg, now=1000)
         self.cfg["providers"]["anthropic"]["accounts"] = ["default"]
