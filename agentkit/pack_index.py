@@ -12,7 +12,7 @@ from . import config, gitcall, retention
 
 DEFAULT_PACK_LIMIT = 50         # Git's built-in gc.autoPackLimit default when absent
 TIMEOUT = 60                    # bounded foreground cap for local config, write and verify
-_PACK = re.compile(r"^(pack-[0-9a-f]{40}(?:[0-9a-f]{24})?)\.(pack|idx|rev)$")
+_PACK = re.compile(r"^(pack-[0-9a-f]{40}(?:[0-9a-f]{24})?)\.(pack|idx|rev|mtimes)$")
 _PLAIN_EXT = {"extensions.worktreeconfig", "extensions.relativeworktrees", "extensions.objectformat"}
 
 def _odd(text): return any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in text)
@@ -52,21 +52,24 @@ def _plain_layout(cfd, ofd, ifd, ist):
             and not _exists_at("alternates", ifd) and not _exists_at("http-alternates", ifd)))
 
 def _scan_packs(pfd):
-    """(identity map of .idx/.pack pairs, dir names), or None if anything disqualifies."""
+    """(sorted ordinary pack stems, full stat map of pack dir entries), or None if disqualified."""
     names = sorted(os.listdir(pfd))
     if not names or any(name.startswith("multi-pack-index") for name in names): return None
-    packs, idxs, revs, files = set(), set(), set(), {}
+    by_ext, files = {"pack": set(), "idx": set(), "rev": set(), "mtimes": set()}, {}
     for name in names:
         match = _PACK.fullmatch(name)
         if not match: return None
         st = os.lstat(name, dir_fd=pfd)
         if not stat.S_ISREG(st.st_mode): return None
         stem, ext = match.groups()
-        if ext == "rev": revs.add(stem)
-        else:
-            (packs if ext == "pack" else idxs).add(stem)
-            files[name] = (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-    return (files, names) if packs and packs == idxs and revs <= packs and sorted(os.listdir(pfd)) == names else None
+        by_ext[ext].add(stem)
+        files[name] = (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_uid, st.st_gid,
+                       st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    packs, mtimes = by_ext["pack"], by_ext["mtimes"]
+    # Cruft packs carry .mtimes for expiration; exclude them from staging so Git handles them.
+    ordinary = sorted(packs - mtimes)
+    if not (ordinary and packs == by_ext["idx"] and by_ext["rev"] <= packs and mtimes <= packs): return None
+    return (ordinary, files) if sorted(os.listdir(pfd)) == names else None
 
 def _eligible_config(repo, env, pair_count):
     code, out, _ = _git(repo, env, "config", "--type=int", "--get", "gc.autoPackLimit")
@@ -105,12 +108,14 @@ def bootstrap(repo, common):
             fcntl.flock(cfd, fcntl.LOCK_SH | fcntl.LOCK_NB)     # bind shared lock to the pinned store inode
             if not os.path.samestat(cst, pre_cst) or not os.path.samestat(cst, os.lstat(locked_common)): return False
             scanned = _scan_packs(pfd) if _plain_layout(cfd, ofd, ifd, ist) else None
-            if (not scanned or not _eligible_config(repo, env, len(scanned[0]) // 2)
+            if (not scanned or not _eligible_config(repo, env, len(scanned[0]))
                     or not _same_repo(repo, git_ptr, env, common, cfd, cst, ofd, ost, pst)):
                 return False
             with tempfile.TemporaryDirectory(prefix=".ak-midx-", dir=common) as tmp:
                 stage_pack = Path(tmp) / "pack"; stage_pack.mkdir(mode=0o700)
-                for name in sorted(scanned[0]): os.symlink(str(common / "objects" / "pack" / name), stage_pack / name)
+                for stem in scanned[0]:
+                    for ext in ("idx", "pack"):
+                        os.symlink(str(common / "objects" / "pack" / f"{stem}.{ext}"), stage_pack / f"{stem}.{ext}")
                 stage_env = {**env, "GIT_OBJECT_DIRECTORY": tmp, "GIT_ALTERNATE_OBJECT_DIRECTORIES": None}
                 if any(_git(repo, stage_env, "multi-pack-index", "--object-dir", tmp, sub, "--no-progress")[0] != 0
                        for sub in ("write", "verify")): return False
