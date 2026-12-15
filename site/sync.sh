@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Publish agorsy.com: `site/sync.sh <source-repo> [web-root]` builds a release of the source's
-committed `main` and `live` in a fresh `<web-root>.releases/<id>`, then points symlink <web-root>
-at it in one rename, so a reader sees the previous release or this one, never a mix."""
-import os, shutil, signal, subprocess, sys, tempfile
+"""Publish committed main and live atomically, retaining two previous releases."""
+import fcntl, os, shutil, signal, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 # (path in `live`, name served); one `live` lacks is left out of the release.
@@ -15,7 +13,7 @@ SIGNALS = {signal.SIGINT, signal.SIGTERM}
 
 def git(*args, check=True):
     # A bare source repository is read even where config says safe.bareRepository=explicit.
-    r = subprocess.run(["git", "-c", "safe.bareRepository=all", *args], env=ENV, capture_output=True)
+    r = subprocess.run(["git", "--no-replace-objects", "-c", "safe.bareRepository=all", *args], env=ENV, capture_output=True)
     if check and r.returncode:
         sys.exit(f"sync.sh: git {' '.join(map(str, args))}: {r.stderr.decode(errors='replace').strip()}")
     return r
@@ -35,6 +33,89 @@ def commit(src, branch):
     return git("-C", src, "rev-parse", "--verify", f"{oid}^{{commit}}").stdout.decode().strip()
 
 
+def _source(src):
+    repo = os.path.join(src, ".git")
+    if not os.path.lexists(repo):
+        repo = src
+    if git(f"--git-dir={repo}", "rev-parse", "--is-shallow-repository").stdout.strip() != b"false":
+        sys.exit(f"sync.sh: {src} is a shallow clone")
+    shas = {b: commit(src, b) for b in ("main", "live")}
+    fmt = git("-C", src, "rev-parse", "--show-object-format").stdout.decode().strip()
+    served = {}
+    for path, name in FILES:
+        entry = git("-C", src, "ls-tree", "-z", shas["live"], "--", path).stdout
+        if not entry:
+            continue
+        mode, kind, oid = entry.split(b"\t")[0].split()
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            sys.exit(f"sync.sh: {path} in live is no regular file")
+        served[name] = git("-C", src, "cat-file", "blob", oid).stdout
+    return shas, fmt, served
+
+
+def _raise(error):
+    raise error
+
+
+def _matches(web, releases, shas, fmt, served):
+    try:
+        raw = os.readlink(web)
+        name = os.path.basename(raw)
+        cur = releases / name
+        if not name.startswith("rel-") or raw != str(cur) or cur.lstat().st_mode != stat.S_IFDIR | 0o755:
+            return None
+        for d, dirs, files in os.walk(os.fsencode(cur), onerror=_raise, followlinks=False):
+            for entries, mode in ((dirs, stat.S_IFDIR | 0o755), (files, stat.S_IFREG | 0o644)):
+                if any(os.lstat(os.path.join(d, f)).st_mode != mode for f in entries):
+                    return None
+        mirror = cur / "agentkit.git"
+        objects = mirror / "objects"
+        if os.path.lexists(mirror / "shallow") or os.path.lexists(objects / "info/alternates"):
+            return None
+        if set(os.listdir(cur)) != {"agentkit.git", *served}:
+            return None
+        refs = f"{shas['live']}\trefs/heads/live\n{shas['main']}\trefs/heads/main\n".encode()
+        for fname, blob in {**served, "agentkit.git/info/refs": refs}.items():
+            if (cur / fname).stat().st_size != len(blob) or (cur / fname).read_bytes() != blob:
+                return None
+        packdir = os.fsencode(objects / "pack")
+        packs = [p for p in os.listdir(packdir) if p.endswith(b".pack")]
+        for p in packs:
+            if not p.isascii() or not all(os.path.isfile(os.path.join(packdir, f)) for f in (p, p[:-5] + b".idx")):
+                return None
+        listing = objects / "info/packs"
+        lines = [b"P " + p + b"\n" for p in packs]
+        # Git terminates the list with a blank line, even for an unpacked mirror.
+        if listing.stat().st_size > sum(map(len, lines)) + 1:
+            return None
+        if sorted(listing.read_bytes().removesuffix(b"\n").splitlines(keepends=True)) != sorted(lines):
+            return None
+
+        def check(expected, *args):
+            r = git(f"--git-dir={mirror}", *args, check=False)
+            return r.returncode == 0 and (expected is None or r.stdout == expected)
+
+        if (check(f"{fmt}\n".encode(), "rev-parse", "--show-object-format")
+                and check(b"refs/heads/main\n", "symbolic-ref", "HEAD")
+                and check(b"refs/heads/live\nrefs/heads/main\n", "for-each-ref", "--format=%(refname)")
+                and all(check(f"{sha}\n".encode(), "show-ref", "--verify", "--hash", f"refs/heads/{b}") for b, sha in shas.items())
+                and check(None, "fsck", "--connectivity-only", "--no-dangling", "--no-progress")):
+            return cur
+    except OSError:
+        return None
+
+
+def _prune(releases, keep_current, keep_prev=2):
+    try:
+        with os.scandir(releases) as entries:
+            old = [e for e in entries if e.name.startswith("rel-") and e.name != keep_current.name and e.is_dir(follow_symlinks=False)]
+        old.sort(key=lambda e: (e.stat(follow_symlinks=False).st_mtime_ns, e.name), reverse=True)
+        for e in old[keep_prev:]:
+            shutil.rmtree(e.path, ignore_errors=True)
+    except OSError:
+        return
+
+
 def main(src, web_root="/var/www/agorsy"):
     os.umask(0o022)
     # fetch would read a relative `-repo`, `host:repo` or `origin` as an option, URL or remote.
@@ -43,17 +124,28 @@ def main(src, web_root="/var/www/agorsy"):
     given = Path(web_root)
     web = Path(os.path.realpath(given.parent)) / given.name
     releases = Path(f"{web}.releases")
-    if web.exists() and not web.is_symlink():
+    if os.path.lexists(web) and not web.is_symlink():
         sys.exit(f"sync.sh: {web} must be a symlink or absent")
     if releases.is_symlink():
         sys.exit(f"sync.sh: {releases} must not be a symlink")
-    if git("-C", src, "rev-parse", "--is-shallow-repository").stdout.strip() != b"false":
-        sys.exit(f"sync.sh: {src} is a shallow clone")
-    shas = {b: commit(src, b) for b in ("main", "live")}
-    fmt = git("-C", src, "rev-parse", "--show-object-format").stdout.decode().strip()
+    _source(src)  # Refuse bad sources before touching backups. Refresh after waiting for the lock.
     releases.mkdir(exist_ok=True)
     os.chmod(releases, 0o755)
-    rel = Path(tempfile.mkdtemp(prefix="rel-", dir=releases))
+    lock = os.open(releases / ".sync.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(lock).st_mode):
+            sys.exit("sync.sh: .sync.lock must be a regular file")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _publish(src, web, releases)
+    finally:
+        os.close(lock)
+
+
+def _publish(src, web, releases):
+    shas, fmt, served = _source(src)
+    if cur := _matches(web, releases, shas, fmt, served):
+        return _prune(releases, cur)
+    rel = Path(tempfile.mkdtemp(prefix=f"rel-{time.time_ns():020d}-", dir=releases))
     mirror, link, published = rel / "agentkit.git", None, False
     at = lambda *args: git(f"--git-dir={mirror}", *args)
     try:
@@ -61,14 +153,8 @@ def main(src, web_root="/var/www/agorsy"):
         at("fetch", "-q", "--no-tags", "--", src, *(f"{sha}:refs/heads/{b}" for b, sha in shas.items()))
         at("symbolic-ref", "HEAD", "refs/heads/main")
         at("update-server-info")
-        for path, name in FILES:
-            entry = at("ls-tree", "-z", "refs/heads/live", "--", path).stdout
-            if not entry:
-                continue
-            mode, kind, _ = entry.split(b"\t")[0].split()
-            if kind != b"blob" or mode not in (b"100644", b"100755"):
-                sys.exit(f"sync.sh: {path} in live is no regular file")
-            (rel / name).write_bytes(at("show", f"refs/heads/live:{path}").stdout)
+        for name, blob in served.items():
+            (rel / name).write_bytes(blob)
         # A directory the walk cannot read stops the release instead of publishing it unreadable.
         for d, _, files in os.walk(rel, onerror=sys.exit):
             os.chmod(d, 0o755)
@@ -82,6 +168,7 @@ def main(src, web_root="/var/www/agorsy"):
         os.replace(link, web)
         published = True
         signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+        _prune(releases, rel)
     finally:
         if not published:
             if link:

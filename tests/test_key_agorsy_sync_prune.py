@@ -1,0 +1,113 @@
+"""Reuse only intact releases, and prune under the same lock as publication."""
+import fcntl, os, runpy, stat, subprocess, threading, unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+import test_key_agorsy_site as site
+
+
+class SyncPrune(unittest.TestCase):
+    git, commit = site.AgorsySync.git, site.AgorsySync.commit
+
+    def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        site.AgorsySync.setUp(self)
+        self.releases = Path(f"{self.web}.releases")
+        self.mirror = self.web / "agentkit.git"
+
+    def publish(self):
+        subprocess.run([site.SYNC, self.work, self.web], env=self.env, check=True, timeout=30)
+        cur = self.web.readlink()
+        for p in (cur, *cur.rglob("*")):
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o755 if p.is_dir() else 0o644, p)
+        return cur
+
+    def test_keep_two_previous_and_prune_even_on_reuse(self):
+        history = []
+        for i in range(5):
+            self.commit({"other": str(i)})
+            history.append(self.publish())
+        self.assertEqual(len(set(history)), 5)
+        self.assertEqual(set(self.releases.glob("rel-*")), set(history[-3:]))
+        link = self.releases / "rel-link"
+        link.symlink_to(self.work)
+        (self.releases / "keep").touch()
+        (old := self.releases / "rel-stale").mkdir()
+        os.utime(old, (1, 1))
+        self.assertEqual(self.publish(), history[-1])
+        self.assertEqual(set(self.releases.iterdir()), {*history[-3:], link, self.releases / "keep", self.releases / ".sync.lock"})
+        self.assertEqual(link.readlink(), self.work)
+
+    def test_repack_and_zero_padded_date(self):
+        data = f"commit refs/heads/main\ncommitter Acme <acme@example.com> 0123456789 +0000\ndata 1\nx\nfrom {self.main}\n\n"
+        subprocess.run(["git", "-C", self.work, "fast-import", "--quiet", "--date-format=raw-permissive"],
+                       input=data.encode(), env=self.env, check=True)
+        cur = self.publish()
+        self.assertEqual(self.publish(), cur)
+        self.git(f"--git-dir={self.mirror}", "repack", "-ad")
+        self.git(f"--git-dir={self.mirror}", "update-server-info")
+        for p in self.mirror.rglob("*"):  # Git creates read-only packs. Restore the published modes.
+            p.chmod(0o755 if p.is_dir() else 0o644)
+        self.assertEqual(self.publish(), cur)
+        next((self.mirror / "objects/pack").glob("*.idx")).unlink()
+        self.assertNotEqual(self.publish(), cur)
+
+    def test_damage_rebuilds(self):
+        tree = self.git("-C", self.work, "rev-parse", "live^{tree}")
+        cur = self.publish()
+        for path, damage in [
+            ("get.sh", Path.unlink), ("get.sh", lambda p: p.write_bytes(b"x" * p.stat().st_size)),
+            ("agentkit.git/info/refs", lambda p: p.write_bytes(b"stale")),
+            ("agentkit.git/objects/info/packs", lambda p: p.write_bytes(b"P gone.pack\n\n")),
+            (f"agentkit.git/objects/{tree[:2]}/{tree[2:]}", Path.unlink),
+            ("agentkit.git/shallow", Path.touch), ("agentkit.git/objects/info/alternates", Path.touch),
+            ("agentkit.git/HEAD", lambda p: p.write_bytes(b"ref: refs/heads/main\xc2\xa0\n")),
+            ("agentkit.git/HEAD", lambda p: p.write_bytes(b"ref: refs/heads/main\xff\n")),
+            ("", lambda p: p.chmod(0o700)), ("index.html", lambda p: p.chmod(0o600)),
+            ("agentkit.git/refs/tags", lambda p: p.chmod(0)),
+            ("agentkit.git/info/refs", lambda p: (p.unlink(), os.mkfifo(p))),
+            ("agentkit.git/objects/pack/\udcff.pack", Path.touch),
+        ]:
+            with self.subTest(path=path, damage=damage):
+                damage(cur / path)
+                self.assertNotEqual(cur, new := self.publish())
+                cur = new
+        (old := self.releases / "rel-old-0").mkdir()
+        self.web.unlink()
+        self.web.symlink_to(old / ".." / cur.name)
+        self.assertNotEqual(cur, self.publish())
+
+    def test_replace_and_invalid_source(self):
+        (bad := self.work / "host:repo").mkdir()
+        for i in range(3):
+            (self.releases / f"rel-{i}").mkdir(parents=True)
+        before = set(self.releases.iterdir())
+        self.assertNotEqual(site.AgorsySync.sync(self, bad, self.web).returncode, 0)
+        self.assertEqual(set(self.releases.iterdir()), before)
+        self.git("-C", self.work, "replace", self.live, self.main)
+        cur = self.publish()
+        self.assertEqual((cur / "get.sh").read_text(), "live get.sh\n")
+        self.assertEqual(self.git(f"--git-dir={self.mirror}", "show", "live:get.sh"), "live get.sh")
+
+    def test_publishers_refresh_under_lock_and_tolerate_prune_failure(self):
+        with patch.dict(os.environ, self.env):
+            main = runpy.run_path(str(site.SYNC))["main"]
+        barrier = threading.Barrier(2, action=lambda: self.commit({"get.sh": "new"}), timeout=30)
+        flock, scandir = fcntl.flock, os.scandir
+        def lock(fd, flags):
+            barrier.wait()
+            flock(fd, flags)
+        def scan(path):
+            if path == self.releases:
+                with (path / ".sync.lock").open() as f, self.assertRaises(BlockingIOError):
+                    flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                raise OSError("prune failed")
+            return scandir(path)
+        with patch("fcntl.flock", lock), patch("os.scandir", scan), ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda _: main(self.work, self.web), range(2)))
+        self.assertEqual(list(self.releases.glob("rel-*")), [self.web.readlink()])
+        self.assertEqual((self.web / "get.sh").read_text(), "new")
+
+
+if __name__ == "__main__":
+    unittest.main()
