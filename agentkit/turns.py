@@ -522,8 +522,8 @@ def first_lines(text, where):
 
 # A transient answer is what a person answers by typing `continue`: the same worker session
 # again, after 1, 5, 15 and 30 minutes, then hourly, indefinitely.
-TRANSIENT_HOURLY = 3600
-TRANSIENT_BACKOFF = (60, 300, 900, 1800, TRANSIENT_HOURLY)
+TRANSIENT_BACKOFF = (60, 300, 900, 1800, 3600)
+TRANSIENT_HOURLY = TRANSIENT_BACKOFF[-1]
 
 
 KILL_WINDOW = 60              # a second signal kill inside this many seconds parks the run
@@ -708,7 +708,7 @@ def run_wait(run_dir, delay, *, during=None):
                     state["transient_wait"] = {"until": time.time() + delay, "pid": os.getpid()}
                     wait = during(state) if during else None
     except OSError:
-        wait = None     # an unwritten mark costs a stall rung, never the wait itself
+        pass            # an unwritten mark costs a stall rung, never the wait itself
     finally:
         step = history.close_step(run_dir.name)     # the wait is no step's work
     if during and wait is None and getattr(gitcall._RUN_CONTEXT, "state", {}).get("run_id") == run_dir.name:

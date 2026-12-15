@@ -16,8 +16,7 @@ _CHECK = ContextVar("check_beside_review", default=None)
 
 def active():
     """A submitted check needs its slot through cleanup, even before its thread starts."""
-    pending = _CHECK.get()
-    return pending is not None and pending()
+    return (pending := _CHECK.get()) is not None and pending()
 
 
 @contextmanager

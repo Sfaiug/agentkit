@@ -18,22 +18,20 @@ class HourlyRetry(Sandbox):
         self.enterContext(patch.object(history, "recent_peak_rss_mb", return_value=100))
         self.enterContext(patch.object(gate, "time", Clock(self.fail)))
         self.places = []
-        self.run_dir = self.admit("acme")
+        self.run_dir = self.admit("acme", step="reviewer", review_pending={"round": 1, "since": "first"},
+                                  review_session="session", rounds=2, worktree=str(self.root / "tree"))
         self.receipt = self.run_dir / "run.json"
         self.out = self.run_dir / "round-1" / "reviewer"
-        with record.record(self.run_dir) as state:
-            state.update(step="reviewer", review_pending={"round": 1, "since": "first"},
-                         review_session="session", rounds=2, worktree=str(self.root / "tree"))
         history.open_step(self.run_dir.name, "reviewer")
         self.addCleanup(history.close_step, self.run_dir.name)
         self.before = record.read_state(self.run_dir)
 
-    def admit(self, name):
+    def admit(self, name, **details):
         directory = config.RUNS / name
         directory.mkdir()
         (directory / "log.txt").touch()
         record.save_state(directory, dict(run_id=name, state="queued", slot_waiting=True,
-                                          run_depth=0, queued_at=time.time(), **record.process_owner()))
+                                          queued_at=time.time(), **record.process_owner(), **details))
         gate.wait_for_slot(directory)
         return directory
 
@@ -59,9 +57,7 @@ class HourlyRetry(Sandbox):
             self.assertEqual(watch.loop_wait(state), wake)
             self.assertIsNone(history.close_step(self.run_dir.name))
             self.admit(peer.name)
-            # A wall-clock correction can change the derived birth time.
-            with record.record(self.run_dir) as state:
-                state["process_identity"]["started_at"] += 60
+            self.change(process_identity=dict(state["process_identity"], started_at=1234))
             time.time.return_value += delay
             self.assertIsNone(gate.slot_place(record.read_state(self.run_dir)))
 
@@ -79,7 +75,8 @@ class HourlyRetry(Sandbox):
                 other["state"] = "pass"
             self.enterContext(patch.object(update, "first_place", return_value=True))
 
-        with patch.object(gate.time, "sleep", side_effect=poll) as waited:
+        with run.run_slot(self.run_dir), patch.object(host, "process_identity", return_value=None), \
+                patch.object(gate.time, "sleep", side_effect=poll) as waited:
             self.retry(sleep)
         waited.assert_called_once()
         after = record.read_state(self.run_dir)
@@ -88,23 +85,19 @@ class HourlyRetry(Sandbox):
         for key in ("step", "review_pending", "review_session", "rounds", "worktree"):
             self.assertEqual(after[key], self.before[key])
 
-    def test_lost_owner_never_rejoins(self):
-        def replace(_delay):
-            with record.record(self.run_dir) as state:
-                state["process_identity"]["ticks"] += 1
-            self.enterContext(patch.object(host, "process_identity", return_value=None))
+    def change(self, **fields):
+        record.save_state(self.run_dir, {**record.read_state(self.run_dir), **fields})
 
-        with self.assertRaises(record.StopRequested):
-            self.retry(replace)
+    def test_lost_owner_never_rejoins(self):
+        other = dict(self.before["process_identity"], ticks=-1)
+        with patch.object(host, "process_identity", return_value=None), self.assertRaises(record.StopRequested):
+            self.retry(lambda _: self.change(process_identity=other))
         self.assertFalse(record.read_state(self.run_dir)["slot_waiting"])
         self.assertIsNone(history.close_step(self.run_dir.name))
 
     def test_stop_while_queued_stands(self):
-        def stop(_delay):
-            with record.record(self.run_dir) as state:
-                state.update(state="stopped", slot_waiting=False)
-
-        with patch.object(gate.time, "sleep", stop), self.assertRaises(record.StopRequested):
+        gate.time.sleep = lambda _: self.change(state="stopped", slot_waiting=False)
+        with self.assertRaises(record.StopRequested):
             self.retry(lambda _: self.admit("peer"))
         self.assertEqual(record.read_state(self.run_dir)["state"], "stopped")
         self.assertIsNone(history.close_step(self.run_dir.name))
@@ -120,7 +113,7 @@ class HourlyRetry(Sandbox):
             if change is None:
                 self.receipt.unlink()
             else:
-                record.save_state(self.run_dir, {**record.read_state(self.run_dir), **change})
+                self.change(**change)
                 replacement = self.receipt.read_bytes()
             return lock()
 
@@ -145,21 +138,23 @@ class HourlyRetry(Sandbox):
                     reopen.assert_not_called()
                     self.assertEqual(self.receipt.read_bytes() if self.receipt.exists() else None, replacement)
 
-    def test_a_failed_release_still_sleeps_and_checks_which_write_landed(self):
+    def test_a_failed_marker_or_release_still_sleeps_and_checks_which_write_landed(self):
         flush = record.Record.flush
 
         def faulty(state):
-            if state["state"] == "queued" and not state["slot_waiting"]:
-                if written:
-                    flush(state)
-                raise OSError("release failed")
-            flush(state)
+            if state == state.written or state["state"] != target or state["slot_waiting"]:
+                return flush(state)
+            if written:
+                flush(state)
+            raise OSError("write failed")
 
         for written in (False, True):
-            with patch.object(record.Record, "flush", faulty):
-                self.retry(self.note_place)
-            self.assertEqual(gate.slot_place(record.read_state(self.run_dir)), "holding")
-        self.assertEqual(self.places, ["holding", None])
+            for target in ("running", "queued"):
+                record.save_state(self.run_dir, self.before)
+                with run.run_slot(self.run_dir), patch.object(record.Record, "flush", faulty):
+                    self.retry(self.note_place)
+                self.assertEqual(gate.slot_place(record.read_state(self.run_dir)), "holding")
+        self.assertEqual(self.places, [None, "holding", None, None])
 
     def test_only_the_ordinary_top_level_owner_can_release(self):
         for change in (dict(run_depth=1), dict(first=True), dict(landing=True),

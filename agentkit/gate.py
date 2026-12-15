@@ -604,6 +604,7 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
             state = run_record.read_state(run_dir) or {}
             if validate is not None:
                 validate(state)
+                identity = state.get("process_identity")
             if state.get("state") == "running" and state.get("pid") == os.getpid():
                 return state
             if first_poll and state.get("state") != "queued" and not run_record.process_active(state):
@@ -627,6 +628,8 @@ def wait_for_slot(run_dir, between=None, *, validate=None):
                 behind = False
             first_poll = False
             if claim_slot(state, limit):
+                if validate is not None and not state.get("process_identity"):
+                    state["process_identity"] = identity
                 run_record.save_state(run_dir, state)
                 break
             # Admission clears the kind, so the receipt below reads this copy.
