@@ -25,8 +25,7 @@ class DeliveryPackLookup(nbg.NoBackgroundGit):
 
     def make_busy(self, repo, tree=None, name="fix-api"):
         directory = config.RUNS / name; directory.mkdir(exist_ok=True)
-        record.save_state(directory, {"repo": str(tree or repo), "worktree": str(tree or repo),
-                                      "state": "running", "pid": nbg.PID})
+        record.save_state(directory, {"repo": str(tree or repo), "worktree": str(tree or repo), "state": "running", "pid": nbg.PID})
         self.running()
 
     def clear_entries(self, *paths):
@@ -99,16 +98,17 @@ class DeliveryPackLookup(nbg.NoBackgroundGit):
         common, pdir, parked = orch.git_dirs(self.repo)[0], self.pack_dir(), self.root / "parked-pack"
         with gitcall.repository_lock(self.repo, exclusive=True): self.assertFalse(pack_index.bootstrap(self.repo, common))
         real_tool, real_link, real_lstat, one = gitcall.tool_run, os.link, os.lstat, next(pdir.glob("*.pack"))
+        one_idx = one.with_suffix(".idx")
         actions = {
             "competing-midx": lambda: (pdir / "multi-pack-index").write_bytes(b"competitor"),
             "competing-lock": lambda: (pdir / "multi-pack-index.lock").write_bytes(b"writer"),
-            "mutated-pack": lambda: os.chmod(one, one.lstat().st_mode ^ 0o200),
-            "link-race": lambda: None,
+            "mutated-pack": lambda: os.chmod(one, one.lstat().st_mode ^ 0o200), "link-race": lambda: None,
             "pack-replaced": lambda: (pdir.rename(parked), shutil.copytree(parked, pdir)),
             "scan-lock": lambda: (pdir / "multi-pack-index.lock").write_bytes(b"writer"),
             "scan-chain": lambda: (pdir / "multi-pack-index.d").mkdir(),
             "scan-keep": lambda: one.with_suffix(".keep").write_bytes(b"k"),
             "scan-alternates": lambda: (common / "objects/info/alternates").write_text(f"{self.root}\n"),
+            "layout-chmod-pack": lambda: one.chmod(0), "layout-chmod-idx": lambda: one_idx.chmod(0),
         }
         for kind, action in actions.items():
             self.clear_entries(*pdir.glob("multi-pack-index*"), *pdir.glob("*.keep"), common / "objects/info/alternates", parked)
@@ -122,17 +122,23 @@ class DeliveryPackLookup(nbg.NoBackgroundGit):
                 if "multi-pack-index" in cmd and "verify" in cmd and res[0] == 0: verified.append(True)
                 return res
             def intercept_lstat(path, *a, _k=kind, _act=action, **kw):
-                if _k.startswith("scan-") and verified and not fired and kw.get("dir_fd") is not None and os.fsdecode(path).startswith("pack-"):
+                if verified and not fired and kw.get("dir_fd") is not None and (
+                        (_k.startswith("scan-") and os.fsdecode(path).startswith("pack-"))
+                        or (_k.startswith("layout-") and path == "alternates")):
                     fired.append(True); _act()
                 return real_lstat(path, *a, **kw)
             def race_link(*a, **kw): (pdir / "multi-pack-index").write_bytes(b"raced"); return real_link(*a, **kw)
-            with patch.object(gitcall, "tool_run", side_effect=intercept), patch.object(os, "lstat", side_effect=intercept_lstat), \
-                    patch.object(pack_index.os, "link", side_effect=race_link if kind == "link-race" else real_link):
-                self.assertFalse(pack_index.bootstrap(self.repo, common), kind)
+            try:
+                with patch.object(gitcall, "tool_run", side_effect=intercept), patch.object(os, "lstat", side_effect=intercept_lstat), \
+                        patch.object(pack_index.os, "link", side_effect=race_link if kind == "link-race" else real_link):
+                    self.assertFalse(pack_index.bootstrap(self.repo, common), kind)
+            finally: one.chmod(0o444); one_idx.chmod(0o444)
             self.assertTrue(fired, kind)
             if kind in ("competing-midx", "link-race"):
                 self.assertEqual((pdir / "multi-pack-index").read_bytes(), b"raced" if kind == "link-race" else b"competitor")
-            else: self.assertFalse(any((d / "multi-pack-index").exists() for d in (pdir, parked)), kind)
+            else:
+                self.assertFalse(any((d / "multi-pack-index").exists() for d in (pdir, parked)), kind)
+                if kind in ("competing-lock", "scan-lock"): self.assertEqual((pdir / "multi-pack-index.lock").read_bytes(), b"writer")
         self.clear_entries(*pdir.glob("multi-pack-index*"), *pdir.glob("*.keep"), common / "objects/info/alternates", parked)
         alt = self.repository(self.root / "replacement")
         self.git(alt, "config", "gc.autoPackLimit", "2"); self.make_packs(alt, 3); self.make_busy(self.repo)
@@ -154,10 +160,9 @@ class DeliveryPackLookup(nbg.NoBackgroundGit):
         def fail_acme(cmd, *a, **kw):
             return (None, "", "timeout") if str(self.repo) in cmd and "multi-pack-index" in cmd else real_tool(cmd, *a, **kw)
         with patch.object(gitcall, "tool_run", side_effect=fail_acme): self.tick()
-        self.assertTrue(self.mark(self.repo).exists() and not self.mark(other).exists())
-        self.assertTrue((self.pack_dir(other) / "multi-pack-index").is_file())
+        self.assertTrue(self.mark(self.repo).exists() and not self.mark(other).exists()
+                        and (self.pack_dir(other) / "multi-pack-index").is_file())
         self.git(other, "multi-pack-index", "verify")
-
 
 def load_tests(_loader, _tests, _pattern):
     return unittest.TestSuite(DeliveryPackLookup(n) for n in DeliveryPackLookup.__dict__ if n.startswith("test_"))

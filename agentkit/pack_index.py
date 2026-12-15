@@ -103,7 +103,7 @@ def bootstrap(repo, common):
             if (not scanned or not _eligible_config(repo, env, len(scanned[0]) // 2)
                     or not _same_repo(repo, env, common, cfd, cst, ofd, ost, pst)):
                 return False
-            before, before_names = scanned
+            before = scanned[0]
             with tempfile.TemporaryDirectory(prefix=".ak-midx-", dir=common) as tmp:
                 stage_pack = Path(tmp) / "pack"; stage_pack.mkdir(mode=0o700)
                 for name in sorted(before): os.symlink(str(common / "objects" / "pack" / name), stage_pack / name)
@@ -115,8 +115,8 @@ def bootstrap(repo, common):
                         or not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_dev != pst.st_dev
                         or not _same_repo(repo, env, common, cfd, cst, ofd, ost, pst)
                         or _scan_packs(pfd) != scanned or not _plain_layout(cfd, ofd)
+                        or _scan_packs(pfd) != scanned
                         or not _pinned_paths(repo, common, cfd, cst, ofd, ost, pst)
-                        or sorted(os.listdir(pfd)) != before_names
                         or (os.fstat(pfd).st_mtime_ns, os.fstat(pfd).st_ctime_ns) != (pst.st_mtime_ns, pst.st_ctime_ns)):
                     return False
                 os.link(str(staged), "multi-pack-index", dst_dir_fd=pfd, follow_symlinks=False)
