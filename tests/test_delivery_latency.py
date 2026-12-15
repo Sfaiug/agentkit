@@ -1,0 +1,133 @@
+"""`delivery_latency.measure` times each change once, from its first valid review approval across
+its runs and heads to its first verified live moment after it, counts an unfinished change as a
+miss of every deadline it is old enough for, and leaves newer changes out of both sides of a
+deadline; `summary` reads durations by nearest rank."""
+
+import itertools
+import sqlite3
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agentkit import history
+from agentkit.delivery_latency import measure, summary
+
+ONE, TWO = "a" * 40, "b" * 64       # reviewed heads
+SINCE, UNTIL, NOW = 1000, 2000, 2100
+# History's own tables and migrations, and the columns this reads, made where history lacks them
+TABLES = {"runs": (history.SCHEMA, (*history.MIGRATIONS, ("suite_repository_id", "TEXT"))),
+          "reviews": (history.REVIEWS_SCHEMA, (*history.REVIEW_MIGRATIONS, ("approved_at", "REAL"),
+                                               ("reviewed_head_sha", "TEXT")))}
+REVIEW_IDS = itertools.count()
+LIVE_RUN = ("INSERT INTO runs (run_id, started_at, final_state, live_at) "     # of any schema
+            "VALUES ('fix-api', 1000, 'pass', 1010)")
+
+
+def snapshot(*absent):
+    """A history snapshot with every column but those `absent` names, as an older install's."""
+    db = sqlite3.connect(":memory:")
+    for table, (schema, migrations) in TABLES.items():
+        db.execute(schema)
+        for name, kind in migrations:
+            if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")} | set(absent):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    return db
+
+
+def run(db, run_id, started, *, change=None, state="pass", live=None, project="acme-1"):
+    db.execute("INSERT INTO runs (run_id, repo, started_at, final_state, live_at, change, "
+               "suite_repository_id) VALUES (?, 'acme', ?, ?, ?, ?, ?)",
+               (run_id, started, state, live, change, project))
+
+
+def approve(db, run_id, at, head=ONE, verdict="PASS"):
+    db.execute("INSERT INTO reviews (run_id, review_id, verdict, approved_at, reviewed_head_sha) "
+               "VALUES (?, ?, ?, ?, ?)", (run_id, f"reviewer-{next(REVIEW_IDS)}", verdict, at, head))
+
+
+def acme():
+    db = snapshot()
+    # approved, then its selected tests failed and the round overturned it, a failed attempt's
+    # live moment no delivery; repaired on a new head
+    run(db, "fix-api", 1050, state="fail", live=1150)
+    approve(db, "fix-api", 1100, verdict="FAIL")
+    run(db, "fix-api-2", 1150, change="fix-api", live=1220)
+    approve(db, "fix-api-2", 1190, TWO)
+    # live once before it was approved; its approved attempt merged with no health to verify it,
+    # and a repair's live moment precedes its own start
+    run(db, "add-cache", 500, live=600)
+    run(db, "add-cache-2", 1300, change="add-cache")
+    approve(db, "add-cache-2", 1300)
+    run(db, "add-cache-3", 1700, change="add-cache", live=1400)
+    run(db, "edge", 1000, change="", live=1060)  # approved at `since`, live at the minute
+    approve(db, "edge", 1000)
+    run(db, "slow", 1500, change="", live=1800)  # live at five minutes
+    approve(db, "slow", 1500)
+    run(db, "late", 2000, live=2010)            # approved at `until`
+    approve(db, "late", 2000)
+    run(db, "older", 800)                       # first approved before `since`
+    approve(db, "older", 900)
+    run(db, "older-2", 1200, change="older", live=1210)
+    approve(db, "older-2", 1200)
+    run(db, "young", 1950, live=1990)           # not five minutes old by `now`
+    approve(db, "young", 1950)
+    run(db, "soon", 1800, live=2200)            # five minutes old, live only after `now`
+    approve(db, "soon", 1800)
+    run(db, "bogus", 1000, live=1010)
+    for at, head in ((2200, ONE), (1100, "0" * 40), (1100, "HEAD"), (1100, ONE[:39]), (900, ONE),
+                     ("soon", ONE), (None, ONE), (1100, None)):
+        approve(db, "bogus", at, head)
+    run(db, "fix-ui", 1100, live=1110, project="acme-2")    # another project named acme
+    approve(db, "fix-ui", 1100)
+    return db
+
+
+class Measure(unittest.TestCase):
+    def test_each_change_counts_once_from_its_first_approval_to_live(self):
+        self.assertEqual(measure(acme(), SINCE, UNTIL, NOW, project="acme-1"), {
+            "latencies": [40, 60, 120, 300], "unfinished": [300, 800],
+            "completed": {"count": 4, "median": 90, "p90": 300, "p95": 300, "max": 300},
+            "deadlines": {60: {"mature": 6, "live": 2}, 300: {"mature": 5, "live": 3}}})
+
+    def test_later_evidence_counts_once_now_reaches_it(self):
+        seen = measure(acme(), SINCE, UNTIL, 2250, project="acme-1")
+        self.assertEqual((seen["latencies"], seen["unfinished"]), ([40, 60, 120, 300, 400], [950]))
+        self.assertEqual(seen["deadlines"][300], {"mature": 6, "live": 4})
+
+    def test_a_project_is_its_exact_repository_id_never_its_name(self):
+        db = acme()
+        self.assertEqual(measure(db, SINCE, UNTIL, NOW, project="acme-2")["latencies"], [10])
+        self.assertEqual(measure(db, SINCE, UNTIL, NOW)["latencies"], [10, 40, 60, 120, 300])
+        self.assertEqual(measure(db, SINCE, UNTIL, NOW)["deadlines"][60], {"mature": 7, "live": 3})
+        nothing = measure(db, SINCE, UNTIL, NOW, project="acme")
+        self.assertEqual((nothing["latencies"], nothing["unfinished"], nothing["deadlines"][300]),
+                         ([], [], {"mature": 0, "live": 0}))
+
+    def test_a_history_keeping_no_approval_times_gives_no_measurement(self):
+        db = snapshot("approved_at", "reviewed_head_sha")
+        db.execute(LIVE_RUN)
+        self.assertIsNone(measure(db, SINCE, UNTIL, NOW))
+        db.execute("DROP TABLE reviews")
+        self.assertIsNone(measure(db, SINCE, UNTIL, NOW))
+
+    def test_a_project_needs_runs_keeping_their_repository(self):
+        db = snapshot("suite_repository_id")
+        db.execute(LIVE_RUN)
+        approve(db, "fix-api", 1000)
+        self.assertIsNone(measure(db, SINCE, UNTIL, NOW, project="acme-1"))
+        self.assertEqual(measure(db, SINCE, UNTIL, NOW)["latencies"], [10])
+
+
+class Summary(unittest.TestCase):
+    def test_nearest_rank(self):
+        self.assertEqual(summary(range(20, 0, -1)),
+                         {"count": 20, "median": 10.5, "p90": 18, "p95": 19, "max": 20})
+        self.assertEqual(summary([5, 1, 3]), {"count": 3, "median": 3, "p90": 5, "p95": 5, "max": 5})
+
+    def test_no_samples_are_unknown(self):
+        self.assertEqual(summary([]), {"count": 0, "median": None, "p90": None, "p95": None, "max": None})
+
+
+if __name__ == "__main__":
+    unittest.main()
