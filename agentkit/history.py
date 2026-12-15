@@ -885,6 +885,20 @@ def suite_pace(project, suite, pieces):
     return measured(times), measured(preparations)
 
 
+# Start with this project's runs so SQLite can use checks_run_id instead of scanning all checks.
+_LANDINGS = ("FROM runs CROSS JOIN checks USING (run_id) WHERE runs.repo=? "
+             "AND runs.finished_at IS NOT NULL AND checks.kind='landing'")
+
+
+def has_landing_check(repo):
+    """Whether a finished run of `repo` has even one landing check."""
+    try:
+        with contextlib.closing(_connect(readonly=True)) as connection:
+            return bool(connection.execute(f"SELECT 1 {_LANDINGS} LIMIT 1", (repo,)).fetchone())
+    except (OSError, sqlite3.Error):
+        return False
+
+
 def landing_checks(repo):
     """`(run, tree, command, exit)` of each landing check under a finished run of the repository
     named `repo`: a run going may be between a red and its re-run, and its suite's times are kept
@@ -892,9 +906,8 @@ def landing_checks(repo):
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             return connection.execute(
-                "SELECT checks.run_id, checks.tree, checks.command, checks.exit FROM checks "
-                "JOIN runs USING (run_id) WHERE runs.repo=? AND runs.finished_at IS NOT NULL "
-                "AND checks.kind='landing'", (repo,)).fetchall()
+                f"SELECT checks.run_id, checks.tree, checks.command, checks.exit {_LANDINGS}",
+                (repo,)).fetchall()
     except (OSError, sqlite3.Error):
         return []
 

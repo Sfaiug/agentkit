@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 import every_file
 import suite_shares
-from agentkit import config, gate, land, suite_times, turns, worker
+from agentkit import config, gate, history, land, suite_times, turns, worker
 
 # name: (bytes, seconds it takes); by size test_big.py would fill a piece alone
 FILES = {"test_slow.py": (300, 60), "test_mid_a.py": (300, 30), "test_mid_b.py": (300, 30),
@@ -93,11 +93,18 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
                         "PASS  tests/test_gone.py (9.0s)\n" + "acme output\n" * turns.OUT_CAP
                         + "x" * 3 * suite_times.LINE + "PASS  tests/test_big.py (99.0s)\n")
 
-    def test_reported_times_need_no_landing_history(self):
+    def test_reported_times_need_no_landing_history_scan(self):
         log = self.sandbox / "piece.log"
         log.write_text("PASS  tests/test_big.py (0.0s)\n")
         suite_times.keep(self.root, log)
-        with patch.object(suite_times.history, "landing_checks", return_value=[]) as checks:
+        history.start_run("fix-api", repo=self.root.name)
+        with history.check(("fix-api", None, "landing", "cedar"), "suite", 1) as outcome:
+            outcome["exit"] = 0
+        with patch.object(suite_times, "handed") as handed:
+            self.assertFalse(suite_times.unreported(self.root))
+            handed.assert_not_called()
+        history.finish_run("fix-api", final_state="pass")
+        with patch.object(history, "landing_checks", return_value=[]) as checks:
             self.assertFalse(suite_times.unreported(self.root))
             checks.assert_not_called()
             with patch.object(suite_times, "handed", return_value='{"broken": false}'):

@@ -55,11 +55,12 @@ def unreported(repo):
     or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
     suites landed whole and reported nothing read as declaring no suite)."""
     from . import gate
-    # A recorded time settles this at every Stop without reading years of landings.
-    # If none, check again below in case a landing just wrote its times.
-    if read(handed(repo)):
+    # At every done seat's Stop, skip Git (`handed`) until a landing and the full history
+    # once a test has a time. Check again below in case a landing just wrote its times.
+    name = Path(repo).name
+    if not history.has_landing_check(name) or read(handed(repo)):
         return False
-    checks = history.landing_checks(Path(repo).name)
+    checks = history.landing_checks(name)
     suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF)
     if not suite:
         return False
