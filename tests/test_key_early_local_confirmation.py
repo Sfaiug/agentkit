@@ -1,6 +1,7 @@
 """One local named repeat can take the next waiting piece's turn."""
 
 from contextlib import ExitStack
+import errno
 from io import BytesIO
 import threading
 import unittest
@@ -22,7 +23,7 @@ class EarlyLocalConfirmation(unittest.TestCase):
         self.calls, self.raw, self.pieces, self.confirmed, self.flaky = [], {}, {}, {}, []
         red = "4/4" if last else "1/4"
 
-        def boxed(*_args, env, only, ran, failed, flaky, output, **_kw):
+        def boxed(*_args, env, only, ran, failed, flaky, output, on_timeout, **_kw):
             shard = env["AK_SHARD"]
             if only is not None:
                 self.assertEqual((shard, only), ("1/1", ["a"]))
@@ -31,6 +32,9 @@ class EarlyLocalConfirmation(unittest.TestCase):
                 if self.calls.count("alone") == 1:
                     if isinstance(repeat, Exception):
                         raise repeat
+                    if repeat == "silence":
+                        on_timeout("silence", 101)
+                        return worker.TIMEOUT, "", True
                     if repeat == "wrong":
                         ran.append("b")
                         return 0, "", False
@@ -68,7 +72,8 @@ class EarlyLocalConfirmation(unittest.TestCase):
             code, text, killed = gate.run_suite(
                 fixture.SUITE, 60, cwd=self.root, activity=self.run_dir / "gate.log",
                 output=BytesIO(), raw=self.raw, pieces=self.pieces, confirmed=self.confirmed,
-                flaky=self.flaky, known=known)
+                flaky=self.flaky, known=known,
+                on_timeout=lambda why, pid: self.fail(f"discarded stop reported: {why} {pid}"))
         self.assertFalse(killed, text)
         # Whole pieces and the early repeat each return a turn. Ordinary named goes
         # run without one.
@@ -102,12 +107,14 @@ class EarlyLocalConfirmation(unittest.TestCase):
         self.assertIn("original failure", text)
 
     def test_interruption_or_missing_coverage_leaves_the_ordinary_repeat_due(self):
-        for repeat in (-15, 143, 126, "wrong"):
+        launch = BlockingIOError(errno.EAGAIN, "temporary sandbox launch failure")
+        for repeat, exit_code in ((-15, -15), (143, 143), (126, 126), ("wrong", 0),
+                                  (launch, None), ("silence", None)):
             with self.subTest(repeat=repeat):
                 code, text = self.split(repeat)
                 self.assertEqual(self.calls[2], "alone")
                 self.assertEqual(self.calls[-2:], ["alone", "1/4"])
-                self.assertEqual(self.raw["1/4"], [1, 0 if repeat == "wrong" else repeat, 0, 0])
+                self.assertEqual(self.raw["1/4"], [1, exit_code, 0, 0])
                 self.assertEqual(code, 0, text)
                 self.assertEqual(self.confirmed, {})
                 self.assertEqual(self.flaky, ["a"])

@@ -2359,6 +2359,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                 stops = []
 
                 def stopped(why, pid):
+                    if speculative and why == "silence":
+                        return    # this discarded go cannot explain a later suite stop
                     stops.append(why)
                     if why == "silence" and first:
                         silenced.add(shard)     # its siblings run on; it goes again after them
@@ -2401,13 +2403,18 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         here = {} if there else {"cpu": measure.cpu, "quiet": measure.quiet,
                                                  "times": times, "only": only, "failed": tests,
                                                  "ran": ran, "flaky": reported, "used": ended}
-                        code, _, killed = (worker.limited if there else worker.boxed)(
-                            helper.piece(there, shard, there_command)
-                            if there else ["bash", "-c", command],
-                            left, cwd=str(cwd), activity=Path(piece.name), output=stream,
-                            env=own, abort=abort,
-                            on_timeout=stopped, silence=silence if first else later or silence,
-                            **here, **kwargs)
+                        try:
+                            code, _, killed = (worker.limited if there else worker.boxed)(
+                                helper.piece(there, shard, there_command)
+                                if there else ["bash", "-c", command],
+                                left, cwd=str(cwd), activity=Path(piece.name), output=stream,
+                                env=own, abort=abort,
+                                on_timeout=stopped, silence=silence if first else later or silence,
+                                **here, **kwargs)
+                        except (OSError, subprocess.SubprocessError):
+                            if not speculative:
+                                raise
+                            code, killed = None, False    # no process exit; retry after siblings
                         ended.update(exit=None if killed else code, repository_id=project,
                                      split_id=split_id)
                         if there and prepared and ended["exit"] == 0:
@@ -2418,7 +2425,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                    + (ended.get("cpu_seconds") or 0))
                     if stops == ["silence"]:
                         tests[:] = unfinished(only or ran, piece.name, tests)
-                        if not first and not speculative and not tests:
+                        if not first and not tests:
                             # Naming no test it had not ended, the suite is red whole
                             # (`land.red_part`): what its siblings end in changes nothing.
                             cancel.set()
