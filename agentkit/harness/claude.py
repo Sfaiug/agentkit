@@ -447,15 +447,20 @@ def error(record, cwd, conversation, kind=True):
 
     A request that failed ends in an entry of its own, `isApiErrorMessage`, holding the text
     the seat showed and, on a line of its own after it unless `kind` is False, the typed kind
-    it records apart from those words (`apiError`), which change between releases; a prompt or
-    an answer after it is the conversation going on.  Its other entries -- titles, modes, queue
-    operations -- are bookkeeping and say neither.
+    it records apart from those words (`apiError`), which change between releases. A later
+    prompt, even a queued one, or an answer in this conversation supersedes the failure.
     """
     from . import last_entry
     path = transcript(record, cwd, conversation)
     if not path:
         return None
-    entry = last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
+
+    def message_here(entry):
+        if entry.get("type") in ("user", "assistant"):
+            return not any(entry.get(key) for key in UNSAID)
+        return prompt(entry) is not None
+
+    entry = last_entry(path, message_here)
     if not entry or entry["type"] != "assistant" or entry.get("isApiErrorMessage") is not True:
         return ""
     message = entry.get("message")

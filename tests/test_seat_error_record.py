@@ -279,13 +279,20 @@ class SeatErrorRecord(unittest.TestCase):
         self.assertEqual(self.typed, [])
 
     def test_only_a_current_untyped_subscription_refusal_gets_the_billing_kind(self):
+        from test_owner_words import queued_prompt
+
         refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        sidechain = dict(refusal, isSidechain=True)
         for entries, expected in (
                 ([refusal, *BOOKKEEPING], SUBSCRIPTION_REFUSAL + "\nbilling_error"),
+                ([refusal, dict(answer("Done."), isSidechain=True)],
+                 SUBSCRIPTION_REFUSAL + "\nbilling_error"),
                 ([dict(refusal, apiError="server_error")], SUBSCRIPTION_REFUSAL + "\nserver_error"),
                 ([api_error(None, None, "A payment is past due")], "A payment is past due"),
                 ([dict(refusal, type="user")], ""),
                 ([refusal, prompt("continue")], ""),
+                ([refusal, queued_prompt(self.now, "Check the docs next.")], ""),
+                ([answer(SUBSCRIPTION_REFUSAL), sidechain], ""),
                 ([refusal, answer(SUBSCRIPTION_REFUSAL)], "")):
             with self.subTest(expected=expected, last=entries[-1]["type"]):
                 name = self.record("claude", entries, "❯")
