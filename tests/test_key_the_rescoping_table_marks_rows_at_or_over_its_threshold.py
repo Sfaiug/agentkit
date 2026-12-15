@@ -18,19 +18,19 @@ from fixtures.akbin import REAL_TMUX
 from test_key_limits_first_issues_table import AT, HEADING, open_at
 from test_key_limits_size_table import drawn, marked
 
-# (issues, tasks, tasks live): 6 and 9 merged none, their numbers totals; 6's tasks alone paid
+# (issues, tasks, tasks live): 6 and 9 merged none, their numbers totals; 7's tasks alone paid
 ROWS = [(5, 20, 10), (6, 20, 0), (7, 20, 10), (9, 5, 0)]
-TABLE = ["issues  tasks     merged               building  reviewing  own tests  waiting          usage",
-         "5          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h              -",
-         "6          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h  $5.54 · 12.0%  in all",
-         "7          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h              -",
-         "9           5    0% 0–43  •━━━━──────     5.0 h      2.5 h      1.2 h    5.0 h              -  in all"]
+TABLE = ["issues  tasks     merged               building  reviewing  own tests  waiting         usage",
+         "5          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
+         "6          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
+         "7          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h  $0.55 · 1.2%",
+         "9           5    0% 0–43  •━━━━──────     5.0 h      2.5 h      1.2 h    5.0 h             -  in all"]
 SAID = (f"{HEADING} · last 30 days",)
 
 
 def opened(case, threshold):
     """The page at `threshold`, 120 cells keeping the bars beside a mark and `in all`."""
-    return open_at(case, threshold, rows=ROWS, paid="fix-api-6-0", size=(120, 40))
+    return open_at(case, threshold, rows=ROWS, paid="fix-api-7-0", size=(120, 40))
 
 
 def held(value, *rows):
