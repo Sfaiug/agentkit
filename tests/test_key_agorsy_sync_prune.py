@@ -8,8 +8,7 @@ class SyncPrune(unittest.TestCase):
     def setUp(self):
         self.addCleanup(os.umask, os.umask(0o022))
         site.AgorsySync.setUp(self)
-        self.releases = pathlib.Path(f"{self.web}.releases")
-        self.mirror = self.web / "agentkit.git"
+        self.releases, self.mirror = pathlib.Path(f"{self.web}.releases"), self.web / "agentkit.git"
 
     def publish(self):
         subprocess.run([site.SYNC, self.work, self.web], env=self.env, check=True, timeout=30)
@@ -40,14 +39,15 @@ class SyncPrune(unittest.TestCase):
         self.assertEqual(cur := self.publish(), self.publish())
         self.git(f"--git-dir={self.mirror}", "repack", "-ad")
         self.git(f"--git-dir={self.mirror}", "update-server-info")
-        self.git("clone", "--bare", "--local", self.mirror, backup := self.tmp / "backup.git")
         self.assertEqual(self.publish(), cur)
-        self.assertEqual(stat.S_IMODE(next(backup.rglob("*.pack")).stat().st_mode), 0o444)
         for p in (self.mirror / "objects/pack").glob("pack-*"):
             p.rename(p.with_name("archive-" + p.name[5:]))
         self.git(f"--git-dir={self.mirror}", "update-server-info")
         self.assertNotEqual(cur, new := self.publish())
         self.git(f"--git-dir={self.mirror}", "repack", "-ad")
+        self.git("clone", "--bare", "--local", self.mirror, backup := self.tmp / "backup.git")
+        self.assertEqual(self.publish(), new)
+        self.assertEqual(stat.S_IMODE(next(backup.rglob("*.pack")).stat().st_mode), 0o444)
         next((self.mirror / "objects/pack").glob("*.idx")).unlink()
         self.assertNotEqual(self.publish(), new)
 

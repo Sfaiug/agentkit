@@ -35,14 +35,12 @@ def commit(src, branch):
 
 def _matches(web, releases, shas, fmt, served):
     try:
-        def _raise(error):
-            raise error
+        def _raise(error): raise error
         raw = os.readlink(web)
         cur = releases / (name := os.path.basename(raw))
         if not name.startswith("rel-") or raw != str(cur) or cur.lstat().st_mode != stat.S_IFDIR | 0o755:
             return None
-        mirror = cur / "agentkit.git"
-        objects = mirror / "objects"
+        objects = (mirror := cur / "agentkit.git") / "objects"
         packdir, listing = os.fsencode(objects / "pack"), objects / "info/packs"
         repacked = []
         for d, dirs, files in os.walk(os.fsencode(cur), onerror=_raise, followlinks=False):
@@ -73,11 +71,9 @@ def _matches(web, releases, shas, fmt, served):
         if (listing.stat().st_size > sum(map(len, lines)) + 1
                 or sorted(listing.read_bytes().removesuffix(b"\n").splitlines(keepends=True)) != sorted(lines)):
             return None
-
         def check(expected, *args):
             r = git(f"--git-dir={mirror}", *args, check=False)
             return r.returncode == 0 and (expected is None or r.stdout == expected)
-
         if (check(f"{fmt}\n".encode(), "rev-parse", "--show-object-format")
                 and check(b"refs/heads/main\n", "symbolic-ref", "HEAD")
                 and check(b"refs/heads/live\nrefs/heads/main\n", "for-each-ref", "--format=%(refname)")
@@ -85,8 +81,12 @@ def _matches(web, releases, shas, fmt, served):
                 and check(None, "fsck", "--connectivity-only", "--no-dangling", "--no-progress")):
             for path in repacked:
                 if os.lstat(path).st_nlink > 1:  # Never chmod a local clone's copy.
-                    with tempfile.TemporaryDirectory(dir=releases) as tmp:
-                        os.replace(shutil.copyfile(path, Path(tmp) / "copy"), path)
+                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+                    try:
+                        with tempfile.TemporaryDirectory(prefix="rel-", dir=releases) as tmp:
+                            os.replace(shutil.copyfile(path, Path(tmp) / "copy"), path)
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
                 os.chmod(path, 0o644)
             return cur
     except OSError:
