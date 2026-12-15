@@ -8,6 +8,7 @@ every piece of a suite gets one copy, taken as the suite starts, in the file AK_
 all of them cut the same shares (tests/every_file.py)."""
 
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -15,7 +16,8 @@ import tempfile
 
 from . import config, gitcall, history
 
-PASSED = re.compile(r"PASS  (\S+) \((\d+(?:\.\d+)?)s\)$")
+TIMED = re.compile(r"PASS  (\S+) \(")
+PASSED = re.compile(TIMED.pattern + r"(\d+(?:\.\d+)?)s\)$")
 LINE = 4096     # bytes read at a time: a check can print one line longer than memory holds
 # What a suite's runner does for ak to know its tests, told of every project `unreported` names
 RUNNER = ("its runner must print `PASS  <file> (<seconds>s)` for each file that passes and take "
@@ -90,21 +92,62 @@ def read(text):
             if type(seconds) in (int, float) and seconds >= 0} if isinstance(times, dict) else {}
 
 
+def _lines(log, offset=0):
+    """Yield each raw line, or None for a line too long to read whole."""
+    with open(log, "rb") as lines:
+        lines.seek(offset)
+        start = True
+        while part := lines.readline(LINE):
+            whole = part.endswith(b"\n") or len(part) < LINE
+            if start:
+                yield part if whole else None
+            start = whole
+
+
 def measured(log, offset=0):
     """The file times in this command's whole output, before the gate caps it."""
-    found, start = {}, True
+    found = {}
     try:
-        with open(log, "rb") as lines:
-            lines.seek(offset)
-            while part := lines.readline(LINE):
-                # Only a line read whole, from its start, is one `passed` printed.
-                whole = part.endswith(b"\n") or len(part) < LINE
-                if start and whole and (match := PASSED.match(part.decode(errors="replace"))):
-                    found[match[1]] = float(match[2])
-                start = whole
+        for part in _lines(log, offset):
+            if part and (match := PASSED.match(part.decode(errors="replace"))):
+                found[match[1]] = float(match[2])
     except OSError:
         pass
     return found
+
+
+def inventory(paths):
+    """Single measurements, shared labels' counts and costs, total seconds and piece count
+    from a clean split's separate logs, or None if the evidence is incomplete."""
+    times, pieces = {}, 0
+    try:
+        for pieces, path in enumerate(paths, 1):
+            seen = set()
+            for raw in _lines(path):
+                if raw is None:
+                    return None
+                line = raw.decode()
+                if not TIMED.match(line):
+                    continue
+                if not line.endswith("\n"):
+                    return None
+                match = PASSED.fullmatch(line[:-1].removesuffix("\r"))
+                if not match:
+                    return None
+                name = match[1]
+                if name in seen or "\0" in name or "\ufffd" in name:
+                    return None
+                seen.add(name)
+                times.setdefault(name, []).append(float(match[2]))
+        total = math.fsum(t for costs in times.values() for t in costs)
+        if pieces < 2 or not 0 < total < math.inf:
+            return None
+        unique = {name: costs[0] for name, costs in times.items() if len(costs) == 1}
+        repeated = {name: (len(costs), math.fsum(costs))
+                    for name, costs in times.items() if len(costs) > 1}
+        return unique, repeated, total, pieces
+    except (OSError, ValueError, OverflowError):
+        return None
 
 
 def refusal(cwd, base, command, timings):
