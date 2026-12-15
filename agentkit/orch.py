@@ -4530,12 +4530,17 @@ def cmd_project(argv):
     stands = listed()
     found = checkouts(stands)
     repo = next((path for path in found if path.name == checkout), None)
+    supplied = None
     if repo is None:
         matches = [path for path in found if path.name.casefold() == checkout.casefold()]
         if len(matches) > 1:
             known = ", ".join(str(path) for path in matches)
             raise config.Error(f"ambiguous checkout: {checkout!r} (checkouts: {known})")
-        repo = matches[0] if matches else checkout_of(os.path.expanduser(checkout), stands)
+        if matches:
+            repo = matches[0]
+        else:
+            supplied = Path(os.path.expanduser(checkout))
+            repo = checkout_of(supplied, stands)
     if repo is None:
         known = ", ".join(str(path) for path in found) or "none"
         raise config.Error(f"not a checkout: {checkout!r} (checkouts: {known})")
@@ -4567,6 +4572,18 @@ def cmd_project(argv):
                 f"of by time, and a round runs none of the change's tests: {runner}",
                 terminal.layout_width()):
             print(part.replace("~", " "))
+    # History keys tasks by checkout basename. A worktree named here can have its
+    # own sample, separate from the project it files under. Never pool the two.
+    from . import status
+    try:
+        for label in dict.fromkeys(path.resolve().name for path in (repo, supplied) if path):
+            if line := status.size_summary_line(label):
+                encoding = sys.stdout.encoding or "utf-8"
+                for part in terminal.wrap(line.encode(encoding, "replace").decode(encoding),
+                                          terminal.layout_width()):
+                    print(part)
+    except (OSError, TypeError, ValueError, RuntimeError, config.Error):
+        pass  # Optional history must not undo a filing or hide work in flight.
     return 0
 
 
