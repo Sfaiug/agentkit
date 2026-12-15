@@ -1,7 +1,7 @@
 """Under `rescope_findings` on `config · limits`, what your tasks took by the issues their first
 review found (`ak models --json`'s `runs.first_issues`,
 tests/test_key_models_json_counts_tasks_by_first_issues.py): a row per number of issues, fewest
-first, none made of several -- its tasks, from 20 of them the share that merged,
+first, none made of several -- its tasks, the share that merged,
 the hours its tasks spent and what they took in all three roles as money beside its
 share of one login's week on its plan (the share alone where a plan has no price, `-` with no
 points), each per merged task or `in all` with no merges, as the size table writes them
@@ -38,7 +38,7 @@ TABLE = ["issues  tasks     merged               building  reviewing  own tests 
          "0          20  80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h  $0.35 · 0.8%",
          "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
          "6          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
-         "8           5"]
+         "8           5    0% 0–43  •━━━━──────     5.0 h      2.5 h      1.2 h    5.0 h             -  in all"]
 
 
 def open_at(case, limit, rows=ROWS, paid="fix-api-0-0", size=(100, 40)):
@@ -87,14 +87,13 @@ class FirstIssuesTable(unittest.TestCase):
         term = open_at(self, 6, size=(104, 40))
         term.wait(drawn(TABLE, (f"{HEADING} · last 30 days",)))
 
-    def test_a_row_of_under_20_tasks_shows_its_tasks_alone_and_rows_stay_apart(self):
-        # 7 has 19 tasks, all live and paid, yet shows its tasks alone; 9 stays a row of its own
-        term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)],
-                       paid="fix-api-7-0", size=(80, 40))
-        table = ["issues  tasks     merged  building  reviewing  own tests  waiting  usage",
-                 "0          20  80% 58–92     1.2 h      0.6 h      0.3 h    1.2 h      -",
-                 "7          19",
-                 "9          20  50% 30–70     2.0 h      1.0 h      0.5 h    2.0 h      -"]
+    def test_a_row_of_19_tasks_shows_its_own_numbers_and_rows_stay_apart(self):
+        # 7 has 19 tasks, all live and alone paid: the usage is its own; 9 stays a row of its own
+        term = open_at(self, 6, rows=[(0, 20, 16), (7, 19, 19), (9, 20, 10)], paid="fix-api-7-0")
+        table = ["issues  tasks       merged               building  reviewing  own tests  waiting         usage",
+                 "0          20    80% 58–92  ──────━━•━─     1.2 h      0.6 h      0.3 h    1.2 h             -",
+                 "7          19  100% 83–100  ────────━━•     1.0 h      0.5 h      0.2 h    1.0 h  $0.29 · 0.6%",
+                 "9          20    50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -"]
         term.wait(drawn(table, (f"{HEADING} · last 30 days",)))
 
     def test_with_no_task_the_heading_says_none_yet(self):
@@ -116,7 +115,10 @@ class FirstIssuesTable(unittest.TestCase):
                                  "  merged 0% 0–16  building 20.0 h",
                                  "  reviewing 10.0 h  own tests 5.0 h",
                                  "  waiting 20.0 h  usage -",
-                                 "8  5 tasks"],
+                                 "8  5 tasks  in all",
+                                 "  merged 0% 0–43  building 5.0 h",
+                                 "  reviewing 2.5 h  own tests 1.2 h",
+                                 "  waiting 5.0 h  usage -"],
                                 ["Time and usage per merged task, by",
                                  "first-review issues · last 30 days"]))
         self.assertNotIn("issues  tasks", shown)

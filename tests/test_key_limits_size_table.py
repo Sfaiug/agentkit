@@ -1,6 +1,6 @@
 """Under `executor_lines`, the Limits table groups tasks by size in 100-line steps
 (`ak models --json`'s `runs.sizes`, tests/test_key_models_json_counts_tasks_by_size.py).
-From 20 tasks it shows the merge rate and likely range (tests/test_key_limits_went_live_range.py).
+Each row shows the merge rate and likely range (tests/test_key_limits_went_live_range.py).
 Hours and usage across all three roles are per 100 lines in merged tasks. Hours round half to
 even to a tenth. Usage shows money when priced and the share of one login's week on its plan,
 or `-` with no points. With no merges, hours and usage are totals marked `in all`.
@@ -35,27 +35,34 @@ TASKS = [run(f"fix-api-{lines}-{n}", 1 + n / 10, first_review_lines=lines,
 HEADING = "Time and usage per 100 lines in merged tasks · last 30 days"
 
 
-def sizes(first="-", last="-"):
+def sizes(first="-", middle="-", last="-"):
     """1–100's hours over 400 lines in merged tasks (1.25 h of own tests rounds half to even),
-    301–400's in all. `first` and `last` give their usage."""
-    wide = max(5, len(first), len(last))
-    return [f"lines    tasks     merged               building  reviewing  own tests  waiting  {'usage':>{wide}}",
-            f"1–100       20  80% 58–92  ──────━━•━─     5.0 h      2.5 h      1.2 h   10.0 h  {first:>{wide}}",
-            "101–200     19",
-            f"301–400     20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   40.0 h  {last:>{wide}}  in all"]
+    101–200's over 2850, 301–400's in all. `first`, `middle` and `last` give their usage."""
+    wide = max(5, len(first), len(middle), len(last))
+    return [f"lines    tasks       merged               building  reviewing  own tests  waiting  {'usage':>{wide}}",
+            f"1–100       20    80% 58–92  ──────━━•━─     5.0 h      2.5 h      1.2 h   10.0 h  {first:>{wide}}",
+            f"101–200     19  100% 83–100  ────────━━•     0.7 h      0.3 h      0.2 h    1.3 h  {middle:>{wide}}",
+            f"301–400     20      0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   40.0 h  {last:>{wide}}  in all"]
 
 
 TABLE = sizes()
 FOLDED_HEADING = ["Time and usage per 100 lines in merged", "tasks · last 30 days"]
-FOLDED = ["1–100  20 tasks",
-          "  merged 80% 58–92  building 5.0 h",
-          "  reviewing 2.5 h  own tests 1.2 h",
-          "  waiting 10.0 h  usage -",
-          "101–200  19 tasks",
-          "301–400  20 tasks  over  in all",
-          "  merged 0% 0–16  building 20.0 h",
-          "  reviewing 10.0 h  own tests 5.0 h",
-          "  waiting 40.0 h  usage -"]
+
+
+def folded(first="-", middle="-", last="-"):
+    """`sizes` folded on 40 cells at a limit of 200 lines, 301–400 over it."""
+    return ["1–100  20 tasks",
+            "  merged 80% 58–92  building 5.0 h",
+            "  reviewing 2.5 h  own tests 1.2 h",
+            f"  waiting 10.0 h  usage {first}",
+            "101–200  19 tasks",
+            "  merged 100% 83–100  building 0.7 h",
+            "  reviewing 0.3 h  own tests 0.2 h",
+            f"  waiting 1.3 h  usage {middle}",
+            "301–400  20 tasks  over  in all",
+            "  merged 0% 0–16  building 20.0 h",
+            "  reviewing 10.0 h  own tests 5.0 h",
+            f"  waiting 40.0 h  usage {last}"]
 
 
 def marked(table, mark, *rows):
@@ -77,8 +84,8 @@ def over(table):
     return marked(unbarred(table), "over", 3)
 
 
-USD = over(sizes("$3.69 · 8.0%", "$9.23 · 20.0%"))
-EUR = over(sizes("8.0%", "€8.31 · 20.0%"))
+USD = over(sizes("$3.69 · 8.0%", "$0.31 · 0.7%", "$9.23 · 20.0%"))
+EUR = over(sizes("8.0%", "€0.28 · 0.7%", "€8.31 · 20.0%"))
 
 
 def drawn(body, heading=(HEADING,)):
@@ -162,7 +169,7 @@ def wider(term, width):
 
 @unittest.skipUnless(REAL_TMUX, "no tmux installed")
 class SizeTable(unittest.TestCase):
-    def test_at_100_cells_each_size_shows_its_numbers_and_19_tasks_alone(self):
+    def test_at_100_cells_each_size_shows_its_numbers(self):
         open_at(self, 300).wait(drawn(over(TABLE)))
 
     def test_raising_the_limit_past_a_row_clears_its_over_mark(self):
@@ -178,7 +185,7 @@ class SizeTable(unittest.TestCase):
 
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, 200, size=(40, 50))
-        shown = term.wait(drawn(FOLDED, FOLDED_HEADING))
+        shown = term.wait(drawn(folded(), FOLDED_HEADING))
         self.assertNotIn("lines    tasks", shown)
         self.assertFalse(wider(term, 40))
 
@@ -196,9 +203,8 @@ class SizeTable(unittest.TestCase):
     def test_unknown_hours_hide_per_line_numbers_but_keep_the_other_totals(self):
         tasks = [{**TASKS[0], "executor_seconds": float("inf")}, *TASKS[1:-1],
                  {**TASKS[-1], "executor_seconds": float("inf"), "done_when_seconds": -18000}]
-        # The only visible rate is 0%, so the merged column is two cells narrower.
-        table = [USD[0].replace("     merged", "   merged"), "1–100       20", USD[2],
-                 "301–400     20  0% 0–16         -     10.0 h          -   40.0 h  $9.23 · 20.0%  over  in all"]
+        table = [USD[0], "1–100       20", USD[2],
+                 "301–400     20      0% 0–16         -     10.0 h          -   40.0 h  $9.23 · 20.0%  over  in all"]
         open_used(self, 300, tasks=tasks).wait(drawn(table))
 
     def test_usage_of_two_roles_shows_money_and_share_per_100_lines_in_merged_tasks(self):
@@ -209,10 +215,8 @@ class SizeTable(unittest.TestCase):
         open_used(self, 300, currency="EUR").wait(drawn(EUR))
 
     def test_the_folded_layout_names_usage(self):
-        folded = [*FOLDED[:3], "  waiting 10.0 h  usage $3.69 · 8.0%", *FOLDED[4:-1],
-                  "  waiting 40.0 h  usage $9.23 · 20.0%"]
         term = open_used(self, 200, size=(40, 50))
-        term.wait(drawn(folded, FOLDED_HEADING))
+        term.wait(drawn(folded("$3.69 · 8.0%", "$0.31 · 0.7%", "$9.23 · 20.0%"), FOLDED_HEADING))
         self.assertFalse(wider(term, 40))
 
 

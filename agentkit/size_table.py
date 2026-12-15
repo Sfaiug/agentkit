@@ -13,7 +13,6 @@ from fractions import Fraction
 
 from . import ledger, own, terminal
 
-FEW = 20        # a row of fewer tasks or changes shows its count alone: a few say nothing yet
 HOUR_COLUMNS = {"build": "building", "review": "reviewing", "checks": "own tests",
                 "waiting": "waiting"}
 PER_TASK = "Time and usage per merged task"
@@ -108,12 +107,11 @@ def _drawn(heading, name, counted, hours, rows, width, paid):
 
 
 def _shown(entry, counted, hours, amounts):
-    """Label, count, numbers by column and mark for one row of `_drawn`. With merges,
+    """Label, count, numbers by column and mark for one row of `_drawn`, however few it counts:
+    `merged`'s likely range says how little a few tell (the owner, 1 Dec 2026). With merges,
     a missing or negative hour hides the figures. With no merges, show each known total."""
     label, row, per, mark = entry
     count = row[counted]
-    if count < FEW:
-        return label, count, {}, mark
     if not row["live"]:
         per = 1
         mark = f"{mark}  in all".lstrip()

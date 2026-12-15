@@ -1,8 +1,8 @@
 """Under `orchestrator_lines`, the Limits table groups own changes by size in 25-line steps
 (`ak models --json`'s `runs.own_sizes`, tests/test_key_models_json_counts_own_changes_by_size.py).
 It reads like the task table (tests/test_key_limits_size_table.py), with `fixing` for the
-builder's hours. From 20 changes it shows the merge rate, with hours and usage per 100 lines
-in merged changes or `in all` with no merges. A row wholly above the limit reads `over`.
+builder's hours. Each row shows the merge rate, with hours and usage per 100 lines in merged
+changes or `in all` with no merges. A row wholly above the limit reads `over`.
 
 The owner's ask of 24 Nov 2026: "this hides the cost of own tests and time".  Black-box:
 history.db rows in the Home, `AK_BIN` in a person's terminal (tests/fixtures/akterm.py), judged
@@ -48,12 +48,13 @@ class OwnSizeTable(unittest.TestCase):
     def test_at_100_cells_each_size_shows_its_numbers_and_over_above_the_limit(self):
         open_at(self).wait(drawn(TABLE, HEADING))
 
-    def test_a_row_of_under_20_changes_shows_its_changes_alone(self):
-        # 26–50 has 19 changes, all live and paid, yet shows its changes alone
+    def test_a_row_of_19_changes_shows_its_own_numbers(self):
+        # 26–50 has 19 changes, all live and alone paid: the usage is its own
         open_at(self, rows=[(25, 20, 16), (50, 19, 19)], paid="pr-50-0").wait(drawn(
-            ["lines  changes     merged               fixing  reviewing  own tests  waiting  usage",
-             "1–25        20  80% 58–92  ──────━━•━─   5.0 h      2.5 h      1.2 h    5.0 h      -",
-             "26–50       19"], HEADING))
+            ["lines  changes       merged               fixing  reviewing  own tests  waiting         usage",
+             "1–25        20    80% 58–92  ──────━━•━─   5.0 h      2.5 h      1.2 h    5.0 h             -",
+             "26–50       19  100% 83–100  ────────━━•   2.0 h      1.0 h      0.5 h    2.0 h  $0.58 · 1.3%"],
+            HEADING))
 
     def test_at_40_cells_rows_fold_with_named_numbers_and_fit_the_terminal(self):
         term = open_at(self, size=(40, 50))

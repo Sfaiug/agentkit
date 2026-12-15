@@ -43,30 +43,30 @@ LIMITS = {
         "The review rounds a change has before it goes back to its orchestrator to split or "
         "re-scope.", "Time and usage per merged task, by review rounds",
         "Off: no reviewer, so a change lands when its checks pass.",
-        ["rounds  tasks  merged  building  reviewing  own tests  waiting  usage",
-         "1           2",
-         "4           1                                                          over"]),
+        ["rounds  tasks       merged               building  reviewing  own tests  waiting  usage",
+         "1           2     50% 9–91  ─━━━━•━━━━─     2.0 h      1.0 h      0.5 h    2.0 h      -",
+         "4           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -  over"]),
     "executor_lines": (
         "Max lines per executor task", 300, "The most added lines a first review reads.",
         "Time and usage per 100 lines in merged tasks",
         "Off: executors build nothing.",
-        ["lines    tasks  merged  building  reviewing  own tests  waiting  usage",
-         "1–100        1",
-         "101–200      1",
-         "301–400      1                                                          over"]),
+        ["lines    tasks       merged               building  reviewing  own tests  waiting  usage",
+         "1–100        1  100% 21–100  ──━━━━━━━━•     2.5 h      1.2 h      0.6 h    2.5 h      -",
+         "101–200      1      0% 0–79  •━━━━━━━━──     1.0 h      0.5 h      0.2 h    1.0 h      -  in all",
+         "301–400      1  100% 21–100  ──━━━━━━━━•     0.3 h      0.1 h      0.1 h    0.3 h      -  over"]),
     "orchestrator_lines": (
         "Max lines per orchestrator task", 50, "The most added lines an orchestrator builds.",
         "Time and usage per 100 lines in your own merged changes",
         "Off: orchestrators build nothing themselves.",
-        ["lines  changes  merged  fixing  reviewing  own tests  waiting  usage",
-         "51–75        1                                                        over"]),
+        ["lines  changes       merged               fixing  reviewing  own tests  waiting  usage",
+         "51–75        1  100% 21–100  ──━━━━━━━━•   1.7 h      0.8 h      0.4 h    1.7 h      -  over"]),
     "extra_rounds": (
         "Extra rounds with one or two findings left", 2,
         "The further review rounds a change has while its last review left one or two blocking "
         "findings.", "Time and usage per merged task, by extra review rounds",
         "Off: a change has no further round, however few findings are left.",
-        ["rounds  tasks  merged  building  reviewing  own tests  waiting  usage",
-         "3           1                                                          over"]),
+        ["rounds  tasks       merged               building  reviewing  own tests  waiting  usage",
+         "3           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -  over"]),
     "rescope_findings": (
         "Rescoping threshold", 6,
         "Before the first recorded task PASS, count distinct blocking proofs. At or above the "
@@ -74,10 +74,10 @@ LIMITS = {
         "than last round and a passing replay. After that PASS and on your own PRs, count blocking findings.",
         "Time and usage per merged task, by first-review issues",
         "Off: no stop for rescoping.",
-        ["issues  tasks  merged  building  reviewing  own tests  waiting  usage",
-         "0           1",
-         "2           1",
-         "7           1"])}
+        ["issues  tasks       merged               building  reviewing  own tests  waiting  usage",
+         "0           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -",
+         "2           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -",
+         "7           1      0% 0–79  •━━━━━━━━──     1.0 h      0.5 h      0.2 h    1.0 h      -  in all"])}
 ROWS = tuple(row[0] for row in LIMITS.values())
 TASK_NOTE = ("tasks: built by Bolt max or Crux medium, reviewed by Bolt max or Crux medium, "
              "whoever planned")

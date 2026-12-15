@@ -16,6 +16,7 @@ against `/bin/false`.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 import unittest
@@ -42,7 +43,7 @@ TABLE = ["rounds  tasks     merged               building  reviewing  own tests 
          "2          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h             -",
          "3          20    0% 0–16  •━━────────    20.0 h     10.0 h      5.0 h   20.0 h             -  in all",
          "4          20  25% 11–47  ─━•━━━─────     4.0 h      2.0 h      1.0 h    4.0 h             -",
-         "5           5"]
+         "5           5    0% 0–43  •━━━━──────     5.0 h      2.5 h      1.2 h    5.0 h             -  in all"]
 
 
 def over(table, *rows):
@@ -101,7 +102,10 @@ class RoundsTable(unittest.TestCase):
                                  "  merged 25% 11–47  building 4.0 h",
                                  "  reviewing 2.0 h  own tests 1.0 h",
                                  "  waiting 4.0 h  usage -",
-                                 "5  5 tasks  over"],
+                                 "5  5 tasks  over  in all",
+                                 "  merged 0% 0–43  building 5.0 h",
+                                 "  reviewing 2.5 h  own tests 1.2 h",
+                                 "  waiting 5.0 h  usage -"],
                                 ["Time and usage per merged task, by",
                                  "review rounds · last 30 days"]))
         self.assertNotIn("rounds  tasks", shown)
@@ -128,8 +132,9 @@ class ARunThatMergedInItsFourthRound(unittest.TestCase):
     def test_its_task_shows_over_the_rounds_held(self):
         self.assertEqual(self.done.code, 0, self.done.out + self.done.err)
         opened(self, self.home, "Review rounds").wait(
-            lambda screen: "rounds tasks merged building reviewing own tests waiting usage 4 1 over"
-            in " ".join(screen.split()))
+            lambda screen: re.search(r"rounds tasks merged building reviewing own tests waiting usage "
+                                     r"4 1 100% 21–100 ──━━━━━━━━• (\S+ h ){4}- over",
+                                     " ".join(screen.split())))
 
 
 if __name__ == "__main__":
