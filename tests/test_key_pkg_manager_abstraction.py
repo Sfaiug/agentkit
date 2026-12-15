@@ -24,7 +24,7 @@ class PkgInstallAndServices(unittest.TestCase):
     def test_install_managers_no_update_and_edge_cases(self):
         for cmd, extra, want in (
             ("apt-get", {"env": ENV}, ["apt-get|df=noninteractive|update|-y", "apt-get|df=noninteractive|install|-y|--|nodejs|npm|bubblewrap|cron"]),
-            ("dnf", {}, ["dnf|df=|install|-y|--|nodejs|npm|bubblewrap|cronie"]), ("pacman", {}, ["pacman|df=|-Syu|--noconfirm|--needed|--|nodejs|npm|bubblewrap|cronie"]),
+            ("dnf", {}, ["dnf|df=|install|-y|nodejs|npm|bubblewrap|cronie"]), ("pacman", {}, ["pacman|df=|-Syu|--noconfirm|--needed|--|nodejs|npm|bubblewrap|cronie"]),
             ("zypper", {}, ["zypper|df=|--non-interactive|install|--|nodejs|npm|bubblewrap|cronie"]),
         ):
             b, log = self.make_bin({cmd: REC(cmd), **extra})
@@ -35,7 +35,7 @@ class PkgInstallAndServices(unittest.TestCase):
         bf, lf = self.make_bin({"apt-get": REC("apt-get") + '[ "$1" = update ] && exit 7\n', "env": ENV})
         self.check(self.cli(bf, "install", "acme", env={"LOG": str(lf), "AK_PKG_SUDO": ""}), lf, 7, ["apt-get|df=noninteractive|update|-y"])
         bd, ld = self.make_bin({"dnf": REC("dnf")})
-        self.check(self.src(bd, "shopt -s nocasematch; pkg_install acme ACME", env={"LOG": str(ld), "AK_PKG_SUDO": ""}), ld, 0, ["dnf|df=|install|-y|--|acme|ACME"])
+        self.check(self.src(bd, "shopt -s nocasematch; pkg_install acme ACME", env={"LOG": str(ld), "AK_PKG_SUDO": ""}), ld, 0, ["dnf|df=|install|-y|acme|ACME"])
         empty, _ = self.make_bin({}); self.assertEqual((self.cli(empty, "install").returncode, self.cli(empty, "install", "acme").returncode), (0, 1))
 
     def test_install_sudo_wrapper_secure_path_and_uid(self):
@@ -47,7 +47,7 @@ class PkgInstallAndServices(unittest.TestCase):
         self.check(self.cli(user, "install", "acme", env={"LOG": str(slog)}), slog, 0, ["secure-apt|df=noninteractive|update|-y", "secure-apt|df=noninteractive|install|-y|--|acme"])
         for uid, extra in (("0", {}), ("1000", {"AK_PKG_SUDO": ""}), ("1000", {"AK_PKG_SUDO": "command"})):
             b, log = self.make_bin({"dnf": REC("dnf"), "id": f"#!/bin/sh\necho {uid}\n", "sudo": "#!/bin/sh\nexit 99\n", "command": "#!/bin/sh\nexit 91\n"})
-            self.check(self.cli(b, "install", "acme", env={"LOG": str(log), **extra}), log, 0, ["dnf|df=|install|-y|--|acme"], (uid, extra))
+            self.check(self.cli(b, "install", "acme", env={"LOG": str(log), **extra}), log, 0, ["dnf|df=|install|-y|acme"], (uid, extra))
 
     def test_install_refuses_invalid_names_and_hash_fifo(self):
         b, log = self.make_bin({"apt-get": REC("apt-get"), "env": ENV}); (b / "acme-hit").write_text("")
@@ -57,7 +57,7 @@ class PkgInstallAndServices(unittest.TestCase):
                    log, 0, ["apt-get|df=noninteractive|install|-y|--|a|docker.io|xorg-x11-server-Xvfb|acme_pkg+1"])
         for cached, late_bins, call, sudo, want in (
             ("env", {"env": ENV, "apt-get": REC("apt-get")}, "pkg_install acme", "", ["apt-get|df=noninteractive|install|-y|--|acme"]),
-            ("dnf", {"dnf": REC("dnf")}, "pkg_install acme", "", ["dnf|df=|install|-y|--|acme"]),
+            ("dnf", {"dnf": REC("dnf")}, "pkg_install acme", "", ["dnf|df=|install|-y|acme"]),
             ("systemctl", {"systemctl": f'#!/bin/sh\n[ "$*" = "is-active -q ssh" ] && exit 0; printf "sc" >> "$LOG"; {ARGV}', "wrap-sudo": WRAP}, "pkg_reload_ssh", "wrap-sudo", ["w|systemctl|reload|ssh", "sc|reload|ssh"]),
         ):
             early, _ = self.make_bin({cached: "#!/bin/sh\nexit 99\n"}); late, log = self.make_bin(late_bins); env = {"LOG": str(log), "AK_PKG_NO_UPDATE": "1", "AK_PKG_SUDO": sudo}

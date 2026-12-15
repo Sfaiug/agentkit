@@ -56,6 +56,8 @@ jobs:
       - run: |
           bash tools/pkg.sh install bwrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=0 || true
+          for p in /etc/apparmor.d/*bwrap*; do [ -f "$p" ] && sudo apparmor_parser -R "$p" || true; done
           python3 -c 'from agentkit import box; box.check()'
           python3 tests/test_key_pkg_manager_abstraction.py
           python3 tests/test_key_universal_get_sh.py
