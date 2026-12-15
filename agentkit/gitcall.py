@@ -230,6 +230,9 @@ STAMP = {"GIT_AUTHOR_NAME": "ak", "GIT_AUTHOR_EMAIL": "ak@localhost",
 def git(repo, *args, check=True, env=None):
     """The command's stdout, raising on failure unless `check` is off.
 
+    Trimmed at its end alone: leading whitespace is data, as in a `-z` listing whose first name
+    is ` venv`, which trimmed would read as the junk `venv`.
+
     `check=False` tolerates a git that said no, never one that never answered: a timeout, or a
     prompt it was refused, is not an empty result, and reading it as one is how a run loses the
     thing it was about to do.
@@ -239,7 +242,7 @@ def git(repo, *args, check=True, env=None):
     if (check or halted) and code != 0:
         raise (Stopped if halted else config.Error)(
             f"git {' '.join(args)} failed in {repo}: {err.strip()}")
-    return out.strip()
+    return out.rstrip()
 
 
 def git_out(repo, *args, timeout=None, env=None):
@@ -251,7 +254,7 @@ def git_out(repo, *args, timeout=None, env=None):
     code, out, err = tool_run(["git", "-C", str(repo), *args], timeout=timeout, env=env)
     if stopped(code, err):
         raise Stopped(f"git {' '.join(args)} stopped in {repo}: {(out + err).strip()}")
-    return code, (out + err).strip()
+    return code, (out + err).rstrip()   # trimmed as `git` trims
 
 
 def fetch(repo, *args, check=False, env=None):

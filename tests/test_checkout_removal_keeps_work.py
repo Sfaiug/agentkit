@@ -201,6 +201,20 @@ class CheckoutRemoval(unittest.TestCase):
         self.assertFalse(wt.exists())
         self.assertFalse(record.read_state(directory).get("checkout_kept"))
 
+    def test_a_name_opening_in_whitespace_is_work_not_junk(self):
+        # ` venv` comes first in both listings, where trimming would leave the junk `venv`
+        for name in ("tracked", "untracked"):
+            with self.subTest(name):
+                _, wt, state = self.checkout(name)
+                if name == "tracked":
+                    (wt / " venv").write_text("base\n")
+                    self.git(wt, "add", "--", " venv")
+                    self.git(wt, "commit", "-qm", "Track the draft")
+                (wt / " venv").write_text("unfinished work\n")
+                self.assertTrue(worktrees.stop_checkout(state, lambda _: None, keep_branch=True))
+                self.assertEqual(self.git(self.repo, "show", f"{state['branch']}: venv"),
+                                 "unfinished work")
+
     def test_dependency_ending_uses_the_same_removal(self):
         directory, wt, state = self.checkout()
         self.edit(wt)
