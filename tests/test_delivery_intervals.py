@@ -1,12 +1,8 @@
 """Read-only delivery interval reader over temporary SQLite history snapshots."""
 
 from contextlib import closing, contextmanager
-import json
+import json, sqlite3, sys, tempfile, unittest
 from pathlib import Path
-import sqlite3
-import sys
-import tempfile
-import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import delivery_intervals, history, landing_history
@@ -20,14 +16,12 @@ WRITES = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
 def _add_cols(db, table, cols):
     have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
     for name, kind in cols:
-        if name not in have:
-            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        if name not in have: db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
 
 def sample(run_id, start, end, first=None, last=None, merged=None, live=None):
     return {"run_id": run_id, "check_started_at": start, "check_finished_at": end,
-            "first_approved_at": first, "last_approved_at": last,
-            "merge_observed_at": merged, "live_at": live}
+            "first_approved_at": first, "last_approved_at": last, "merge_observed_at": merged, "live_at": live}
 
 
 class DeliveryIntervalsTest(unittest.TestCase):
@@ -36,12 +30,12 @@ class DeliveryIntervalsTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
 
     @contextmanager
-    def db_fixture(self, *, optional=True, landing=True, reviews=True, live_col=True):
+    def db_fixture(self, *, optional=True, landing=True, reviews=True, live_col=True, encoding=None):
         self.n += 1
         path = Path(self.tmp.name) / f"h{self.n}.db"
         with closing(sqlite3.connect(path)) as db:
-            for ddl in (history.SCHEMA, history.PHASES_SCHEMA, history.CHECKS_SCHEMA):
-                db.execute(ddl)
+            if encoding: db.execute(f"PRAGMA encoding='{encoding}'")
+            for ddl in (history.SCHEMA, history.PHASES_SCHEMA, history.CHECKS_SCHEMA): db.execute(ddl)
             _add_cols(db, "runs", [m for m in history.MIGRATIONS if live_col or m[0] != "live_at"])
             if reviews:
                 db.execute(history.REVIEWS_SCHEMA)
@@ -79,8 +73,7 @@ class DeliveryIntervalsTest(unittest.TestCase):
 
     def test_line_context_suffix_shared_check_and_window(self):
         with self.db_fixture() as (db, path):
-            for rid in ("ctx", "r1", "r2", "lo", "hi", "other", "noncov"):
-                self.add_run(db, rid, repo="acme", started=90)
+            for rid in ("ctx", "r1", "r2", "lo", "hi", "other", "noncov"): self.add_run(db, rid, repo="acme", started=90)
             db.execute("INSERT INTO checks (run_id, kind, started_at, finished_at) VALUES ('r1','landing',120,140)")
             db.execute("INSERT INTO phases (run_id, phase, started_at, ended_at) VALUES ('r1','review',95,105)")
             self.add_rev(db, "r1", "rev1", approved=110, head=H1)
@@ -117,32 +110,33 @@ class DeliveryIntervalsTest(unittest.TestCase):
         got = {r["run_id"]: (r["merge_observed_at"], r["live_at"]) for r in self.read(path, LINE_A, 100, 1000)}
         self.assertEqual(got, {"delayed": (145.0, 900.0), "live_only": (None, 850.0), "pending": (145.0, None), "unmerged": (None, None)})
 
-    def test_malformed_rows_ids_utf8_and_unstarted_isolated(self):
+    def test_malformed_rows_ids_utf8_and_starts_isolated(self):
         with self.db_fixture() as (db, path):
             for rid, s, m, l in (("good", 100, 150, 160), ("bad_facts", 100, 130, 180), ("bad_order", 100, 160, 150),
-                                 ("future", 100, 500, 600), ("not_started", 210, 215, 220)):
+                                 ("future", 100, 500, 600), ("not_started", 210, 215, 220),
+                                 ("ms_start", 1_800_000_000 * 1000, None, None), ("huge_start", 1e100, None, None)):
                 self.add_run(db, rid, started=s, merged=m, live=l)
-            for rid in ("good", "bad_facts", "bad_order", "future"):
-                self.add_dec(db, LINE_A, rid, [rid], 1, 120, 140)
-            self.add_dec(db, LINE_A, "good", ["good", "not_started"], 2, 120, 140)
+            for rid in ("good", "bad_facts", "bad_order", "future"): self.add_dec(db, LINE_A, rid, [rid], 1, 120, 140)
+            self.add_dec(db, LINE_A, "good", ["good", "not_started", "ms_start", "huge_start"], 4, 120, 140)
             for rev, at, head in (("ok", 110, H1), ("none", 112, None), ("empty", 112, ""), ("zero", 112, "0" * 40),
-                                  ("word", 112, "HEAD"), ("early", 90, H2), ("at_start", 120, H2),
+                                  ("word", 112, "HEAD"), ("early", 90, H2), ("at_start", 120, H2), ("late", 125, H2),
                                   ("str", "bad", H2), ("inf", float("inf"), H2)):
                 self.add_rev(db, "bad_facts", rev, approved=at, head=head)
             for bad in ("..", "nested/run", "bad\0id", "\ud800"):
-                self.add_dec(db, LINE_A, "mal", [bad, "mal"], 1, 120, 140)
-                self.add_dec(db, LINE_A, "mal", [bad, "mal"], 2, 120, 140)
+                for batch in (1, 2): self.add_dec(db, LINE_A, "mal", [bad, "mal"], batch, 120, 140)
             for args in (("bad", "{bad", 1, 120, 140), ("bad", "{}", 1, 120, 140), ("bad", [], 1, 120, 140),
-                         ("bad", ["bad", "bad"], 2, 120, 140), ("bad", [1, "bad"], 1, 120, 140),
-                         ("bad", ["bad"], 0, 120, 140), ("bad", ["bad"], 2, 120, 140), ("bad", ["bad"], 1.5, 120, 140),
-                         ("ctx", ["ctx", "bad"], 1, 120, 140), ("bad", ["bad"], 1, 150, 140),
-                         ("bad", ["bad"], 1, 0, 140), ("bad", ["bad"], 1, float("-inf"), 140)):
+                         ("bad", ["bad", "bad"], 2, 120, 140), ("bad", ["", "bad"], 1, 120, 140),
+                         ("bad", [1, "bad"], 1, 120, 140), ("bad", ["bad"], 0, 120, 140), ("bad", ["bad"], 2, 120, 140),
+                         ("bad", ["bad"], 1.5, 120, 140), ("ctx", ["ctx", "bad"], 1, 120, 140),
+                         ("bad", ["bad"], 1, 150, 140), ("bad", ["bad"], 1, 0, 140), ("bad", ["bad"], 1, float("-inf"), 140)):
                 self.add_dec(db, LINE_A, *args)
         for cutoff in (200, 220): self.assertNotIn("not_started", {r["run_id"] for r in self.read(path, LINE_A, 100, cutoff)})
         self.assertEqual({r["run_id"]: r for r in self.read(path, LINE_A, 100, 200)}, {
             "good": sample("good", 120.0, 140.0, None, None, 150.0, 160.0),
             "bad_facts": sample("bad_facts", 120.0, 140.0, 110.0, 110.0, None, 180.0),
-            "bad_order": sample("bad_order", 120.0, 140.0, None, None, 160.0, None), "future": sample("future", 120.0, 140.0)})
+            "bad_order": sample("bad_order", 120.0, 140.0, None, None, 160.0, None),
+            "future": sample("future", 120.0, 140.0),
+            "ms_start": sample("ms_start", 120.0, 140.0), "huge_start": sample("huge_start", 120.0, 140.0)})
         for tbl, col in (("landing_decisions", "run_id"), ("landing_decisions", "members"), ("landing_decisions", "batch_size"),
                          ("runs", "started_at"), ("runs", "merge_observed_at"), ("runs", "live_at"),
                          ("reviews", "approved_at"), ("reviews", "reviewed_head_sha")):
@@ -156,9 +150,10 @@ class DeliveryIntervalsTest(unittest.TestCase):
             self.assertEqual(res["good"], sample("good", 120.0, 140.0, 110.0, 110.0, 150.0, 160.0))
             self.assertEqual("bad" in res, tbl != "landing_decisions")
         self.assertEqual(self.read(path, LINE_A, 200, 100), [])
+        self.assertEqual(self.read(path, "", 100, 200), [])
         self.assertEqual(self.read(path, "\ud800", 100, 200), [])
 
-    def test_absent_fields_missing_run_and_legacy_databases(self):
+    def test_absent_fields_legacy_and_utf16_databases(self):
         with self.db_fixture(optional=False) as (db, current):
             self.add_run(db, "r1", started=100, finished=145, live=180)
             self.add_dec(db, LINE_A, "ghost", ["r1", "ghost"], 2, 120, 140)
@@ -170,6 +165,12 @@ class DeliveryIntervalsTest(unittest.TestCase):
             self.add_run(db, "old", started=100, finished=145)
             self.add_dec(db, LINE_A, "old", ["old"], 1, 120, 140)
         self.assertEqual(self.read(minimal, LINE_A, 100, 200), [sample("old", 120.0, 140.0)])
+        for enc in ("UTF-16le", "UTF-16be"):
+            with self.db_fixture(encoding=enc) as (db, utf16_db):
+                self.add_run(db, "run", started=100, merged=150, live=160)
+                self.add_rev(db, "run", "rev", approved=110, head=H1)
+                self.add_dec(db, LINE_A, "run", ["run"], 1, 120, 140)
+            self.assertEqual(self.read(utf16_db, LINE_A, 100, 200), [sample("run", 120.0, 140.0, 110.0, 110.0, 150.0, 160.0)])
 
 
 if __name__ == "__main__":

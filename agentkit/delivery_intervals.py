@@ -15,19 +15,21 @@ import json
 import math
 import re
 
+_MAX_EPOCH = 1e10  # year 2286 in Unix seconds; rejects millisecond epochs and huge floats
 _REAL_HEAD = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_ENCODINGS = {"utf-8": "utf-8", "utf-16le": "utf-16-le", "utf-16be": "utf-16-be"}
 _DECISION_COLS = {"line", "run_id", "members", "batch_size", "decision",
                   "started_at", "finished_at", "outcome"}
 
 
 def _finite(v): return type(v) in (int, float) and math.isfinite(v)
-def _time(v, upper=math.inf): return float(v) if _finite(v) and 0 < v <= upper else None
+def _time(v, upper=_MAX_EPOCH): return float(v) if _finite(v) and 0 < v <= min(upper, _MAX_EPOCH) else None
 def _cols(db, table): return {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
 def _utf8(v): return isinstance(v, str) and not any(0xD800 <= ord(c) <= 0xDFFF for c in v)
 
 
-def _text(raw):
-    try: return raw.decode("utf-8") if isinstance(raw, bytes) else None
+def _text(raw, enc):
+    try: return raw.decode(enc) if isinstance(raw, bytes) else None
     except UnicodeDecodeError: return None
 
 
@@ -37,15 +39,11 @@ def _run_id(v):
 
 
 def _covered(decider, raw_members, batch_size):
-    if not isinstance(raw_members, str) or type(batch_size) is not int or batch_size <= 0:
-        return None
-    try:
-        members = json.loads(raw_members)
-    except (TypeError, ValueError, RecursionError):
-        return None
+    if not isinstance(raw_members, str) or type(batch_size) is not int or batch_size <= 0: return None
+    try: members = json.loads(raw_members)
+    except (TypeError, ValueError, RecursionError): return None
     if (not isinstance(members, list) or not members or batch_size > len(members)
-            or not all(_run_id(m) for m in members) or len(set(members)) != len(members)):
-        return None
+            or not all(_run_id(m) for m in members) or len(set(members)) != len(members)): return None
     suffix = members[-batch_size:]
     return suffix if isinstance(decider, str) and decider in suffix else None
 
@@ -62,6 +60,8 @@ def samples(db, line, since, now):
     if (not _utf8(line) or not line or not _finite(since) or not _finite(now)
             or now <= 0 or since > now or not _DECISION_COLS <= _cols(db, "landing_decisions")):
         return []
+    enc_row = db.execute("PRAGMA encoding").fetchone()
+    enc = _ENCODINGS.get(str(enc_row[0]).lower(), "utf-8") if enc_row and enc_row[0] else "utf-8"
     candidates, seen = [], set()
     for rowid, raw_decider, raw_members, batch_size, started, finished in db.execute(
             "SELECT rowid, CASE WHEN typeof(run_id)='text' THEN CAST(run_id AS BLOB) END, "
@@ -73,9 +73,8 @@ def samples(db, line, since, now):
             "AND typeof(finished_at) IN ('integer','real') "
             "AND finished_at>=? AND finished_at<=?", (line, since, now)):
         check_start, check_end = _time(started, now), _time(finished, now)
-        covered = _covered(_text(raw_decider), _text(raw_members), batch_size)
-        if not covered or check_start is None or check_end is None or check_start > check_end or check_end < since:
-            continue
+        covered = _covered(_text(raw_decider, enc), _text(raw_members, enc), batch_size)
+        if not covered or check_start is None or check_end is None or check_start > check_end or check_end < since: continue
         candidates.append(((check_end, check_start, rowid), covered))
         seen.update(covered)
     if not candidates: return []
@@ -98,10 +97,9 @@ def samples(db, line, since, now):
                 db, "SELECT run_id, approved_at, CAST(reviewed_head_sha AS BLOB) FROM reviews "
                     "WHERE run_id IN ({}) AND typeof(approved_at) IN ('integer','real') "
                     "AND typeof(reviewed_head_sha)='text'", latest):
-            when, head = _time(at, now), _text(raw_head)
+            when, head = _time(at, now), _text(raw_head, enc)
             if when is not None and head and _REAL_HEAD.fullmatch(head) and head.strip("0"):
                 approvals.setdefault(run_id, []).append(when)
-
     result = []
     for run_id, (check_end, check_start, _rowid) in sorted(
             latest.items(), key=lambda item: (item[1][0], item[1][1], item[0])):
