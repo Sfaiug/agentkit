@@ -104,7 +104,10 @@ class ProjectIdentity(LiveRuns):
         loop.symlink_to(loop)
         broken = line("Loop", f"{loop}#{self.base}")
         stale = line("Stale", f"{self.repo}#000000000000")
-        self.write(broken, stale)
+        moved = self.root / "moved"         # a worktree whose repository went, its path not UTF-8
+        moved.mkdir()
+        (moved / ".git").write_bytes(b"gitdir: ../caf\xe9/.git/worktrees/acme\n")
+        self.write(broken, stale, line("Moved", f"{moved}#{self.base}"))
         self.assertIsNone(plan.served_line(SEAT, [CHECK], repo=self.repo))
         project = plan.named(self.repo)
         valid = line("Here", project)

@@ -252,16 +252,22 @@ def holds(repo, commit, history=None):
     objects, the old root still among them, so what a check runs on is held to its own."""
     if not re.fullmatch(COMMIT, commit):
         return False
-    test = (["merge-base", "--is-ancestor", commit, history] if history
-            else ["cat-file", "-e", f"{commit}^{{commit}}"])
     env = git_env()
     if not history:
         # The checkout must hold the root locally, even inside another repository.
         env.update(GIT_DIR=".git", GIT_NO_LAZY_FETCH="1")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, timeout=30, env=env,
+                              stdin=subprocess.DEVNULL)
     try:
-        return subprocess.run(["git", "-C", str(repo), *test],
-                              capture_output=True, timeout=30, env=env,
-                              stdin=subprocess.DEVNULL).returncode == 0
+        # every object so named, never a tag or branch of that name; with two, which one the
+        # line recorded is unknown, and a tag object is no root
+        found = git("rev-parse", f"--disambiguate={commit}").stdout.split()
+        return (len(found) == 1 and git("cat-file", "-t", *found).stdout.split() == ["commit"]
+                and (not history
+                     or git("merge-base", "--is-ancestor", *found, history).returncode == 0))
     except (OSError, subprocess.TimeoutExpired):
         return False
 
