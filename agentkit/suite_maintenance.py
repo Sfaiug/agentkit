@@ -6,7 +6,9 @@ from pathlib import PurePosixPath
 import re
 import subprocess
 
-from . import gitcall
+from . import config, gitcall
+
+_REGULAR = ("100644", "100755")
 
 
 def _file(name):
@@ -56,23 +58,32 @@ def _blobs(cwd, tree, names):
         args.extend(b":(top,exclude,literal)" + name.encode() + b"/" for name in names)
     else:
         args.append("-s")
-    env = gitcall.tool_env()
-    for flag in ("LITERAL", "GLOB", "NOGLOB", "ICASE"):
-        env.pop(f"GIT_{flag}_PATHSPECS", None)
+    env = dict.fromkeys(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                         "GIT_ICASE_PATHSPECS"))
     env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
     try:
         # Git echoes unrecognized input (e.g. short IDs) unchanged. Only resolved
         # trees come back in canonical lowercase.
-        result = subprocess.run(args, cwd=cwd, env=env, input=pair.upper(), capture_output=True,
+        child = {k: v for k, v in (gitcall.tool_env() | env).items() if v is not None}
+        result = subprocess.run(args, cwd=cwd, env=child, input=pair.upper(), capture_output=True,
                                 timeout=gitcall.local_cap())
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if result.returncode or not result.stdout.startswith(pair):
+        if not result.stdout.startswith(pair):
+            return None
+        if result.returncode:
+            # A partial clone may lack a selected directory. diff-tree opens it even
+            # with its children excluded. With the tree ID confirmed, list only the entries.
+            if not names:
+                return None
+            listing = gitcall.git_bytes(cwd, "--literal-pathspecs", "ls-tree", "-z", "--full-tree",
+                                        tree, "--", *(name.encode() for name in names), env=env)
+            entries = (entry.partition("\t") for entry in listing.split("\0"))
+            return {path: meta.split()[2] for meta, _, path in entries if meta.startswith(_REGULAR)}
+    except (config.Error, OSError, subprocess.TimeoutExpired):
         return None
     fields = iter(result.stdout[len(pair):].decode("utf-8", "surrogateescape").split("\0"))
     blobs = {}
     for meta, path in zip(fields, fields):
         _, mode, _, oid, _ = meta.split()
-        if mode in ("100644", "100755"):
+        if mode in _REGULAR:
             blobs[path] = oid
     return blobs

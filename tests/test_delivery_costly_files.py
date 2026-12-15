@@ -106,6 +106,9 @@ class CostlyFiles(Sandbox):
         times = {"a": 4, "a/t.js": 3, "z": 2, "z/missing": 1}
         self.assertEqual(expensive(self.repo, self.tree, (times, {"b": (2, 10)}, 20, 2)),
                          [self.row("a/t.js", 3), self.row("z", 2)])
+        for path, expected in (("a/other", [self.row("z", 3)]), ("a/other/file", None)):
+            report = {path: 4, "z": 3}, {"b": (2, 7)}, 14, 2
+            self.assertEqual(expensive(self.repo, self.tree, report), expected)
 
     def test_unavailable_evidence_never_fetches_the_tree(self):
         report = {"z": 2}, {}, 2, 2
