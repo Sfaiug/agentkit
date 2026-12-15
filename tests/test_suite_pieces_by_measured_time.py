@@ -93,6 +93,17 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
                         "PASS  tests/test_gone.py (9.0s)\n" + "acme output\n" * turns.OUT_CAP
                         + "x" * 3 * suite_times.LINE + "PASS  tests/test_big.py (99.0s)\n")
 
+    def test_reported_times_need_no_landing_history(self):
+        log = self.sandbox / "piece.log"
+        log.write_text("PASS  tests/test_big.py (0.0s)\n")
+        suite_times.keep(self.root, log)
+        with patch.object(suite_times.history, "landing_checks", return_value=[]) as checks:
+            self.assertFalse(suite_times.unreported(self.root))
+            checks.assert_not_called()
+            with patch.object(suite_times, "handed", return_value='{"broken": false}'):
+                self.assertFalse(suite_times.unreported(self.root))
+                checks.assert_called_once()
+
     def test_times_from_a_finished_pieces_log_survive_a_new_box(self):
         self.keep_a_suite()
         box = self.sandbox / "box"
