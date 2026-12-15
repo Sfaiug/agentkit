@@ -700,16 +700,19 @@ def run_wait(run_dir, delay, *, during=None):
     starts that clock instead.  A turn with no run record above its round (a direct caller's)
     only sleeps.
     """
-    step = history.close_step(run_dir.name)     # the wait is no step's work
-    mark = {"until": time.time() + delay, "pid": os.getpid()}
-    wait = during(run_dir, mark) if during else None
-    if wait is None and (run_dir / "run.json").is_file():
-        try:
+    wait = None
+    try:
+        if (run_dir / "run.json").is_file():
             with run_record.record(run_dir) as state:
                 if state.get("state") == "running" and state.get("pid", os.getpid()) == os.getpid():
-                    state["transient_wait"] = mark
-        except OSError:
-            pass            # an unwritten mark costs a stall rung, never the wait itself
+                    state["transient_wait"] = {"until": time.time() + delay, "pid": os.getpid()}
+                    wait = during(state) if during else None
+    except OSError:
+        wait = None     # an unwritten mark costs a stall rung, never the wait itself
+    finally:
+        step = history.close_step(run_dir.name)     # the wait is no step's work
+    if during and wait is None and getattr(gitcall._RUN_CONTEXT, "state", {}).get("run_id") == run_dir.name:
+        raise run_record.StopRequested(f"{run_dir.name}: lost the retry receipt")
     with wait or nullcontext():
         time.sleep(delay)
     history.open_step(run_dir.name, step)

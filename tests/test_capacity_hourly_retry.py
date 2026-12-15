@@ -8,24 +8,25 @@ from unittest.mock import patch
 
 from fixtures.clock import Clock
 from fixtures.sandbox import Sandbox
-from agentkit import beside_review, config, gate, history, record, run, transitions, turns, update, watch
+from agentkit import beside_review, config, gate, history, host, record, run, transitions, turns, update, watch
 
 
 class HourlyRetry(Sandbox):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.dict(os.environ, {"AK_MAX_RUNS": "1", "AK_MIN_FREE_MB": "0",
-                                                 "AK_MAX_LOAD": "0"}))
+        self.enterContext(patch.dict(os.environ, AK_MAX_RUNS="1", AK_MIN_FREE_MB="0", AK_MAX_LOAD="0"))
         self.enterContext(patch.object(history, "recent_peak_rss_mb", return_value=100))
         self.enterContext(patch.object(gate, "time", Clock(self.fail)))
         self.places = []
         self.run_dir = self.admit("acme")
+        self.receipt = self.run_dir / "run.json"
         self.out = self.run_dir / "round-1" / "reviewer"
         with record.record(self.run_dir) as state:
             state.update(step="reviewer", review_pending={"round": 1, "since": "first"},
                          review_session="session", rounds=2, worktree=str(self.root / "tree"))
         history.open_step(self.run_dir.name, "reviewer")
         self.addCleanup(history.close_step, self.run_dir.name)
+        self.before = record.read_state(self.run_dir)
 
     def admit(self, name):
         directory = config.RUNS / name
@@ -36,15 +37,16 @@ class HourlyRetry(Sandbox):
         gate.wait_for_slot(directory)
         return directory
 
-    def note_place(self, _delay):
-        self.places.append(gate.slot_place(record.read_state(self.run_dir)))
+    def note_place(self, delay):
+        state = record.read_state(self.run_dir)
+        self.assertEqual(watch.loop_wait(state), time.time() + delay)
+        self.places.append(gate.slot_place(state))
 
     def retry(self, sleep):
         with patch.object(turns, "time", Clock(sleep)):
             turns.transient_wait(self.out, turns.TRANSIENT_HOURLY)
 
     def test_peer_takes_slot_and_wake_waits_for_peer(self):
-        before = record.read_state(self.run_dir)
         wake = time.time() + turns.TRANSIENT_HOURLY
         peer = config.RUNS / "peer"
 
@@ -68,7 +70,7 @@ class HourlyRetry(Sandbox):
             state = record.read_state(self.run_dir)
             self.assertEqual(gate.slot_place(state), "waiting")
             self.assertEqual(state["queued_at"], wake)
-            self.assertEqual(state["slot_started_at"], before["slot_started_at"])
+            self.assertEqual(state["slot_started_at"], self.before["slot_started_at"])
             self.assertEqual(gate.slot_queue()[1:3], (1, [self.run_dir.name]))
             self.assertEqual(watch.loop_wait(state), wake)
             self.assertIsNone(history.close_step(self.run_dir.name))
@@ -84,12 +86,13 @@ class HourlyRetry(Sandbox):
         self.assertEqual(gate.slot_place(after), "holding")
         self.assertEqual(history.close_step(self.run_dir.name), "reviewer")
         for key in ("step", "review_pending", "review_session", "rounds", "worktree"):
-            self.assertEqual(after[key], before[key])
+            self.assertEqual(after[key], self.before[key])
 
     def test_lost_owner_never_rejoins(self):
         def replace(_delay):
             with record.record(self.run_dir) as state:
                 state["process_identity"]["ticks"] += 1
+            self.enterContext(patch.object(host, "process_identity", return_value=None))
 
         with self.assertRaises(record.StopRequested):
             self.retry(replace)
@@ -107,22 +110,18 @@ class HourlyRetry(Sandbox):
         self.assertIsNone(history.close_step(self.run_dir.name))
 
     def test_a_missing_receipt_is_never_recreated_on_wake(self):
-        path = self.run_dir / "run.json"
         with self.assertRaises(record.StopRequested):
-            self.retry(lambda _: path.unlink())
-        self.assertFalse(path.exists())
+            self.retry(lambda _: self.receipt.unlink())
+        self.assertFalse(self.receipt.exists())
 
     def test_retry_cannot_release_or_claim_a_replaced_or_missing_receipt(self):
-        before = record.read_state(self.run_dir)
-        path = self.run_dir / "run.json"
-
         def replace_before_lock():
             nonlocal replacement
             if change is None:
-                path.unlink()
+                self.receipt.unlink()
             else:
                 record.save_state(self.run_dir, {**record.read_state(self.run_dir), **change})
-                replacement = path.read_bytes()
+                replacement = self.receipt.read_bytes()
             return lock()
 
         def review():
@@ -131,20 +130,20 @@ class HourlyRetry(Sandbox):
             self.fail("obsolete review resumed")
 
         changes = [dict(process_identity={"boot": "other", "ticks": 1}),
-                   dict(state="pass", pid=None), dict(pid=os.getpid() + 1),
+                   dict(process_identity="invalid"), dict(state="pass", pid=None), dict(pid=os.getpid() + 1),
                    dict(transient_wait={"until": 12345, "pid": os.getpid()}), None]
         queued = [*changes, dict(state="running", slot_waiting=False), dict(transient_wait=None)]
         for hook, variants in (("slot_lock", changes), ("admission", queued)):
             lock = getattr(gate, hook)
             for change in variants:
                 with self.subTest(hook=hook, change=change):
-                    record.save_state(self.run_dir, before)
+                    record.save_state(self.run_dir, self.before)
                     history.open_step(self.run_dir.name, "reviewer")
                     replacement = None
                     with patch.object(history, "open_step") as reopen:
                         self.assertEqual(run.drive(self.cfg, self.run_dir, {}, self.fail, job=review), 1)
                     reopen.assert_not_called()
-                    self.assertEqual(path.read_bytes() if path.exists() else None, replacement)
+                    self.assertEqual(self.receipt.read_bytes() if self.receipt.exists() else None, replacement)
 
     def test_a_failed_release_still_sleeps_and_checks_which_write_landed(self):
         flush = record.Record.flush
@@ -163,14 +162,12 @@ class HourlyRetry(Sandbox):
         self.assertEqual(self.places, ["holding", None])
 
     def test_only_the_ordinary_top_level_owner_can_release(self):
-        before = record.read_state(self.run_dir)
         for change in (dict(run_depth=1), dict(first=True), dict(landing=True),
                        dict(waiting_on={"land": {}}), dict(process_identity=None),
                        dict(pid=os.getpid() + 1), dict(slot_started_at=None)):
             with self.subTest(change=change):
-                record.save_state(self.run_dir, {**before, **change})
-                self.retry(lambda _: self.assertEqual(record.read_state(self.run_dir)["state"],
-                                                      "running"))
+                record.save_state(self.run_dir, {**self.before, **change})
+                self.retry(lambda _: self.assertEqual(record.read_state(self.run_dir)["state"], "running"))
 
     def test_only_a_finished_proof_can_give_up_the_slot(self):
         proof = Future()
@@ -187,14 +184,10 @@ class HourlyRetry(Sandbox):
         self.assertEqual(self.places, ["holding", "holding", "holding", None])
 
     def test_short_model_wait_and_hourly_non_model_wait_keep_the_slot(self):
-        def sleep(delay):
-            state = record.read_state(self.run_dir)
-            self.assertEqual(gate.slot_place(state), "holding")
-            self.assertEqual(watch.loop_wait(state), time.time() + delay)
-
-        with patch.object(turns, "time", Clock(sleep)):
+        with patch.object(turns, "time", Clock(self.note_place)):
             turns.transient_wait(self.out, 1800)
             turns.run_wait(self.run_dir, turns.TRANSIENT_HOURLY)
+        self.assertEqual(self.places, ["holding", "holding"])
 
 
 if __name__ == "__main__":
