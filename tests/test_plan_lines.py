@@ -635,6 +635,8 @@ class PlanLines(Sandbox):
         other = self.root / "other-owner" / "acme"
         self.other_acme(has_feature=True)
         other.rename(self.repo)
+        # a tag named for the old root is not that root
+        self.git("tag", self.project.rpartition("#")[2])
         config.save_session(self.cfg, "fix-api", "opus", ["opus"],
                             {"cwd": str(moved), "repo": str(moved)})
         self.listed()
