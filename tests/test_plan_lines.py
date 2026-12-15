@@ -695,6 +695,24 @@ class PlanLines(Sandbox):
         self.listed()
         self.assertTrue(self.plan_lines()[0].startswith("- [ ]"))
 
+    def test_a_line_s_root_is_the_one_commit_so_named(self):
+        # found by search: commits of these words, by this author at this time, share 12 digits
+        self.stack.enter_context(patch.dict(os.environ, {
+            f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in
+            (("NAME", "Dev"), ("EMAIL", "dev@example.invalid"), ("DATE", "1700000000 +0000"))}))
+        tree = self.git("hash-object", "-w", "-t", "tree", os.devnull)
+        first = self.git("commit-tree", tree, "-m", "Import 47471989")
+        self.assertTrue(plan.holds(self.repo, first[:12]))
+        self.assertTrue(plan.holds(self.repo, first[:12], first))
+        second = self.git("commit-tree", tree, "-m", "Import 55281421")
+        self.assertEqual(second[:12], first[:12])
+        self.assertFalse(plan.holds(self.repo, first[:12]))
+        self.assertFalse(plan.holds(self.repo, first[:12], second))
+        self.git("tag", "-a", "-m", "Release", "v1")
+        tag = self.git("rev-parse", "v1")       # the tag object itself, not the commit it tags
+        self.assertFalse(plan.holds(self.repo, tag[:12]))
+        self.assertFalse(plan.holds(self.repo, tag[:12], "v1"))
+
     def test_a_new_check_is_proven_only_in_its_line_s_own_repository(self):
         line = self.ak("add", "the feature exists", "--check", "test -f feature.txt").strip()
         self.other_acme(has_feature=False)
