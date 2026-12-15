@@ -63,10 +63,14 @@ def past_edits(repo, paths, since, before):
 def _observe(db, row, stack, now):
     if "batch_estimate" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         db.execute("ALTER TABLE landing_decisions ADD COLUMN batch_estimate TEXT")
-    index = f"ak_landing_batch_replay ON landing_decisions(line) WHERE {REPLAY}"
-    db.execute(f"CREATE INDEX IF NOT EXISTS {index}")
+    db.execute("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
+               f"ON landing_decisions(line) WHERE {REPLAY}")
     # IF NOT EXISTS checks only the name. Forcing a namesake can scan the whole table.
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE sql=?", (f"CREATE INDEX {index}",)).fetchone():
+    keys = db.execute(
+        "SELECT lower(x.name), upper(x.coll) FROM pragma_index_list('landing_decisions') i, "
+        "pragma_index_xinfo(i.name) x WHERE lower(i.name)='ak_landing_batch_replay' "
+        "AND i.partial AND x.key")
+    if keys.fetchall() != [("line", "BINARY")]:
         return
 
     # Statistics from when there was only one line can favor scanning every line.

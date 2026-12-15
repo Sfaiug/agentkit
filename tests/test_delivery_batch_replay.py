@@ -73,6 +73,16 @@ class BatchReplay(Sandbox):
                                            ("check", 32, 52, None)])
         self.assertEqual(json.loads(self.rows()[-1][-1])["gross_saved_seconds"], -1)
 
+    def test_replay_survives_sqlite_rewriting_the_index_on_rename(self):
+        self.check(10)
+        self.hold(40)
+        self.check(42)
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute("ALTER TABLE landing_decisions RENAME TO saved_decisions")
+            db.execute("ALTER TABLE saved_decisions RENAME TO landing_decisions")
+        self.hold(70)
+        self.assertEqual(json.loads(self.rows()[-1][-1])["gross_saved_seconds"], -2)
+
     def test_a_full_database_loses_only_the_estimate(self):
         self.joined()
         observe, errors = landing_history._observe, []
