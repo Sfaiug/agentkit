@@ -458,17 +458,22 @@ install)
   curl -fsSL https://claude.ai/install.sh | bash ;;
 login)
   program claude || { echo "claude.sh login: claude is not installed" >&2; exit 2; }
-  if [ -n "${AGENTKIT_FORBID_EMAILS:-}" ]; then
-    if type -P security >/dev/null 2>&1; then
-      echo "claude: guarded login cannot isolate macOS Keychain" >&2; exit 1
-    fi
-    find_stage_py || exit 1
-    cfg_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-    if [ "${1:-}" != again ] && python3 -I "$STAGE_PY" has-json "$CREDS" claudeAiOauth.accessToken; then
-      python3 -I "$STAGE_PY" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
-      echo "claude: already logged in"; exit 0
-    fi
-    [ -t 0 ] || { echo "claude: not logged in; run \`claude auth login\` in a terminal" >&2; exit 1; }
+  guard=${AGENTKIT_FORBID_EMAILS:+1}
+  # a guarded login stages beside the live Keychain item, so it must be able to name that item
+  if [ -n "$guard" ] && program security && ! { [ -n "$KEYCHAIN_SVC" ] && [ -n "$KEYCHAIN_ACCT" ] && [ -n "$STAGE_PY" ]; }; then
+    echo "claude: guarded login cannot name this login's Keychain item" >&2; exit 1
+  fi
+  cfg_json="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+  # the token lives in the macOS Keychain or in ~/.claude/.credentials.json; either means logged in
+  if [ "${1:-}" != again ] && find_stage_py && { keychain_read | python3 -I "$STAGE_PY" has-json-stdin claudeAiOauth.accessToken ||
+     python3 -I "$STAGE_PY" has-json "$CREDS" claudeAiOauth.accessToken; }; then
+    [ -z "$guard" ] || python3 -I "$STAGE_PY" check-json claude "$cfg_json" oauthAccount.emailAddress || exit 1
+    echo "claude: already logged in"; exit 0
+  fi
+  [ -t 0 ] || { echo "claude: not logged in; run \`claude auth login\` in a terminal" >&2; exit 1; }
+  [ -n "$guard" ] || { claude auth login; exit; }
+  find_stage_py || exit 1
+  if ! program security; then
     td=${TMPDIR:-/tmp}
     stage=$(mktemp -d "${td%/}/claude-login.XXXXXX") || exit 1
     trap 'rm -rf -- "$stage"' EXIT
@@ -479,13 +484,80 @@ login)
       "$stage/.claude.json" "$cfg_json" oauthAccount
     exit $?
   fi
-  # the token lives in the macOS Keychain or in ~/.claude/.credentials.json; either means logged in
-  if [ "${1:-}" != again ] && find_stage_py && { keychain_read | python3 -I "$STAGE_PY" has-json-stdin claudeAiOauth.accessToken ||
-     python3 -I "$STAGE_PY" has-json "$CREDS" claudeAiOauth.accessToken; }; then
-    echo "claude: already logged in"; exit 0
+  # Claude Code keeps CLAUDE_CONFIG_DIR=<dir>'s login in a Keychain item named for <dir>: claude signs in to a
+  # stage dir whose item kc-exec-locked holds locked, and a checked one goes over the live one.  claude leads
+  # a group of its own, so a stop reaches what it starts and never a pipeline's peers beside ak.
+  lead='import contextlib as c, os, signal as s, sys; s.signal(s.SIGTTOU, s.SIG_IGN); os.setpgid(0, 0)
+with c.suppress(OSError): os.tcgetpgrp(0) == os.getpgid(os.getppid()) and os.tcsetpgrp(0, os.getpid())
+for n in (s.SIGTTOU, s.SIGINT, s.SIGQUIT): s.signal(n, s.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])'
+  # The commit runs in a session of its own, which no hangup or ^C reaches and no stop of this group kills.
+  # SIGTERM cancels one not yet begun; one begun completes, as commit-keychain blocks signals for it.
+  finish='import contextlib as c, os, shutil, signal as s, subprocess as sp, sys
+with c.suppress(PermissionError): os.setsid()
+s.signal(s.SIGHUP, s.SIG_IGN); s.signal(s.SIGINT, s.SIG_IGN)
+py, stage, svc, acct = sys.argv[1:5]; child, cancelled, rc = None, False, 143
+def stop(*_): global cancelled; cancelled = True; child and child.terminate()
+s.signal(s.SIGTERM, stop)
+try:
+    if not cancelled:
+        child = sp.Popen(["python3", "-I", py, "commit-keychain", svc, *sys.argv[5:]]); cancelled and child.terminate()
+        rc = child.wait(); rc = 128 - rc if rc < 0 else rc
+finally:
+    s.signal(s.SIGTERM, s.SIG_IGN)
+    if sp.call(["python3", "-I", py, "kc-delete", svc, acct]) == 0: shutil.rmtree(stage, ignore_errors=True)
+    else: print(f"claude: the staged login stays in {stage}", file=sys.stderr)
+sys.exit(rc)'
+  exec python3 -I "$STAGE_PY" kc-exec-locked "Claude Code-credentials-" "$KEYCHAIN_SVC" -- bash -c '
+set +e   # SHELLOPTS may hand it errexit; each failure here is handled
+stage_py=$1 kc_acct=$2 live_svc=$3 creds=$4 cfg=$5 lead=$6 finish=$7 lock_fd=${AGENTKIT_STAGE_LOCK_FD:-}
+stage=${AGENTKIT_STAGE_DIR:-} stage_svc=${AGENTKIT_STAGE_SVC:-} sig_rc=0 handed_off=0 claude_pid= commit_pid=
+case $lock_fd in ""|*[!0-9]*) exit 1 ;; esac; [ -n "$stage" ] && [ -n "$stage_svc" ] || exit 1
+clean_stage() {   # the dir names the item, so it goes only once the Keychain itself answers the item is gone
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    security delete-generic-password -s "$stage_svc" -a "$kc_acct" </dev/null >/dev/null 2>&1 || break; done
+  security find-generic-password -s "$stage_svc" -a "$kc_acct" </dev/null >/dev/null 2>&1; [ $? -eq 44 ] && rm -rf -- "$stage"; }
+take_tty() {   # the terminal back from the group claude led, so a ^C from here on reaches this shell
+  python3 -I -c "import contextlib as c, os, signal as s, sys; s.signal(s.SIGTTOU, s.SIG_IGN)
+with c.suppress(OSError): os.tcgetpgrp(0) == int(sys.argv[1]) and os.tcsetpgrp(0, os.getpgrp())" "$1"; }
+on_sig() { [ "$sig_rc" -ne 0 ] || sig_rc=$1; for p in $claude_pid $commit_pid; do kill -TERM -"$p" "$p" 2>/dev/null; done; }
+catch() { trap "on_sig 129" HUP; trap "on_sig 130" INT; trap "on_sig 143" TERM; }
+stop_if_signalled() { [ "$sig_rc" -eq 0 ] || exit "$sig_rc"; }
+cleanup() {
+  rc=$?; trap "" HUP INT TERM
+  if [ "$handed_off" -eq 0 ]; then
+    [ "$sig_rc" -eq 0 ] || rc=$sig_rc
+    # cleaned at once, as the SIGKILL of a stop may follow its SIGTERM within a second, then again once all claude
+    # started has ended: a write it or the Keychain daemon had in flight is waited out, never killed half done
+    if [ -n "$claude_pid" ]; then
+      kill -TERM -"$claude_pid" "$claude_pid" 2>/dev/null; clean_stage; wait "$claude_pid" 2>/dev/null
+      while kill -0 -"$claude_pid" 2>/dev/null; do sleep 0.05; done; take_tty "$claude_pid"
+    fi
+    clean_stage || [ "$rc" -ne 0 ] || rc=1
+  elif ! kill -0 "$commit_pid" 2>/dev/null && [ -d "$stage" ]; then   # the finisher ended before its cleanup
+    python3 -I "$stage_py" kc-delete "$stage_svc" "$kc_acct"
+    case $? in 0) rm -rf -- "$stage" ;; 126|127) clean_stage ;; esac
   fi
-  [ -t 0 ] || { echo "claude: not logged in; run \`claude auth login\` in a terminal" >&2; exit 1; }
-  claude auth login ;;
+  exit "$rc"
+}
+trap cleanup EXIT; catch
+( eval "exec ${lock_fd}>&-" || exit 1
+  exec env -u CLAUDE_SECURESTORAGE_CONFIG_DIR CLAUDE_CONFIG_DIR="$stage" python3 -I -c "$lead" claude auth login ) <&0 &
+claude_pid=$!; stop_if_signalled
+wait "$claude_pid"; rc=$?; stop_if_signalled; take_tty "$claude_pid"
+[ "$rc" -eq 0 ] || exit "$rc"
+claude_pid=
+python3 -I "$stage_py" check-json claude "$stage/.claude.json" oauthAccount.emailAddress || exit 1; stop_if_signalled
+python3 -I "$stage_py" keychain-read "$stage_svc" "$kc_acct" | python3 -I "$stage_py" has-json-stdin claudeAiOauth.accessToken || exit 1
+stop_if_signalled
+# commit-keychain and kc-delete take the stage lock themselves; from here a signal is for the finisher to answer
+handed_off=1; eval "exec ${lock_fd}>&-"; stop_if_signalled
+python3 -I -c "$finish" "$stage_py" "$stage" "$stage_svc" "$kc_acct" "$live_svc" "$kc_acct" "${creds%/*}" \
+  claudeAiOauth.accessToken "$stage/.claude.json" "$cfg" oauthAccount --clear-file "$creds" &
+commit_pid=$!; [ "$sig_rc" -eq 0 ] || on_sig "$sig_rc"
+while wait "$commit_pid"; rc=$?; [ "$rc" -gt 128 ] && kill -0 "$commit_pid" 2>/dev/null; do :; done
+[ "$rc" -le 128 ] || { wait "$commit_pid"; rc=$?; }
+exit "$rc"' claude-login "$STAGE_PY" "$KEYCHAIN_ACCT" "$KEYCHAIN_SVC" "$CREDS" "$cfg_json" "$lead" "$finish" ;;
 logout)
   rm -f -- "$TOKEN" || exit 1
   # Nothing to sign out is no file and no Keychain item, which only the Keychain's own not-found

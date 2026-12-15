@@ -73,7 +73,7 @@ class ClaudeForbidDuplicateEmail(unittest.TestCase):
         self.assertIn("claude: OWNER@ACME.TEST is already added as main", p.stderr)
         self.assertEqual((calls[0]["secure"], calls[0]["mode"], Path(calls[0]["dir"]).exists()), (None, 0o700, False))
         p, calls = self.login(with_security=True, account="two", tok="tok-1", email="ok@acme.test")
-        self.assertEqual((p.returncode, calls, self.sec_log.exists()), (1, [], False))
+        self.assertEqual((p.returncode, calls, self.sec_log.exists()), (1, [], True))   # a Keychain that will not answer stops it before claude
         p, _ = self.login(tok="tok-u1", email="fresh@acme.test", umask=0o200)
         self.assertEqual((p.returncode, mode(self.creds.parent), mode(self.creds), mode(self.cfg),
                           mode(self.creds.parent / ".stage-pair.lock")), (0, 0o700, 0o600, 0o600, 0o600))
