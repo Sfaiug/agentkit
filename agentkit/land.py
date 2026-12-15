@@ -436,7 +436,8 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     proves nothing, so the whole piece then decides, but for a member `behind` green stacks
     (`blame`): the red stays the member's own and no whole piece runs on the tip, as the member
     alone on the tip did fail them, nothing says the tip does, and a piece on the tip for every
-    member blamed for its own new test would cost each pass minutes.
+    member blamed for its own new test would cost each pass minutes -- unless that probe was cut
+    off beside `over` (`red_part`'s `interrupted`), which says nothing of the member either.
     Red there is the target's: the entry under `tree` counts the probe and holds the line
     (`paused`) until the retry ladder's next step, and red through the whole ladder starts the
     target's one repair (`_repair`); a repeat of named tests keeps them in the entry, with those
@@ -444,20 +445,22 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     the commit that first turned the target red (`_blame_tip`).
     Where the stack excused `over`, the target's named red, the suite whole decides instead: red
     there in nothing else, the red is the member's own, and the entry stays as it is; cut off
-    confirming nothing (`red_part`'s `interrupted`), it answers nothing and the entry stays too,
-    but tests the tip named as not there (`absent`) failed on the member alone, its own."""
+    confirming nothing (`red_part`'s `interrupted`), it answers nothing, the entry stays too and
+    no stack's red is kept, but tests the tip named as not there (`absent`) failed on the member
+    alone, its own."""
     path = directory / "target-probe.log"
     again, absent = None, []
     if tests:
         ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
-                                shard=piece or None, only=tests, kind="tip", absent=absent)
+                                shard=piece or None, only=tests, kind="tip", absent=absent,
+                                over=over)
         again = red.get("tests")
         if ok:
             log(f"{upstream} at {tip[:12]} passes the tests that failed {directory.name}'s "
                 f"piece AK_SHARD={piece}, run alone: the red is the member's own")
             return True
         _put_back(scratch, tip)
-        if behind and not again:
+        if behind and not again and "interrupted" not in red:
             return True
     if not again:       # a repeat needs no piece to say the tip is red
         # a pinned piece confirms none of the tests it failed: only those say a red is `over`'s
@@ -471,6 +474,9 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
             log(f"{upstream} at {tip[:12]} was cut off running its suite: " + (
                 f"{' '.join(absent)} not there, the red is {directory.name}'s own" if absent
                 else "nobody is blamed; the next pass checks again"))
+            if not absent:
+                # a stack's red kept this pass may be the outage's alone
+                note(turn, [], directory.name, red_stacks={})
             return bool(absent)
     if ok:
         # the pass is the piece's, named so it covers no stack's own checks
@@ -936,9 +942,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     the `tests` that piece named that failed, or hung, again alone (`confirmed`), if any; a
     command run whole runs none alone, and names as `failed` those its last go failed, for its
     verdict to keep (`check_line`).  The
-    piece is "" where the command ran whole or, none confirming tests of its own, a piece was
-    killed confirming none -- at the limit, which stops its siblings with it, or for silence --
-    and the suite whole where no
+    piece is "" where the command ran whole or a piece was killed confirming none -- at the
+    limit, which stops its siblings with it, or for silence -- but where one `interrupted` (below)
+    stands beside a piece that confirmed tests of its own, and the suite whole where no
     command failed and yet the checks did not pass (the
     checkout changed under them, the suite's own doing as far as the lander can tell); {}
     where the checks passed or no exits were reported.  A piece out of memory
@@ -970,11 +976,11 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         if not reds and any(code != 0 for code in codes.values()):
             landed += [test for tests in named.values() for test in tests]
             continue
-        killed = any(code is None and not named.get(share) for share, code in codes.items())
-        piece = reds[0] if reds and (own[reds[0]] or not killed) else ""
         cut = {"interrupted": True} if over and any(
             not named.get(share) and not gate.ran_to_end(code) for share, code in codes.items()
         ) else {}
+        killed = any(code is None and not named.get(share) for share, code in codes.items())
+        piece = reds[0] if reds and (not killed or cut and own[reds[0]]) else ""
         if piece and codes[piece] == gate.OUT_OF_MEMORY:
             return {"command": cmd, "piece": piece, "short": True, **cut}
         tests = own[piece] if piece else None
@@ -1651,22 +1657,22 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                 fix, after, there = answer["fix"], ahead(index), {}
                 # cut off, its red the bare tip answered already (`decide`); no verdict keeps it
                 compared = fix.pop("interrupted", None)
+                # alone on the tip it stands on no repair of `over` but its own
+                known = () if not over or member.name == over["run"] else tuple(over["tests"])
                 if member not in verdicts:
                     if after and fix.get("tests") and not stopped():
                         _, text = _stack_member(repo, saved, tip, upstream, opened, scratch)
                         if not text:
-                            # alone on the tip it stands on no repair of `over` but its own
                             there = _check_tests(member, saved, scratch,
                                                  run.git(scratch, "rev-parse", "HEAD^{tree}"),
                                                  fix["command"], fix["piece"], fix["tests"], log,
-                                                 () if not over or member.name == over["run"]
-                                                 else tuple(over["tests"]))
+                                                 known)
                     if ("fix" in there and fix["command"] == suite and not saved.get("repair")
                             and not compared):
                         _put_back(scratch, tip)
                         if not _probe_tip(turn, member, saved, scratch, tip, upstream, target_tree,
                                           suite, fix["piece"], log, tip_green,
-                                          there["fix"]["tests"], behind=True):
+                                          there["fix"]["tests"], known, behind=True):
                             target_red = True
                             return
                     if "fix" in there:

@@ -7,6 +7,7 @@ Offline: RedOnTheTip's fixture, a shell suite in two pieces whose named retries 
 are cut off while the host or the change breaks them.
 """
 
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import unittest
@@ -57,6 +58,16 @@ class KnownRetry(unittest.TestCase):
         self.assertEqual((red["tests"], red["run"]), ([TAX], self.prepared[0][0].name))
         self.assertNotIn("fix", self.wait(first))
         return first, red
+
+    @contextmanager
+    def fresh(self, **case):
+        """A subtest of `case`, the fixture set up afresh after it, failing or not."""
+        with self.subTest(**case):
+            try:
+                yield
+            finally:
+                self.doCleanups()
+                self.setUp()
 
     def unblamed(self, red, *members):
         """Nobody is blamed and the repair stands, the only one."""
@@ -138,49 +149,65 @@ class KnownRetry(unittest.TestCase):
         first, later, red = self.later_in_the_pass(breaks=True, **{NEW: "test ! -f ../flake\n"})
         self.cut_everywhere(red, first, later)
 
-    def new_test(self, missing, prefix=False):
+    def new_test(self, missing, prefix=False, late=False):
         """`own`, failing its new test_new.sh in piece 1/2, first in line, or behind `first`
         landed over the red where `prefix`, while the host cuts off every named retry of
-        test_tax.sh in 2/2; run alone on the tip, test_new.sh is not there and its runner does
-        as `missing` says."""
+        test_tax.sh in 2/2, from the pass's start or, `late`, from the tip's first run of
+        test_new.sh; run alone on the tip, test_new.sh is not there and its runner does as
+        `missing` says."""
         first, red = self.established(missing)
         if prefix:
             land.check_line(self.turn)
         own = self.member("own", 2 if prefix else 0.5, **{NEW: "exit 1\n"})
-        self.flag()
-        land.check_line(self.turn)
+        if not late:
+            self.flag()
+        check = land._check
+
+        def asked(*args, **kw):
+            if kw.get("kind") == "tip" and kw.get("only") == [NEW]:
+                self.flag()
+            return check(*args, **kw)
+
+        with patch.object(land, "_check", side_effect=asked):
+            land.check_line(self.turn)
         self.assertEqual(self.red(), red)
         self.assertEqual(self.wait(first).keys() & {"fix", "land"}, {"land"} if prefix else set())
         return own, red
 
     def test_a_new_test_the_tip_names_as_not_there_stays_the_members_own(self):
         for prefix in (False, True):
-            with self.subTest(prefix=prefix):
+            with self.fresh(prefix=prefix):
                 own, _ = self.new_test(ABSENT, prefix)
                 fix = self.wait(own)["fix"]
                 self.assertEqual((fix["piece"], fix["tests"], fix["excused"]), ("1/2", [NEW], [TAX]))
                 self.assertNotIn("interrupted", fix)
-                self.doCleanups()
-                self.setUp()
 
     def test_a_new_test_the_tip_skips_unreported_or_cut_off_blames_nobody(self):
         for missing, prefix in (("continue", False), ("exit 143", False), ("continue", True),
                                 ("exit 143", True)):
-            with self.subTest(missing=missing, prefix=prefix):
+            with self.fresh(missing=missing, prefix=prefix):
                 own, red = self.new_test(missing, prefix)
                 self.unblamed(red, own)
-                self.doCleanups()
-                self.setUp()
+
+    def test_a_tip_cut_off_after_an_ordinary_check_blames_nobody_and_keeps_nothing(self):
+        for prefix in (False, True):
+            with self.fresh(prefix=prefix):
+                own, red = self.new_test("exit 143", prefix, late=True)
+                self.unblamed(red, own)
+                self.assertEqual(land._trees(self.turn, "red_stacks")[1], {})
 
     def test_any_piece_its_runner_did_not_end_confirming_nothing_is_a_cut(self):
-        def red(codes, confirmed=None):
+        def red(codes, confirmed=None, over=(TAX,)):
             return land.red_part([SUITE], [1], {SUITE: codes}, {SUITE: confirmed or {}}, SUITE,
-                                 False, [], (TAX,))
+                                 False, [], over)
         cut = {"command": SUITE, "excused": [TAX], "interrupted": True}
         # stopped at the gate's limit (None), a confirmed new test beside it first, no part kept
         self.assertEqual(red({"1/2": 0, "2/2": None}), {**cut, "piece": ""})
         self.assertEqual(red({"1/2": 1, "2/2": None}, {"1/2": [NEW]}),
                          {**cut, "piece": "1/2", "tests": [NEW]})
+        # with no named red of the target's, the ordinary ladder: the suite whole decides
+        self.assertEqual(red({"1/2": 1, "2/2": None}, {"1/2": [NEW]}, ()),
+                         {"command": SUITE, "piece": ""})
         self.assertEqual(red({"1/2": 0, "2/2": gate.OUT_OF_MEMORY}),
                          {"command": SUITE, "piece": "2/2", "short": True, "interrupted": True})
         # a repeat by name, a hang that named it included, is the target's own red
