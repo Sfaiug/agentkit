@@ -545,17 +545,18 @@ def origin_default(repo):
     return ref.removeprefix("ref: refs/heads/")
 
 
-def dirty_paths(wt, env=None):
+def dirty_paths(wt, env=None, check=False):
     """Every uncommitted path: tracked edits (staged or not) and untracked files, no ignored ones.
 
     Two plumbing calls rather than `status --porcelain`, whose output would have to be
     un-quoted and split off its status column; `-z` hands back the raw paths. `--no-renames`
     keeps both paths so a selected commit takes a rename's deletion too. `env` is the
     reader's: an index of its own (`GIT_INDEX_FILE`) for a checkout another process works in,
-    whose own index is then neither locked nor rewritten.
+    whose own index is then neither locked nor rewritten. `check` raises on a listing git
+    could not finish, as `git` does, for a caller that must not read part of one as all of it.
     """
-    tracked = git(wt, "diff", "--no-renames", "--name-only", "-z", "HEAD", check=False, env=env)
-    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z", check=False, env=env)
+    tracked = git(wt, "diff", "--no-renames", "--name-only", "-z", "HEAD", check=check, env=env)
+    untracked = git(wt, "ls-files", "--others", "--exclude-standard", "-z", check=check, env=env)
     return [p for p in f"{tracked}\0{untracked}".split("\0") if p]
 
 
@@ -933,14 +934,14 @@ def commit_leftovers(wt, log, artifacts, state):
     log("WARN committed uncommitted executor changes: " + ", ".join(real + gone))
 
 
-def committable_paths(wt, artifacts=(), env=None):
+def committable_paths(wt, artifacts=(), env=None, check=False):
     """(the dirty paths a commit of the checkout would take, the leftover junk it leaves): the
     one rule of what a run's uncommitted work is.  Test sandboxes, run locks, dependency
     trees and Go build caches (`leftover_junk`), whatever the repository's `.gitignore`
     names, and what the done-when generated (`artifacts`) are left.  `env` goes to every
-    git read."""
+    git read; `check` to `dirty_paths`."""
     real, sandbox = [], []
-    for path in dirty_paths(wt, env):
+    for path in dirty_paths(wt, env, check):
         if path in artifacts:
             continue
         if (leftover_junk(wt, path)
