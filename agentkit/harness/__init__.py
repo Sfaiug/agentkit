@@ -1005,6 +1005,12 @@ class Harness:
         hook = self._hook("error")
         return hook(record, cwd, conversation) if hook else None
 
+    def rules_out_stall(self, name):
+        """Whether a retained record contradicts a stall seen only on the pane."""
+        hook = self._hook("rules_out_stall")
+        record = config.session_record(name) if hook and name else None
+        return bool(record and hook(self.conversation(record, record.get("cwd"))))
+
     def error_words(self, record, cwd, conversation):
         """What the harness's failed-turn hook says of `error` -- `error`'s text alone without a
         kind typed apart from it, or with the prefix its hook puts on it -- so `watch.hook_look`

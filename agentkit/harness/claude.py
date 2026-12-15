@@ -434,6 +434,20 @@ def _owner(path):
     return messages, answered
 
 
+def _last_message(path):
+    from . import last_entry
+    return path and last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
+
+
+def rules_out_stall(conversation):
+    """A kept transcript can disprove a pane stall, but its old errors alone cannot start one."""
+    if conversation:
+        with suppress(OSError):
+            entry = _last_message(kept(conversation))
+            return entry is not None and entry.get("isApiErrorMessage") is not True
+    return False
+
+
 def error(record, cwd, conversation, kind=True):
     """The API error Claude Code recorded as that conversation's last message, "" where none
     ends it, or None where it has no transcript.
@@ -444,11 +458,10 @@ def error(record, cwd, conversation, kind=True):
     an answer after it is the conversation going on.  Its other entries -- titles, modes, queue
     operations -- are bookkeeping and say neither.
     """
-    from . import last_entry
     path = transcript(record, cwd, conversation)
     if not path:
         return None
-    entry = last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
+    entry = _last_message(path)
     failed = entry if entry and entry.get("isApiErrorMessage") is True else {}
     message = failed.get("message")
     content = message.get("content") if isinstance(message, dict) else None
@@ -466,9 +479,8 @@ def error_words(record, cwd, conversation):
 def interrupted(record, cwd, conversation):
     """When the owner interrupted that conversation's turn, where that is its last message, or
     None: a prompt or an answer after it is the conversation going on."""
-    from . import last_entry, user_message
-    path = transcript(record, cwd, conversation)
-    entry = path and last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
+    from . import user_message
+    entry = _last_message(transcript(record, cwd, conversation))
     message = entry.get("message") if entry and entry.get("type") == "user" else None
     content = message.get("content") if isinstance(message, dict) else None
     parts = content if isinstance(content, list) else [{"text": content}]
@@ -496,9 +508,8 @@ def unanswered(record, cwd, conversation):
     """The owner's prompt that is that conversation's last message, as {at, text}, or None: one
     nothing has answered or interrupted yet.  An Esc before any answer leaves it so (2.1.292),
     and puts it back in the composer."""
-    from . import last_entry, user_message
-    path = transcript(record, cwd, conversation)
-    entry = path and last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
+    from . import user_message
+    entry = _last_message(transcript(record, cwd, conversation))
     said = entry and entry.get("type") == "user" and prompt(entry)
     return user_message(entry.get("timestamp"), said) if said else None
 

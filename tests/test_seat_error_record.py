@@ -29,6 +29,8 @@ from agentkit.harness import claude, codex  # noqa: E402
 
 MODELS = {"claude": ("opus", "anthropic"), "codex": ("astra", "openai")}
 AT = "2026-10-01T06:00:00.000Z"
+BILLING = ("Claude Code can't use your Claude subscription, usually because a payment is past due "
+           "· Pay or renew at https://claude.ai/settings/billing")
 # What each kind of error the two harnesses record reads as.  The Codex refusal names its own
 # deadline; the Claude one ends in its epoch, which no reader dates.
 CASES = (
@@ -52,9 +54,7 @@ CASES = (
      "Selected model is at capacity. Please try a different model.", "outage"),
     ("claude", "unknown", None, "The flux capacitor declined this request", "unknown"),
     ("codex", "other", None, "The flux capacitor declined this request", "unknown"),
-    ("claude", "unknown", None,
-     "Claude Code can't use your Claude subscription, usually because a payment is past due "
-     "· Pay or renew at https://claude.ai/settings/billing", "spent"),
+    ("claude", "unknown", None, BILLING, "spent"),
 )
 DOT = "\x1b[38;5;231m\x1b[49m●\x1b[39m "
 SAID = "Added handling for Usage limit reached."
@@ -308,6 +308,21 @@ class SeatErrorRecord(unittest.TestCase):
                 self.assertEqual(self.typed, [])
                 self.auth.assert_not_called()
                 self.window.assert_not_called()
+
+    def test_kept_transcript_distinguishes_a_billing_notice_from_an_answer(self):
+        refusal = failed("claude", "unknown", None, BILLING)
+        for entries, text, spent in ((answered("claude", BILLING), BILLING, False),
+                                     (refusal + [prompt("continue")], BILLING, False),
+                                     (refusal, "Done.", False), (refusal, BILLING, True)):
+            with self.subTest(last=entries[-1]["type"], text=text, spent=spent):
+                name = self.record("claude", entries, f"● {text}\n❯")
+                record = config.session_record(name)
+                thread = record["conversation"]
+                claude.keep(record, record["cwd"], thread)
+                claude.transcript_path(record, thread).unlink()
+                self.account(name)
+                self.assertEqual(self.marked, [("anthropic", None)] if spent else [])
+                self.assertEqual(self.typed, [])
 
     def test_a_goal_stalled_on_a_recorded_error_is_resumed_by_its_own_command(self):
         # the record says why the turn failed, and the screen what starts the goal again

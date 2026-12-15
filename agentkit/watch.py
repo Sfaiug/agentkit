@@ -2333,6 +2333,8 @@ def stalled_on(harness, pane, session, log, *, recorded=...):
         if mark:
             log(f"{session}: ignored {mark!r}; newer line {lines[-1]!r} is not known chrome")
         return None
+    if orch.harness_plugin(harness).rules_out_stall(session):
+        return None
     # Quota and goal text can coexist. The quota policy must run before goal resume.
     outcome, word = failed_on(harness, lines)
     return (word if outcome in (SPENT, LIMITED)
