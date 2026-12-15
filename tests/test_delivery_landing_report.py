@@ -53,8 +53,7 @@ class LandingReport(unittest.TestCase):
                    (line, run, head, members, batch, decision, start, end, outcome, after, through))
 
     def test_shared_batch_interleaving_other_branch_nested_widths_and_readonly(self):
-        self.rig.git("checkout", "-q", "-b", "release")
-        self.rig.git("push", "-q", "-u", "origin", "release")
+        self.rig.git("checkout", "-q", "-b", "release"); self.rig.git("push", "-q", "-u", "origin", "release")
         self.rig.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release")
         other = deliver.merge_lock_path(str(self.home.root / "remotes/other/widgets.git"), "origin/release").name
         t, rel, main = self.now - 5000, self.line("origin/release"), self.line()
@@ -72,22 +71,23 @@ class LandingReport(unittest.TestCase):
             self.add_dec(db, rel, "fix-b", "h2", start=t + 10, end=t + 55, outcome="fail", after=th1, through=th2)
             self.add_dec(db, rel, batch=2, start=t, end=t + 300, outcome="over", after=th2, through=th2)
             for s, e, o in ((t, t + 120, "short"), (t + 20, None, None), (t + 30, t + 40, None),
-                            (None, t + 10, None), ("bad", t + 20, None), (t + 40, "bad", "pass")):
+                            (None, t + 10, None), ("bad", t + 20, None), (t + 40, "bad", "short")):
                 self.add_dec(db, rel, start=s, end=e, outcome=o)
             for kind in ("probe", "narrow", "narrow", "hold"):
                 self.add_dec(db, rel, decision=kind, start=t, end=t + 5, outcome=None)
             for other_line, at in ((main, t), (other, t), (rel, self.now - 100000)):
                 self.add_dec(db, other_line, batch=9, start=at, end=at + 9999, outcome="fail")
         nested = self.rig.path / "src/sub"; nested.mkdir(parents=True)
+        self.rig.git("config", "remote.origin.uploadpack", str(self.home.refuse("upload-pack")))
         before, outs = self.home.tree(), {cols: self.run_cli(nested, columns=cols) for cols in (120, 40)}
         self.assertEqual(self.home.tree(), before)
-        self.assertEqual(self.home.calls("gh") + self.home.calls("ssh"), [])
+        self.assertEqual(self.home.calls("gh") + self.home.calls("ssh") + self.home.calls("upload-pack"), [])
         for cols, out in outs.items():
             self.assertTrue(all(len(l) <= cols and l == l.rstrip() for l in out.splitlines()), out)
             flat = " ".join(out.split())
             self.assertLess(flat.index("Landing (last 24h) origin/release"), flat.index("tests/test_slow.py"))
             tail = " 0 0 0 split" if cols == 120 else " 0 flakes 0 catches 0 main red split"
-            for text in ("3 completed (1 pass, 1 fail, 1 over (known target)); 1 short (out of memory); "
+            for text in ("3 completed (1 pass, 1 fail, 1 over (known target)); 2 short (out of memory); "
                          "2 lacking outcome; 1 unknown completion time",
                          "median 5m, p90 1h 1m (n=3)", "6 attempts covered, median 2, max 3 (n=3)",
                          "3 recorded; wait median 31m 2s, p90 1h 2m (n=2/3; 1 unknown)",

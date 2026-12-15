@@ -133,7 +133,7 @@ def snapshot(db, line, since, now):
             if batch_size is not None:
                 batches.append(batch_size)
         elif outcome in (*outcomes, "short"):
-            shorts, unknown_end = shorts + bool(outcome == "short" and end_in), unknown_end + bool(not has_end and start_in)
+            shorts, unknown_end = shorts + bool(outcome == "short" and (end_in or (not has_end and start_in))), unknown_end + bool(not has_end and start_in)
         elif start_in:
             no_outcome += 1
     completed = sum(outcomes.values())
