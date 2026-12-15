@@ -69,12 +69,13 @@ class SpentBranch(FullHost):
         code, said = launched
         self.assertEqual(code, 2)
         self.assertIn(SPENT, said)
+
+    def assertNothingMade(self):
         self.assertEqual((self.made(), gate.slot_queue()[2]), ([], []))
         self.assertFalse(config.JOBS.exists() and any(config.JOBS.iterdir()))
         self.assertIsNone(gate.seat_full("fix-api", 1))
 
-    def assertOneWaiting(self, launched):
-        self.assertEqual(launched, (0, ""))
+    def assertOneWaiting(self):
         (state,) = self.made()
         self.assertEqual((state["state"], state["slot_waiting"]), ("queued", True))
         self.assertEqual(gate.slot_queue()[2], [state["run_id"]])
@@ -83,23 +84,29 @@ class SpentBranch(FullHost):
 
     def test_a_task_from_a_spent_branch_is_refused_at_launch(self):
         self.assertRefused(self.launch("ak/spent"))
+        self.assertNothingMade()
 
     def test_a_task_from_a_branch_with_a_round_left_queues(self):
-        self.assertOneWaiting(self.launch("ak/left"))
+        self.assertEqual(self.launch("ak/left"), (0, ""))
+        self.assertOneWaiting()
 
     def test_a_job_step_from_a_spent_branch_is_refused_at_launch(self):
         self.assertRefused(self.launch("ak/spent", as_job=True))
+        self.assertNothingMade()
 
     def test_a_job_step_from_a_branch_with_a_round_left_queues(self):
-        self.assertOneWaiting(self.launch("ak/left", as_job=True))
+        self.assertEqual(self.launch("ak/left", as_job=True), (0, ""))
+        self.assertOneWaiting()
 
     def test_a_task_reviewing_nothing_queues_from_a_spent_branch(self):
         self.review_nothing()
-        self.assertTrue(record.review_off(self.assertOneWaiting(self.launch("ak/spent"))))
+        self.assertEqual(self.launch("ak/spent"), (0, ""))
+        self.assertTrue(record.review_off(self.assertOneWaiting()))
 
     def test_a_job_step_reviewing_nothing_queues_from_a_spent_branch(self):
         self.review_nothing()
-        self.assertTrue(record.review_off(self.assertOneWaiting(self.launch("ak/spent", as_job=True))))
+        self.assertEqual(self.launch("ak/spent", as_job=True), (0, ""))
+        self.assertTrue(record.review_off(self.assertOneWaiting()))
 
     def review_nothing(self):
         """The seat binds no reviewers."""
