@@ -1,0 +1,206 @@
+"""Each proposed early test carries its selection reason and input cost for outcome comparison."""
+
+import hashlib
+import json
+import os
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from test_delivery_past_edits import BEFORE, NOW, SINCE, blame
+from fixtures.live_runs import LiveRuns
+from agentkit import config, history, land, round_tests, suite_times
+
+LINE = "sh suite.sh --token=secret-value"
+SHARDED = ': "$AK_SHARD"; sh suite.sh'
+
+
+def strict_json(path):
+    def reject(token):
+        raise ValueError(f"unsupported JSON constant: {token}")
+    return json.loads(path.read_text(encoding="utf-8"), parse_constant=reject)
+
+
+class SelectionEvidence(LiveRuns):
+    def setUp(self):
+        super().setUp()
+        (self.repo / "AGENTS.md").write_text(f"---\ntests: {LINE}\n---\n")
+        for name in ("whole_edit.py", "dot_edit.py", "case_edit.py", "recent.py", "part.py",
+                     "linked.py", "limit.py"):
+            (self.repo / name).write_text("pass\n")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "-qm", "seed repo")
+        self.base = self.git(self.repo, "rev-parse", "HEAD")
+        self.wt = self.run_on("edit", NOW)
+        self.round_dir = config.RUNS / "edit" / "round-1"
+        self.enterContext(patch.object(round_tests, "_now", return_value=NOW))
+
+    def landed(self, run, *tests, at=SINCE, paths=("api.py",)):
+        history.start_run(run, repo=self.repo, task_files=json.dumps(paths))
+        history.update_run(run, merge_sha=run, finished_at=at)
+        blame(run, *tests, at=at)
+
+    def keep_times(self, times):
+        log = self.root / "measured.log"
+        log.write_text("".join(f"PASS  {name} ({sec}s)\n" for name, sec in times.items()))
+        suite_times.keep(self.wt, log)
+
+    def head(self):
+        return self.git(self.wt, "rev-parse", "HEAD")
+
+    def loop(self, *, head=None, rnd=1, pending_rnd=1, round_dir=None, run_id="edit",
+             pending=True, commit=True):
+        state = dict(self.state("edit"), target_sha=self.base)
+        state.pop("run_id", None) if run_id is None else state.__setitem__("run_id", run_id)
+        if pending:
+            rp = {} if pending_rnd is None else {"round": pending_rnd}
+            if commit:
+                rp["reviewed_commit"] = {"head_sha": head or self.head(), "base_sha": self.base}
+            state["review_pending"] = rp
+        return SimpleNamespace(
+            wt=self.wt, scratch=False, upstream="origin/main", base_sha=self.base,
+            rnd=rnd, round_dir=self.round_dir if round_dir is None else round_dir, state=state)
+
+    def test_mixed_reasons_costs_and_real_pending_review_identity(self):
+        for name in ("api.py", "whole_edit.py", "dot_edit.py", "case_edit.py"):
+            self.edit(self.wt, name, 1, "changed", commit=True)
+        self.landed("recent-1", "recent.py::c1", "recent.py", "part.py::c1", at=BEFORE)
+        self.landed("older-1", "linked.py", at=SINCE)
+        self.keep_times({"whole_edit.py": 2.5, "./dot_edit.py": 1.2, "case_edit.py::t1": 0.8,
+                         "./case_edit.py": 1.9, "recent.py::c1": 1.0, "recent.py": 3.0,
+                         "part.py::c1": 1.0, "linked.py": 4.0, "limit.py": 20.0})
+        repo_id, _ = suite_times.snapshot(self.wt)
+        head = self.head()
+        with patch.object(land, "red_tests", return_value=()):
+            got = round_tests.chosen(self.loop(head=head))
+        self.assertEqual(got, (LINE, ["./case_edit.py", "./dot_edit.py", "case_edit.py",
+                                      "whole_edit.py", "part.py::c1", "recent.py", "linked.py"]))
+        path = self.round_dir / f"selection-{head}.json"
+        self.assertNotIn(LINE, path.read_text(encoding="utf-8"))
+        self.assertEqual([p.name for p in self.round_dir.iterdir()], [path.name])
+        self.assertEqual(strict_json(path), {
+            "run_id": "edit", "round": 1, "head_sha": head, "decided_at": float(NOW),
+            "repository_id": repo_id, "command_fingerprint": hashlib.sha256(LINE.encode()).hexdigest(),
+            "budget_seconds": 20.0,
+            "tests": [
+                {"name": "./case_edit.py", "reason": "edited", "estimated_seconds": 1.9},
+                {"name": "./dot_edit.py", "reason": "edited", "estimated_seconds": 1.2},
+                {"name": "case_edit.py", "reason": "edited", "estimated_seconds": None},
+                {"name": "whole_edit.py", "reason": "edited", "estimated_seconds": 2.5},
+                {"name": "part.py::c1", "reason": "recent_landing_stop", "estimated_seconds": 1.0},
+                {"name": "recent.py", "reason": "recent_landing_stop", "estimated_seconds": 3.0},
+                {"name": "linked.py", "reason": "past_shared_edit", "estimated_seconds": 4.0},
+            ],
+        })
+        self.assertFalse(history.check_passed("edit", "chosen", head))
+        sha256_head = "a" * 64
+        with patch.object(land, "red_tests", return_value=()):
+            round_tests.chosen(self.loop(head=sha256_head))
+        self.assertTrue((self.round_dir / f"selection-{sha256_head}.json").is_file())
+
+    def test_rename_is_unknown_including_aliases_and_long_case_names(self):
+        self.git(self.wt, "mv", "other.py", "renamed.py")
+        (self.wt / "other.py").symlink_to("renamed.py")
+        (self.wt / "alias.py").symlink_to("renamed.py")
+        self.git(self.wt, "commit", "-qm", "rename test")
+        long_old, long_recent = "other.py::" + "a" * 300, "recent.py::" + "b" * 300
+        self.landed("r1", long_recent, at=BEFORE)
+        times = {"other.py": 1.5, "renamed.py": 2.0, "alias.py": 3.0,
+                 long_old: 0.4, long_recent: 2.5, "limit.py": 10.0}
+        with (patch.object(suite_times, "snapshot", return_value=("repoid123456", json.dumps(times))),
+              patch.object(land, "red_tests", return_value=())):
+            got = round_tests.chosen(self.loop())
+        self.assertEqual(got, (LINE, ["renamed.py", long_recent]))
+        self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["tests"], [
+            {"name": "renamed.py", "reason": "edited", "estimated_seconds": None},
+            {"name": long_recent, "reason": "recent_landing_stop", "estimated_seconds": 2.5},
+        ])
+
+    def test_missing_context_legacy_states_and_pre_selection_capture(self):
+        self.edit(self.wt, "whole_edit.py", 1, "changed", commit=True)
+        self.keep_times({"whole_edit.py": 1.5})
+        bad = (self.loop(pending=False), self.loop(commit=False), self.loop(pending_rnd=None),
+               self.loop(head="deadbeef"), self.loop(head="../" + "a" * 37), self.loop(head="A" * 40),
+               self.loop(run_id=None), self.loop(rnd=0), self.loop(rnd=True),
+               self.loop(rnd=1, pending_rnd=2), self.loop(round_dir=""))
+        with patch.object(land, "red_tests", return_value=()):
+            for lp in bad:
+                self.assertEqual(round_tests.chosen(lp), (LINE, ["whole_edit.py"]))
+        self.assertFalse(self.round_dir.exists())
+        lp = self.loop()
+        with (patch.object(history, "test_audit",
+                           side_effect=lambda *_: (lp.state.pop("review_pending", None) and {}, None, 0)),
+              patch.object(land, "red_tests", return_value=())):
+            self.assertEqual(round_tests.chosen(lp), (LINE, ["whole_edit.py"]))
+        self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["head_sha"],
+                         self.head())
+
+    def test_empty_proposals_preserved_and_no_times_never_invented(self):
+        self.edit(self.wt, "whole_edit.py", 1, "changed", commit=True)
+        with patch.object(land, "red_tests", return_value=()):
+            self.assertIsNone(round_tests.chosen(self.loop()))
+        self.assertFalse(self.round_dir.exists())
+        self.keep_times({"whole_edit.py": 2.0})
+        with patch.object(land, "red_tests", return_value=("whole_edit.py",)):
+            self.assertIsNone(round_tests.chosen(self.loop()))
+        data = strict_json(self.round_dir / f"selection-{self.head()}.json")
+        self.assertEqual((data["tests"], data["budget_seconds"]), ([], 2.0))
+
+    def test_same_head_retry_cleanup_error_and_changed_head(self):
+        self.edit(self.wt, "whole_edit.py", 1, "v1", commit=True)
+        self.keep_times({"whole_edit.py": 1.5})
+        head1 = self.head()
+        with (patch.object(land, "red_tests", return_value=()),
+              patch.object(round_tests.os, "unlink", side_effect=PermissionError("locked"))):
+            self.assertEqual(round_tests.chosen(self.loop(head=head1)), (LINE, ["whole_edit.py"]))
+        first = (self.round_dir / f"selection-{head1}.json").read_text(encoding="utf-8")
+        self.keep_times({"whole_edit.py": 9.5})
+        with (patch.object(round_tests, "_now", return_value=NOW + 60),
+              patch.object(round_tests.os.path, "lexists", return_value=False),
+              patch.object(land, "red_tests", return_value=())):
+            self.assertEqual(round_tests.chosen(self.loop(head=head1)), (LINE, ["whole_edit.py"]))
+        self.assertEqual((self.round_dir / f"selection-{head1}.json").read_text(encoding="utf-8"), first)
+        self.edit(self.wt, "dot_edit.py", 1, "v2", commit=True)
+        head2 = self.head()
+        self.keep_times({"whole_edit.py": 9.5, "dot_edit.py": 3.0})
+        with patch.object(land, "red_tests", return_value=()):
+            self.assertEqual(round_tests.chosen(self.loop(head=head2)),
+                             (LINE, ["dot_edit.py", "whole_edit.py"]))
+        self.assertEqual((self.round_dir / f"selection-{head1}.json").read_text(encoding="utf-8"), first)
+        self.assertEqual(strict_json(self.round_dir / f"selection-{head2}.json")["head_sha"], head2)
+
+    def test_broken_storage_unsupported_numbers_and_no_history_db(self):
+        self.edit(self.wt, "whole_edit.py", 1, "changed", commit=True)
+        self.keep_times({"whole_edit.py": 1.5})
+        self.assertFalse((config.STATE / "history.db").exists())
+        blocker, ro_dir = self.root / "not-a-dir", self.root / "ro-dir"
+        blocker.write_text("file")
+        ro_dir.mkdir()
+        os.chmod(ro_dir, 0o500)
+        self.addCleanup(os.chmod, ro_dir, 0o700)
+        with patch.object(land, "red_tests", return_value=()):
+            for target in (blocker, ro_dir):
+                self.assertEqual(round_tests.chosen(self.loop(round_dir=target)),
+                                 (LINE, ["whole_edit.py"]))
+        with (patch.object(land, "red_tests", return_value=()),
+              patch.object(round_tests.os, "link", side_effect=PermissionError("denied"))):
+            self.assertEqual(round_tests.chosen(self.loop()), (LINE, ["whole_edit.py"]))
+        self.assertEqual(list(self.round_dir.iterdir()), [])
+        inf_times = json.dumps({"whole_edit.py": float("inf")}, allow_nan=True)
+        for overrides in (patch.object(round_tests, "_now", return_value=float("nan")),
+                          patch.object(suite_times, "snapshot", return_value=("repoid123456", inf_times))):
+            with overrides, patch.object(land, "red_tests", return_value=()):
+                self.assertEqual(round_tests.chosen(self.loop()), (LINE, ["whole_edit.py"]))
+            self.assertEqual(list(self.round_dir.iterdir()), [])
+        with (patch.object(round_tests.gitcall, "declared_suite", return_value=SHARDED),
+              patch.object(suite_times, "snapshot", return_value=("repoid123456", inf_times)),
+              patch.object(history, "test_audit", return_value=({}, 5.0, 1)),
+              patch.object(land, "red_tests", return_value=())):
+            self.assertEqual(round_tests.chosen(self.loop()), (SHARDED, ["whole_edit.py"]))
+        self.assertEqual(strict_json(self.round_dir / f"selection-{self.head()}.json")["tests"],
+                         [{"name": "whole_edit.py", "reason": "edited", "estimated_seconds": None}])
+        self.assertFalse((config.STATE / "history.db").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

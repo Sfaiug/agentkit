@@ -33,7 +33,7 @@ class UncutQuickSetAllowance(unittest.TestCase):
             lp = SimpleNamespace(wt=wt, state={"repo": "/acme", "worktree": str(wt)},
                                  scratch=False, upstream="origin/main", base_sha="base")
             with (patch.object(gitcall, "declared_suite", return_value=line),
-                  patch.object(suite_times, "handed", return_value=json.dumps(times)),
+                  patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(times))),
                   patch.object(suite_times, "origins", return_value={}),
                   patch.object(history, "test_audit", return_value=(REDS, piece, 1)),
                   patch.object(gitcall, "git", return_value="tree"),

@@ -26,9 +26,15 @@ declared.  The whole suite runs at landing alone (10 Nov 2026); on 3-16 Nov a re
 whole-repository checks, neither guaranteed by this set.
 """
 
+import contextlib
 from decimal import Decimal
+import hashlib
+import json
+import math
 import os
 from pathlib import Path
+import re
+import tempfile
 import time
 
 from . import gitcall, history, landing_history, suite_times
@@ -36,6 +42,7 @@ from . import gitcall, history, landing_history, suite_times
 # The landings looked back over: a ceiling on what a round spends, never a target, so a project
 # whose landings were red on fewer tests runs fewer.
 WINDOW = 14 * 86400
+_HEX_SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
 def _now():
@@ -49,6 +56,58 @@ def _files(tests):
     return {test.partition("::")[0] for test in tests}
 
 
+def _publish(context, decided_at, repository_id, line, budget, proposals):
+    """Atomically publish one selection proposal per round and head, leaving the first intact."""
+    def finite(value, non_negative=False):
+        if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+            return None
+        try:
+            number = float(value)
+        except (OverflowError, ValueError):
+            return None
+        return number if math.isfinite(number) and (not non_negative or number >= 0) else None
+
+    round_dir, run_id, rnd, pending_rnd, head_sha = context
+    at, budget_seconds = finite(decided_at), finite(budget, non_negative=True)
+    if (at is None or budget_seconds is None
+            or not isinstance(head_sha, str) or not _HEX_SHA.fullmatch(head_sha)
+            or not isinstance(run_id, str) or not run_id
+            or type(rnd) is not int or rnd < 1
+            or type(pending_rnd) is not int or pending_rnd != rnd
+            or not isinstance(round_dir, str) or not round_dir):
+        return
+    dest, tmp, seen, items = Path(round_dir) / f"selection-{head_sha}.json", None, set(), []
+    for name, reason, cost in proposals:
+        if name not in seen:
+            seen.add(name)
+            items.append({"name": name, "reason": reason,
+                          "estimated_seconds": finite(cost, non_negative=True)})
+    try:
+        if os.path.lexists(dest):
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "run_id": run_id, "round": rnd, "head_sha": head_sha, "decided_at": at,
+            "repository_id": repository_id if isinstance(repository_id, str) and repository_id else None,
+            "command_fingerprint": hashlib.sha256(line.encode()).hexdigest(),
+            "budget_seconds": budget_seconds, "tests": items,
+        }
+        body = json.dumps(payload, sort_keys=True, allow_nan=False) + "\n"
+        with tempfile.NamedTemporaryFile(
+                dir=dest.parent, prefix=f".selection-{head_sha}-", suffix=".tmp",
+                mode="w", encoding="utf-8", delete=False) as fh:
+            tmp = fh.name
+            fh.write(body)
+        with contextlib.suppress(FileExistsError):
+            os.link(tmp, dest)
+    except (OSError, TypeError, ValueError):
+        return
+    finally:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+
+
 def chosen(lp):
     """(the target's `tests:` line, the tests of it the round runs), or None where the round has
     none to run or does not answer for this change: it answers for a task run and for the review
@@ -58,15 +117,28 @@ def chosen(lp):
     `./tests/a.py` is git's `tests/a.py`; for a renamed file, the record's name and git's old
     path are compared as text."""
     from . import deliver, gate, land, worktrees    # here, not at the top: they reach roundloop
+    try:
+        pending = lp.state.get("review_pending") if isinstance(lp.state, dict) else None
+        commit = pending.get("reviewed_commit") if isinstance(pending, dict) else None
+        raw_dir = getattr(lp, "round_dir", None)
+        context = (os.fspath(raw_dir) if isinstance(raw_dir, (str, os.PathLike)) else None,
+                   lp.state.get("run_id") if isinstance(lp.state, dict) else None,
+                   getattr(lp, "rnd", None),
+                   pending.get("round") if isinstance(pending, dict) else None,
+                   commit.get("head_sha") if isinstance(commit, dict) else None)
+    except Exception:
+        context = None
     own = worktrees.checkout_removable(lp.state)
     if lp.scratch or (lp.state.get("review_pr") and not (lp.state.get("own_pr") and own)):
         return None
     line = gitcall.declared_suite(lp.wt, lp.upstream, ref=lp.state.get("target_sha"))
-    times = suite_times.read(suite_times.handed(lp.wt)) if line else {}
+    repository_id, raw_times = suite_times.snapshot(lp.wt) if line else (None, "")
+    times = suite_times.read(raw_times)
     if not times:
         return None
     origins = suite_times.origins(lp.wt, lp.base_sha)
-    repo, since = Path(lp.state["repo"]).name, _now() - WINDOW
+    decided_at = _now()
+    repo, since = Path(lp.state["repo"]).name, decided_at - WINDOW
     reds, piece, _ = history.test_audit(repo, since)
     # A run in the repository itself may aim at a branch origin has none of, which the line holds
     # red on nothing: it holds a target red only by a tree origin has.  `show-ref --verify` reads
@@ -98,8 +170,11 @@ def chosen(lp):
     renamed = {new: old for new, old in origins.items() if old not in (None, new)}
     moved = set(renamed.values())
     edited = {file: path for file in timed if (path := os.path.normpath(file)) in same}
-    tests = sorted((edited.keys() - held)
-                   | {new for new, old in renamed.items() if old in timed and old not in held})
+    edited_in_place = edited.keys() - held
+    edited_renamed = {new for new, old in renamed.items() if old in timed and old not in held}
+    tests = sorted(edited_in_place | edited_renamed)
+    proposals = [(name, "edited", None if name in edited_renamed else times.get(name))
+                 for name in tests]
     # One piece of the suite, a ceiling as WINDOW is: a suite cut finer runs fewer.  One the
     # target runs uncut, whatever it ran as before, or no landing ran whole in pieces yet, its
     # slowest entry's time: the finest piece it could be cut into, so the top red always fits.
@@ -126,7 +201,9 @@ def chosen(lp):
     for name, cost in candidates((test, red["landings"]) for test, red in reds.items()):
         taken.append(name)
         spent += cost
-    tests += [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
+    recent = [name for name in taken if not ("::" in name and name.partition("::")[0] in taken)]
+    tests += recent
+    proposals += [(name, "recent_landing_stop", times[name]) for name in recent]
     # Failures can identify tests before the runner has timed them.
     known = timed | red_files | _files(reds)
     paths = {new for new, old in origins.items() if new not in known and old not in known}
@@ -138,5 +215,8 @@ def chosen(lp):
     for name, _ in candidates(past.items()):
         if name not in covered:
             tests.append(name)
+            proposals.append((name, "past_shared_edit", times[name]))
             break
+    if context is not None:
+        _publish(context, decided_at, repository_id, line, budget, proposals)
     return (line, tests) if tests else None

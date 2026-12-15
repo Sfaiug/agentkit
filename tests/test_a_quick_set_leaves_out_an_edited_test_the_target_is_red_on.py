@@ -26,7 +26,7 @@ class AnEditedTestTheTargetIsRedOn(unittest.TestCase):
                             ([], (UNCUT, ["t/a.sh", "t/b.sh"])), (["t/a.sh", "t/b.sh"], None)):
             with (self.subTest(red=red),
                   patch.object(gitcall, "declared_suite", return_value=UNCUT),
-                  patch.object(suite_times, "handed", return_value=json.dumps(TIMES)),
+                  patch.object(suite_times, "snapshot", return_value=("acme", json.dumps(TIMES))),
                   patch.object(suite_times, "origins", return_value=dict.fromkeys(TIMES)),
                   patch.object(history, "test_audit", return_value=({}, None, 1)),
                   patch.object(gitcall, "git", return_value="tree"),
