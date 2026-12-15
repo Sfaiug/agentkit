@@ -6,11 +6,13 @@ by the issues their first review found, by total review rounds and by extra roun
 Own changes count by size.  Each counts in every view it has a value for.  A task is a run of
 kind `task` that ended with a verdict (`record.JUDGED`) and every later run of its change,
 however it ended or while it runs (a relaunch from its kept branch carries the change on,
-`runs.change`), one task of the team of its first run, counted where that run ended; an own
-change is the same of kind `seat PR`.  A run of another kind (a follow-up, a repair) is neither,
-an own change is no task, and a task written again under a new title is a new task: what links it
-to the one before it is their first run's plan line under the same session (`runs.plan_line`,
-`plan.link`, `runs.session`), which `seats` counts as one outcome.
+`runs.change`), one task of the team of its first run, counted where that run ended; the runs of
+its kind before that one, which ended with none (they errored or were stopped), add their hours
+and usage to what it took, and nothing else.  An own change is the same of kind `seat PR`.  A run
+of another kind (a follow-up, a repair) is neither, an own change is no task, and a task written
+again under a new title is a new task: what links it to the one before it is their first run's
+plan line under the same session (`runs.plan_line`, `plan.link`, `runs.session`), which `seats`
+counts as one outcome.
 """
 
 from collections import Counter, defaultdict
@@ -50,13 +52,13 @@ def _whole(value, low=0):
 
 
 def _judged(runs, kind, since, until):
-    """`runs` from its first judged run of `kind`, when that run ended in [since, until]; else
-    None."""
+    """(`runs` from its first judged run of `kind`, when that run ended in [since, until], and
+    those with every run of `kind` before it, whose hours and usage they took too); else empty."""
     start = next((at for at, row in enumerate(runs) if row.get("kind") == kind
                   and row["final_state"] in record.JUDGED), None)
     if start is None or not since <= (runs[start]["finished_at"] or 0) <= until:
-        return None
-    return runs[start:]
+        return [], []
+    return runs[start:], [row for row in runs[:start] if row.get("kind") == kind] + runs[start:]
 
 
 def _size(runs):
@@ -246,9 +248,10 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
     the `reviews` rows with a round above zero over every run of them
     (`reviews`), their non-negative `blocking` summed (`issues`), the `findings` rows of those
     runs whose `outcome` is a text (`disputed`) and of them those `conceded` or `dropped`
-    (`taken_back`), the hours every run of them spent, exact (`HOURS`), and the `usage`
-    (`week_meters.run_usage`'s) every run of them took by role, summed exactly, however it ended
-    or while it runs, and its tasks' shares of their orchestrators' usage (`_orchestrated`).
+    (`taken_back`), the hours every run of them spent, the runs before their first included,
+    exact (`HOURS`), and the `usage` (`week_meters.run_usage`'s) those runs took by role, summed
+    exactly, however each ended or while it runs, and its tasks' shares of their orchestrators'
+    usage (`_orchestrated`).
     Each team and crew also holds the same of its tasks live (`usage_live`) and its own `VIEWS`
     over its tasks alone: per `SIZE`
     lines, smallest first, the tasks whose size is at most `upto` and over `upto` less SIZE,
@@ -286,7 +289,8 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
         # recorded no end, takes its relaunches out with it
         runs.sort(key=lambda row: (row["run_id"] != change, row.get("started_at") or 0,
                                    row["run_id"]))
-        if own := _judged(runs, "seat PR", since, until):
+        own, spent = _judged(runs, "seat PR", since, until)
+        if own:
             share = _share(wrote, own[0], "own_orchestrator")
             if (size := _size(own)) is not None:
                 live = any(map(history.merged, own))
@@ -295,8 +299,9 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                 count["changes"] += 1
                 count["live"] += live
                 count["lines_live"] += size * live
-                _add_work(count, own, usage, share)
-        if not (task := _judged(runs, "task", since, until)):
+                _add_work(count, spent, usage, share)
+        task, spent = _judged(runs, "task", since, until)
+        if not task:
             continue
         by_run = [[row for row in reviewed.get(run["run_id"], ()) if _whole(row.get("round"), 1)]
                   for run in task]
@@ -346,7 +351,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
                 team["disputed"] += disputed
                 team["taken_back"] += taken_back
             if live:
-                _add_runs(team["usage_live"], task, usage, share)
+                _add_runs(team["usage_live"], spent, usage, share)
             counts = [team]
             if upto is not None:
                 counts.append(team["sizes"].setdefault(upto, _bucket(VIEWS[0][2])))
@@ -358,7 +363,7 @@ def counted(usage=None, seats=None, *, until=None, with_own=False):
             for count in counts:
                 count["tasks"] += 1
                 count["live"] += live
-                _add_work(count, task, usage, share)
+                _add_work(count, spent, usage, share)
         # grouped by the recorded `runs.session`, never live rename pointers
         # (`config.resolve_session`): `orch.forget_seat` drops those pointers and a reused name
         # re-points them, so reading live state would change historical 30-day counts
