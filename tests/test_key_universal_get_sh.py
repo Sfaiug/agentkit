@@ -68,6 +68,7 @@ class Bootstrap(unittest.TestCase):
             self.assertFalse(self.dir.exists())
         self.assertTrue(self.pipe(AK_REPO_URL="missing", AK_FALLBACK_REPO_URL=str(self.repo),
                                   AK_REF="main").stdout.startswith("main\n"))
+        self.assertNotIn("github.com", GET.lower())
 
     def test_empty_url_and_existing_paths(self):
         self.env["AK_REPO_URL"] = ""
