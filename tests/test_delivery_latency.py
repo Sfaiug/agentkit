@@ -54,7 +54,7 @@ def acme(encoding="UTF-8"):
     # a failed attempt's live moment no delivery; repaired on a new head
     run(db, "fix-api", 1050, state="fail", live=1150)
     approve(db, "fix-api", 1100, ONE.upper(), verdict="FAIL")
-    run(db, "fix-api-2", 1150, change="fix-api", live=1220)
+    run(db, "fix-api-2", -30, change="fix-api", live=1220)     # started before the epoch
     approve(db, "fix-api-2", 1190, TWO)
     # live once before it was approved; its approved attempt merged with no health to verify it,
     # and a repair's live moment precedes its own start
@@ -66,7 +66,7 @@ def acme(encoding="UTF-8"):
     approve(db, "add-cache-4", 1250)
     run(db, "edge", 1000, change="", live=1060)  # approved at `since`, live at the minute
     approve(db, "edge", 1000)
-    run(db, "slow", -30, change="", live=1800)   # started before the epoch, live at five minutes
+    run(db, "slow", 0, change="", live=1800)     # started at the epoch, live at five minutes
     approve(db, "slow", 0)
     approve(db, "slow", 1500)
     run(db, "late", 2000, live=2010)            # approved at `until`
@@ -83,7 +83,7 @@ def acme(encoding="UTF-8"):
     run(db, "bogus", 1200, change="garbled", state="garbled", live="garbled")
     for at, head in ((2200, ONE), (1300, "0" * 40), (1300, "HEAD" * 10), (1300, ONE[:39]), (1100, ONE),
                      ("soon", ONE), (None, ONE), (1300, None), ("garbled", ONE), (1300, "garbled"),
-                     (1300, ONE + "\0")):
+                     (1300, ONE + "\0"), (1300, ONE.encode())):
         approve(db, "bogus", at, head)
     for table, column in (("runs", "change"), ("runs", "final_state"), ("runs", "live_at"),
                           ("reviews", "approved_at"), ("reviews", "reviewed_head_sha")):

@@ -42,7 +42,7 @@ def measure(db, since, until, now, project=None):
     approval times, or a project asked of runs keeping no repository.
 
     An attempt is evidence only from a finite start (SQLite reads 9e999 as infinity): its
-    approval on a nonzero 40 or 64 digit hex head at a positive moment from its start through
+    approval on a nonzero 40 or 64 digit hex text head at a positive moment from its start through
     `now`, and its live moment from its start through `now` once it passed.  SQLite orders every
     number before any text or blob, so `<= :now` refuses a time of either; `length` ends a value
     at a NUL, where `trim` reads it whole in any encoding.
@@ -53,7 +53,8 @@ def measure(db, since, until, now, project=None):
             f"WITH attempts AS (SELECT * FROM runs WHERE abs(started_at) < 9e999{scope}), "
             f"firsts AS (SELECT {CHANGE} AS id, MIN(reviews.approved_at) AS approved "
             "FROM attempts JOIN reviews USING (run_id) "
-            "WHERE length(reviews.reviewed_head_sha) IN (40, 64) "
+            "WHERE typeof(reviews.reviewed_head_sha) = 'text' "
+            "AND length(reviews.reviewed_head_sha) IN (40, 64) "
             "AND trim(reviews.reviewed_head_sha, '0123456789abcdefABCDEF') = '' "
             "AND trim(reviews.reviewed_head_sha, '0') <> '' AND reviews.approved_at > 0 "
             "AND reviews.approved_at BETWEEN attempts.started_at AND :now GROUP BY id) "
