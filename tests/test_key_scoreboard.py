@@ -24,8 +24,8 @@ from fixtures.akbin import AK, Home
 from fixtures.gitrig import Rig
 
 TITLE = "Scoreboard (reported tokens; size now and 7 days ago)"
-LABELS = ["products", "ak", "tokens", "intent", "owner", "built", "waits", "merged", "checks", "parks", "conflicts", "sunk",
-          "broke", "rewritten", "review pairs", "findings", "ak size"]
+LABELS = ["products", "ak", "tokens", "intent", "intent live", "delivery", "owner", "built", "waits", "merged",
+          "checks", "parks", "conflicts", "sunk", "broke", "rewritten", "review pairs", "findings", "ak size"]
 # The host's own load never holds a run back or shows in the header: its readings are a roomy
 # machine's.
 ROOMY = json.dumps({"free_mb": 8192, "mem_total_mb": 16384, "load": 0, "cpus": 4})
@@ -84,6 +84,7 @@ class AnEmptyBoard(unittest.TestCase):
     def test_a_row_with_nothing_to_show_says_so_in_words(self):
         empty = {"products": "no runs ended", "ak": "no runs ended",
                  "tokens": "no tokens recorded", "intent": "not recorded",
+                 "intent live": "not recorded", "delivery": "not recorded",
                  "owner": "not recorded", "built": "no runs ended", "waits": "not recorded",
                  "merged": "no merged change", "checks": "not recorded", "parks": "not recorded",
                  "conflicts": "no merged change",
