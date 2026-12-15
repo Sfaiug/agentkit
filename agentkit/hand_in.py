@@ -22,6 +22,7 @@ ENV = "AK_HAND_IN"
 CONTINUE = "AK_HAND_IN_CONTINUE"
 FINDINGS_ENV = "AK_HAND_IN_FINDINGS"
 CHECKS_ENV = "AK_HAND_IN_CHECKS"
+OWNER_DIR = "owner"
 FINDINGS_FILE = "findings.json"
 OUTPUT_CAP = 8 * 1024
 CLOSING = ("done", "blocked", "not-needed")
@@ -323,6 +324,10 @@ def site_proof(row):
     return row.get("path"), row.get("line"), evidence.get("run"), evidence.get("quote")
 
 
+def owner_check(role, shared_quote_dir):
+    return role == "reviewer-scratch" and shared_quote_dir == OWNER_DIR
+
+
 def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=(), *,
             shared_quote_dir=None):
     # bytes a shell passed that are not UTF-8 reach Python as lone surrogates, which the
@@ -367,6 +372,9 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         kind, site, what, why, *args = argv
     if not what.strip() or not why.strip():
         raise config.Error("supply both what is wrong and why it matters")
+    if owner_check(role, shared_quote_dir):
+        if kind != "finding" or len(args) != 2 or args[0] != "--quote" or not args[1].strip():
+            raise config.Error('use finding with --quote "exact words from the owner\'s message or answer"')
     flags = {}
     for i in range(0, len(args), 2):
         flag = args[i]
