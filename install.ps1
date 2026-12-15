@@ -98,7 +98,7 @@ if (Test-Path -LiteralPath $binAk -PathType Leaf) {
         $env:AK_CLIENT_HOME = $homeDir
         $global:LASTEXITCODE = 1
         if ($legacyHop) {
-          & $py.Source -c 'import os, pathlib, sys; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).resolve().parent.parent)); from agentkit import client_hop as h; a = sys.argv[2:]; s, r = (''attach'', a) if not a or a[0].startswith(''-'') else (a[0], a[1:]); p = os.environ[''AK_CLIENT_HOME'']; sys.exit(h.client_menu(h.server_alias(p), dry_run=bool(r), home=p) if s == ''attach'' and r in ([], [''--dry-run'']) else h.cli(a))' $binAk @args
+          & $py.Source -c 'import sys; sys.path[:1] == [''''] and sys.path.pop(0); import os, pathlib; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).resolve().parent.parent)); from agentkit import client_hop as h; a = sys.argv[2:]; s, r = (''attach'', a) if not a or a[0].startswith(''-'') else (a[0], a[1:]); p = os.environ[''AK_CLIENT_HOME'']; sys.exit(h.client_menu(h.server_alias(p), dry_run=bool(r), home=p) if s == ''attach'' and r in ([], [''--dry-run'']) else h.cli(a))' $binAk @args
         } else {
           & $py.Source $binAk @args
         }

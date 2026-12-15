@@ -188,7 +188,10 @@ foreach ($case in @(@('Continue', $false, $null), @('Stop', $true, 'keep-home'))
             other = shell_profile / ".agentkit" / "state" / "server"
             other.parent.mkdir(parents=True)
             other.write_text("other-team\n")
-            ran = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", code],
+            proj = root / "project"; proj.mkdir()
+            for shadow in ("pathlib.py", "os.py", "agentkit.py"):
+                (proj / shadow).write_text("raise RuntimeError('cwd module shadowed stdlib')\n")
+            ran = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", code], cwd=proj,
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
             self.assertEqual(ran.returncode, 0, ran.stderr)
             got = json.loads(seen.read_text())
