@@ -35,7 +35,9 @@ class OpenCodeQuestions(Sandbox):
                     "⇆ tab  enter submit  esc dismiss")
         dialogs = [box + "  ┃  " + keys + "\n  ┃" for keys in controls]
         custom = clipped + "\n  ┃\n  ┃  enter submit  esc close\n  ┃"
-        for dialog in (wrapped, clipped, custom, *dialogs):
+        border = clipped.replace("Which color?", "Which border, ╹ or ╹▀▀▀?")
+        typed = custom.replace("Type your own answer", "Use ╹ as the left edge.")
+        for dialog in (wrapped, clipped, custom, border, typed, *dialogs):
             with self.subTest(dialog=dialog):
                 self.assertEqual(word(dialog), "needs you")
                 self.assertEqual(word(resized(dialog)), "needs you")
