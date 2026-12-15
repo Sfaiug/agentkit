@@ -284,27 +284,14 @@ out = pathlib.Path(sys.argv[6])
         self.assertIn("A new finding blocks wherever it is in the change.", prompt)
         self.assertEqual(self.records("finding"), [("api.py", 1, "still failing; it blocks until its proof passes")])
 
-    def disputed(self):
-        """Two findings at one site; the fix round mends one and disputes the other."""
-        self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed),
-                                     finding("api.py:2", "flag is misnamed", self.never)), "FAIL")
-        self.write('mode = "branch"\nflag = "fixed"\nextra = 1\n', "Fix the flag; the name is right")
+    def disputed(self, *others):
+        self.assertEqual(self.review(finding("api.py:2", "flag is wrong", self.flag_fixed), *others), "FAIL")
         self.dispute("api.py", 2, "flag is wrong", probe("True"))
 
-    def test_a_dispute_leaves_every_finding_at_its_site_to_the_reviewer(self):
-        # A dispute names its site, not one finding there: ak replays none.
-        self.disputed()
-        self.assertEqual(self.review(["concede", "api.py:2", "The fix is correct."]), "PASS")
-        self.assertEqual(self.records("finding"), [])
-        prompt = self.prompt()
-        self.assertIn("api.py:2 - flag is wrong - disputed by the fixer", prompt)
-        self.assertIn("api.py:2 - flag is misnamed - disputed by the fixer", prompt)
-        [conceded] = self.lp.state["disputes"]
-        self.assertTrue(conceded.startswith("Conceded: api.py:2 - flag is wrong"), conceded)
-
     def test_a_finding_the_reviewer_hands_in_again_at_a_disputed_site_blocks(self):
-        self.disputed()
-        self.assertEqual(self.review(finding("api.py:2", "flag is misnamed", self.never)), "FAIL")
+        other = finding("api.py:2", "flag is misnamed", self.never)
+        self.disputed(other)
+        self.assertEqual(self.review(other), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, "")])
         self.assertNotIn("disputes", self.lp.state)
 
