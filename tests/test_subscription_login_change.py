@@ -123,7 +123,7 @@ class LoginChange(unittest.TestCase):
         self.assertEqual(logins.since("anthropic"), ("b@acme.test", "pro", 41 + logins.ASK_EVERY))
 
     def test_a_login_known_only_by_its_end_is_one_a_renewal_replaces_or_replaced_by(self):
-        read, nobody = logins.read, {"email": None, "ends": None, "plan": None}
+        read, nobody = logins._read_for_update, {"email": None, "ends": None, "plan": None}
         second = {"email": "two@acme.test", "ends": FAR, "plan": "pro", "checked_at": 1}
 
         def read_late():    # unreadable until the adapter answered, and slow
@@ -142,7 +142,7 @@ class LoginChange(unittest.TestCase):
                     logins.refresh(self.cfg, now=1 + logins.ASK_EVERY)
                 self.answer("default", *after)
                 self.now = 10
-                with patch.object(logins, "read", side_effect=read_late):
+                with patch.object(logins, "_read_for_update", side_effect=read_late):
                     logins.renewed(self.cfg, "anthropic", "default")
                 self.assertEqual(logins.since("anthropic"), (*after[:2], self.answered), gap)
                 self.assertEqual(logins.read()["anthropic"]["default"]["checked_at"], self.now)
