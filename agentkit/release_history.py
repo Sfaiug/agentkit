@@ -17,7 +17,6 @@ together or neither, and the next save carries both after one was lost.  A recor
 A pending notice from before these records carries no `alert` and stays unattributed.
 """
 
-import math
 import uuid
 
 from . import history
@@ -44,20 +43,19 @@ def accept(state, pending, st, at):
 def handed_back(state, pending, at):
     """Mark the alert `pending` carries handed back `at`, never before its detection; the first
     mark stands."""
-    records, alert_id = state.get(STORE), pending.get("alert")
-    entry = records.get(alert_id) if isinstance(records, dict) and isinstance(alert_id, str) else None
-    if _whole(alert_id, entry) and entry["handback_recorded_at"] is None:
+    entry = _owned(state, pending)
+    if entry and entry["handback_recorded_at"] is None:
         entry["handback_recorded_at"] = max(at, entry["detected_at"])
 
 
 def prune(state, now):
-    """Keep each record a pending notice carries, and any other detected or handed back within
-    `history.REWRITE_WINDOW` of `now`."""
+    """Keep each record a pending notice carries, and any other whole one detected or handed
+    back within `history.REWRITE_WINDOW` of `now`."""
     episodes = state.get("after_merge")
-    carried = {episode["pending"].get("alert")
-               for episode in (episodes.values() if isinstance(episodes, dict) else ())
-               if isinstance(episode, dict) and isinstance(episode.get("pending"), dict)
-               and isinstance(episode["pending"].get("alert"), str)}
+    owned = (_owned(state, episode.get("pending"))
+             for episode in (episodes.values() if isinstance(episodes, dict) else ())
+             if isinstance(episode, dict))
+    carried = {entry["alert_id"] for entry in owned if entry}
     records = state.get(STORE)
     for alert_id, entry in list(records.items() if isinstance(records, dict) else ()):
         if alert_id not in carried and not (_whole(alert_id, entry) and now - max(
@@ -69,20 +67,34 @@ def alerts(state, run_id):
     """Run `run_id`'s whole records, earliest detection first, whatever order the mapping came
     back in from JSON."""
     records = state.get(STORE) if isinstance(state, dict) else None
-    found = [{field: entry.get(field) for field in FIELDS}
+    found = [{field: entry[field] for field in FIELDS}
              for alert_id, entry in (records.items() if isinstance(records, dict) else ())
              if _whole(alert_id, entry) and entry["run_id"] == run_id]
     return sorted(found, key=lambda entry: (entry["detected_at"], entry["alert_id"]))
 
 
+def _owned(state, pending):
+    """The whole record `pending` carries, where it names that notice's own run and merge commit."""
+    records = state.get(STORE)
+    alert_id = pending.get("alert") if isinstance(pending, dict) else None
+    entry = records.get(alert_id) if isinstance(records, dict) and isinstance(alert_id, str) else None
+    if _whole(alert_id, entry) and (entry["run_id"], entry["merge_sha"]) == (pending.get("run"), pending.get("sha")):
+        return entry
+    return None
+
+
 def _time(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    # Seconds before the year 2286: a larger JSON integer would overflow the float sums that age it.
+    return type(value) in (int, float) and 0 <= value < 1e10
 
 
 def _whole(alert_id, entry):
-    """Whether `entry` is a record of every field, filed under its own id."""
-    return (isinstance(entry, dict) and isinstance(alert_id, str) and entry.get("alert_id") == alert_id
-            and all(isinstance(entry.get(field), str) and entry[field] for field in ("run_id", "merge_sha"))
-            and _time(entry.get("detected_at"))
-            and (entry.get("handback_recorded_at") is None or _time(entry["handback_recorded_at"]))
-            and type(entry.get("deployment_at_detection")) in (bool, type(None)))
+    """Whether `entry` holds every field, filed under its own id, handed back no earlier than detected."""
+    if not (isinstance(entry, dict) and set(FIELDS) <= entry.keys() and isinstance(alert_id, str)
+            and entry["alert_id"] == alert_id):
+        return False
+    handback = entry["handback_recorded_at"]
+    return (all(isinstance(entry[field], str) and entry[field] for field in ("run_id", "merge_sha"))
+            and _time(entry["detected_at"])
+            and (handback is None or _time(handback) and handback >= entry["detected_at"])
+            and type(entry["deployment_at_detection"]) in (bool, type(None)))

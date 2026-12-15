@@ -88,25 +88,39 @@ class ReleaseSignal(HealthAfterMerge):
                           for alert in (first, second)], [(sha, NOW, NOW), (sha, NOW + 120, NOW + 120)])
         self.assertEqual(len(self.lines), 2)
 
-    def test_a_legacy_notice_stays_unattributed_and_malformed_records_are_ignored(self):
-        _, sha = self.broken()
-        entry = {"alert_id": "z", "run_id": "run-a", "merge_sha": sha, "detected_at": NOW - 2,
-                 "handback_recorded_at": None, "deployment_at_detection": None}
-        stored = json.loads(json.dumps({"release_alerts": {
-            "z": entry, "a": {**entry, "alert_id": "a", "detected_at": NOW - 1, "handback_recorded_at": NOW},
-            "old": {**entry, "alert_id": "old", "detected_at": NOW - history.REWRITE_WINDOW},
-            "b": {**entry, "alert_id": "b", "detected_at": "soon"}, "c": "junk",
-            "d": {**entry, "alert_id": "d", "deployment_at_detection": 1}}}, sort_keys=True))
-        self.assertEqual([alert["alert_id"] for alert in release_history.alerts(stored, "run-a")],
-                         ["old", "z", "a"])
-        self.state = {**stored, "after_merge": {KEY: {"pending": {
-            "sha": sha, "line": "health: exit 1 failed on main after this merge.", "typed": None,
-            "run": "run-a", "check": "health: exit 1", "source": "health", "finished": NOW - 600,
-            "target": "main", "session": SEAT}}}}
-        self.tick()
-        self.assertEqual((len(self.lines), self.state["after_merge"][KEY]["notified"]), (1, sha))
-        # the same run and merge commit attribute nothing: z, of another episode, stays untold
-        self.assertEqual(self.state["release_alerts"], {"z": entry, "a": stored["release_alerts"]["a"]})
+    def test_a_notice_without_its_own_whole_record_is_told_unattributed(self):
+        # legacy, another run's, another merge's, incomplete, absurdly late, reversed
+        for link in (None, "other", "w", "e", "g", "f"):
+            with self.subTest(link=link):
+                self.setUp()
+                _, sha = self.broken()
+                entry = {"alert_id": "z", "run_id": "run-a", "merge_sha": sha, "detected_at": NOW - 2,
+                         "handback_recorded_at": None, "deployment_at_detection": None}
+                store = {"z": entry, "a": {**entry, "alert_id": "a", "detected_at": NOW - 1,
+                                           "handback_recorded_at": NOW},
+                         "w": {**entry, "alert_id": "w", "merge_sha": "1" * 40, "detected_at": NOW - 3},
+                         "old": {**entry, "alert_id": "old", "detected_at": NOW - history.REWRITE_WINDOW},
+                         "other": {**entry, "alert_id": "other", "run_id": "run-b",
+                                   "detected_at": NOW - history.REWRITE_WINDOW},
+                         "b": {**entry, "alert_id": "b", "detected_at": "soon"}, "c": "junk",
+                         "d": {**entry, "alert_id": "d", "deployment_at_detection": 1},
+                         "e": {**entry, "alert_id": "e"}, "g": {**entry, "alert_id": "g", "detected_at": 10 ** 309},
+                         "f": {**entry, "alert_id": "f", "handback_recorded_at": NOW - 3}}
+                del store["e"]["handback_recorded_at"]
+                stored = json.loads(json.dumps({"release_alerts": store}, sort_keys=True))
+                self.assertEqual([alert["alert_id"] for alert in release_history.alerts(stored, "run-a")],
+                                 ["old", "w", "z", "a"])
+                watch.save_state({**stored, "after_merge": {KEY: {"pending": {
+                    "sha": sha, "line": "health: exit 1 failed on main after this merge.", "typed": None,
+                    "run": "run-a", "check": "health: exit 1", "source": "health", "finished": NOW - 600,
+                    "target": "main", "session": SEAT, **({"alert": link} if link else {})}}}})
+                self.state = watch.load_state()
+                self.tick()
+                saved = watch.load_state()
+                self.assertEqual((len(self.lines), saved["after_merge"][KEY]["notified"]), (1, sha))
+                self.assertEqual(history.get("run-a")["broke_after_merge"], "health")
+                # nothing is marked from a bare run or merge commit: z and w, of other episodes, stay untold
+                self.assertEqual(saved["release_alerts"], {key: store[key] for key in "zaw"})
 
     def test_deployment_at_detection_is_the_runs_last_recorded_reading(self):
         for deployed, reading in (("exit 0", True), ("exit 1", False), (None, None)):
