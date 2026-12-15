@@ -1,8 +1,4 @@
-"""Reuse only intact releases, and prune under the same lock as publication."""
-import fcntl, os, runpy, stat, subprocess, threading, unittest
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from unittest.mock import patch
+import concurrent.futures, fcntl, os, pathlib, runpy, stat, subprocess, threading, unittest.mock
 import test_key_agorsy_site as site
 
 
@@ -12,7 +8,7 @@ class SyncPrune(unittest.TestCase):
     def setUp(self):
         self.addCleanup(os.umask, os.umask(0o022))
         site.AgorsySync.setUp(self)
-        self.releases = Path(f"{self.web}.releases")
+        self.releases = pathlib.Path(f"{self.web}.releases")
         self.mirror = self.web / "agentkit.git"
 
     def publish(self):
@@ -44,7 +40,9 @@ class SyncPrune(unittest.TestCase):
         self.assertEqual(cur := self.publish(), self.publish())
         self.git(f"--git-dir={self.mirror}", "repack", "-ad")
         self.git(f"--git-dir={self.mirror}", "update-server-info")
+        self.git("clone", "--bare", "--local", self.mirror, backup := self.tmp / "backup.git")
         self.assertEqual(self.publish(), cur)
+        self.assertEqual(stat.S_IMODE(next(backup.rglob("*.pack")).stat().st_mode), 0o444)
         for p in (self.mirror / "objects/pack").glob("pack-*"):
             p.rename(p.with_name("archive-" + p.name[5:]))
         self.git(f"--git-dir={self.mirror}", "update-server-info")
@@ -57,18 +55,18 @@ class SyncPrune(unittest.TestCase):
         tree = self.git("-C", self.work, "rev-parse", "live^{tree}")
         cur = self.publish()
         for path, damage in [
-            ("get.sh", Path.unlink), ("get.sh", lambda p: p.write_bytes(b"x" * p.stat().st_size)),
+            ("get.sh", pathlib.Path.unlink), ("get.sh", lambda p: p.write_bytes(b"x" * p.stat().st_size)),
             ("agentkit.git/info/refs", lambda p: p.write_bytes(b"stale")),
             ("agentkit.git/objects/info/packs", lambda p: p.write_bytes(b"P gone.pack\n\n")),
-            (f"agentkit.git/objects/{tree[:2]}/{tree[2:]}", Path.unlink),
-            ("agentkit.git/shallow", Path.touch), ("agentkit.git/objects/info/alternates", Path.touch),
+            (f"agentkit.git/objects/{tree[:2]}/{tree[2:]}", pathlib.Path.unlink),
+            ("agentkit.git/shallow", pathlib.Path.touch), ("agentkit.git/objects/info/alternates", pathlib.Path.touch),
             ("agentkit.git/HEAD", lambda p: p.write_bytes(b"ref: refs/heads/main\xc2\xa0\n")),
             ("agentkit.git/HEAD", lambda p: p.write_bytes(b"ref: refs/heads/main\xff\n")),
             ("agentkit.git/HEAD", lambda p: p.write_bytes(b"ref:  refs/heads/main\n")),
             ("", lambda p: p.chmod(0o700)), ("index.html", lambda p: p.chmod(0o600)),
             ("agentkit.git/refs/tags", lambda p: p.chmod(0)),
             ("agentkit.git/info/refs", lambda p: (p.unlink(), os.mkfifo(p))),
-            ("agentkit.git/objects/pack/\udcff.pack", Path.touch),
+            ("agentkit.git/objects/pack/\udcff.pack", pathlib.Path.touch),
         ]:
             with self.subTest(path=path, damage=damage):
                 damage(cur / path)
@@ -91,8 +89,6 @@ class SyncPrune(unittest.TestCase):
         self.assertEqual(self.git(f"--git-dir={self.mirror}", "show", "live:get.sh"), "live get.sh")
 
     def test_publishers_refresh_under_lock_and_tolerate_prune_failure(self):
-        with patch.dict(os.environ, self.env):
-            main = runpy.run_path(str(site.SYNC))["main"]
         barrier = threading.Barrier(2, action=lambda: self.commit({"get.sh": "new"}), timeout=30)
         flock, scandir = fcntl.flock, os.scandir
         def lock(fd, flags):
@@ -104,8 +100,10 @@ class SyncPrune(unittest.TestCase):
                     flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 raise OSError("prune failed")
             return scandir(path)
-        with patch("fcntl.flock", lock), patch("os.scandir", scan), ThreadPoolExecutor(2) as pool:
-            list(pool.map(lambda _: main(self.work, self.web), range(2)))
+        with unittest.mock.patch.dict(os.environ, self.env), concurrent.futures.ThreadPoolExecutor(2) as pool:
+            main = runpy.run_path(str(site.SYNC))["main"]
+            with unittest.mock.patch("fcntl.flock", lock), unittest.mock.patch("os.scandir", scan):
+                list(pool.map(lambda _: main(self.work, self.web), range(2)))
         self.assertEqual(list(self.releases.glob("rel-*")), [self.web.readlink()])
         self.assertEqual((self.web / "get.sh").read_text(), "new")
 

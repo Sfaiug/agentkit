@@ -37,30 +37,27 @@ def _matches(web, releases, shas, fmt, served):
     try:
         def _raise(error):
             raise error
-
         raw = os.readlink(web)
-        name = os.path.basename(raw)
-        cur = releases / name
+        cur = releases / (name := os.path.basename(raw))
         if not name.startswith("rel-") or raw != str(cur) or cur.lstat().st_mode != stat.S_IFDIR | 0o755:
             return None
         mirror = cur / "agentkit.git"
         objects = mirror / "objects"
-        packdir = os.fsencode(objects / "pack")
-        listing = objects / "info/packs"
+        packdir, listing = os.fsencode(objects / "pack"), objects / "info/packs"
+        repacked = []
         for d, dirs, files in os.walk(os.fsencode(cur), onerror=_raise, followlinks=False):
             if any(os.lstat(os.path.join(d, f)).st_mode != stat.S_IFDIR | 0o755 for f in dirs):
                 return None
             for f in files:
-                st = os.lstat(path := os.path.join(d, f))
+                mode = os.lstat(path := os.path.join(d, f)).st_mode
                 # Repack writes read-only packs and regenerates the listing under its own umask.
-                if st.st_nlink == 1 and ((st.st_mode == stat.S_IFREG | 0o444 and d == packdir and f.startswith(b"pack-"))
-                        or (st.st_mode == stat.S_IFREG | 0o664 and path == os.fsencode(listing))):
-                    os.chmod(path, 0o644)
-                elif st.st_mode != stat.S_IFREG | 0o644:
+                if ((mode == stat.S_IFREG | 0o444 and d == packdir and f.startswith(b"pack-"))
+                        or (mode == stat.S_IFREG | 0o664 and path == os.fsencode(listing))):
+                    repacked.append(path)
+                elif mode != stat.S_IFREG | 0o644:
                     return None
-        if os.path.lexists(mirror / "shallow") or os.path.lexists(objects / "info/alternates"):
-            return None
-        if set(os.listdir(cur)) != {"agentkit.git", *served}:
+        if (os.path.lexists(mirror / "shallow") or os.path.lexists(objects / "info/alternates")
+                or set(os.listdir(cur)) != {"agentkit.git", *served}):
             return None
         refs = f"{shas['live']}\trefs/heads/live\n{shas['main']}\trefs/heads/main\n".encode()
         for fname, blob in {**served, "agentkit.git/info/refs": refs, "agentkit.git/HEAD": b"ref: refs/heads/main\n"}.items():
@@ -86,6 +83,11 @@ def _matches(web, releases, shas, fmt, served):
                 and check(b"refs/heads/live\nrefs/heads/main\n", "for-each-ref", "--format=%(refname)")
                 and all(check(f"{sha}\n".encode(), "show-ref", "--verify", "--hash", f"refs/heads/{b}") for b, sha in shas.items())
                 and check(None, "fsck", "--connectivity-only", "--no-dangling", "--no-progress")):
+            for path in repacked:
+                if os.lstat(path).st_nlink > 1:  # Never chmod a local clone's copy.
+                    with tempfile.TemporaryDirectory(dir=releases) as tmp:
+                        os.replace(shutil.copyfile(path, Path(tmp) / "copy"), path)
+                os.chmod(path, 0o644)
             return cur
     except OSError:
         return None
