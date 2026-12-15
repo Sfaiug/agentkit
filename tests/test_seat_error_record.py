@@ -300,6 +300,19 @@ class SeatErrorRecord(unittest.TestCase):
                 self.assertEqual(watch.recorded_error("claude", name, words=True),
                                  expected.split("\n")[0])
 
+    def test_a_turn_claude_started_supersedes_a_subscription_refusal(self):
+        from test_harness_started_turns import CLAUDE_TURNS
+
+        refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        for case, turn in CLAUDE_TURNS.items():
+            with self.subTest(case=case):
+                marks = turn.copy()
+                newer = prompt(marks.pop("text")) | marks
+                name = self.record("claude", [refusal, newer], "❯")
+                self.assertEqual(watch.recorded_error("claude", name), "")
+                self.account(name)
+                self.assertEqual((self.marked, self.typed), ([], []))
+
     def test_a_recorded_error_followed_by_a_newer_prompt_is_no_stall(self):
         for harness, kind, status, text, _ in CASES:
             with self.subTest(harness=harness, kind=kind):

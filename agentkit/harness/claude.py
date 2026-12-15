@@ -456,12 +456,13 @@ def error(record, cwd, conversation, kind=True):
         return None
 
     def message_here(entry):
-        if entry.get("type") in ("user", "assistant"):
+        if entry.get("type") == "assistant":
             return not any(entry.get(key) for key in UNSAID)
-        return prompt(entry) is not None
+        # Claude's own prompts are marked isMeta but still start a new turn.
+        return not entry.get("isSidechain") and (entry.get("type") == "user" or begins(entry))
 
     entry = last_entry(path, message_here)
-    if not entry or entry["type"] != "assistant" or entry.get("isApiErrorMessage") is not True:
+    if not entry or entry.get("type") != "assistant" or entry.get("isApiErrorMessage") is not True:
         return ""
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
