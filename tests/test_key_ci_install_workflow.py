@@ -1,4 +1,4 @@
-"""The install workflow runs real client installs and the Linux sandbox checks."""
+"""The install workflow runs real client and server installs and the Linux sandbox checks."""
 
 import json
 from pathlib import Path
@@ -68,12 +68,13 @@ class InstallWorkflow(unittest.TestCase):
 
     def test_jobs(self):
         runners = {"linux-distros": "ubuntu-latest", "linux-sandbox": "ubuntu-latest",
-                   "macos-client": "macos-15", "windows-client": "windows-latest"}
+                   "linux-server": "ubuntu-latest", "macos-client": "macos-15",
+                   "windows-client": "windows-latest"}
         self.assertEqual({name: job["runs-on"] for name, job in self.jobs.items()}, runners)
         for name, job in self.jobs.items():
             with self.subTest(job=name):
                 checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v4")
-                if name in ("linux-distros", "macos-client"):
+                if name in ("linux-distros", "linux-server", "macos-client"):
                     self.assertEqual(checkout["with"]["fetch-depth"], "0")
 
     def test_unix_clients(self):
@@ -96,6 +97,16 @@ class InstallWorkflow(unittest.TestCase):
         script = self.script("linux-sandbox")
         for command in ("bash tools/pkg.sh install bwrap", "box.check()", "test_key_windows_wsl2_helper.py",
                         "test_key_windows_wsl2_server.py"):
+            self.assertIn(command, script)
+
+    def test_linux_server(self):
+        script = self.script("linux-server")
+        for command in ("git checkout --detach", "git branch -f main HEAD", "git branch -f live HEAD",
+                        "akserver", "AK_REPO_URL=/tmp/src-repo", "AK_REF=main",
+                        "get.sh --server", "apparmor_parser -R",
+                        "/home/akserver/.local/bin/ak --help", "box.check()",
+                        "systemctl is-active --quiet cron",
+                        "test ! -e /home/akserver/.agentkit/state/server"):
             self.assertIn(command, script)
 
     def test_windows_clients(self):
