@@ -26,8 +26,7 @@ WHERE r.repo=?1 AND r.final_state='pass'
          AND other.kind=t.kind AND other.tree=t.tree AND other.round=t.round)=1
     -- Bound the entire chain above negative infinity and below the finite cutoff.
     AND r.started_at > -9e999 AND c.started_at BETWEEN r.started_at AND c.finished_at
-    AND c.finished_at<=t.at
-    AND r.finished_at BETWEEN t.at AND ?3
+    AND c.finished_at<=t.at AND r.finished_at BETWEEN t.at AND ?3
     AND typeof(t.test)='text' AND typeof(t.run_id)='text' AND typeof(r.change)='text'
     AND typeof(t.tree)='text' AND typeof(r.merge_sha)='text'
 """
@@ -43,7 +42,7 @@ def _interval(start, end):
             and -math.inf < start <= end < math.inf)
 
 
-def _receipt(run_id, checkout, target):
+def _receipt(run_id, checkout, target, change):
     """The approved head, merge and dates of this checkout's run, if still recorded."""
     if (not _name(run_id) or run_id in (".", "..") or run_id != run_id.strip()
             or re.search(r"[/\\\x00-\x1f\x7f]", run_id)):
@@ -59,30 +58,34 @@ def _receipt(run_id, checkout, target):
     if (state.get("run_id") != run_id or state.get("repo") != str(checkout)
             or not isinstance(branch, str) or branch.removeprefix("origin/") != target):
         return
-    if (state.get("state") != "pass" or state.get("merged") is not True
-            or state.get("verdict") != "PASS"
+    if (state.get("state") != "pass" or state.get("merged") is not True or state.get("verdict") != "PASS"
             or state.get("on_target") or state.get("unattended")
             or transitions.run_kind(state) not in ("task", "seat PR")):
+        return
+    pr = state.get("review_pr")
+    if pr is not None and (state.get("own_pr") is not True or not transitions.pr_key(pr)
+                           or transitions.change_name(state) != change):
         return
     notes = state.get("followups", [])
     if not isinstance(notes, list) or any(not isinstance(n, str) or n.startswith("flaky:") for n in notes):
         return
     review = state.get("review")
+    if not isinstance(review, dict) or review.get("no_review") or review.get("verdict") != "PASS":
+        return
+    code = review.get("returncode")
+    if (pr or "returncode" in review) and (type(code) is not int or code != 0):
+        return
     start, end = state.get("started_at"), state.get("finished_at")
-    if (isinstance(review, dict) and not review.get("no_review")
-            and review.get("verdict") == "PASS"
-            and (review.get("done_when") is True
-                 or (state.get("review_pr") and review.get("done_when", False) is None))
-            and _interval(start, end)):
+    if _interval(start, end) and (review.get("done_when") is True
+                                  or pr and review.get("done_when", False) is None):
         return review.get("passed_head_sha"), record.merge_sha(state), start, end
 
 
 def sightings(db, checkout, target, command, since, until):
     """Distinct (test, run_id, change, reviewed_head, merge_sha, at) observations in [since, until]."""
     if (not isinstance(checkout, Path) or not checkout.is_absolute() or not checkout.name
-            or not _name(target)
-            or not isinstance(command, str) or not command.strip() or "\0" in command
-            or not _interval(since, until)):
+            or not _name(target) or not _interval(since, until)
+            or not isinstance(command, str) or not command.strip() or "\0" in command):
         return []
     found, receipts = {}, {}
     try:
@@ -99,7 +102,7 @@ def sightings(db, checkout, target, command, since, until):
                     or not all(_SHA.fullmatch(sha) and sha.strip("0") for sha in (head, merge))):
                 continue
             if run_id not in receipts:
-                receipts[run_id] = _receipt(run_id, checkout, target)
+                receipts[run_id] = _receipt(run_id, checkout, target, change)
             if not receipts[run_id]:
                 continue
             approved, merged, start, end = receipts[run_id]

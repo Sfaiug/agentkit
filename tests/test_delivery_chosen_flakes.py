@@ -21,6 +21,7 @@ class ChosenFlakes(Sandbox):
         super().setUp()
         self.repo = self.root / "acme"
         self.directory = self.run_check(RUN, self.repo)
+        self.state = record.saved(self.directory)
         self.db = self.enterContext(closing(history._connect()))
 
     def run_check(self, run, repo, head=HEAD, merge=MERGE):
@@ -30,9 +31,8 @@ class ChosenFlakes(Sandbox):
                                            head_sha=OLD), followups=["api.py:4 unrelated issue"])
         history.start_run(run, repo=repo, change="fix-api", started_at=9950, kind="task", no_review=0)
         checked = (directory, 2, "chosen", head)
-        with patch.object(history.time, "time", return_value=9990):
-            with history.check(checked, COMMAND, 9980) as check:
-                check["exit"] = 0
+        with patch.object(history.time, "time", return_value=9990), history.check(checked, COMMAND, 9980) as check:
+            check["exit"] = 0
         history.test_reds(checked, {}, [TEST])
         history.update_run(run, merge_sha=merge, final_state="pass", finished_at=10010)
         return directory
@@ -85,21 +85,24 @@ class ChosenFlakes(Sandbox):
         self.assertCountEqual(self.read(), [SEEN, ("x#1", RUN, "fix-api", HEAD, MERGE, 10010)])
 
     def test_seat_pr_can_defer_the_suite_to_landing(self):
-        state = record.saved(self.directory)
-        state = dict(state, review_pr="https://github.com/acme/acme/pull/42", own_pr=True,
-                     own_orchestrator="writer", executor=None,
-                     review=dict(state["review"], done_when=None, returncode=0, tree_sha="d" * 40,
-                                 reviewer=state["reviewer"], reviewer_provider="openai"))
+        review = dict(self.state["review"], done_when=None, returncode=0, tree_sha="d" * 40,
+                      reviewer=self.state["reviewer"], reviewer_provider="openai")
+        state = dict(self.state, review_pr="https://github.com/acme/acme/pull/42", own_pr=True,
+                     own_orchestrator="writer", executor=None, review=review)
+        record.save_state(self.directory, state)
         self.db.execute("UPDATE runs SET kind='seat PR', change='acme/acme#42'")
-        record.save_state(self.directory, state)
         self.assertEqual(self.read(), [(TEST, RUN, "acme/acme#42", HEAD, MERGE, 10000)])
-        state["review"].pop("done_when")
-        record.save_state(self.directory, state)
-        self.assertEqual(self.read(), [])
+        for changes in (dict(own_pr="false"), dict(review_pr="https://github.com/acme/acme/issues/42"),
+                        dict(review_pr="https://github.com/acme/acme/pull/43"),
+                        *(dict(review=dict(review, returncode=code)) for code in (1, 124, False, None)),
+                        dict(review={k: v for k, v in review.items() if k != "done_when"})):
+            with self.subTest(changes=changes):
+                record.save_state(self.directory, dict(state, **changes))
+                self.assertEqual(self.read(), [])
 
     def test_missing_or_ineligible_receipts(self):
         path = self.directory / "run.json"
-        state = record.saved(self.directory)
+        review = self.state["review"]
         path.unlink()
         self.assertEqual(self.read(), [])
         path.write_text("{")
@@ -108,38 +111,35 @@ class ChosenFlakes(Sandbox):
                         dict(started_at=None), dict(started_at=9991), dict(started_at=-float("inf")),
                         dict(finished_at=None), dict(finished_at=9999), dict(finished_at=10011),
                         dict(finished_at=float("nan")), dict(started_at=True), dict(target=[]),
-                        dict(review=dict(state["review"], verdict="FAIL")),
-                        dict(review=dict(state["review"], done_when=False)),
-                        dict(review=dict(state["review"], done_when=None)),
+                        dict(review=dict(review, verdict="FAIL")), dict(review=dict(review, returncode=1)),
+                        dict(review=dict(review, done_when=False)), dict(review=dict(review, done_when=None)),
                         dict(night="2026-12-14T01:00:00Z", unattended=False, launched_session=None),
                         dict(merge_sha=OLD), dict(verdict="FAIL"), dict(review=[]),
-                        dict(review=dict(state["review"], passed_head_sha=OLD)),
+                        dict(review=dict(review, passed_head_sha=OLD)),
                         dict(review=dict(head_sha=HEAD, verdict="PASS", done_when=True)),
                         dict(checks_only=True), dict(reviewers=[]),
                         dict(repair={"flaky": True}), dict(unattended=True), dict(followup={"run": "fix"}),
                         dict(followups=["flaky: sh check failed, then passed on its re-run"]),
                         dict(followups=[{}]), dict(target="origin/next"), dict(base="origin/origin/main")):
             with self.subTest(changes=changes):
-                record.save_state(self.directory, {**state, **changes})
+                record.save_state(self.directory, dict(self.state, **changes))
                 self.assertEqual(self.read(), [])
 
     def test_receipt_replaced_by_another_process_during_a_read_pass(self):
-        state = record.saved(self.directory)
         with look.one_look():
             self.assertEqual(self.read(), [SEEN])
             replacement = self.directory / "run.tmp"
-            replacement.write_text(json.dumps(dict(state, target="origin/next")))
+            replacement.write_text(json.dumps(dict(self.state, target="origin/next")))
             replacement.replace(self.directory / "run.json")
             self.assertEqual(self.read(), [])
             self.assertEqual(self.read(target="next"), [SEEN])
-            record.save_state(self.directory, state)
+            record.save_state(self.directory, self.state)
             self.assertEqual(self.read(), [SEEN])
             self.assertEqual(self.read(target="next"), [])
 
     def test_each_observation_must_be_within_the_saved_run(self):
         self.db.execute("INSERT INTO test_reds SELECT run_id, round, kind, tree, test, flaky, 10001 FROM test_reds")
-        state = record.saved(self.directory)
-        record.save_state(self.directory, dict(state, started_at=9990, finished_at=10000))
+        record.save_state(self.directory, dict(self.state, started_at=9990, finished_at=10000))
         self.assertEqual(self.read(), [SEEN])
 
     def test_unusable_history_never_opens_a_receipt(self):
