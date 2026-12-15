@@ -88,6 +88,7 @@ class MovingSeatQuestion(unittest.TestCase):
             clock.monotonic.side_effect = lambda: now
             idle_compact.run(SimpleNamespace(harness="claude"), ["fake-harness"])
 
+        looks.read.assert_not_called()  # No capture between the settled check and exit.
         # Only a changed reading earns a full look.
         self.assertEqual(checks, [
             (0, 1, "working"),
