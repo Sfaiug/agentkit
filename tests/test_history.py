@@ -196,6 +196,22 @@ class HistoryTests(unittest.TestCase):
         row = history.get("r1")
         self.assertEqual((row["live_at"], row["finished_at"], row["final_state"]), (30, 20, "pass"))
 
+    def test_a_review_from_before_approvals_reads_unknown_and_a_repeat_keeps_the_first(self):
+        with closing(sqlite3.connect(history.path())) as db, db:
+            db.execute(history.SCHEMA)
+            db.execute(history.REVIEWS_SCHEMA)
+            db.execute("INSERT INTO runs (run_id) VALUES ('r1')")
+            db.execute("INSERT INTO reviews (run_id, review_id) VALUES ('r1', 'old')")
+        review = {"harness": "east", "model": "alpha", "blocking": 0, "followup": 0, "note": 0,
+                  "round": 1, "verdict": "FAIL"}
+        history.record_review("r1", "caller", **review)    # a caller from before them
+        history.record_review("r1", "new", **review, approved_at=5.5, reviewed_head_sha="abc")
+        history.record_review("r1", "new", **review, approved_at=9.5, reviewed_head_sha="def")
+        self.assertEqual([(row["review_id"], row["verdict"], row["approved_at"],
+                           row["reviewed_head_sha"]) for row in history.reviews()["r1"]],
+                         [("old", None, None, None), ("caller", "FAIL", None, None),
+                          ("new", "FAIL", 5.5, "abc")])
+
     def test_a_row_from_before_breaks_were_recorded_keeps_them_unknown_through_a_resume(self):
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute(history.SCHEMA)

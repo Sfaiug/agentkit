@@ -1356,7 +1356,8 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
     else:
         lp.state.update(step="reviewer", step_at=time.time())
         lp.save()
-    checks, delta, replayed, listed = "", None, [], None
+    # `at`: the commit whose change the reviewer is given, none in a scratch run
+    checks, delta, replayed, listed, at = "", None, [], None, None
     listed_rows = []
     if lp.scratch:
         work = whole = f"## Workspace ({lp.wt})\n```\n{gitcall.listing(lp.wt)}\n```"
@@ -1367,9 +1368,10 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
             restore_review_checkout(lp, "tests")
         else:
             gitcall.commit_leftovers(lp.wt, lp.log, lp.artifacts, lp.state)
+        # read once, so the change the reviewer is given and the commit recorded are one
+        head = at = gitcall.git(lp.wt, "rev-parse", head)
         diff = prompts.capped(lp, gitcall.git(lp.wt, "diff", f"{lp.base_sha}...{head}", check=False))
         work = whole = f"## Diff ({lp.base_sha}...HEAD in {lp.wt})\n```diff\n{diff}\n```"
-        at = gitcall.git(lp.wt, "rev-parse", head)
         # a later round judges what changed since the last review, where that review handed
         # in findings for a fix to answer: after a FAIL on the checks alone, and in a landing
         # re-review (`record` off: the repair that brought it here is nobody's fix round),
@@ -1745,6 +1747,20 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         overridden = "; ".join(["the reviewer said PASS while done-when is failing", *checks])
         lp.log(f"WARN {overridden}; overriding to FAIL")
     checkout_changed = checkout_changed or moved()
+    # ak stands behind the PASS here, before any test it runs behind one may still turn it: the
+    # moment kept with the review, of a reviewer that exited 0 on checks that did not fail, on
+    # the commit it was given, verified and still in the checkout, clean even where a PR's
+    # verdict lets tracked edits by (`restore_review_checkout` puts them back).  The files and
+    # the index are read against that commit before HEAD is, so a HEAD moved meanwhile is seen.
+    approved_at = None
+    if verdict == "PASS" and not checkout_changed and at and at == identity.get("head_sha"):
+        try:
+            if (gitcall.git_out(lp.wt, "diff", "--quiet", at)[0] == 0
+                    and gitcall.git_out(lp.wt, "diff", "--cached", "--quiet", at)[0] == 0
+                    and gitcall.git(lp.wt, "rev-parse", "HEAD") == at):
+                approved_at = time.time()
+        except config.Error:
+            pass    # a git that cannot answer leaves the approval unknown, the verdict as it was
     if verdict == "PASS" and not checkout_changed:
         failed_log = None
         if lp.state.get("review_pr") and not lp.state.get("own_pr") and getattr(lp, "cmds", None):
@@ -1831,6 +1847,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
                           blocking=len(own.findings), followup=len(own.preexisting),
                           note=len(own.notes), round=lp.rnd, verdict=verdict,
                           effort=config.role_effort(reviewed, "reviewer"),
+                          approved_at=approved_at, reviewed_head_sha=at,
                           records=[{**row, "inside_fix": prompts.inside_fix(
                               lp, row, fixed_from, identity.get("head_sha"))}
                               for row in submitted.records + disputes.disputes], log=lp.log)

@@ -8,6 +8,9 @@ reviewer's own verdict, and one that passes, read as their reviewer gave them.
 
 Why: a fixer, or the author of a pull request, would read a failed review whose own text says PASS.
 
+Each review's history row keeps the commit it reviewed and, where ak stood behind its PASS, when:
+before any tests chosen behind it ran, and kept where they turn it to FAIL.
+
 Black-box, on the fixtures of tests/test_key_a_seats_own_pull_request_runs_the_quick_set.py: the
 program `AK_BIN` names runs four jobs in one Home.  A first seat PR lands to create history.db;
 then earlier landings red on often.sh and the time record are written, and a seat's own PR whose
@@ -46,6 +49,9 @@ class PassTurnedToFailReadsFail(unittest.TestCase):
     def setUpClass(cls):
         cls.home = Home()
         cls.addClassCleanup(cls.home.close)
+        # The Home's notify sink marks every run a test suite's, which ak never records: these
+        # go without it so their reviews leave rows, and with no webhook nothing is posted.
+        del cls.home.env["AK_NOTIFY_SINK"]
         clock.standing(cls.home, "AK_ROUND_CLOCK", NOW)
         said = Notes()
         cls.addClassCleanup(said.close)
@@ -135,6 +141,26 @@ class PassTurnedToFailReadsFail(unittest.TestCase):
         self.assertIn("## Findings", failed.splitlines())
         self.assertFalse([body for body in (failed, passed, seeded)
                           if OVERRIDDEN in body.splitlines()])
+
+    def test_each_review_keeps_its_commit_and_a_pass_its_approval_before_its_chosen_tests(self):
+        with sqlite3.connect(self.home.path / ".agentkit/history.db") as connection:
+            reviews = connection.execute(
+                "SELECT run_id, round, verdict, approved_at, reviewed_head_sha FROM reviews "
+                "ORDER BY rowid").fetchall()
+            chosen = {(run, rnd): (at, tree) for run, rnd, at, tree in connection.execute(
+                "SELECT run_id, round, MIN(requested_at), tree FROM checks WHERE kind='chosen' "
+                "GROUP BY run_id, round")}
+        # seed passes choosing none; fixed fails, then passes; broken's first pass is turned by
+        # its chosen tests, its second stands; the task's by failing done-when, before approval
+        self.assertEqual([(verdict, at is not None) for _, _, verdict, at, _ in reviews],
+                         [("PASS", True), ("FAIL", False), ("PASS", True), ("FAIL", True),
+                          ("PASS", True), ("FAIL", False)])
+        self.assertNotIn(reviews[0][:2], chosen)
+        for run, rnd, _, at, head in reviews[2:5]:
+            self.assertEqual(chosen[run, rnd][1], head)
+            self.assertLessEqual(at, chosen[run, rnd][0])
+        self.assertNotIn(None, [head for *_, head in reviews])
+        self.assertEqual(reviews[-1][4], self.state["review"]["head_sha"])
 
 
 if __name__ == "__main__":
