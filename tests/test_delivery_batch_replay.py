@@ -80,6 +80,8 @@ class BatchReplay(Sandbox):
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("ALTER TABLE landing_decisions RENAME TO saved_decisions")
             db.execute("ALTER TABLE saved_decisions RENAME TO landing_decisions")
+            db.execute("ALTER TABLE landing_decisions RENAME COLUMN decision TO saved_decision")
+            db.execute("ALTER TABLE landing_decisions RENAME COLUMN saved_decision TO decision")
         self.hold(70)
         self.assertEqual(json.loads(self.rows()[-1][-1])["gross_saved_seconds"], -2)
 
@@ -146,9 +148,18 @@ class BatchReplay(Sandbox):
 
     def test_bounded_line_and_rowid_seek_even_with_single_line_statistics(self):
         self.hold(1)
+        for predicate in (None, "decision IN ('hold','check') OR decision='probe'", "line IS NOT NULL"):
+            with self.subTest(predicate=predicate):
+                self.bounded_replay(predicate)
+
+    def bounded_replay(self, predicate):
         insert = "INSERT INTO landing_decisions (line, decision, started_at) VALUES (?, ?, ?)"
         with closing(sqlite3.connect(history.path())) as db, db:
             db.execute("DELETE FROM landing_decisions")
+            if predicate:
+                db.execute("DROP INDEX ak_landing_batch_replay")
+                db.execute("CREATE INDEX ak_landing_batch_replay ON landing_decisions(line) "
+                           f"WHERE {predicate}")
             db.executemany(insert, (("main", "check", n) for n in range(500)))
             db.execute("ANALYZE")
             db.execute(insert, ("main", "hold", 2))
@@ -165,10 +176,13 @@ class BatchReplay(Sandbox):
         with (patch.object(landing_history, "_observe", delayed),
               patch.object(batch_replay, "estimate", return_value=None) as estimate):
             self.hold(600, TWO)
+        self.assertLess(len(ticks), 50)
+        if predicate:
+            estimate.assert_not_called()
+            return
         expected = [("check", None, None, n, None, None)
                     for n in range(501 - batch_replay.LIMIT, 500)]
         estimate.assert_called_once_with([*expected, ("hold", None, None, 2, None, None)], 2, 600)
-        self.assertLess(len(ticks), 50)
 
 
 if __name__ == "__main__":

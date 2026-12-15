@@ -8,6 +8,7 @@ after_check < rowid <= through_check. Other stacks can run between those bounds.
 
 from contextlib import closing, contextmanager, suppress
 import json
+import re
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -60,17 +61,29 @@ def past_edits(repo, paths, since, before):
     return merges
 
 
+def _replay_index(db):
+    # IF NOT EXISTS checks only the name. Even a partial index on line can include
+    # every probe. SQLite exposes the filter only in the stored definition.
+    keys = db.execute(
+        "SELECT lower(x.name), upper(x.coll), lower(i.sql) FROM sqlite_master i, "
+        "pragma_index_xinfo(i.name) x WHERE lower(i.name)='ak_landing_batch_replay' "
+        "AND i.type='index' AND x.key").fetchall()
+    if len(keys) != 1 or keys[0][:2] != ("line", "BINARY"):
+        return False
+
+    # SQLite can quote identifiers on rename.
+    def compact(predicate):
+        return re.sub(r'[\s"`\[\]()]', '', predicate)
+
+    return compact(keys[0][2].partition("where")[2]) == compact(REPLAY.lower())
+
+
 def _observe(db, row, stack, now):
     if "batch_estimate" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         db.execute("ALTER TABLE landing_decisions ADD COLUMN batch_estimate TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
                f"ON landing_decisions(line) WHERE {REPLAY}")
-    # IF NOT EXISTS checks only the name. Forcing a namesake can scan the whole table.
-    keys = db.execute(
-        "SELECT lower(x.name), upper(x.coll) FROM pragma_index_list('landing_decisions') i, "
-        "pragma_index_xinfo(i.name) x WHERE lower(i.name)='ak_landing_batch_replay' "
-        "AND i.partial AND x.key")
-    if keys.fetchall() != [("line", "BINARY")]:
+    if not _replay_index(db):
         return
 
     # Statistics from when there was only one line can favor scanning every line.
