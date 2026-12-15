@@ -407,9 +407,9 @@ def compute(now=None):
             "measured": len(took), "hours": median(took) if took else None,
             "live": len(lived), "live_hours": median(lived) if lived else None,
             "answer_share": sum(answers) / (sum(took) * 3600) if sum(took) and None not in answers else None})
-        # and to live as a distribution, beside the approval's (`delivery`), so work moved before
-        # an approval shows: each done's of a known first message and a last live by `now`
-        # after it; an intent not confirmed live counts only among the done, never as failed
+        # and to live as a distribution beside the approval's (`delivery`), so work moved before
+        # an approval shows: each done whose first message is known and whose last change went
+        # live after it by `now`; one not confirmed live counts only among the done, never failed
         reached = [live - began for _, began, live, _ in intents if isinstance(began, (int, float))
                    and isinstance(live, (int, float)) and 0 < began <= live <= now]
         intent_live.append(None if dones is None else {"done": len(intents), **delivery_latency.summary(reached)})
