@@ -668,5 +668,88 @@ class RegressionFailsBefore(unittest.TestCase):
         self.assertIn("did not finish on base", text)
         self.assertEqual(record.read_state(self.directory)["base_proof"], "owed")
 
+    def test_a_no_review_run_records_its_base_proof_outcome(self):
+        self.fixed()
+        cases = (
+            ("test -f keep.txt", "owed",
+             f"base proof: none shown (every check passes on base {self.base[:12]}"),
+            ("grep -q 'if items' broken.py", "proven",
+             "base proof: a check fails on the old code and passes with this change"),
+        )
+        for check, expected_proof, expected_line in cases:
+            with self.subTest(check=check):
+                lp = self.loop([check])
+                lp.state["reviewers"] = []
+                ok, log = run.verify_work(lp)
+                self.assertTrue(ok, log)
+                verdict = roundloop.review(lp, "", ok, log)
+                state = record.read_state(self.directory)
+                self.assertEqual(verdict, "PASS")
+                self.assertTrue(state["review"]["no_review"])
+                self.assertEqual(state["base_proof"], expected_proof)
+                line = prompts.base_proof_line(state)
+                self.assertTrue(line.startswith(expected_line), line)
+                self.assertIn(line, deliver.pr_body(state))
+                if expected_proof == "proven":
+                    self.assertIsNone(state["base_proof_note"])
+
+    def test_a_rejected_moved_checkout_never_records_base_proof(self):
+        (self.wt / "keep.txt").write_text("update an unrelated file\n")
+        self.commit("Update an unrelated file")
+        check = "PYTHONPATH=. python3 -B tests/check.py"
+        for no_review in (True, False):
+            for move_during in (False, True):
+                with self.subTest(no_review=no_review, move_during=move_during):
+                    head_before = run.git(self.wt, "rev-parse", "HEAD")
+                    for name in ("base.log", "head.log"):
+                        (self.directory / name).unlink(missing_ok=True)
+                    lp = self.loop([check])
+                    if no_review:
+                        lp.state["reviewers"] = []
+                    ok, log = run.verify_work(lp)
+                    self.assertTrue(ok, log)
+                    real_fails = roundloop.fails_on_base
+
+                    def move_and_prove(loop_obj, **kw):
+                        self.fixed()
+                        self.assertNotEqual(real_fails(loop_obj, **kw), "")
+                        return ""
+
+                    if not move_during:
+                        self.fixed()
+                    moved = run.git(self.wt, "rev-parse", "HEAD")
+                    with patch.object(roundloop, "fails_on_base",
+                                      side_effect=move_and_prove if move_during else real_fails), \
+                            patch.object(run.turns, "call_retrying", side_effect=submitting(
+                                (0, "VERDICT: PASS", None, False))):
+                        verdict = roundloop.review(lp, "", ok, log)
+                    self.assertEqual(verdict, "FAIL")
+                    saved = record.read_state(self.directory)
+                    self.assertEqual(saved["base_proof"], "owed")
+                    self.assertIsNone(saved.get("base_proof_note"))
+                    if not move_during:
+                        self.assertFalse((self.directory / "base.log").exists())
+                        self.assertFalse((self.directory / "head.log").exists())
+                        moved_sha = moved
+                    else:
+                        moved_sha = run.git(self.wt, "rev-parse", "HEAD")
+                    run.git(self.wt, "reset", "--hard", "-q", head_before)
+                    self.assertNotEqual(moved_sha, head_before)
+                    resumed = self.loop([check], state=saved)
+                    resumed.rnd = 2
+                    resumed.round_dir.mkdir(exist_ok=True)
+                    ok, log = run.verify_work(resumed)
+                    self.assertTrue(ok, log)
+                    with patch.object(run.turns, "call_retrying", side_effect=submitting(
+                            (0, "VERDICT: PASS", None, False))):
+                        verdict = roundloop.review(resumed, "", ok, log)
+                    self.assertEqual(verdict, "PASS")
+                    state = record.read_state(self.directory)
+                    self.assertEqual(state["base_proof"], "owed")
+                    line = prompts.base_proof_line(state)
+                    self.assertTrue(line.startswith(
+                        f"base proof: none shown (every check passes on base {self.base[:12]}"), line)
+                    self.assertIn(line, deliver.pr_body(state))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
