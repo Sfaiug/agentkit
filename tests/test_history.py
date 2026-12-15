@@ -387,15 +387,20 @@ class HistoryTests(unittest.TestCase):
                 self.assertTrue(history.check_passed("r1", "chosen", tree))
                 self.assertEqual(history.test_audit("acme")[0]["tests/test_acme.py"]["catches"], 1)
 
-    def test_ended_runs_and_slot_waits_check_only_the_window_for_suite_runs(self):
+    def test_ended_runs_check_only_the_window_for_suite_runs(self):
         with closing(history._connect()) as db, db:
-            db.executemany("INSERT INTO runs (run_id, repo, session, started_at, finished_at) "
-                           "VALUES (?, 'acme', 'seat', 0, ?)",
+            db.executemany("INSERT INTO runs (run_id, repo, finished_at) VALUES (?, 'acme', ?)",
                            (("old", 9), ("now", 10), ("later", 21), ("going", None)))
         with patch.object(record, "saved", return_value=None) as saved:
             rows = history.ended_runs(10, 20)
         self.assertEqual([row["run_id"] for row in rows], ["now"])
         self.assertEqual([call.args[0].name for call in saved.call_args_list], ["now"])
+
+    def test_slot_waits_check_only_the_window_for_suite_runs(self):
+        with closing(history._connect()) as db, db:
+            db.executemany("INSERT INTO runs (run_id, repo, session, started_at, finished_at) "
+                           "VALUES (?, 'acme', 'seat', 0, ?)",
+                           (("old", 9), ("now", 10), ("later", 21), ("going", None)))
         with patch.object(record, "saved", return_value=None) as saved:
             self.assertEqual(history.slot_waits(10, 20), [("seat", 0, 10, 0)])
         self.assertEqual([call.args[0].name for call in saved.call_args_list], ["now"])
