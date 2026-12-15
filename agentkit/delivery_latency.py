@@ -11,12 +11,13 @@ gives no measurement at all), nor a change live that ak never verified live (a p
 a real `health:`), which stays unfinished.
 """
 
-import re
 import sqlite3
 from statistics import median
 
 TARGETS = (60, 300)     # the owner's deadlines in seconds: the median's, and 95 percent's
-_HEAD = re.compile("[0-9a-f]{40}|[0-9a-f]{64}")
+# A run's change, else its own id; read by SQLite alone, as is every value of a row, since Python
+# fails a whole read on one value of undecodable text.
+CHANGE = "COALESCE(NULLIF(attempts.change, ''), attempts.run_id)"
 
 
 def summary(seconds):
@@ -39,27 +40,29 @@ def measure(db, since, until, now, project=None):
     counts the changes at least that old, delivered or not, and `live` those of them live within
     it, so `mature - live` missed it.  None where the snapshot cannot say: reviews keeping no
     approval times, or a project asked of runs keeping no repository.
+
+    An approval is valid on a nonzero 40 or 64 digit hex head, at a positive moment from its run's
+    start through `now`; a live moment from its passing run's start through `now`.  SQLite orders
+    every number before any text or blob, so `<= :now` refuses a time of either.
     """
-    scope = " WHERE runs.suite_repository_id = ?" if project is not None else ""
+    scope = " WHERE suite_repository_id = :project" if project is not None else ""
     try:
-        rows = db.execute("SELECT COALESCE(NULLIF(runs.change, ''), runs.run_id), runs.started_at, "
-                          "runs.final_state, runs.live_at, reviews.approved_at, reviews.reviewed_head_sha "
-                          f"FROM runs LEFT JOIN reviews USING (run_id){scope}",
-                          () if project is None else (project,)).fetchall()
+        rows = db.execute(
+            f"WITH attempts AS (SELECT * FROM runs{scope}), "
+            f"firsts AS (SELECT {CHANGE} AS id, MIN(reviews.approved_at) AS approved "
+            "FROM attempts JOIN reviews USING (run_id) "
+            "WHERE length(reviews.reviewed_head_sha) IN (40, 64) "
+            "AND reviews.reviewed_head_sha NOT GLOB '*[^0-9a-fA-F]*' "
+            "AND reviews.reviewed_head_sha GLOB '*[1-9a-fA-F]*' AND reviews.approved_at > 0 "
+            "AND reviews.approved_at BETWEEN attempts.started_at AND :now GROUP BY id) "
+            f"SELECT approved, (SELECT MIN(live_at) FROM attempts WHERE {CHANGE} = firsts.id "
+            "AND final_state = 'pass' AND live_at >= firsts.approved "
+            "AND live_at BETWEEN started_at AND :now) "
+            "FROM firsts WHERE approved >= :since AND approved < :until",
+            {"project": project, "since": since, "until": until, "now": now}).fetchall()
     except sqlite3.Error:
         return None
-    first, live = {}, {}
-    for change, started, state, live_at, approved, head in rows:
-        if (isinstance(head, str) and _HEAD.fullmatch(head) and head.strip("0")
-                and _within(started, approved, now)):
-            first[change] = min(approved, first.get(change, approved))
-        if state == "pass" and _within(started, live_at, now):
-            live.setdefault(change, []).append(live_at)
-    cohort = []     # (age, seconds to live or None) of each change
-    for change, approved in first.items():
-        if since <= approved < until:
-            done = min((at for at in live.get(change, ()) if at >= approved), default=None)
-            cohort.append((now - approved, None if done is None else done - approved))
+    cohort = [(now - approved, None if live is None else live - approved) for approved, live in rows]
     latencies = sorted(took for _, took in cohort if took is not None)
     return {"latencies": latencies, "unfinished": sorted(age for age, took in cohort if took is None),
             "completed": summary(latencies),
@@ -67,9 +70,3 @@ def measure(db, since, until, now, project=None):
                                      "live": sum(age >= deadline and took is not None and took <= deadline
                                                  for age, took in cohort)}
                           for deadline in TARGETS}}
-
-
-def _within(start, at, now):
-    """Whether `at` is a moment of its run, from its positive `start` through `now`: null,
-    corrupt or future evidence is not."""
-    return all(isinstance(value, (int, float)) for value in (start, at)) and 0 < start <= at <= now

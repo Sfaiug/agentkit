@@ -48,10 +48,10 @@ def approve(db, run_id, at, head=ONE, verdict="PASS"):
 
 def acme():
     db = snapshot()
-    # approved, then its selected tests failed and the round overturned it, a failed attempt's
-    # live moment no delivery; repaired on a new head
+    # approved on an uppercase head, then its selected tests failed and the round overturned it,
+    # a failed attempt's live moment no delivery; repaired on a new head
     run(db, "fix-api", 1050, state="fail", live=1150)
-    approve(db, "fix-api", 1100, verdict="FAIL")
+    approve(db, "fix-api", 1100, ONE.upper(), verdict="FAIL")
     run(db, "fix-api-2", 1150, change="fix-api", live=1220)
     approve(db, "fix-api-2", 1190, TWO)
     # live once before it was approved; its approved attempt merged with no health to verify it,
@@ -62,7 +62,8 @@ def acme():
     run(db, "add-cache-3", 1700, change="add-cache", live=1400)
     run(db, "edge", 1000, change="", live=1060)  # approved at `since`, live at the minute
     approve(db, "edge", 1000)
-    run(db, "slow", 1500, change="", live=1800)  # live at five minutes
+    run(db, "slow", 0, change="", live=1800)     # started at the epoch, live at five minutes
+    approve(db, "slow", 0)
     approve(db, "slow", 1500)
     run(db, "late", 2000, live=2010)            # approved at `until`
     approve(db, "late", 2000)
@@ -74,10 +75,14 @@ def acme():
     approve(db, "young", 1950)
     run(db, "soon", 1800, live=2200)            # five minutes old, live only after `now`
     approve(db, "soon", 1800)
-    run(db, "bogus", 1000, live=1010)
-    for at, head in ((2200, ONE), (1100, "0" * 40), (1100, "HEAD"), (1100, ONE[:39]), (900, ONE),
-                     ("soon", ONE), (None, ONE), (1100, None)):
+    # never validly approved, its "garbled" text Python cannot decode
+    run(db, "bogus", 1200, change="garbled", state="garbled", live="garbled")
+    for at, head in ((2200, ONE), (1300, "0" * 40), (1300, "HEAD" * 10), (1300, ONE[:39]), (1100, ONE),
+                     ("soon", ONE), (None, ONE), (1300, None), ("garbled", ONE), (1300, "garbled")):
         approve(db, "bogus", at, head)
+    for table, column in (("runs", "change"), ("runs", "final_state"), ("runs", "live_at"),
+                          ("reviews", "approved_at"), ("reviews", "reviewed_head_sha")):
+        db.execute(f"UPDATE {table} SET {column} = CAST(X'FF' AS TEXT) WHERE {column} = 'garbled'")
     run(db, "fix-ui", 1100, live=1110, project="acme-2")    # another project named acme
     approve(db, "fix-ui", 1100)
     return db
@@ -90,10 +95,12 @@ class Measure(unittest.TestCase):
             "completed": {"count": 4, "median": 90, "p90": 300, "p95": 300, "max": 300},
             "deadlines": {60: {"mature": 6, "live": 2}, 300: {"mature": 5, "live": 3}}})
 
-    def test_later_evidence_counts_once_now_reaches_it(self):
-        seen = measure(acme(), SINCE, UNTIL, 2250, project="acme-1")
-        self.assertEqual((seen["latencies"], seen["unfinished"]), ([40, 60, 120, 300, 400], [950]))
-        self.assertEqual(seen["deadlines"][300], {"mature": 6, "live": 4})
+    def test_evidence_counts_once_now_reaches_it(self):
+        db = acme()
+        earlier, later = (measure(db, SINCE, UNTIL, now, project="acme-1") for now in (1900, 2250))
+        self.assertEqual((earlier["latencies"], earlier["unfinished"]), ([60, 120, 300], [100, 600]))
+        self.assertEqual((later["latencies"], later["unfinished"]), ([40, 60, 120, 300, 400], [950]))
+        self.assertEqual(later["deadlines"][300], {"mature": 6, "live": 4})
 
     def test_a_project_is_its_exact_repository_id_never_its_name(self):
         db = acme()
