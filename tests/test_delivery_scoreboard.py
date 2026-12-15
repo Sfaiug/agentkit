@@ -108,20 +108,21 @@ class DeliveryScoreboard(unittest.TestCase):
     def test_an_older_schema_gives_no_measurement_and_is_never_written_even_migrated_meanwhile(self):
         config.HOME.mkdir(parents=True)
         with closing(sqlite3.connect(history.path())) as db, db:
-            db.execute("PRAGMA journal_mode=WAL")       # as history's: a write never waits on a read
             db.execute("CREATE TABLE runs (run_id TEXT, started_at REAL, final_state TEXT, live_at REAL, change TEXT)")
             db.execute("CREATE TABLE reviews (run_id TEXT, review_id TEXT)")
             db.execute("INSERT INTO runs VALUES ('fix-api', ?, 'pass', ?, NULL)", (NOW - 120, NOW - 60))
-        before = history.path().read_bytes()
+        before = history.path().read_bytes()        # no write-ahead log yet: any write changes the file
         self.assertEqual(scoreboard.compute(NOW)["delivery"], [None, None])
         self.assertEqual(self.board(40)["delivery"], ("not recorded", "not recorded"))
         self.assertEqual(history.path().read_bytes(), before)
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute("PRAGMA journal_mode=WAL")       # as history's: a migration never waits on a read
         measure, weeks = scoreboard.delivery_latency.measure, []
 
         def migrating(*args):       # a newer ak migrates history between the two weeks' reads
             weeks.append(measure(*args))
-            with closing(sqlite3.connect(history.path())) as db, db:
-                if len(weeks) == 1:
+            if len(weeks) == 1:
+                with closing(sqlite3.connect(history.path())) as db, db:
                     db.execute("ALTER TABLE reviews ADD COLUMN approved_at REAL")
                     db.execute("ALTER TABLE reviews ADD COLUMN reviewed_head_sha TEXT")
                     db.execute("INSERT INTO reviews VALUES ('fix-api', 'r1', ?, ?)", (NOW - 90, "a" * 40))
