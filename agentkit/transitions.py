@@ -1429,18 +1429,20 @@ def change_on(branch, repo, exclude=None):
     return change_of(owner) if owner else None
 
 
-def rounds_spent(state):
-    """The review rounds a run spent: those with a verdict recorded (`round_summaries`), and
-    the one under way on a run still going -- from its first step (`step_round`, which
-    `Loop.step` records as the round begins) or its pending review -- spent the moment it
-    starts so no other run of the change takes it too."""
+def rounds_spent(state, reserved=True):
+    """The review rounds a run spent: those with a verdict recorded (`round_summaries`), and,
+    while `reserved`, the one under way on a run still going -- from its first step
+    (`step_round`, which `Loop.step` records as the round begins) or its pending review --
+    spent the moment it starts so no other run of the change takes it too.  That one comes
+    back should its run end without a verdict, so `reserved=False` counts what recorded
+    reviews alone spent."""
     if run_record.review_off(state):
         return 0
     recorded = len(state.get("round_summaries") or [])
     pending = state.get("review_pending")
     begun = max(state.get("step_round") or 0,
                 (pending.get("round") or 0) if isinstance(pending, dict) else 0)
-    return recorded + (1 if begun > recorded and going(state) else 0)
+    return recorded + (1 if reserved and begun > recorded and going(state) else 0)
 
 
 def spent_line(spent, runs, what, budget):
@@ -1449,19 +1451,19 @@ def spent_line(spent, runs, what, budget):
             f"{budget} per pull request is the budget; split or redesign it")
 
 
-def rounds_spent_elsewhere(*, pr=None, change=None, exclude=None):
+def rounds_spent_elsewhere(*, pr=None, change=None, exclude=None, reserved=True):
     """(the review rounds other runs spent on that pull request or on that change, how many
     runs spent them): the budget is the change's, not the run's, so a relaunch inherits what
     was spent on it.
 
-    A round counts once its verdict was recorded, or from its start on a run still going
-    (`rounds_spent`).  A run is on the change it carries (`change_of`), so every run launched
+    A round counts once its verdict was recorded, or, while `reserved`, from its start on a
+    run still going (`rounds_spent`).  A run is on the change it carries (`change_of`), so every run launched
     `from:` a branch of the change, however far down, owes the rounds of every other; and on
     its pull request, whatever the spelling of its URL.  The run itself (`exclude`) counts
     for nothing.  Read-only.
     """
-    counted = [rounds for rounds in map(rounds_spent, runs_on(pr=pr, change=change, exclude=exclude))
-               if rounds]
+    counted = [rounds for state in runs_on(pr=pr, change=change, exclude=exclude)
+               if (rounds := rounds_spent(state, reserved))]
     return sum(counted), len(counted)
 
 
@@ -1491,15 +1493,16 @@ def change_reviewed(*, pr=None, change=None):
     return any(state.get("round_summaries") for state in runs_on(pr=pr, change=change))
 
 
-def round_budget(asked, budget, *, pr=None, change=None, exclude=None, what, own=0):
+def round_budget(asked, budget, *, pr=None, change=None, exclude=None, what, own=0, reserved=True):
     """(the rounds this run may still have, None), or (0, why) once the change's budget is
     spent: `asked` less what the other runs (`exclude` names this one) spent on the same pull
     request or change and less this run's `own`, `budget` rounds in all.  The one
     reading of the budget: a launch, a resume, the way on from a FAIL and every round as it
-    is spent read it here."""
+    is spent read it here; `reserved=False` leaves out the rounds still under way
+    (`rounds_spent`), asking whether recorded reviews alone spent it."""
     if budget == 0:
         return 0, None
-    spent, runs = rounds_spent_elsewhere(pr=pr, change=change, exclude=exclude)
+    spent, runs = rounds_spent_elsewhere(pr=pr, change=change, exclude=exclude, reserved=reserved)
     left = min(asked, budget - spent - own)
     if left < 1:
         return 0, spent_line(spent + own, runs + (1 if own else 0), what, budget)
