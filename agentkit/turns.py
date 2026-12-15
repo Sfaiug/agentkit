@@ -685,7 +685,7 @@ def cannot_run(code, text, stderr, out_dir=None, harness=None):
 def transient_wait(out_dir, delay):
     """Sleep out one transient wait of the turn writing into `out_dir` (`run_wait`)."""
     from . import retry_slot     # admission reaches turns
-    during = retry_slot.released if delay == TRANSIENT_HOURLY else None
+    during = retry_slot.backoff if delay == TRANSIENT_HOURLY else None
     run_wait(Path(out_dir).parent.parent, delay, during=during)
 
 
@@ -700,16 +700,17 @@ def run_wait(run_dir, delay, *, during=None):
     starts that clock instead.  A turn with no run record above its round (a direct caller's)
     only sleeps.
     """
-    mark = None
-    if (run_dir / "run.json").is_file():
+    step = history.close_step(run_dir.name)     # the wait is no step's work
+    mark = {"until": time.time() + delay, "pid": os.getpid()}
+    wait = during(run_dir, mark) if during else None
+    if wait is None and (run_dir / "run.json").is_file():
         try:
             with run_record.record(run_dir) as state:
                 if state.get("state") == "running" and state.get("pid", os.getpid()) == os.getpid():
-                    mark = state["transient_wait"] = {"until": time.time() + delay, "pid": os.getpid()}
+                    state["transient_wait"] = mark
         except OSError:
-            mark = None     # an unwritten mark costs a stall rung, never the wait itself
-    step = history.close_step(run_dir.name)     # the wait is no step's work
-    with during(run_dir, mark) if during and mark else nullcontext():
+            pass            # an unwritten mark costs a stall rung, never the wait itself
+    with wait or nullcontext():
         time.sleep(delay)
     history.open_step(run_dir.name, step)
 
