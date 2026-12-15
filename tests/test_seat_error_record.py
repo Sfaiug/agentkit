@@ -52,12 +52,16 @@ CASES = (
      "Selected model is at capacity. Please try a different model.", "outage"),
     ("claude", "unknown", None, "The flux capacitor declined this request", "unknown"),
     ("codex", "other", None, "The flux capacitor declined this request", "unknown"),
+    ("claude", "unknown", None,
+     "Claude Code can't use your Claude subscription, usually because a payment is past due "
+     "· Pay or renew at https://claude.ai/settings/billing", "spent"),
 )
 DOT = "\x1b[38;5;231m\x1b[49m●\x1b[39m "
 SAID = "Added handling for Usage limit reached."
 # Answers quoting a quota, as each harness draws them: the reviewers' probes of
 # tests/test_quota_words_bounded.py, the task's own, and rows a wrap could join into one.
 ANSWERS = (
+    ("claude", "● Claude Code can't use your Claude subscription is a billing error."),
     ("claude", f"{DOT}{SAID}"), ("claude", f"{DOT}Done.\n  {SAID}"),
     ("claude", f"{DOT}Added handling for \x1b[38;5;153mUsage limit reached\x1b[39m."),
     ("claude", f"● {SAID}"), ("codex", f"• {SAID}"),

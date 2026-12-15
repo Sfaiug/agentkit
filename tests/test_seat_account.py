@@ -371,6 +371,27 @@ print(json.dumps({"account": os.environ.get("AGENTKIT_ACCOUNT"), "directory": di
         self.assertFalse(providers["anthropic"]["accounts"]["second"]["exhausted"])
         self.assertEqual(config.session_records()[NAME]["account"], "second")
 
+    def test_unusable_claude_subscription_moves_the_same_conversation_once(self):
+        # A login can still pass auth while Claude refuses to bill the subscription.
+        self.meters(20, 40)
+        self.cached(lambda providers: providers["anthropic"]["accounts"]["default"].update(
+            meters=[], logged_in=True, probe_error="unknown: HTTP 403"))
+        said = ("Claude Code can't use your Claude subscription, usually because a payment "
+                "is past due · Pay or renew at https://claude.ai/settings/billing "
+                "(if you just paid, try again shortly), or use an Anthropic API key instead")
+        with patch.object(watch, "recorded_error", return_value=said):
+            self.tick()
+        self.tick()
+        self.assertEqual(config.session_records()[NAME]["account"], "second")
+        self.assertEqual(len(self.commands), 1)
+        cmd = self.commands[0]
+        self.assertEqual(cmd[cmd.index("--resume") + 1], CONVERSATION)
+        self.assertEqual((self.typed, cmd[-1]), ([], watch.ACCOUNT_LINE))
+        accounts = usage.collect(self.cfg)["anthropic"]["accounts"]
+        self.assertTrue(accounts["default"]["exhausted"])
+        self.assertFalse(accounts["second"]["exhausted"])
+        self.replenish.assert_not_called()
+
     def test_single_subscription_waits_and_reopens_itself_when_usage_returns(self):
         self.cfg["providers"]["anthropic"].pop("accounts")
         config.save(self.cfg)
