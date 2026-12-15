@@ -323,7 +323,10 @@ def by_role(teams, now, work, cfg, opened=None, *, all_rows=False):
         # seat's other release), so a row's role takes what its own model took; a name standing
         # in for a harness's pick has no model to tell by and keeps all.  The owner, told on
         # 20 Nov 2026 that a run whose executor changed model mid-run counts under one model:
-        # "Fix all four".
+        # "Fix all four".  What another model spent on a row's tasks is in no model's row: its
+        # turn kept no effort to say which.  It stays in the team's line and on Limits.  Asked on
+        # 15 Dec 2026 whether to record each turn's effort and count it in that model's row, or
+        # leave it, the owner: "Leave it".
         for (_, model, name, _), row in rows.items():
             if name is None:
                 row["usage"][role] = row["usage"][role].by_model()[model]
