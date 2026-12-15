@@ -1,0 +1,159 @@
+"""A review's history row keeps the commit it reviewed and when ak first stood behind its PASS.
+
+The moment is taken once the reviewer exited 0 with a PASS ak weighed, on checks that did not
+fail, the verified commit still in the checkout: before any test chosen behind that PASS, or
+another author's suite, runs, and kept where they turn it to FAIL.  A review whose PASS never
+stood has none; each review keeps its own.  In-process `roundloop.review` on a hand-built loop
+(as in test_deferred_checks.py), its reviewer and tests faked, ak's clock counting reads.
+"""
+
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+from fixtures.clock import Clock
+from fixtures.hand_in import submitting
+from agentkit import config, history, round_tests, roundloop, run
+
+PASS = (0, "VERDICT: PASS", None, False)
+FAIL = (0, "VERDICT: FAIL\n## Findings\n- api.py:1 - wrong answer - breaks callers", None, False)
+
+
+class Ticks(Clock):
+    """ak's clock as roundloop reads it: each read one second after the last."""
+
+    def __init__(self):
+        super().__init__(time.sleep)
+        self.now = 0
+
+    def time(self):
+        self.now += 1
+        return self.now
+
+
+class Loop:
+    """What `roundloop.review` reads of a run's loop, on a checkout one commit past its base."""
+
+    def __init__(self, root):
+        self.cfg = {"models": {name: {"harness": "test", "model": name, "effort": "high",
+                                      "provider": provider}
+                               for name, provider in (("executor", "acme"), ("reviewer", "beta"))},
+                    "providers": {"acme": {}, "beta": {}}}
+        self.run_dir = self.round_dir = root / "fix-api"
+        self.wt = root / "workspace"
+        self.wt.mkdir()
+        run.git(self.wt, "init", "-b", "main")
+        run.git(self.wt, "config", "user.name", "fixture")
+        run.git(self.wt, "config", "user.email", "fixture@localhost")
+        run.git(self.wt, "commit", "--allow-empty", "-m", "base")
+        self.base_sha = run.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "api.py").write_text("answer = 41\n")
+        run.git(self.wt, "add", "api.py")
+        run.git(self.wt, "commit", "-m", "change")
+        self.validation = run.commit_identity(self.wt)
+        self.body, self.cmds, self.once, self.every = "# Fix the API", ["true"], [], []
+        self.scratch, self.base, self.upstream = False, "main", "origin/main"
+        self.state = {"run_id": "fix-api", "round_summaries": [], "executor": "executor",
+                      "reviewer": "reviewer"}
+        self.rnd, self.reviewer, self.executor, self.review_sid = 1, "reviewer", "executor", None
+        self.artifacts, self.turn_limit, self.done_when_limit = set(), 1, 60
+
+    def save(self):
+        pass
+
+    write = save
+
+    def log(self, _message):
+        pass
+
+    def role(self, name):
+        return name
+
+    def dir(self, name):
+        return self.round_dir / name
+
+
+class DeliveryApproval(unittest.TestCase):
+    def setUp(self):
+        root = Path(tempfile.mkdtemp(prefix=".ak-test-approval-", dir=REPO))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ, {
+            "HOME": str(root), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "AGENTKIT_RUN": "", "AK_PARENT_RUN": "", "AK_RUN_LOG": "", "AK_RUN_DEPTH": "0",
+            "AK_MAX_RUNS": "0", "AGENTKIT_SESSION": "", "AGENTKIT_RUN_DIR": ""}))
+        for name in ("HOME", "RUNS", "WT", "STATE", "SECRETS", "TMP", "ENV", "WORK", "CODE"):
+            stack.enter_context(patch.object(config, name, root / name.lower()))
+        self.clock = stack.enter_context(patch.object(roundloop, "time", Ticks()))
+        self.lp = Loop(root)
+        self.head = self.lp.validation["head_sha"]
+        history.start_run("fix-api", repo="acme")
+        self.tested = []    # the moment each run of tests behind a PASS began
+
+    def behind(self, passed):
+        def ran(*_args):
+            self.tested.append(self.clock.time())
+            return passed, "$ sh suite.sh\n[exit 1]"
+        return ran
+
+    def review(self, answer, ok=True, chosen=None, passed=True, record=True):
+        """The review's verdict and its history row's (approved_at, reviewed_head_sha)."""
+        with patch.object(roundloop.turns, "call_retrying", side_effect=submitting(answer)), \
+                patch.object(round_tests, "chosen", return_value=chosen), \
+                patch.object(roundloop, "chosen_tests", side_effect=self.behind(passed)), \
+                patch.object(roundloop, "verify_work", side_effect=self.behind(passed)):
+            verdict = roundloop.review(self.lp, "Fixed it", ok, "$ true\n[exit 0]", record=record)
+        row = history.reviews()["fix-api"][-1]
+        self.assertEqual(row["verdict"], verdict)
+        return verdict, row["approved_at"], row["reviewed_head_sha"]
+
+    def test_a_pass_is_approved_before_the_tests_behind_it_which_may_still_turn_it(self):
+        pr = {"review_pr": "https://github.com/acme/api/pull/7", "head_sha": self.head}
+        for state, chosen, passed, verdict in (({}, None, True, "PASS"),
+                                               ({}, ("sh suite.sh", ["a.py"]), True, "PASS"),
+                                               ({}, ("sh suite.sh", ["a.py"]), False, "FAIL"),
+                                               (pr, None, False, "FAIL")):
+            with self.subTest(state=state, chosen=chosen, passed=passed):
+                self.lp.state.update(state)
+                self.tested.clear()
+                found, approved_at, head = self.review(PASS, chosen=chosen, passed=passed)
+                self.assertEqual((found, head), (verdict, self.head))
+                self.assertIsNotNone(approved_at)
+                self.assertEqual(len(self.tested), bool(chosen or state))
+                self.assertTrue(all(approved_at < began for began in self.tested))
+
+    def test_a_pass_that_never_stood_is_never_approved(self):
+        def moved(*_args, **_kw):
+            (self.lp.wt / "api.py").write_text("answer = 42\n")     # the checkout under review
+            return PASS
+
+        for answer, ok in ((FAIL, True), ((1, *PASS[1:]), True), (PASS, False), (moved, True)):
+            with self.subTest(answer=answer, ok=ok):
+                run.git(self.lp.wt, "checkout", "--", "api.py")
+                self.assertEqual(self.review(answer, ok=ok, chosen=("sh suite.sh", ["a.py"])),
+                                 ("FAIL", None, self.head))
+                self.assertEqual(self.tested, [])
+
+    def test_a_scratch_review_has_no_commit_to_approve(self):
+        self.lp.scratch, self.lp.validation = True, {}
+        self.assertEqual(self.review(PASS), ("PASS", None, None))
+
+    def test_each_review_in_one_round_keeps_its_own_approval(self):
+        first = self.review(PASS)
+        second = self.review(PASS, record=False)
+        self.assertEqual([found for found, _, _ in (first, second)], ["PASS", "PASS"])
+        self.assertLess(first[1], second[1])
+        self.assertEqual(len(history.reviews()["fix-api"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

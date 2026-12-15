@@ -1745,6 +1745,11 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         overridden = "; ".join(["the reviewer said PASS while done-when is failing", *checks])
         lp.log(f"WARN {overridden}; overriding to FAIL")
     checkout_changed = checkout_changed or moved()
+    # ak stands behind the PASS here, before any test it runs behind one may still turn it: the
+    # moment kept with the review, of a reviewer that exited 0 on checks that did not fail, on
+    # the verified commit still in the checkout
+    approved_at = (time.time() if verdict == "PASS" and not checkout_changed
+                   and validation.get("head_sha") else None)
     if verdict == "PASS" and not checkout_changed:
         failed_log = None
         if lp.state.get("review_pr") and not lp.state.get("own_pr") and getattr(lp, "cmds", None):
@@ -1831,6 +1836,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
                           blocking=len(own.findings), followup=len(own.preexisting),
                           note=len(own.notes), round=lp.rnd, verdict=verdict,
                           effort=config.role_effort(reviewed, "reviewer"),
+                          approved_at=approved_at, reviewed_head_sha=identity.get("head_sha"),
                           records=[{**row, "inside_fix": prompts.inside_fix(
                               lp, row, fixed_from, identity.get("head_sha"))}
                               for row in submitted.records + disputes.disputes], log=lp.log)

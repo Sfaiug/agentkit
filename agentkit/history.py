@@ -184,8 +184,11 @@ CREATE TABLE IF NOT EXISTS reviews (
 )
 """
 # One finished review per row: the identity that ran it, its weighed counts, and since these
-# columns its round, the round's verdict and the effort it ran at (`record_review`).
-REVIEW_MIGRATIONS = (("round", "INTEGER"), ("verdict", "TEXT"), ("effort", "TEXT"))
+# columns its round, the round's verdict and the effort it ran at (`record_review`); since
+# these, the commit it reviewed and when ak first stood behind its PASS (`roundloop._review`),
+# NULL where unknown or never approved.
+REVIEW_MIGRATIONS = (("round", "INTEGER"), ("verdict", "TEXT"), ("effort", "TEXT"),
+                     ("approved_at", "REAL"), ("reviewed_head_sha", "TEXT"))
 # One row per record of a weighed review (`prompts.weigh_review`: the reviewer's and ak's
 # replays) and per dispute its round answered, written with its `reviews` row: `handed` the
 # kind handed in, `kind` as weighed, `proof` its command (else its quote) and its exits on the
@@ -1122,10 +1125,11 @@ def _dispute_target(row):
 
 
 def record_review(run_id, review_id, *, harness, model, blocking, followup, note, round, verdict,
-                  effort=None, records=(), log=None):
+                  effort=None, approved_at=None, reviewed_head_sha=None, records=(), log=None):
     """Keep one finished review's weighed counts, its round, the round's verdict (the review's,
-    after ak's overrides) and the effort it ran at, including landing reviews in the same round,
-    and a `findings` row for each of `records` but its closing (`FINDINGS_SCHEMA`).
+    after ak's overrides), the effort it ran at, the commit it reviewed and when it was approved,
+    including landing reviews in the same round, and a `findings` row for each of `records` but
+    its closing (`FINDINGS_SCHEMA`).
 
     Its output directory identifies it, so recording it again cannot count it twice; only
     runs already recorded in history can contribute.  At most one dispute row per finding in a
@@ -1135,10 +1139,11 @@ def record_review(run_id, review_id, *, harness, model, blocking, followup, note
     def insert(connection):
         if connection.execute(
                 "INSERT INTO reviews (run_id, review_id, harness, model, blocking, followup, note, "
-                "round, verdict, effort) SELECT run_id, ?,?,?,?,?,?,?,?,? FROM runs WHERE run_id=? "
+                "round, verdict, effort, approved_at, reviewed_head_sha) "
+                "SELECT run_id, ?,?,?,?,?,?,?,?,?,?,? FROM runs WHERE run_id=? "
                 "ON CONFLICT(run_id, review_id) DO NOTHING",
                 (review_id, harness, model, blocking, followup, note, round, verdict, effort,
-                 run_id)).rowcount:
+                 approved_at, reviewed_head_sha, run_id)).rowcount:
             at = time.time()
             # One dispute row per finding in a review carries `outcome`: an uphold beats a
             # concession/drop regardless of row order, so retry traversal order cannot flip
