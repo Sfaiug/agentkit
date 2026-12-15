@@ -3322,47 +3322,57 @@ def _fetch_parallel(groups, workers, outcomes):
     queue, lock, stop = deque(groups), threading.Lock(), threading.Event()
     retry, unexpected, threads = [], [], []
 
-    def worker():
-        while not stop.is_set():
-            with lock:
-                if not queue or stop.is_set():
-                    return
-                group = queue.popleft()
-            for index, repo in enumerate(group):
-                if stop.is_set():
-                    return
-                try:
-                    fetch_project(repo)
-                    result = None
-                except config.Error as exc:
-                    result = str(exc)
-                except OSError:
-                    # Shed concurrency on resource limits (e.g. EMFILE) and retry once descriptors clear.
-                    with lock:
-                        retry.extend(group[index:])
-                    return
-                except BaseException as exc:
-                    with lock:
-                        unexpected.append(exc)
-                    stop.set()
-                    return
+    def worker(done):
+        try:
+            while not stop.is_set():
                 with lock:
-                    outcomes[repo] = result
+                    if not queue or stop.is_set():
+                        return
+                    group = queue.popleft()
+                for index, repo in enumerate(group):
+                    if stop.is_set():
+                        return
+                    try:
+                        fetch_project(repo)
+                        result = None
+                    except config.Error as exc:
+                        result = str(exc)
+                    except OSError:
+                        # Shed concurrency on resource limits (e.g. EMFILE) and retry once descriptors clear.
+                        with lock:
+                            retry.extend(group[index:])
+                        return
+                    except BaseException as exc:
+                        with lock:
+                            unexpected.append(exc)
+                        stop.set()
+                        return
+                    with lock:
+                        outcomes[repo] = result
+        finally:
+            done.set()
+
+    def join_started():
+        # Wait on each worker's event before join(): Python 3.11's interrupted join() can mark a live thread stopped.
+        for thread, done in threads:
+            if thread.ident is not None or thread in threading.enumerate():
+                done.wait()
+                thread.join()
 
     try:
         for _ in range(workers):
+            done = threading.Event()
+            thread = threading.Thread(target=worker, args=(done,))
+            threads.append((thread, done))
             try:
-                thread = threading.Thread(target=worker)
                 thread.start()
-                threads.append(thread)
             except (OSError, RuntimeError):
+                threads.pop()
                 break
-        for thread in threads:
-            thread.join()
+        join_started()
     except BaseException:
         stop.set()
-        for thread in threads:
-            thread.join()
+        join_started()
         raise
     if unexpected:
         raise unexpected[0]
