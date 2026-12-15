@@ -342,22 +342,24 @@ def render(command):
 
 
 def asked(argv, passage=None):
-    """Whether `argv` asks for help: -h or --help anywhere before --, but as the text of the
-    `passage` flag, (the index its verb's flag pairs begin at, the flag), in a flag's place."""
+    """Whether `argv` asks for help: -h or --help anywhere before --, but as the text of a
+    `passage` flag, (the index its verb's flag pairs begin at, the flags), in a flag's place."""
     args = argv[:argv.index("--")] if "--" in argv else argv
-    start, flag = passage or (len(args), None)
-    cited = {at + 1 for at in range(start, len(args) - 1, 2) if args[at] == flag}
+    start, flags = passage or (len(args), ())
+    cited = {at + 1 for at in range(start, len(args) - 1, 2) if args[at] in flags}
     return any(arg in ("-h", "--help") and at not in cited for at, arg in enumerate(args))
 
 
 # Each command's flags whose exit and lines are their whole answer: each takes no word, help
 # included, as help's 0 and lines after one would read as that answer.
 ANSWERS = {"standby": ("--home", "--takers", "--steady")}
-# Each verb's flag whose text is a quote, whatever it spells, with the index its flag pairs
-# begin at (`hand_in.checked`'s grammar): a task line `--help` cited with `--requirement` is
-# that passage, and help printed for it would drop its finding.  Help asked anywhere else,
-# another flag's text included, is help as it always was.
-PASSAGES = {"hand-in finding": (4, "--requirement")}
+# Each verb's flags whose text is words quoted from a file or the task, whatever they spell,
+# with the index its flag pairs begin at (`hand_in.checked`'s grammar): an owner's answer
+# `--help` cited with `--quote` is that answer, and help printed for it would drop its finding.
+# Help asked anywhere else, `--run`'s command or a flag the verb refuses included, is help.
+PASSAGES = {"hand-in finding": (4, ("--quote", "--requirement")),
+            "hand-in follow-up": (4, ("--quote", "--before")),
+            "hand-in dispute": (3, ("--quote",))}
 
 
 def show(command, argv):
