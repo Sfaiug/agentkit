@@ -64,6 +64,7 @@ def retries(db, window):
 
 
 def _num(value): return type(value) in (int, float) and math.isfinite(value)
+def _clock_ok(value): return _num(value) and 0 <= value <= 1e10
 def _samples(n, total): return f"n={n}" if n == total else f"n={n}/{total}; {total - n} unknown"
 
 
@@ -80,8 +81,9 @@ def _duration(seconds):
 def _timing(values, total):
     if not (ranked := sorted(values)):
         return f"unknown (n=0/{total})"
-    p90 = ranked[-(-90 * len(ranked) // 100) - 1]
-    return f"median {_duration(median(ranked))}, p90 {_duration(p90)} ({_samples(len(ranked), total)})"
+    med, p90 = median(ranked), ranked[-(-90 * len(ranked) // 100) - 1]
+    return (f"median {_duration(med)}, p90 {_duration(p90)} ({_samples(len(ranked), total)})"
+            if _num(med) and _num(p90) else f"unknown (n=0/{total})")
 
 
 def local_line(repo):
@@ -93,7 +95,7 @@ def local_line(repo):
             return None
         target = "origin/" + ref.removeprefix("refs/remotes/origin/")
         return target, deliver.merge_lock_path(url, target).name
-    except (config.Error, UnicodeEncodeError):
+    except (config.Error, UnicodeEncodeError, ValueError):
         return None
 
 
@@ -120,30 +122,27 @@ def snapshot(db, line, since, now):
     shorts = no_outcome = unknown_end = 0
     elapsed, batches = [], []
     for decision, outcome, started, finished, batch_size, is_done in rows:
-        has_start, has_end = _num(started), _num(finished)
+        has_start, has_end = _clock_ok(started), _clock_ok(finished)
         start_in, end_in = has_start and since <= started <= now, has_end and since <= finished <= now
         if decision != "check":
             other[decision] += bool(end_in or (not has_end and start_in))
         elif is_done:
             outcomes[outcome] += 1
-            if has_start and finished >= started and _num(finished - started):
+            if has_start and finished >= started:
                 elapsed.append(finished - started)
             if batch_size is not None:
                 batches.append(batch_size)
         elif outcome in (*outcomes, "short"):
-            shorts += bool(outcome == "short" and end_in)
-            unknown_end += bool(not has_end and start_in)
-        elif start_in or (not has_start and end_in):
+            shorts, unknown_end = shorts + bool(outcome == "short" and end_in), unknown_end + bool(not has_end and start_in)
+        elif start_in:
             no_outcome += 1
     completed = sum(outcomes.values())
     if not (completed or shorts or no_outcome or unknown_end or any(other.values())):
         return None
     pairs = retries(db, (line, since, now)) if completed else None
-    retry_info = None if pairs is None else (
-        len(pairs), [s - r for r, s in pairs if _num(r) and _num(s) and s >= r and _num(s - r)])
+    retry_info = None if pairs is None else (len(pairs), [s - r for r, s in pairs if _clock_ok(r) and _clock_ok(s) and s >= r])
     return {"completed": completed, "outcomes": outcomes, "short": shorts, "no_outcome": no_outcome,
-            "unknown_end": unknown_end, "elapsed": elapsed, "batches": batches,
-            "retries": retry_info, "other": other}
+            "unknown_end": unknown_end, "elapsed": elapsed, "batches": batches, "retries": retry_info, "other": other}
 
 
 def render(repo, room, now=None):
@@ -162,24 +161,22 @@ def render(repo, room, now=None):
     completed, out = report["completed"], report["outcomes"]
     over = f", {out['over']} over (known target)" if out["over"] else ""
     parts = [f"{completed} completed" + (f" ({out['pass']} pass, {out['fail']} fail{over})" if completed else ""),
-             *(f"{c} {label}" for c, label in (
-                 (report["short"], "short (out of memory)"), (report["no_outcome"], "lacking outcome"),
-                 (report["unknown_end"], "unknown completion time")) if c)]
+             *(f"{c} {label}" for c, label in ((report["short"], "short (out of memory)"),
+               (report["no_outcome"], "lacking outcome"), (report["unknown_end"], "unknown completion time")) if c)]
     rows = [("full checks", "; ".join(parts))]
     if completed:
         batches, reruns = report["batches"], report["retries"]
         rows += [("elapsed", _timing(report["elapsed"], completed)),
-                 ("batch size", (f"{sum(batches)} {'attempt' if sum(batches) == 1 else 'attempts'} "
-                                 f"covered, median {median(batches):g}, max {max(batches)} "
-                                 f"({_samples(len(batches), completed)})"
+                 ("batch size", (f"{sum(batches)} {'attempt' if sum(batches) == 1 else 'attempts'} covered, "
+                                 f"median {median(batches):g}, max {max(batches)} ({_samples(len(batches), completed)})"
                                  if batches else f"unknown (n=0/{completed})")),
                  ("retries", "unavailable" if reruns is None else "0 recorded" if not reruns[0]
                   else f"{reruns[0]} recorded; wait {_timing(reruns[1], reruns[0])}")]
-    if other := [f"{c} {s if c == 1 else p}" for k, s, p in (
-            ("probe", "probe", "probes"), ("narrow", "narrow", "narrow"), ("hold", "hold", "holds"))
-            if (c := report["other"][k])]:
+    if other := [f"{c} {s if c == 1 else p}" for k, s, p in (("probe", "probe", "probes"),
+                 ("narrow", "narrow", "narrow"), ("hold", "hold", "holds")) if (c := report["other"][k])]:
         rows.append(("other", ", ".join(other)))
-    lines = [terminal.styled(line, "bold") for line in terminal.wrap(f"Landing (last 24h) {target}", room)]
+    shown = target if terminal.plain(target) == target else ascii(target).replace(" ", "\\x20")
+    lines = [terminal.styled(line, "bold") for line in terminal.wrap(f"Landing (last 24h) {shown}", room)]
     label_w = max(terminal.cells(label) for label, _ in rows)
     value_w = max(1, room - label_w - 2)
     for label, value in rows:
