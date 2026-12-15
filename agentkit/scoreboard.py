@@ -655,8 +655,8 @@ def render(board=None):
         for deadline, due in stats["deadlines"].items():
             text += (f"; in {terminal.format_age(deadline)}: "
                      + (f"{due['live']} of {due['mature']} live" if due["mature"] else "none due yet"))
-        median, most = map(terminal.format_age, delivery_latency.TARGETS)
-        return text + f"; target: median {median}, 95% in {most}"     # the owner's, 15 Dec 2026
+        half, most = map(terminal.format_age, delivery_latency.TARGETS)
+        return text + f"; target: median {half}, 95% in {most}"     # the owner's, 15 Dec 2026
 
     def owner(stats):
         if stats is None:
