@@ -119,8 +119,9 @@ def refresh(cfg, now=None):
                 checked = last.get("checked_at")
                 fresh = (isinstance(checked, (int, float)) and 0 <= now - checked < ASK_EVERY
                          and not ending(last, now))
+                # the clock read once each ask answered: asks before it took their time
                 kept.setdefault(provider, {})[account] = last if fresh else _answered(
-                    last, asker and _ask(asker, account), now)
+                    last, asker and _ask(asker, account), now, time.time())
         if kept != old:
             config._write_json(path(), kept)
     return kept
@@ -132,35 +133,35 @@ def renewed(cfg, provider, account, now=None):
     the tick asks every time it runs."""
     asker = harness(cfg, provider)
     with _alone():
-        kept = read()   # before the ask, so the time a replacement is kept is its answer's
         answer = asker and _ask(asker, account)
+        at = time.time()    # as it answered, before a read that can take its time
         if answer:
+            kept = read()
             kept[provider] = {**_accounts(kept, provider), account: _answered(
-                _kept(kept, provider, account), answer, now, renewed=True)}
+                _kept(kept, provider, account), answer, now, at, renewed=True)}
             config._write_json(path(), kept)
 
 
-def _answered(last, answer, now=None, renewed=False):
-    """`last`, one account's of `read`'s, asked `now` (None: as it answered) and kept with
-    `answer`, `_ask`'s, where it gave one.
+def _answered(last, answer, now, at, renewed=False):
+    """`last`, one account's of `read`'s, asked `now` (None: `at`) and kept with `answer`,
+    `_ask`'s, where it gave one at `at`.
 
-    A login made again in ak (`renewed`) over one that named its owner, plan or end, naming one
-    itself, or one that names another owner or plan than the last named, replaced it: `replaced_at` is when that
-    answer came, after any reading of the old login taken while it was asked, however early the
-    ask began.  It goes in the one record, so no reader ever sees it with the old login's plan.
-    An owner or plan an answer cannot name (null) stays `known` until one is named again, so a
-    gap neither counts as a replacement nor hides the next; a new owner or login knows none.
+    A login made again in ak (`renewed`), naming its owner, plan or end, over one that named
+    one, or one naming another owner or plan than the last named, replaced it: `replaced_at` is
+    `at`, after any reading of the old login taken while it was asked, however early the ask
+    began.  It goes in the one record, so no reader ever sees it with the old login's plan.
+    What an answer cannot name (null) stays `known` until it is named again, so a gap neither
+    counts as a replacement nor hides the next; a new owner or login knows none.
     """
     if not answer:
         return {**last, "checked_at": now}
-    at = time.time()
     known = last.get("known") if isinstance(last.get("known"), dict) else {}
-    named = {key: last.get(key) or known.get(key) for key in ("email", "plan")}
-    changed = {key for key, was in named.items() if was and answer[key] and was != answer[key]}
-    logged = lambda login: any(login.get(key) is not None for key in ("email", "ends", "plan"))
-    replaced = logged({**last, **named}) and logged(answer) if renewed else bool(changed)
+    named = {key: last.get(key) or known.get(key) for key in ("email", "ends", "plan")}
+    changed = {key for key in ("email", "plan")
+               if named[key] and answer.get(key) and named[key] != answer[key]}
+    replaced = any(named.values()) and any(answer.values()) if renewed else bool(changed)
     new = "email" in changed or renewed and replaced
-    known = {} if new else {key: was for key, was in named.items() if was and not answer[key]}
+    known = {} if new else {key: was for key, was in named.items() if was and not answer.get(key)}
     login = {**last, **answer, "checked_at": at if now is None else now}
     login.pop("known", None)
     return {**login, **({"replaced_at": at} if replaced else {}),
