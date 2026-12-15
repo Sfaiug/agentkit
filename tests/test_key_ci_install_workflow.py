@@ -106,6 +106,7 @@ class InstallWorkflow(unittest.TestCase):
                         "get.sh --server", "apparmor_parser -R",
                         "/home/akserver/.local/bin/ak --help", "box.check()",
                         "systemctl is-active --quiet cron",
+                        "crontab -l | grep -Fq '# agentkit watch'",
                         "test ! -e /home/akserver/.agentkit/state/server"):
             self.assertIn(command, script)
 

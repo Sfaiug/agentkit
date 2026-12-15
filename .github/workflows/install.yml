@@ -89,6 +89,7 @@ jobs:
           sudo -H -u akserver /home/akserver/.local/bin/ak --help
           sudo -H -u akserver python3 -c 'import sys; sys.path.insert(0, "/home/akserver/agentkit"); from agentkit import box; box.check()'
           systemctl is-active --quiet cron
+          sudo -H -u akserver crontab -l | grep -Fq '# agentkit watch'
           sudo -H -u akserver test -d /home/akserver/.agentkit/state
           sudo -H -u akserver test ! -e /home/akserver/.agentkit/state/server
 
