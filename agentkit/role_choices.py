@@ -20,14 +20,24 @@ def _list(value):
     return [name for name in value if isinstance(name, str)] if isinstance(value, list) else []
 
 
-def _choices(record, role):
+def _words(levels):
+    return (isinstance(levels, list) and levels
+            and all(isinstance(word, str) and word.strip() for word in levels))
+
+
+def _valid(levels):
+    return _words(levels) and len(set(levels)) == len(levels)
+
+
+def _table(record, role):
     table = record.get(FIELD) if isinstance(record, dict) else None
     choices = table.get(role) if isinstance(table, dict) else None
-    if not isinstance(choices, dict):
-        return {}
-    return {name: list(dict.fromkeys(levels)) for name, levels in choices.items()
-            if isinstance(name, str) and isinstance(levels, list) and levels
-            and all(isinstance(word, str) and word.strip() for word in levels)}
+    return choices if isinstance(choices, dict) else {}
+
+
+def _choices(record, role):
+    return {name: list(dict.fromkeys(levels)) for name, levels in _table(record, role).items()
+            if isinstance(name, str) and _words(levels)}
 
 
 def _effort(entry, role):
@@ -39,10 +49,14 @@ def _effort(entry, role):
     return None
 
 
+def _check_role(role):
+    if not isinstance(role, str) or role not in config.ROLE_EFFORTS:
+        raise config.Error(f"{FIELD} has unknown role {role!r}")
+
+
 def names(record, role, offered=None):
     """Reports also read the orchestrator marks of unvalidated seat records."""
-    if role not in config.ROLE_EFFORTS:
-        raise config.Error(f"{FIELD} has unknown role {role!r}")
+    _check_role(role)
     if not isinstance(record, dict):
         return []
     if role == "orchestrator":
@@ -75,3 +89,52 @@ def marked(cfg, record, role):
             if effort is not None:
                 out[name] = [effort]
     return out
+
+
+def _check_new(cfg, marks, role, name, levels, prior, path):
+    offered = config.offered(cfg)
+    if name not in (offered if role == "orchestrator" else set(offered) & set(names(marks, role))):
+        raise config.Error(f"{path} needs a configured model marked for that role")
+    if added := [word for word in levels if word not in prior]:
+        # words accepted once stay accepted when a later listing drops them
+        entry = config.model(cfg, name)
+        allowed = config.efforts(entry["harness"], entry["model"],
+                                 lambda harness: config.catalog_held(harness, cfg))
+        for word in added:
+            if word not in allowed:
+                raise config.Error(f"{path}: unknown effort {word!r}, "
+                                   f"expected one of {', '.join(allowed)}")
+
+
+def checked(record, where, cfg=None, *, marks=None, previous=None, explicit=()):
+    """`record` with its choices' shape checked and empty roles dropped, read as written: a
+    model unmarked since keeps its choices for when it is marked again.  Written over `cfg`,
+    a pair differing from `previous`, or any in an `explicit` role, also needs a model `marks`
+    give that role, and an effort it adds needs that model's kept listing."""
+    if FIELD not in record:
+        return record
+    record, where = dict(record), f"{where}.{FIELD}"
+    table = record.pop(FIELD)
+    if not isinstance(table, dict):
+        raise config.Error(f"{where} must be a table of roles")
+    kept = {}
+    for role, choices in table.items():
+        _check_role(role)
+        if not isinstance(choices, dict):
+            raise config.Error(f"{where}.{role} must be a table of models")
+        # only a pair valid as stored was accepted: one mended from a malformed pair is new
+        prior = {name: levels for name, levels in _table(previous, role).items() if _valid(levels)}
+        for name, levels in choices.items():
+            path = f"{where}.{role}.{name}"
+            if not _valid(levels):
+                raise config.Error(f"{path} must list distinct nonblank efforts")
+            if cfg is not None and (role in explicit or levels != prior.get(name)):
+                _check_new(cfg, marks, role, name, levels, prior.get(name, ()), path)
+            kept.setdefault(role, {})[name] = list(levels)
+    return {**record, FIELD: kept} if kept else record
+
+
+def set_choices(role, choices):
+    """Replace one role's choices for new seats, an empty table clearing them."""
+    _check_role(role)
+    config.save(config.load(), {FIELD: {role: choices}})
