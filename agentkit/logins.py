@@ -44,10 +44,11 @@ def read():
 
 
 def _read_for_update():
-    """None tells writers to leave an unreadable record alone. A missing file starts empty."""
+    """None tells writers to leave an unreadable record alone. Missing or blank starts empty."""
     record = path()
     try:
-        data = json.loads(record.read_text(encoding="utf-8"))
+        text = record.read_text(encoding="utf-8")
+        data = json.loads(text) if text.strip() else {}
     except FileNotFoundError:
         try:
             record.lstat()    # a dangling link must survive until its target returns
