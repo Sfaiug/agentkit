@@ -10,7 +10,7 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/install.yml"
 
 
 class InstallWorkflow(unittest.TestCase):
-    def scalar(self, value):
+    def scalar(self, value, *, flow=False):
         if value.startswith('"'):
             return json.loads(value)
         if value.startswith("'"):
@@ -20,6 +20,8 @@ class InstallWorkflow(unittest.TestCase):
         self.assertTrue(value)
         self.assertNotIn(value[0], ",[]{}#&*!|>%@`")
         self.assertNotRegex(value, r"(?:^[-?]|:)(?:\s|$)")
+        if flow:
+            self.assertNotRegex(value, r"[\[\]{}]")
         return value
 
     def block(self, text):
@@ -41,16 +43,18 @@ class InstallWorkflow(unittest.TestCase):
                 fields[key] = dedent(body) if value else self.block(dedent(body))
             elif value.startswith(" ["):
                 self.assertTrue(value.endswith("]"), head)
-                fields[key] = [self.scalar(item.strip()) for item in value[2:-1].split(",")]
+                fields[key] = [self.scalar(item.strip(), flow=True) for item in value[2:-1].split(",")]
             else:
                 fields[key] = self.scalar(value.strip()) if value else ""
         return fields
 
     def setUp(self):
         text = WORKFLOW.read_text()
-        self.assertNotIn("\t", text)
-        lines = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        # Reject YAML's non-printable characters and tabs before discarding comments or splitting lines.
+        self.assertNotRegex(text, r"[\x00-\x09\x0b-\x1f\x7f-\x84\x86-\x9f\ufffe\uffff]")
+        lines = [line for line in text.split("\n") if line.strip() and not line.lstrip().startswith("#")]
         self.workflow = self.block("\n".join(lines))
+        self.assertIsInstance(self.workflow.get("name", ""), str)
         self.jobs = self.workflow["jobs"]
 
     def script(self, job):
