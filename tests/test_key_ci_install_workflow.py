@@ -1,5 +1,6 @@
 """The install workflow runs real client installs and the Linux sandbox checks."""
 
+import json
 from pathlib import Path
 import re
 from textwrap import dedent
@@ -9,6 +10,17 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/install.yml"
 
 
 class InstallWorkflow(unittest.TestCase):
+    def scalar(self, value):
+        if value.startswith('"'):
+            return json.loads(value)
+        if value.startswith("'"):
+            self.assertRegex(value, r"^'(?:[^']|'')*'$")
+            return value[1:-1].replace("''", "'")
+        # A colon can introduce an image tag, but not another mapping inside a plain value.
+        self.assertRegex(value, r"^\w[\w ./@:-]*$")
+        self.assertNotRegex(value, r":(?:\s|$)")
+        return value
+
     def block(self, text):
         """Read the workflow's two-space mappings and step lists, keeping scripts opaque."""
         if text.startswith("- "):
@@ -24,9 +36,11 @@ class InstallWorkflow(unittest.TestCase):
                 self.assertRegex(body, r"^  \S")
                 self.assertNotRegex(body, r"(?m)^ ?\S")
                 fields[key] = dedent(body) if value else self.block(dedent(body))
+            elif value.startswith(" ["):
+                self.assertTrue(value.endswith("]"), head)
+                fields[key] = [self.scalar(item.strip()) for item in value[2:-1].split(",")]
             else:
-                self.assertNotEqual(value, " |")
-                fields[key] = value.strip()
+                fields[key] = self.scalar(value.strip()) if value else ""
         return fields
 
     def setUp(self):
@@ -40,7 +54,7 @@ class InstallWorkflow(unittest.TestCase):
         return "\n".join(step["run"] for step in self.jobs[job]["steps"] if "run" in step)
 
     def test_triggers_and_permissions(self):
-        self.assertEqual(self.workflow["on"], {"push": {"branches": "[main]"},
+        self.assertEqual(self.workflow["on"], {"push": {"branches": ["main"]},
                                               "pull_request": "", "workflow_dispatch": ""})
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         self.assertEqual(self.workflow["env"]["EXPECTED"], "would run ssh -t acme ak --client")
@@ -65,10 +79,8 @@ class InstallWorkflow(unittest.TestCase):
 
     def test_linux_images(self):
         images = self.jobs["linux-distros"]["strategy"]["matrix"]["image"]
-        self.assertRegex(images, r"^\[.*\]$")
-        self.assertCountEqual([image.strip() for image in images[1:-1].split(",")],
-                              ["debian:trixie-slim", "ubuntu:24.04", "fedora:41",
-                               "archlinux:latest", "opensuse/tumbleweed"])
+        self.assertCountEqual(images, ["debian:trixie-slim", "ubuntu:24.04", "fedora:41",
+                                       "archlinux:latest", "opensuse/tumbleweed"])
         docker = next(line for line in self.script("linux-distros").splitlines() if line.startswith("docker run "))
         self.assertIn("$PWD:/src:ro", docker)
         self.assertIn("${{ matrix.image }}", docker)
