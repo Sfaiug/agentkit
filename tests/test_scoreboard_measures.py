@@ -4,11 +4,12 @@ cell is built from (`scoreboard.MEASURES`), the rows and parts `compute` answers
 the labels `render` shows, in that order; tests/test_scoreboard.py holds the words `render`
 says of each part, tests/test_who_built.py those of `built` and `parks`,
 tests/test_sunk_tokens.py those of `sunk`, tests/test_owner_row.py those of `owner`,
-tests/test_intent_row.py those of `intent`.
+tests/test_intent_row.py those of `intent`, tests/test_delivery_scoreboard.py those of
+`intent live` and `delivery`.
 
 Offline: an empty sandbox HOME with no history database, and git answering nothing; the
 filled board reads literal history rows, parks, owner moments and dones, and git answering
-one line to everything.
+one line to everything, and a history database of one approved change.
 """
 
 import os
@@ -20,7 +21,7 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from agentkit import config, scoreboard, terminal
+from agentkit import config, history, scoreboard, terminal
 
 NOW = 1_800_000_000
 
@@ -34,6 +35,10 @@ PINNED = (
     # `intent`, `owner`, `built`, `parks` and `sunk`: the owner's yes, 14 Oct 2026.
     # answer_share: write-up task 15, changed on review under the Owner rule of 27 Oct 2026.
     ("intent", "intent", ("measured", "hours", "live", "live_hours", "answer_share")),
+    # intent_live and delivery: the owner's targets of 15 Dec 2026, approval to live in a median
+    # of 1m and 95% within 5m, beside first message to live so work moved before approval shows
+    ("intent_live", "intent live", ("done", "count", "median", "p90", "p95", "max")),
+    ("delivery", "delivery", ("latencies", "unfinished", "completed", "deadlines")),
     ("owner", "owner", ("asked", "paged", "hours")),
     ("built", "built", ("seat_merged", "seat_first_round", "worker_merged", "worker_first_round")),
     ("waits", "waits", ("compute", "merge_hours", "lander_hours")),
@@ -102,6 +107,9 @@ class Measures(unittest.TestCase):
                  "slot_wait_seconds": 0, "suite_wait_seconds": 0, "merge_wait_seconds": 0,
                  "lander_wait_seconds": 0, "review_pair": "self", "landing_breaks": 0}
                 for repo in ("acme", "toolkit")]
+        history.start_run("fix-api", repo="acme", started_at=NOW - 3600)
+        history.record_review("fix-api", "review", harness="claude", model=None, blocking=0, followup=0,
+                              note=0, round=1, verdict="PASS", approved_at=NOW - 600, reviewed_head_sha="a" * 40)
         checks = [{"run_id": row["run_id"], "round": 1, "kind": "rules", "tree": "cedar",
                    "command": "AK_SHARD=0/2 suite", "started_at": NOW - 300,
                    "finished_at": NOW - 60} for row in rows]

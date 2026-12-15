@@ -1,13 +1,16 @@
 """Compute and render the history scoreboard of delivered work, what broke after its reviews,
 and ak's cost."""
 
+import contextlib
+import math
 import os
 import re
+import sqlite3
 import subprocess
 import time
 from statistics import median
 
-from . import config, history, record, seat_tokens, terminal, transitions
+from . import config, delivery_latency, history, record, seat_tokens, terminal, transitions
 
 # The parts of a merged change's hours, each second of its runs' phase rows in the first that
 # holds it: a model turn, else ak's own work (a check, or a merge step, which runs from the run's
@@ -24,6 +27,8 @@ MEASURES = (
     ("ak", "ak", ("runs", "merged", "first_round", "unmerged", "hours", "tokens", "token_share")),
     ("tokens", "tokens", ("total_tokens", "seat_tokens", "not_counted")),
     ("intent", "intent", ("measured", "hours", "live", "live_hours", "answer_share")),
+    ("intent_live", "intent live", ("done", "count", "median", "p90", "p95", "max")),
+    ("delivery", "delivery", ("latencies", "unfinished", "completed", "deadlines")),
     ("owner", "owner", ("asked", "paged", "hours")),
     ("built", "built", ("seat_merged", "seat_first_round", "worker_merged", "worker_first_round")),
     ("waits", "waits", ("compute", "merge_hours", "lander_hours")),
@@ -314,7 +319,7 @@ def compute(now=None):
     live_lines = history.rewrites(now - 2 * week, now)
     seats, not_counted = seat_tokens.read(now - 2 * week, now)
     board, waits, merged_changes, broken = {"products": [], "ak": [], "tokens": []}, [], [], []
-    built, parks, sunk, owner, intent, check_costs = [], [], [], [], [], []
+    built, parks, sunk, owner, intent, intent_live, check_costs = [], [], [], [], [], [], []
     review_pairs, finding_counts, rewritten = [], [], []
     conflicts = []
     for end in (now, now - week):
@@ -393,8 +398,8 @@ def compute(now=None):
             "hours": median(answers) if answers else None})
         # the time the owner feels: from their first message of an intent to the done that ends
         # it, and to the last of its changes live
-        known = [(at, began, live, answered) for at, began, live, answered in dones or ()
-                 if began is not None and in_week(at, end)]
+        intents = [done for done in dones or () if in_week(done[0], end)]
+        known = [done for done in intents if done[1] is not None]
         took = [(at - began) / 3600 for at, began, _, _ in known]
         lived = [(live - began) / 3600 for _, began, live, _ in known if live is not None]
         answers = [answered for _, _, _, answered in known]
@@ -402,6 +407,12 @@ def compute(now=None):
             "measured": len(took), "hours": median(took) if took else None,
             "live": len(lived), "live_hours": median(lived) if lived else None,
             "answer_share": sum(answers) / (sum(took) * 3600) if sum(took) and None not in answers else None})
+        # and to live as a distribution, beside the approval's (`delivery`), so work moved before
+        # an approval shows: each done's of a known first message and a last live by `now`
+        # after it; an intent not confirmed live counts only among the done, never as failed
+        reached = [live - began for _, began, live, _ in intents if isinstance(began, (int, float))
+                   and isinstance(live, (int, float)) and 0 < began <= live <= now]
+        intent_live.append(None if dones is None else {"done": len(intents), **delivery_latency.summary(reached)})
         for label in ("products", "ak"):
             group = [row for row in ended if (row["repo"] in own_names) == (label == "ak")]
             if not group and not (label == "ak" and own_spent):
@@ -441,6 +452,16 @@ def compute(now=None):
     before = git("rev-list", "--first-parent", "-1",
                  "--before=" + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - week)), "HEAD")
     board["intent"] = intent
+    board["intent_live"] = intent_live
+    try:
+        with contextlib.closing(history._connect(readonly=True)) as db:
+            db.execute("BEGIN")     # one snapshot for both weeks
+            # each change in the week of its first approval as `in_week` bounds weeks: the shared
+            # boundary and `now` the last 7 days', and `measure` reads nothing after `now`
+            board["delivery"] = [delivery_latency.measure(db, now - week, math.inf, now),
+                                 delivery_latency.measure(db, now - 2 * week, now - week, now)]
+    except (OSError, sqlite3.Error):
+        board["delivery"] = [None, None]
     board["owner"] = owner
     board["built"] = built
     board["waits"] = waits
@@ -607,6 +628,35 @@ def render(board=None):
             text += f"; {stats['answer_share']:.1%} of intent time waiting for the owner's answers"
         return text
 
+    def spread(summary):
+        return ", ".join(f"{name} {terminal.format_age(summary[key])}"
+                         for name, key in (("median", "median"), ("p90", "p90"), ("p95", "p95"), ("worst", "max")))
+
+    def reached(stats):
+        if stats is None:
+            return "not recorded"
+        if not stats["done"]:
+            return "no intent done"
+        text = f"{stats['count']} of {stats['done']} done intents confirmed live"
+        return text + (f", from first message: {spread(stats)}" if stats["count"] else "")
+
+    def delivered(stats):
+        if stats is None:
+            return "not recorded"
+        done, late = stats["completed"], stats["unfinished"]
+        if not done["count"] and not late:
+            return "no timed approval"
+        text = f"{done['count'] + len(late)} changes approved, {done['count']} live"
+        text += f": {spread(done)}" if done["count"] else ""
+        text += f"; {len(late)} unfinished" + (f", oldest {terminal.format_age(late[-1])}" if late else "")
+        # the owner's targets (15 Dec 2026): half live within the first deadline, the median's
+        for deadline, share in zip(delivery_latency.TARGETS, ("50%", "95%")):
+            due = stats["deadlines"][deadline]
+            text += (f"; in {terminal.format_age(deadline)}: "
+                     + (f"{due['live']} of {due['mature']} live" if due["mature"] else "none due yet")
+                     + f", target {share}")
+        return text
+
     def owner(stats):
         if stats is None:
             return "not recorded"
@@ -625,7 +675,8 @@ def render(board=None):
         return text
 
     words = {"products": lambda stats: week(stats, False), "ak": lambda stats: week(stats, True), "tokens": tokens,
-             "intent": intent, "owner": owner, "built": built, "waits": waited, "merged": split, "parks": parked,
+             "intent": intent, "intent_live": reached, "delivery": delivered, "owner": owner, "built": built,
+             "waits": waited, "merged": split, "parks": parked,
              "checks": checks, "conflicts": conflicts, "sunk": sunk, "broke": broke, "rewritten": rewrote,
              "pairs": pairs, "findings": findings, "size": size}
     rows = [("", "last 7 days", "7 days before"),
