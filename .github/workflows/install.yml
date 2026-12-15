@@ -2,7 +2,6 @@ name: Install
 
 on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -65,6 +64,33 @@ jobs:
           command -v pwsh
           python3 tests/test_key_windows_wsl2_helper.py
           python3 tests/test_key_windows_wsl2_server.py
+
+  linux-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git checkout --detach HEAD
+          git branch -f main HEAD && git branch -f live HEAD
+      - run: |
+          sudo useradd -m -s /bin/bash akserver
+          printf '%s\n' 'Defaults:akserver !targetpw' 'akserver ALL=(ALL) NOPASSWD: ALL' | sudo install -m 0440 -T /dev/stdin /etc/sudoers.d/akserver
+          cp -a "$PWD" /tmp/src-repo
+          sudo chown -R akserver: /tmp/src-repo
+          cd /tmp
+          sudo -H -u akserver env AK_REPO_URL=/tmp/src-repo AK_REF=main AK_TTY="" sh /tmp/src-repo/get.sh --server
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=0 || true
+          for p in /etc/apparmor.d/*bwrap*; do [ -f "$p" ] && sudo apparmor_parser -R "$p" || true; done
+          sudo -H -u akserver /home/akserver/.local/bin/ak --help
+          sudo -H -u akserver python3 -c 'import sys; sys.path.insert(0, "/home/akserver/agentkit"); from agentkit import box; box.check()'
+          systemctl is-active --quiet cron
+          sudo -H -u akserver crontab -l | grep -Eq "^[^#]*'/home/akserver/agentkit/bin/ak' watch [^#]*# agentkit watch$"
+          sudo -H -u akserver test -d /home/akserver/.agentkit/state
+          sudo -H -u akserver test ! -e /home/akserver/.agentkit/state/server
 
   macos-client:
     runs-on: macos-15
