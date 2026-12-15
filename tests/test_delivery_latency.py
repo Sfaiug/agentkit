@@ -4,6 +4,7 @@ miss of every deadline it is old enough for, and leaves newer changes out of bot
 deadline; `summary` reads durations by nearest rank."""
 
 import itertools
+import math
 import sqlite3
 import sys
 import unittest
@@ -60,6 +61,8 @@ def acme():
     run(db, "add-cache-2", 1300, change="add-cache")
     approve(db, "add-cache-2", 1300)
     run(db, "add-cache-3", 1700, change="add-cache", live=1400)
+    run(db, "add-cache-4", -math.inf, change="add-cache", live=1500)    # an overflowed start
+    approve(db, "add-cache-4", 1250)
     run(db, "edge", 1000, change="", live=1060)  # approved at `since`, live at the minute
     approve(db, "edge", 1000)
     run(db, "slow", 0, change="", live=1800)     # started at the epoch, live at five minutes
@@ -78,7 +81,8 @@ def acme():
     # never validly approved, its "garbled" text Python cannot decode
     run(db, "bogus", 1200, change="garbled", state="garbled", live="garbled")
     for at, head in ((2200, ONE), (1300, "0" * 40), (1300, "HEAD" * 10), (1300, ONE[:39]), (1100, ONE),
-                     ("soon", ONE), (None, ONE), (1300, None), ("garbled", ONE), (1300, "garbled")):
+                     ("soon", ONE), (None, ONE), (1300, None), ("garbled", ONE), (1300, "garbled"),
+                     (1300, ONE + "\0")):
         approve(db, "bogus", at, head)
     for table, column in (("runs", "change"), ("runs", "final_state"), ("runs", "live_at"),
                           ("reviews", "approved_at"), ("reviews", "reviewed_head_sha")):
