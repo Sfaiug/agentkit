@@ -373,7 +373,7 @@ def own_checks(lp):
     return [cmd for cmd in lp.every if not gate.names_shard(cmd)]
 
 
-def fails_on_base(lp):
+def fails_on_base(lp, head=None):
     """Why no check of the task's own was shown to fail on the old code, or "" once one was:
     a check that finishes failing on base with the branch's tests laid over, and passes on base
     with every file the branch changed laid over, proves it (the caller records `proven`).
@@ -398,7 +398,7 @@ def fails_on_base(lp):
     cmds = own_checks(lp)
     if not cmds:
         return "the task has no check of its own that runs each round"
-    head = gitcall.git(lp.wt, "rev-parse", "HEAD")
+    head = head or gitcall.git(lp.wt, "rev-parse", "HEAD")
     base = lp.base_sha
     changed = prompts.changed_paths(lp, head)
     tests = prompts.changed_test_paths(lp, head, named=False)
@@ -1259,7 +1259,9 @@ def proof_count(findings):
 
 def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     """`park`: no reviewer began this review, so it may wait for its reviewers' marks."""
-    action = (lambda: fails_on_base(lp)) if ok and needs_base_proof(lp) else None
+    validation = getattr(lp, "validation", {})
+    head = None if lp.scratch else validation.get("head_sha")
+    action = (lambda: fails_on_base(lp, head=head)) if ok and needs_base_proof(lp) else None
     # settled each time a round would go to review, from every file the change touches then: a
     # task's change touching only paths its target marks checks-only lands once its checks pass
     if ok and not (lp.scratch or lp.state.get("review_pr")) and transitions.checks_only(
@@ -1270,12 +1272,16 @@ def review(lp, summary, ok, dw_log, preface="", record=True, park=False):
     if run_record.no_review(lp.state):
         if lp.state.get("review_pr"):
             restore_review_checkout(lp, "tests")
-        if action:
-            record_base_proof(lp, action())
-        validation = getattr(lp, "validation", {})
-        if not lp.scratch:
-            ok = (ok and validation == gitcall.commit_identity(lp.wt)
-                  and gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0)
+        def verified():
+            return lp.scratch or (
+                validation == gitcall.commit_identity(lp.wt)
+                and gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] == 0)
+        ok = ok and verified()
+        if ok and action:
+            why = action()
+            ok = verified()
+            if ok:
+                record_base_proof(lp, why)
         verdict = "PASS" if ok else "FAIL"
         lp.state.update(verdict=verdict, findings="" if ok else dw_log,
                         review={"no_review": True, "executor": lp.executor, "reviewer": None,
@@ -1615,7 +1621,7 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         lp.log(f"WARN reviewer fell back to {lp.reviewer}")
         return out_name
     # Earlier finding replays have finished cleaning the run's scope before this check starts.
-    proof = start_check() if start_check else None
+    proof = start_check() if start_check and (lp.scratch or identity == validation) else None
     ask = False     # whether the answer just read gave no verdict: the next call asks once more
     # The open attempt is read once, before free_dir creates the next directory: a reviewer
     # just put in place, a fallback in this loop, or any turn predating this review (`prior`
@@ -1724,16 +1730,18 @@ def _review(lp, summary, ok, dw_log, preface, record, start_check):
         lp.log(f"reviewer {lp.reviewer} gave no verdict; asking once more")
         ask = True
 
-    if proof is not None:
-        # Join before saving any verdict: a death while waiting must resume the proof too.
-        record_base_proof(lp, proof())
-
     def moved():
         """Whether the checkout no longer holds the commit verified and reviewed, clean."""
         return not lp.scratch and (
             identity != validation or gitcall.commit_identity(lp.wt) != identity
             or (not lp.state.get("review_pr") and gitcall.git_out(lp.wt, "diff", "--quiet", "HEAD")[0] != 0))
     checkout_changed = moved()
+    if proof is not None:
+        # Join before saving any verdict: a death while waiting must resume the proof too.
+        why = proof()
+        checkout_changed = checkout_changed or moved()
+        if not checkout_changed:
+            record_base_proof(lp, why)
     # Weighing may turn an explicit uphold into a note, never into a concession.
     answers = hand_in.dispute_answers(handed_disputes, submitted.records)
     submitted = prompts.weigh_review(lp, submitted, identity.get("head_sha"), since=delta, replayed=replayed)
