@@ -442,6 +442,8 @@ class SeatWordsBounded(unittest.TestCase):
                 ("claude", "opus", "anthropic",
                  f"{dot}Added handling for \x1b[38;5;153mUsage limit reached\x1b[39m."),
                 ("claude", "opus", "anthropic", f"● {said}"),
+                ("claude", "opus", "anthropic",
+                 "● Claude Code can't use your Claude subscription is a billing error.\n❯"),
                 ("codex", "astra", "openai", f"• {said}")):
             with self.subTest(pane=pane):
                 self.marked.clear()
