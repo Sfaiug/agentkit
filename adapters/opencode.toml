@@ -198,6 +198,14 @@ state = "asking"
 lines = 10
 all = ["permission required", "allow once", "enter confirm"]
 
+# The question tool sends no permission event. Its box can be taller than the tail, and
+# the actions under the keys wrap in narrow panes. Only the live box ends on those controls.
+[[rule]]
+id = "asking.question"
+state = "asking"
+whole = true
+rows = '^ *┃  Questions\n(?: *┃.*\n)* *┃  .*\benter\b.*\besc\b(?:\n *┃.*)? +(?:dismiss|close)(?:\n *┃)+\Z'
+
 # `esc interrupt` is 2.0.13's own wording -- no `to`, unlike Claude, Codex and Muse.
 [[rule]]
 id = "working.interrupt"
