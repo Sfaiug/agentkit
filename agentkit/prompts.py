@@ -537,6 +537,23 @@ def dispute_rows(lp):
     return rows
 
 
+def disputed_proofs(earlier, disputes):
+    """Only the saved finding's proof is disputed. A legacy site alone must identify one proof."""
+    disputed = set()
+    for row in disputes:
+        # Hand-in may have resolved the dispute through a symlink added by the fix.
+        proof = hand_in.site_proof(row.get("finding") or {})
+        if proof[2]:
+            disputed.add(proof)
+            continue
+        site = proof[:2] if proof[0] else (row["path"], row["line"])
+        matches = {hand_in.site_proof(each) for each in earlier
+                   if (each["path"], each["line"]) == site}
+        if len(matches) == 1:
+            disputed.update(matches)
+    return disputed
+
+
 def moved_lines(lp, path, line, since, head):
     """(the lines on `head` where line `line` of `path` at `since` can sit, whether the diff
     between them touched the line): one line where a fix above it moved a line it never
