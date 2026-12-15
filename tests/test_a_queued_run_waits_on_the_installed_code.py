@@ -72,7 +72,7 @@ class QueuedRunWaitsOnTheInstalledCode(unittest.TestCase):
         record.save_state(self.run_dir, {**record.read_state(self.run_dir), "judged_on": OLD})
         moved = []
 
-        def wait_for_slot(run_dir, between=None):
+        def wait_for_slot(run_dir, between=None, **_kw):
             moved.append(between(None))
             raise record.StopRequested
 
@@ -160,7 +160,7 @@ class QueuedRunWaitsOnTheInstalledCode(unittest.TestCase):
     def test_the_slot_s_wait_offers_the_move_after_each_poll(self):
         offered = []
 
-        def wait_for_slot(run_dir, between=None):
+        def wait_for_slot(run_dir, between=None, **_kw):
             between(None)
             return {"state": "running", "queued_at": self.queued_at}
 

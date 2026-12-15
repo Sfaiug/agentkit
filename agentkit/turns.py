@@ -521,12 +521,9 @@ def first_lines(text, where):
 
 
 # A transient answer is what a person answers by typing `continue`: the same worker session
-# again, after 1, 5, 15, 30 and 60 minutes, then hourly, indefinitely.  The run stays
-# `running` throughout, so its session reads `working`, and never ends in `error` for one.
+# again, after 1, 5, 15 and 30 minutes, then hourly, indefinitely.
 TRANSIENT_BACKOFF = (60, 300, 900, 1800, 3600)
-
-
-TRANSIENT_HOURLY = 3600
+TRANSIENT_HOURLY = TRANSIENT_BACKOFF[-1]
 
 
 KILL_WINDOW = 60              # a second signal kill inside this many seconds parks the run
@@ -687,10 +684,12 @@ def cannot_run(code, text, stderr, out_dir=None, harness=None):
 
 def transient_wait(out_dir, delay):
     """Sleep out one transient wait of the turn writing into `out_dir` (`run_wait`)."""
-    run_wait(Path(out_dir).parent.parent, delay)
+    from . import retry_slot     # admission reaches turns
+    during = retry_slot.backoff if delay == TRANSIENT_HOURLY else None
+    run_wait(Path(out_dir).parent.parent, delay, during=during)
 
 
-def run_wait(run_dir, delay):
+def run_wait(run_dir, delay, *, during=None):
     """Sleep out `delay` seconds the run waits on something outside it, with its record saying
     until when.
 
@@ -701,17 +700,21 @@ def run_wait(run_dir, delay):
     starts that clock instead.  A turn with no run record above its round (a direct caller's)
     only sleeps.
     """
-    if (run_dir / "run.json").is_file():
-        try:
-            with run_record.recovery_lock(run_dir):
-                state = run_record.read_state(run_dir)
-                if state and state.get("state") == "running":
+    wait = None
+    try:
+        if (run_dir / "run.json").is_file():
+            with run_record.record(run_dir) as state:
+                if state.get("state") == "running" and state.get("pid", os.getpid()) == os.getpid():
                     state["transient_wait"] = {"until": time.time() + delay, "pid": os.getpid()}
-                    run_record.save_state(run_dir, state)
-        except OSError:
-            pass            # an unwritten mark costs a stall rung, never the wait itself
-    step = history.close_step(run_dir.name)     # the wait is no step's work
-    time.sleep(delay)
+                    wait = during(state) if during else None
+    except OSError:
+        pass            # an unwritten mark costs a stall rung, never the wait itself
+    finally:
+        step = history.close_step(run_dir.name)     # the wait is no step's work
+    if during and wait is None and getattr(gitcall._RUN_CONTEXT, "state", {}).get("run_id") == run_dir.name:
+        raise run_record.StopRequested(f"{run_dir.name}: lost the retry receipt")
+    with wait or nullcontext():
+        time.sleep(delay)
     history.open_step(run_dir.name, step)
 
 

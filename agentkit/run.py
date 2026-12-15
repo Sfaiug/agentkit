@@ -2238,7 +2238,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         or os.environ.get(_CHECKOUT_CHECKED_ENV) == str(run_dir)
     )
     sampler = history.Sampler(run_dir.name, log=log)
-    stop_after_finally, held = False, ExitStack()
+    state, stop_after_finally, held = None, False, ExitStack()
     sampler.start()
     try:
         if prior and not job and not already_checked:
@@ -2248,8 +2248,7 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
             os.environ.pop(_CHECKOUT_CHECKED_ENV, None)
             state = job() if job else loop(cfg, run_dir, run_dir / "task.md", opts, log, prior)
     except run_record.StopRequested:
-        # A stop landed mid-attempt: the disk already says `stopped`, so there is
-        # nothing to write and -- a deliberate end -- nothing to announce either.
+        # This attempt no longer owns the receipt, even for its final memory sample.
         return 1
     except worker.LoginExpired as expired:
         # Nothing was executed and nothing was judged: the harness could not authenticate.
@@ -2320,20 +2319,15 @@ def drive(cfg, run_dir, opts, log, prior=None, job=None):
         sampler.join(timeout=2)
         # the loop's work ends here however it ended, parked or killed with no receipt of it
         history.close_step(run_dir.name, log=log)
-        latest = history.sample_rss(run_dir.name, log=log)
-        if latest is not None:
+        if state is not None and (latest := history.sample_rss(run_dir.name, log=log)) is not None:
             state = run_record.read_state(run_dir) or state
             state["peak_rss_mb"] = max(float(state.get("peak_rss_mb") or 0), latest)
             run_record.save_state(run_dir, state)
         if stop_after_finally:
             stop_run_tree(run_record.read_state(run_dir) or state, log)
         # Endings that raise never reach finish(); the checkout and the tabs still go.
-        try:
-            settled = run_record.read_state(run_dir) or state
-        except NameError:
-            settled = None  # the stop landed before the loop saved anything
-        if isinstance(settled, dict):
-            worktrees.settle_run(settled, run_dir, log)
+        if state is not None:
+            worktrees.settle_run(run_record.read_state(run_dir) or state, run_dir, log)
         held.close()
     if state.get("state") == "waiting" and (state.get("waiting_on") or {}).get("line"):
         release_line(run_dir, log)

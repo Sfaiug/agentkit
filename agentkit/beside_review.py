@@ -7,8 +7,16 @@ An abnormal exit stops the check's processes before joining.
 
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from . import gitcall, worker
+
+_CHECK = ContextVar("check_beside_review", default=None)
+
+
+def active():
+    """A submitted check needs its slot through cleanup, even before its thread starts."""
+    return (pending := _CHECK.get()) is not None and pending()
 
 
 @contextmanager
@@ -41,6 +49,7 @@ def check(name, action):
 
             return joined
 
+        token = _CHECK.set(lambda: result is None or not result.done())
         try:
             yield start
         except BaseException:
@@ -51,3 +60,5 @@ def check(name, action):
                     worker.kill_marked(marker)
                     wait((result,), timeout=0.1)
             raise
+        finally:
+            _CHECK.reset(token)
