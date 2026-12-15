@@ -10,7 +10,7 @@ from fixtures.akseat import Seat
 from fixtures.hookdrive import conversation
 
 ASK = "Email a receipt after each upload."
-GAP = ["finding", "owner/1.md:1", "No receipt", "Needed for expenses"]
+GAP = ["owner/1.md:1", "No receipt", "Needed for expenses"]
 
 
 class OwnerProof(unittest.TestCase):
@@ -28,13 +28,15 @@ class OwnerProof(unittest.TestCase):
         ran = self.fake.dir / "ran"
         command = [*GAP, "--run", f"touch {shlex.quote(str(ran))} && false"]
         self.fake.behave({"sh": f'cp "$1" {shlex.quote(str(prompt))}',
-                          "hand_in": [command, [*GAP, "--quote", ASK], ["done"]]})
+                          "hand_in": [["finding", *command], ["follow-up", *command],
+                                      ["finding", *GAP, "--quote", ASK], ["done"]]})
         done = self.home.ak("orch", "check", "acme")
         turn, = self.fake.runs()
-        refused, corrected, closed = turn["hand_ins"]
-        self.assertEqual([refused["code"], corrected["code"], closed["code"]], [2, 0, 0])
-        self.assertIn("--quote", refused["err"])
-        self.assertIn("owner", refused["err"])
+        self.assertEqual([row["code"] for row in turn["hand_ins"]], [2, 2, 0, 0])
+        for refused in turn["hand_ins"][:2]:
+            self.assertIn("finding", refused["err"])
+            self.assertIn("--quote", refused["err"])
+            self.assertIn("owner", refused["err"])
         self.assertFalse(ran.exists())
         self.assertEqual(done.code, 1, done.out + done.err)
         self.assertIn(f'the owner: "{ASK}"', done.out)
@@ -47,14 +49,15 @@ class OwnerProof(unittest.TestCase):
         # Same model, file and task wording, without the done check's hand-in context.
         workspace = self.home.write("scratch/owner/1.md", ASK).parents[1]
         out = self.home.root / "review"
-        self.fake.behave({"hand_in": [command, ["done"]]})
+        self.fake.behave({"hand_in": [["finding", *command], ["follow-up", *GAP, "--run", "false"],
+                                      ["done"]]})
         review = self.home.ak("worker", "opus", str(prompt), "--role", "reviewer-scratch",
                               "--workspace", str(workspace), "--out", str(out))
         self.assertEqual(review.code, 0, review.out + review.err)
         scratch = (out / "prompt.md").read_text()
         self.assertIn("a quote never blocks", scratch)
         self.assertIn("--run", scratch)
-        self.assertEqual([row["code"] for row in self.fake.runs()[-1]["hand_ins"]], [0, 0])
+        self.assertEqual([row["code"] for row in self.fake.runs()[-1]["hand_ins"]], [0, 0, 0])
         self.assertTrue(ran.exists())
 
     def test_a_command_only_record_cannot_leave_a_clean_receipt(self):
@@ -62,14 +65,17 @@ class OwnerProof(unittest.TestCase):
         self.assertEqual(clean.code, 0, clean.out + clean.err)
         receipt = self.home.path / ".agentkit/state/checked-acme.txt"
         self.assertTrue(receipt.is_file())
-        row = {"kind": "finding", "path": "owner/1.md", "line": 1, "what": "No receipt",
-               "why": "Needed for expenses", "evidence": {"run": "false", "returncode": 1, "output": ""}}
-        self.fake.behave({**fakeadapter.PASS,
-                          "sh": f'echo {shlex.quote(json.dumps(row))} >> "$AK_HAND_IN"'})
-        done = self.home.ak("orch", "check", "acme")
-        self.assertEqual(done.code, 2, done.out + done.err)
-        self.assertIn("quote", done.err)
-        self.assertFalse(receipt.exists())
+        for kind in ("finding", "follow-up"):
+            with self.subTest(kind=kind):
+                row = {"kind": kind, "path": "owner/1.md", "line": 1, "what": "No receipt",
+                       "why": "Needed for expenses",
+                       "evidence": {"run": "false", "returncode": 1, "output": ""}}
+                self.fake.behave({**fakeadapter.PASS,
+                                  "sh": f'echo {shlex.quote(json.dumps(row))} >> "$AK_HAND_IN"'})
+                done = self.home.ak("orch", "check", "acme")
+                self.assertEqual(done.code, 2, done.out + done.err)
+                self.assertIn("quote", done.err)
+                self.assertFalse(receipt.exists())
 
 
 if __name__ == "__main__":

@@ -372,9 +372,9 @@ def checked(argv, workspace, role="reviewer", findings=(), disputes=(), records=
         kind, site, what, why, *args = argv
     if not what.strip() or not why.strip():
         raise config.Error("supply both what is wrong and why it matters")
-    if kind == "finding" and owner_check(role, shared_quote_dir):
-        if len(args) != 2 or args[0] != "--quote" or not args[1].strip():
-            raise config.Error('cite the owner with --quote "exact words from their message or answer"')
+    if owner_check(role, shared_quote_dir):
+        if kind != "finding" or len(args) != 2 or args[0] != "--quote" or not args[1].strip():
+            raise config.Error('use finding with --quote "exact words from the owner\'s message or answer"')
     flags = {}
     for i in range(0, len(args), 2):
         flag = args[i]

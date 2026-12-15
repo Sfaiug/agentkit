@@ -429,10 +429,11 @@ def gaps(cfg, name, launch):
             raise config.Error(f"{model} could not check {name}: its turn did not end in "
                                "`ak hand-in done`")
         found, seen = [], set()
-        for row in review.findings:
-            path, quote = row["path"], row["evidence"].get("quote", "")
-            if not quote.strip():
-                raise config.Error(f"{model} could not check {name}: a gap at {path} lacks an owner quote")
+        for row in review.records[:-1]:
+            if row["kind"] != "finding" or not row["evidence"].get("quote", "").strip():
+                raise config.Error(f"{model} could not check {name}: each gap must be a finding "
+                                   "with an owner quote")
+            path, quote = row["path"], row["evidence"]["quote"]
             # Only an owner file identifies one message or answer, whatever line was cited.
             if path in said:
                 key = path, quote, row["what"], row["why"]
