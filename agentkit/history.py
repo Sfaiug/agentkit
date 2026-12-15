@@ -374,6 +374,9 @@ def _connect(*, readonly=False):
         for name, kind in migrations:
             if name not in have:
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
+    connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
+                       "WHERE repository_id IS NOT NULL")
     # SQLite drops a column from 3.35 on: an older one keeps them, which nothing reads or writes
     if sqlite3.sqlite_version_info >= (3, 35):
         for name in set(DROPPED) & {row[1] for row in connection.execute("PRAGMA table_info(runs)")}:
@@ -710,10 +713,11 @@ def check(checked, command, requested_at, place=None, narrow=False):
 
 def _started(connection, values):
     """The new row's id, or None for a run with no row."""
+    # Statistics from a single run can otherwise put a table scan under the writer lock.
     cursor = connection.execute(
         "INSERT INTO checks (run_id, round, kind, tree, command, place, requested_at, started_at, "
         "narrow, rerun) SELECT run_id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, EXISTS (SELECT 1 FROM checks "
-        "WHERE run_id=?1 AND tree IS ?4 AND "
+        "INDEXED BY checks_run_id WHERE run_id=?1 AND tree IS ?4 AND "
         "instr(char(10) || command || char(10), char(10) || ?5 || char(10))) "
         "FROM runs WHERE run_id=?1", values)
     # an insert of no row leaves the connection's last rowid, another table's
@@ -805,11 +809,13 @@ def test_audit(repo, since=0):
                         (repo, since)):
                     reds[test]["landings"].add(run_id)
             if "checks" in tables:
+                # On equal finish times max() takes the split whose first check came first.
                 for run, tree, command, first, code, started, finished in connection.execute(
                         "SELECT c.run_id, c.tree, c.command, c.kind='landing' AND c.rerun=0, "
                         "c.exit, c.started_at, c.finished_at "
                         "FROM checks c JOIN runs r USING (run_id) WHERE r.repo=? "
-                        "AND command GLOB 'AK_SHARD=*' AND c.finished_at>=c.started_at", (repo,)):
+                        "AND command GLOB 'AK_SHARD=*' AND c.finished_at>=c.started_at "
+                        "ORDER BY c.rowid", (repo,)):
                     moments += started, finished
                     if first and gate.ran_to_end(code):
                         share, _, suite = command.partition(" ")
@@ -834,16 +840,26 @@ def suite_pace(project, suite, pieces):
     splits, times, preparations = {}, {}, {}
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
+            # Old statistics can favor scanning either table. A reader can also precede
+            # the first write that installs the indexes.
+            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+
+            def indexed(table, name):
+                return f"{table} INDEXED BY {name}" if name in indexes else table
+
+            by_project = indexed("checks", "checks_repository_id")
+            by_run = indexed("checks", "checks_run_id")
+            runs = indexed("runs", "sqlite_autoindex_runs_1")    # run_id primary key
             for attempt, command, place, took, prep in db.execute(
-                    "WITH recent AS (SELECT DISTINCT run_id FROM checks WHERE repository_id=?1 "
+                    f"WITH recent AS (SELECT DISTINCT run_id FROM {by_project} WHERE repository_id=?1 "
                     "ORDER BY rowid DESC LIMIT 100) "
                     "SELECT split_id, command, place, finished_at-started_at, prepare_seconds "
-                    "FROM checks WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
-                    f"(SELECT run_id FROM recent JOIN runs USING (run_id) WHERE {REAL_WORK}) "
+                    f"FROM {by_run} WHERE repository_id=?1 AND split_id IS NOT NULL AND run_id IN "
+                    f"(SELECT run_id FROM recent CROSS JOIN {runs} USING (run_id) WHERE {REAL_WORK}) "
                     "AND kind IN ('landing','done-when') AND exit=0 AND rerun=0 AND narrow=0 "
                     "AND typeof(started_at) IN ('integer','real') AND finished_at>started_at "
                     "AND typeof(finished_at) IN ('integer','real') AND command GLOB 'AK_SHARD=*' "
-                    "AND substr(command, instr(command, ' ')+1)=?2", (project, suite)):
+                    "AND substr(command, instr(command, ' ')+1)=?2 ORDER BY rowid", (project, suite)):
                 share = re.match(r"AK_SHARD=([1-9][0-9]*)/([1-9][0-9]*) ", command)
                 if not share or not place:
                     continue
