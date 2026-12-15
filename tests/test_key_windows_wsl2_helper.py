@@ -83,7 +83,7 @@ class WindowsMachine(unittest.TestCase):
         ran = subprocess.run(words, input=script.replace("/etc/", "$ROOT/etc/").replace("/sbin/", "$ROOT/sbin/"), capture_output=True,
                              text=True, env={"PATH": str(root / "bin"), "ROOT": str(root), "REAL_CHMOD": shutil.which("chmod"), **env})
         return ran, (root / "log").read_text(), {str(p.relative_to(root)): "-> " + os.readlink(p) if p.is_symlink() else os.listdir(p)
-            if p.is_dir() else p.read_text() for part in ("etc", "passwd", "sbin") for p in (root / part).rglob("*") if p.name != "sudoers.d"}
+            if p.is_dir() else p.read_bytes().decode() for part in ("etc", "passwd", "sbin") for p in (root / part).rglob("*") if p.name != "sudoers.d"}
 
     def test_a_new_debian_gets_systemd_its_account_and_wsl_conf(self):
         ran, log, files = self.provision()
@@ -95,12 +95,14 @@ class WindowsMachine(unittest.TestCase):
     def test_existing_config_must_enable_systemd_and_only_the_drive_is_replaced(self):
         ready = {"passwd/ak": AK, "etc/sudoers.d/ak": "kept\n", "sbin/init": "", "etc/ak-host-drive": "/mnt/c\n"}
         for conf in ("[boot]\nsystemd=true\n[user]\ndefault=me\n", " [boot] # init\n; comment\n\n systemd = TrUe # yes\n",
+                     "[boot]\r\ncommand=echo \\\r\nsystemd=true\r\n", "[boot]\r\nsystemd=tr\\\nue\r\n", "[boot]\rsystemd=true\r",
                      '[BOOT]\nSystemd="TRUE"\n', "[boot]\nsystemd=tr\\\nue\n", "[boot]\nsystemd=true\nsystemd=false\n"):
             files = {**ready, "etc/wsl.conf": conf}
             ran, log, after = self.provision(files)
             self.assertEqual((ran.returncode, after), (0, {**files, "etc/ak-host-drive": "/mnt/d\n"}), ran.stderr)
             self.assertRegex(log, rf"\Aid -u ak\ngetent passwd ak\nchmod 0644 {re.escape(str(self.root))}/etc/\.ak-host-drive\.\w+\n\Z")
         for conf in ("", [], "-> elsewhere", "-> valid", "systemd=true\n[boot]\n", "[boot]\n#systemd=true\n; systemd=true",
+                     "[boot]\n[user] ; copied\nsystemd=true\n", "[boot]\n[other_section]\nsystemd=true\n",
                      "[boot] ; init\nsystemd=true", "[boot]\nsystemd=true ; init", "[boot]\nsystemd=false\nsystemd=true",
                      "[boot]\ncommand=echo \\\nsystemd=true", '[boot]\nsystemd="true#no"', '[boot]\nsystemd="true "',
                      "[boot]\n[user]\nsystemd=true", "[boot]\nsystemd=false", "[boot]\nsystemd=trueish"):

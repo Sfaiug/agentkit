@@ -24,10 +24,7 @@ function Invoke-Wsl([string]$Line, $Stdin) {
 }
 
 # WSL's ASCII names and flags come through in UTF-8 or with a NUL after each byte in UTF-16LE.
-function Get-WslOutput {
-  $lines = & wsl.exe @args
-  $lines -replace "`0", ''
-}
+function Get-WslOutput { (& wsl.exe @args) -replace "`0", '' }
 
 # Some WSL builds reject --install --help and even global --help exits nonzero.
 # In global usage, --name must be nested under --install (also offered by --mount).
@@ -116,20 +113,22 @@ conf="/etc/wsl.conf"
 create_conf=false
 if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
   create_conf=true
-elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! awk '
-  { sub(/\r$/, ""); sub(/^[ \t]+/, "") }
-  /^\[[[:alpha:]][[:alnum:]]*\][ \t]*(#.*)?$/ { boot = (tolower($0) ~ /^\[boot\]/) }
-  /^[[:alpha:]][[:alnum:]]*[ \t]*=/ {
-    systemd = boot && tolower($0) ~ /^systemd[ \t]*=/
-    sub(/^[^=]*=[ \t]*/, "")
-    # WSL joins continued values, strips quotes and takes the first assignment.
+elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! awk -v RS='\r' -F '\n' '
+  # A backslash can join lines across LF, never across CR or CRLF.
+  { for (n = 1; n <= NF; n++) parse($n) }
+  function parse(line) {
+    sub(/^[ \t]+/, "", line)
+    if (line ~ /^\[/) boot = (tolower(line) ~ /^\[boot\][ \t]*(#.*)?$/)
+    if (line !~ /^[[:alpha:]][[:alnum:]]*[ \t]*=/) return
+    systemd = boot && tolower(line) ~ /^systemd[ \t]*=/
+    sub(/^[^=]*=[ \t]*/, "", line)
     value = ""; quoted = last = 0
-    for (i = 1; i <= length($0); i++) {
-      c = substr($0, i, 1)
+    for (i = 1; i <= length(line); i++) {
+      c = substr(line, i, 1)
       if (c == "#" && !quoted) break
       if (c == "\\") {
-        if (i == length($0)) { if (getline <= 0) next; i = 0; continue }
-        if (substr($0, ++i, 1) !~ /[\\"bnt]/) next
+        if (i == length(line)) { if (++n > NF) return; line = $n; i = 0; continue }
+        if (substr(line, ++i, 1) !~ /[\\"bnt]/) return
       }
       if (c == "\"") quoted = !quoted
       else value = value c
