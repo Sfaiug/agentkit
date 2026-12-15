@@ -93,7 +93,7 @@ class SuitePiecesByMeasuredTime(unittest.TestCase):
                         "PASS  tests/test_gone.py (9.0s)\n" + "acme output\n" * turns.OUT_CAP
                         + "x" * 3 * suite_times.LINE + "PASS  tests/test_big.py (99.0s)\n")
 
-    def test_reported_times_need_no_landing_history_scan(self):
+    def test_reported_times_need_no_landing_history(self):
         log = self.sandbox / "piece.log"
         log.write_text("PASS  tests/test_big.py (0.0s)\n")
         suite_times.keep(self.root, log)

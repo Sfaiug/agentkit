@@ -885,9 +885,9 @@ def suite_pace(project, suite, pieces):
     return measured(times), measured(preparations)
 
 
-# Start with this project's runs so SQLite can use checks_run_id instead of scanning all checks.
-_LANDINGS = ("FROM runs CROSS JOIN checks USING (run_id) WHERE runs.repo=? "
-             "AND runs.finished_at IS NOT NULL AND checks.kind='landing'")
+# With stale statistics SQLite may scan checks. A set of run IDs keeps that to one scan.
+_LANDINGS = ("FROM checks WHERE kind='landing' AND run_id IN "
+             "(SELECT run_id FROM runs WHERE repo=? AND finished_at IS NOT NULL)")
 
 
 def has_landing_check(repo):
@@ -906,8 +906,7 @@ def landing_checks(repo):
     try:
         with contextlib.closing(_connect(readonly=True)) as connection:
             return connection.execute(
-                f"SELECT checks.run_id, checks.tree, checks.command, checks.exit {_LANDINGS}",
-                (repo,)).fetchall()
+                f"SELECT run_id, tree, command, exit {_LANDINGS}", (repo,)).fetchall()
     except (OSError, sqlite3.Error):
         return []
 
