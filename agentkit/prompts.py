@@ -541,12 +541,12 @@ def disputed_proofs(earlier, disputes):
     """Only the saved finding's proof is disputed. A legacy site alone must identify one proof."""
     disputed = set()
     for row in disputes:
-        site = row["path"], row["line"]
+        # Hand-in may have resolved the dispute through a symlink added by the fix.
         proof = hand_in.site_proof(row.get("finding") or {})
         if proof[2]:
-            if proof[:2] == site:
-                disputed.add(proof)
+            disputed.add(proof)
             continue
+        site = proof[:2] if proof[0] else (row["path"], row["line"])
         matches = {hand_in.site_proof(each) for each in earlier
                    if (each["path"], each["line"]) == site}
         if len(matches) == 1:

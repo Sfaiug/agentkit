@@ -291,6 +291,7 @@ out = pathlib.Path(sys.argv[6])
     def test_a_finding_the_reviewer_hands_in_again_at_a_disputed_site_blocks(self):
         other = finding("api.py:2", "flag is misnamed", self.never)
         self.disputed(other)
+        self.write('mode = "branch"\nflag = "fixed"\nextra = 1\n', "Fix the flag; the name is right")
         self.assertEqual(self.review(other), "FAIL")
         self.assertEqual(self.records("finding"), [("api.py", 2, "")])
         self.assertNotIn("disputes", self.lp.state)

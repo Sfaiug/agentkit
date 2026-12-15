@@ -1,5 +1,7 @@
 """A concession leaves independent proofs at the same line to ak's replay."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import test_blocking_gate as gate
@@ -17,6 +19,18 @@ class DisputeIdentity(unittest.TestCase):
         self.assertEqual(prompts.disputed_proofs([a, b], [site]), set())
         dispute = {**site, "finding": {**b, "what": "earlier wording"}}
         self.assertEqual(prompts.disputed_proofs([a, b], [dispute]), {hand_in.site_proof(b)})
+
+    def test_a_symlink_changes_the_dispute_path_but_not_the_handed_proof(self):
+        findings = [dict(path="api.py", line=2, what=name, evidence={"run": f"check {name}"})
+                    for name in ("flag", "mode")]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "settings.py").write_text('mode = "fixed"\nflag = "branch"\n')
+            (root / "api.py").symlink_to("settings.py")
+            dispute = hand_in.checked(["dispute", "api.py:2", "Intentional", "--quote", 'flag = "branch"'],
+                                      root, role="fixer", findings=findings)
+        self.assertEqual(dispute["path"], "settings.py")
+        self.assertEqual(prompts.disputed_proofs(findings, [dispute]), {hand_in.site_proof(findings[0])})
 
 
 class DisputedProof(unittest.TestCase):
