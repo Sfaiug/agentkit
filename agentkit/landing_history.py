@@ -8,7 +8,6 @@ after_check < rowid <= through_check. Other stacks can run between those bounds.
 
 from contextlib import closing, contextmanager, suppress
 import json
-import re
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -61,38 +60,23 @@ def past_edits(repo, paths, since, before):
     return merges
 
 
-def _replay_index(db):
-    # IF NOT EXISTS checks only the name. Even a partial index on line can include
-    # every probe. SQLite exposes the filter only in the stored definition.
-    keys = db.execute(
-        "SELECT lower(x.name), upper(x.coll), lower(i.sql) FROM sqlite_master i, "
-        "pragma_index_xinfo(i.name) x WHERE lower(i.name)='ak_landing_batch_replay' "
-        "AND i.type='index' AND x.key").fetchall()
-    if len(keys) != 1 or keys[0][:2] != ("line", "BINARY"):
-        return False
-
-    # SQLite can quote identifiers on rename.
-    def compact(predicate):
-        return re.sub(r'[\s"`\[\]()]', '', predicate)
-
-    return compact(keys[0][2].partition("where")[2]) == compact(REPLAY.lower())
-
-
 def _observe(db, row, stack, now):
     if "batch_estimate" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
         db.execute("ALTER TABLE landing_decisions ADD COLUMN batch_estimate TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
                f"ON landing_decisions(line) WHERE {REPLAY}")
-    if not _replay_index(db):
-        return
-
     # Statistics from when there was only one line can favor scanning every line.
     line, *_, ready = stack
-    rows = db.execute(
-        "SELECT decision, members, batch_size, started_at, finished_at, outcome "
-        "FROM landing_decisions INDEXED BY ak_landing_batch_replay "
-        f"WHERE {REPLAY} AND line=? AND rowid<? ORDER BY rowid DESC LIMIT ?",
-        (line, row, batch_replay.LIMIT)).fetchall()
+    bounds = ("FROM landing_decisions INDEXED BY ak_landing_batch_replay "
+              f"WHERE {REPLAY} AND line=? AND rowid<? ORDER BY rowid DESC LIMIT ?")
+    args = line, row, batch_replay.LIMIT
+    # IF NOT EXISTS checks only the name. With the right index SQLite can return
+    # rowids directly. A Column instruction means it must filter or sort rows.
+    plan = db.execute("EXPLAIN SELECT rowid " + bounds, args)
+    if any(op[1] == "Column" for op in plan):
+        return
+    rows = db.execute("SELECT decision, members, batch_size, started_at, finished_at, outcome "
+                      + bounds, args).fetchall()
     rows.reverse()
     estimate = batch_replay.estimate(rows, ready, now)
     if estimate is not None:
