@@ -1,10 +1,12 @@
 """Read-only host and cgroup counters, with no policy and no agentkit import but `pair_clock`,
 which loads none either."""
 
+import functools
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -15,6 +17,7 @@ from .pair_clock import boot as boot_id     # `host.boot_id`: the boot the whole
 PROC = Path("/proc")
 OWN_CGROUP = PROC / "self/cgroup"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
+HOST_DRIVE = Path("/etc/ak-host-drive")     # WSL2's mount of the Windows drive holding its disk
 
 
 def cpu_count():
@@ -841,10 +844,11 @@ def disk_use(path):
 
     A guest's disk, such as a Mac's Linux machine's image growing on the Mac's own disk, grows
     only while its host has room, and stops the guest mid-write once it has none.  A folder
-    the host shares through `virtiofs` reports its volume's free space: the disk has the least
-    of its own free space and each such mount's left.  Where a host has less than the disk,
-    the disk is as large as what it holds and that room, its reserved blocks no room it can
-    use, so a fill reads as on a disk of that size; elsewhere it reads as it says.
+    the host shares through `virtiofs`, and WSL2's mount of the Windows drive its disk grows on
+    (`_wsl_host_drive`), report that volume's free space: the disk has the least of its own free
+    space and each such mount's left.  Where a host has less than the disk, the disk is as large
+    as what it holds and that room, its reserved blocks no room it can use, so a fill reads as
+    on a disk of that size; elsewhere it reads as it says.
     """
     readings = _injected()
     if readings is None:
@@ -858,8 +862,8 @@ def disk_use(path):
 
 
 def _disk_readings(path):
-    """The disk holding `path` and each `virtiofs` mount's free space, as `disk_use` reads them
-    from AK_HOST_READINGS."""
+    """The disk holding `path` and each host mount's free space, as `disk_use` reads them from
+    AK_HOST_READINGS."""
     mib = 1 << 20
     try:
         disk = shutil.disk_usage(path)
@@ -873,16 +877,49 @@ def _disk_readings(path):
     # The kernel parts a row's fields with a space and writes a path as its bytes, each space,
     # tab, newline or backslash in it as `\NNN`: any other byte, whatever it decodes to, is
     # the path's, and fsdecode keeps one no codec reads for statvfs to hand back.
+    # WSL2 mounts every Windows drive as a `9p` share of `drvfs`, a USB stick's too: only the
+    # one its disk grows on is the host's room, read once and only where such a share is.
+    host_drive = functools.cache(_wsl_host_drive)
     for fields in (line.split(b" ") for line in mounts):
-        if len(fields) > 2 and fields[2] == b"virtiofs":
+        windows = len(fields) > 3 and fields[2] == b"9p" and any(
+            o == b"aname=drvfs" or o.startswith(b"aname=drvfs;") for o in fields[3].split(b","))
+        if len(fields) > 2 and fields[2] == b"virtiofs" or windows:
             share = os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]),
                                        fields[1]))
+            if windows and share != host_drive():
+                continue
             try:
                 hosts.append(shutil.disk_usage(share).free / mib)
             except OSError:
                 continue
     return {"disk_total_mb": disk.total / mib, "disk_used_mb": disk.used / mib,
             "disk_free_mb": disk.free / mib, "virtiofs_free_mb": hosts}
+
+
+def _wsl_host_drive():
+    """The mount point `HOST_DRIVE` names, WSL2's own `/mnt/c` where it is absent, or None where
+    it is no regular file of at most 256 bytes of UTF-8; a name no `drvfs` row lists watches none.
+
+    Opened without following a link or waiting on a FIFO's writer, and read through that very
+    descriptor, so a link swapped in once it is checked reads nothing else; `/proc` is the
+    descriptor's own, never `PROC`'s.
+    """
+    try:
+        fd = os.open(HOST_DRIVE, os.O_PATH | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return "/mnt/c"
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with open(f"/proc/self/fd/{fd}", "rb") as file:
+            name = file.read(257)
+        return os.path.normpath(name.decode().strip()) if len(name) <= 256 else None
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
 
 
 def host_readings(source=None, cgroup_file=None, cgroup_root=None, *, slice_dir=None,

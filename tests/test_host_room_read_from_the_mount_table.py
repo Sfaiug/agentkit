@@ -1,5 +1,6 @@
 """A host's room is the free space of each `virtiofs` mount the kernel's mount table lists,
-whatever bytes its path holds and whatever else the table lists.
+whatever bytes its path holds and whatever else the table lists, and of WSL2's one `drvfs` mount
+of the Windows drive `host.HOST_DRIVE` names, `/mnt/c` without it.
 
 The kernel parts a row's fields with a space and escapes a space, tab, newline or backslash in a
 path as a backslash and three octal digits; every other byte is the path's own, one no codec
@@ -18,6 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentkit import host
 
 MIB = 1 << 20
+WINDOWS = (rb"C:\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\134;uid=1000,trans=fd 0 0" b"\n"
+           rb"D:\134 /mnt/d 9p rw,noatime,aname=drvfs;path=D:\134;uid=1000,trans=fd 0 0" b"\n"
+           rb"E:\134 /mnt/e 9p rw,noatime,aname=drvfs;path=E:\134;uid=1000,trans=fd 0 0" b"\n")
+FREE = {"/mnt/c": 100, "/mnt/d": 200, "/mnt/e": 1}     # e: a nearly full USB stick
+
+
+def holding(text):
+    return lambda drive: drive.write_bytes(text)
 
 
 def statvfs(free_mb, blocks=1000):
@@ -25,16 +34,22 @@ def statvfs(free_mb, blocks=1000):
 
 
 class MountTable(unittest.TestCase):
-    def disk_use(self, table, shares):
-        """`host.disk_use` of a 1000 MiB disk 400 used, beside this mount table and these shares'
-        free MiB by the path statvfs is handed."""
+    def disk_use(self, table, shares, drive=lambda drive: None):
+        """`host.disk_use` of a 1000 MiB disk 400 used, beside this mount table, these shares'
+        free MiB by the path statvfs is handed and `host.HOST_DRIVE` as `drive` makes it,
+        leaving no descriptor open."""
         with tempfile.TemporaryDirectory() as proc:
             (Path(proc) / "self").mkdir()
             (Path(proc) / "self/mounts").write_bytes(table)
+            drive(Path(proc) / "ak-host-drive")
+            open_before = os.listdir("/proc/self/fd")
             with patch.object(host, "PROC", Path(proc)), \
+                    patch.object(host, "HOST_DRIVE", Path(proc) / "ak-host-drive"), \
                     patch.object(os, "statvfs", lambda path: statvfs(shares.get(path, 600))), \
                     patch.dict(os.environ, {"AK_HOST_READINGS": ""}):
-                return host.disk_use("/home/acme")
+                used = host.disk_use("/home/acme")
+            self.assertEqual(os.listdir("/proc/self/fd"), open_before)
+            return used
 
     def test_a_share_s_path_is_its_own_bytes(self):
         unreadable = b"/dev/vdb /mnt/acme-\xff ext4 rw 0 0\n"
@@ -51,6 +66,36 @@ class MountTable(unittest.TestCase):
 
     def test_no_share_leaves_the_disk_as_it_reads(self):
         self.assertEqual(self.disk_use(b"/dev/vda1 / ext4 rw 0 0\n", {}), (400, 1000))
+
+    def test_wsl2_s_room_is_the_windows_drive_its_disk_grows_on(self):
+        self.assertEqual(self.disk_use(WINDOWS, FREE), (400, 500))
+        self.assertEqual(self.disk_use(WINDOWS, FREE, holding(b"/mnt/d/\n")), (400, 600))
+        self.assertEqual(self.disk_use(b"acme /mnt/c 9p rw,aname=acme;path=drvfs,trans=fd 0 0\n",
+                                       FREE), (400, 1000))
+
+    def test_a_drive_named_by_anything_but_one_absolute_line_watches_none(self):
+        def link(drive):
+            drive.with_name("d").write_bytes(b"/mnt/d")
+            drive.symlink_to(drive.with_name("d"))
+        for name, make in [("link", link), ("folder", Path.mkdir), ("fifo", os.mkfifo),
+                           ("relative", holding(b"mnt/d")), ("lines", holding(b"/mnt/d\n/mnt/e")),
+                           ("bytes", holding(b"/mnt/\xff")),
+                           ("long", holding(b"/mnt/d" + b" " * 251))]:
+            with self.subTest(name):
+                self.assertEqual(self.disk_use(WINDOWS, FREE, make), (400, 1000))
+
+    def test_a_link_swapped_in_once_opened_reads_nothing_else(self):
+        real_open = os.open
+
+        def swapping(path, *args, **kw):
+            fd = real_open(path, *args, **kw)
+            if path == host.HOST_DRIVE:
+                path.unlink()
+                path.with_name("e").write_bytes(b"/mnt/e")
+                path.symlink_to(path.with_name("e"))
+            return fd
+        with patch.object(os, "open", swapping):
+            self.assertEqual(self.disk_use(WINDOWS, FREE, holding(b"/mnt/d")), (400, 600))
 
 
 if __name__ == "__main__":
