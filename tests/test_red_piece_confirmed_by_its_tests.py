@@ -136,7 +136,7 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         needs_before = ("its failed tests passed run alone: "
                         "the failure needs the tests that ran before them")
         passed_alone = "an earlier go's failed tests passed run alone"
-        for mode in ("sibling", "oom"):
+        for mode in ("sibling", "oom", "timeout"):
             with self.subTest(mode=mode):
                 counts, both, oom = Counter(), Barrier(2), Event()
 
@@ -161,6 +161,10 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                         failed.append(NAMED[0])
                         output.write(b"failed again\n")
                         return 1, "", False
+                    if mode == "timeout":
+                        failed.append(NAMED[0])
+                        output.write(b"timed out\n")
+                        return worker.TIMEOUT, "", False
                     oom.set()
                     output.write(b"kernel stopped last go\n")
                     return 137, "", False
@@ -174,6 +178,10 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
                 if mode == "sibling":
                     self.assertEqual((code, killed), (1, True))
                     self.assertIn(f"[exit 1]\n{needs_before}\nfailed again", text)
+                elif mode == "timeout":
+                    self.assertEqual((code, killed), (worker.TIMEOUT, False))
+                    self.assertIn(f"[exit {worker.TIMEOUT}]\n{passed_alone}\ntimed out", text)
+                    self.assertNotIn(needs_before, text)
                 else:
                     self.assertEqual((code, killed), (137, False))
                     self.assertIn(f"[ran out of memory]\n{passed_alone}\nkernel stopped last go",
@@ -185,6 +193,25 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.assertEqual((code, killed), (1, False))
         self.assertEqual(retries, [("1/2", None)])
         self.assertNotIn("its failed tests", text)
+
+    def test_an_interrupted_piece_or_named_retry_confirms_nothing(self):
+        for stop in (143, 124, 125, 126, 127, -15):
+            for mode in ("whole", "named"):
+                with self.subTest(stop=stop, mode=mode):
+                    def piece(shard, only, failed):
+                        if shard == "2/2":
+                            return 0
+                        failed.extend(NAMED[:1])
+                        if mode == "whole":
+                            return 1 if only is not None else stop
+                        return stop if only is not None else 1
+
+                    confirmed = {}
+                    code, text, killed, retries = self.suite(piece, confirmed=confirmed)
+                    self.assertEqual((code, killed, confirmed), (stop, False, {}))
+                    self.assertEqual(retries, [("1/2", None)] if mode == "whole"
+                                     else [("1/1", NAMED[:1])])
+                    self.assertNotIn("its failed tests failed again, run alone", text)
 
     def test_a_check_box_hands_over_the_tests_to_run_and_takes_back_those_that_failed(self):
         failed, activity = [], self.root / "check.log"

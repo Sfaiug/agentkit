@@ -80,6 +80,36 @@ class MacFailureRerunsItsFiles(unittest.TestCase):
         self.assertIn("--- AK_SHARD=2/6 ---\n[exit 0]\npiece 2/6", text)
         self.assertNotIn("listed", text)
 
+    def test_an_interrupted_piece_on_the_helper_runs_whole_here(self):
+        for stop in ("143", "124"):
+            with self.subTest(stop=stop):
+                (self.fake / "code-2").write_text(stop)
+                code, text = self.suite("tests/test_a.py\n", ACME_RED="1")
+                self.assertEqual(code, 0, text)
+                self.assertIn("--- AK_SHARD=2/6 ---\n[exit 0]\npiece 2/6", text)
+                self.assertNotIn("listed", text)
+
+    def test_an_interrupted_named_retry_does_not_settle_later_helper_reds(self):
+        (self.fake / "code-3").write_text("1")
+        names = {"2/6": ["tests/test_a.py"], "3/6": ["tests/test_b.py"]}
+        original = worker.boxed
+        for stop in (143, 124):
+            with self.subTest(stop=stop):
+                retries = []
+
+                def boxed(*args, only=None, failed=None, **kw):
+                    if only:
+                        retries.extend(only)
+                        failed.extend(only)
+                        return (stop if only == names["2/6"] else 1), "", False
+                    return original(*args, only=only, failed=failed, **kw)
+
+                with patch.object(helper, "failed",
+                                  side_effect=lambda _, shard, *_which: names.get(shard, [])), \
+                        patch.object(worker, "boxed", side_effect=boxed):
+                    self.suite()
+                self.assertEqual(retries, ["tests/test_a.py", "tests/test_b.py"])
+
 
 class MacHandsBackTheNames(unittest.TestCase):
     setUp, git = fixture.HelperMac.setUp, fixture.HelperMac.git
