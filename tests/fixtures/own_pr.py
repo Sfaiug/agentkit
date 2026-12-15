@@ -19,10 +19,11 @@ from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
+from fixtures.akseat import plan_line
 from fixtures.hand_in import submitting
 from fixtures.landing import landing
-from agentkit import (config, deliver, gate, gc, gitcall, hand_in, handback, host, orch, run,
-                      status, turns, watch, worker)
+from agentkit import (box, config, deliver, gate, gc, gitcall, hand_in, handback, host, orch, plan,
+                      run, status, turns, watch, worker)
 from agentkit import record
 
 URL = "https://github.com/acme/widget/pull/7"
@@ -208,3 +209,17 @@ class OwnPr(unittest.TestCase):
                 why = str(refused)
         launched = (set(config.RUNS.iterdir()) - before).pop()
         return why, spawned.call_count, record.read_state(launched)
+
+
+class FullHost(OwnPr):
+    """The host's one slot taken by the fixture's own review run, alive and on another PR, as
+    one going on this PR would refuse a review launch itself; the seat's plan has the line its
+    tasks' check names."""
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(record.read_state(self.run_dir)["state"], "running")
+        with record.record(self.run_dir) as held:
+            held["review_pr"] = URL.replace("/pull/7", "/pull/8")
+        self.stack.enter_context(patch.dict(os.environ, {"AK_MAX_RUNS": "1"}))
+        self.stack.enter_context(patch.object(box, "check"))
+        plan.write("fix-api", [plan_line("test -f fence.txt")])

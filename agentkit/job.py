@@ -811,7 +811,7 @@ def job_refusal(meta, cmds, path, opts):
     if opts.get("--in-order") and {"base", "target", "from"} & meta.keys():
         return ("an ordered job cuts each task from its repository's default branch, where the "
                 "one before it merged: drop base:, target: and from:")
-    return taskfile.launch_refusal(meta, cmds, run.launch_policy(path)["review_rounds"])
+    return run.launch_refusal(meta, cmds, path)
 
 
 def job_block_refused(task, exc):
