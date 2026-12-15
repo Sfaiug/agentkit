@@ -293,6 +293,8 @@ def _pair_tx(prepare, src_b, dst_b, merge_key, kc_services=()):
                 tmp_b = write_temp(os.path.dirname(target_b), merged_b, temps)
                 old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
                 swap(undo, temps, target_b, tmp_b, raw_b, mode_b)
+                # The CLI must report a completed swap even with a pending interrupt.
+                if __name__ == "__main__" and kc_services: old_mask = None
             except BaseException:
                 for back in undo:
                     try: back()
