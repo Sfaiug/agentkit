@@ -31,18 +31,23 @@ class RoundsTableCountsATaskWithNoReview(unittest.TestCase):
         failed = [run(f"fix-docs-{n}", 2, rounds_used=0, reviewer_seconds=0, **FAILED)
                   for n in range(20)]
         reviewed = [run(f"fix-menu-{n}", 3, **({} if n < 10 else FAILED)) for n in range(20)]
+        reviews = [(row["run_id"], 1, "medium") for row in reviewed]
         table = [
             "rounds  tasks     merged               building  reviewing  own tests  waiting          usage",
             "0          20    0% 0–16  •━━────────    20.0 h      0.0 h      5.0 h   20.0 h  $5.54 · 12.0%  in all",
             "1          20  50% 30–70  ───━━•━━───     2.0 h      1.0 h      0.5 h    2.0 h              -",
         ]
-        for limit in (3, 0):
-            with self.subTest(review_rounds=limit):
-                home = paid_home(self, {"review_rounds": limit}, reviewed + failed,
-                                 [(row["run_id"], 1, "medium") for row in reviewed], "fix-docs-0")
-                shown = opened(self, home, "Review rounds", size=(110, 40)).wait(
-                    drawn(table, HEADING))
-                self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
+        home = paid_home(self, {"review_rounds": 3}, reviewed + failed, reviews, "fix-docs-0")
+        term = opened(self, home, "Review rounds", size=(110, 40))
+        shown = term.wait(drawn(table, HEADING))
+        self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
+        term.keys(*["Left"] * 3)
+        shown = term.wait(lambda screen: "› Review rounds" in screen and "off" in screen
+                          and drawn(table, HEADING)(screen))
+        self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
+        home = paid_home(self, {"review_rounds": 0}, reviewed + failed, reviews, "fix-docs-0")
+        shown = opened(self, home, "Review rounds", size=(110, 40)).wait(drawn(table, HEADING))
+        self.assertIn(f"  {TASK_NOTE}", [line.rstrip() for line in shown.splitlines()])
 
 
 if __name__ == "__main__":
