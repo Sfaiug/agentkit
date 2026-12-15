@@ -6,21 +6,19 @@ about 40 runs open on a Go tree, their turns' cold builds asked for more CPU tha
 and every project's changes waited hours (15 Nov 2026).  Black-box: the program `AK_BIN` names
 runs from outside through tests/fixtures/akbin.py, with a scripted harness from fakeadapter.py
 whose `sh` step reads a file the account's cache holds through `$GOCACHE` and writes one beside
-it, in a box with a tmpfs `/tmp` (`rerun_boxed`) so a container's overlay root filesystem never
-refuses the turn's cache overlay; the class skips where bubblewrap cannot box one.
+it, with `Home` on a fresh tmpfs directory (`rerun_boxed`) so a container's overlay root
+filesystem never refuses the turn's cache overlay while leaving `/tmp` untouched; the class skips
+where bubblewrap cannot box one.
 """
 
 import sys
+import tempfile
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import akconfig, fakeadapter
-from fixtures.akbin import Home, boxable, rerun_boxed
-
-# A turn's warm Go cache overlays onto its out dir, which the kernel refuses on another overlay
-# (as a container's root filesystem is): a tmpfs /tmp takes the overlay wherever bwrap boxes one.
-BOX = ("bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--setenv", "TMPDIR", "/tmp")
+from fixtures.akbin import BOXED, Home, boxable, rerun_boxed
 
 
 @unittest.skipUnless(boxable(), "no bwrap able to box a turn here")
@@ -47,5 +45,11 @@ class ATurnBuildsOnTheAccountsGoCache(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    rerun_boxed(BOX)
+    # A turn's warm Go cache overlays onto its out dir, which the kernel refuses on another
+    # overlay (as a container's root filesystem is): mounting a tmpfs on a fresh directory alone
+    # takes the overlay without hiding anything staged in /tmp.
+    if not BOXED and boxable():
+        with tempfile.TemporaryDirectory(prefix="ak-go-cache-") as tmp:
+            rerun_boxed(("bwrap", "--dev-bind", "/", "/", "--tmpfs", tmp,
+                         "--setenv", "TMPDIR", tmp))
     unittest.main()
