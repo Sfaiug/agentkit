@@ -204,6 +204,22 @@ class FlakyRerun(unittest.TestCase):
         self.assertEqual(logs, [HERE])
         self.assertFalse(self.followups.exists())
 
+    def test_an_interrupted_command_keeps_its_output_without_blaming_the_test(self):
+        cmd = ('echo a >"${AK_RAN:-/dev/null}"; test -s runs.txt && exit 0; '
+               'echo ran >runs.txt; echo a >"$AK_FAILED"; echo interrupted; exit 143')
+        for shard in (None, "2/2"):
+            with self.subTest(shard=shard):
+                self.runs.write_text("")
+                flaky, exits = [], []
+                ok, text = gate.run_done_when(
+                    [cmd], self.root, self.run_dir / "donewhen.log", set(), limit=30,
+                    run_dir=self.run_dir, shard=shard, only=["a"] if shard else None,
+                    flaky=flaky, exits=exits)
+                self.assertTrue(ok, text)
+                self.assertEqual(exits, [[143, 0]])
+                self.assertIn("interrupted", self.evidence(text, cmd)[1])
+                self.assertEqual(flaky, [])
+
     def test_only_the_red_piece_runs_again_and_keeps_its_own_evidence(self):
         q = shlex.quote
         cmd = (f'echo "$AK_SHARD" >> {q(str(self.runs))}; '
