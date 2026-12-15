@@ -1713,9 +1713,10 @@ def names_shard(command):
 
 def ran_to_end(code):
     """Whether a suite command's recorded `exit` is its runner's own ending, red or green: none
-    from a check stopped (None), a busy suite (`SUITE_BUSY`), the shell (126, 127), a signal
-    (below 0, or 128 and up) or a helper that lost the piece (`helper.GONE`, `helper.FULL`)."""
-    return code in range(126) and code != SUITE_BUSY
+    from a check stopped (None), a busy suite (`SUITE_BUSY`), `timeout(1)` (`worker.TIMEOUT` or
+    125), the shell (126, 127), a signal (below 0, or 128 and up) or a helper that lost the piece
+    (`helper.GONE`, `helper.FULL`)."""
+    return code in range(worker.TIMEOUT) and code != SUITE_BUSY
 
 
 def suite_cost(command, cwd, run_dir):

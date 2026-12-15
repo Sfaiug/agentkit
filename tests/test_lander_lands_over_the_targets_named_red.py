@@ -226,7 +226,7 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
         run.git(self.repo, "worktree", "add", "--detach", str(scratch), state["review"]["head_sha"])
         tree = state["review"]["tree_sha"]
         # Piece 2/2 reports only the target's known red before exiting with `whole` or `only`.
-        for whole, only in ((143, 143), (143, 1), (1, 143)):
+        for whole, only in ((143, 143), (143, 1), (1, 143), (124, 124), (124, 1), (1, 124)):
             with self.subTest(whole=whole, only=only):
                 suite = (
                     'case "$AK_SHARD" in 1/2) exit 0;; esac; '
