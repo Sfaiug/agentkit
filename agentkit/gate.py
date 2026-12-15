@@ -2096,13 +2096,14 @@ def passes_what_it_holds(code, only, ran, failed, absent):
     """Whether a run of just the tests `only` lists, exiting `code`, passed each one its tree
     holds: it named each as run (`AK_RAN`) but those it named as not there (`AK_NOT_THERE`), as
     a test file names a part only a later change adds, and failing, it named one at least as not
-    there and none of the others as failed (`AK_FAILED`).  One named both as run and as failed
-    was there, whatever else the run named it.  A narrowing step counts that stack as passing
-    them (land._check_tests, land._probe); to a person and every other check the run exited as
-    it did."""
+    there and none of the others as failed (`AK_FAILED`), and its runner ended it (`ran_to_end`):
+    one the shell or a signal ended names what it reached, not what the tree lacks.  One named
+    both as run and as failed was there, whatever else the run named it.  A narrowing step counts
+    that stack as passing them (land._check_tests, land._probe); to a person and every other
+    check the run exited as it did."""
     there = [test for test in only if test not in absent or test in ran and test in failed]
     return all(test in ran for test in there) and (
-        code == 0 or code > 0 and len(there) < len(only) and not set(there) & set(failed))
+        code == 0 or ran_to_end(code) and len(there) < len(only) and not set(there) & set(failed))
 
 
 def run_suite(command, limit, *, confirmed=None, flaky=None, checked=None, known=(),
@@ -2153,8 +2154,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     pieces' ordinary quiet outgrew a part of it, so a part would stop pieces only slow.
     `confirmed`, a dict, gets by share the tests a red piece named that failed again alone;
     with `shard` and `only`, those of them its run named both as run and as failed (`AK_FAILED`)
-    where it ended in a failing exit, or had not ended where silence stopped it: one dead by a
-    signal, its exit negative, or killed otherwise repeats nothing; for a command not split,
+    where its runner ended it failing (`ran_to_end`), or had not ended where silence stopped it:
+    one the shell or a signal ended, or killed otherwise, repeats nothing; for a command not split,
     under `1/1`, those its failing run named as failed.
     `flaky`, a list, gets the tests that failed, then passed on this tree: those a command named
     so (`AK_FLAKY`), here or on the suite helper, and a red piece's named tests that passed run
@@ -2202,8 +2203,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
         observed(shard, code, killed)
         if confirmed is not None and only is not None:
             confirmed[shard] = (unfinished(only, activity, failed, start) if stops == ["silence"]
-                                else [test for test in only if code > 0 and not killed
-                                      and test in ran and test in failed])
+                                else [test for test in only if code and ran_to_end(code)
+                                      and not killed and test in ran and test in failed])
         if absent is not None and only is not None:
             # the last go's, as a re-run decides
             absent[:] = ([test for test in only if test in gone] if not killed
