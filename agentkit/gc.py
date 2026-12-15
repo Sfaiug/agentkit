@@ -18,8 +18,8 @@ import sys
 import time
 
 from . import (config, deliver, gitcall, handback, host, job as jobs, land, look, macbridge,
-               notify, orch, owner, proc_snapshot, record, retention, run, stop, transitions,
-               turns, watch, worktrees)
+               notify, orch, owner, pack_index, proc_snapshot, record, retention, run, stop,
+               transitions, turns, watch, worktrees)
 from .harness import (conversation_stores, end_conversation, idle_conversations,
                       load as harness_plugin, recorded_conversations)
 
@@ -1127,6 +1127,7 @@ def git_housekeeping(log):
         seen.add(common)
         try:
             gitcall.no_auto_gc(repo)
+            pack_index.bootstrap(repo, common)
             with gitcall.repository_lock(repo, exclusive=True):
                 mark, now = common / "ak-gc", time.time()
                 at = stamped(mark)
