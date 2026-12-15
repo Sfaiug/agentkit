@@ -150,4 +150,5 @@ def cli(argv):
         return 0
     if rest not in ([], ["--dry-run"]):
         return _error(USAGE)
-    return client_menu(server_alias(), dry_run=bool(rest))
+    home = os.environ.get("AK_CLIENT_HOME") or None
+    return client_menu(server_alias(home), dry_run=bool(rest), home=home)

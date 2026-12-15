@@ -73,6 +73,21 @@ class ClientHop(unittest.TestCase):
                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10),
             *[call(["ssh", *opts, "-t", name, "ak", "--client"]) for name in ("acme", "a", "b")]])
 
+    @patch.object(hop, "_ssh", return_value="ssh")
+    @patch.object(subprocess, "run")
+    def test_cli_uses_ak_client_home_without_changing_home(self, run, _ssh):
+        other = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        server = self.home / ".agentkit/state/server"
+        server.parent.mkdir(parents=True)
+        server.write_text("acme\n")
+        run.side_effect = [Mock(returncode=0), Mock(returncode=0, stdout=b"acme-b\n")]
+        with patch.dict(os.environ, {"HOME": str(other), "AK_CLIENT_HOME": str(self.home)}), \
+                patch.object(os.path, "expanduser", return_value=str(other)):
+            self.assertEqual(hop.cli([]), 0)
+            self.assertEqual(os.environ["HOME"], str(other))
+        self.assertEqual(hop.read_takers(self.home), ["acme-b"])
+        self.assertEqual(hop.read_takers(other), [])
+
 
 if __name__ == "__main__":
     unittest.main()

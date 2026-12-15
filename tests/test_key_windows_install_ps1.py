@@ -3,7 +3,7 @@ generation, hostname validation, takers failover, WSL2 guidance, and live `pwsh`
 `pwsh` is on PATH.  Never calls `skipTest` when `pwsh` is absent.
 """
 
-import os, re, shutil, stat, subprocess, tempfile, unittest
+import json, os, re, shutil, stat, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "install.ps1"
@@ -43,7 +43,7 @@ def make_fake_ssh(fbin):
         src = fbin / "ssh.cs"
         src.write_text(
             'using System; class S { static int Main(string[] a) { string s = string.Join(" ", a);\n'
-            'if (s.Contains("standby --takers")) { Console.Write("acme-b\\n"); return 0; }\n'
+            'if (s.Contains("standby --takers")) { Console.WriteLine("acme-b"); return 0; }\n'
             'if (s.Contains(" acme ")) { string r = Environment.GetEnvironmentVariable("FAKE_ACME_RC");'
             ' return string.IsNullOrEmpty(r) ? 0 : int.Parse(r); }\n'
             'return s.Contains("-o ConnectTimeout=10 -t acme-b ak --client") ? 7 : 9; } }\n')
@@ -121,10 +121,59 @@ foreach ($i in 1..2) {
                 self.assertEqual(run(str(ak), *args).stdout.strip(), "would run ssh -t acme ak --client")
             self.assertEqual((run(str(ak), "--help").returncode, run(str(ak), "bogus").returncode), (0, 2))
             make_fake_ssh(fbin)
-            env = {**os.environ, "PATH": f"{fbin}{os.pathsep}{os.environ.get('PATH', '')}"}
+            make_fake_ssh(Path(tmp) / "bin2")
+            env = {**os.environ, "PATH": os.pathsep.join((str(fbin), str(Path(tmp) / "bin2"), os.environ.get("PATH", "")))}
             self.assertEqual(run(str(ak), env=env).returncode, 0)
             self.assertEqual((home / ".agentkit" / "tmp" / "takers").read_bytes(), b"acme-b\n")
             self.assertEqual(run(str(ak), env={**env, "FAKE_ACME_RC": "255"}).returncode, 7)
+
+    def test_delegation_keeps_caller_home_and_skips_unlaunchable_python(self):
+        pwsh = shutil.which("pwsh")
+        if not pwsh: return
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state, shell_home, shell_profile = root / "ak-state", root / "shell-home", root / "shell-profile"
+            repo, bad, seen = root / "repo", root / "bad", root / "seen.json"
+            (repo / "bin").mkdir(parents=True); bad.mkdir()
+            (repo / "bin" / "ak").write_text(
+                "import json, os, sys\nfrom pathlib import Path\nfrom agentkit import client_hop\n"
+                "Path(os.environ['SEEN']).write_text(json.dumps({k: os.environ.get(k) for k in ('HOME', 'USERPROFILE', 'AK_CLIENT_HOME')}))\n"
+                "raise SystemExit(client_hop.cli(sys.argv[1:]))\n")
+            bad_py = bad / "python.exe"
+            bad_py.write_text("not-a-pe\n" if os.name == "nt" else "#!/nonexistent/python-interpreter\n")
+            if os.name != "nt":
+                bad_py.chmod(bad_py.stat().st_mode | stat.S_IEXEC)
+                good = root / "good"; good.mkdir(); (good / "python.exe").symlink_to(sys.executable)
+            else:
+                good = Path(sys.executable).parent
+            env = {**os.environ, "PATH": os.pathsep.join((str(bad), str(good), os.environ.get("PATH", ""))),
+                   "HOME": str(shell_home), "USERPROFILE": str(shell_profile),
+                   "PYTHONPATH": str(SCRIPT.parent), "INSTALL": str(SCRIPT),
+                   "STATE": str(state), "REPO": str(repo), "SEEN": str(seen), "GOOD_PY": sys.executable}
+            env.pop("AK_CLIENT_HOME", None)
+            code = r"""
+$ErrorActionPreference = 'Stop'
+& $env:INSTALL --client acme -HomeDir $env:STATE -InstallDir $env:REPO -SkipPath | Out-Null
+$ak = Join-Path $env:STATE '.local/bin/ak.ps1'
+foreach ($case in @(@('Continue', $false, $null), @('Stop', $true, 'keep-home'))) {
+  $ErrorActionPreference = $case[0]; $PSNativeCommandUseErrorActionPreference = $case[1]
+  $env:AK_CLIENT_HOME = $case[2]
+  & $env:GOOD_PY -c ''
+  if ($LASTEXITCODE -ne 0) { exit 11 }
+  $out = & $ak --dry-run
+  if ($LASTEXITCODE -ne 0 -or "$out" -cne 'would run ssh -t acme ak --client') { exit 12 }
+  if ($env:HOME -cne $env:SHELL_HOME -or $env:USERPROFILE -cne $env:SHELL_PROFILE) { exit 13 }
+  if ($null -eq $case[2]) { if (Test-Path Env:AK_CLIENT_HOME) { exit 14 } }
+  elseif ($env:AK_CLIENT_HOME -cne $case[2]) { exit 15 }
+}
+"""
+            env.update(SHELL_HOME=str(shell_home), SHELL_PROFILE=str(shell_profile))
+            ran = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", code],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            got = json.loads(seen.read_text())
+            self.assertEqual((got["HOME"], got["USERPROFILE"]), (str(shell_home), str(shell_profile)))
+            self.assertEqual(Path(got["AK_CLIENT_HOME"]).resolve(), state.resolve())
 
 
 if __name__ == "__main__":

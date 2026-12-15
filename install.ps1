@@ -71,14 +71,34 @@ if (-not $server) {
   [IO.File]::WriteAllText($serverFile, "$alias`n", $Utf8)
   $akPs1 = @'
 # agentkit Windows client shim (PS 5.1+ and 7+); delegates to bin/ak when Python 3.11+ exists.
+$PSNativeCommandUseErrorActionPreference = $false
 $HostRe = '^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$'
 $Utf8 = [System.Text.UTF8Encoding]::new($false)
 $homeDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $binAk = [IO.Path]::Combine(__INSTALL_DIR__, 'bin', 'ak')
 if (Test-Path -LiteralPath $binAk -PathType Leaf) {
   foreach ($py in @(Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue)) {
-    & $py.Source -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >$null 2>&1
-    if ($LASTEXITCODE -eq 0) { $env:USERPROFILE = $homeDir; $env:HOME = $homeDir; & $py.Source $binAk @args; exit $LASTEXITCODE }
+    # A python.exe that cannot start leaves $LASTEXITCODE unchanged; reset it before probing.
+    $global:LASTEXITCODE = 1
+    $ok = $false
+    try {
+      & { $ErrorActionPreference = 'SilentlyContinue'; & $py.Source -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >$null 2>&1 }
+      $ok = ($LASTEXITCODE -eq 0)
+    } catch {}
+    if ($ok) {
+      # Pass $homeDir via AK_CLIENT_HOME so caller and child ssh keep their HOME/USERPROFILE.
+      $rc = 1
+      $prevHome = $env:AK_CLIENT_HOME
+      try {
+        $env:AK_CLIENT_HOME = $homeDir
+        $global:LASTEXITCODE = 1
+        & $py.Source $binAk @args
+        $rc = $LASTEXITCODE
+      } finally {
+        $env:AK_CLIENT_HOME = $prevHome
+      }
+      exit $rc
+    }
   }
 }
 $dryRun = $false
