@@ -36,7 +36,7 @@ def snapshot(cwd):
     _, project = gitcall.repository_ids(cwd)
     try:
         return project, _path(project).read_text()
-    except OSError:
+    except (OSError, UnicodeError):
         return project, ""
 
 
@@ -55,9 +55,12 @@ def unreported(repo):
     or on another branch, may declare an older one or none (17 Nov 2026: two projects whose
     suites landed whole and reported nothing read as declaring no suite)."""
     from . import gate
-    # History first (sqlite, no git): `stop.untested` asks at every done seat's Stop, and the
-    # suite and the repository's ID (`handed`) are read through git.
-    checks = history.landing_checks(Path(repo).name)
+    # At every done seat's Stop, skip Git (`handed`) until a landing and the full history
+    # once a test has a time. Check again below in case a landing just wrote its times.
+    name = Path(repo).name
+    if not history.has_landing_check(name) or read(handed(repo)):
+        return False
+    checks = history.landing_checks(name)
     suite = checks and gitcall.declared_suite(repo, ref=config.RULES_REF)
     if not suite:
         return False
@@ -81,7 +84,7 @@ def read(text):
     """{test ID: seconds} from a record's `text`; {} from anything else."""
     try:
         times = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return {name: seconds for name, seconds in times.items()
             if type(seconds) in (int, float) and seconds >= 0} if isinstance(times, dict) else {}

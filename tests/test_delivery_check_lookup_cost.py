@@ -1,4 +1,4 @@
-"""Starting a check and reading suite pace take bounded work as unrelated checks accumulate."""
+"""The cost of starting a check and reading suite pace and landings as history grows."""
 
 from contextlib import closing
 import sqlite3
@@ -110,6 +110,36 @@ class CheckLookup(Sandbox):
             db.execute("ANALYZE checks")
         history.start_run("fix-web", repo="acme")
         self.assert_bounded(self.first)
+
+    def test_landings_do_not_rescan_checks_for_each_finished_run(self):
+        self.previous_splits()
+        with closing(history._connect()) as db, db:
+            db.execute("ANALYZE")  # every check still belongs to one run
+
+        def lookup():
+            self.assertFalse(history.has_landing_check("acme"))
+            self.assertEqual(history.landing_checks("acme"), [])
+
+        def measure(more):
+            runs = [(f"run-{n}",) for n in more]
+            with closing(history._connect()) as db, db:
+                db.executemany("INSERT INTO runs (run_id, repo, finished_at) VALUES (?, 'acme', 1)",
+                               runs)
+                db.executemany("INSERT INTO checks (run_id, kind) VALUES (?, 'chosen')", runs)
+            return steps(lookup)
+
+        small = measure(range(100))
+        larger = measure(range(100, 500))
+        self.assertLess(larger, 10 * small)
+        with closing(history._connect()) as db, db:
+            db.execute("INSERT INTO runs (run_id, repo, finished_at) VALUES ('fix-web', 'other', 1)")
+            db.executemany("INSERT INTO checks (run_id, kind) VALUES ('fix-web', 'chosen')",
+                           [()] * 20000)
+        self.assertLess(steps(lookup), 2 * larger)
+        with closing(history._connect()) as db, db:
+            db.executemany("INSERT INTO runs (run_id, repo, finished_at) VALUES (?, 'other', 1)",
+                           ((f"old-{n}",) for n in range(20000)))
+        self.assertLess(steps(lookup), 2 * larger)
 
     def test_pace_with_statistics_from_a_single_run(self):
         self.previous_splits()

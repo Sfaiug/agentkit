@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS runs (
 )
 """
 
-MIGRATIONS = (("task_words", "INTEGER"), ("task_points", "INTEGER"),
+MIGRATIONS = (("repo", "TEXT"), ("finished_at", "REAL"),
+              ("task_words", "INTEGER"), ("task_points", "INTEGER"),
               ("task_checks", "INTEGER"), ("task_files", "TEXT"), ("orchestrator", "TEXT"),
               ("changed_lines", "INTEGER"), ("live_at", "REAL"), ("slot_wait_seconds", "REAL"),
               ("suite_wait_seconds", "REAL"), ("merge_wait_seconds", "REAL"),
@@ -377,6 +378,8 @@ def _connect(*, readonly=False):
         for name, kind in migrations:
             if name not in have:
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    connection.execute("CREATE INDEX IF NOT EXISTS finished_runs_by_repo ON runs(repo, run_id) "
+                       "WHERE finished_at IS NOT NULL")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_run_id ON checks(run_id)")
     connection.execute("CREATE INDEX IF NOT EXISTS checks_repository_id ON checks(repository_id) "
                        "WHERE repository_id IS NOT NULL")
@@ -835,6 +838,18 @@ def test_audit(repo, since=0):
     return reds, median(end - start for start, end in pieces) if pieces else None, days
 
 
+def _check_tables(db):
+    # Old statistics can favor scanning either table. A reader can also precede
+    # the first write that installs the indexes.
+    indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+
+    def indexed(table, name):
+        return f"{table} INDEXED BY {name}" if name in indexes else table
+
+    return (indexed("checks", "checks_run_id"), indexed("checks", "checks_repository_id"),
+            indexed("runs", "sqlite_autoindex_runs_1"))    # run_id primary key
+
+
 def suite_pace(project, suite, pieces):
     """Median seconds by machine for one of `pieces` and for preparing the tree once.
     Only whole green splits count. A missing sibling could be a piece still running, leaving
@@ -843,16 +858,7 @@ def suite_pace(project, suite, pieces):
     splits, times, preparations = {}, {}, {}
     try:
         with contextlib.closing(_connect(readonly=True)) as db:
-            # Old statistics can favor scanning either table. A reader can also precede
-            # the first write that installs the indexes.
-            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
-
-            def indexed(table, name):
-                return f"{table} INDEXED BY {name}" if name in indexes else table
-
-            by_project = indexed("checks", "checks_repository_id")
-            by_run = indexed("checks", "checks_run_id")
-            runs = indexed("runs", "sqlite_autoindex_runs_1")    # run_id primary key
+            by_run, by_project, runs = _check_tables(db)
             for attempt, command, place, took, prep in db.execute(
                     f"WITH recent AS (SELECT DISTINCT run_id FROM {by_project} WHERE repository_id=?1 "
                     "ORDER BY rowid DESC LIMIT 100) "
@@ -885,16 +891,29 @@ def suite_pace(project, suite, pieces):
     return measured(times), measured(preparations)
 
 
+def _landings(db):
+    by_run, _, _ = _check_tables(db)
+    return (f"FROM {by_run} WHERE kind='landing' AND run_id IN "
+            "(SELECT run_id FROM runs WHERE repo=? AND finished_at IS NOT NULL)")
+
+
+def has_landing_check(repo):
+    """Whether a finished run of `repo` has even one landing check."""
+    try:
+        with contextlib.closing(_connect(readonly=True)) as db:
+            return bool(db.execute(f"SELECT 1 {_landings(db)} LIMIT 1", (repo,)).fetchone())
+    except (OSError, sqlite3.Error):
+        return False
+
+
 def landing_checks(repo):
     """`(run, tree, command, exit)` of each landing check under a finished run of the repository
     named `repo`: a run going may be between a red and its re-run, and its suite's times are kept
     only as its whole list ends (`gate.run_done_when`)."""
     try:
-        with contextlib.closing(_connect(readonly=True)) as connection:
-            return connection.execute(
-                "SELECT checks.run_id, checks.tree, checks.command, checks.exit FROM checks "
-                "JOIN runs USING (run_id) WHERE runs.repo=? AND runs.finished_at IS NOT NULL "
-                "AND checks.kind='landing'", (repo,)).fetchall()
+        with contextlib.closing(_connect(readonly=True)) as db:
+            return db.execute(
+                f"SELECT run_id, tree, command, exit {_landings(db)}", (repo,)).fetchall()
     except (OSError, sqlite3.Error):
         return []
 
