@@ -26,6 +26,8 @@ from agentkit import config, gate, helper, machines, worker
 
 SUITE = 'printf "piece %s\\n" "${AK_SHARD:-all}"'
 NEW = f"ak-helper:new-{os.getuid()}-{os.getgid()}"    # the Mac's name for ak's ak-helper:new
+BASE_NAME = "python:3.11-slim-trixie"
+BASE = f"docker.io/library/{BASE_NAME}"
 
 # The helper: room for three pieces; a piece says it ran there, or exits as its `code-K` says.
 FAKE_SSH = r"""#!/bin/bash
@@ -64,7 +66,7 @@ MAC_TOOLS = {
                  'case "$1 $2" in "system "*) [ ! -e "$FAKE/system-broken" ];;\n'
                  '"builder "*) echo "$2" >>"$FAKE/builder"; rm -f "$FAKE"/building-*;;\n'
                  '"image inspect") [ -e "$FAKE/has-${3##*/}" ];;\n'
-                 '"build "*) touch "$FAKE/has-debian:trixie-slim" "$FAKE/building-$5"; sleep 0.5\n'
+                 f'"build "*) touch "$FAKE/has-{BASE_NAME}" "$FAKE/building-$5"; sleep 0.5\n'
                  '  rm "$FAKE/building-$5" && [ ! -e "$FAKE/broken" ] && touch "$FAKE/has-$5";;\n'
                  '"image ls") { printf "NAME TAG DIGEST\\nak-helper old 2\\n'
                  'acme-local unpublished 3\\nak-helper-other old 4\\n"\n'
@@ -387,14 +389,12 @@ class HelperMac(unittest.TestCase):
         # a failed build keeps the helper's old image and drops the base it fetched
         (self.fake / "broken").touch()
         self.assertEqual(prepare("broken"), helper.BROKEN)
-        self.assertEqual((self.fake / "deleted").read_text(),
-                         "docker.io/library/debian:trixie-slim\n")
+        self.assertEqual((self.fake / "deleted").read_text(), f"{BASE}\n")
         (self.fake / "broken").unlink()
         (self.fake / "deleted").unlink()
         self.assertEqual(prepare("first"), 0)
         self.assertEqual((self.root / "first/context/setup.sh").stat().st_mode & 0o777, 0o755)
-        self.assertEqual((self.fake / "deleted").read_text(),
-                         "ak-helper:old\ndocker.io/library/debian:trixie-slim\n")
+        self.assertEqual((self.fake / "deleted").read_text(), f"ak-helper:old\n{BASE}\n")
         self.assertEqual(prepare("second"), 0)
         for key in ("first", "second"):
             helper.finish(helper.Away("acme-mac", key, *[None] * 9))
@@ -402,7 +402,7 @@ class HelperMac(unittest.TestCase):
         # a base the owner had before the build stays
         helper.finish(helper.Away("acme-mac", "third", *[None] * 9))
         (self.fake / f"has-{NEW}").unlink()
-        (self.fake / "has-debian:trixie-slim").touch()
+        (self.fake / f"has-{BASE_NAME}").touch()
         (self.fake / "deleted").unlink()
         self.assertEqual(prepare("fourth"), 0)
         self.assertEqual((self.fake / "deleted").read_text(), "ak-helper:old\n")
@@ -412,14 +412,12 @@ class HelperMac(unittest.TestCase):
         (self.root / "dead/image").mkdir(parents=True)
         (self.root / "dead/image/name").write_text("ak-helper:old\n")
         self.assertEqual(self.prepare("first")[0], 0)
-        self.assertEqual((self.fake / "deleted").read_text(),
-                         "docker.io/library/debian:trixie-slim\n")
+        self.assertEqual((self.fake / "deleted").read_text(), f"{BASE}\n")
         # its tree goes a day on, and the next prepare, which builds nothing, takes the image
         stale = time.time() - 3 * 86400
         os.utime(self.root / "dead", (stale, stale))
         self.assertEqual(self.prepare("second")[0], 0)
-        self.assertEqual((self.fake / "deleted").read_text(),
-                         "docker.io/library/debian:trixie-slim\nak-helper:old\n")
+        self.assertEqual((self.fake / "deleted").read_text(), f"{BASE}\nak-helper:old\n")
         self.assertEqual((self.fake / "builder").read_text(), "stop\ndelete\ndelete\n")
 
     def test_an_image_a_listed_vm_may_use_stays(self):
@@ -429,8 +427,7 @@ class HelperMac(unittest.TestCase):
         (self.fake / f"has-{NEW}").unlink()
         (self.fake / "ls-broken").touch()
         self.assertEqual(self.prepare("unknown")[0], 0)
-        self.assertEqual((self.fake / "deleted").read_text(),
-                         "docker.io/library/debian:trixie-slim\n")
+        self.assertEqual((self.fake / "deleted").read_text(), f"{BASE}\n")
 
     def test_a_suite_sends_only_the_history_the_mac_lacks(self):
         (self.fake / f"has-{NEW}").touch()
