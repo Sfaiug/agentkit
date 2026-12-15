@@ -18,16 +18,13 @@ class DeliveryPackLookup(nbg.NoBackgroundGit):
             done = subprocess.run(["git", "-C", str(repo), "pack-objects", "-q", pack_prefix],
                                   input=f"{blob}\n", capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
-
     def pack_bytes(self, repo=None):
         return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted(self.pack_dir(repo).iterdir()) if p.suffix in (".pack", ".idx")}
-
     def make_busy(self, repo, tree=None, name="fix-api"):
         directory = config.RUNS / name; directory.mkdir(exist_ok=True)
         record.save_state(directory, {"repo": str(tree or repo), "worktree": str(tree or repo), "state": "running", "pid": nbg.PID})
         self.running()
-
     def clear_entries(self, *paths):
         for e in paths:
             if e.exists() or e.is_symlink(): shutil.rmtree(e) if e.is_dir() and not e.is_symlink() else e.unlink()
@@ -89,16 +86,16 @@ class DeliveryPackLookup(nbg.NoBackgroundGit):
             (lambda: (pdir / "multi-pack-index-deadbeef.bitmap").write_bytes(b"bm"), lambda: (pdir / "multi-pack-index-deadbeef.bitmap").read_bytes() == b"bm"),
         ):
             self.clear_entries(*pdir.glob("multi-pack-index*")); setup()
-            with patch.object(gitcall, "tool_run", side_effect=AssertionError("unexpected git")):
-                self.assertFalse(pack_index.bootstrap(self.repo, common))
+            with patch.object(gitcall, "tool_run", side_effect=AssertionError("unexpected git")): self.assertFalse(pack_index.bootstrap(self.repo, common))
             self.assertTrue(check())
 
     def test_busy_lock_and_concurrent_changes_skip_without_clobbering(self):
         self.git(self.repo, "config", "gc.autoPackLimit", "2"); self.make_packs(self.repo, 3)
         common, pdir, parked = orch.git_dirs(self.repo)[0], self.pack_dir(), self.root / "parked-pack"
         with gitcall.repository_lock(self.repo, exclusive=True): self.assertFalse(pack_index.bootstrap(self.repo, common))
+        tree = self.worktree(); alt = self.repository(self.root / "replacement")
         real_tool, real_link, real_lstat, one = gitcall.tool_run, os.link, os.lstat, next(pdir.glob("*.pack"))
-        one_idx = one.with_suffix(".idx")
+        one_idx, orig_gitfile = one.with_suffix(".idx"), (tree / ".git").read_text()
         actions = {
             "competing-midx": lambda: (pdir / "multi-pack-index").write_bytes(b"competitor"),
             "competing-lock": lambda: (pdir / "multi-pack-index.lock").write_bytes(b"writer"),
@@ -108,11 +105,12 @@ class DeliveryPackLookup(nbg.NoBackgroundGit):
             "scan-chain": lambda: (pdir / "multi-pack-index.d").mkdir(),
             "scan-keep": lambda: one.with_suffix(".keep").write_bytes(b"k"),
             "scan-alternates": lambda: (common / "objects/info/alternates").write_text(f"{self.root}\n"),
+            "scan-pointer": lambda: (tree / ".git").write_text(f"gitdir: {alt / '.git'}\n"),
             "layout-chmod-pack": lambda: one.chmod(0), "layout-chmod-idx": lambda: one_idx.chmod(0),
         }
         for kind, action in actions.items():
             self.clear_entries(*pdir.glob("multi-pack-index*"), *pdir.glob("*.keep"), common / "objects/info/alternates", parked)
-            fired, verified = [], []
+            fired, verified, target_repo = [], [], (tree if kind == "scan-pointer" else self.repo)
             def intercept(cmd, *a, _k=kind, _act=action, **kw):
                 if _k == "pack-replaced" and verified and not fired and "--git-path" in cmd: fired.append(True); _act()
                 res = real_tool(cmd, *a, **kw)
@@ -124,23 +122,22 @@ class DeliveryPackLookup(nbg.NoBackgroundGit):
             def intercept_lstat(path, *a, _k=kind, _act=action, **kw):
                 if verified and not fired and kw.get("dir_fd") is not None and (
                         (_k.startswith("scan-") and os.fsdecode(path).startswith("pack-"))
-                        or (_k.startswith("layout-") and path == "alternates")):
-                    fired.append(True); _act()
+                        or (_k.startswith("layout-") and path == "alternates")): fired.append(True); _act()
                 return real_lstat(path, *a, **kw)
             def race_link(*a, **kw): (pdir / "multi-pack-index").write_bytes(b"raced"); return real_link(*a, **kw)
             try:
                 with patch.object(gitcall, "tool_run", side_effect=intercept), patch.object(os, "lstat", side_effect=intercept_lstat), \
                         patch.object(pack_index.os, "link", side_effect=race_link if kind == "link-race" else real_link):
-                    self.assertFalse(pack_index.bootstrap(self.repo, common), kind)
-            finally: one.chmod(0o444); one_idx.chmod(0o444)
+                    self.assertFalse(pack_index.bootstrap(target_repo, common), kind)
+            finally: one.chmod(0o444); one_idx.chmod(0o444); (tree / ".git").write_text(orig_gitfile)
             self.assertTrue(fired, kind)
             if kind in ("competing-midx", "link-race"):
                 self.assertEqual((pdir / "multi-pack-index").read_bytes(), b"raced" if kind == "link-race" else b"competitor")
             else:
                 self.assertFalse(any((d / "multi-pack-index").exists() for d in (pdir, parked)), kind)
-                if kind in ("competing-lock", "scan-lock"): self.assertEqual((pdir / "multi-pack-index.lock").read_bytes(), b"writer")
+                if kind == "competing-lock": self.assertEqual((pdir / "multi-pack-index.lock").read_bytes(), b"writer")
+                if kind == "scan-lock": self.assertEqual((pdir / "multi-pack-index.lock").read_bytes(), b"writer")
         self.clear_entries(*pdir.glob("multi-pack-index*"), *pdir.glob("*.keep"), common / "objects/info/alternates", parked)
-        alt = self.repository(self.root / "replacement")
         self.git(alt, "config", "gc.autoPackLimit", "2"); self.make_packs(alt, 3); self.make_busy(self.repo)
         real_lock, swapped, published = gitcall.repository_lock, False, False
         @contextmanager
