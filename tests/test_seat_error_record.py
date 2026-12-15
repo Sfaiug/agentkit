@@ -29,6 +29,10 @@ from agentkit.harness import claude, codex  # noqa: E402
 
 MODELS = {"claude": ("opus", "anthropic"), "codex": ("astra", "openai")}
 AT = "2026-10-01T06:00:00.000Z"
+SUBSCRIPTION_REFUSAL = (
+    "Claude Code can't use your Claude subscription, usually because a payment is past due · "
+    "Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), "
+    "or use an Anthropic API key instead")
 # What each kind of error the two harnesses record reads as.  The Codex refusal names its own
 # deadline; the Claude one ends in its epoch, which no reader dates.
 CASES = (
@@ -101,6 +105,8 @@ def api_error(kind, status, text):
 
 # what Claude writes beside a conversation, after an error as anywhere else
 BOOKKEEPING = (claude_entry("system", subtype="turn_duration", durationMs=1840, isMeta=False),
+               dict(prompt("Additional rules for this workspace."), isMeta=True),
+               dict(prompt("Background log is available."), isVisibleInTranscriptOnly=True),
                {"type": "last-prompt", "lastPrompt": "Fix the API", "sessionId": "c0ffee00"})
 
 
@@ -273,6 +279,52 @@ class SeatErrorRecord(unittest.TestCase):
         name = self.record("codex", failed("codex", *CASES[4][1:4]), "❯")
         self.assertTrue(self.health(name)["status"].startswith("waiting until "))
         self.assertEqual(self.typed, [])
+
+    def test_only_a_current_untyped_subscription_refusal_gets_the_billing_kind(self):
+        from test_owner_words import queued_prompt
+
+        refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        sidechain = dict(refusal, isSidechain=True)
+        for entries, expected in (
+                ([refusal, *BOOKKEEPING], SUBSCRIPTION_REFUSAL + "\nbilling_error"),
+                ([refusal, dict(answer("Done."), isSidechain=True)],
+                 SUBSCRIPTION_REFUSAL + "\nbilling_error"),
+                ([dict(refusal, apiError="server_error")], SUBSCRIPTION_REFUSAL + "\nserver_error"),
+                ([api_error(None, None, "A payment is past due")], "A payment is past due"),
+                ([dict(refusal, type="user")], ""),
+                ([refusal, prompt("continue")], ""),
+                ([refusal, queued_prompt(self.now, "Check the docs next.")], ""),
+                ([answer(SUBSCRIPTION_REFUSAL), sidechain], ""),
+                ([refusal, answer(SUBSCRIPTION_REFUSAL)], "")):
+            with self.subTest(expected=expected, last=entries[-1]["type"]):
+                name = self.record("claude", entries, "❯")
+                self.assertEqual(watch.recorded_error("claude", name), expected)
+                self.assertEqual(watch.recorded_error("claude", name, words=True),
+                                 expected.split("\n")[0])
+
+    def test_an_owner_interrupt_stops_the_subscription_handoff(self):
+        refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        for marker in claude.INTERRUPTS:
+            with self.subTest(marker=marker):
+                stopped = prompt([{"type": "text", "text": marker}])
+                name = self.record("claude", [refusal, stopped], "❯")
+                self.assertIsNotNone(watch.interrupted_at("claude", name))
+                self.assertEqual(watch.recorded_error("claude", name), "")
+                self.account(name)
+                self.assertEqual((self.marked, self.typed), ([], []))
+
+    def test_a_turn_claude_started_supersedes_a_subscription_refusal(self):
+        from test_harness_started_turns import CLAUDE_TURNS
+
+        refusal = api_error(None, None, SUBSCRIPTION_REFUSAL)
+        for case, turn in CLAUDE_TURNS.items():
+            with self.subTest(case=case):
+                marks = turn.copy()
+                newer = prompt(marks.pop("text")) | marks
+                name = self.record("claude", [refusal, newer], "❯")
+                self.assertEqual(watch.recorded_error("claude", name), "")
+                self.account(name)
+                self.assertEqual((self.marked, self.typed), ([], []))
 
     def test_a_recorded_error_followed_by_a_newer_prompt_is_no_stall(self):
         for harness, kind, status, text, _ in CASES:
