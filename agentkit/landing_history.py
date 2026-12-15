@@ -6,13 +6,15 @@ Its pieces are the landing checks under `run_id` on `head_sha` (checks.tree) wit
 after_check < rowid <= through_check. Other stacks can run between those bounds.
 """
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 import json
 import sqlite3
 import time
 from types import SimpleNamespace
 
-from . import history
+from . import batch_replay, history
+
+REPLAY = "decision IN ('hold','check')"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS landing_decisions (
@@ -58,6 +60,33 @@ def past_edits(repo, paths, since, before):
     return merges
 
 
+def _observe(db, row, stack, now):
+    if "batch_estimate" not in {col[1] for col in db.execute("PRAGMA table_info(landing_decisions)")}:
+        db.execute("ALTER TABLE landing_decisions ADD COLUMN batch_estimate TEXT")
+    db.execute("CREATE INDEX IF NOT EXISTS ak_landing_batch_replay "
+               f"ON landing_decisions(line) WHERE {REPLAY}")
+    # Statistics from when there was only one line can favor scanning every line.
+    line, *_, ready = stack
+    bounds = ("FROM landing_decisions INDEXED BY ak_landing_batch_replay "
+              f"WHERE {REPLAY} AND line=? AND rowid<? ORDER BY rowid DESC LIMIT ?")
+    args = line, row, batch_replay.LIMIT
+    # IF NOT EXISTS checks only the name. With the right index SQLite can return
+    # rowids directly. A Column instruction means it must filter or sort rows.
+    plan = db.execute("EXPLAIN SELECT rowid " + bounds, args)
+    if any(op[1] == "Column" for op in plan):
+        return
+    rows = db.execute("SELECT decision, members, batch_size, started_at, finished_at, outcome "
+                      + bounds, args).fetchall()
+    rows.reverse()
+    estimate = batch_replay.estimate(rows, ready, now)
+    if estimate is not None:
+        db.execute(
+            "UPDATE landing_decisions SET batch_estimate=? WHERE rowid=? AND decision='hold' "
+            "AND line=? AND run_id=? AND tree_sha=? AND members=? AND batch_size=? "
+            "AND started_at=? AND batch_estimate IS NULL",
+            (json.dumps(estimate, allow_nan=False), row, *stack, now))
+
+
 def _start(line, run_id, tree, batch, decision, head=None):
     now = time.time()
 
@@ -70,7 +99,7 @@ def _start(line, run_id, tree, batch, decision, head=None):
         if decision == "hold" and db.execute(
                 "UPDATE landing_decisions SET finished_at=? WHERE rowid=("
                 "SELECT MAX(rowid) FROM landing_decisions WHERE line=? AND run_id=? "
-                "AND decision IN ('hold','check')) AND decision='hold' "
+                f"AND {REPLAY}) AND decision='hold' "
                 "AND tree_sha=? AND members=? AND batch_size=?", (now, *stack)).rowcount:
             return
         row = db.execute(
@@ -80,9 +109,16 @@ def _start(line, run_id, tree, batch, decision, head=None):
             "CASE WHEN ?6='hold' THEN ?8 END, "
             "CASE WHEN ?6!='hold' THEN (SELECT COALESCE(MAX(rowid), 0) FROM checks) END "
             "FROM runs WHERE run_id=?2", (*stack, decision, head, now))
-        return row.lastrowid if row.rowcount else None
+        if row.rowcount:
+            return row.lastrowid, stack
 
-    return history._write(write)
+    if inserted := history._write(write):
+        row, stack = inserted
+        if decision == "hold":
+            # Even a full database on the extra write must leave the hold committed.
+            with suppress(Exception):
+                history._write(lambda db: _observe(db, row, stack, now))
+        return row
 
 
 def hold(line, run_id, tree, batch):
