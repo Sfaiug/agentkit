@@ -7364,7 +7364,8 @@ def config_limits(cfg, session=None, selected=None, efforts=None):
                       runs["own_sizes"], numbers["orchestrator_lines"], width, paid),
                   "extra_rounds": size_table.extra_rounds(
                       tasks["extra_rounds"], numbers["extra_rounds"], width, paid),
-                  "rescope_findings": size_table.issues(tasks["first_issues"], width, paid)}
+                  "rescope_findings": size_table.issues(
+                      tasks["first_issues"], numbers["rescope_findings"], width, paid)}
         return [(LIMIT_NAMES[key][0],
                  [(limit_shown(numbers[key]), None),
                   *([] if numbers[key] == default else [(f"default {default}", "dim")])],

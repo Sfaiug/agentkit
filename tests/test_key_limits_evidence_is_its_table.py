@@ -10,6 +10,7 @@ fakes of tests/fixtures/fakeadapter.py, judged by the screen.  The terminal has 
 (NO_COLOR).  This test fails against `/bin/false`.
 """
 
+import re
 import sys
 from pathlib import Path
 import textwrap
@@ -77,10 +78,11 @@ LIMITS = {
         ["issues  tasks       merged               building  reviewing  own tests  waiting  usage",
          "0           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -",
          "2           1  100% 21–100  ──━━━━━━━━•     1.0 h      0.5 h      0.2 h    1.0 h      -",
-         "7           1      0% 0–79  •━━━━━━━━──     1.0 h      0.5 h      0.2 h    1.0 h      -  in all"])}
+         "7           1      0% 0–79  •━━━━━━━━──     1.0 h      0.5 h      0.2 h    1.0 h      -  at or over  in all"])}
 ROWS = tuple(row[0] for row in LIMITS.values())
 TASK_NOTE = ("tasks: built by Bolt max or Crux medium, reviewed by Bolt max or Crux medium, "
              "whoever planned")
+WIDTH = 110     # cells keeping every table's bars beside its marks
 
 
 def stands(key, held, runs=True, table=None):
@@ -92,8 +94,8 @@ def stands(key, held, runs=True, table=None):
         table = sample
     lit = f"› {name:<{max(map(len, ROWS))}}  {'off' if held == 0 else f'◂ {held} ▸'}"
     if held == 0 and key != "extra_rounds":
-        table = [line.removesuffix("over").rstrip() for line in table]
-    said = [*textwrap.wrap(meaning, 98), *[off] * (held == 0), "",
+        table = [re.sub("  (at or )?over", "", line) for line in table]
+    said = [*textwrap.wrap(meaning, WIDTH - 2), *[off] * (held == 0), "",
             f"{heading} · {'last 30 days' if runs else 'none yet'}", *["", *table] * runs]
     if key != "orchestrator_lines":
         said += ["", TASK_NOTE]
@@ -123,7 +125,7 @@ class EvidenceIsItsTable(unittest.TestCase):
         """`config · limits` from `c` over a config.toml setting `key` to `held`, in a window of
         its own, the pointer on its row."""
         akconfig.write(self.home, MODELS, settings={key: held})
-        term = Terminal(self.home, size=(100, 40), env={"NO_COLOR": "1"})
+        term = Terminal(self.home, size=(WIDTH, 40), env={"NO_COLOR": "1"})
         self.addCleanup(self.home.tmux, "respawn-pane", "-k", "-t", term.pane, "sleep 86400",
                         server=SERVER)
         term.wait("esc leave")
