@@ -568,9 +568,10 @@ def count_wait(run_id, wait, counted, *, kind=""):
     return began, now
 
 
-def wait_for_slot(run_dir, between=None):
+def wait_for_slot(run_dir, between=None, *, validate=None):
     """Reserve a slot in run.json before work starts; no process-local semaphore can do this.
 
+    `validate` may reject the receipt under both locks before any recovery or claim.
     `between` runs after each poll's wait, while the wait holds nothing, with the wait counted
     so far where this run waits behind the first: it may replace this process with the same
     launch on newer code, or with a waiter that execs that launch back (`run.pickup_while_queued`),
@@ -601,6 +602,8 @@ def wait_for_slot(run_dir, between=None):
         limit = config.max_runs()
         with admission(), run_record.recovery_lock(run_dir):
             state = run_record.read_state(run_dir) or {}
+            if validate is not None:
+                validate(state)
             if state.get("state") == "running" and state.get("pid") == os.getpid():
                 return state
             if first_poll and state.get("state") != "queued" and not run_record.process_active(state):

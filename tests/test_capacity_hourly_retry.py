@@ -104,6 +104,35 @@ class HourlyRetry(Sandbox):
             self.retry(lambda _: path.unlink())
         self.assertFalse(path.exists())
 
+    def test_retry_cannot_claim_a_replaced_or_missing_receipt(self):
+        admission = gate.admission
+        before = record.read_state(self.run_dir)
+        path = self.run_dir / "run.json"
+
+        def replace_before_lock():
+            nonlocal replacement
+            state = record.read_state(self.run_dir)
+            self.assertEqual(gate.slot_place(state), "waiting")
+            if change is None:
+                path.unlink()
+            else:
+                record.save_state(self.run_dir, {**state, **change})
+                replacement = path.read_bytes()
+            return admission()
+
+        for change in (dict(process_identity={"boot": "other", "ticks": 1}),
+                       dict(state="pass", pid=None), dict(transient_wait=None),
+                       dict(state="running", slot_waiting=False), None):
+            with self.subTest(change=change):
+                record.save_state(self.run_dir, before)
+                history.open_step(self.run_dir.name, "reviewer")
+                replacement = None
+                with patch.object(gate, "admission", replace_before_lock), \
+                        self.assertRaises(record.StopRequested):
+                    self.retry(lambda _: None)
+                self.assertEqual(path.read_bytes() if path.exists() else None, replacement)
+                self.assertIsNone(history.close_step(self.run_dir.name))
+
     def test_a_failed_release_still_sleeps_and_checks_which_write_landed(self):
         flush = record.Record.flush
         places = []

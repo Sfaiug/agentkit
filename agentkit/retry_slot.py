@@ -43,9 +43,6 @@ def released(run_dir, mark):
                 or state.get("transient_wait") != mark or not _ours(run_dir, state)):
             raise record.StopRequested(f"{run_dir.name}: no longer owns the retry")
 
-    def queued(_counted):
-        check(record.read_state(run_dir) or {}, "queued", True)
-
     try:
         with gate.slot_lock(), record.record(run_dir) as state:
             if failed and gate.slot_place(state) == "holding":
@@ -54,7 +51,7 @@ def released(run_dir, mark):
             check(state, "queued", False)
             state.update(slot_waiting=True, queued_at=time.time())
             state.pop("slot_wait_reason", None)
-        gate.wait_for_slot(run_dir, between=queued)
+        gate.wait_for_slot(run_dir, validate=lambda state: check(state, "queued", True))
         with gate.slot_lock(), record.record(run_dir) as state:
             check(state, "running", False)
     except (OSError, config.Error) as exc:
