@@ -22,8 +22,10 @@ class ANamedTipAttemptItsRunnerDidNotEndRepeatsNothing(unittest.TestCase):
         "declare", "clock", "red", "probes", "ladder"))
 
     def test_the_failed_tests_ended_as_sigterm_ends_them_on_the_tip_wait_on_the_ladder(self):
-        # run alone, each is named as run and as failed before its shell exits as SIGTERM's does
-        self.ladder(tip.NAMING.replace("exit $code", '[ -z "$AK_ONLY" ] || exit 143; exit $code'))
+        # run alone on the tip (no work.txt), each is named as run and as failed before its shell
+        # exits as SIGTERM's does
+        self.ladder(tip.NAMING.replace(
+            "exit $code", '[ -z "$AK_ONLY" ] || [ -f work.txt ] || exit 143; exit $code'))
 
 
 if __name__ == "__main__":

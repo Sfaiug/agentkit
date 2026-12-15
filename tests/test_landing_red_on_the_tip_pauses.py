@@ -279,8 +279,9 @@ class RedOnTheTip(unittest.TestCase):
         self.ladder(NAMING.replace('echo "$t" >> "${AK_RAN:-/dev/null}"; ', ""))
 
     def test_the_failed_tests_dead_by_a_signal_on_the_tip_wait_on_the_ladder(self):
-        # run alone, each is named as run and as failed before the runner dies
-        self.ladder(NAMING.replace("exit $code", '[ -z "$AK_ONLY" ] || kill -9 $$; exit $code'))
+        # run alone on the tip (no work.txt), each is named as run and as failed before the runner dies
+        self.ladder(NAMING.replace("exit $code",
+                                   '[ -z "$AK_ONLY" ] || [ -f work.txt ] || kill -9 $$; exit $code'))
 
     def red_piece(self, suite):
         """The red piece of `suite` on a member adding broken.txt, the tip passing it whole."""

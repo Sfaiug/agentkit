@@ -80,6 +80,13 @@ class MacFailureRerunsItsFiles(unittest.TestCase):
         self.assertIn("--- AK_SHARD=2/6 ---\n[exit 0]\npiece 2/6", text)
         self.assertNotIn("listed", text)
 
+    def test_an_interrupted_piece_on_the_helper_runs_whole_here(self):
+        (self.fake / "code-2").write_text("143")
+        code, text = self.suite("tests/test_a.py\n", ACME_RED="1")
+        self.assertEqual(code, 0, text)
+        self.assertIn("--- AK_SHARD=2/6 ---\n[exit 0]\npiece 2/6", text)
+        self.assertNotIn("listed", text)
+
 
 class MacHandsBackTheNames(unittest.TestCase):
     setUp, git = fixture.HelperMac.setUp, fixture.HelperMac.git

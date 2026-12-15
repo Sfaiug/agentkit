@@ -2133,8 +2133,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
 
     Callers keep one command and one outcome. Each piece has its own silence window;
     all attempts share the command's ceiling, and live output identifies its piece.
-    A red piece that named its failed tests (`AK_FAILED`) retries just those first (`AK_ONLY`),
-    here for one red on the suite helper too.
+    A red piece whose runner ended it (`ran_to_end`) and that named its failed tests
+    (`AK_FAILED`) retries just those first (`AK_ONLY`), here for one red on the suite helper too.
     With `shard` (`k/N`) one piece runs alone with that share set, as the lander probes the
     target's tip: on one turn, never split again, measuring nothing, its cost the suite's;
     with `only` too, just those of its tests, as one share, green only where the runner names
@@ -2152,11 +2152,11 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
     where the suite's pace stops its pieces sooner (`quiet_window`): the silence each piece's
     later goes have.  Without it each go has the whole silence: a suite has no pace where its
     pieces' ordinary quiet outgrew a part of it, so a part would stop pieces only slow.
-    `confirmed`, a dict, gets by share the tests a red piece named that failed again alone;
-    with `shard` and `only`, those of them its run named both as run and as failed (`AK_FAILED`)
-    where its runner ended it failing (`ran_to_end`), or had not ended where silence stopped it:
-    one the shell or a signal ended, or killed otherwise, repeats nothing; for a command not split,
-    under `1/1`, those its failing run named as failed.
+    `confirmed`, a dict, gets by share the tests a red piece named that failed again alone
+    where its runner ended it (`ran_to_end`), or had not ended where silence stopped it; with
+    `shard` and `only`, those of them its run named both as run and as failed (`AK_FAILED`)
+    under the same rule: one the shell or a signal ended, or killed otherwise, repeats nothing;
+    for a command not split, under `1/1`, those its failing run named as failed.
     `flaky`, a list, gets the tests that failed, then passed on this tree: those a command named
     so (`AK_FLAKY`), here or on the suite helper, and a red piece's named tests that passed run
     alone.  `named`, a list, gets those a failing run of the command as one piece (not split,
@@ -2652,7 +2652,8 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         shutil.copyfile(results[index][1].name, kept)
                         log(f"WARN AK_SHARD={index + 1}/{count} failed on the suite helper; "
                             f"what it printed there: {kept}")
-                    if tests := helper.failed(there, f"{index + 1}/{count}"):
+                    if ran_to_end(results[index][0]) and (
+                            tests := helper.failed(there, f"{index + 1}/{count}")):
                         named[index] = results[index][1], tests
                         fresh.append(index)
                 for index in fresh:
@@ -2666,8 +2667,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                         if code != SUITE_BUSY or killed or cancel.is_set():
                             break
                         wait_busy()
-                    if (code > 0 and code != SUITE_BUSY and not killed and set(tests) - set(known)
-                            and shard not in starved):
+                    if code and ran_to_end(code) and not killed and set(tests) - set(known):
                         settled = True
                 if hold is not None or not (
                         set(again) - set(named) or pieces_left.waiting) or over():
@@ -2715,15 +2715,17 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     elif shard in starved:
                         break   # the host's red, never a test's (`land.red_part`)
                     elif only is not None:
-                        # Failing again alone, or stopped for silence again before they ended,
-                        # the tests the piece named confirm it red in a fraction of its time;
-                        # passing, the whole piece decides, as a failure can need the tests
-                        # that ran before it, and a runner that stops at its first failure names
-                        # none of those it never reached.
+                        # Failing again alone (ended by its runner, `ran_to_end`), or stopped for
+                        # silence again before they ended, the tests the piece named confirm it
+                        # red in a fraction of its time; one the shell or a signal ended confirms
+                        # nothing; passing, the whole piece decides, as a failure can need the
+                        # tests that ran before it, and a runner that stops at its first failure
+                        # names none of those it never reached.
                         if code:
-                            alone = "its failed tests failed again, run alone"
-                            if confirmed is not None:
-                                confirmed[shard] = tests
+                            if killed or ran_to_end(code):
+                                alone = "its failed tests failed again, run alone"
+                                if confirmed is not None:
+                                    confirmed[shard] = tests
                             break
                         if hung:
                             # what hung needs what ran before it, and the piece's own goes,
@@ -2751,7 +2753,9 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                     elif failed is None:
                         piece.seek(0)
                         failed = piece.read()
-                        only = tests or None
+                        # Only a piece whose runner ended it (`ran_to_end`) may narrow to its
+                        # named tests: an interrupted piece never reached what follows them.
+                        only = tests if tests and ran_to_end(code) else None
                     else:
                         break
                     code, piece, killed, tests, ran = yield only
@@ -2761,8 +2765,7 @@ def _run_suite(command, limit, *, cwd, activity, output, project, times, run_dir
                                                piece.read(), activity, run_dir, log, how))
                 if alone is None and passed and code:
                     alone = _after_passed_alone(
-                        passed,
-                        tests if code > 0 and code != SUITE_BUSY and shard not in starved else ())
+                        passed, tests if not killed and ran_to_end(code) else ())
                 results[index] = code, piece, killed, tests, ran
                 alones[shard] = alone
 

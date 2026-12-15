@@ -219,6 +219,26 @@ class LandsOverTheTargetsNamedRed(unittest.TestCase):
             land.check_line(self.turn)
         self.assertEqual(self.wait(first)["over"], [ACME, WIDGET])
 
+    def test_an_interrupted_piece_is_never_excused_over_the_targets_named_red(self):
+        first, *_ = self.line(**{"broken.txt": "target\n"})
+        state = record.read_state(first)
+        scratch = self.root / "interrupted-over"
+        run.git(self.repo, "worktree", "add", "--detach", str(scratch), state["review"]["head_sha"])
+        tree = state["review"]["tree_sha"]
+        # Piece 2/2 reports only the target's known red before exiting with `whole` or `only`.
+        for whole, only in ((143, 143), (143, 1), (1, 143)):
+            with self.subTest(whole=whole, only=only):
+                suite = (
+                    'case "$AK_SHARD" in 1/2) exit 0;; esac; '
+                    f'echo {WIDGET} >> "$AK_RAN"; echo {WIDGET} >> "$AK_FAILED"; '
+                    f'if [ -n "$AK_ONLY" ]; then exit {only}; fi; exit {whole}'
+                )
+                result = land._check_tree(first, state, scratch, tree, [suite], lambda _: None,
+                                          suite, over=(WIDGET,))
+                self.assertNotIn("land", result)
+                self.assertNotIn("tests", result["fix"])
+                self.assertEqual(result["fix"]["excused"], [WIDGET])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

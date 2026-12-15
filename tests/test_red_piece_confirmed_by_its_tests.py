@@ -186,6 +186,25 @@ class RedPieceConfirmedByItsTests(unittest.TestCase):
         self.assertEqual(retries, [("1/2", None)])
         self.assertNotIn("its failed tests", text)
 
+    def test_an_interrupted_piece_or_named_retry_confirms_nothing(self):
+        for stop in (143, 126, 127, -15):
+            for mode in ("whole", "named"):
+                with self.subTest(stop=stop, mode=mode):
+                    def piece(shard, only, failed):
+                        if shard == "2/2":
+                            return 0
+                        failed.extend(NAMED[:1])
+                        if mode == "whole":
+                            return 1 if only is not None else stop
+                        return stop if only is not None else 1
+
+                    confirmed = {}
+                    code, text, killed, retries = self.suite(piece, confirmed=confirmed)
+                    self.assertEqual((code, killed, confirmed), (stop, False, {}))
+                    self.assertEqual(retries, [("1/2", None)] if mode == "whole"
+                                     else [("1/1", NAMED[:1])])
+                    self.assertNotIn("its failed tests failed again, run alone", text)
+
     def test_a_check_box_hands_over_the_tests_to_run_and_takes_back_those_that_failed(self):
         failed, activity = [], self.root / "check.log"
         with activity.open("w+b") as output:
