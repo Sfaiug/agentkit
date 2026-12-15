@@ -65,23 +65,23 @@ class LetGoBroke(unittest.TestCase):
         self.run_row("future-api", ago=-DAY, broke="tip")
         self.finding("future-api", "follow-up")
         self.finding("fix-api", "follow-up", ago=-DAY)
-        self.assertIn("2 let go; 1 of 2 on a change with a", self.cells()[0])
+        self.assertIn("2 let go; 1 of 2 on a change with a post-merge alert", self.cells()[0])
 
     def test_earlier_runs_findings_follow_the_change_across_both_date_windows(self):
         self.run_row("retry-api", change="acme/widgets#1", merged=False, ago=17 * DAY)
         self.finding("retry-api", "dispute", "dropped", ago=16 * DAY)
         this, last = self.cells()
-        self.assertIn("3 let go; 2 of 3 on a change with a", this)
+        self.assertIn("3 let go; 2 of 3 on a change with a post-merge alert", this)
         self.assertEqual(last, "not recorded")
 
     def test_a_later_health_break_updates_the_previous_merge_week(self):
         self.run_row("last-api", ago=8 * DAY)
         self.finding("last-api", "dispute", "dropped", ago=16 * DAY)
-        self.assertIn("1 let go; 0 of 1 on a change with a", self.cells()[1])
+        self.assertIn("1 let go; 0 of 1 on a change with a post-merge alert", self.cells()[1])
         self.db.execute("UPDATE runs SET broke_after_merge='health' WHERE run_id='last-api'")
         this, last = self.cells()
         self.assertIn("1 let go; 1 of 1 on a change with a post-merge alert", last)
-        self.assertIn("2 let go; 1 of 2 on a change with a", this)
+        self.assertIn("2 let go; 1 of 2 on a change with a post-merge alert", this)
 
 
 if __name__ == "__main__":
