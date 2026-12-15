@@ -247,8 +247,8 @@ def place(name, project):
 
 def holds(repo, commit, history=None):
     """Does that checkout's repository hold that commit -- the root its line recorded --
-    whichever branch is checked out there?  With `history`, it must be among that revision's
-    roots: a remote changed to another repository brings that one's history into the same
+    whichever branch is checked out there?  With `history`, that revision must descend from
+    it: a remote changed to another repository brings that one's history into the same
     objects, the old root still among them, so what a check runs on is held to its own."""
     if not re.fullmatch(COMMIT, commit):
         return False
@@ -260,16 +260,14 @@ def holds(repo, commit, history=None):
     def git(*args):
         return subprocess.run(["git", "-C", str(repo), *args], stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, timeout=30, env=env,
-                              stdin=subprocess.DEVNULL).stdout.split()
+                              stdin=subprocess.DEVNULL)
     try:
         # every object so named, never a tag or branch of that name; with two, which one the
         # line recorded is unknown, and a tag object is no root
-        found = git("rev-parse", f"--disambiguate={commit}")
-        if len(found) != 1:
-            return False
-        if history:
-            return found[0] in git("rev-list", "--max-parents=0", history)
-        return git("cat-file", "-t", found[0]) == ["commit"]
+        found = git("rev-parse", f"--disambiguate={commit}").stdout.split()
+        return (len(found) == 1 and git("cat-file", "-t", *found).stdout.split() == ["commit"]
+                and (not history
+                     or git("merge-base", "--is-ancestor", *found, history).returncode == 0))
     except (OSError, subprocess.TimeoutExpired):
         return False
 

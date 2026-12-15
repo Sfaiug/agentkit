@@ -713,6 +713,16 @@ class PlanLines(Sandbox):
         self.assertFalse(plan.holds(self.repo, tag[:12]))
         self.assertFalse(plan.holds(self.repo, tag[:12], "v1"))
 
+    def test_a_shallow_clone_s_root_stays_held_once_its_history_is_fetched(self):
+        clone = self.root / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth=1", self.repo.as_uri(), str(clone)],
+                       check=True, capture_output=True)
+        recorded = plan.root(clone)          # where its history stops
+        subprocess.run(["git", "-C", str(clone), "fetch", "-q", "--unshallow", "origin"],
+                       check=True, capture_output=True)
+        self.assertNotEqual(plan.root(clone), recorded)
+        self.assertTrue(plan.holds(clone, recorded, "HEAD"))
+
     def test_a_new_check_is_proven_only_in_its_line_s_own_repository(self):
         line = self.ak("add", "the feature exists", "--check", "test -f feature.txt").strip()
         self.other_acme(has_feature=False)
