@@ -443,12 +443,14 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
     it kept before, excuses them in the fixes the line gave before (`_excuse`), and walks for
     the commit that first turned the target red (`_blame_tip`).
     Where the stack excused `over`, the target's named red, the suite whole decides instead: red
-    there in nothing else, the red is the member's own, and the entry stays as it is."""
+    there in nothing else, the red is the member's own, and the entry stays as it is; cut off
+    confirming nothing (`red_part`'s `interrupted`), it answers nothing and the entry stays too,
+    but tests the tip named as not there (`absent`) failed on the member alone, its own."""
     path = directory / "target-probe.log"
-    again = None
+    again, absent = None, []
     if tests:
         ok, probe, red = _check(directory, state, scratch, [suite], path, log, suite=suite,
-                                shard=piece or None, only=tests, kind="tip")
+                                shard=piece or None, only=tests, kind="tip", absent=absent)
         again = red.get("tests")
         if ok:
             log(f"{upstream} at {tip[:12]} passes the tests that failed {directory.name}'s "
@@ -465,6 +467,11 @@ def _probe_tip(turn, directory, state, scratch, tip, upstream, tree, suite, piec
         if "over" in red:
             green.add(piece)
             return True
+        if "interrupted" in red:
+            log(f"{upstream} at {tip[:12]} was cut off running its suite: " + (
+                f"{' '.join(absent)} not there, the red is {directory.name}'s own" if absent
+                else "nobody is blamed; the next pass checks again"))
+            return bool(absent)
     if ok:
         # the pass is the piece's, named so it covers no stack's own checks
         note(turn, [tree], directory.name, checks=[f"{suite} (AK_SHARD={piece})" if piece else suite],
@@ -940,7 +947,9 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
     this one confirmed any.
     Tests among `over`, the target's own red, are named by none: a piece that confirmed nothing
     else is not red, checks red in nothing else are `over` those they failed, and a red of
-    anything else has them all `excused`."""
+    anything else has them all `excused`, and is `interrupted` where it is a piece its runner did
+    not end (`gate.ran_to_end`) and that confirmed none: it says nothing of the change, so the
+    bare tip answers it afresh this pass (`_check_members`)."""
     from . import gate
     if ok or not marks:
         return {}
@@ -964,6 +973,7 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         if piece and codes[piece] == gate.OUT_OF_MEMORY:
             return {"command": cmd, "piece": piece, "short": True}
         tests = own[piece] if piece else None
+        cut = over and piece and not tests and not gate.ran_to_end(codes[piece])
         if tests and parts is not None:
             # A test every piece runs, red in each, is one question: asked once for each piece,
             # it ran alone on the top rebuilt without the culprit 21 times, passing each time,
@@ -977,7 +987,8 @@ def red_part(cmds, marks, pieces, confirmed, suite, ok, parts=None, over=()):
         failed = [] if codes else [test for tests in named.values() for test in tests
                                    if test not in over]
         return {"command": cmd, "piece": piece, **({"tests": tests} if tests else {}),
-                **({"failed": failed} if failed else {}), **excused}
+                **({"failed": failed} if failed else {}), **excused,
+                **({"interrupted": True} if cut else {})}
     if landed:
         return {"over": sorted(set(landed))}
     return {"command": suite, "piece": "", **excused} if suite else {}
@@ -1580,7 +1591,9 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     if failed is None:
                         carried[:] = answer.pop("parts")
                     answers[tree, own, excused] = answer
-                    if not target_red:  # beside the target's own red, it may be nothing else
+                    # beside the target's own red, it may be nothing else; cut off
+                    # (`red_part`'s `interrupted`), nothing at all
+                    if not target_red and "interrupted" not in answer["fix"]:
                         note(turn, [], directory.name, checks=checks,
                              red_stacks={tree: answer["fix"]})
 
@@ -1682,8 +1695,12 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                     fix = answer.get("fix") or {}
                     tests = fix.get("tests")
                     piece = fix.get("piece") if tests else ""
-                    if (index == 0 and not prefix and "piece" in fix and fix["command"] == suite
-                            and not saved.get("repair") and not {piece, ""} & tip_green):
+                    # A piece cut off beside the target's named red, confirming nothing
+                    # (`red_part`), asks the tip afresh wherever its stack stands, whatever the
+                    # tip passed before: cut off there too, the outage is nobody's.
+                    if ("piece" in fix and fix["command"] == suite and not saved.get("repair")
+                            and (fix.get("interrupted") or index == 0 and not prefix
+                                 and not {piece, ""} & tip_green)):
                         if stopped():
                             return
                         _put_back(scratch, tip)
@@ -1693,6 +1710,7 @@ def _check_members(turn, members, repo, tip, target_tree, log, *, ready, held, p
                             target_red = True
                             return
                     if "fix" in answer:
+                        fix.pop("interrupted", None)    # this pass's: no verdict keeps it
                         # Only this green-to-red transition identifies a culprit.
                         # Later stacks need new checks on trees without this member.
                         blame(index, answer)
