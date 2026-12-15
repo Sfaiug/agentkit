@@ -1,5 +1,5 @@
 # This Windows PC's Linux machine, where ak's server runs, as tools/linux-machine.sh's is a Mac's: a
-# WSL2 distro, Debian by default; Windows PowerShell 5.1 and PowerShell 7 dot-source this file.  Each
+# WSL2 Debian distro named ak. Windows PowerShell 5.1 and PowerShell 7 dot-source this file. Each
 # name reaches wsl.exe's command line unquoted, so is checked whole: \z, unlike $, admits no newline.
 
 function Assert-WslName([string]$Name) { $ErrorActionPreference = 'Stop'; if ($Name -cnotmatch '\A[A-Za-z0-9._-]{1,64}\z') { throw "windows-machine: invalid name '$Name'" } }
@@ -23,11 +23,32 @@ function Invoke-Wsl([string]$Line, $Stdin) {
   $wsl.WaitForExit(); if ($wsl.ExitCode -ne 0) { throw "windows-machine: wsl.exe $Line exited $($wsl.ExitCode)" }
 }
 
-# $Distro's WSL version in `wsl -l -v`, UTF-16LE read as bytes: no header ends in a number; a new host's list fails.
+# WSL's ASCII names and flags come through in UTF-8 or with a NUL after each byte in UTF-16LE.
+function Get-WslOutput { (& wsl.exe @args) -replace "`0", '' }
+
+# Some WSL builds reject --install --help and even global --help exits nonzero.
+# In global usage, --name must be nested under --install (also offered by --mount).
+function Test-WslInstallName {
+  $nameOption = '(?<![\w-])--name(?![\w-])'
+  $usage = Get-WslOutput --install --help 2>$null
+  if ($LASTEXITCODE -ne 0) { $usage = Get-WslOutput --help }
+  elseif (-not ($usage -cmatch '^\s*--(install|mount)(\s|$)')) { return [bool]($usage -cmatch $nameOption) }
+  $depth = $null
+  foreach ($line in $usage) {
+    if ($line -cnotmatch '^(\s*)(--[\w-]+)(?:[,\s]|$)') { continue }
+    if ($Matches[2] -ceq '--install') { $depth = $Matches[1].Length }
+    elseif ($null -eq $depth) { continue }
+    elseif ($Matches[1].Length -le $depth) { break }
+    if ($line -cmatch $nameOption) { return $true }
+  }
+  return $false
+}
+
+# No header ends in a number; a new host's list fails.
 function Get-WslVersion([string]$Distro) {
-  $ErrorActionPreference = 'Stop'; $lines = & wsl.exe -l -v; if ($LASTEXITCODE -ne 0) { return $null }
+  $ErrorActionPreference = 'Stop'; $lines = Get-WslOutput -l -v; if ($LASTEXITCODE -ne 0) { return $null }
   foreach ($line in $lines) {
-    $fields = -split ([string]$line -replace "[`0*]", '')
+    $fields = -split ($line -replace '\*', '')
     if ($fields.Count -ge 3 -and $fields[0] -eq $Distro -and $fields[-1] -match '\A\d+\z') { return $fields[-1] }
   }
 }
@@ -56,24 +77,77 @@ function Ensure-WslConfig([string]$HomeDir, [int]$MemoryGb, [int]$Processors) {
 }
 
 # 'reboot-needed' once it had to install WSL itself, else 'ready': $Distro on WSL 2 with account $User,
-# sudo, curl and systemd.  Every wsl.exe call names its account, so a wsl.conf there, as Microsoft's
-# Debian ships with systemd on, stays.  put writes a file whole under a dotted name, which sudo skips,
-# then moves it to that very name if nothing has it, failing if it did not move.  wsl.exe's exits here are answers.
-function Ensure-WslDistro([string]$Distro = 'Debian', [string]$User = 'ak') {
+# sudo, curl and systemd. Every wsl.exe call names its account, so wsl.conf can keep its default user.
+function Ensure-WslDistro([string]$Distro = 'ak', [string]$User = 'ak') {
   $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $false
   Assert-WslName $Distro; Assert-WslUser $User
   & wsl.exe --status | Out-Null
   if ($LASTEXITCODE -ne 0) { Invoke-Wsl '--install --no-distribution'; return 'reboot-needed' }
   $version = Get-WslVersion $Distro
-  if ($null -eq $version) { Invoke-Wsl '--set-default-version 2'; Invoke-Wsl "--install -d $Distro --no-launch"; $version = Get-WslVersion $Distro }
-  if ($null -eq $version) { throw "windows-machine: wsl --install -d $Distro registered no $Distro" }
+  if ($null -eq $version) {
+    $install = '--install -d Debian'
+    if ($Distro -cne 'Debian') {
+      if (-not (Test-WslInstallName)) {
+        throw "windows-machine: run ``wsl --update`` for --name so ak can use its own distro instead of modifying your personal Debian distro"
+      }
+      $install += " --name $Distro"
+    }
+    Invoke-Wsl '--set-default-version 2'
+    Invoke-Wsl "$install --no-launch"
+    $version = Get-WslVersion $Distro
+    if ($null -eq $version) { throw "windows-machine: wsl $install registered no $Distro" }
+  }
   if ($version -ne '2') { throw "windows-machine: $Distro runs on WSL $version; move it with ``wsl --set-version $Distro 2``" }
   $provision = @'
-put() {   # put FILE MODE TEXT
+put() {   # put FILE MODE TEXT [-fT]. sudo skips dotted names. mv -n can succeed without moving.
   tmp=$(mktemp "${1%/*}/.${1##*/}.XXXXXX") || return
-  printf '%b' "$3" >"$tmp" && chmod "$2" "$tmp" && mv -nT "$tmp" "$1" && [ ! -e "$tmp" ] && return
+  printf '%b' "$3" >"$tmp" && chmod "$2" "$tmp" && [ ! -L "$1" ] && mv "${4:--nT}" "$tmp" "$1" && [ ! -e "$tmp" ] && return
   rm -f "$tmp"; return 1
 }
+conf="/etc/wsl.conf"
+create_conf=false
+if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
+  create_conf=true
+elif [ -L "$conf" ] || [ ! -f "$conf" ] || ! { cat "$conf" && printf '\r'; } | awk -F '\r' '
+  # A final CR gives getline an empty line after a terminal LF without letting a bare backslash continue.
+  # Comments and invalid lines skip to LF. Only LF can continue a value.
+  { for (n = 1; n <= NF; n++) {
+    line = $n; sub(/^[ \t]+/, "", line)
+    if (!length(line)) continue
+    if (match(line, /^\[[[:alpha:]][[:alnum:]]*/)) {
+      # WSL replaces the name immediately but commits its length only after a valid header.
+      section = tolower(substr(line, 2, RLENGTH - 1))
+      if (substr(line, RLENGTH + 1) !~ /^\][ \t]*(#|$)/) next
+      width = length(section)
+      if (line ~ /#/) next
+      continue
+    }
+    if (line !~ /^[[:alpha:]][[:alnum:]]*[ \t]*=/) next
+    systemd = width == length("boot") && section ~ /^boot/ && tolower(line) ~ /^systemd[ \t]*=/
+    sub(/^[^=]*=[ \t]*/, "", line)
+    value = ""; quoted = last = 0
+    for (i = 1; i <= length(line); i++) {
+      c = substr(line, i, 1)
+      if (c == "#" && !quoted) break
+      if (c == "\\" && i == length(line)) {
+        if (n < NF || (getline) <= 0) next
+        n = 1; line = $1; i = 0; last = length(value); continue
+      }
+      if (c == "\\" && substr(line, ++i, 1) !~ /[\\"bnt]/) next
+      if (c == "\"") quoted = !quoted
+      else value = value c
+      if (c !~ /[ \t]/) last = length(value)
+    }
+    if (systemd && !quoted) { enabled = (tolower(substr(value, 1, last)) == "true"); exit }
+    if (quoted || i <= length(line)) next
+  } }
+  END { exit !enabled }
+'; then
+  printf 'windows-machine: enable systemd in a regular /etc/wsl.conf file with:\n[boot]\nsystemd=true\n' >&2
+  exit 1
+fi
+record="/etc/ak-host-drive"
+if [ -L "$record" ]; then echo "windows-machine: refusing symlink $record" >&2; exit 1; fi
 if ! command -v sudo >/dev/null || ! command -v curl >/dev/null || ! command -v systemctl >/dev/null || [ ! -e "/sbin/init" ]; then
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y sudo curl systemd-sysv
@@ -91,25 +165,39 @@ else
   case $entry in */nologin | */false) uid=0 ;; esac
   [ "$uid" -ge 1000 ] && [ "$uid" -le 59999 ] || { echo "windows-machine: $1 is a service account" >&2; exit 1; }
 fi
-[ -e "/etc/wsl.conf" ] || [ -L "/etc/wsl.conf" ] || put "/etc/wsl.conf" 0644 '[boot]\nsystemd=true\n' || exit 1
+if $create_conf; then put "$conf" 0644 '[boot]\nsystemd=true\n'; fi
+put "$record" 0644 "/mnt/$2\n" -fT
 '@
-  Invoke-Wsl "-d $Distro -u root --exec sh -e -s -- $User" $provision
+  $drive = 'c'
+  foreach ($path in $env:LOCALAPPDATA, $env:USERPROFILE) {
+    if ($path -cmatch '^([A-Za-z]):') { $drive = $Matches[1].ToLowerInvariant(); break }
+  }
+  Invoke-Wsl "-d $Distro -u root --exec sh -e -s -- $User $drive" $provision
   Invoke-Wsl "--terminate $Distro"   # to start again with the systemd its wsl.conf asks for
   return 'ready'
 }
 
-# WSL stops a distro soon after its last process ends, so a task started at each logon holds one.
-function Ensure-WslKeepAlive([string]$Distro = 'Debian', [string]$TaskName = 'agentkit-wsl-keepalive') {
+# WSL stops a distro soon after its last process ends, so a scheduled task holds one.
+function Ensure-WslKeepAlive([string]$Distro = 'ak', [string]$TaskName = 'agentkit-wsl-keepalive') {
   $ErrorActionPreference = 'Stop'
   Assert-WslName $Distro; Assert-WslName $TaskName
   $action = New-ScheduledTaskAction -Execute 'wsl.exe' -Argument "-d $Distro --exec sh -c `"exec sleep infinity`""
   # Task Scheduler's defaults stop a task after 3 days and on battery.
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-  Register-ScheduledTask $TaskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME") -Settings $settings -Force | Out-Null
+  $owner = "$env:USERDOMAIN\$env:USERNAME"
+  $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User $owner))
+  try {
+    # WSL distros belong to a user. S4U lets that user run the task before interactive logon.
+    $principal = New-ScheduledTaskPrincipal -UserId $owner -LogonType S4U
+    Register-ScheduledTask $TaskName -Principal $principal -Action $action -Trigger $triggers -Settings $settings -Force | Out-Null
+  } catch {
+    Register-ScheduledTask $TaskName -Action $action -Trigger $triggers[1] -Settings $settings -Force | Out-Null
+    Write-Output 'note: ak starts at logon. Run the installer once as Administrator to start ak at boot before logon.'
+  }
   Start-ScheduledTask $TaskName
 }
 
-function Install-AkInWsl([string]$Distro = 'Debian', [string]$User = 'ak', [string]$InstallUrl = 'https://agorsy.com/install') {
+function Install-AkInWsl([string]$Distro = 'ak', [string]$User = 'ak', [string]$InstallUrl = 'https://agorsy.com/install') {
   $ErrorActionPreference = 'Stop'
   Assert-WslName $Distro; Assert-WslUser $User
   if ($InstallUrl -cnotmatch '\Ahttps://[^\s''"\\]+\z') { throw "windows-machine: invalid install URL '$InstallUrl'" }
