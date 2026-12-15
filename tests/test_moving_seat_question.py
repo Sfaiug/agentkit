@@ -17,7 +17,7 @@ class MovingSeatQuestion(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(lambda: self.assertTrue(fixture.doCleanups()))
         looks, made = fixture.looks()
-        looks.read = Mock(wraps=looks.read)
+        looks.read = Mock(name="looks.read", wraps=looks.read)
 
         step = idle_compact.SETTLE / 2
         frames = ceil(idle_compact.WAKE / step)
@@ -34,9 +34,12 @@ class MovingSeatQuestion(unittest.TestCase):
 
         def check():
             # Run the signalled worker between frames, outside the drawing callback.
+            looks.read.assert_not_called()
             if looks.wake.is_set():
                 looks.wake.clear()
                 looks.check()
+                looks.read.assert_called_once_with()
+                looks.read.reset_mock()
                 word = watch.seat_read("herdr")["word"]
                 self.assertIn(word, drawn(fixture.seat.options[statusbar.TOP]))
                 checks.append((now, len(made), word))
@@ -66,6 +69,12 @@ class MovingSeatQuestion(unittest.TestCase):
             def close(self):
                 pass
 
+        def waitpid(pid, flags):
+            # A failed assertion ends the burst early. Let cleanup reap the child on SIGHUP.
+            if flags and not system.kill.called:
+                return 0, 0
+            return pid, 0
+
         with (
             patch.object(idle_compact, "os", environ={}) as system,
             patch.object(idle_compact, "time", wraps=idle_compact.time) as clock,
@@ -74,13 +83,12 @@ class MovingSeatQuestion(unittest.TestCase):
         ):
             system.forkpty.return_value = (4242, 99)
             system.isatty.return_value = False
-            system.waitpid.side_effect = lambda pid, flags: (0 if flags else pid, 0)
+            system.waitpid.side_effect = waitpid
             system.waitstatus_to_exitcode.return_value = 0
             clock.monotonic.side_effect = lambda: now
             idle_compact.run(SimpleNamespace(harness="claude"), ["fake-harness"])
 
-        # Each check captures once. Only a changed reading earns a full look.
-        self.assertEqual(looks.read.call_count, len(checks))
+        # Only a changed reading earns a full look.
         self.assertEqual(checks, [
             (0, 1, "working"),
             (interval, 1, "working"),
