@@ -3247,23 +3247,14 @@ def usage_rows(cfg):
     reading it is drawn from, out of the cached meters, and its account, None for the
     provider's single row.  A provider whose table says `mode = "free"` is no subscription
     and has no row; the rest run in the order config.toml names them."""
-    try:
-        providers = json.loads((config.STATE / "usage.json").read_text())["providers"]
-        if not isinstance(providers, dict):
-            providers = {}
-    except (OSError, ValueError, KeyError, TypeError):
-        providers = {}
+    providers = staffing._cached_providers()
     rows = []
     for name in cfg["providers"]:
         if cfg["providers"][name].get("mode") == "free":
             continue
-        top = providers.get(name)
-        top = top if isinstance(top, dict) else {}
-        found = top.get("accounts") if isinstance(top.get("accounts"), dict) else {}
         for account in config.accounts(cfg, name) or [None]:
-            rec = top if account is None else found.get(account)
             rows.append((name, config.account_label(cfg, name, account),
-                         rec if isinstance(rec, dict) else {}, account))
+                         usage.account_reading(providers.get(name), account), account))
     return rows
 
 
