@@ -434,6 +434,13 @@ def _owner(path):
     return messages, answered
 
 
+# Claude Code gives this refusal no apiError. Only the classified error needs the missing kind.
+SUBSCRIPTION_REFUSAL = (
+    "Claude Code can't use your Claude subscription, usually because a payment is past due · "
+    "Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), "
+    "or use an Anthropic API key instead")
+
+
 def error(record, cwd, conversation, kind=True):
     """The API error Claude Code recorded as that conversation's last message, "" where none
     ends it, or None where it has no transcript.
@@ -449,13 +456,20 @@ def error(record, cwd, conversation, kind=True):
     if not path:
         return None
     entry = last_entry(path, lambda entry: entry.get("type") in ("user", "assistant"))
-    failed = entry if entry and entry.get("isApiErrorMessage") is True else {}
-    message = failed.get("message")
+    if not entry or entry["type"] != "assistant" or entry.get("isApiErrorMessage") is not True:
+        return ""
+    message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     parts = content if isinstance(content, list) else [{"text": content}]
-    typed = [{"text": failed.get("apiError")}] if kind else []
-    return "\n".join(part["text"] for part in [*parts, *typed]
-                     if isinstance(part, dict) and isinstance(part.get("text"), str)).strip()
+    words = [part["text"] for part in parts
+             if isinstance(part, dict) and isinstance(part.get("text"), str)]
+    if kind:
+        typed = entry.get("apiError")
+        if isinstance(typed, str):
+            words.append(typed)
+        elif typed is None and _text(parts) == SUBSCRIPTION_REFUSAL:
+            words.append("billing_error")
+    return "\n".join(words).strip()
 
 
 def error_words(record, cwd, conversation):
