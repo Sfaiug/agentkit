@@ -105,6 +105,8 @@ def api_error(kind, status, text):
 
 # what Claude writes beside a conversation, after an error as anywhere else
 BOOKKEEPING = (claude_entry("system", subtype="turn_duration", durationMs=1840, isMeta=False),
+               dict(prompt("Additional rules for this workspace."), isMeta=True),
+               dict(prompt("Background log is available."), isVisibleInTranscriptOnly=True),
                {"type": "last-prompt", "lastPrompt": "Fix the API", "sessionId": "c0ffee00"})
 
 

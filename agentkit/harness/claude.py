@@ -458,8 +458,8 @@ def error(record, cwd, conversation, kind=True):
     def message_here(entry):
         if entry.get("type") == "assistant":
             return not any(entry.get(key) for key in UNSAID)
-        # Claude's own prompts are marked isMeta but still start a new turn.
-        return not entry.get("isSidechain") and (entry.get("type") == "user" or begins(entry))
+        # Claude marks both bookkeeping and prompts it starts itself as isMeta.
+        return not entry.get("isSidechain") and begins(entry)
 
     entry = last_entry(path, message_here)
     if not entry or entry.get("type") != "assistant" or entry.get("isApiErrorMessage") is not True:
