@@ -17,10 +17,11 @@ def _clock(name):
     return f"CASE WHEN typeof(k.{name}) IN ('integer','real') THEN k.{name} END"
 
 
-def _named(stored):
-    """Whether an identity's stored text names anything: UTF-8 holding no NUL, not blank."""
+def _named(stored, encoding):
+    """Whether an identity's stored text names anything: well formed in the database's
+    encoding, holding no NUL, not blank."""
     try:
-        text = stored.decode()
+        text = stored.decode(encoding)
     except UnicodeDecodeError:
         return False
     return "\0" not in text and bool(text.strip())
@@ -32,6 +33,7 @@ def retries(db, window):
     since, now) by its exact run and head, after_check < rowid <= through_check.  None where
     SQLite cannot read all of it: an older schema, no checks_run_id, any refused read."""
     try:
+        encoding = db.execute("PRAGMA encoding").fetchone()[0]     # what CAST AS BLOB gives
         rows = db.execute(
             f"SELECT DISTINCT k.rowid, {_clock('requested_at')}, {_clock('started_at')}, "
             "CAST(d.run_id AS BLOB), CAST(d.head_sha AS BLOB) "
@@ -44,7 +46,7 @@ def retries(db, window):
             "AND d.after_check>=0 AND k.run_id=d.run_id AND k.rowid>d.after_check "
             "AND k.rowid<=d.through_check AND d.head_sha=CASE WHEN k.kind='landing' "
             "AND k.narrow=1 AND k.rerun=1 THEN k.tree END ORDER BY k.rowid", window).fetchall()
-    except sqlite3.Error:
+    except (sqlite3.Error, MemoryError):    # an opcode limit refuses a statement as no memory
         return None
     return [(requested, started) for _, requested, started, run, head in rows
-            if _named(run) and _named(head)]
+            if _named(run, encoding) and _named(head, encoding)]

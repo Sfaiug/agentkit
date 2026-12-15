@@ -15,11 +15,13 @@ WINDOW = ("acme-main", 10, 20)
 
 
 class RetryWindows(unittest.TestCase):
-    def setUp(self):
+    def setUp(self, encoding="UTF-8"):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(history, "path", return_value=Path(folder) / "history.db"))
+        with closing(sqlite3.connect(history.path())) as db:
+            db.execute(f"PRAGMA encoding='{encoding}'")
+            db.execute(landing_history.SCHEMA)
         self.db = self.enterContext(closing(history._connect()))     # the current schema
-        self.db.execute(landing_history.SCHEMA)
 
     def decision(self, after, through, *, line=WINDOW[0], run="fix-api", head="head",
                  decision="check", outcome="pass", finished=15):
@@ -82,20 +84,23 @@ class RetryWindows(unittest.TestCase):
         self.assertEqual(self.retries(), [(1, 2), (2, 2), (3, 2)])
 
     def test_damaged_bounds_or_identities_name_nothing_even_where_the_check_matches(self):
-        self.check(requested=9)                             # rowid 1
-        for after, through in ((None, 1), (0, None), (-1, 1), (0.5, 1), (0, 1.5), (b"", 1)):
-            self.decision(after, through)
-        for value in ("NULL", "CAST('fix' AS BLOB)", "''", "' \t'", "'fix'||char(0)",
-                      "CAST(x'66e9' AS TEXT)"):
-            for decided, checked in (("run_id", "run_id"), ("head_sha", "tree")):
-                row = self.check(requested=9)
-                decision = self.decision(row - 1, row)
-                self.db.execute(f"UPDATE checks SET {checked}={value} WHERE rowid=?", (row,))
-                self.db.execute(f"UPDATE landing_decisions SET {decided}={value} WHERE rowid=?",
-                                (decision,))
-        row = self.check()
-        self.decision(row - 1, row)
-        self.assertEqual(self.retries(), [(1, 2)])
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            self.setUp(encoding)
+            self.check(requested=9)                         # rowid 1
+            for after, through in ((None, 1), (0, None), (-1, 1), (0.5, 1), (0, 1.5), (b"", 1)):
+                self.decision(after, through)
+            malformed = "fix\ud800".encode(encoding, "surrogatepass").hex()
+            for value in ("NULL", "CAST('fix' AS BLOB)", "''", "' \t'", "'fix'||char(0)",
+                          f"CAST(x'{malformed}' AS TEXT)"):
+                for decided, checked in (("run_id", "run_id"), ("head_sha", "tree")):
+                    row = self.check(requested=9)
+                    decision = self.decision(row - 1, row)
+                    self.db.execute(f"UPDATE checks SET {checked}={value} WHERE rowid=?", (row,))
+                    self.db.execute(f"UPDATE landing_decisions SET {decided}={value} "
+                                    "WHERE rowid=?", (decision,))
+            row = self.check()
+            self.decision(row - 1, row)
+            self.assertEqual(self.retries(), [(1, 2)], encoding)
 
     def test_a_query_sqlite_cannot_read_leaves_the_retries_unknown(self):
         for run in ("fix-api", "fix-" + "a" * 200):
@@ -103,6 +108,7 @@ class RetryWindows(unittest.TestCase):
             self.decision(row - 1, row, run=run)
         self.assertEqual(self.retries(LENGTH=100), None)      # never the first alone
         self.assertEqual(self.retries(SQL_LENGTH=100), None)
+        self.assertEqual(self.retries(VDBE_OP=20), None)
         for breaks, mends in (("DROP INDEX checks_run_id",
                                "CREATE INDEX checks_run_id ON checks(run_id)"),
                               ("ALTER TABLE checks RENAME COLUMN narrow TO narrowed",
