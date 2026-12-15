@@ -19,17 +19,23 @@ class OpenCodeQuestions(Sandbox):
                                        records=runs, live=live, harness="opencode", auth_out={},
                                        gh_out={}, token_out={}, previous={})["word"]
 
-        box = "  ┃\n  ┃  Questions\n  ┃\n  ┃  Which color?\n  ┃\n  ┃  1. Red\n  ┃\n"
+        box = "  ┃\n  ┃  Questions\n  ┃\n  ┃  Which color?\n  ┃\n"
         composer = '  ┃\n  ┃  Ask anything… "Explain this"\n  ┃\n  ┃  Build auto\n  ╹▀▀▀'
-        for controls in ("↑↓ select  enter submit  esc dismiss", "enter submit  esc close",
+        clipped = box + ("  ┃  1. Red\n  ┃     A warm color\n  ┃  2. Blue\n  ┃     A cool color\n"
+                         "  ┃  3. Type your own answer")
+        self.assertEqual(word(clipped), "needs you")
+        self.assertEqual(word(clipped + "\n" + composer), "working")
+        for controls in ("↑↓ select  enter        esc dismiss\n  ┃             submit",
+                         "↑↓ select  enter submit  esc dismiss", "enter submit  esc close",
                          "⇆ tab  ↑↓ select  enter confirm  esc dismiss",
                          "⇆ tab  ↑↓        enter        esc\n  ┃         select    toggle       dismiss",
                          "⇆ tab  enter submit  esc dismiss"):
-            dialog = box + "  ┃  " + controls + "\n  ┃"
+            keys = "  ┃  " + controls + "\n  ┃"
+            dialog = box + keys
             self.assertEqual(word(dialog + "\n" + composer), "working")
             self.assertEqual(word(dialog.replace("Questions", "Commands")), "working")
             self.assertEqual(word(dialog), "needs you", controls)
-            tall = dialog.replace("  ┃  1. Red", "  ┃  1. Red\n" + "  ┃     detail\n" * watch.PANE_LINES)
+            tall = box + "  ┃     detail\n" * watch.PANE_LINES + keys
             self.assertEqual(word(tall), "needs you", controls)
 
 
