@@ -72,15 +72,17 @@ class BatchWindow(unittest.TestCase):
         self.assertEqual(estimate(ALONE)["sample_size"], 1)
 
     def test_times_out_of_order_drop_their_interval_alone(self):
-        after = [check(T + 80 * M, "y"), hold(T + 110 * M, "z"), check(T + 113 * M, "z")]
+        after = [hold(T + 90 * M, "z"), check(T + 93 * M, "z")]
         for interval in (
                 [hold(T + 18 * M, "a"), check(T + 32 * M, "a")],    # before the opening check ended
                 [hold(T + 30 * M, "a", until=T + 33 * M), check(T + 32 * M, "a")],
-                [hold(T + 30 * M, "a"), check(T + 25 * M, "a")],
-                [hold(T + 30 * M, "a"), check(T + 32 * M, "a", took=-M)]):
+                [hold(T + 30 * M, "a"), check(T + 25 * M, "a")]):
             with self.subTest(interval=interval):
                 result = estimate([OPEN, *interval, *after])
                 self.assertEqual((result["sample_size"], result["median_wait_seconds"]), (1, 3 * M))
+        # A check that ended before it began bounds neither the wait before it nor the one after.
+        self.assertIsNone(estimate([OPEN, hold(T + 30 * M, "a"), check(T + 32 * M, "a", took=-M),
+                                    *after]))
 
     def test_a_batch_that_is_no_growing_prefix_drops_its_interval(self):
         for interval in (
@@ -91,20 +93,22 @@ class BatchWindow(unittest.TestCase):
                 self.assertIsNone(estimate([OPEN, *interval]))
 
     def test_members_other_than_distinct_run_directory_names_count_for_nothing(self):
-        measured = [check(T, "earlier", took=10 * M), hold(T + 30 * M, "a"),
+        measured = [check(T, "earlier", took=10 * M), hold(T + 30 * M, "a", "b"),
                     check(T + 32 * M, "a", "b", took=30 * M)]
-        self.assertEqual(estimate(measured)["typical_check_seconds"], 20 * M)
+        self.assertEqual(estimate(measured, 2)["typical_check_seconds"], 20 * M)
         for members, size in (
-                ('["a", "b"', 2), ('{"a": 1, "b": 2}', 2), (None, 2), ("[" * 10**5, 2),
-                ('["a", "a"]', 2), ('["a", ""]', 2), ('["a", 3]', 2), ('["a", ".."]', 2),
-                ('["a", "x/b"]', 2), ('["a", "b\\u0000"]', 2), ('["a", "b"]', 3),
-                ('["a", "b"]', 0), ('["a", "b"]', "2")):
-            with self.subTest(members=members and members[:20], size=size):
-                self.assertIsNone(estimate([*measured[:2], ("check", members, size,
-                                                             *measured[2][3:])]))
-                # Nor does it time the suite.
-                later = "check", members, size, T + 70 * M, T + 130 * M, "pass"
-                self.assertEqual(estimate([*measured, later])["typical_check_seconds"], 20 * M)
+                ('["a", "b"', 2), ('"ab"', 2), ('{"a": 1, "b": 2}', 2), (None, 2),
+                ("[" * 10**5, 2), ('["a", "a"]', 2), ('["a", ""]', 2), ('["a", 3]', 2),
+                ('["a", ".."]', 2), ('["a", "x/b"]', 2), ('["a", "b\\u0000"]', 2),
+                ('["a", "b"]', 3), ('["a", "b"]', 0), ('["a", "b"]', "2")):
+            for at in (1, 2):   # the hold, then the closing check
+                rows = list(measured)
+                rows[at] = rows[at][0], members, size, *rows[at][3:]
+                with self.subTest(members=members and members[:20], size=size, at=at):
+                    self.assertIsNone(estimate(rows, 2))
+            # Nor does it time the suite.
+            later = "check", members, size, T + 70 * M, T + 130 * M, "pass"
+            self.assertEqual(estimate([*measured, later], 2)["typical_check_seconds"], 20 * M)
 
     def test_only_the_last_two_weeks_count(self):
         finished = T + 52 * M
