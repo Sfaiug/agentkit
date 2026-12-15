@@ -174,6 +174,24 @@ foreach ($case in @(@('Continue', $false, $null), @('Stop', $true, 'keep-home'))
             got = json.loads(seen.read_text())
             self.assertEqual((got["HOME"], got["USERPROFILE"]), (str(shell_home), str(shell_profile)))
             self.assertEqual(Path(got["AK_CLIENT_HOME"]).resolve(), state.resolve())
+            # A legacy checkout that ignores AK_CLIENT_HOME receives $homeDir via USERPROFILE while HOME and caller stay intact.
+            (repo / "agentkit").mkdir()
+            (repo / "agentkit" / "client_hop.py").write_text("# legacy checkout\n")
+            (repo / "bin" / "ak").write_text(
+                "import json, ntpath, os, sys\nfrom pathlib import Path\nfrom agentkit import client_hop\n"
+                "Path(os.environ['SEEN']).write_text(json.dumps({k: os.environ.get(k) for k in ('HOME', 'USERPROFILE')}))\n"
+                "client_hop.os.path.expanduser = ntpath.expanduser\n"
+                "os.environ.pop('AK_CLIENT_HOME', None)\n"
+                "raise SystemExit(client_hop.cli(sys.argv[1:]))\n")
+            other = shell_profile / ".agentkit" / "state" / "server"
+            other.parent.mkdir(parents=True)
+            other.write_text("other-team\n")
+            ran = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", code],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            got = json.loads(seen.read_text())
+            self.assertEqual(got["HOME"], str(shell_home))
+            self.assertEqual(Path(got["USERPROFILE"]).resolve(), state.resolve())
 
 
 if __name__ == "__main__":

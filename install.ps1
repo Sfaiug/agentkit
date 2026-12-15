@@ -75,7 +75,8 @@ $PSNativeCommandUseErrorActionPreference = $false
 $HostRe = '^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$'
 $Utf8 = [System.Text.UTF8Encoding]::new($false)
 $homeDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$binAk = [IO.Path]::Combine(__INSTALL_DIR__, 'bin', 'ak')
+$installDir = __INSTALL_DIR__
+$binAk = [IO.Path]::Combine($installDir, 'bin', 'ak')
 if (Test-Path -LiteralPath $binAk -PathType Leaf) {
   foreach ($py in @(Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue)) {
     # A python.exe that cannot start leaves $LASTEXITCODE unchanged; reset it before probing.
@@ -86,16 +87,22 @@ if (Test-Path -LiteralPath $binAk -PathType Leaf) {
       $ok = ($LASTEXITCODE -eq 0)
     } catch {}
     if ($ok) {
-      # Pass $homeDir via AK_CLIENT_HOME so caller and child ssh keep their HOME/USERPROFILE.
+      # Pass $homeDir via AK_CLIENT_HOME; only override USERPROFILE for older checkouts that ignore it, never HOME.
+      $hop = [IO.Path]::Combine($installDir, 'agentkit', 'client_hop.py')
+      $legacyHop = $false
+      try { $legacyHop = (Test-Path -LiteralPath $hop -PathType Leaf) -and -not ([IO.File]::ReadAllText($hop).Contains('AK_CLIENT_HOME')) } catch {}
       $rc = 1
       $prevHome = $env:AK_CLIENT_HOME
+      $prevProfile = $env:USERPROFILE
       try {
         $env:AK_CLIENT_HOME = $homeDir
+        if ($legacyHop) { $env:USERPROFILE = $homeDir }
         $global:LASTEXITCODE = 1
         & $py.Source $binAk @args
         $rc = $LASTEXITCODE
       } finally {
         $env:AK_CLIENT_HOME = $prevHome
+        if ($legacyHop) { $env:USERPROFILE = $prevProfile }
       }
       exit $rc
     }
